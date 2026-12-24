@@ -107,26 +107,26 @@ export default async function globalSetup(): Promise<void> {
   });
 
   // The profile install is desktop-only (index.ts:7831) and resolves
-  // `smart-trader` out of the shipped bot-library, so it needs no network.
+  // `beacon` out of the shipped library, so it needs no network.
   // rename:false keeps the E2E prefix on the name: a fixture must stay
   // recognisable as a fixture, and it is also the exact shape Wave 1's
   // "keep the name" decision is about.
-  const traderId = await createBot({ name: FIXTURES.smartTrader.name });
-  await api("POST", `/api/bots/${traderId}/assistant-profile`, {
-    slug: FIXTURES.smartTrader.slug,
+  const configuredId = await createBot({ name: FIXTURES.configured.name });
+  await api("POST", `/api/bots/${configuredId}/assistant-profile`, {
+    slug: FIXTURES.configured.slug,
     rename: false,
   });
 
   const seeded = botsOnDisk().map((bot) => bot.name);
-  const expected = [FIXTURES.blank.name, FIXTURES.titledNoSkills.name, FIXTURES.smartTrader.name];
+  const expected = [FIXTURES.blank.name, FIXTURES.titledNoSkills.name, FIXTURES.configured.name];
   const missing = expected.filter((name) => !seeded.includes(name));
   if (missing.length > 0) {
     throw new Error(`fixtures never reached ${SCRATCH_DATA_DIR}/bots.json: ${missing.join(", ")}`);
   }
 
-  const skills = (await api("GET", `/api/bots/${traderId}/skills`)) as Json;
+  const skills = (await api("GET", `/api/bots/${configuredId}/skills`)) as Json;
   const installed: unknown[] = skills.skills ?? skills.installed ?? [];
   if (!Array.isArray(installed) || installed.length === 0) {
-    throw new Error(`the ${FIXTURES.smartTrader.slug} fixture installed no skills — the profile did not apply`);
+    throw new Error(`the ${FIXTURES.configured.slug} fixture installed no skills — the profile did not apply`);
   }
 }

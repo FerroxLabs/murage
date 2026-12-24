@@ -1,14 +1,13 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMINDEX-BUSY-109. The memory search index is a projection of messages.db: a damaged one is set aside and rebuilt from messages.db
-// (index.ts), so the set-aside copy is never read again. It still holds the words of every conversation it indexed, including ones the
-// owner deleted after it was set aside, and nothing scrubs it. So it is removed as soon as the new index is open, and so is any copy an
-// earlier build left. Only the index's own directory is looked at (never recursively), only names `<index file>.corrupt-<digits>` and
-// their `-wal`/`-shm`, only regular files (never a link or a directory). No other quarantine (messages.db's included) is touched.
-import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, renameSync, unlinkSync, type Stats } from "node:fs";
+// (index.ts). Forget lists the set-aside files until the owner removes them.
+import { closeSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, type BigIntStats, type Stats } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { writeSync } from "../counted-fs.ts";
 import { basename, dirname, join } from "node:path";
 import { traceSlowStep } from "./claim-trace.ts";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 
 /** SQLITE_CORRUPT and SQLITE_NOTADB: the only errors that say the file itself is damaged. */
 const DAMAGED_CODES: ReadonlySet<number> = new Set([11, 26]);
@@ -43,6 +42,22 @@ const UNSAFE = "UNSAFE_MEMORY_INDEX";
 /** lstat that answers null for a name that is not there; any other fault is thrown (fail closed). */
 function entry(path: string): Stats | null {
   try { return lstatSync(path); } catch (error) { if ((error as { code?: unknown })?.code === "ENOENT") return null; throw error; }
+}
+
+/** M14w: a file's identity read exactly. NTFS file numbers are often above 2^53, where a number-valued stat rounds (two files can read
+ * alike, one file never matches its record); it is kept as decimal text. Node's bigint stat is signed: a file number with the top bit set
+ * (an NTFS sequence number from 0x8000) reads negative, and is kept as that text. */
+export interface FileId { dev: string; ino: string }
+function exactEntry(path: string): BigIntStats | null {
+  try { return lstatSync(path, { bigint: true }); } catch (error) { if ((error as { code?: unknown })?.code === "ENOENT") return null; throw error; }
+}
+const idOf = (stat: BigIntStats): FileId => ({ dev: String(stat.dev), ino: String(stat.ino) });
+const sameId = (stat: BigIntStats, id: FileId) => String(stat.dev) === id.dev && String(stat.ino) === id.ino;
+/** A stored identity part: decimal text as idOf writes it, or a safe integer (records written before M14w); anything else (a rounded
+ * number) is not exact. */
+function idPart(value: unknown): string | null {
+  if (typeof value === "string") return /^(0|-?[1-9]\d*)$/.test(value) ? value : null;
+  return Number.isSafeInteger(value) && (value as number) >= 0 ? String(value) : null;
 }
 
 /** Run before every open of the index. A log file that is a link, a directory or anything but a regular file stops the start
@@ -84,13 +99,14 @@ export function quarantineIndex(path: string, now = Date.now(), rename: (from: s
     for (const suffix of ["", ...MOVED_SUFFIXES]) {
       const from = `${path}${suffix}`, to = `${aside}${suffix}`;
       if (suffix) { const stat = entry(from); if (!stat) continue; if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(UNSAFE); }
+      if (entry(to)) throw new Error("index safety copy already exists");
       rename(from, to);
       moved.push([from, to]);
     }
   } catch (error) {
     // Logs first, the index file last. If a log cannot be put back, the index file stays aside: restored without its log it could pass
     // the check while missing the log's writes (deletions among them). With no index file the next start removes any log at the live
-    // name (prepareIndexOpen) and rebuilds; the sweep removes the set-aside copies.
+    // name (prepareIndexOpen) and rebuilds.
     let whole = true;
     for (const [from, to] of moved.reverse()) {
       if (from === path && !whole) break;
@@ -111,6 +127,7 @@ export function quarantineIndexAny(path: string, now = Date.now(), rename: (from
     for (const suffix of ["", ...MOVED_SUFFIXES]) {
       const from = `${path}${suffix}`, to = `${aside}${suffix}`;
       if (!entry(from)) continue;
+      if (entry(to)) throw new Error("index safety copy already exists");
       rename(from, to);
       moved.push([from, to]);
     }
@@ -150,7 +167,7 @@ function probeCore(path: string, resetId: number | undefined): IndexProbe {
   if (!main) return "absent";
   let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(path, { readOnly: true, timeout: 0 });
+    db = openSqlite(path, { readOnly: true, timeout: 0 });
     const row = db.prepare("SELECT value FROM index_meta WHERE key='reset_done'").get();
     if (row === undefined) return "healthy";
     return resetId !== undefined && String(row.value) === String(resetId) ? "holds-R" : "healthy";
@@ -190,20 +207,136 @@ function quarantinePattern(indexPath: string): RegExp {
   return new RegExp(`^${name}\\.corrupt-\\d+(?:${LOG_SUFFIXES.map(x => x.replace(".", "\\.")).join("|")})?$`);
 }
 
-/** Unlinks every set-aside copy of this index (and its log files) in the index's own directory. A file that cannot be removed now
- * (held open elsewhere, on Windows) is named in `left`; the memory controller tries again (worker-controller.ts sweepIndexQuarantines).
- * `left` is also set when the directory could not be read. */
-export function removeIndexQuarantines(indexPath: string): { removed: string[]; left: string[] } {
-  const directory = dirname(indexPath), pattern = quarantinePattern(indexPath), removed: string[] = [], left: string[] = [];
-  let names: string[];
-  try { names = readdirSync(directory); } catch (error) { return { removed, left: (error as { code?: unknown })?.code === "ENOENT" ? [] : [directory] }; }
-  for (const name of names) {
-    if (!pattern.test(name)) continue;
-    const file = join(directory, name);
-    let stat: Stats | null;
-    try { stat = entry(file); } catch { left.push(name); continue; } // could not be looked at now: tried again later, never taken as gone
-    if (!stat || !stat.isFile() || stat.isSymbolicLink()) continue;
-    try { unlinkSync(file); removed.push(name); } catch (error) { if ((error as { code?: unknown })?.code !== "ENOENT") left.push(name); }
+/** All names that keep H130 cleanup pending, including links and directories. */
+export function indexQuarantineNames(indexPath: string): string[] {
+  const pattern = quarantinePattern(indexPath);
+  return readdirSync(dirname(indexPath)).filter(name => pattern.test(name));
+}
+
+export function indexQuarantines(indexPath: string): string[] {
+  const dir = dirname(indexPath);
+  return indexQuarantineNames(indexPath).filter(name => {
+    try { return entry(join(dir, name))?.isFile() === true; } catch { return true; }
+  });
+}
+
+export const RETIRED_FTS_STOP = "stale_fts_over_step";
+// This build's word index never uses posting_fts. Recognize it before open changes the schema.
+export const RETIRED_FTS_SQL = "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND (name='posting_fts' OR name GLOB 'stale_[0-9]*_posting_fts') LIMIT 1";
+
+/** Record the reset's exact file identities before the first rename. A restart can then
+ * prove ownership even if the helper died between moving the main file and its logs. */
+export function quarantineRetiredIndex(indexPath: string, resetId: number): void {
+  // A file that owes its deletion scrub holds forgotten words as a retired word table does: its copy is recorded too, so the proven
+  // rebuild removes it (MAIN-RULING :44033). A file that cannot be read throws: the start fails and is retried, nothing is moved.
+  if (!indexFileOwesDeletion(indexPath)) { quarantineIndex(indexPath); return; }
+
+  const stat = lstatSync(indexPath, { bigint: true });
+  const old = readResetAside(indexPath);
+  if (old && old !== "torn" && old.resetId === resetId) {
+    // A cut before the move retries the same name. A later partial rebuild never replaces the ownership record.
+    if (!sameId(stat, old)) { quarantineIndex(indexPath); return; }
+    if (!entry(join(dirname(indexPath), old.name))) {
+      quarantineIndex(indexPath, Number(old.name.split(".corrupt-").at(-1)));
+      return;
+    }
   }
-  return { removed, left };
+  let now = Date.now();
+  while (["", ...MOVED_SUFFIXES].some(suffix => entry(`${indexPath}.corrupt-${now}${suffix}`))) now++;
+  const members: NonNullable<ResetAside["members"]> = {};
+  for (const suffix of MOVED_SUFFIXES) {
+    const member = exactEntry(`${indexPath}${suffix}`);
+    if (member?.isFile()) members[suffix] = idOf(member);
+  }
+  writeResetAside(indexPath, { resetId, name: `${basename(indexPath)}.corrupt-${now}`, ...idOf(stat), members });
+  quarantineIndex(indexPath, now);
+}
+
+/** The stopped live file itself still holds deleted words: the retired word table, or the deletion scrub it owes. A missing or unreadable
+ * file says no (the stop marker and the set-aside record are read on their own). */
+export function indexFileOwesDeletion(indexPath: string): boolean {
+  if (!entry(indexPath)?.isFile()) return false;
+  const db = openSqlite(indexPath, { readOnly: true, timeout: 0 });
+  try {
+    return Boolean(db.prepare(RETIRED_FTS_SQL).get()) ||
+      (Boolean(db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='index_meta'").get()) &&
+      Boolean(db.prepare("SELECT 1 FROM main.index_meta WHERE key IN ('delete_scrub_owed','delete_scrub_target')").get()));
+  } finally { db.close(); }
+}
+
+export const RESET_ASIDE_SUFFIX = "-resetaside";
+export interface ResetAside extends FileId { resetId: number; name: string; members?: Record<string, FileId>; proven?: true }
+
+export function writeResetAside(indexPath: string, record: ResetAside): void {
+  const path = `${indexPath}${RESET_ASIDE_SUFFIX}`, temp = `${path}.${randomUUID()}.tmp`, data = Buffer.from(JSON.stringify(record));
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    try {
+      if (writeSync(fd, data, 0, data.length, 0) !== data.length) throw new Error("RESET_ASIDE_SHORT_WRITE");
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameSync(temp, path);
+    syncDirectory(dirname(indexPath));
+  } finally { if (entry(temp)) unlinkSync(temp); }
+}
+
+/** The record, null when there is none; a record that cannot be read or does not name a set-aside copy of this index is "torn" (kept:
+ * nothing is removed on its word). */
+export function readResetAside(indexPath: string): ResetAside | null | "torn" {
+  let raw: string;
+  try {
+    const path = `${indexPath}${RESET_ASIDE_SUFFIX}`, stat = entry(path);
+    if (!stat) return null;
+    if (!stat.isFile() || stat.size > 4096) return "torn";
+    raw = readFileSync(path, "utf8");
+  } catch { return "torn"; }
+  try {
+    const value = JSON.parse(raw) as { resetId?: unknown; name?: unknown; dev?: unknown; ino?: unknown; members?: Record<string, { dev?: unknown; ino?: unknown } | null>; proven?: unknown };
+    const dev = idPart(value.dev), ino = idPart(value.ino);
+    const ok = Number.isSafeInteger(value.resetId) && typeof value.name === "string" && quarantinePattern(indexPath).test(value.name) && /\.corrupt-\d+$/.test(value.name)
+      && !/[\\/]/.test(value.name) && dev !== null && ino !== null;
+    const members: Record<string, FileId> = {};
+    for (const [suffix, id] of Object.entries(value.members ?? {})) {
+      const memberDev = idPart(id?.dev), memberIno = idPart(id?.ino);
+      if (MOVED_SUFFIXES.includes(suffix) && memberDev !== null && memberIno !== null) members[suffix] = { dev: memberDev, ino: memberIno };
+    }
+    return ok ? { resetId: value.resetId as number, name: value.name as string, dev: dev!, ino: ino!, members, ...value.proven === true ? { proven: true as const } : {} } : "torn";
+  } catch { return "torn"; }
+}
+
+function dropResetAside(indexPath: string): void {
+  try { unlinkSync(`${indexPath}${RESET_ASIDE_SUFFIX}`); } catch (error) { if ((error as { code?: unknown })?.code !== "ENOENT") throw error; }
+  syncDirectory(dirname(indexPath));
+}
+
+/** Settles the record (worker-controller.ts settleResetAside). `proof(resetId)`: "proven" when the rebuilt index of that reset is complete
+ * against the authoritative records, "open" while it may still be, "superseded" when that reset is no longer the last one (its rebuild
+ * can never be proven: the record is dropped and the copy stays H130). Order: proof written durably, then the copy's log members, then
+ * its main file, a directory fsync, then the record dropped. A stop anywhere before the record is dropped repeats the step at the next
+ * start (the proof is not taken again once written). The main file is removed only while it is the very file the reset moved (same
+ * device and inode, a regular file); otherwise nothing of it is removed and the record is dropped (H130). A member that is a link or a
+ * directory is left (and named by indexQuarantineNames). Answers what is left: "none" (no record), "kept" (record kept), "removed". */
+export function settleResetAside(indexPath: string, proof: (resetId: number) => "proven" | "open" | "superseded"): "none" | "kept" | "removed" {
+  const record = readResetAside(indexPath);
+  if (record === null) return "none";
+  if (record === "torn") return "kept";
+  if (!record.proven) {
+    const verdict = proof(record.resetId);
+    if (verdict === "superseded") { dropResetAside(indexPath); return "none"; }
+    if (verdict !== "proven") return "kept";
+    writeResetAside(indexPath, { ...record, proven: true });
+  } else {
+    // ASTRA r3 High 2: a proof found on disk may be one whose directory fsync failed: it is made durable now, before anything is removed
+    syncDirectory(dirname(indexPath));
+  }
+  const main = join(dirname(indexPath), record.name), stat = exactEntry(main);
+  if (stat && (!stat.isFile() || !sameId(stat, record))) { dropResetAside(indexPath); return "none"; }
+  for (const [suffix, id] of Object.entries(record.members ?? {})) {
+    const member = `${main}${suffix}`, memberStat = exactEntry(member);
+    if (memberStat?.isFile() && sameId(memberStat, id)) unlinkSync(member);
+  }
+  if (stat) unlinkSync(main);
+  syncDirectory(dirname(indexPath));
+  dropResetAside(indexPath);
+  return "removed";
 }

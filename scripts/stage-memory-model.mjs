@@ -29,8 +29,8 @@ export function bundleBytes(manifest) {
   return manifest.files.reduce((sum, file) => sum + file.bytes, 0);
 }
 
-async function download(manifest, file, destination, fetchImpl) {
-  const response = await fetchBuildInput(modelFileUrl(manifest, file), { sha256: file.sha256, bytes: file.bytes, fetchImpl });
+async function download(manifest, file, destination, options) {
+  const response = await fetchBuildInput(modelFileUrl(manifest, file), { sha256: file.sha256, bytes: file.bytes, ...options });
   if (!response.ok) throw new Error(`Model download failed for ${file.path}: HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   await mkdir(path.dirname(destination), { recursive: true });
@@ -43,7 +43,7 @@ async function download(manifest, file, destination, fetchImpl) {
  * Fill `cacheRoot/<revision>` with verified files, then copy them to
  * `outDirectory/<target>`. Throws on any size or hash mismatch.
  */
-export async function stageMemoryModel({ manifest, target, outDirectory, cacheRoot, fetchImpl = fetch }) {
+export async function stageMemoryModel({ manifest, target, outDirectory, cacheRoot, fetchImpl = fetch, sleep, log }) {
   if (!MODEL_BUNDLE_TARGETS.includes(target)) throw new Error(`Unsupported model bundle target: ${target}`);
   const destination = path.join(outDirectory, target);
   // The guarded delete: <out>/<target> is admitted only strictly inside the out directory, never a home or data directory.
@@ -57,7 +57,7 @@ export async function stageMemoryModel({ manifest, target, outDirectory, cacheRo
     const single = { files: [file] };
     if (!(await verifyModelDirectory(cache, single)).ok) {
       await rm(cached, { force: true });
-      await download(manifest, file, cached, fetchImpl);
+      await download(manifest, file, cached, { fetchImpl, sleep, log });
       const result = await verifyModelDirectory(cache, single);
       if (!result.ok) { await rm(cached, { force: true }); throw new Error(`Memory model verification failed: ${result.reason}`); }
     }

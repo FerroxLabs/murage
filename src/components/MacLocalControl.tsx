@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, Loader2, Shield } from "lucide-react";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
+import { t } from "@/lib/i18n";
+import { MAC_LOCAL_CONTROL_VERSION_TEXT, windowsLocalControlReason } from "@/lib/local-computer";
 
 export function MacLocalControl() {
   const { capabilities } = useDesktopCapabilities();
@@ -8,11 +10,13 @@ export function MacLocalControl() {
   const [awaitingGrant, setAwaitingGrant] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const retry = async () => {
+  // grant:false re-reads the permissions without asking macOS (the return from System Settings);
+  // only the owner's own click on Retry or Open System Settings asks.
+  const retry = async (options?: { grant?: boolean }) => {
     setPending(true);
     setError(null);
     try {
-      await window.muragebox?.localControl?.retry();
+      await window.muragebox?.localControl?.retry(options);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -24,6 +28,9 @@ export function MacLocalControl() {
     setError(null);
     setAwaitingGrant(true);
     try {
+      // The owner's click is the one place macOS is asked (launch never asks);
+      // it also lists Murage in System Settings before the panes open.
+      await window.muragebox?.localControl?.enable?.();
       await window.muragebox?.permOpenSettings?.("accessibility");
       await window.muragebox?.permOpenSettings?.("screen");
     } catch (reason) {
@@ -40,7 +47,7 @@ export function MacLocalControl() {
       if (document.visibilityState !== "visible") return;
       used = true;
       setAwaitingGrant(false);
-      void retry();
+      void retry({ grant: false });
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
@@ -51,7 +58,15 @@ export function MacLocalControl() {
   }, [awaitingGrant]);
 
   if (capabilities.host.platform !== "darwin") return null;
+  if (capabilities.localComputer.reasonCode === "macos-version-unsupported") {
+    return <p className="mt-4 text-sm text-ink-secondary">{MAC_LOCAL_CONTROL_VERSION_TEXT}</p>;
+  }
   if (capabilities.localComputer.available) return null;
+  if (capabilities.localComputer.reasonCode === "driver-stuck") {
+    const key = capabilities.localComputer.messageKey;
+    const message = key === "computer.localControl.attachDriverStuck" ? t(key) : windowsLocalControlReason("driver-stuck");
+    return <p className="mt-4 text-sm text-ink-secondary">{message}</p>;
+  }
 
   return (
     <section className="mt-4 rounded-xl border border-warning/25 bg-warning/10 p-4">

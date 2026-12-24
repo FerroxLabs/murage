@@ -3,6 +3,7 @@ import ts from "typescript";
 import vm from "node:vm";
 import { source, wiring } from "./decision-wiring/fixture.ts";
 import { isOwnerOrigin } from "./store.ts";
+import { decisionInitiator } from "./decision/initiator.ts";
 import { PendingTurnKeys } from "./fold-steps.ts";
 import { RoomPendingStop } from "./room-turn-timeout.ts";
 import { stopCloseConfirmed, type ProviderInstance } from "./contracts.ts";
@@ -38,7 +39,9 @@ function roomWiring(names: string[], globals: Record<string, unknown>) {
     if (!declarations.has(name)) throw new Error(`Missing room dispatch declaration: ${name}`);
     return declarations.get(name);
   }).join("\n");
-  const context = vm.createContext({ Map, Promise, ...globals });
+  // locals of runGroupMemberTurnDispatch the extracted declarations read, at a plain desktop room turn's values: no inherited sender,
+  // no Telegram run (telegramRoomRun, Projects), no stop note yet (roomStopNote, Projects); a fixture passes its own to override
+  const context = vm.createContext({ Map, Promise, roomSender: undefined, telegramRun: undefined, roomStopNote: undefined, ...globals });
   vm.runInContext(ts.transpileModule(`${body}\nglobalThis.result={${names.join(",")}};`, {
     compilerOptions: { target: ts.ScriptTarget.ES2023, module: ts.ModuleKind.None },
   }).outputText, context);
@@ -54,12 +57,15 @@ it.each([
   const request = { verb: "room_turn", fromKind: "owner", origin };
   const continuation = vi.fn(() => ({ k: "other-human" }));
   const result = roomWiring(["roomInitiator"], {
-    ...wiring(["decisionInitiator", "decisionRoomRequestInitiator"], { isOwnerOrigin }),
+    // index.ts:1354 imports decisionInitiator from decision/initiator.ts (39022cb46b); the room's own request helper is still in index.ts
+    ...wiring(["decisionRoomRequestInitiator"], { isOwnerOrigin }), decisionInitiator,
     isOwnerOrigin, latestRoomUserMessage: () => ({ origin: "desktop" }),
     decisionContinuationInitiator: continuation, decisionRoomRequest: request,
     roomLineageSource: { origin: sourceOrigin }, roomOwnerAudience: audience,
     continuationPrompt: undefined, continuationKind: "card", continuationCardId: undefined,
     memoryRedispatch: 0, hop: 0, threadId: "room", bot: { id: "member" }, internalGeneration: "generation", roomRoutineRun: undefined,
+    // the dispatch's retrySteer parameter (d9582218e8): a first attempt carries no prior steering
+    retrySteer: undefined,
   });
   expect(result.roomInitiator).toEqual(expected);
   expect(continuation).not.toHaveBeenCalled();
@@ -68,12 +74,18 @@ it.each([
 function stopFixture(observe = vi.fn(async (_thread: string, _turn: string) => ({ closeConfirmed: false })),
   adapter: { interruptTurn: ReturnType<typeof vi.fn<(thread: string, turn: string) => Promise<unknown>>>; awaitTurnTeardown: typeof observe } = { interruptTurn: vi.fn(async (_thread: string, _turn: string) => ({ closeConfirmed: false })), awaitTurnTeardown: observe },
   providerTurnId = "original-child") {
-  const complete = vi.fn(), patchGroup = vi.fn(), speaker = {};
+  // 49328f9ab2 (DESIGN-ROOMS-1026 R1): the thread's speaker record is the room claim the stop checks; group.busyBotId only mirrors it,
+  // set and cleared by GroupSpeakers itself (index.ts syncRoomBusyMirror), so this map clears the mirror the way the real one does
+  const complete = vi.fn(), patchGroup = vi.fn(), speaker = { botId: "member" };
+  const groupSpeakers = new (class extends Map<string, unknown> {
+    override delete(threadId: string) { const removed = super.delete(threadId); if (removed) patchGroup("group", { busyBotId: null }); return removed; }
+  })([["room", speaker]]);
   const pendingRoomStops = new Map();
   const ledger = wiring(["admitLedgerLease"], {
     bus: { admitNewTurn: () => ({}) }, database: () => ({}),
-    createLedgerLease: (_identity: unknown, deps: unknown) => deps,
-    admittedLedgerLeases: new Map(), ledgerCompletionSources: new WeakMap(), confirmedStopGenerations: new PendingTurnKeys(),
+    // a lease with no refusal never ends its teardown (ledger-refusal.ts:119); admitLedgerLease chains on it since c11 (index.ts:4134)
+    createLedgerLease: (_identity: unknown, deps: object) => Object.assign(deps, { teardownEnded: new Promise<boolean>(() => {}) }),
+    admittedLedgerLeases: new Map(), ledgerCompletionSources: new WeakMap(), confirmedStopGenerations: new PendingTurnKeys(), engineStopNoted: new Map<string, string>(),
     retireProviderTurn: vi.fn(), stopCloseConfirmed, ledgerProviderInstances: new WeakMap(),
   }).admitLedgerLease;
   const room = roomWiring([
@@ -81,7 +93,7 @@ function stopFixture(observe = vi.fn(async (_thread: string, _turn: string) => (
   ], {
     instance: { adapter }, threadId: "room", providerTurnId, bot: { id: "member" }, group: { id: "group" },
     internalGeneration: "generation", roomTurnLineage: {}, submissionBoundary: {}, admitLedgerLease: ledger,
-    RoomPendingStop, roomSpeaker: speaker, pendingRoomStops, roomStopRequests: new Map(), cancelRoomTurn: undefined, roomStopClosed: false, groupSpeakers: new Map([["room", speaker]]),
+    RoomPendingStop, roomSpeaker: speaker, pendingRoomStops, roomStopRequests: new Map(), cancelRoomTurn: undefined, roomStopClosed: false, groupSpeakers,
     store: { group: () => ({ busyBotId: "member" }), patchGroup, bot: () => ({ busy: false }) },
     projectTurnLeases: { complete, confirmClosed: vi.fn(), markStopRequested: vi.fn() }, releaseDeferredRoomClaim: vi.fn(),
     drainQueuedSends: vi.fn(), drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainTeamIncidents: vi.fn(),
@@ -118,7 +130,7 @@ it("room watchdog and ledger share one exact-child interrupt and in-flight close
   expect(await ledger).toBe(true);
   await vi.advanceTimersByTimeAsync(0);
   expect(f.complete).toHaveBeenCalledExactlyOnceWith("room", "original-child");
-  expect(f.patchGroup).toHaveBeenCalledExactlyOnceWith("group", { busyBotId: null, unread: true });
+  expect(f.patchGroup.mock.calls).toEqual([["group", { busyBotId: null }], ["group", { unread: true }]]);
   expect(f.pendingRoomStops.size).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -184,7 +196,7 @@ it("a repeat owner Stop re-issues the engine interrupt after the first receipt s
 
 // Each confirmed Stop must find the room already released (busy cleared once, claim and pending stop gone).
 const releasedWhenConfirmed = (f: ReturnType<typeof stopFixture>) => (result: unknown) => ({
-  result, released: f.patchGroup.mock.calls.length, completed: f.complete.mock.calls.length, pending: f.pendingRoomStops.size,
+  result, released: f.patchGroup.mock.calls.filter(([, patch]) => patch.busyBotId === null).length, completed: f.complete.mock.calls.length, pending: f.pendingRoomStops.size,
 });
 
 it("a confirmed retry releases the room through the pending stop; a third Stop sees it without a third interrupt", async () => {
@@ -197,7 +209,7 @@ it("a confirmed retry releases the room through the pending stop; a third Stop s
   await expect(f.stopRoomTurn().then(seen)).resolves.toEqual(confirmed);
   await expect(f.stopRoomTurn().then(seen)).resolves.toEqual(confirmed);
   expect(f.adapter.interruptTurn).toHaveBeenCalledTimes(2);
-  expect(f.patchGroup).toHaveBeenCalledExactlyOnceWith("group", { busyBotId: null, unread: true });
+  expect(f.patchGroup.mock.calls).toEqual([["group", { busyBotId: null }], ["group", { unread: true }]]);
   expect(f.complete).toHaveBeenCalledExactlyOnceWith("room", "original-child");
 });
 
@@ -215,7 +227,7 @@ it("concurrent Stops joining a retry share its confirmed result and its single r
   const confirmed = { result: { closeConfirmed: true }, released: 1, completed: 1, pending: 0 };
   await expect(Promise.all(joined)).resolves.toEqual([confirmed, confirmed, confirmed]);
   expect(f.adapter.interruptTurn).toHaveBeenCalledTimes(2);
-  expect(f.patchGroup).toHaveBeenCalledTimes(1);
+  expect(f.patchGroup.mock.calls).toEqual([["group", { busyBotId: null }], ["group", { unread: true }]]);
 });
 
 it("a repeat Stop never reports closeConfirmed before the room is released", async () => {
@@ -287,6 +299,8 @@ it.each([false, true])("generation cleanup deletes only its existing continuatio
     decisionSharedSaves: new Map(), completeDecisionGeneration: vi.fn(), cancelRequests: vi.fn(),
     decisionAuthorities: new Map(), decisionRequestTargets: new Map(), decisionQueuePorts: new Map(),
     decisionProvenance, readContinuation, deleteContinuation,
+    // index.ts:7194 production initial state: no library proposal service is set
+    libraryProposalService: undefined,
     database: () => handle, setBusy, BACKGROUND_BUSY_MS: 50,
   });
   await expect(releaseDecisionProvenance("room", "retired")).resolves.toBeUndefined();
@@ -338,13 +352,13 @@ it.skipIf(process.platform === "win32")("a room turn stopped before launch relea
       }
       expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("room", turnId);
       expect(f.complete).toHaveBeenCalledExactlyOnceWith("room", turnId);
-      expect(f.patchGroup).toHaveBeenCalledExactlyOnceWith("group", { busyBotId: null, unread: true });
+      expect(f.patchGroup.mock.calls).toEqual([["group", { busyBotId: null }], ["group", { unread: true }]]);
       expect(f.pendingRoomStops.size).toBe(0);
       // A second Stop reads the confirmed close; the room is not released again.
       await expect(f.observeRoomTurn(turnId)).resolves.toEqual({ closeConfirmed: true });
       expect(await adapter.interruptTurn("room", turnId)).toEqual({ closeConfirmed: true });
       expect(f.complete).toHaveBeenCalledTimes(1);
-      expect(f.patchGroup).toHaveBeenCalledTimes(1);
+      expect(f.patchGroup.mock.calls).toEqual([["group", { busyBotId: null }], ["group", { unread: true }]]);
       writeFileSync(probe.release, "answer");
       expect(existsSync(dump)).toBe(false);
     } finally { events.stop(); }
@@ -363,10 +377,11 @@ it.each([false, true])("ledger retry notification belongs only to a room rebuild
   boundary.acceptedBy(notified);
   const ledger = wiring(["admitLedgerLease"], {
     bus: { admitNewTurn: () => ({}) }, database: () => ({}),
-    createLedgerLease: (_identity: unknown, deps: unknown) => deps,
+    // a lease with no refusal never ends its teardown (ledger-refusal.ts:119); admitLedgerLease chains on it since c11 (index.ts:4134)
+    createLedgerLease: (_identity: unknown, deps: object) => Object.assign(deps, { teardownEnded: new Promise<boolean>(() => {}) }),
     admittedLedgerLeases: new Map(), ledgerCompletionSources: new WeakMap(), ledgerProviderInstances: new WeakMap(),
     internalTurnOwners: new Map(), refusedLeases: new Map(), revokeInternalGeneration: vi.fn(),
-    releasingEngineInput: () => false, confirmedStopGenerations: new PendingTurnKeys(),
+    releasingEngineInput: () => false, confirmedStopGenerations: new PendingTurnKeys(), engineStopNoted: new Map<string, string>(),
   }).admitLedgerLease;
   const instance = { instanceId: "instance", adapter: { capabilities: { fencedWrites: true } } };
   const lease = room ? roomWiring(["ledgerLease"], {
@@ -392,12 +407,14 @@ it.each([
   const settle = vi.fn(), resolved = vi.fn();
   const { finish } = roomWiring(["finish"], {
     done: false, spendGate: { endTurn: vi.fn() }, threadId: "room", ownerSend: {},
-    internalGeneration: "generation", isCancelled: () => cancelled, ownerSendOutcome: "completed", settleDirectAttempts: settle,
+    internalGeneration: "generation", isCancelled: () => cancelled, ownerSendOutcome: "completed",
+    // finish settles the pinned send through settleRoomSendAttempts(generation, outcome, thread) since q1025-settlecrash f6e535a5d3
+    settleRoomSendAttempts: settle,
     roomLedgerRefusalNotes: new Map(),
     roomStopRequests: new Map(), cancelRoomTurn: vi.fn(), pendingStop: undefined, pendingRoomStops: new Map(),
     unsub: vi.fn(), unregisterStall: vi.fn(), resolve: resolved,
   });
   finish(outcome); finish(outcome);
-  expect(settle.mock.calls).toEqual(expected ? [["generation", expected]] : []);
+  expect(settle.mock.calls).toEqual(expected ? [["generation", expected, "room"]] : []);
   expect(resolved).toHaveBeenCalledExactlyOnceWith(outcome);
 });

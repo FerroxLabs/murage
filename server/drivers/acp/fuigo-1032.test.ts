@@ -21,7 +21,7 @@ import type { ProviderDriver } from "../../contracts.ts";
 import { recordEvents } from "../../testing/events.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 import type { AcpConfig } from "./core.ts";
-import { FUIGO_AGENT_SPAWNS_OFF, FUIGO_COMPACTION_PINS, FUIGO_ENVRC_OFF, FUIGO_RETRY_PINS, FUIGO_TURN_PINS, FUIGO_UNSET_ENV, FUIGO_WITHHELD_PROVIDER_ENV, FuigoAgentDriver, scrubFuigoHandedEnv, withholdFuigoProviderEnv } from "./fuigo.ts";
+import { FUIGO_AGENT_SPAWNS_OFF, FUIGO_COMPACTION_PINS, FUIGO_ENVRC_OFF, FUIGO_RETRY_PINS, FUIGO_SESSION_SHARING_OFF, FUIGO_TELEMETRY_OFF, FUIGO_TURN_PINS, FUIGO_UNSET_ENV, FUIGO_WITHHELD_PROVIDER_ENV, FuigoAgentDriver, scrubFuigoHandedEnv, withholdFuigoProviderEnv } from "./fuigo.ts";
 
 // Names a provider switcher or a developer exports in the owner's shell; a Finder-launched Murage never had them.
 const SHELL_ONLY = {
@@ -36,10 +36,13 @@ const SHELL_ONLY = {
   FUIGO_WORKFLOWS: "1",
   FUIGO_SCHEDULER_BACKGROUND_LOOPS: "1",
   FUIGO_GOAL: "1",
+  FUIGO_IDLE_COMPACTION: "1",
   FUIGO_AGENT: "general-purpose",
   FUIGO_WORKSPACE_REWIND_GIT: "1",
   // a direnv user's shell: a non-zero timeout turns Fuigo 1.0.38's .envrc evaluation on
   FUIGO_ENVRC_TIMEOUT_SECS: "5",
+  // a shell that turns Fuigo's own telemetry on
+  FUIGO_TELEMETRY_ENABLED: "true",
 } as const;
 
 vi.mock("../../env-path.ts", async (original) => {
@@ -86,6 +89,40 @@ async function turn(options: { fullAuto?: boolean; environment?: Record<string, 
   } finally { recorder.stop(); await instance.dispose(); }
 }
 
+// H96 (cl-cloudimg1): what Murage sends the engine for plain answers. Each plain answer is exactly one session/prompt on the
+// fake engine (the append-only RPC log, which survives a respawn), and the engine carries all three H96 switches at 0,
+// so a real Fuigo makes no recap or title-refresh call of its own after the answer (real-engine witness:
+// fuigo-turn-summary-1026.test.ts, opt-in).
+async function plainAnswers(count: number): Promise<{ prompts: string[]; env: Record<string, string> }> {
+  const home = mkdtempSync(join(tmpdir(), "murage-fuigo-h96-"));
+  homes.push(home);
+  const dump = join(home, "spawn.json"), rpc = join(home, "rpc.jsonl");
+  const driver = FuigoAgentDriver as unknown as ProviderDriver<AcpConfig>;
+  const instance = await driver.create({ instanceId: "fuigo-h96", displayName: "Fuigo", enabled: true,
+    config: driver.decodeConfig({ cli, fullAuto: false }),
+    environment: { HOME: home, USERPROFILE: home, FAKE_ACP_MODE: "happy", FAKE_ACP_DUMP: dump, FAKE_ACP_RPC_FULL_LOG: rpc, FAKE_ACP_MCP_READY: "1",
+      FAKE_ACP_MODELS: "fixture-model", FUIGO_API_KEY: FLUX } });
+  const recorder = recordEvents(instance.adapter);
+  try {
+    for (let i = 1; i <= count; i++) {
+      const started = await instance.adapter.sendTurn({ threadId: "fh96", text: `plain question ${i}`, cwd: home });
+      await recorder.until((event) => event.type === "turn.completed" && event.turnId === started.turnId, 15000);
+    }
+    const calls = readFileSync(rpc, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { method?: string; params?: { prompt?: { text?: string }[] } });
+    const prompts = calls.filter((call) => call.method === "session/prompt").map((call) => (call.params?.prompt ?? []).map((part) => part.text ?? "").join(" "));
+    return { prompts, env: (JSON.parse(readFileSync(dump, "utf8")) as Spawned).env };
+  } finally { recorder.stop(); await instance.dispose(); }
+}
+
+describe("H96: one request per plain answer", () => {
+  it("three plain answers send exactly three prompts to the engine, and the engine runs with the three H96 switches at 0", async () => {
+    const { prompts, env } = await plainAnswers(3);
+    expect(prompts).toHaveLength(3);
+    prompts.forEach((text, i) => expect(text).toContain(`plain question ${i + 1}`));
+    expect([env.FUIGO_TURN_SUMMARY, env.FUIGO_TITLE_REFRESH, env.FUIGO_ACTIVE_AGENT_MESSAGES]).toEqual(["0", "0", "0"]);
+  }, 60000);
+});
+
 const modeOf = (argv: string[]) => argv[argv.indexOf("--permission-mode") + 1];
 
 describe("Fuigo 1.0.32: acceptEdits approves workspace edits, so Murage never passes it", () => {
@@ -123,6 +160,14 @@ describe("Fuigo subagents are off on every bot turn: a subagent definition canno
 
   it.each([
     ["Ask level", { fullAuto: false, enforced: { routeAsks: true as const, askLevel: true as const } }],
+    ["Full access", { fullAuto: true }],
+  ])("%s: a kept process makes no idle summary call (1.0.53 idle compaction), over the instance's and the shell's 1", async (_label, options) => {
+    const { env } = await turn({ ...options, environment: { FUIGO_IDLE_COMPACTION: "1" } });
+    expect(env.FUIGO_IDLE_COMPACTION).toBe("0");
+  }, 30000);
+
+  it.each([
+    ["Ask level", { fullAuto: false, enforced: { routeAsks: true as const, askLevel: true as const } }],
     ["Auto with Murage's stop line", { fullAuto: true, enforced: { stopLine: true as const } }],
     ["Full access", { fullAuto: true }],
   ])("%s: workflows, scheduler loops and goal runs pinned to 0, FUIGO_AGENT and FUIGO_WORKSPACE_REWIND_GIT never reach the engine", async (_label, options) => {
@@ -133,6 +178,42 @@ describe("Fuigo subagents are off on every bot turn: a subagent definition canno
     for (const name of FUIGO_UNSET_ENV) expect([name, env[name]]).toEqual([name, undefined]);
   }, 30000);
 
+  it.each([
+    ["Ask level", { fullAuto: false, enforced: { routeAsks: true as const, askLevel: true as const } }],
+    ["Full access", { fullAuto: true }],
+  ])("%s: H96 ADDITION 2 the engine's final env carries FUIGO_ACTIVE_AGENT_MESSAGES=0 over the instance's 1", async (_label, options) => {
+    const { env } = await turn({ ...options, environment: { FUIGO_ACTIVE_AGENT_MESSAGES: "1" } });
+    expect(env.FUIGO_ACTIVE_AGENT_MESSAGES).toBe("0");
+  }, 30000);
+
+  // H96 (MAIN 22:05Z): Fuigo 1.0.50's own title-refresh switch defaults to 0 next to the recap switch; its call could not be
+  // made to fire in a fixture (trigger not reproduced), so the row is the engine's final env. An owner's own value is kept.
+  it.each([
+    ["Ask level", { fullAuto: false, enforced: { routeAsks: true as const, askLevel: true as const } }],
+    ["Full access", { fullAuto: true }],
+  ])("%s: H96 the engine's final env carries FUIGO_TITLE_REFRESH=0 and FUIGO_TURN_SUMMARY=0 by default", async (_label, options) => {
+    const { env } = await turn(options);
+    expect([env.FUIGO_TITLE_REFRESH, env.FUIGO_TURN_SUMMARY]).toEqual(["0", "0"]);
+  }, 30000);
+
+  it("H96: an owner's own FUIGO_TITLE_REFRESH=1 on the engine is kept, the recap still defaults to 0", async () => {
+    const { env } = await turn({ fullAuto: true, environment: { FUIGO_TITLE_REFRESH: "1" } });
+    expect([env.FUIGO_TITLE_REFRESH, env.FUIGO_TURN_SUMMARY]).toEqual(["1", "0"]);
+  }, 30000);
+
+  it.each([
+    ["Ask level", { fullAuto: false, enforced: { routeAsks: true as const, askLevel: true as const } }],
+    ["Full access", { fullAuto: true }],
+  ])("%s: H132 the engine's final env carries FUIGO_IMAGE_GEN=0, FUIGO_IMAGE_EDIT=0 and FUIGO_VIDEO_GEN=0 by default", async (_label, options) => {
+    const { env } = await turn(options);
+    expect([env.FUIGO_IMAGE_GEN, env.FUIGO_IMAGE_EDIT, env.FUIGO_VIDEO_GEN]).toEqual(["0", "0", "0"]);
+  }, 30000);
+
+  it("H132: an owner's own FUIGO_IMAGE_GEN=1 on the engine is kept, the other two still default to 0", async () => {
+    const { env } = await turn({ fullAuto: true, environment: { FUIGO_IMAGE_GEN: "1" } });
+    expect([env.FUIGO_IMAGE_GEN, env.FUIGO_IMAGE_EDIT, env.FUIGO_VIDEO_GEN]).toEqual(["1", "0", "0"]);
+  }, 30000);
+
   it("the three spawn pins are exactly the ones Fuigo's maintainers named, each \"0\"", () => {
     expect(FUIGO_AGENT_SPAWNS_OFF).toEqual({ FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0" });
   });
@@ -140,16 +221,16 @@ describe("Fuigo subagents are off on every bot turn: a subagent definition canno
   it("strips FUIGO_AGENT and FUIGO_WORKSPACE_REWIND_GIT in any casing on Windows, from the child env and the handed map", () => {
     const env: Record<string, string | undefined> = { Fuigo_Agent: "general-purpose", fuigo_workspace_rewind_git: "1", FUIGO_AGENT: "", LANG: "C" };
     withholdFuigoProviderEnv(env, "win32");
-    expect(env).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS });
+    expect(env).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ACTIVE_AGENT_MESSAGES: "0", FUIGO_IDLE_COMPACTION: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_SESSION_SHARING_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF });
     const map: Record<string, string | undefined> = { FUIGO_AGENT: "general-purpose", FUIGO_WORKSPACE_REWIND_GIT: "1", LANG: "C" };
     scrubFuigoHandedEnv(map, {}, "linux");
-    expect(map).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS });
+    expect(map).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ACTIVE_AGENT_MESSAGES: "0", FUIGO_IDLE_COMPACTION: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_SESSION_SHARING_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF });
   });
 
   it("the handed shell map is pinned too", () => {
     const map: Record<string, string | undefined> = { fuigo_subagents: "1", Fuigo_Workflows: "1", fuigo_goal: "1", LANG: "C" };
     scrubFuigoHandedEnv(map, {}, "win32");
-    expect(map).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS });
+    expect(map).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ACTIVE_AGENT_MESSAGES: "0", FUIGO_IDLE_COMPACTION: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_SESSION_SHARING_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF });
   });
 });
 
@@ -198,13 +279,13 @@ describe("Fuigo 1.0.32: only the turn's own credential reaches the engine", () =
     const env: Record<string, string | undefined> = { Groq_Api_Key: "x", openrouter_api_key: "y", FUIGO_DISABLE_MODEL_REFRESH: "0", MURAGE_PROVIDER_API_KEY: "route", FUIGO_API_KEY: FLUX };
     for (const name of FUIGO_WITHHELD_PROVIDER_ENV) env[name] = "fake";
     withholdFuigoProviderEnv(env, "win32");
-    expect(env).toEqual({ FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, MURAGE_PROVIDER_API_KEY: "route", FUIGO_API_KEY: FLUX });
+    expect(env).toEqual({ FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ACTIVE_AGENT_MESSAGES: "0", FUIGO_IDLE_COMPACTION: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_SESSION_SHARING_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF, MURAGE_PROVIDER_API_KEY: "route", FUIGO_API_KEY: FLUX });
   });
 
   it("hands the engine exactly the Fuigo key the child env kept, never the shell's", () => {
     const map: Record<string, string | undefined> = { FUIGO_API_KEY: "shell-value", FUIGO_CODE_API_KEY: "shell-other", GROQ_API_KEY: "g", LANG: "C" };
     scrubFuigoHandedEnv(map, { FUIGO_API_KEY: FLUX }, "linux");
-    expect(map).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, FUIGO_API_KEY: FLUX, FUIGO_UNCHARGED_401_PARK: "0" });
+    expect(map).toEqual({ LANG: "C", FUIGO_ASK_USER_QUESTION_TIMEOUT_ENABLED: "false", FUIGO_DISABLE_MODEL_REFRESH: "1", FUIGO_SUBAGENTS: "0", FUIGO_WORKFLOWS: "0", FUIGO_SCHEDULER_BACKGROUND_LOOPS: "0", FUIGO_GOAL: "0", FUIGO_ACTIVE_AGENT_MESSAGES: "0", FUIGO_IDLE_COMPACTION: "0", FUIGO_ENVRC_TIMEOUT_SECS: "0", ...FUIGO_SESSION_SHARING_OFF, ...FUIGO_RETRY_PINS, ...FUIGO_COMPACTION_PINS, ...FUIGO_TELEMETRY_OFF, FUIGO_API_KEY: FLUX, FUIGO_UNCHARGED_401_PARK: "0" });
     const same: Record<string, string | undefined> = { FUIGO_API_KEY: FLUX };
     scrubFuigoHandedEnv(same, { FUIGO_API_KEY: FLUX }, "linux");
     expect(same.FUIGO_API_KEY).toBe(FLUX);
@@ -257,3 +338,15 @@ describe("Fuigo 1.0.38 never evaluates a folder's .envrc on a bot turn", () => {
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+describe("Fuigo 1.0.50: the engine's own telemetry and error reporting stay off on every bot turn", () => {
+  // No telemetry. 1.0.50 turns both off for any non-empty DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING and leaves them on
+  // for an empty one; the owner's shell above also exports FUIGO_TELEMETRY_ENABLED=true.
+  it.each([
+    ["Ask level", { fullAuto: false, enforced: { routeAsks: true as const, askLevel: true as const } }],
+    ["Full access", { fullAuto: true }],
+  ])("%s: the engine gets the off values over the shell's true and the instance's empty ones", async (_label, options) => {
+    const { env } = await turn({ ...options, environment: { DISABLE_TELEMETRY: "", DISABLE_ERROR_REPORTING: "", FUIGO_TELEMETRY_ENABLED: "1" } });
+    expect([env.FUIGO_TELEMETRY_ENABLED, env.DISABLE_TELEMETRY, env.DISABLE_ERROR_REPORTING]).toEqual(["false", "1", "1"]);
+  }, 30000);
+});

@@ -16,6 +16,8 @@ export function walTarget(id) {
   const clean = String(id).replace(/^file:\/\//, "").split("?")[0].replace(/\\/g, "/");
   // an older build's tree (W-COMPAT (4), compat-v2-oldbuild.test.ts) runs as it shipped: its anchors are not this build's
   if (clean.includes("/.memv2-compat-old")) return null;
+  // so do the frozen released sources of the downgrade/restore tests (scripts/prepare-historical-test-fixtures.mjs HISTORICAL_TEST_PINS)
+  if (/\/\.(?:v101|v102|vrel)-ref\//.test(clean)) return null;
   for (const key of Object.keys(EDITS)) if (clean.endsWith("/" + key)) return key;
   return null;
 }

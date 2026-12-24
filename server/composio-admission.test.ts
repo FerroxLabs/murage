@@ -103,7 +103,7 @@ describe("real server request producers", () => {
   });
 });
 
-function parentFixture(legacyBrokerUrl?: string, fluxBrokerUrl: string = base) {
+function parentFixture(legacyBrokerUrl?: string, fluxBrokerUrl: string = base, store?: ReturnType<typeof memoryAdmissionStore>) {
   let credentials: Record<string, unknown> = { fluxApiKey: "sk-flux-fixture-owner", fluxComposioBrokerToken: "a".repeat(64), composioBrokerToken: "b".repeat(64) };
   let authority!: ComposioLifecycle;
   let records: Parameters<NonNullable<Parameters<typeof createComposioLifecycle>[0]["store"]>["save"]>[0] = [];
@@ -112,38 +112,13 @@ function parentFixture(legacyBrokerUrl?: string, fluxBrokerUrl: string = base) {
     getConfiguration: () => ({ fluxBrokerUrl, legacyBrokerUrl, prepareLegacy: false }),
     getCredentials: () => credentials, saveCredentials: async next => { credentials = next; return true; },
     lifecycleTransport: (url, init) => globalThis.fetch(url, init), transport: host.transport,
-    now: Date.now, monotonic: Date.now, random: () => 1, store: { load: () => structuredClone(records), save: rows => { records = structuredClone(rows); } },
+    now: Date.now, monotonic: Date.now, random: () => 1, store: store ?? { load: () => structuredClone(records), save: rows => { records = structuredClone(rows); } },
   });
   owned.push(host, authority);
   connectComposioAuthority({ postMessage: message => { host.receive(message); } });
   return { host, authority };
 }
 describe("private-port authority", () => {
-  it.each(["desktop", "cloud"])("A7 %s parent-required readiness keeps all three eligible attempts", async mode => {
-    vi.stubEnv("MURAGE_DESKTOP_PARENT", mode === "desktop" ? "1" : "");
-    vi.stubEnv("MURAGE_CLOUD_ROLE", mode === "cloud" ? "home" : "");
-    let attempts = 0;
-    vi.mocked(globalThis.fetch).mockImplementation(async input => {
-      const path = new URL(String(input)).pathname;
-      hits.push({ path, method: "GET", at: Date.now() });
-      if (path === "/health" && ++attempts <= 2) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ETIMEDOUT", syscall: "connect" } });
-      return Response.json({ ready: true });
-    });
-    composio.resetManagedBrokerState();
-    parentFixture();
-    composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: null, fluxBrokerUrl: base, fluxAccess: { url: base, token: "a".repeat(64) }, legacyUntil: "" });
-    const done = composio.primeBrokerReadiness();
-    await vi.advanceTimersByTimeAsync(29_999);
-    expect(attempts).toBe(1); // MAIN RULING 1115-COMPOSIO-A7
-    expect(composioAdmissionStatus(`${base}/health`)).toMatchObject({ outcome: "held", attempted: false, retryAt: Date.now() + 1 }); // MAIN RULING 1115-COMPOSIO-A7
-    await vi.advanceTimersByTimeAsync(1);
-    expect(attempts).toBe(2); // MAIN RULING 1115-COMPOSIO-A7
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(attempts).toBe(2); // MAIN RULING 1115-COMPOSIO-A7
-    await vi.advanceTimersByTimeAsync(1); await done;
-    expect(attempts).toBe(3); // MAIN RULING 1115-COMPOSIO-A7
-    expect(composio.connectorAccess({ cfg: config, botComposio: true, installedFromPackage: false, engineMountsConnectors: false, mounted: false })).toBe("engine"); // MAIN RULING 1115-COMPOSIO-A7: the third answer made the broker ready.
-  });
   it("A7 parent-required not-sent tool retries keep all three eligible attempts", async () => {
     parentFixture();
     let attempts = 0;
@@ -388,7 +363,7 @@ describe("cloud producer admission matrix", () => {
 
 describe("public server producer admission matrix", () => {
   it.each([
-    "S01 readiness", "S02 scheduled health", "S03 catalog", "S03 search", "S03 page", "S04 allowance", "S05 status",
+    "S02 scheduled health", "S03 catalog", "S03 search", "S03 page", "S04 allowance", "S05 status",
     "S06 inventory", "S07 cold list", "S08 search", "S08 schema", "S08 session", "S08 initialize", "S08 initialized notice", "S08 action",
     "S10 authorization", "S10 reconnect", "S10 disconnect", "S10 account removal", "S11 alias authorization",
   ])("%s enters the shared authority", async name => {
@@ -399,8 +374,7 @@ describe("public server producer admission matrix", () => {
     await composio.brokerRequest(config, "/v1/me");
     expect(hits).toHaveLength(1);
     let polls = 0;
-    const run = () => name === "S01 readiness" ? composio.primeBrokerReadiness()
-      : name === "S02 scheduled health" ? composio.runConnectorHealthPass(config, () => ["fixture"])
+    const run = () => name === "S02 scheduled health" ? composio.runConnectorHealthPass(config, () => ["fixture"])
       : name === "S03 catalog" ? composio.listToolkits(config, { force: true })
       : name === "S03 search" ? catalog.searchCatalog(composio.catalogBackend(config), "fixture")
       : name === "S03 page" ? catalog.catalogPage(composio.catalogBackend(config), { cursor: "s:d500" })
@@ -465,7 +439,7 @@ describe("public server producer admission matrix", () => {
     });
     const dispatched=await run();
     expect(hits.slice(1), 'the same producer must dispatch successfully when the hold ends').not.toHaveLength(0);
-    const destination=name==='S01 readiness'?'/health':name==='S02 scheduled health'||name==='S06 inventory'?'/v1/connectors/connected'
+    const destination=name==='S02 scheduled health'||name==='S06 inventory'?'/v1/connectors/connected'
       :name.startsWith('S03')?'/v1/catalog':name==='S04 allowance'?'/v1/me':name==='S05 status'?'/v1/connectors'
       :name.startsWith('S07')||name.startsWith('S08')?'/v1/mcp':name==='S10 disconnect'?'/v1/connectors/fixture'
       :name==='S10 account removal'?'/v1/connectors/fixture/accounts/fixture-account':'/v1/connectors/fixture/authorize';
@@ -614,27 +588,14 @@ it("S11 replacement retirement re-admits after the new inventory reply", async (
   expect(composio.connectorPanelFields(config, true).admission.outcome).toBe("held");
 });
 
-it.each([0, 1])("S01 pending inventory refusal blocks readiness retry leg %s", async retry => {
-  let entered!: () => void, release!: (response: Response) => void;
-  const pending = new Promise<void>(resolve => { entered = resolve; });
-  let health = 0;
-  vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
-    const path = new URL(String(url)).pathname;
-    if (path === "/v1/connectors/connected") { entered(); return new Promise<Response>(resolve => { release = resolve; }); }
-    health++;
-    throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("ETIMEDOUT"), { code: "ETIMEDOUT", syscall: "connect" }) });
-  }));
-  const inventory = composio.brokerRequest(config, "/v1/connectors/connected");
-  await pending;
-  composio.invalidateBrokerReadiness();
-  const probe = composio.primeBrokerReadiness();
-  await vi.advanceTimersByTimeAsync(retry === 0 ? 100 : 30_100);
-  expect(health).toBe(retry + 1);
-  release(Response.json({}, { status: 429, headers: { "retry-after": "7200" } }));
-  await inventory;
-  await vi.advanceTimersByTimeAsync(retry === 0 ? 29_900 : 59_900);
-  expect(health).toBe(retry + 1);
-  await probe;
+it("q1025-cut9: our own admission hold is not a FluxRouter call that failed", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({}, { status: 503, headers: { "retry-after": "7200" } })));
+  await composio.brokerRequest(config, "/v1/me"); // a real 503: the shared hold opens and FluxRouter is marked down
+  vi.setSystemTime(Date.now() + 20_001); // the mark has expired; the two-hour hold has not
+  expect(composio.connectionBroker(config)).toBe("flux");
+  const held = await composio.brokerRequest(config, "/v1/catalog"); // answered by the hold itself, nothing sent
+  expect(held.headers.get("x-connected-apps-admission")).toBe("held");
+  expect(composio.connectionBroker(config)).toBe("flux");
 });
 
 it("S06 zero-delay refresh re-admits after a cached panel answer", async () => {
@@ -656,31 +617,6 @@ it("S06 zero-delay refresh re-admits after a cached panel answer", async () => {
   vi.setSystemTime(Date.now() + 7200_000);
   await composio.connectedInventory(config, { force: true, fresh: true });
   expect(inventories).toBe(2);
-});
-
-it("S02 scheduled inventory refresh re-admits after the readiness reply", async () => {
-  let entered!: () => void, release!: () => void;
-  const paused = new Promise<void>(resolve => { entered = resolve; });
-  const resume = new Promise<void>(resolve => { release = resolve; });
-  let inventories = 0;
-  vi.stubGlobal("fetch", vi.fn(async (url: string | URL | Request) => {
-    const path = new URL(String(url)).pathname;
-    if (path === "/health") {
-      const response = Response.json({ ready: true });
-      const json = response.json.bind(response);
-      Object.defineProperty(response, "json", { value: async () => { entered(); await resume; return json(); } });
-      return response;
-    }
-    if (path === "/v1/me") return Response.json({}, { status: 429, headers: { "retry-after": "7200" } });
-    inventories++; return Response.json({ services: {} });
-  }));
-  composio.invalidateBrokerReadiness();
-  const pass = composio.runConnectorHealthPass(config, () => ["fixture"]).catch(error => error);
-  await paused;
-  await composioFetch(`${base}/v1/me`);
-  release(); await pass;
-  expect(inventories).toBe(0);
-  expect(composio.connectorPanelFields(config, true).admission.outcome).toBe("held");
 });
 
 import { DEV_FLUX_TOKEN_FILE, devFluxTokenApplies } from "./flux-composio-dev-token.ts";
@@ -719,4 +655,54 @@ it.each(["throw-before", "commit-then-throw"])("T2 dev credential_commit_preserv
     expect(disk.fluxComposioBrokerToken).toBe(mode === "throw-before" ? previous : minted);
     expect(JSON.parse(disk.composioPendingRevocations).map((entry: { token: string }) => entry.token)).toEqual([unrelated, minted]);
   } finally { writer.mockRestore(); dev.resetDevFluxTokenState(); dev.clearDevFluxTokenDocument(); }
+});
+
+// q1025-cut9 r3 (MAIN-RULING :17733 item 4), the packaged app's child behind the private admission port: after FluxRouter's
+// own 503 the owner's calls go to the Worker, and a Worker call that went through never brings FluxRouter's hold back to the next one.
+it("child_claimed_worker_calls_after_a_fluxrouter_503_are_never_held_by_its_hold", async () => {
+  const legacy = "https://legacy.example.test";
+  parentFixture(legacy);
+  const sent: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    const parsed = new URL(String(url)); sent.push(`${parsed.origin}${parsed.pathname}`);
+    return parsed.origin === new URL(base).origin ? Response.json({}, { status: 503, headers: { "retry-after": "7200" } })
+      : Response.json({ jsonrpc: "2.0", id: 1, result: { content: [] } });
+  });
+  composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: { url: legacy, token: "b".repeat(64) },
+    fluxBrokerUrl: base, fluxAccess: { url: base, token: "a".repeat(64) }, legacyUntil: "", legacyClaim: { state: "claimed" } });
+  const call = (id: number) => composio.relayMcp(config, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "FIXTURE_ACTION", arguments: {} } } as never);
+  await call(1);
+  expect(sent).toEqual([`${base}/v1/mcp`]);
+  await call(2);
+  await call(3);
+  expect(sent).toEqual([`${base}/v1/mcp`, `${legacy}/v1/mcp`, `${legacy}/v1/mcp`]);
+});
+
+// q1025-cut9 r4 (ASTRA 53035bb3e0 :17866): after an app restart the parent reads FluxRouter's hold back from its store while
+// the child starts with no receipt and no failure mark; the owner's first call still reaches the Worker, not "unreachable".
+it("child_after_an_app_restart_a_persisted_fluxrouter_hold_sends_the_first_call_to_the_worker", async () => {
+  const legacy = "https://legacy.example.test";
+  const disk = memoryAdmissionStore();
+  const sent: string[] = [];
+  vi.mocked(fetch).mockImplementation(async (url) => {
+    const parsed = new URL(String(url)); sent.push(`${parsed.origin}${parsed.pathname}`);
+    return parsed.origin === new URL(base).origin ? Response.json({}, { status: 503, headers: { "retry-after": "7200" } })
+      : Response.json({ jsonrpc: "2.0", id: 2, result: { content: [] } });
+  });
+  const start = () => {
+    parentFixture(legacy, base, disk);
+    composio.applyManagedBrokerMessage({ type: "murage:managed-composio", access: { url: legacy, token: "b".repeat(64) },
+      fluxBrokerUrl: base, fluxAccess: { url: base, token: "a".repeat(64) }, legacyUntil: "", legacyClaim: { state: "claimed" } });
+  };
+  const call = (id: number) => composio.relayMcp(config, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "FIXTURE_ACTION", arguments: {} } } as never);
+  start();
+  await call(1);
+  expect(sent).toEqual([`${base}/v1/mcp`]);
+  expect(disk.load().length).toBeGreaterThan(0); // FluxRouter's hold is in the parent's store
+  for (const item of owned.splice(0)) item.dispose(); // the app quits
+  composio.resetManagedBrokerState();
+  start();
+  const reply = await call(2);
+  expect(sent).toEqual([`${base}/v1/mcp`, `${legacy}/v1/mcp`]);
+  expect(JSON.parse(new TextDecoder().decode(reply.bytes))).toEqual({ jsonrpc: "2.0", id: 2, result: { content: [] } });
 });

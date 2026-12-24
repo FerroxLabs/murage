@@ -195,6 +195,12 @@ function Invoke-LinuxLegacyLauncherCleanup {
   & ([scriptblock]::Create($core))
 }
 
+# The G-WINBOX sampler source is reviewed and scanned as C#; only this owner file compiles it.
+function Initialize-WindowSampler {
+  if('WinboxSampler' -as [type]){return}
+  Add-Type -Path (Join-Path $PSScriptRoot 'winbox-sampler.cs') -ReferencedAssemblies System,System.Core,System.Management,System.Web.Extensions
+}
+
 function Initialize-ConsoleObserver {
 if ('MurageConsoleObserver' -as [type]) { return }
 Add-Type -TypeDefinition @'

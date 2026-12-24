@@ -350,3 +350,76 @@ test("H4 (Astra H3 #7, reachable with Flux off) 0109 never drops a PENDING recei
   assert.equal(settled.debtMicrocents, 10_000_000);
   assert.equal(settled.pendingReceipt, null);
 });
+
+// MC63 Cloud CP owns the replay schema. MC63 Cloud Identity owns the held grant continuation.
+const migration0158 = sql(new URL("0158_home_event_keys.sql", dir));
+const installedFence = files.find(file => /_home_event_replay_fence\.sql$/.test(file));
+const replayFence = installedFence ? sql(new URL(installedFence, dir)) : `
+  ALTER TABLE home_event_keys RENAME TO home_event_replay_keys;
+  CREATE TABLE home_event_prune_mark (id INTEGER PRIMARY KEY CHECK (id = 1), pruned_through INTEGER NOT NULL);
+  UPDATE home_event_replay_keys SET first_seen = at - 86400000 WHERE at - 86400000 > first_seen;
+`;
+const fenceAt = 1_800_864_000_000;
+const fenceSeed = `${migration0158}
+  INSERT INTO home_event_keys VALUES ('fixture-home','restore.aborted',${fenceAt},1,1800000000000);
+  CREATE INDEX fixture_key_index ON home_event_keys(first_seen);`;
+
+for (const legacy of [0, 1]) test(`F16.${legacy} an old prepared statement cannot read renamed replay keys`, () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(fenceSeed);
+    db.exec(`PRAGMA legacy_alter_table=${legacy}`);
+    const held = db.prepare("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM home_event_keys WHERE at = ?)");
+    assert.deepEqual(held.all(fenceAt), []);
+    db.exec(`BEGIN; ${replayFence} COMMIT;`);
+    assert.throws(() => held.all(fenceAt), /no such table: home_event_keys/);
+    assert.deepEqual(rows(db, "SELECT type,name FROM sqlite_master WHERE name='home_event_keys'"), []);
+    assert.deepEqual(rows(db, "SELECT tbl_name FROM sqlite_master WHERE name='fixture_key_index'"), [{ tbl_name: "home_event_replay_keys" }]);
+    assert.deepEqual(rows(db, "SELECT at,first_seen FROM home_event_replay_keys"), [{ at: fenceAt, first_seen: fenceAt - 86_400_000 }]);
+  } finally {
+    db.close();
+  }
+});
+
+// Use the pinned Wrangler binary and its real local D1 transaction, with every file under a disposable directory.
+for (const cut of [1, 2]) test(`F17.${cut} Wrangler rolls back a fence migration interrupted after step ${cut}`, async t => {
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const { spawnSync } = await import("node:child_process");
+  const root = mkdtempSync(join(tmpdir(), "home-event-fence-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const migrations = join(root, "migrations");
+  mkdirSync(migrations);
+  const config = join(root, "wrangler.json");
+  writeFileSync(config, JSON.stringify({ name: "replay-fixture", compatibility_date: "2026-08-25", send_metrics: false,
+    d1_databases: [{ binding: "DB", database_name: "replay-fixture", database_id: "00000000-0000-0000-0000-000000000000", migrations_dir: migrations }] }));
+  const wrangler = fileURLToPath(new URL("../node_modules/wrangler/bin/wrangler.js", import.meta.url));
+  const cli = (verb, action, ...args) => spawnSync(process.execPath, [wrangler, "d1", verb, ...(action ? [action] : []), "DB",
+    "--local", "--config", config, "--persist-to", join(root, "state"), ...args], { encoding: "utf8", timeout: 120_000 });
+  const apply = () => cli("migrations", "apply");
+  function select(statement) {
+    const result = cli("execute", null, "--json", "--command", statement);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout).map(r => r.results);
+  }
+  writeFileSync(join(migrations, "0158_home_event_keys.sql"), fenceSeed);
+  const first = apply();
+  assert.equal(first.status, 0, first.stderr);
+  const snapshot = "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY name; SELECT * FROM home_event_keys; SELECT * FROM d1_migrations;";
+  const before = select(snapshot);
+  const statements = replayFence.split("\n").filter(line => !line.trim().startsWith("--")).join("\n").split(";").map(s => s.trim()).filter(Boolean);
+  const legacyName = "0164_replay_fixture.sql";
+  const migration = join(migrations, installedFence ?? legacyName);
+  writeFileSync(migration, [...statements.slice(0, cut), "SELECT json('broken')", ...statements.slice(cut)].join(";\n") + ";\n");
+  const failed = apply();
+  assert.notEqual(failed.status, 0, "the migration must refuse an invalid statement");
+  assert.match(failed.stdout + failed.stderr, /malformed JSON/);
+  assert.deepEqual(select(snapshot), before);
+  writeFileSync(migration, replayFence);
+  const healed = apply();
+  assert.equal(healed.status, 0, healed.stderr);
+  assert.deepEqual(select("SELECT name FROM sqlite_master WHERE name='home_event_keys'; SELECT first_seen FROM home_event_replay_keys; SELECT tbl_name FROM sqlite_master WHERE name='fixture_key_index'; SELECT name FROM d1_migrations ORDER BY name;"),
+    [[], [{ first_seen: fenceAt - 86_400_000 }], [{ tbl_name: "home_event_replay_keys" }], [{ name: "0158_home_event_keys.sql" }, { name: installedFence ?? legacyName }]]);
+});

@@ -40,7 +40,7 @@ beforeEach(() => {
   bindings = new EmailBindingService({ store, client, secrets, installId: "inst", now: () => clock, onStateChange: row => changes.push(row.state) });
   let n = 0;
   const producer = serviceQueueFixture(new Store(() => ({instanceId:"fixture",model:"fixture"})),{cancelAtEnd:true});
-  send = new EmailSendService({ authorityFor:producer.authorityFor, store, client, installId: "inst", now: () => clock, newId: () => `send-${++n}`, onRefusal: (code, botId, fields) => { if (botId) bindings.noteRefusal(botId, code, fields); } });
+  send = new EmailSendService({ botLevel: () => "auto" /* H34: a bot at Automatic */, authorityFor:producer.authorityFor, store, client, installId: "inst", now: () => clock, newId: () => `send-${++n}`, onRefusal: (code, botId, fields) => { if (botId) bindings.noteRefusal(botId, code, fields); } });
   producer.queue(send.approvalQueue());
   provenInsert(store, { botId: "b1", inboxId: INBOX, address: "juniper@murage.email", username: "juniper", displayName: "Juniper", emailKeyRef: "key_b1", fluxAccountId: null, state: "active", step: null, opId: null, opStartedAt: null, policy: "auto", failure: null, updatedAt: clock });
   store.addTrusted("b1", "jane@acme.test", "allow", "owner", clock);

@@ -1,0 +1,10 @@
+{
+  "ux.callscards.emergency.heading": "Emergency",
+  "ux.callscards.emergency.help": "An Emergency rule can ring during quiet hours and busy time.",
+  "ux.callscards.emergency.switch": "Emergency: {rule} can ring during quiet hours and busy time",
+  "ux.callscards.kind.timed": "A call at a time you set",
+  "ux.callscards.kind.watch": "A watch you set",
+  "ux.callscards.kind.webhook": "A trigger link you set",
+  "ux.callscards.kind.sender": "A message from someone you chose",
+  "ux.callscards.kind.turn_end": "When a task finishes"
+}

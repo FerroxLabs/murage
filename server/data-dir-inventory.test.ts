@@ -18,13 +18,58 @@
 //     features, with every file it creates at the root recorded as it
 //     happens (so a temp file that is renamed away still counts), then a
 //     real backup inventory of that folder. It sees names built at runtime.
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { describe, expect, it } from "vitest";
+import { BACKUP_RUNS_NAME } from "./cloud-home/backup-runs.ts";
 import { BROWSER_EXTENSION_FILES, classifyDataDirEntry, classifyDataDirEntryForBackup, DATA_DIR_ENTRIES, DATA_DIR_PATTERNS, DATA_DIR_RESTORABLE, isRestorableDataDirName } from "./data-dir-inventory.ts";
+import { withOfflineInstallation } from "./installation-database-snapshot.ts";
+import { inventoryFidelity } from "./installation-fidelity-snapshot.ts";
+import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
+import { backupFixture } from "./testing/backup-fixture.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
 import { scanDataDirWrites, unclassifiedStaticWrites } from "./testing/data-dir-guard.ts";
 
 const ROOT = join(import.meta.dirname, "..");
+
+it.each([
+  ["run/turn-home", false],
+  ["engine-compaction-marks.json", false],
+  ["skills-bulk/operation.json", false],
+  ["hosted-custody.jsonl", false],
+  ["skill-first-seen.db", false],
+  [BACKUP_RUNS_NAME, false],
+  ["mailbox-sealed-media/picture.png", false],
+  ["settings-journal.json", false],
+  ["no-limits-move.json", false],
+  ["remote-control.json", true],
+  ["chief-transfer.json", true],
+])("classifies %s in application-data backup coverage and recovery bytes", async (path, recover) => {
+  const { parent, data, db } = backupFixture();
+  try {
+    const [name, child] = path.split("/");
+    if (child) mkdirSync(join(data, name));
+    const contents = '{"epochBefore":1,"epochAfter":2}';
+    writeFileSync(join(data, path), contents);
+    await withOfflineInstallation(data, async installation => {
+      const stage = await stageInstallationStateWhileOwned(installation, parent);
+      const inventory = await inventoryFidelity(installation, stage, { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" });
+      expect({
+        recovered: stage.manifest.files.some(file => file.path === path) ? await text(stage.openFile(path)) : null,
+        skipped: stage.manifest.skipped?.some(item => item.path === name) ?? false,
+        coverage: inventory.coverage.components.find(item => item.path === name),
+      }).toEqual({
+        recovered: recover ? contents : null,
+        skipped: false,
+        coverage: { path: name, status: recover ? "included" : "excluded", reason: expect.stringContaining(recover ? "Application data preserved" : "Outside application-data capture") },
+      });
+    });
+  } finally {
+    db.close();
+    removeTempDirSync(parent);
+  }
+});
 
 it("T-BACKUP excludes Signal credentials like WhatsApp and retains channel receipt history", () => {
   const credentials = classifyDataDirEntry("whatsapp");
@@ -81,13 +126,20 @@ it("classifies the restore alert marker without changing its existing backup beh
 
 /** A scan hit that is not the Murage data folder: file -> joined name -> why. */
 const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
+  "server/memory/open-set-aside.ts": { "<<name>>": "the rescue copy READS each existing top-level name (readdirSync) to copy it into the sibling <data>-rescue-<ts> folder; it writes no new name inside the data folder except memory-rescue.json (classified)" },
   "server/settle-copy.ts": { "<<name>>": "deletes only the fixed SEARCH_FILES family (search.db, search.db-wal, search.db-shm), all explicitly excluded; T-INVENTORY and per-family M16 tests cover each name" },
   "server/memory/upgrade-copies.ts": { "<<name>>": "only the fixed UPGRADE_COPY_NAMES (messages.pre-memory-v2/v3/v4.db, all classified) and their -wal/-shm/-journal (q1022-disk)" },
   "server/data-roots.ts": { "<<name>>": "RootName is workspaces or providers, both classified top-level roots" },
-  "server/cloud-home/home-volume-spec.ts": { "<<name>>": "Fixed root volume layout under /data (moved here from supervisor.ts for the root launcher); the application DATA_DIR is /data/home, not this volume root" },
+  "server/cloud-home/home-volume-spec.ts": {
+    "<<name>>": "The root launcher creates the fixed volume layout under /data. The application DATA_DIR is /data/home.",
+    ".murage-reset": "The launcher creates /data/.murage-reset beside /data/home for private Reset staging.",
+  },
   "server/setup-backup.ts": { "<<SETUP_BACKUP_FILE_NAME>>": "setup-backup.json (classified), the name shared/setup-backup-record.mjs exports" },
   "server/drivers/claude.ts": { "<<CLAUDE_SIGNIN_ANSWERS_FILE>>": "claude-signin-answers.json (classified): the sign-in card's remembered answers, the name drivers/claude-signin-answers.ts exports" },
   "server/user-chrome.ts": { DevToolsActivePort: "Chrome's own user-data folder, read only" },
+  "server/backup-run-child.ts": { "<<rel>>": "the backup walk READS every existing name under the data folder (readdirSync/lstatSync) to archive it; it writes nothing there", "<<r>>": "the same walk: rel/name of an existing entry, read only", "<<name>>": "the same walk, and the job folder the owner chose for the archive (not the data folder)" },
+  "server/memory/session-collector-matrix.ts": { "<<name>>": "test harness: restores the bytes of names it read from the test data folder a moment earlier (messages.db and its side files); never a production path" },
+  "server/session-proof-world.ts": { "recall-view-lost": "test harness: an empty flag file holdRecall puts in the fixture's own temporary data folder and removes again; only tests import this file and the server build leaves it out, so it is never a production path" },
   "server/env-path.ts": { shims: "mise's own data folder (MISE_DATA_DIR), read for PATH only" },
   "server/engine-plan-acp.ts": {
     projects: "another engine's history folder (Qwen, Cursor)",
@@ -95,19 +147,31 @@ const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
     "<<name>>": "another engine's history folder",
   },
   "server/memory/settings.ts": { "<<part>>": "path parts inside DATA_DIR/memory-model, checked by memoryModelPath" },
+  "server/project-work-profile.ts": { "removed-work-folders": "nonexistent paths preserve removed work folder slots on old cards, never written" },
   "server/project-migration.ts": { "<<name>>": "deletes only project-rows-before-prune-*.db.partial and its side files, and side files beside a final copy (all classified), matched by name before removal" },
   "server/installation-app-schema-downgrade.ts": { "<<LEGACY_DELEGATIONS_FILE>>": "delegations.json (classified): the 1.0.1 queue file the downgrade writes back" },
-  "server/index.ts": { "<<relative>>": "relative paths inside DATA_DIR/workspaces" },
+  "server/index.ts": { "<<relative>>": "relative paths inside DATA_DIR/workspaces", "<<BACKUP_RUNS_NAME>>": "Cloud-published backup-runs.json, covered by the application-data backup test above" },
   "electron/composio-admission-store.mjs": { "<<ADMISSION_FILE>>": "composio-admission.json (classified, owner-file): COMPOSIO_ADMISSION_FILE from electron/composio-release-config.mjs, pinned by the constant-resolution test below" },
   "electron/memory-upgrade-status.mjs": { "<<name>>": "deletes only memory-upgrade-status.json and its memory-upgrade-status.json.<pid>.tmp (both classified), matched by name before removal" },
+  "server/memory/forget-one.ts": { "<<name>>": "the Forget answer READS (readdirSync) which set-aside copies exist to list them to the owner: memcore.db.corrupt-*, messages.pre-memory-v2/v3/v4.db and memory-index.db.corrupt-* (all classified); it writes no name" },
   "server/memory/selfheal-1021.ts": { "<<MEMORY_REPAIRS_FILE>>": "memory-repairs.json (classified): MEMORY_REPAIRS_FILE from memory/keepall-unwedge.ts, the repairs note this repair reads and writes" },
   "server/database.ts": { "<<UPGRADE_COUNTS_FILE>>": "memory-upgrade-counts.json (classified): the upgrade screen's cached counts", "<<MEMORY_PRE_V2_SNAPSHOT>>": "messages.pre-memory-v2.db, from memory/schema.ts", "<<MEMORY_PRE_V4_SNAPSHOT>>": "messages.pre-memory-v4.db, from memory/schema.ts", "<<MEMORY_PRE_V3_SNAPSHOT>>": "messages.pre-memory-v3.db, from memory/schema.ts" },
 };
 
 describe("every top-level name Murage writes is classified for backup", () => {
+  it("keeps Reset staging at the volume root outside application backups", () => {
+    const file = "server/cloud-home/home-volume-spec.ts";
+    const hits = scanDataDirWrites([join(ROOT, file)]).filter(hit => hit.name === ".murage-reset");
+    expect(hits).toEqual([{ file, name: ".murage-reset" }]);
+    expect(unclassifiedStaticWrites(hits, NOT_THE_DATA_FOLDER)).toEqual([]);
+    expect(readFileSync(join(ROOT, "deploy/cloud-home/backup-excludes.txt"), "utf8").split(/\r?\n/)).toContain("/data/.murage-reset");
+    expect(isRestorableDataDirName(".murage-reset")).toBe(false);
+  });
+
   it("static scan: every name joined under the data folder in source", () => {
     const stale: string[] = [];
     const hits = scanDataDirWrites();
+    expect(hits.filter(hit => hit.file === "server/project-work-profile.ts" && hit.name === "removed-work-folders")).toHaveLength(2);
     const unknown = unclassifiedStaticWrites(hits, NOT_THE_DATA_FOLDER);
     for (const [file, names] of Object.entries(NOT_THE_DATA_FOLDER)) for (const name of Object.keys(names)) {
       if (!hits.some(hit => hit.file === file && hit.name === name)) stale.push(`${file}: ${name}`);
@@ -137,6 +201,8 @@ describe("every top-level name Murage writes is classified for backup", () => {
       // electron/cloud-home-store.mjs: sealed Cloud home records and the pending connect, in <userData>/cloud-homes
       // (electron/main.mjs), not the data folder.
       target: null, pendingFile: null,
+      // electron/cua-windows-runtime.cjs: the Cua connection descriptor, <userData>/cua-connection.json, not the data folder.
+      descriptorPath: null,
     };
     const main = readFileSync(join(ROOT, "electron", "main.mjs"), "utf8");
     const durable = readFileSync(join(ROOT, "electron", "durable-write.mjs"), "utf8");
@@ -237,6 +303,7 @@ describe("every top-level name Murage writes is classified for backup", () => {
     const list = cpp.match(/bool selected\(const std::wstring& name\) \{\s*static const std::array names = \{([^}]*)\}/)?.[1];
     expect(list).toBeDefined();
     const names = [...list!.matchAll(/L"([^"]+)"/g)].map(match => match[1]);
+    expect(names).toEqual(expect.arrayContaining(["chief-transfer.json", "remote-control.json"]));
     expect(DATA_DIR_RESTORABLE.filter(name => !names.includes(name))).toEqual([]);
   });
 });
@@ -280,7 +347,9 @@ describe("the health metadata root (1.0.9 Sentinel)", () => {
   it("the unknown-name rule and every refused row are unchanged", () => {
     expect(classifyDataDirEntryForBackup("some-new-folder")).toMatchObject({ backup: "excluded", skip: "unrecognised", why: expect.stringMatching(/^Not recognised by Murage/) });
     const refused = Object.entries(DATA_DIR_ENTRIES).filter(([, entry]) => entry.backup === "refused").map(([name, entry]) => [name, entry.code]);
-    expect(refused).toEqual([["vm-home", "VM_WORKSPACE_BACKUP_UNSUPPORTED"], ["vm-homes", "VM_WORKSPACE_BACKUP_UNSUPPORTED"], [".package-import-transaction", "BACKUP_UNCLASSIFIED_COMPONENT"]]);
+    // CHANGED EXPECTATION (1.0.24 q1024-s-data): vm-home and vm-homes are left out and listed, no longer refused
+    expect(refused).toEqual([[".package-import-transaction", "BACKUP_UNCLASSIFIED_COMPONENT"]]);
+    for (const name of ["vm-home", "vm-homes"]) expect(DATA_DIR_ENTRIES[name], name).toMatchObject({ backup: "excluded" });
   });
 });
 

@@ -19,8 +19,9 @@ describe("project routine row delivery", () => {
     const input = { groupId: "g", threadId: "room", memberIds: ["lead"], runId: "run", botId: "lead", name: "Daily check", prompt: "Check it", now: 3 };
     expect(recordProjectRoutine(db, input)).toMatchObject({ created: true });
     expect(recordProjectRoutine(db, input)).toMatchObject({ created: false });
-    expect(db.prepare("SELECT verb, from_kind, origin, admission_key, state FROM room_requests").get()).toMatchObject({ verb: "routine", from_kind: "routine", origin: "server", admission_key: "routine:run", state: "queued" });
-    expect(db.prepare("SELECT COUNT(*) AS n FROM project_work_items").get()!.n).toBe(mode === "ongoing" ? 1 : 0);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM project_work_items").get()!.n).toBe(0);
+    expect(db.prepare("SELECT verb, from_kind, origin, admission_key, state, work_item_id, target_thread_id FROM room_requests").all())
+      .toEqual([{ verb: "routine", from_kind: "routine", origin: "server", admission_key: "routine:run", state: "queued", work_item_id: null, target_thread_id: "room" }]);
     expect(db.prepare("SELECT COUNT(*) AS n FROM project_activity WHERE kind='routine_run'").get()!.n).toBe(1);
     db.close();
   });

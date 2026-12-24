@@ -4,8 +4,10 @@
 // Messaging apps (SETTINGS-LOCKED-1019.md 3.12): where people can reach your bots. Eight cards in app order. Simple shows the
 // four apps (Telegram, Slack, Discord, WhatsApp); Advanced adds the private Slack and Discord app setup, the WhatsApp allowed
 // contacts and the WhatsApp groups. Each of those four is its own card: the app component keeps its one account and status
-// and sends the part to the card's slot (AdvancedHost), so no second store or routing rule exists. Messaging apps run on this
-// computer, so a phone or a paired browser sees a titled stub per card.
+// and sends the part to the card's slot (AdvancedHost), so no second store or routing rule exists. On this computer the apps run
+// here; in the paired Cloud window (murage-home:) they run on the Cloud home, so Telegram, Slack, Discord and WhatsApp are their
+// real cards there and save to the home (lib/channel-credentials.ts). A phone or a paired browser sees a titled stub per card,
+// and so does Signal in the Cloud window.
 import type { SettingsPageCard, SettingsPageProps } from "@/lib/settings-page-contract";
 import { sw } from "@/lib/settings-words";
 import type { SettingsMode } from "@/lib/settings-mode";
@@ -33,8 +35,10 @@ function SlotCard({ name, empty }: { name: string; empty?: string }) {
 }
 
 /** The cards of Messaging apps, in page order. */
-export function channelsCards({ desktop, mode, anchor }: Pick<SettingsPageProps, "desktop"> & { mode?: SettingsMode; anchor?: string | null }): SettingsPageCard[] {
-  const live = desktop === true;
+export function channelsCards({ desktop, cloud, mode, anchor }: Pick<SettingsPageProps, "desktop" | "cloud"> & { mode?: SettingsMode; anchor?: string | null }): SettingsPageCard[] {
+  // This computer's window, or the paired Cloud window: the cards save to the Cloud home there, never to this computer.
+  const live = desktop === true || cloud === true;
+  const signal = desktop === true && cloud !== true;
   return [
     { id: "channels.telegram", anchor: "telegram-settings-title", simple: true, render: () => (live ? <TelegramSettings mode={mode} /> : stub("telegram-settings-title")) },
     { id: "channels.slack", anchor: "slack-settings-title", simple: true, render: () => (live ? <SlackSettings mode={mode} arrivalAnchor={anchor} /> : stub("slack-settings-title")) },
@@ -42,14 +46,14 @@ export function channelsCards({ desktop, mode, anchor }: Pick<SettingsPageProps,
     { id: "channels.discord", anchor: "discord-settings-title", simple: true, render: () => (live ? <DiscordSettings mode={mode} arrivalAnchor={anchor} /> : stub("discord-settings-title")) },
     { id: "channels.discord-setup", anchor: "discord-app-setup-heading", simple: false, render: () => (live ? <SlotCard name="discord-setup" /> : stub("discord-app-setup-heading")) },
     { id: "channels.whatsapp", anchor: "whatsapp-settings-title", simple: true, render: () => (live ? <WhatsAppSettings mode={mode} arrivalAnchor={anchor} /> : stub("whatsapp-settings-title")) },
-    ...(signalSettingsEnabled ? [{ id: "channels.signal", anchor: "signal-settings-title", simple: true, render: () => (live ? <SignalSettings /> : stub("signal-settings-title")) }] : []),
+    ...(signalSettingsEnabled ? [{ id: "channels.signal", anchor: "signal-settings-title", simple: true, render: () => (signal ? <SignalSettings /> : stub("signal-settings-title")) }] : []),
     { id: "channels.allow-lists", anchor: "whatsapp-allow-heading", simple: false, render: () => (live ? <SlotCard name="allow-lists" empty={sw("settings.channels.allowEmpty")} /> : stub("whatsapp-allow-heading")) },
     { id: "channels.whatsapp-groups", anchor: "whatsapp-groups-heading", simple: false, render: () => (live ? <SlotCard name="whatsapp-groups" empty={sw("settings.channels.groupsEmpty")} /> : stub("whatsapp-groups-heading")) },
   ];
 }
 
-export function ChannelsPageBody({ mode, desktop, anchor }: Pick<SettingsPageProps, "mode" | "desktop" | "cloud"> & { anchor?: string | null }) {
-  return <AdvancedHost><PageCards cards={channelsCards({ desktop, mode, anchor })} mode={mode} /></AdvancedHost>;
+export function ChannelsPageBody({ mode, desktop, cloud, anchor }: Pick<SettingsPageProps, "mode" | "desktop" | "cloud"> & { anchor?: string | null }) {
+  return <AdvancedHost><PageCards cards={channelsCards({ desktop, cloud, mode, anchor })} mode={mode} /></AdvancedHost>;
 }
 
 export default function ChannelsPage(props: SettingsPageProps) {

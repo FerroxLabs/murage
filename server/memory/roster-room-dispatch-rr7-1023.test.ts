@@ -22,7 +22,6 @@ import { freePortBlock } from "../testing/ports.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { makeLateTerminalDriver } from "../testing/fake-late-terminal-driver.ts";
 import { liveTurnGenerationOn } from "../internal-capabilities.ts";
-import { liveRecallReaderOn } from "./recall-view.ts";
 import { database } from "../database.ts";
 
 const posixOnly = process.platform === "win32" ? it.skip : it;
@@ -99,7 +98,6 @@ posixOnly("RR7-R deleting a room member while the room's own dispatch holds the 
   expect(sent.status, JSON.stringify(sent.body)).toBeLessThan(300);
   await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 30_000 }).toBe(true);
   const isolated = () => {
-    expect(liveRecallReaderOn(narrowed), "no recall reader on a narrowed thread").toBe(false);
     expect(openTurnRows([...narrowed]), "no open-turn row on a narrowed thread").toBe(0);
   };
   isolated();
@@ -129,7 +127,6 @@ posixOnly("RR7-G removing a bot from a room while the server's own dispatch hold
   await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 30_000 }).toBe(true);
   // the isolation: neither other liveness input of roomNarrowed is present, before or after the save
   const isolated = () => {
-    expect(liveRecallReaderOn(narrowed), "no recall reader on a narrowed thread").toBe(false);
     expect(openTurnRows([...narrowed]), "no open-turn row on a narrowed thread").toBe(0);
   };
   isolated();

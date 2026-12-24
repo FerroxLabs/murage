@@ -29,7 +29,7 @@ const spend = (db: DatabaseSync, month: string) => { const row = db.prepare("SEL
 it("v10-v11-fresh-install: a new file is v11 with v3 settings and no ledger row", () => {
   const db = open();
   try {
-    expect(MEMORY_SCHEMA_VERSION).toBe(14);
+    expect(MEMORY_SCHEMA_VERSION).toBe(16); // the single-owner bump tripwire: 1.0.26 is v16 (ce93b7195d, MAIN-RULING :33312/:33779), exact, never >=
     expect(version(db)).toBe(MEMORY_SCHEMA_VERSION);
     expect(memoryLearningV3Schema.parse(settings(db))).toMatchObject({ version: 3, ceiling: DEFAULT_LEARNING_CEILING, reviewMode: false });
     expect(Number(db.prepare("SELECT count(*) AS n FROM memory_scope_bindings WHERE subject_id='learning-spend'").get()!.n)).toBe(0);

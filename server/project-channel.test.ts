@@ -136,6 +136,7 @@ describe("the wiring into a member's turn", () => {
     const bulletin = source.findIndex((line) => line.includes("roomBulletinLine("));
     expect(bulletin).toBeGreaterThan(-1);
     const nearby = source.slice(bulletin, bulletin + 10).join("\n");
-    expect(nearby).toContain("channelProjectSystemLine(group.channelProject)");
+    // the argument is the room's own project, withheld once a Forget is newer than it (project-forget.ts projectForgetCut)
+    expect(nearby).toContain("channelProjectSystemLine(group.channelProject && group.channelProject.startedAt > projectForgetCut(database()) ? group.channelProject : undefined)");
   });
 });

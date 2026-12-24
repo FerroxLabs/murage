@@ -79,6 +79,7 @@ export const OWNER_AUDIENCE_SURFACES = Object.freeze({
   "shared-load": { label: "Shared work", builtIn: "server/shared-bots-roster.ts" },
   "email-primer": { label: "Bot email tools line", builtIn: "server/capabilities-primer.ts" },
   "phone-primer": { label: "Bot phone calls line", builtIn: "server/capabilities-primer.ts" },
+  "asking-phone-primer": { label: "Asking phone line", builtIn: "server/capabilities-primer.ts" },
 } as const);
 export type OwnerAudienceSurface = keyof typeof OWNER_AUDIENCE_SURFACES;
 

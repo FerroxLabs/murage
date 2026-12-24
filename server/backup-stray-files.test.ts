@@ -9,9 +9,11 @@
 // key-bearing files, and no name rule can catch a copy saved as `myconfig.json` or `backup.tar`. So a
 // top-level name that is not an exact inventory row is never stored, under any name: left out, listed
 // with a true reason, never written back by a restore. Exact rows behave as before.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as encryption from "./installation-backup-encryption.ts";
 import { classifyDataDirEntry, classifyDataDirEntryForBackup, DATA_DIR_ENTRIES, DATA_DIR_PATTERNS } from "./data-dir-inventory.ts";
 import { withOfflineInstallation } from "./installation-database-snapshot.ts";
 import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.ts";
@@ -141,3 +143,64 @@ it("a present health metadata root is left out intentionally: capture completes,
     expect(existsSync(join(f.data, "health", "backup-status.json"))).toBe(true); // never deleted or touched
   } finally { f.db.close(); removeTempDirSync(f.parent); }
 });
+
+// 1.0.24 q1024-s-data (DEEPDIVE-data row 4): the container computer makes vm-home / vm-homes and nothing removes them. Both the stage
+// and the fidelity inventory refused the whole backup on them (VM_WORKSPACE_BACKUP_UNSUPPORTED), so every backup after its first use
+// failed. They are left out and listed like any excluded name: the encrypted backup completes, stores none of the workspace (its browser
+// credentials included), its restore writes none of it back, and the live folder stays as it is. The real encrypted backup and restore
+// run; only the age process is a pass-through (as gh50-backup-1024.test.ts), so no fixture tool is needed.
+it("a VM workspace (vm-home, vm-homes) is left out and listed: the encrypted backup completes and its restore writes none of it", async () => {
+  const f = backupFixture();
+  const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
+  const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
+  try {
+    const canary = "fake-browser-credential-canary";
+    for (const workspace of [join(f.data, "vm-home"), join(f.data, "vm-homes", "0123456789abcdef")]) {
+      mkdirSync(join(workspace, ".browser-profiles", "chromium"), { recursive: true });
+      writeFileSync(join(workspace, ".browser-profiles", "chromium", "Cookies"), canary);
+      writeFileSync(join(workspace, "user-document.txt"), "persistent user work");
+    }
+    const keys = { ageExecutable: "/nonexistent/age", identity: "AGE-SECRET-KEY-FIXTURE", recipient: "age1fixture" };
+    const archive = join(f.parent, "vm.age");
+    let refused: string | null = null;
+    const saved = await writeEncryptedInstallationBackup(f.data, archive, { ...keys, selection }).catch(error => { refused = String((error as { code?: unknown })?.code ?? error); return null; });
+    expect(refused).toBeNull();
+    const coverage = (saved as unknown as { coverage?: { components: Array<{ path: string; status: string; reason: string }> } }).coverage;
+    for (const name of ["vm-home", "vm-homes"]) expect(coverage?.components.find(item => item.path === name), name).toEqual({ path: name, status: "excluded", reason: DATA_DIR_ENTRIES[name]!.why });
+    const restored = join(f.parent, "restored");
+    await restoreEncryptedInstallationNew(restored, archive, saved!.sha256, keys);
+    expect(existsSync(join(restored, "bots.json"))).toBe(true);
+    for (const name of ["vm-home", "vm-homes"]) expect(existsSync(join(restored, name)), name).toBe(false);
+    for (const file of walk(restored)) expect(readFileSync(file).includes(canary), file).toBe(false);
+    expect(readFileSync(join(f.data, "vm-home", ".browser-profiles", "chromium", "Cookies"), "utf8")).toBe(canary);
+    expect(readFileSync(join(f.data, "vm-homes", "0123456789abcdef", "user-document.txt"), "utf8")).toBe("persistent user work");
+  } finally { encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
+}, 120_000);
+
+// 1.0.26 q1026-lastreds: P09 Export keeps project-exports/<project>.json, the path and this disk's device and inode numbers of the hidden
+// folder an unfinished export left in the owner's work folder. Before it had a row, every backup after one export listed it to the owner
+// as "not recognised by Murage". It is a record of this computer only: the backup leaves it out without listing it, a restore writes
+// none of it back, and the live record stays for the next export. Same pass-through age process as the VM workspace test above.
+it("a project export's unfinished-folder record is left out as local to this computer and never restored", async () => {
+  const f = backupFixture();
+  const encrypt = vi.spyOn(encryption, "encryptBackupStream").mockImplementation(async (_tool, _recipient, input, output) => { await pipeline(input, createWriteStream(output)); return undefined as never; });
+  const decrypt = vi.spyOn(encryption, "decryptBackupFile").mockImplementation(async (_tool, _identity, input, output) => { copyFileSync(input, output); return undefined as never; });
+  try {
+    const marker = "/fixture/work/.murage-export-record-canary";
+    mkdirSync(join(f.data, "project-exports"), { mode: 0o700 });
+    writeFileSync(join(f.data, "project-exports", "fixture-project.json"), JSON.stringify({ path: marker, dev: "64769", ino: "1234567" }));
+    const keys = { ageExecutable: "/nonexistent/age", identity: "AGE-SECRET-KEY-FIXTURE", recipient: "age1fixture" };
+    const archive = join(f.parent, "export.age");
+    const saved = await writeEncryptedInstallationBackup(f.data, archive, { ...keys, selection });
+    const listed = (saved as { skipped?: { items: Array<{ path: string; reason: string }> } }).skipped?.items ?? [];
+    expect(listed.map(item => item.path)).not.toContain("project-exports");
+    const coverage = (saved as unknown as { coverage?: { components: Array<{ path: string; status: string; reason: string }> } }).coverage;
+    expect(coverage?.components.find(item => item.path === "project-exports")).toEqual({ path: "project-exports", status: "excluded", reason: expect.stringContaining("local to this computer, not restored") });
+    const restored = join(f.parent, "restored");
+    await restoreEncryptedInstallationNew(restored, archive, saved.sha256, keys);
+    expect(existsSync(join(restored, "bots.json"))).toBe(true);
+    expect(existsSync(join(restored, "project-exports"))).toBe(false);
+    for (const file of walk(restored)) expect(readFileSync(file).includes(marker), file).toBe(false);
+    expect(JSON.parse(readFileSync(join(f.data, "project-exports", "fixture-project.json"), "utf8")).path).toBe(marker);
+  } finally { encrypt.mockRestore(); decrypt.mockRestore(); f.db.close(); removeTempDirSync(f.parent); }
+}, 120_000);

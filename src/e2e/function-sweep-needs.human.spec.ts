@@ -112,8 +112,8 @@ test("Search finds, a second Search with the same words reads again, and an empt
   await expect(rows(page)).toHaveCount(7);
 });
 
+// Keep the original suite title for comparison against the Train 11 receipt.
 test("KNOWN (not fixed here, the projection's search text): Search for the command a row shows finds nothing", async ({ page }) => {
-  test.fail(true, "search matches title, summary, status and the conversation name; an approval's command is only in the live card");
   await page.goto(fx.origin + "/__needs");
   await page.getByRole("searchbox", { name: "Search Inbox" }).fill("fly deploy");
   // the list before the answer still shows the row, so the check waits for the searched list to arrive and render
@@ -122,6 +122,31 @@ test("KNOWN (not fixed here, the projection's search text): Search for the comma
   await searched;
   await expect(row(page, "git push origin main")).toHaveCount(0);
   await expect(row(page, "fly deploy --app launch-site")).toHaveCount(1, { timeout: 4_000 });
+});
+
+test("Approve all after command search applies only the two reviewed matches", async ({ page }) => {
+  fx.card("orion-task", "deploy2", Date.now() - 1_000, {
+    requestId: "req-deploy2", title: "Approval needed", subtitle: "fly deploy --app docs-site",
+    options: ["Allow", "Deny"], tool: "Bash", lowRisk: true,
+  });
+  await page.goto(fx.origin + "/__needs");
+  await expect(rows(page)).toHaveCount(7);
+  const search = page.getByRole("searchbox", { name: "Search Inbox" });
+  await search.fill("fly deploy");
+  await search.press("Enter");
+  await expect(rows(page)).toHaveCount(2);
+  await expect(row(page, "fly deploy --app launch-site")).toHaveCount(1);
+  await expect(row(page, "fly deploy --app docs-site")).toHaveCount(1);
+  await page.locator("button[data-approve-all]").click();
+  const review = page.getByRole("group", { name: "Review 2 approvals", exact: true });
+  await expect(review).toBeVisible();
+  expect(fx.calls.filter(call => call.path === "/api/inbox/approve-all/apply")).toEqual([]);
+  await review.getByRole("button", { name: "Approve 2", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Approved 2." })).toBeVisible();
+  expect(fx.calls.filter(call => call.path === "/api/inbox/approve-all/apply").map(call => call.body.requestIds))
+    .toEqual([["req-deploy", "req-deploy2"]]);
+  const pending = fx.db.prepare("SELECT id FROM messages WHERE id IN ('push', 'fetch', 'delete') AND json_type(json,'$.card.answered') IS NULL ORDER BY id").all();
+  expect(pending).toEqual([{ id: "delete" }, { id: "fetch" }, { id: "push" }]);
 });
 
 test("bot chips filter the list and All brings it back", async ({ page }) => {
@@ -172,11 +197,17 @@ test("Approve and Deny on a collapsed row answer it and the counts follow", asyn
 // APPROVALS-SIMPLE-1018 redesigned Approve all on the desktop: the button names its count, there is no sheet, and the
 // five sheet items this sweep found (stale sheet, "Approve 0", a result line forever, an error after Cancel, a surface
 // read once) are gone or fixed. These two tests replace the sweep's sheet test and its KNOWN Refresh test.
+// Only the phone still has a separate caution before review.
+async function phoneApprovals(page: Page) {
+  await page.route("**/api/inbox/approve-all/surface", route => route.fulfill({ json: { show: true, app: "phone", cautionDismissed: false } }));
+}
+
 test("Approve all: the caution (Cancel, Don't show again, Got it), then the count it names, applied with no sheet, then one line", async ({ page }, testInfo) => {
+  await phoneApprovals(page);
   await page.goto(fx.origin + "/__needs");
   const all = page.locator("button[data-approve-all]");
   // three plain approvals; the scoped delete stays one at a time and says why
-  await expect(all).toHaveText("Approve all 3");
+  await expect(all).toHaveText("Approve 3 · 1 need a look");
   await expect(row(page, "rm -rf ~/Documents/old-drafts")).toContainText("one at a time: deletes something");
   await all.click();
   const caution = page.getByRole("group", { name: "Before you approve them all" });
@@ -187,6 +218,10 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
   await caution.getByRole("checkbox", { name: "Don't show this again" }).check();
   await caution.getByRole("button", { name: "Got it" }).click();
   expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/caution" && call.body.dismissed === true)).toBe(true);
+  const approve = page.getByRole("button", { name: "Approve 3", exact: true });
+  await expect(approve).toBeVisible();
+  expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);
+  await approve.click();
   await expect(page.getByRole("status").filter({ hasText: "Approved 3." })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("sweep-approve-all-result.png"), fullPage: true });
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -204,11 +239,24 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
 
 test("Refresh closes an open Approve all step when the rows were answered elsewhere (was KNOWN, Sean's repro)", async ({ page }) => {
   await page.goto(fx.origin + "/__needs");
-  await page.locator("button[data-approve-all]").click();
-  await expect(page.getByRole("group", { name: "Before you approve them all" })).toBeVisible();
+  const all = page.locator("button[data-approve-all]");
+  const review = page.getByRole("group", { name: "Review 3 approvals", exact: true });
+  await all.click();
+  await expect(review).toBeVisible();
+  await expect(page.getByRole("group", { name: "Before you approve them all" })).toHaveCount(0);
+  await expect(review).toContainText("Steps that pay, delete, read keys or message people keep their own button.");
+  await expect(review.getByRole("heading", { name: "Review 3 approvals" })).toBeFocused();
+  expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);
+  await review.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(review).toHaveCount(0);
+  await expect(all).toBeFocused();
+  expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);
+  await all.click();
+  await expect(review).toBeVisible();
   fx.answer("req-push"); fx.answer("req-deploy"); fx.answer("req-fetch");
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(tab(page, "Approvals")).toHaveText("Approvals (1)");
+  await expect(review).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator("button[data-approve-all]")).toHaveCount(0);
   expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);

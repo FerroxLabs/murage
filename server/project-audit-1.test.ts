@@ -7,7 +7,7 @@ import { initializeProjectTables, markProjectDerivedStale, prepareProjectTablesF
 import { channelToProjectRows } from "./project-settings.ts";
 import { applyGoalEnvelopeV2 } from "./project-envelope.ts";
 import { createProjectGoal, startProjectGoal, pauseProjectGoal, resumeProjectGoal } from "./project-goals.ts";
-import { applyCardRunDispatched, applyCardRunFailed, applyCardRunFinished, applyCardWaiting, createProjectCard, enqueueCardRun, reassignProjectCard } from "./project-cards.ts";
+import { applyCardRunDispatched, applyCardRunFailed, applyCardRunFinished, applyCardWaiting, createProjectCard, enqueueCardRun, moveProjectCard, reassignProjectCard } from "./project-cards.ts";
 import { insertRoomRequest, projectCardById, projectGoalById, roomRequestById } from "./project-records.ts";
 import { handleProjectRoute, handleProjectRouteWithInterrupt, type ProjectRouteInput } from "./project-routes.ts";
 
@@ -148,12 +148,19 @@ it("F8 replay cannot rewrite dependencies or create an identity alias cycle", ()
   expect(db.prepare("SELECT * FROM project_activity").all()).toEqual(activity);
   expect(projectCardById(db, a)!.dependsOn).toEqual([]);
 });
-it("F9 owner review-to-todo drag sends back and invalidates evidence", () => {
+it("F9 owner review-to-todo drag is retired, but a legacy send-back still invalidates evidence", () => {
   const { db, ctx, run, route } = fixture(); const input = run();
   applyCardRunFinished(db, { ...input, reviewApplies: true, now: 6 });
   db.prepare("UPDATE project_goals SET criteria=? WHERE id=?").run(JSON.stringify([{ id: "c", text: "Done", met: true, by: "owner", evidence: { kind: "message", ref: "m", workItemId: input.cardId, attempt: 1 } }]), ctx.goalId);
   const c = projectCardById(db, input.cardId)!;
-  expect(handleProjectRoute(db, route({ action: "move", expectedRevision: c.revision, toState: "todo" }, c.id))).toMatchObject({ status: 200, body: { card: { state: "todo", attempt: 2 } } });
+  const move = { expectedRevision: c.revision, toState: "todo" as const };
+  expect(handleProjectRoute(db, route({ action: "move", ...move }, c.id))).toEqual({
+    status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" },
+  });
+  expect(projectCardById(db, c.id)).toEqual(c);
+  expect(projectGoalById(db, ctx.goalId)!.criteria[0]!.met).toBe(true);
+  expect(db.prepare("SELECT attempt FROM room_requests WHERE work_item_id=? AND state='queued'").all(c.id)).toEqual([]);
+  expect(moveProjectCard(db, { ...move, cardId: c.id, actor: owner, now: 8 })).toMatchObject({ ok: true, card: { state: "todo", attempt: 2 } });
   expect(projectGoalById(db, ctx.goalId)!.criteria[0]!.met).toBe(false);
   expect(db.prepare("SELECT attempt FROM room_requests WHERE work_item_id=? AND state='queued'").get(c.id)!.attempt).toBe(2);
 });

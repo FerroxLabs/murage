@@ -12,6 +12,8 @@
 //                    live              the turn id of a held turn, while it is held.
 //                    release           written by the test: the named turn takes it and finishes (empty retains the legacy any-turn signal).
 //                    reply.txt         written by the test: the next turn to reply says this text (once; it is removed).
+//                    reply-pieces.json written by the test: a JSON array of texts; the next turn to reply says each as its own text item, the last
+//                                      one closing the turn (once; it is removed).
 //                    limit             written by the test: the next turn to START refuses at its usage limit before doing anything (once; it is removed).
 //                    refuse-steer      written by the test: the next steer is rejected and the held turn stays live (once; it is removed).
 //                    refuse-steer-idle written by the test: the next steer ends the held turn (as `release` does), waits for it to settle, then is rejected,
@@ -23,6 +25,12 @@
 //                    tools instance, before any phone call can mark the thread) a claude-shaped `in` frame calling a phone tool with args.
 //   tool-event.txt   written by the test (tools instances): the held turn, once released, first emits a started and a completed phoneJobs tool item
 //                    whose input and result are this text (it is removed), so the event log's phone-tool withholding can be read from disk.
+//   tool-event.json  written by the test (tools instances): {title, summary, error?}; the held turn, once released, first emits a started and a completed
+//                    plain engine tool item with that title and summary (it is removed), so the chat keeps a tool row of the test's words; with
+//                    `error` the item fails with that detail (the row's errorDetails).
+//                    question.json     written by the test (held turns): {questions}; the held turn asks it as an engine question (request.opened,
+//                                      requestType question) and waits, as a live engine question does; the answer is appended to answers.jsonl
+//                                      and the turn stays held until `release` (once; it is removed).
 //   FAKE_ASK_STEER   "1": the engine takes a message mid-turn (queueing + steer), as Claude and Fuigo do. Otherwise, as Codex, it cannot.
 // The files are one-shot and read by the engine, never the prompt (the prompt carries the conversation, so a marker in it would
 // be seen again by later turns). Every other turn replies "Ask reply" and completes.
@@ -31,6 +39,8 @@ import { join } from "node:path";
 import type { AnyProviderDriver, DriverCreateInput, ProviderInstance, RuntimeEvent, RuntimeEventListener, SourceContext } from "../contracts.ts";
 import { newEventId } from "../contracts.ts";
 import { appendNative } from "../drivers/native.ts";
+import { withRequestDelivery } from "../drivers/request-delivery.ts";
+import { RequestTransport } from "../drivers/request-transport.ts";
 
 export const ASK_DRIVER_KIND = "fakeAsk";
 export const ASK_REPLY = "Ask reply";
@@ -70,6 +80,9 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         if (full.type === "turn.completed" && full.turnId) sources.delete(full.turnId);
       };
       const active = new Map<string, { turnId: string; interrupted: boolean }>();
+      const asked = new Map<string, string>();
+      // the engine's own receipt for an answer to its question (a real engine confirms at its native write)
+      const answerTransport = new RequestTransport();
       const adapter: ProviderInstance["adapter"] = {
         provider: kind,
         capabilities: switchable
@@ -82,6 +95,10 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           if (dir && turn.integrations?.phoneJobs) writeFileSync(join(dir, "phone-jobs-env.json"), JSON.stringify(turn.integrations.phoneJobs.env));
           const entry = { turnId, interrupted: false };
           active.set(turn.threadId, entry);
+          if (steers && nativeTrace) {
+            const resumeCursor = turn.sessionReset ? undefined : turn.resumeCursor;
+            emit({ type: "session.started", threadId: turn.threadId, turnId, sessionId: typeof resumeCursor === "string" ? resumeCursor : `session-${turnId}` });
+          }
           emit({ type: "turn.started", threadId: turn.threadId, turnId });
           if (dir && existsSync(join(dir, "limit"))) {
             // A provider limit is one attempted turn; ordinary turns are recorded only at prompt ingress below.
@@ -116,6 +133,14 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
               rmSync(join(dir, "hold"), { force: true });
               writeFileSync(join(dir, "live"), turnId);
               if (nativeTrace && tools) appendNative(turn.threadId, { dir: "in", source: "fakeAsk", msg: { type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_first", name: "mcp__phoneJobs__phone_calendar_read", input: { start: "2026-10-26T09:00:00Z", note: "FIRST-CALL-ARGS-CANARY" } }] } } });
+              const questionPath = join(dir, "question.json");
+              if (existsSync(questionPath)) {
+                const { questions } = JSON.parse(readFileSync(questionPath, "utf8")) as { questions: Array<{ question: string; options?: Array<{ label: string }> }> };
+                rmSync(questionPath, { force: true });
+                const requestId = `ask-question-${turnId}`;
+                asked.set(requestId, turnId);
+                emit({ type: "request.opened", requestType: "question", requestId, tool: "AskUserQuestion", summary: questions[0]?.question ?? "", choices: (questions[0]?.options ?? []).map((option) => option.label), questions, threadId: turn.threadId, turnId } as unknown as EmittedEvent);
+              }
               const releasePath = join(dir, "release"), livePath = join(dir, "live");
               const released = () => {
                 try { const target = readFileSync(releasePath, "utf8"); return target === "" || target === turnId; }
@@ -132,6 +157,14 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
                 emit({ type: "item.started", itemType: "tool", origin: "engine", title: "phone_calendar_read", input: words, toolKind: "mcp", toolIdentity: { namespace: "phoneJobs", name: "phone_calendar_read" }, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
                 emit({ type: "item.completed", itemType: "tool", ok: true, result: words, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
               }
+              const plainToolPath = join(dir, "tool-event.json");
+              if (tools && !gone() && existsSync(plainToolPath)) {
+                const { title, summary, error } = JSON.parse(readFileSync(plainToolPath, "utf8")) as { title: string; summary: string; error?: string };
+                rmSync(plainToolPath, { force: true });
+                const itemId = `ask-plain-tool-${turnId}`;
+                emit({ type: "item.started", itemType: "tool", origin: "engine", title, summary, threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+                emit({ type: "item.completed", itemType: "tool", ok: error === undefined, ...(error === undefined ? {} : { detail: error }), threadId: turn.threadId, turnId, itemId } as unknown as EmittedEvent);
+              }
             } else {
               await new Promise((resolve) => setTimeout(resolve, 25));
             }
@@ -139,6 +172,13 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
             let text = ASK_REPLY;
             const replyPath = join(dir, "reply.txt");
             if (dir && existsSync(replyPath)) { text = readFileSync(replyPath, "utf8"); rmSync(replyPath, { force: true }); }
+            const piecesPath = join(dir, "reply-pieces.json");
+            if (dir && existsSync(piecesPath)) {
+              const pieces = JSON.parse(readFileSync(piecesPath, "utf8")) as string[];
+              rmSync(piecesPath, { force: true });
+              pieces.slice(0, -1).forEach((piece, n) => emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: piece, threadId: turn.threadId, turnId, itemId: `ask-piece-${turnId}-${n}` } as unknown as EmittedEvent));
+              text = pieces.at(-1) ?? text;
+            }
             emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text, threadId: turn.threadId, turnId });
             active.delete(turn.threadId);
             emit({ type: "turn.completed", ok: true, threadId: turn.threadId, turnId });
@@ -156,7 +196,15 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         },
         // no native session is kept between turns: an authorized replay has nothing to end
         resetSession: async () => {},
-        respondToRequest: async () => "unavailable" as const,
+        respondToRequest: async (threadId, requestId, decision) => {
+          const turnId = asked.get(requestId);
+          if (!turnId || active.get(threadId)?.turnId !== turnId) return "unavailable" as const;
+          asked.delete(requestId);
+          answerTransport.confirm(threadId, requestId, Promise.resolve(true));
+          if (dir) appendFileSync(join(dir, "answers.jsonl"), `${JSON.stringify({ threadId, requestId, behavior: decision.behavior, message: decision.message })}\n`);
+          emit({ type: "request.resolved", requestId, behavior: decision.behavior, source: "user", threadId, turnId } as unknown as EmittedEvent);
+          return decision.behavior === "deny" ? "rejected" as const : "answered" as const;
+        },
         hasSession: () => false,
         stopAll: async () => { active.clear(); sources.clear(); },
         onEvent: (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -168,7 +216,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           if (dir && existsSync(join(dir, "refuse-steer"))) { rmSync(join(dir, "refuse-steer"), { force: true }); return "rejected"; }
           if (dir && existsSync(join(dir, "refuse-steer-idle"))) {
             rmSync(join(dir, "refuse-steer-idle"), { force: true });
-            writeFileSync(join(dir, "release"), "");
+            writeFileSync(join(dir, "release"), entry.turnId);
             await new Promise<void>((resolve) => { const poll = setInterval(() => { if (active.get(threadId) !== entry) { clearInterval(poll); resolve(); } }, 10); poll.unref?.(); });
             await new Promise((resolve) => setTimeout(resolve, 300));
             return "rejected";
@@ -178,7 +226,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
           return "delivered";
         };
       }
-      return {
+      return withRequestDelivery({
         instanceId: input.instanceId,
         driverKind: kind,
         displayName: input.displayName,
@@ -187,7 +235,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         snapshot: async () => ({ state: "available", version: "0.0.0-ask" }),
         adapter,
         dispose: async () => { listeners.clear(); active.clear(); sources.clear(); },
-      };
+      }, answerTransport);
     },
   };
 }

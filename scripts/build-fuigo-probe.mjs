@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { LINUX_FLOOR_IMAGE, floorDockerArgs, verifyGlibcFloor } from './linux-floor.mjs';
+import { MSVC_ENVIRONMENT_SETUP_MS } from './build-engine-exclusion.mjs';
 const exec = promisify(execFile);
 export const PROBE_BUILD_SCRIPT = String.raw`set -euo pipefail
 case "$MURAGE_BUILD_UID" in ''|*[!0-9]*) exit 2 ;; esac
@@ -33,7 +34,7 @@ async function compile(compiler, args) {
   const quoted = value => { if (!value || /[\r\n\x00"%!]/.test(value)) throw new Error('Unsafe compiler path or argument'); return `"${value}"`; };
   if (!installation || !existsSync(environment)) throw new Error('Existing Visual Studio developer environment is unavailable');
   const command = `call ${quoted(environment)} -arch=x64 -host_arch=x64 && cl.exe ${args.map(quoted).join(' ')}`;
-  return exec(process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe', ['/d', '/s', '/c', command], { timeout: 60000, maxBuffer: 1024 * 1024, windowsVerbatimArguments: true });
+  return exec(process.env.ComSpec ?? 'C:\\Windows\\System32\\cmd.exe', ['/d', '/s', '/c', command], { timeout: 60000 + MSVC_ENVIRONMENT_SETUP_MS, maxBuffer: 1024 * 1024, windowsVerbatimArguments: true });
 }
 export async function buildFuigoProbe({ platform = process.platform, arch = process.arch,
   withCanary = false, outputRoot = resolve('dist-native/fuigo-probe'), exec: run = exec } = {}) {

@@ -182,21 +182,25 @@ it("keeps every other revocation of a disclosed checkpoint fail-closed",async()=
     expect(()=>receipt.accepted()).toThrow("MEMORY_CONTEXT_REVOKED");}
 });
 
-// A forget holds everything newer as "checking" until its marker has run. The
-// marker gets 8 ms inline; past that (a loaded macOS runner, CI 41293546787
-// shard 3) a message captured at once rolls no checkpoint yet. The checkpoint
-// is not lost: worker-controller.ts tries again for a minute and it saves.
-it("saves a checkpoint that lands in a forget's open window once the window closes",()=>{
+// A forget used to hold everything newer as "checking" until its marker had
+// run (8 ms inline; past that a checkpoint was deferred and retried).
+// DESIGN-REVOKE-SIMPLE-1026 (P1, P2, D-4; ported by 1cc736932d2): the forget
+// hides its source inside the request and nothing reads "checking", so with
+// the inline deadline gone (ms 0) the next capture's checkpoint saves at once,
+// and the forgotten words are not in it.
+it("saves the checkpoint captured right after a forget at once, without the forgotten words",()=>{
   const first=checkpoint("Before the forget."),inline=INLINE_REVOCATION.ms;
   INLINE_REVOCATION.ms=0;
   try {
     forgetMemory(ownerMemoryTicket(),{kind:"source",id:first.sourceId,revision:1});
     const {jobId}=capture("After the forget.");
-    expect(refreshMemoryCheckpoint(jobId)).toEqual({status:"deferred",reason:"evidence-checking"});
-    expect(drainRevokeMarker(database()).pending).toBe(false);
     // R7-10: append-only publication. The saved checkpoint is the family's next sequence at version 1, and the prior row is retained, not rewritten.
     expect(refreshMemoryCheckpoint(jobId)).toMatchObject({status:"updated",checkpointId:`${first.family}:2`,version:1});
+    expect(drainRevokeMarker(database()).pending).toBe(false);
     expect(checkpointHead(threadId).id).toBe(`${first.family}:2`);
+    const saved=String(database().prepare("SELECT text FROM memory_records WHERE id=? AND version=1").get(`${first.family}:2`)?.text);
+    expect(saved).toContain("After the forget.");
+    expect(saved).not.toContain("Before the forget.");
     expect(database().prepare("SELECT count(*) AS n FROM memory_records WHERE id=?").get(first.id)?.n).toBe(1);
   } finally { INLINE_REVOCATION.ms=inline; }
 });

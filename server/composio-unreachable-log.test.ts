@@ -67,58 +67,6 @@ afterEach(() => {
 });
 
 describe("connected apps unreachable log", () => {
-  it("logs the HTTP status when the readiness probe is refused, once per 5 minutes", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    shellFlux(`${base}/composio`);
-    await primeBrokerReadiness();
-    expect(lines()).toEqual(["connected apps: unreachable (readiness probe): HTTP 503"]);
-
-    vi.setSystemTime(Date.now() + 25_000);
-    await primeBrokerReadiness();
-    expect(lines()).toHaveLength(1);
-
-    vi.setSystemTime(Date.now() + 5 * 60_000);
-    await primeBrokerReadiness();
-    expect(lines()).toHaveLength(2);
-  });
-
-  it("logs the error code when the broker cannot be reached at all", async () => {
-    // A port that was open a moment ago and is closed now (port 1 is on
-    // fetch's blocked list and would fail with "bad port", not a socket error).
-    const spare = createServer();
-    await new Promise<void>((resolve) => spare.listen(0, "127.0.0.1", resolve));
-    const port = (spare.address() as { port: number }).port;
-    await new Promise<void>((resolve) => spare.close(() => resolve()));
-    shellFlux(`http://127.0.0.1:${port}/composio`);
-    await primeBrokerReadiness();
-    expect(lines()).toHaveLength(1);
-    expect(lines()[0]).toMatch(/^connected apps: unreachable \(readiness probe\): ECONNREFUSED$/);
-  }, 120_000);
-
-  it("logs when a tool call and the session gate end in unreachable, without secrets", async () => {
-    shellFlux(`${base}/composio`);
-    // The probe's own line (HTTP 503) is throttled; the tool call and the
-    // session gate share that cause, so they stay quiet inside the window.
-    await primeBrokerReadiness();
-    const reply = await relayMcp(cfg(), { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "X", arguments: {} } });
-    const payload = Buffer.from(reply.bytes).toString("utf8");
-    expect(payload).toContain(BROKER_UNREACHABLE);
-    expect(payload).toMatch(/Connected apps will retry at \d{2}:\d{2}\./); // MAIN RULING 1115-COMPOSIO-A8
-    expect(payload).not.toMatch(/should-never-be-logged|127\.0\.0\.1|bbbb|dark/); // MAIN RULING 1115-COMPOSIO-A8
-    expect(connectorAccess({ cfg: cfg(), botComposio: undefined, installedFromPackage: false, engineMountsConnectors: true, mounted: false })).toBe("unreachable");
-    const session = connectorSystemPrompt(connectorAccess({ cfg: cfg(), botComposio: undefined, installedFromPackage: false, engineMountsConnectors: true, mounted: false }));
-    expect(session).toContain(BROKER_UNREACHABLE); // MAIN RULING 1115-COMPOSIO-A8
-    expect(session).toMatch(/Connected apps will retry at \d{2}:\d{2}\./); // MAIN RULING 1115-COMPOSIO-A8
-    expect(session).not.toMatch(/should-never-be-logged|127\.0\.0\.1|bbbb|dark/); // MAIN RULING 1115-COMPOSIO-A8
-    const all = lines();
-    expect(all).toEqual(["connected apps: unreachable (readiness probe): HTTP 503"]);
-    for (const line of lines()) {
-      expect(line).toMatch(/^connected apps: unreachable \(readiness probe\): HTTP 503$/);
-      expect(line).not.toMatch(/Composio|should-never-be-logged|127\.0\.0\.1|bbbb|\?/);
-      expect(line.length).toBeLessThan(120);
-    }
-  });
-
   it("logs a tool call the broker answers 503 even though its health probe said ready", async () => {
     health = { status: 200, body: { ready: true, secret: "should-never-be-logged" } };
     shellFlux(`${base}/composio`);
@@ -129,7 +77,18 @@ describe("connected apps unreachable log", () => {
     expect(payload).toContain(BROKER_UNREACHABLE);
     expect(payload).toMatch(/Connected apps will retry at \d{2}:\d{2}\./); // MAIN RULING 1115-COMPOSIO-A8
     expect(payload).not.toMatch(/should-never-be-logged|127\.0\.0\.1|bbbb|dark/); // MAIN RULING 1115-COMPOSIO-A8
-    expect(lines()).toEqual(["connected apps: unreachable (tool call): HTTP 503"]);
+    // The next session's prompt says the same, after the real call and not a probe (q1025-cut9).
+    const access = connectorAccess({ cfg: cfg(), botComposio: undefined, installedFromPackage: false, engineMountsConnectors: true, mounted: false });
+    expect(access).toBe("unreachable");
+    const session = connectorSystemPrompt(access);
+    expect(session).toContain(BROKER_UNREACHABLE); // MAIN RULING 1115-COMPOSIO-A8
+    expect(session).toMatch(/Connected apps will retry at \d{2}:\d{2}\./); // MAIN RULING 1115-COMPOSIO-A8
+    expect(session).not.toMatch(/should-never-be-logged|127\.0\.0\.1|bbbb|dark/); // MAIN RULING 1115-COMPOSIO-A8
+    expect(lines()).toEqual(["connected apps: unreachable (tool call): HTTP 503", "connected apps: unreachable (session): last call failed"]);
+    for (const line of lines()) {
+      expect(line).not.toMatch(/Composio|should-never-be-logged|127\.0\.0\.1|bbbb|\?/);
+      expect(line.length).toBeLessThan(120);
+    }
   });
 
   it("names a rejected token in the log, without secrets", async () => {

@@ -64,7 +64,7 @@ final class PhoneJobRunner {
     private static final class Job {
         final WorkspaceOrigin workspace; final PhoneJobsContract.Offer offer; final PhoneJobsContract.Args args;
         final String token; final long generation;
-        boolean answering, revoked, posted, executing, closing, providerPending;
+        boolean answering, revoked, posted, executing, closing, providerPending, providerAllowedNow;
         final Cancellation cancellation = new Cancellation();
         String lease; JSONObject retainedResult;
         Job(WorkspaceOrigin w, PhoneJobsContract.Offer o, String t, long g) {
@@ -225,7 +225,7 @@ final class PhoneJobRunner {
             if (!valid(job) || job.answering || !job.providerPending) return;
             job.providerPending = false; job.answering = true;
             if (!allow || !env.recordProvider(w, offer.provider.id)) decline(job);
-            else { job.answering = false; show(job); }
+            else { job.providerAllowedNow = true; job.answering = false; show(job); }
         }), () -> serial.execute(() -> finish(job))); }
         else show(job);
     }
@@ -251,7 +251,8 @@ final class PhoneJobRunner {
                     || targeted.expiresAt <= clock.now() - 180_000) {
                     job.revoked = true; cards.dismiss(job.workspace, job.offer.operationId); post(job, null, "denied"); return;
                 }
-                if (!valid(job) || job.posted || !env.consent(job.workspace, job.offer) || !env.permission(job.offer)) {
+                boolean unnamedNotAsked = PhoneForBotsModel.UNKNOWN_PROVIDER.equals(job.offer.provider.id) && !job.providerAllowedNow;
+                if (!valid(job) || job.posted || unnamedNotAsked || !env.consent(job.workspace, job.offer) || !env.permission(job.offer)) {
                     post(job, null, "denied"); return;
                 }
                 job.executing = true;

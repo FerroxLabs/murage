@@ -27,14 +27,16 @@ it("T6 a held ledger lock: every caller refuses or skips, and the timeout is cou
     expect(budget.checkpointAdmissionBuffer(), "the missed refresh still returns the shared ledger").toBe(buf);
     expect(budget.admissionHealth().lastTimeoutSite).toBe("checkpointAdmissionBuffer");
     expect.soft(lines.filter(line => line.includes("AdmissionLockTimeout"))).toEqual([
-      "[io-budget] AdmissionLockTimeout at checkpointAdmissionBuffer: the admission ledger was busy (1 so far, 0 lines suppressed); retry on the next ledger refresh",
+      "[io-budget] WARN AdmissionLockTimeout at checkpointAdmissionBuffer: the admission ledger lock was busy (1 so far, 0 lines suppressed); this admission or copy is refused, the refresh backs off and retries",
     ]);
     let worst = 0, last = performance.now();
     const gap = async () => { await new Promise<void>(resolve => setTimeout(resolve, 5)); const now = performance.now(); worst = Math.max(worst, now - last - 5); last = now; };
     expect(budget.admit("FGCOPY", 4096), "admit refuses: nothing is admitted without the lock").toBeNull();
     expect(budget.admit("BG", 4096), "admit refuses (BG)").toBeNull();
     expect(budget.copyRoom(), "copyRoom offers nothing").toBe(0);
-    expect(budget.backgroundRoom(), "backgroundRoom offers nothing").toBe(0);
+    // nopace (918340aea07, 2026-12-09): the background write gate is gone, so backgroundRoom never parks a caller, held lock or not;
+    // the refusals that hold without the lock are admit and copyRoom above.
+    expect(budget.backgroundRoom(), "backgroundRoom has no pace gate").toBe(Number.MAX_SAFE_INTEGER);
     expect(budget.admissionState().total, "admissionState reports a full total").toBeGreaterThanOrEqual(49 * 1024 * 1024);
     expect(() => budget.noteForegroundActivity(), "owner activity callers do not throw").not.toThrow();
     expect(() => budget.backfilled({ salt: "x", frame: 1, complete: true }), "backfilled does not throw").not.toThrow();

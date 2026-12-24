@@ -10,7 +10,6 @@ export const CORPUS_SHAPE_ROWS = {
  'Edit/truncated':'file-edit',
  'Write/long-heredoc':'heredoc-data',
  'Write/truncated':'file-edit',
- 'mcp__tvcontrol__pine_set_source/truncated':'sable-mcp-after-outside',
 };
 export const CORPUS='_private/nolim-cards/mac-select-v2.jsonl';
 export function checkAvailability(path=CORPUS){
@@ -20,7 +19,9 @@ export function checkAvailability(path=CORPUS){
  for(const row of rows){
   const a=availability(row),reason=a.reason??a.status;counts[reason]=(counts[reason]??0)+1;
   if(a.status==='unavailable'){
-   const shape=`${a.shape}/${a.inputShape}`,rowId=CORPUS_SHAPE_ROWS[shape]??a.requiredLiveRow;
+   const shape=`${a.shape}/${a.inputShape}`;
+   const sourceEdit=a.inputShape==='truncated'&&/^mcp__[\w-]+__(?:pine_)?set_source$/.test(a.shape);
+   const rowId=CORPUS_SHAPE_ROWS[shape]??(sourceEdit?'sable-mcp-after-outside':a.requiredLiveRow);
    required.add(rowId);if(!ids.has(rowId))missing.add(rowId);
    const entry=shapes.get(shape)??{tool:a.shape,shape:a.inputShape,rowId,count:0};entry.count++;shapes.set(shape,entry);
   }
