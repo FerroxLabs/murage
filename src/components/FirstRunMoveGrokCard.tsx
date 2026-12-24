@@ -15,6 +15,7 @@ export function FirstRunMoveGrokCard({ settled, bot }: { settled: boolean; bot?:
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [report, setReport] = useState<{ moved: string[]; notes: string[] } | null>(null);
+  const [partly, setPartly] = useState<string[]>([]);
   const [count, setCount] = useState<number>(view?.moveIn?.grok ?? 0);
   useEffect(() => {
     if (view?.moveIn?.grok) setCount(view.moveIn.grok);
@@ -26,21 +27,29 @@ export function FirstRunMoveGrokCard({ settled, bot }: { settled: boolean; bot?:
     setFailure("");
     try {
       const answer = await api("/api/move-in/grok", { method: "POST", body: JSON.stringify({}) });
-      setReport({ moved: Array.isArray(answer?.moved) ? answer.moved : [], notes: Array.isArray(answer?.notes) ? answer.notes : [] });
+      const moved: string[] = Array.isArray(answer?.moved) ? answer.moved : [];
+      // An answer that moved nothing is not a move: the card stays open with Move my bots, never "Your bots are here." on nothing.
+      if (!moved.length) { setFailure(copy.nothingMoved); return; }
+      // Some moved and some did not: name the ones that moved, show the sentence for the rest, keep Move my bots for a retry.
+      if (typeof answer?.failed === "string" && answer.failed) { setPartly(moved); setFailure(answer.failed); return; }
+      setReport({ moved, notes: Array.isArray(answer?.notes) ? answer.notes : [] });
       await settleSetupCard("detect:move-grok");
-    } catch {
-      setFailure(copy.failure);
+    } catch (caught) {
+      setFailure(sentence(caught));
     } finally {
       setBusy(false);
     }
   };
+  // The server's own sentence (still asking about Downloads, nothing to move, accept the terms first), not one fixed line.
+  // No answer at all (no status) keeps the plain line, never a raw "Failed to fetch".
+  const sentence = (caught: unknown) => caught instanceof Error && caught.message && typeof (caught as { status?: unknown }).status === "number" ? caught.message : copy.failure;
   const notNow = async () => {
     if (busy) return;
     setBusy(true);
     try {
       await settleSetupCard("detect:move-grok");
-    } catch {
-      setFailure(copy.failure);
+    } catch (caught) {
+      setFailure(sentence(caught));
     } finally {
       setBusy(false);
     }
@@ -60,6 +69,7 @@ export function FirstRunMoveGrokCard({ settled, bot }: { settled: boolean; bot?:
       <div className="text-[17px] font-semibold text-ink">{copy.heading}</div>
       <FirstRunLine>{copy.body}</FirstRunLine>
       <FirstRunLine quiet>{`${copy.found} · ${count} ${count === 1 ? "Bot" : "Bots"}`}</FirstRunLine>
+      {partly.length > 0 && <FirstRunLine>{`${copy.movedSome} ${partly.join(", ")}`}</FirstRunLine>}
       {busy ? (
         <FirstRunWorking bot={bot} words={copy.moving} />
       ) : (

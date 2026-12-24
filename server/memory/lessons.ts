@@ -36,6 +36,7 @@ import { DENIED_PLACE } from "./deny.ts";
 import { denyLookup, lineageLive, memoryLookup } from "./deny-read.ts";
 import { memoryRefKey } from "./lineage-types.ts";
 import { cascadeLineageRestore, cascadeLineageUndo, lessonsConflict } from "./lesson-lineage.ts";
+import { memcoreOn } from "../memcore/door.ts";
 
 export const LESSON_KINDS = ["style", "note"] as const;
 export type LessonKind = (typeof LESSON_KINDS)[number];
@@ -339,7 +340,8 @@ function supersedeStyle(db: DatabaseSync, next: Pick<Lesson, "id" | "botId" | "s
 }
 /** Undo of a style lesson puts back the value it replaced. */
 function restoreSuperseded(db: DatabaseSync, ids: unknown, now: number): void {
-  if (!Array.isArray(ids)) return;
+  // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on an undone or withdrawn lesson goes, and the one it replaced stays retired
+  if (!Array.isArray(ids) || memcoreOn()) return;
   for (const id of ids.map(String)) {
     const old = latestLesson(db, id);
     // Only a style that is still exactly what it was: forgotten or off-branch ones were set to stale and stay that way.

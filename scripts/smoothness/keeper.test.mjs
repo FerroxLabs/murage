@@ -446,7 +446,9 @@ case "$1" in
 esac`);
   const env = { ...process.env, TEST_BASE: base, PATH: join(base, "bin") + ":" + process.env.PATH,
     TMPDIR: join(base, "tmp"), SMOOTH_HOST_ROOT: host, SMOOTH_SOURCE: source, NODE_MODULES_FROM: nm,
-    SMOOTH_SYNC: sync, SMOOTH_NODE: process.execPath };
+    SMOOTH_SYNC: sync, SMOOTH_NODE: process.execPath,
+    // hz-smooth.sh has no default rig host (pubclean): fake SSH runs the command locally whatever host it is given
+    RIG_HOST: "rig@smooth-rig.invalid" };
   // The hz contract is /usr/local/bin/node; fake SSH maps that explicit host path to this test's Node.
   executable(base, "ssh", 'while [[ "$1" = -* ]]; do shift 2; done; shift; host_node=/usr/local/bin/node; command=${*//"$host_node"/$TEST_NODE}; old_root=/srv/murage-smooth; command=${command//"$old_root"/$TEST_HOST}; exec bash -c "$command"');
   env.TEST_NODE = process.execPath; env.TEST_HOST = host;

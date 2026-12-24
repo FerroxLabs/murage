@@ -1,5 +1,5 @@
 {
-  "@source": "f5be60d75f8dfdae69794bd6aeba3a92fb69cfc5",
+  "@source": "b2502cb0a3b2a6f69bb64a6f1dfa4e6f51e86e63",
   "label.cloudPairing": "अपने Cloud होम में नया डिवाइस जोड़ना",
   "label.cloudDevicesAccount": "अपने Cloud होम के डिवाइस या खाते को बदलना",
   "label.modelSigninStart": "अपने Cloud होम पर मॉडल का साइन-इन शुरू करना",
@@ -44,6 +44,8 @@
   "label.projectWorkRoots": "वे फ़ोल्डर चुनना जिनमें प्रोजेक्ट काम कर सकता है",
   "label.projectWorkProfile": "प्रोजेक्ट की कार्य प्रोफ़ाइल बदलना",
   "label.projectSettings": "प्रोजेक्ट की सेटिंग बदलना",
+  "label.projectDuplicate": "प्रोजेक्ट को टेम्पलेट के रूप में कॉपी करना",
+  "label.projectExport": "प्रोजेक्ट की चैट और मेमोरी को एक फ़ोल्डर में एक्सपोर्ट करना",
   "label.roomShareAnswer": "बॉट को अपनी दूसरी चैट में जो मिला, उसे साझा करना या निजी रखना",
   "label.roomShareAsk": "बॉट से इस रूम के लिए उसकी दूसरी चैट में देखने को कहना",
   "label.groupChange": "टीम या समूह को बदलना",
@@ -131,5 +133,17 @@
   "prepare.voiceFinishingDetail": "लगभग {minutes} मिनट बाद फिर से कोशिश करें। आपकी चैट और यादें पहले जैसी हैं।",
   "prepare.quit": "बंद करें",
   "label.claudeCodeImport": "Claude Code से स्किल और टूल सर्वर आयात करें",
-  "label.restoreBackup": "किसी मौजूदा बैकअप से रीस्टोर करें"
+  "label.restoreBackup": "किसी मौजूदा बैकअप से रीस्टोर करें",
+  "label.projectLimit": "इस प्रोजेक्ट की सीमा रखें या हटाएँ",
+  "label.projectUpdateApproval": "चुनें कि बॉट प्रोजेक्ट फ़ोल्डर की फ़ाइलें बिना पूछे बदल सकते हैं या नहीं",
+  "label.projectMoveThread": "चैट को दूसरे प्रोजेक्ट में ले जाएँ",
+  "label.retryApprovalDelivery": "अपना सेव किया गया मंज़ूरी का जवाब फिर भेजें",
+  "label.backupRun": "अभी बैकअप शुरू करें",
+  "label.backupBeforeUpdate": "Murage अपडेट करने से पहले बैकअप लें",
+  "label.backupStop": "चल रहा बैकअप रोकें",
+  "label.automaticNotice": "स्वचालित मोड के बारे में अपनी पसंद की पुष्टि करें",
+  "label.connectorRecovery": "कनेक्ट किए गए ऐप का एक्सेस बहाल करने की कोशिश करें",
+  "label.continueChat": "इस बातचीत को नई चैट में जारी रखें",
+  "label.chiefTransfer": "Chief की भूमिका और उसके जुड़े चैनल सौंपें",
+  "label.dismissContinuation": "रोके गए चरण को हटाएँ जो आगे नहीं बढ़ सकता"
 }

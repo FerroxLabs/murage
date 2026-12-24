@@ -166,9 +166,7 @@ posix("a Stop during the version probe while the kept engine is up confirms only
   } finally { events.stop(); writeFileSync(join(root!, "sigterm-gate"), "cleanup"); }
 }, 60000);
 
-// MAIN 15:56Z C1: a setup Stop that lands while the turn's MCP relay is
-// starting cannot prove that relay closed: it stays unconfirmed (strict 409).
-posix("a Stop while the turn's MCP relay is starting stays unconfirmed even though nothing launched", async () => {
+posix.each([true, false])("a Stop during relay creation requires cleanup evidence (closed=%s)", async confirmed => {
   root = mkdtempSync(join(tmpdir(), "claude-stop-child-"));
   const dump = join(root, "dump.json");
   let entered = () => {}, release = () => {};
@@ -178,6 +176,9 @@ posix("a Stop while the turn's MCP relay is starting stays unconfirmed even thou
   vi.spyOn(CliMountRelay, "create").mockImplementation(async (...args: Parameters<typeof CliMountRelay.create>) => {
     entered(); await held; return create(...args);
   });
+  let relay: CliMountRelay | undefined;
+  const finish = vi.spyOn(CliMountRelay.prototype, "finish");
+  if (!confirmed) finish.mockImplementationOnce(async function (this: CliMountRelay) { relay = this; return false; });
   const adapter = (await start({ FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: dump })).adapter;
   const events = recordEvents(adapter);
   try {
@@ -189,7 +190,15 @@ posix("a Stop while the turn's MCP relay is starting stays unconfirmed even thou
     await events.until(event => event.type === "turn.completed" && event.turnId === turnId, 30000);
     expect(await stopping).toEqual({ closeConfirmed: false, reason: "stop-failed" });
     expect(existsSync(dump)).toBe(false);
-  } finally { release(); events.stop(); }
+    // The room checks this exact turn when a cancelled dispatch hands it back.
+    if (!confirmed) {
+      expect(await adapter.interruptTurn("relay", turnId)).toEqual({ closeConfirmed: false, reason: "stop-failed" });
+      expect(await relay?.finish()).toBe(true);
+    }
+    expect(await adapter.interruptTurn("relay", turnId)).toEqual({ closeConfirmed: true });
+    expect(await adapter.awaitTurnTeardown?.("relay", turnId)).toEqual({ closeConfirmed: true });
+    expect(await adapter.interruptTurn("another-thread", turnId)).toEqual({ closeConfirmed: false, reason: "stop-failed" });
+  } finally { release(); await relay?.finish(); events.stop(); }
 }, 60000);
 it("a probe released after Stop cannot spawn the stopped turn", async () => {
   const adapter = (await start({ FAKE_CLAUDE_MODE: "hang" })).adapter;

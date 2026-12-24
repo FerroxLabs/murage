@@ -1,5 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {createNativeLauncher,assertLinuxFixtureWindowsRefusal} from './native-launcher.mjs';
+import {readFileSync} from 'node:fs';
+import {createNativeLauncher,assertLinuxFixtureWindowsRefusal,runWindowsShellProof} from './native-launcher.mjs';
 const proof=()=>({ownerClosed:true,empty:true,flags:8192,remaining:[]});
 test('snapshot deadline is absolute and timeout propagates only with job proof',async()=>{
  let request;const launcher=createNativeLauncher({now:()=>151000,transport:async r=>{request=r;return {error:'Owned command exceeded its deadline',proof:proof()};}});
@@ -23,4 +24,10 @@ test('native command failure and broker failure cannot become success',async()=>
 });
 test('Linux fixture launch entry points all refuse Windows before native execution',async()=>{
  await assertLinuxFixtureWindowsRefusal(assert);
+});
+test('the G-WINBOX shell proof takes no caller command, runs on Windows only and finishes before the echo server',()=>{
+ assert.equal(runWindowsShellProof.length,0);
+ if(process.platform!=='win32')assert.throws(()=>runWindowsShellProof('never-executed.exe'),/Windows fixture only/);
+ const child=readFileSync(new URL('winbox-shell-mcp.mjs',import.meta.url),'utf8');
+ assert.deepEqual([...child.matchAll(/^import '(.*)';$/gm)].map(row=>row[1]),['./winbox-shell-proof.mjs','./echo-mcp.mjs']);
 });

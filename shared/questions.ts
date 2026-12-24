@@ -9,6 +9,8 @@
 // Shared between the server and the renderer, so it stays pure: no Node and
 // no DOM.
 
+import { inertMentions } from "./mention-boundary.ts";
+
 export interface QuestionOption {
   label: string;
   description?: string;
@@ -92,6 +94,7 @@ export interface QuestionCardShape {
   questions?: QuestionSpec[];
   routineRequest?: unknown;
   skillRequest?: unknown;
+  libraryAdd?: unknown;
   intake?: unknown;
 }
 
@@ -100,7 +103,7 @@ export interface QuestionCardShape {
 export function isQuestionCard(card: QuestionCardShape | undefined | null): boolean {
   if (!card?.requestId) return false;
   if (card.cardClass?.reason === "question" || card.questions?.length) return true;
-  return !card.tool && !card.routineRequest && !card.skillRequest && !card.intake;
+  return !card.tool && !card.routineRequest && !card.skillRequest && !card.libraryAdd && !card.intake;
 }
 
 /** One question built from the older single-question shape (summary plus
@@ -143,7 +146,7 @@ export function answerComplete(question: QuestionSpec, answer: QuestionAnswer | 
 
 /** The answer to one question as words: "Summary", "Intro, Outro",
  * "Intro, and also: my own note". */
-export function answerWords(_question: QuestionSpec, answer: QuestionAnswer | undefined): string {
+export function answerWords(answer: QuestionAnswer | undefined): string {
   if (!answer) return "";
   const other = answer.other?.trim() ?? "";
   const labels = answer.selected.join(", ");
@@ -151,39 +154,69 @@ export function answerWords(_question: QuestionSpec, answer: QuestionAnswer | un
   return labels || other;
 }
 
-/** The lead line of an answer sent as JSON pairs (below). */
-export const ANSWERS_JSON_PREFIX = "Answers (JSON):\n";
-
-/** Whether a question or an answer holds a line break, so that a "Q:"/"A:"
- * layout could be forged by the words themselves. */
-function pairsHoldBreak(pairs: ReadonlyArray<readonly [string, string]>): boolean {
-  return pairs.some((pair) => pair.some((value) => /[\r\n\u2028\u2029]/.test(value)));
-}
-
-function answerPairs(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[]): Array<[string, string]> {
-  const byId = new Map(answers.map((answer) => [answer.id, answer]));
-  const pairs: Array<[string, string]> = [];
-  for (const question of questions) {
-    const words = answerWords(question, byId.get(question.id));
-    if (words) pairs.push([question.question, words]);
+export function maskQuestionAnswer(answer: QuestionAnswer, mask: (text: string) => string): QuestionAnswer {
+  const fields = { ...answer, selected: answer.selected.map(mask), ...(answer.other === undefined ? {} : { other: mask(answer.other) }) };
+  // Only a phrase spanning fields can still match. A mention in a different choice must keep its exact label.
+  const words = answerWords(fields);
+  if (!fields.selected.length || mask(words) === words) return fields;
+  // Collapse only the smallest adjacent group containing a match, keeping all other checkmarks.
+  const { selected } = fields;
+  for (let end = 2; end <= selected.length + (fields.other ? 1 : 0); end++) {
+    const includesOther = end > selected.length;
+    for (let start = end - 2; start >= 0; start--) {
+      const group = answerWords({ id: answer.id, selected: selected.slice(start, end), other: includesOther ? fields.other : undefined });
+      const masked = mask(group);
+      if (masked === group) continue;
+      if (includesOther) return { id: answer.id, selected: selected.slice(0, start), other: masked };
+      if (start === 0 && end === selected.length && fields.other) return { id: answer.id, selected: [], other: mask(words) };
+      selected.splice(start, end - start, masked);
+      end = start + 1;
+      break;
+    }
   }
-  return pairs;
+  return fields;
 }
 
-/** A late answer, written as an ordinary chat message so it still reaches the
- * bot after the engine stopped waiting. When a question or an answer holds a
- * line break the pairs go as JSON, so "\nQ:" inside an answer stays the
- * owner's words and never reads as another question (adapted from
- * OpenMausBot 574bb90eb, Apache-2.0). */
-export function answersAsMessage(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[]): string {
-  const pairs = answerPairs(questions, answers);
-  if (pairsHoldBreak(pairs)) return ANSWERS_JSON_PREFIX + JSON.stringify(pairs);
-  return pairs.flatMap(([question, words]) => [`Q: ${question}`, `A: ${words}`]).join("\n");
+/** The lead line of the JSON layout 1.0.25 and before wrote when a question or an answer held a line break. Nothing writes it any
+ * more; Forget still reads lines stored in it (server/message-db.ts). */
+export const ANSWERS_JSON_PREFIX = "Answers (JSON):\n";
+/** The [question, answer] pairs of a line stored in that layout, or undefined when `text` is not one (no prefix, bad JSON, any part not
+ *  a string). */
+export function answersJsonPairs(text: string): string[][] | undefined {
+  if (!text.startsWith(ANSWERS_JSON_PREFIX)) return undefined;
+  let pairs: unknown;
+  try { pairs = JSON.parse(text.slice(ANSWERS_JSON_PREFIX.length)); } catch { return undefined; }
+  return Array.isArray(pairs) && pairs.every(pair => Array.isArray(pair) && pair.every(value => typeof value === "string")) ? pairs as string[][] : undefined;
 }
 
-/** Whether the answers need the JSON form of answersAsMessage. */
-export function answersNeedJson(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[]): boolean {
-  return pairsHoldBreak(answerPairs(questions, answers));
+/** Every line break a text can hold, \r\n counted once. */
+const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
+/** Every further line of `text` behind a line break and two spaces, so it never starts a line of its own. */
+const indented = (text: string): string => text.replace(LINE_BREAK, "\n  ");
+/** Words that would start the owner's line as an engine command ("/") or a mention ("@"). */
+const LEADS_AS_COMMAND_OR_MENTION = /^[/@]/;
+
+/** The owner's line of an answer to a question card (MC63 H103, arb-answerparts5/LAYOUT.md), the ONE layout of a card press, a typed
+ * answer and a late answer. A card of ONE question: the plain answer ("Red"), unless it would start with "/" or "@". Otherwise, per
+ * answered question `"question": answer`, each further line of a question or an answer indented by two spaces: every part starts at
+ * the start of a line with a quotation mark, so an answer never reads as another question and the line never starts with "/" or "@"
+ * (never a command); a line break stays a real one, so Forget finds each word in it. In that line an "@" that `peers` (the bots that
+ * can be mentioned) would read as a mention is written full-width (shared/mention-boundary.ts inertMentions); any other "@" stays. */
+export function answersAsMessage(questions: readonly QuestionSpec[], answers: readonly QuestionAnswer[],
+  peers: readonly { name: string; hidden?: boolean }[] = [], maskForgotten?: (text: string) => string): string {
+  const byId = new Map(answers.map((answer) => [answer.id, answer]));
+  const mask = (text: string) => maskForgotten?.(text) ?? text;
+  if (questions.length === 1) {
+    const words = answerWords(byId.get(questions[0]!.id));
+    const plain = mask(words);
+    if (!LEADS_AS_COMMAND_OR_MENTION.test(plain)) return plain === words ? plain : inertMentions(plain, peers);
+  }
+  const lines: string[] = [];
+  for (const question of questions) {
+    const words = mask(answerWords(byId.get(question.id)));
+    if (words) lines.push(`"${indented(mask(question.question))}": ${indented(words)}`);
+  }
+  return inertMentions(mask(lines.join("\n")), peers);
 }
 
 /** Whether choosing an option sends the answer at once, with no Submit press:

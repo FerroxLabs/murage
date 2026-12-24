@@ -94,13 +94,20 @@ export class BotOutsideWrites {
   }
   revision(id: string, generation: string, byThreadId: string, byBotId: string, reason: WriteReason, fields: PendingBotRevision['fields'], baseRevision: string) {
     const bot = this.store.bot(id); if (!bot || bot.staged) return fail('This bot is waiting for review.');
-    const pendingRevision: PendingBotRevision = { rev: (bot.pendingRevision?.rev ?? 0) + 1, at: Date.now(), generation, byThreadId, byBotId, reason, fields: structuredClone(fields), baseRevision };
+    // Staging leaves the bot's revision alone, so a later edit in the same turn adds to that turn's staged one, never drops it,
+    // and the change keeps the stricter reason: once one edit waits for the owner, the whole change does. An edit staged by
+    // another turn is never carried into this one.
+    const prior = bot.pendingRevision;
+    const same = prior && prior.baseRevision === baseRevision && prior.generation === generation && prior.byThreadId === byThreadId && prior.byBotId === byBotId;
+    const kept = same ? prior.fields : {};
+    const held = same && reason === 'turn-open' ? prior.reason : reason;
+    const pendingRevision: PendingBotRevision = { rev: (bot.pendingRevision?.rev ?? 0) + 1, at: Date.now(), generation, byThreadId, byBotId, reason: held, fields: structuredClone({ ...kept, ...fields }), baseRevision };
     this.store.commitBotReview(new Map([[id, { ...bot, pendingRevision }]])); this.record(id);
-    return { id, pendingReview: true, startsWhen: reason === 'turn-open' ? 'reply-ends' : 'owner-review' };
+    return { id, pendingReview: true, startsWhen: held === 'turn-open' ? 'reply-ends' : 'owner-review' };
   }
-  discard(id: string) {
+  discard(id: string, options: { committed?: () => void } = {}) {
     const bot = this.store.bot(id); if (!bot) return fail('No such bot.', 404);
-    if (bot.staged) { const work = bot.staged.heldWork; this.store.deleteBot(id); this.hooks.reviewed?.(bot); for (const item of work) this.hooks.dropped?.(item, `${bot.name} was discarded, so the work you handed it did not run.`); return; }
+    if (bot.staged) { const work = bot.staged.heldWork; this.store.deleteBot(id, options); this.hooks.reviewed?.(bot); for (const item of work) this.hooks.dropped?.(item, `${bot.name} was discarded, so the work you handed it did not run.`); return; }
     const next = structuredClone(bot); delete next.pendingRevision;
     this.store.commitBotReview(new Map([[id, next]])); this.hooks.reviewed?.(bot);
   }

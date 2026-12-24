@@ -1,14 +1,15 @@
 // Reviewed vendor build of the bundled bot-browser engine (agent-browser) for every target, so the
 // control-token protection (PKT0 Part 2) is in the bytes on every platform. One invocation builds ONE
 // (set, target) on a matching runner:
-//   node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1 --target <target> --output ABSOLUTE_NEW_DIRECTORY
+//   node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1|0.45.0 --target <target> --output ABSOLUTE_NEW_DIRECTORY
 // Never run on a developer machine; the workflow .github/workflows/build-browser-vendor.yml is the only caller.
 // (omb.3: the Windows target alone carries the no-console patch and revision; see VENDOR_SETS.revisions.)
 // Replaces scripts/build-windows-browser-vendor.mjs for omb.2 (that script stays for the omb.1 record).
 //
 // Pin checklist, enforced in code before any build starts:
 //   1. source archive: pinned commit, size and SHA-256
-//   2. every patch: pinned SHA-256, applied in the pinned order (Windows: stdio patch, then control-token patch)
+//   2. every patch: pinned SHA-256, applied in the pinned order (Windows: stdio patch, then control-token patch;
+//      0.45.0 carries the stdio fix upstream (cli/src/connection.rs prevent_stdio_handle_inheritance), so it drops the stdio patch)
 //   3. Rust 1.97.1 and pnpm 11.1.3
 //   4. third_party/browser/README.md carries the Apache-2.0 modification notice and the statement that the
 //      engine is no longer the official Vercel bytes (verifyReadmeNotice). A licence obligation, not a nicety.
@@ -32,6 +33,9 @@ const PATCHES = {
   stdio: { file: "agent-browser-windows-stdio.patch", sha256: "27a268a90de47603a473daefb5679ef9ddde3fad9152d52b04e563b3e192c9a9", scope: "Windows handle inheritance (upstream PR1781, commit 81a98c349d04195396ffae6898bd375ad64280de)" },
   token036: { file: "patches/murage-control-token.fix1.patch", sha256: "e3ee2f219962306361d31e42fc3da3e83bc4a98e4b25fecd9445ae3cb2d015f7", scope: "Murage control token: ab1 frames, capped lines, absolute deadlines (on v0.36.0)" },
   noconsole: { file: "patches/murage-windows-no-console.patch", sha256: "39455501865c2794c3ceb41cfba6bfde452cbdbb758ac6b370b84004733d65c0", scope: "Windows: every console-subsystem child the detached daemon spawns gets CREATE_NO_WINDOW (no console window per message)" },
+  token0450: { file: "patches/murage-control-token.v0450.patch", sha256: "7c46dd0cebb43edeb03089f7741b516cf24cb0025e00959dac05a34a263f31ef", scope: "Murage control token fix1 rebased onto v0.45.0 (keeps upstream's NotSent/OutcomeUnknown split and the #2134 close ordering; the gate moves into bind_listener)" },
+  noconsole0450: { file: "patches/murage-windows-no-console.v0450.patch", sha256: "87920f6054dd75b51a7f54f8e8ca46d727e401b24ed09bfe7008ad836d68af30", scope: "Windows no-console patch rebased onto v0.45.0 (applied after token0450)" },
+  noadvisory0450: { file: "patches/murage-no-chrome-advisory.v0450.patch", sha256: "f319668471040e3dde176602672f2ae986c15060f95ff335df093553855a139b", scope: "0.45.0 fetches a Google Chrome-release feed on every browser launch (browser_security.rs); off unless AGENT_BROWSER_CHROME_ADVISORY=1" },
   token0381: { file: "patches/murage-control-token.v0381.patch", sha256: "33fb532f001c879d9146b008173fe6429578c2c5e16f7e487256fcf2df978640", scope: "Murage control token fix1 ported to v0.38.1 (reply_budget keeps the mousemove duration rule)" },
 };
 
@@ -63,6 +67,19 @@ export const VENDOR_SETS = {
     },
     patches: () => ["token0381"],
     targets: ["linux-arm64", "linux-x64"],
+  },
+  // One revision for every target, desktop and Cloud home alike (linux-x64 builds in the glibc 2.28 floor image,
+  // which the Cloud home runs as well). Nothing stamps the package version, so every target prints "0.45.0".
+  "0.45.0": {
+    version: "0.45.0-omb.1", tag: "browser-engine-v0.45.0-omb.1",
+    source: {
+      commit: "f0a98351ec920bd826b22c98dacf8414f04b9832",
+      asset: "agent-browser-f0a98351ec920bd826b22c98dacf8414f04b9832.tar.gz",
+      url: "https://codeload.github.com/vercel-labs/agent-browser/tar.gz/f0a98351ec920bd826b22c98dacf8414f04b9832",
+      bytes: 5130128, sha256: "79e611b28cecdaa934323cbd405ed4264345ce59fb4cd0f8335d73b34152b356",
+    },
+    patches: (target) => (target === "win32-x64" ? ["token0450", "noconsole0450", "noadvisory0450"] : ["token0450", "noadvisory0450"]),
+    targets: ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-musl-arm64", "linux-musl-x64", "linux-x64", "win32-x64"],
   },
 };
 
@@ -104,7 +121,7 @@ export function stampPackageVersion(text, from, to) {
 }
 
 export function parseVendorBuildArgs(args) {
-  const usage = "Usage: node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1 --target TARGET --output ABSOLUTE_NEW_DIRECTORY";
+  const usage = "Usage: node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1|0.45.0 --target TARGET --output ABSOLUTE_NEW_DIRECTORY";
   const values = new Map();
   for (let i = 0; i < args.length; i += 2) {
     if (!["--set", "--target", "--output"].includes(args[i]) || args[i + 1] === undefined || values.has(args[i])) throw new Error(usage);
@@ -181,7 +198,11 @@ export async function buildBrowserVendor({ set, target, output }) {
     assert.equal(pnpm, VENDOR_PNPM, `Expected pnpm ${VENDOR_PNPM}`);
     // Keep the real upstream dashboard: build.rs otherwise silently embeds a placeholder.
     command("pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"], source);
-    command("pnpm", ["--filter", "dashboard", "build"], source);
+    // The glibc 2.28 floor image cannot load Next's native swc (it needs glibc 2.29), and Next 16's default Turbopack
+    // refuses the WASM fallback; there the static dashboard is built with webpack (scripts/build-browser-vendor-floor.sh).
+    const dashboardBundler = process.env.MURAGE_VENDOR_DASHBOARD_BUNDLER === "webpack" ? "webpack" : "default";
+    if (dashboardBundler === "webpack") command("pnpm", ["--filter", "dashboard", "exec", "next", "build", "--webpack"], source);
+    else command("pnpm", ["--filter", "dashboard", "build"], source);
     const dashboard = join(source, "packages/dashboard/out");
     assert(!readFileSync(join(dashboard, "index.html"), "utf8").includes("Dashboard not built"));
     command("cargo", ["build", "--locked", "--release", "--manifest-path", "cli/Cargo.toml", "--target", targetInfo.rust], source);
@@ -211,6 +232,7 @@ export async function buildBrowserVendor({ set, target, output }) {
       cargoLockSha256: digest(readFileSync(join(source, "cli/Cargo.lock"))),
       pnpmLockSha256: digest(readFileSync(join(source, "pnpm-lock.yaml"))),
       dashboardInventorySha256: digest(JSON.stringify(bundleInventory(dashboard))),
+      dashboardBundler,
       executable: { asset, bytes: bytes.length, sha256: digest(bytes) },
       signing: "unsigned vendor bytes; Murage packaging verifies the pinned SHA-256, then signs and notarizes",
     };

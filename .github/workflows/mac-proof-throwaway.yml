@@ -1,0 +1,172 @@
+name: mac-proof-throwaway
+run-name: ${{ format('mac-proof {0}', github.sha) }}
+# THROWAWAY copy of mac-full.yml (MAIN-RULING r221, r222). Never merged.
+on:
+  push:
+    branches: ['ci/try-macfast-odd-aee0c0de07']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-proof-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # THROWAWAY (MAIN-RULING r221): macOS runners get HTTP 504 for the memory model, so one Ubuntu job fetches the inputs, every
+  # pin checked, and the Mac jobs restore them. Their setup steps still check every pinned SHA-256.
+  inputs:
+    name: Fetch the pinned inputs (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-pnpm
+      - run: ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --frozen-lockfile
+      - name: Fetch and check the model, the backup archives and macOS Electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          in="$RUNNER_TEMP/mac-inputs"; mkdir -p "$in/pinned"
+          node --experimental-strip-types scripts/qualify-memory-runtime.ts --prepare-model --allow-download --destination "$in/model"
+          cat > "$RUNNER_TEMP/stage.mjs" <<'EOF'
+          import { writeFileSync } from "node:fs";
+          import { pathToFileURL } from "node:url";
+          const at = path => import(pathToFileURL(`${process.cwd()}/${path}`).href);
+          const { BACKUP_AGE_PINS } = await at("shared/backup-age-pins.mjs");
+          const { RESTIC_ARCHIVE_SHA256, RESTIC_ARCHIVE_URL } = await at("shared/backup-restic-pin.mjs");
+          const { fetchBuildInput } = await at("scripts/fetch-build-input.mjs");
+          const age = BACKUP_AGE_PINS["darwin-arm64"], out = process.argv[2], index = {};
+          for (const [url, sha256] of [[age.url, age.archiveSha256], [RESTIC_ARCHIVE_URL, RESTIC_ARCHIVE_SHA256]]) {
+            writeFileSync(`${out}/${sha256}`, Buffer.from(await (await fetchBuildInput(url, { sha256 })).arrayBuffer()));
+            index[url] = sha256;
+          }
+          writeFileSync(`${out}/index.json`, JSON.stringify(index));
+          // Preloaded only while the Mac jobs prepare their runtime: a staged URL answers from the artifact, any other goes out.
+          writeFileSync(`${out}/preload.mjs`, `import { readFileSync } from "node:fs";
+          const index = JSON.parse(readFileSync(new URL("./index.json", import.meta.url), "utf8")), real = globalThis.fetch;
+          globalThis.fetch = async (url, init) => {
+            const name = Object.hasOwn(index, String(url)) ? index[String(url)] : undefined;
+            if (!name) return real(url, init);
+            console.error("staged input " + name);
+            return new Response(readFileSync(new URL("./" + name, import.meta.url)));
+          };
+          `);
+          EOF
+          node "$RUNNER_TEMP/stage.mjs" "$in/pinned"
+          ELECTRON_INSTALL_PLATFORM=darwin ELECTRON_INSTALL_ARCH=arm64 electron_config_cache="$in/electron" node node_modules/electron/install.js
+          find "$in" -type f -size +0 | wc -l; du -sh "$in"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: mac-inputs
+          path: ${{ runner.temp }}/mac-inputs
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  vitest:
+    name: ${{ matrix.vitest_shard == 'own-config' && 'Vitest mac-full own-config files' || format('Fast path, Mac odd files {0} of 5', matrix.vitest_shard) }} (macos-latest)
+    needs: [inputs]
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        vitest_shard: [1, 2, 3, 4, 5]
+    runs-on: macos-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-pnpm
+      - name: Stage the shipped 1.0.25 test tree
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          mkdir -p .r25
+          git archive "$r25" | tar -x -C .r25
+          echo '/.r25/' >> .git/info/exclude
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            .r25/pnpm-lock.yaml
+      - name: Restore the inputs the Ubuntu job checked
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: mac-inputs
+          path: ${{ runner.temp }}/mac-inputs
+      - name: Put the model where the setup step reads it
+        shell: bash
+        run: |
+          mkdir -p .planning/memory-evidence
+          cp -R "$RUNNER_TEMP/mac-inputs/model" .planning/memory-evidence/model
+          find .planning/memory-evidence/model -type f
+      - shell: bash
+        env:
+          electron_config_cache: ${{ runner.temp }}/mac-inputs/electron
+        run: |
+          pnpm install --frozen-lockfile
+          if [ -f .r25/pnpm-lock.yaml ]; then
+            pnpm --dir .r25 install --frozen-lockfile
+          fi
+      # The model, Electron, backup fixtures, server bundle and native helpers
+      # every Vitest run needs; nightly.yml runs the same steps.
+      - uses: ./.github/actions/vitest-runtime
+        env:
+          NODE_OPTIONS: --import=${{ runner.temp }}/mac-inputs/pinned/preload.mjs
+      - name: Run Vitest shard
+        if: matrix.vitest_shard != 'own-config'
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+          SHARD: ${{ matrix.vitest_shard }}/55
+        run: |
+          case "${SHARD%/*}" in
+            1) printf '%s\n' server/fence-pending-turn-api.test.ts server/memory/replay-epoch-invariant.test.ts server/memory/revoke-late-rescan-1023.test.ts server/memory/schema-v12-door-epoch.test.ts server/memory/schema-v2-to-v5.test.ts server/memory/schema-v2.test.ts server/turn-preparation-api.test.ts shared/help-search.test.ts src/components/ChatView.reading.dom.test.ts src/components/ComposerResend.test.ts src/components/pay-new-chat-hint.dom.test.ts src/state/liveforget-composer-1026.dom.test.ts electron/newer-data-start.test.mjs server/bot-egress.test.ts server/concierge-automatic-selfknowledge.test.ts server/decision-producers/email-lifecycle.test.ts server/drafts.test.ts server/drivers/acp/fuigo-config-twobot-1020r2.test.ts server/engine-closed-scope.test.ts server/nolimits-cards-1010.test.ts server/prompt-copy.test.ts server/recall-steer-proof.test.ts server/routine-carveout-record.test.ts server/send-state-r6.test.ts shared/help-capabilities.test.ts shared/help-copy-consistency.test.ts src/components/ChatMarkdownScope.test.ts src/components/EngineManagement.older.test.ts src/components/today/TodayView.test.ts src/lib/drafts-chip.test.ts src/lib/drafts-reload-ack.test.ts src/state/unsigned-outbox-1026.dom.test.ts scripts/dep-small-engines.test.mjs scripts/release-ci-gate-full-run.test.mjs scripts/release-ci-gate.test.mjs scripts/release-notes.test.mjs server/decision/starting-tree.test.ts server/delegation-pack/schema.test.ts server/drivers/acp/hook-isolation-106.test.ts server/eld250-keepall-wiring.test.ts server/engine-health-fuigo-version.test.ts server/fuigo-windows-exact-file.test.ts server/fuigo-windows-launch.test.ts server/handoff-binding.test.ts server/handoff-replay.test.ts server/phones/authority-wiring.test.ts server/question-cards-wait.test.ts server/result-egress.test.ts server/send-idempotency.test.ts shared/teach-help.test.ts src/components/ReleaseCopy1019.test.ts src/lib/drafts-ack.test.ts src/lib/drafts-outbox.test.ts src/lib/help-level-lint.test.ts src/lib/venue-post-pick.test.ts src/lib/webhook-message-lazy.test.ts src/lib/whats-new.test.ts src/state/fencefix1-resendnote-signout-1026.dom.test.ts src/state/store.delete-drafts.test.ts ;;
+            2) printf '%s\n' src/components/ComposerHeldSendAgain-1026.dom.test.ts server/memory/session-receipt-work.test.ts server/memory-gh18-legacy-api.test.ts server/memory/lineage-cut-forget.test.ts server/forget-learning-purge-1026-api.test.ts server/memory/continuation-settle.test.ts server/memory/recall-readiness.test.ts server/installation-recovery-command.test.ts server/memory/deny-rule-1023.test.ts server/memory/kept-reply-late-1026.test.ts server/memory/checkpoint-lines-withheld-flag.test.ts server/env-path.test.ts server/lineage-r3.test.ts server/memory/lineage-backfill.test.ts src/state/kept-send-1026.dom.test.ts server/project-memory-tools.test.ts server/memory/first-start-work.test.ts server/delegated-reply-check.test.ts server/room-transcript.test.ts server/email/account-change-r6.test.ts server/ctxrev-hidden-reply-routes-1021.test.ts server/stepsettled-1026.test.ts server/memsweep-correction-target-1024-api.test.ts src/state/delete-unsent-1026.dom.test.ts server/delegation-pack-input.test.ts server/handoff-partition.test.ts scripts/smoke-memory-packaged-worker.test.mjs server/memory/scale-quarantine-late-1023.test.ts server/memory/lineage-trigger-retry.test.ts server/memory/deny-rule-settle-1023.test.ts server/nolimits-v1-own.test.ts server/lineage-read-path.test.ts server/memory/schema-shape-marker.test.ts server/memory/forget-scrub.test.ts server/memory/murage-anchor-door.test.ts server/memory/retained-ledger-bounds.test.ts server/handoff-r9.test.ts server/decision-producers/routing.test.ts server/newer-data-start.test.ts server/engine-exclusion-r19.test.ts server/memory/turn-replay-smoothness.test.ts server/memory/revokestorm-bindpage-1026.test.ts server/browser-extension-owner-named-site.test.ts server/revocation-matrix.test.ts src/components/store-refusal-copy-1026.dom.test.ts server/direct-replay-without-memory.test.ts server/email/restore-park-proof.test.ts server/memory/revoke-late-fold-1023.test.ts server/reply-action-guard.test.ts server/working-context-reader-104.test.ts server/memory/schema-v11.test.ts server/memory/memory-moments.test.ts server/routine-requests.test.ts src/components/command-notice-1021.test.tsx server/writetime-r11c.test.ts server/installation-windows-backup-operations.test.ts server/memory/memv2-c-v15-noop-bump-1021.test.ts server/memory/outcomes.test.ts server/memory/recall-change-log-narrow.test.ts ;;
+            3) printf '%s\n' server/memory/closing-batch-1022.test.ts server/memory/owner-list-screen.test.ts server/pm-sends-102-r25.test.ts server/memory/revoke-bounded.test.ts server/recall-owner-fallback-1020.test.ts server/prelisten-startup-all.test.ts server/memory/prelisten-index-beat.test.ts server/memory/turncache-failopen.test.ts server/memory-gh18-fresh-start-api.test.ts server/direct-rebuild-hold-late-api.test.ts server/recall-withheld-turn.test.ts server/turnctx-r3-repros.test.ts server/drivers/rulesfresh-1026.test.ts src/lib/fluxretire-1026.test.ts server/steerleak-memoryoff-api.test.ts server/bot-folder-launch-1018.test.ts server/memory/migration-crash.test.ts server/memory/upgrade-fix-r6.test.ts server/idle-held-scan.test.ts scripts/windows-standard-user-ci.test.mjs server/room-withheld-recall.test.ts server/room-withheld-audit.test.ts server/memory/session-proof-format.test.ts server/memory/lineage-write.test.ts server/handoff-r12.test.ts src/components/ChatView.answer-parts.dom.test.ts server/memory/audience-late-revoke-lastresort.test.ts server/memory/p09.test.ts server/handoff-r10.test.ts server/memory/index-overrun-downgrade.test.ts server/memory/r5-fixes.test.ts server/engine-swap-core.test.ts server/comms-visibility.test.ts server/memory/oneindex-migrate-1023.test.ts server/memory/receipt-sequence.test.ts server/engine-swap-round2.test.ts server/memory/leftout-receipt-1023.test.ts server/memory/revocation-rewalk-108.test.ts server/drivers/acp/fuigo-1037.test.ts server/memory-gh18-compatibility.test.ts server/drivers/owner-pending-proposal-1022.test.ts server/memory/upgrade-fix-r5.test.ts src/copy-jargon.test.ts server/memory/lineage-checking.test.ts server/memory/owner-direct-replay.test.ts server/memory/session-pending-window.test.ts src/components/ComposerPlusSheet.dom.test.ts server/drivers/engine-input-single-charge.test.ts server/memory/lineage-warm-compilation.test.ts server/image-library-shown.test.ts server/memory/schema-upgrade-safety.test.ts server/memory/keepall-fence.test.ts server/memory/writetime-schema.test.ts server/memory/feedback.test.ts server/memory/watermark-inherit.test.ts src/components/AutomaticComposer.dom.test.ts src/components/steer-unread.dom.test.ts src/state/send-delivery.test.ts server/memory/downgrade-102-objects.test.ts ;;
+            4) printf '%s\n' server/turn-index.test.ts server/memory/deny-owner-settled-1023.test.ts server/pm-sends-102-r20.test.ts server/project-proposal-api.test.ts server/drivers/acp/gh03-slow-added-server-1026.test.ts server/fuigo-trust-primary-production.test.ts server/forget-typed-lesson-1026-api.test.ts server/memory/lastresort-floor-reader.test.ts server/memory/lineage-exhaustion.test.ts server/birth-selection.test.ts server/memory/fresh-replay-session.test.ts server/chat-delete-room-session-1026-api.test.ts server/memory/deleted-chat-reply-1026.test.ts server/engine-swap-fold.test.ts server/memory/lineage-turn-review-r2.test.ts server/drivers/cause22-owner-caps-relay-1021.test.ts server/memory/revoke-fold.test.ts server/redact-output-boundaries.test.ts server/memory/keepall-repair-sliced.test.ts server/memory/revokestorm-jobpace-1026.test.ts server/memory/retained-ledger.test.ts server/installation-restore.test.ts server/pm-sends-102-r21.test.ts server/memsweep-owner-read-pending-1024-api.test.ts server/memcore/restore-forgets-downgrade.test.ts server/memsweep-owner-save-pending-1024-api.test.ts server/memory/upgrade-fast.test.ts server/frame-replay-limit-107-api.test.ts server/memory/index-overrun.test.ts server/help-routes.test.ts server/handoff-r8.test.ts server/memory/fence-pending.test.ts server/drivers/cause22-owner-mount-budget-1021.test.ts server/memory/revokehealth-1022.test.ts server/memory/schema-v3.test.ts server/phone-calls/phone-mount-audience.test.ts server/memory/reader-lifecycle.test.ts server/memory/continuation-dependencies-scale.test.ts server/handoff-copy-source.test.ts server/memory/resume-after-recall.test.ts server/memory/revoke-fold-roundtrip.test.ts server/memory/revokehealth-prepared-1022.test.ts server/memory/door-epoch-session.test.ts server/memory/s2rest-markbudget-1026.test.ts server/settle-copy-r61.test.ts server/memory/schema-v4.test.ts server/working-context-door.test.ts server/lee-phantom-gate.test.ts server/memory/revoke-storm.test.ts server/memory/fence-recovery.test.ts server/memory/turn-replay-row-limit.test.ts server/memory/migration-disk.test.ts server/nolimits-v1-s1s2.test.ts server/email/send-service.test.ts server/memory/schema-v5.test.ts server/memory/warm-slice-frames-1024.test.ts server/memory/claim-settle-downgrade.test.ts server/memory/fk-child-index.test.ts server/flux-evidence-r5.test.ts ;;
+            5) printf '%s\n' server/folder-trust-v2-api.test.ts server/memory/forget-inplace-route-1026.test.ts server/compact-command-live-1021.test.ts server/routines-fence-race-channel-api.test.ts server/memory/msearch-r5.test.ts server/thread-recall.test.ts server/bots-route-retirement.http.test.ts server/memory/revoke-simple-1026.test.ts server/stepback25-1026.test.ts server/memory/m300-earlyarm-1026.test.ts server/memremove-a-1024-api.test.ts server/memory/own-pending-certificate.test.ts server/memory/kept-reply-update-1026.test.ts server/memory/upgrade-fix-r9.test.ts server/memory/catchup-work-1024.test.ts server/memory/checkpoint-publication.test.ts server/memory/target-only-start-1026.test.ts server/memory/identity-promotion.test.ts server/steer-queue.test.ts server/memory/memv2-c-inherit-1021.test.ts server/memory/lineage-cold-turn.test.ts server/drivers/acp/memtruth-fuigo-compact-1024.test.ts server/memory/xthread-audience-recall.test.ts server/writetime-s2.test.ts server/memsearch-owner-settled-read-1024-api.test.ts server/memsearch-recall-under-capture-1024-api.test.ts server/memory/revokestorm-bindpass-1026.test.ts server/provider-routing.test.ts server/memory/prelisten-index-launch.test.ts src/components/star-ask-open-chat.dom.test.ts server/drivers/acp/fuigo-policy.test.ts server/result-egress-checking.test.ts server/frozen-replies.test.ts server/added-table-lifecycle.test.ts server/memory/deny-owner-recall-1023.test.ts server/memory/lam-forget-r5.test.ts server/drivers/busyloop-review.test.ts src/components/project-chat-drop-1026.dom.test.ts server/windows-backup-readback-in-place.test.ts server/memory/identity-allow-durable.test.ts server/shared-bots-lifecycle-leak.test.ts server/memory/receipt-line-index-fallback.test.ts server/downgrade-102-schema.test.ts server/memory/receipt-replay-proof.test.ts server/full-access-driver-108.test.ts server/memory/recall-f062b-identity.test.ts src/components/store-buying-text-1026.dom.test.ts server/memory/deny-pending-bound.test.ts server/memory/warm-v15-temp-trigger-1024.test.ts server/memory/optional-index.test.ts server/memory/wake-read-only.test.ts server/memory/migration-durability.test.ts server/voice/voice-shown.test.ts server/memory/revoke-storm-holes.test.ts server/stored-row-check.test.ts src/components/ChatView.redaction.test.ts server/memory/deny-lookup-index.test.ts server/memory/schema-v13-source-lsn.test.ts ;;
+          esac > "$RUNNER_TEMP/vitest-args.txt"
+          args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
+          test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for mac-full shard $SHARD"; exit 1; }
+          echo "GATE files for mac-full shard $SHARD: ${#args[@]} arguments"
+          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" "${args[@]}"
+      - name: Run the GATE files that have their own Vitest config
+        # As in ci.yml: a file a root vitest.*.config.ts names runs only through that config.
+        if: matrix.vitest_shard == 'own-config'
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+          WAL_PROD_HEAD_DIR: ${{ runner.temp }}/wal-head
+        run: |
+          mkdir -p "$WAL_PROD_HEAD_DIR/server"
+          for f in server/wal-maintenance.ts server/io-budget.ts server/admission-shared.ts; do git show "HEAD:$f" > "$WAL_PROD_HEAD_DIR/$f"; done
+          for config in vitest.wal.config.ts vitest.walguard.config.ts vitest.walprod.config.ts vitest.walrecovery.config.ts; do
+            node scripts/ci-test-tiers.mjs list --tier gate --os mac --config $config > "$RUNNER_TEMP/vitest-config-args.txt"
+            args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-config-args.txt"
+            if [ "${#args[@]}" -eq 0 ]; then echo "no GATE files for mac in $config"; continue; fi
+            echo "GATE files for mac through $config: ${#args[@]} arguments"
+            filter=(); if grep -q 'from "./vite.config.ts"' "$config"; then filter=(--tags-filter='!nightly && !perf-budget'); fi
+            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
+          done
+      - name: List GATE files whose tests all skipped
+        # As in ci.yml (warnings only, ledger SC11b).
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
+          node scripts/ci-test-tiers.mjs skipped --os mac "${reports[@]}"
+      - name: Keep the per-file results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: vitest-${{ matrix.vitest_shard }}
+          path: ${{ runner.temp }}/vitest-gate*.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -17,7 +17,7 @@ async function fixture(messages:Array<Record<string,unknown>>,exitCode=0){
 it("T11 Sentinel consumes its final cumulative receipt and acknowledges the exact generation and sequence",async()=>{
  const f=await fixture([{final:true}]);
  expect(f.note,"Sentinel final receipt must reach the parent's accounting").toHaveBeenCalledWith({blocks:16,bytes:4096,final:true});
- expect(f.child.send).toHaveBeenCalledWith({type:"io-final-ack",generation:f.generation,sequence:1});
+ expect(f.child.send).toHaveBeenCalledExactlyOnceWith({type:"io-final-ack",generation:f.generation,sequence:1},expect.any(Function));
  expect(f.unknown).not.toHaveBeenCalled();
 });
 it.each([NaN,Infinity,-1,0.5,Number.MAX_SAFE_INTEGER+1])("T11 invalid Sentinel counters (%s) invalidate coverage without acknowledging a forged final",async ioBytes=>{

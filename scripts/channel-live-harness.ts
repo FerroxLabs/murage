@@ -22,12 +22,12 @@ import { freePortBlock } from "../server/testing/ports.ts";
 export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** The fake Claude CLI's source, ready to be copied out of the repo and
- * extended. Its sibling imports (`./fixture-dump.ts` and the like) become
+ * extended. Its relative imports (`./fixture-dump.ts` and the like) become
  * absolute file URLs, so a copy in a task-owned root still finds them. */
 export function fakeClaudeCliSource(): string {
   const testing = join(ROOT, "server", "testing");
   return readFileSync(join(testing, "fake-claude-cli.ts"), "utf8")
-    .replace(/(from\s+")\.\/([^"]+)(")/g, (_match, open: string, file: string, close: string) => open + pathToFileURL(join(testing, file)).href + close);
+    .replace(/(from\s+")(\.{1,2}\/[^"]+)(")/g, (_match, open: string, file: string, close: string) => open + pathToFileURL(join(testing, file)).href + close);
 }
 export const FIXTURE_ENGINE = { instanceId: "fixtureClaude", model: "claude-sonnet-5" };
 

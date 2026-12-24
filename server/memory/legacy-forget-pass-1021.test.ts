@@ -9,11 +9,12 @@
 // recallable. These witnesses open the profile again (the first open on the new build) and never run a job.
 // Real paths: the owner's import and the tracked sync as those builds ran them, the real Forget, the real open (database.ts), the real
 // reader verdict (deny-read.ts memoryLookup, readable.ts writetimeRecordRefusal). Runs unchanged on f6ae52c670 and on the cause10-v2 tip.
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database } from "../database.ts";
+import { closeDatabase, database, memoryHoldCode } from "../database.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { ensureWorkspace } from "../workspace.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
@@ -103,7 +104,13 @@ function longNotebook(): { first: string; id: string } {
   const lines = body(330), first = lines.join("");
   seed(first);
   const text = [...lines];
-  for (let i = 0; i < 70; i++) { text.push(line(330 + i, "routine")); routineWrites(text.join("")); }
+  for (let i = 0; i < 70; i++) {
+    // A slow last sync can leave its own disclosure revocation queued before the first Forget.
+    if (i === 69) busy();
+    text.push(line(330 + i, "routine")); routineWrites(text.join(""));
+  }
+  INLINE_REVOCATION.ms = inlineMs;
+  runRevocationJobsNow(database());
   const id = sourceIdOf("MEMORY.md");
   expect(revisionOf(id)).toBe(71);
   expect(count("SELECT count(*) AS n FROM memory_evidence WHERE record_id=?", `${id}:chunk:0`)).toBe(71);
@@ -140,6 +147,10 @@ function asShipped(): void {
       db.prepare("UPDATE memory_scope_bindings SET intent=json_remove(json_set(intent,'$.imports.below',?),'$.imports.keys') WHERE id=?").run(below, row);
     }
   }
+  // the shipped builds wrote no line key (1.0.25 MAIN-RULING :17995 (2)), and none for a notebook copy's own Forget before DESIGN-FORGETHEADINGS
+  // -1026 D7 (q1026-forgetheadings r27: the D7 Forget keys a 'legacy:' source's lines in its commit, so the late copy below imported nothing
+  // and the older build's window this file builds was gone; FABLE :21707 / NOTE :21885): taken out with the rest the job owes
+  db.exec("DELETE FROM memory_tombstones WHERE target_type='import' AND content_hash>='line:' AND content_hash<'line;'");
 }
 /** The first open of the profile on this build: the process that queued the Forget is gone, the file is opened again. No job runs. */
 const openAgain = () => { closeDatabase(); database(); };
@@ -219,6 +230,24 @@ function state(): string {
   });
 }
 const FILES = ["messages.db", "messages.db-wal"];
+/** A kill image put in place of the live files, as a restart finds them, in the order a real handover keeps before a file swap
+ * (data-writers.ts stopDataWriters: the connection closes, then the checkpointer's real exit is awaited) and the way :459 and :513
+ * restore: the revocation runner is stopped first, so nothing opens the profile again while the old checkpointer is waited out (a bare
+ * `closeDatabase(); await stopWalMaintenance();` let the profile be opened again during the wait, and that connection deleted the
+ * copied log). The fixture's old order (closeDatabase alone, whose stopWalMaintenance is not awaited: database.ts closeDatabase) let a
+ * checkpointer still starting when the profile closed open the image between its two copies (its thread opens the file before it reads
+ * its close message): it indexes an empty log, or as the last connection deletes the copied one by name, and the restart owes the
+ * image's jobs again (the gate's L3 red: three jobs owed where one was; L3S). `between` runs after the database file is in. */
+async function putImage(dir: string, between?: () => void) {
+  stopMemoryRevocation(); closeDatabase(); await stopWalMaintenance();
+  for (const file of [...FILES, "messages.db-shm"]) rmSync(join(DATA_DIR, file), { force: true });
+  for (const file of FILES) {
+    if (existsSync(join(dir, file))) copyFileSync(join(dir, file), join(DATA_DIR, file));
+    if (file === "messages.db") between?.();
+  }
+}
+const WAL = "messages.db-wal";
+const logSize = (dir: string) => (existsSync(join(dir, WAL)) ? statSync(join(dir, WAL)).size : -1);
 
 it("L3 the pass is killed at every step (the files as a kill leaves them): every restart reaches the same state as the uninterrupted pass, no key twice, and a later open writes nothing", async () => {
   const { id } = longNotebook();
@@ -253,11 +282,15 @@ it("L3 the pass is killed at every step (the files as a kill leaves them): every
   openAgain();
   expect(pass!.last).toMatchObject({ jobs: 0, commits: 0, keys: 0 });
   expect(state()).toBe(whole);
+  // every job's commit is in its image's log (a restart that loses that log owes the job again)
+  const commits = images.filter(dir => dir.endsWith("-commit"));
+  expect(commits.filter(dir => logSize(dir) > 0)).toEqual(commits);
   const progress: number[] = [];
   for (const dir of images) {
-    closeDatabase();
-    for (const file of [...FILES, "messages.db-shm"]) rmSync(join(DATA_DIR, file), { force: true });
-    for (const file of FILES) if (existsSync(join(dir, file))) copyFileSync(join(dir, file), join(DATA_DIR, file));
+    await putImage(dir);
+    // the old checkpointer has really exited (its exit event), and the image's log is still there for the open
+    expect(await stopWalMaintenance(), dir).toBe(true);
+    expect(logSize(DATA_DIR), dir).toBe(logSize(dir));
     database();
     progress.push(pass!.last!.jobs);
     expect(state(), dir).toBe(whole);
@@ -265,6 +298,43 @@ it("L3 the pass is killed at every step (the files as a kill leaves them): every
   // each image held the commits before it and nothing of the step it was killed in: the restart did exactly the jobs left
   expect(progress).toEqual([3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 0]);
 }, 240_000);
+
+/** Holds this thread until a descriptor of this process is open on the file `ino` (the server connection is closed: only a checkpointer
+ * thread can hold one), or `ms` pass. */
+function untilOpenedBy(ino: number, ms: number): boolean {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    for (const fd of readdirSync("/proc/self/fd")) {
+      try { if (statSync(`/proc/self/fd/${fd}`).ino === ino) return true; } catch { /* closed meanwhile */ }
+    }
+  }
+  return false;
+}
+
+it("L3S a checkpointer still starting when the profile closes never opens the kill image: the restart has the commit that is only in the image's log", async () => {
+  const db = database();
+  // a snapshot from before keeps the commit below out of the database file (no checkpoint copies past it): it is in the log only
+  const reader = new DatabaseSync(join(DATA_DIR, "messages.db"));
+  reader.exec("BEGIN"); reader.prepare("SELECT count(*) AS n FROM sqlite_master").all();
+  db.exec("CREATE TABLE l3s(k TEXT)"); db.prepare("INSERT INTO l3s VALUES('image')").run();
+  const dir = join(DATA_DIR, "killed-l3s");
+  mkdirSync(dir);
+  for (const file of FILES) copyFileSync(join(DATA_DIR, file), join(dir, file));
+  reader.exec("COMMIT"); reader.close();
+  // the image's database file alone, away from its log (opened next to it, SQLite would read the log too)
+  mkdirSync(`${dir}-fileonly`); copyFileSync(join(dir, "messages.db"), join(`${dir}-fileonly`, "messages.db"));
+  const fileOnly = new DatabaseSync(join(`${dir}-fileonly`, "messages.db"), { readOnly: true });
+  const inFile = Number((fileOnly.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='l3s'").get() as { n: number }).n);
+  fileOnly.close();
+  expect(inFile).toBe(0);
+  // a fresh open (as each L3 restart is): its checkpointer thread is starting when the image goes in
+  openAgain();
+  let opened: boolean | null = null;
+  // held between the two copies until a thread opens the image's database file (bounded): the widest form of the window
+  await putImage(dir, () => { opened = untilOpenedBy(statSync(join(DATA_DIR, "messages.db")).ino, 2000); });
+  database();
+  expect(count("SELECT count(*) AS n FROM sqlite_master WHERE name='l3s'"), `a checkpointer opened the image between its copies: ${opened}`).toBe(1);
+}, 60_000);
 
 it("L4 a queue the size of the owner's (2,376 queued jobs, every one a Forget of an older build that owes 7 revisions): one read of the queue by its index, a bounded number of commits, and the next open reads the queue and writes nothing", async () => {
   const { id } = longNotebook();
@@ -315,6 +385,8 @@ it("L5 the runner afterwards: the queued jobs the open keyed run to their end as
   topicFile("late.md", first);
   expect(importTopic("late.md").imported).toBe(1);
   const late = sourceIdOf("late.md");
+  // the window is real: the late copy's words are stored (a key this build's Forget wrote would leave them out, asShipped above)
+  expect(count("SELECT count(*) AS n FROM memory_records WHERE id LIKE ? AND text!=''", `${late}:chunk:%`)).toBeGreaterThan(0);
   forgetMemory(ticket(), { kind: "record", id: `${id}:chunk:0` }); asShipped();
   expect(jobs().map(entry => entry.job.phases[0])).toEqual(["imports", "supporting"]);
   expect(keyedRevisions(id)).toEqual(range(8, 71));
@@ -403,6 +475,38 @@ for (const kind of ["record", "source"] as const) it(`L6 (${kind}) a ${kind} For
   topicFile("other.md", garden());
   expect(importTopic("other.md").imported).toBe(1);
 }, 240_000);
+
+// 1.0.24 q1024-s-data (DEEPDIVE-data row 5): an error keying the queue ended the whole start (no chats, no bots). It protects memory
+// serving, not chats: the open now sets memory aside for the run (no memory is served, so nothing of the half-forgotten profile is read),
+// the Forget stays queued with its keys unwritten, chats open, and the next start keys it as before.
+it("L8 keying an older build's queued Forget fails at the open: the start still opens with memory set aside and the Forget owed, and the next start keys it", async () => {
+  const { first, id } = longNotebook();
+  topicFile("copy.md", first);
+  expect(importTopic("copy.md").imported).toBe(1);
+  busy();
+  forgetMemory(ticket(), { kind: "record", id: `${id}:chunk:0` });
+  asShipped();
+  const [queued] = jobs();
+  expect(keyedRevisions(id)).toEqual(range(8, 71));
+  const { pass } = await passOf();
+  // the disk refuses the pass's first key write (a failing write, not a full disk)
+  pass!.step = at => { if (at === "keys") throw new Error("SQLITE_IOERR: disk I/O error"); };
+  let opened = "opened";
+  try { openAgain(); } catch (error) { opened = `start ended: ${error instanceof Error ? error.message : String(error)}`; }
+  finally { pass!.step = null; }
+  expect(opened).toBe("opened");
+  // chats are served; memory is not (the hold refuses every use of it), and the Forget is still owed, at its cursor, no key written
+  expect(count("SELECT count(*) AS n FROM sqlite_schema WHERE type='table' AND name='messages'")).toBe(1);
+  expect(memoryHoldCode()).toBe(MEMORY_OPEN_HOLD);
+  expect(jobs().map(entry => [entry.job.phases[0], entry.job.record.after, entry.job.record.keys])).toEqual([["supporting", queued!.job.record.after, undefined]]);
+  expect(keyedRevisions(id)).toEqual(range(8, 71));
+  // the next start keys it whole and serves memory again
+  openAgain();
+  expect(memoryHoldCode()).toBeNull();
+  expect(keyedRevisions(id)).toEqual(range(1, 71));
+  expect(copyState(sourceIdOf("copy.md"))).toEqual(["withheld", "withheld"]);
+  for (const name of readdirSync(dirname(DATA_DIR))) if (name.startsWith(`${basename(DATA_DIR)}-rescue-`)) rmSync(join(dirname(DATA_DIR), name), { recursive: true, force: true });
+});
 
 it("L7 a restore that cannot finish keying an older build's queued Forget is refused with a clear error, before the backup is written, and the live file keeps the job for the next open", async () => {
   const { id } = longNotebook();

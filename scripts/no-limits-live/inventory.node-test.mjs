@@ -8,5 +8,5 @@ test('English inventory includes replay diagnostics and labels settings prose as
  assert.ok(settings.length>=3);
  for(const row of settings){assert.equal(row.fixtureOnly,true);assert.equal(row.audience,'fixture-settings-line');assert.equal(row.productUI,false);}
  assert.ok(rows.some(r=>r.literal==='One matching saved permission rule required'));
- assert.ok(rows.some(r=>r.file==='server/routines.ts'&&r.productUI===true&&r.fixtureOnly===false&&r.literal.startsWith('Channel messages are off.')));
+ assert.ok(rows.some(r=>r.file==='server/no-limits-origin.ts'&&r.productUI===true&&r.fixtureOnly===false&&r.literal.startsWith('Channel messages are off.')));
 });

@@ -18,7 +18,6 @@ import { sqliteRestoreEffects } from "./email/restore-job-effects.ts";
 import { RESTORE_JOB_MARKS_DDL } from "./email/restore-job-marks-ddl.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 
 const CODE = "DOWNGRADE_RESTORE_OPEN";
 const LINE = "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.";
@@ -40,7 +39,6 @@ function tree(dir: string, prefix = ""): Record<string, string> {
 }
 /** Join the serving workers and fold the offline file before proving both sidecars stayed absent. */
 async function quiesce() {
-  expect(await stopSearchIndex()).toBe(true);
   expect(await stopWalMaintenance()).toBe(true);
   // The RC search worker owns a read-only connection; a last reader can leave sidecars after closing.
   const checkpoint = new DatabaseSync(join(DATA_DIR, "messages.db"));

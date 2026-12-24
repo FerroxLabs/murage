@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
+import { CUA_DRIVER_RELEASE as release } from "./cua-driver-pin.mjs";
 import { fetchPinned } from "./download-retry.mjs";
 import { resolveCuaMacArches } from "./cua-mac-arches.mjs";
 import { safeWipe } from "../server/testing/safe-wipe.mjs";
@@ -26,33 +27,28 @@ const dependencyRoot = join(sdkRoot, "..", "..");
 const sdkPackage = JSON.parse(await readFile(join(sdkRoot, "package.json"), "utf8"));
 const expectedVersion = String(sdkPackage.version);
 // Pinned to an exact version — never a floating range for a shipped binary.
-// `sha256` covers the official GitHub release archive; the per-arch entries in
+// cua-driver-pin.mjs covers the official GitHub release archive; the per-arch entries in
 // NATIVE_ASSETS cover the two dylib/.node files the npm optional packages
 // deliver, which used to be copied into the app unverified.
 //
-// Provenance for 0.55.0: the darwin-universal archive digest matches the
+// Provenance for 0.73.7: the darwin-universal archive digest matches the
 // release's own checksums.txt, its `cua-driver` member is a Mach-O universal
 // x86_64+arm64 executable, and both @trycua/cua-driver-darwin-* archives were
 // downloaded without install scripts, verified against their published
 // SHA-512 integrity and SHA-1 shasum, then SHA-256 hashed. The Developer ID
 // signature was NOT checked on the Linux build host: run the codesign checks
-// listed in cua-driver-0.55.0-provenance.json on a Mac before shipping.
-const release = {
-  version: "0.55.0",
-  file: "cua-driver-rs-0.55.0-darwin-universal-binary.tar.gz",
-  sha256: "e6246d3da20abe019e2660e8b5f77e0c12cf9b386597a76393116994a36db6ce",
-};
-// Both darwin packages publish the same universal dylib/.node bytes at 0.55.0,
+// listed in cua-driver-0.73.7-provenance.json on a Mac before shipping.
+// Both darwin packages publish the same universal dylib/.node bytes at 0.73.7,
 // but they are pinned per arch so a future single-arch upstream split fails
 // here instead of silently shipping the wrong slice.
 const NATIVE_ASSETS = Object.freeze({
   arm64: Object.freeze({
-    "libcua_driver_sdk.dylib": "60a87525e3a28aac96fc3dc875ccfeeda1952b2d7c1ad16fda177fae3af3cefa",
-    "cua_driver_node_runtime.node": "b5eec24cfbd0fa35d6ed2e6a815f83c46ad289caef84f7406c355943d0349218",
+    "libcua_driver_sdk.dylib": "11e067fc26f8aee0a018615a1a31aff63f8c4b95d9b00741b1004bdeb521b5f3",
+    "cua_driver_node_runtime.node": "6fbdff5aa2786e6eac62ef944d0f438e709e491f8d52cfa0322ae2e09e494ccc",
   }),
   x64: Object.freeze({
-    "libcua_driver_sdk.dylib": "60a87525e3a28aac96fc3dc875ccfeeda1952b2d7c1ad16fda177fae3af3cefa",
-    "cua_driver_node_runtime.node": "b5eec24cfbd0fa35d6ed2e6a815f83c46ad289caef84f7406c355943d0349218",
+    "libcua_driver_sdk.dylib": "11e067fc26f8aee0a018615a1a31aff63f8c4b95d9b00741b1004bdeb521b5f3",
+    "cua_driver_node_runtime.node": "6fbdff5aa2786e6eac62ef944d0f438e709e491f8d52cfa0322ae2e09e494ccc",
   }),
 });
 if (expectedVersion !== release.version) {
@@ -78,9 +74,8 @@ async function officialBinary() {
 
   await safeWipe(cache, { within: root });
   await mkdir(cache, { recursive: true });
-  const url = `https://github.com/trycua/cua/releases/download/cua-driver-rs-v${release.version}/${release.file}`;
   console.log(`Downloading CUA Driver ${release.version} from the official release…`);
-  const response = await fetchPinned(url, { headers: { "user-agent": "Murage-packager" } }, { timeoutMs: 180_000, sha256: release.sha256 });
+  const response = await fetchPinned(release.url, { headers: { "user-agent": "Murage-packager" } }, { timeoutMs: 180_000, sha256: release.sha256 });
   if (!response.ok) throw new Error(`CUA Driver download failed: HTTP ${response.status}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   const digest = createHash("sha256").update(bytes).digest("hex");

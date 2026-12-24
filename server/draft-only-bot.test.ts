@@ -13,12 +13,13 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase } from "./database.ts";
 import { Store } from "./store.ts";
-import { DRAFT_ONLY_REFUSAL, assertConnectedAppCall, requestBotAccess, reviewBotAccess } from "./bot-access.ts";
+import { DRAFT_ONLY_REFUSAL, assertConnectedAppCall, botAccessApprovalQueue, requestBotAccess, reviewBotAccess } from "./bot-access.ts";
 import { botAccessPolicy } from "./bot-access-role.ts";
 import { parseBotPackage } from "./bot-package.ts";
 import { isVerifiedReadTool } from "../shared/connected-app-readonly.ts";
 import { CONNECTED_APP_STATUS_TOOL } from "../shared/connected-app-calls.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { serviceQueueFixture } from "./testing/service-queue-fixture.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const shipped = (slug: string) => parseBotPackage(JSON.parse(readFileSync(join(root, "bot-library/builtins", `${slug}.json`), "utf8"))).package;
@@ -107,7 +108,10 @@ describe("a draft-only bot at the connected-app relay", () => {
     const chief = store.createBot({ name: "Chief", section: "Support" });
     store.setChiefOfStaff(chief.id, undefined, "workspace");
     const grant = { toolkit: "gmail", accountId: "ca_fixture_owned", tools: ["GMAIL_SEND_EMAIL", "GMAIL_FETCH_EMAILS"] };
-    const request = requestBotAccess(store, chief, { botId: bot.id, revision: botAccessPolicy(bot).revision, grants: [grant], allowWrites: true });
+    // The producer needs the verifier-issued claim and registered queue the service boundary uses (as bot-access.test.ts:19).
+    const service = serviceQueueFixture(store); service.queue(botAccessApprovalQueue(store));
+    const request = requestBotAccess(store, chief, { botId: bot.id, revision: botAccessPolicy(bot).revision, grants: [grant], allowWrites: true }, Date.now(),
+      { authority: service.authorityFor(chief.threadId, chief.id), threadId: chief.threadId, accounts: [{ toolkit: "gmail", accountId: "ca_fixture_owned" }] });
     reviewBotAccess(store, bot.id, { action: "approve", requestId: request.requestId, revision: request.revision }, [{ toolkit: "gmail", accountId: "ca_fixture_owned" }]);
     const granted = store.bot(bot.id)!;
     expect(botAccessPolicy(granted)).toMatchObject({ mode: "restricted", allowWrites: true });

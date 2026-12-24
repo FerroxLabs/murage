@@ -13,6 +13,7 @@ import { closeSealed, openTestIndex, put, settleIndex, workerTick } from "./test
 import { quarantineIndex } from "./index-quarantine.ts";
 import { buildFixture, CALL_LINE_MS, driveStaged, ftsSegments, SEGMENT_GATE, type Fixture } from "./testing/age-staged-harness.ts";
 import { MEMW_C_BYTES, MEMW_W_MERGE_BYTES, MEMW_W_STEP_BYTES } from "./memw-steps.ts";
+import type { IndexWalWriter } from "./index-wal.ts";
 
 const dirs: string[] = [];
 const dir = () => { const d = mkdtempSync(join(tmpdir(), "memw-wp2b-")); dirs.push(d); return d; };
@@ -56,19 +57,24 @@ async function stepIndex(index: MemoryIndex, auth: DatabaseSync, options: Parame
 const addAuth = (fx: Fixture, id: string, key: number) => { const a = new DatabaseSync(fx.authPath); a.prepare("INSERT INTO memory_record_keys VALUES(?,1,'scope:0','active',0,'fact',?)").run(id, key); a.close(); };
 const rec = (id: string, ageKey: number | null, extra: Partial<IndexedMemory> = {}): IndexedMemory => ({ id, version: 1, scopeId: "scope:0", text: `fresh words ${id}`, deleted: false, ageKey, ...extra });
 
+/** The 20k staged bulk of T2(13) on the real WAL core, with its line logged. */
+async function driveTwentyK() {
+  const fx = buildFixture(dir(), 20_000, { mix: "mix", seed: 7, completePostings: false });
+  const run = await driveStaged(fx);
+  run.close();
+  const s = run.stats;
+  console.log(`[wp2b T2(13) 20k] steps ${s.steps} wall ${Math.round(s.wallMs)} ms maxL ${s.maxL} maxCall ${s.maxCallMs.toFixed(1)} ms seals ${s.seals} gate ${s.gateMerges} phases ${s.phases.join(">")} ` +
+    Object.entries(s.byKind).map(([k, v]) => `${k}: n ${v.n} maxRise ${v.maxRise} maxMs ${v.maxMs.toFixed(1)} median ${v.medianMs.toFixed(1)}`).join("; "));
+  return { fx, s };
+}
+
 describe("staged bulk on the real WAL core (T2(13) staged rows)", () => {
-  it("every phase in order; every step rise <= W, merges <= W_merge, L <= C after every commit, every call <= 250 ms; lexical ends at age keys", async () => {
-    const fx = buildFixture(dir(), 20_000, { mix: "mix", seed: 7, completePostings: false });
-    const run = await driveStaged(fx);
-    run.close();
-    const s = run.stats;
-    console.log(`[wp2b T2(13) 20k] steps ${s.steps} wall ${Math.round(s.wallMs)} ms maxL ${s.maxL} maxCall ${s.maxCallMs.toFixed(1)} ms seals ${s.seals} gate ${s.gateMerges} phases ${s.phases.join(">")} ` +
-      Object.entries(s.byKind).map(([k, v]) => `${k}: n ${v.n} maxRise ${v.maxRise} maxMs ${v.maxMs.toFixed(1)} median ${v.medianMs.toFixed(1)}`).join("; "));
+  it("every phase in order; every step rise <= W, merges <= W_merge, L <= C after every commit; lexical ends at age keys", async () => {
+    const { fx, s } = await driveTwentyK();
     expect(s.overruns).toEqual([]);
     expect(s.phases).toEqual(["fill", "validate", "keys", "stage_drop", "cut", "retiring", "none"]);
     for (const [kind, k] of Object.entries(s.byKind)) expect(k.maxRise, kind).toBeLessThanOrEqual(kind === "merge" ? MEMW_W_MERGE_BYTES : MEMW_W_STEP_BYTES);
     expect(s.maxL).toBeLessThanOrEqual(MEMW_C_BYTES);
-    expect(s.maxCallMs).toBeLessThanOrEqual(CALL_LINE_MS);
     expect(agedExactly(fx)).toEqual({ entries: 20_000, wrong: 0, ftsRows: 20_000 });
     expect(names(fx.indexPath).filter(n => /^(age_|lexical_age|lexical_retired|purge_pending)/.test(n))).toEqual([]);
     expect(metaOf(fx.indexPath, "lexical_rowids")).toBe("age");
@@ -77,6 +83,12 @@ describe("staged bulk on the real WAL core (T2(13) staged rows)", () => {
     expect(q(fx.indexPath, "SELECT key FROM index_meta WHERE key LIKE '%bytes:lexical\\_%' ESCAPE '\\'")).toEqual([]);
     expect(q(fx.indexPath, "SELECT key FROM index_meta WHERE key LIKE 'age\\_%' ESCAPE '\\' OR key LIKE 'retire\\_%' ESCAPE '\\'")).toEqual([]);
   }, 600_000);
+  // The wall-clock line is a perf-budget bound (CONTRIBUTING.md): the quiet-host C6 leg enforces it, a shared shard cannot measure it
+  it("every call of the same staged bulk <= 250 ms", { tags: ["perf-budget"], timeout: 600_000 }, async () => {
+    const { s } = await driveTwentyK();
+    expect(s.phases.at(-1)).toBe("none");
+    expect(s.maxCallMs).toBeLessThanOrEqual(CALL_LINE_MS);
+  });
 });
 
 describe("D2 / D4 / D7: fail closed", () => {
@@ -435,7 +447,7 @@ describe("RULING 2: lexical_retired config pin, gate and segment limit (R3, R4, 
 });
 
 import { wordTerms } from "./postings.ts";
-import { frameBytes, unitCost } from "./memw-steps.ts";
+import { frameBytes, MEMW_F_DEL_FRAMES, MEMW_R_D, MEMW_ROW_BYTES, unitCost } from "./memw-steps.ts";
 import { postingsCost } from "./index.ts";
 describe("r4.1: distinct-term inline cost, scratch and deferred oversize debt (P2, P3, P4)", () => {
   type UnitsOf = { units(r: IndexedMemory[]): Array<{ cost: number }>; writer: { pageSize: number; L(): number } };
@@ -468,7 +480,8 @@ describe("r4.1: distinct-term inline cost, scratch and deferred oversize debt (P
     const base = (s: number, id: string) => unitCost({ id, scopeId: "scope:0", text: "x", deleted: false, stored: s }, ps);
     const oldText = words(300);
     // Oversize old side contributes no inline terms: debt parts cost 8 * (UTF8(old) + 64), independently of the two old scratch uses.
-    expect(replaced).toBe(base(stored, "big:1") + (1 + 1 + 4 + 2 * scratch(oldText, ps) + scratch("x", ps)) * frameBytes(ps) + 8 * (Buffer.byteLength(oldText, "utf8") + 64));
+    // M11 (9e14730c0d): lexical's secure-delete erases each old distinct word in place, one frame each, in the one copy held here.
+    expect(replaced).toBe(base(stored, "big:1") + (1 + 1 + 4 + 2 * scratch(oldText, ps) + scratch("x", ps)) * frameBytes(ps) + 8 * (Buffer.byteLength(oldText, "utf8") + 64) + wordTerms(oldText).length * frameBytes(ps));
     expect(fresh).toBe(base(0, "fresh:2") + (1 + 1 + 4 + scratch("x", ps)) * frameBytes(ps));
     await closeSealed(index);
   });
@@ -532,7 +545,20 @@ describe("RULING 1 and 2c: units() copies (R1b, R2)", () => {
     await runIndex(index, auth, r => Boolean(r.cutover));
     expect(agePhase(ro(fx.indexPath))).toBe("retiring");
     const rows = Array.from({ length: 16 }, (_, i) => rec(fx.idOf(i), fx.keyOf(i), { deleted: true }));
+    const units = index as unknown as U & { writer: IndexWalWriter };
+    const writer = units.writer, page = writer.pageSize, frame = frameBytes(page);
+    const row = rows[0]!;
+    const [copy] = q<{ text: string; scope: string; retired: number }>(fx.indexPath, `SELECT e.text,e.scope_id AS scope,length(CAST(l.text AS BLOB)) AS retired
+      FROM entries e JOIN lexical_retired_keys k ON k.id=e.id AND k.version=e.version
+      JOIN lexical_retired l ON l.rowid=k.fts_rowid WHERE e.id=? AND e.version=?`, row.id, row.version);
+    expect(copy).toBeDefined();
+    const stored = Buffer.byteLength(row.id) + Buffer.byteLength(copy!.scope) + Buffer.byteLength(copy!.text);
+    const retired = (Buffer.byteLength(row.id) + copy!.retired + MEMW_ROW_BYTES) * MEMW_R_D + MEMW_F_DEL_FRAMES * frame;
+    const reserve = unitCost({ ...row, stored }, page) + index.unitPostingsCost(copy!.text, null) + wordTerms(copy!.text).length * 2 * frame + retired;
+    expect(units.units([row])[0]!.cost, "the group prices the retired table's stored bytes and delete frames").toBe(reserve);
+    const overReserve = writer.counters.over_reserve;
     expect(await index.applyBatch(rows)).toEqual({ status: "done" });
+    expect(writer.counters.over_reserve, "the retired-index deletion group remains within its WAL reserve").toBe(overReserve);
     for (const r of rows) expect(q(fx.indexPath, "SELECT 1 FROM lexical_retired_keys WHERE id=?", r.id)).toEqual([]);
     await closeSealed(index); auth.close();
   });

@@ -17,7 +17,7 @@ describe("updateClaudeCli", () => {
     expect(error).toBeInstanceOf(Error);
     const message = (error as Error).message;
     expect(message).not.toMatch(ERROR_TEXT_LEAK);
-    if (name === "short diagnostic") expect(message).toBe(`Claude update failed: ${raw}. Run \`claude update\` in Terminal, then try again.`);
+    if (name === "short diagnostic") expect(message).toBe(`Claude update failed: ${raw}. Try again. If it keeps failing, run \`claude update\` in a terminal window (Command Prompt on Windows), then try again.`);
   });
 
   it("runs the official updater before reading the installed version", async () => {
@@ -38,7 +38,7 @@ describe("updateClaudeCli", () => {
       calls += 1;
       callback(Object.assign(new Error("exit 1"), { code: 1, stderr: "permission denied by updater\nmore" }), "", "permission denied by updater");
     };
-    await expect(updateClaudeCli("claude", {}, execute)).rejects.toThrow("Claude update failed: permission denied by updater. Run `claude update` in Terminal");
+    await expect(updateClaudeCli("claude", {}, execute)).rejects.toThrow("Claude update failed: permission denied by updater. Try again. If it keeps failing, run `claude update` in a terminal window");
     expect(calls).toBe(1);
   });
 

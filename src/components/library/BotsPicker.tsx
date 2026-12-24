@@ -6,6 +6,7 @@ import { setSkillOnBot } from "@/lib/skillsLibrary";
 import { findingLines, refusalOf, setSkillForBot, type SkillDetail, type SkillScan } from "@/lib/skills-api";
 import { BLOCKED_LINE } from "../skills/SkillReader";
 import { useFocusTrap } from "@/lib/focus-trap";
+import { useStoreIfAny } from "@/state/store";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "../ui/BoxShell";
 
 export type LibraryBot = { id: string; name: string };
@@ -25,6 +26,8 @@ export interface BotsPickerProps {
 }
 
 export function BotsPicker({ skillId, skill, bots, onChanged, view = "picker", disabled = false, originalSkillId }: BotsPickerProps) {
+  // H105: no "no bots" line until the roster has answered once; outside a store (a lone picker) the list is what was passed
+  const rosterLoaded = useStoreIfAny()?.state.hydrated ?? true;
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -77,7 +80,7 @@ export function BotsPicker({ skillId, skill, bots, onChanged, view = "picker", d
   };
 
   const rows = <>
-    {bots.length === 0 && <p className="py-3 text-[12.5px] text-ink-secondary">You have no bots yet.</p>}
+    {bots.length === 0 && rosterLoaded && <p className="py-3 text-[12.5px] text-ink-secondary">You have no bots yet.</p>}
     {skill.verdict === "blocked" && <p role="note" className="py-2 text-[12.5px] text-danger">{BLOCKED_LINE}</p>}
     <ul className="min-w-0 divide-y divide-hairline/30">
       {bots.map((bot) => {

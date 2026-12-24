@@ -116,6 +116,32 @@ it("a lock that still reaches a routine run (no gate, a raw writer) requeues the
   expect(rejections).toEqual([]);
 }, 20_000);
 
+// The busy retry is a timer (monotonic clock) but its delay was kept as a wall-clock deadline (Date.now). Node can run a 1 s timer
+// when Date.now has moved 999 ms (ms rounding of two clocks), and a clock stepped back moves the deadline out. The retry's tick
+// then met "not before the deadline", returned, and armed nothing: the run stayed queued until some later tick (none in a test,
+// the 10 s maintenance tick in the server, an hour later after a 1 h step back). Forced here: fake timers, an injected clock.
+for (const [label, short] of [["1 ms short of the delay", 1], ["stepped back an hour", 3_600_000 + 1000]] as const) {
+  it(`the busy retry's own tick dispatches the run when the wall clock reads ${label} (A-RETRY-EARLY)`, async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const other = new DatabaseSync(join(dir, "messages.db"));
+    other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
+    let clock = 1_700_000_000_000;
+    const startTurn = vi.fn(async () => { write("routine-turn"); });
+    const m = manager({ startTurn, now: () => clock });
+    try {
+      const queued = enqueue(m, "e1");
+      await vi.waitFor(() => expect(m.listRuns().find(r => r.id === queued.id)?.attention).toBeDefined());
+      expect(vi.getTimerCount()).toBe(1); // the one busy retry, due in 1 s
+      other.exec("COMMIT");
+      clock += 1000 - short;
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1), { timeout: 2000 });
+      expect(count("routine-turn")).toBe(1);
+    } finally { try { other.exec("ROLLBACK"); } catch { /* committed */ } other.close(); m.stop(); vi.useRealTimers(); }
+    expect(rejections).toEqual([]);
+  });
+}
+
 it("a failing scheduler tick never rejects (the timer calls it as void), busy or not", async () => {
   const create = vi.fn()
     .mockImplementationOnce(() => { throw new DatabaseBusyError("create-task", 1000); })

@@ -300,6 +300,10 @@ it.skipIf(!haveV101)("C2 adds zero objects to the real 1.0.1 base inventory", as
   "inbox_project_delete",
   "project_routine_authority",
   "sqlite_autoindex_project_routine_authority_1",
+  // P1 push removal receipts (401d898cf48); dropped on downgrade by installation-memory-downgrade.ts DROP TABLE push_removal_receipts
+  "push_removal_receipts",
+  "sqlite_autoindex_push_removal_receipts_1",
+  "push_removal_receipts_binding",
   "push_events_expires",
   "push_risk_rated",
   "push_decisions_decided",
@@ -360,7 +364,17 @@ it.skipIf(!haveV101)("C2 adds zero objects to the real 1.0.1 base inventory", as
   "app_event_runs_due",
   "app_event_runs_thread",
   "app_event_runs_history",
-  "app_event_runs_card_owed"
+  "app_event_runs_card_owed",
+  // L5H lineage and results routes (4b50c3364f6, cec9f0e9394, 0f5d0a34699); the L5H objects leave on every downgrade target (l5h-downgrade-1023.test.ts, installation-downgrade-117.test.ts:251)
+  "app_origin_threads",
+  "sqlite_autoindex_app_origin_threads_1",
+  "app_origin_threads_card_owed",
+  "app_event_turns",
+  "sqlite_autoindex_app_event_turns_1",
+  "app_event_turns_run",
+  "app_event_runs_result_owed",
+  "event_result_routes",
+  "sqlite_autoindex_event_result_routes_1"
 ]);
     for (const name of CHATS_PREVIEW_TABLES) expect(unlisted).not.toContain(name);
 });

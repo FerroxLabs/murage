@@ -50,11 +50,11 @@ describe("import-wayland-business-skills author", () => {
   });
 });
 
-describe("the 21 formerly MIT skills", () => {
-  const ids = ["commerce-ugc-prompts", "content-about-page", "content-haro-reply", "market-audit", "market-landing", "market", "sales-contacts", "sales-icp", "sales-prospect", "sales-qualify", "chart-analysis", "learn-from-losses", "morning-prep", "multi-pane-analysis", "multi-symbol-scan", "pine-develop", "porting-pine-versions", "rebuild-from-screenshot", "replay-practice", "strategy-ab-test", "strategy-report"];
+describe("the 10 remaining formerly MIT skills", () => {
+  const ids = ["commerce-ugc-prompts", "content-about-page", "content-haro-reply", "market-audit", "market-landing", "market", "sales-contacts", "sales-icp", "sales-prospect", "sales-qualify"];
   const library = fileURLToPath(new URL("../skills-library/", import.meta.url));
   it("are Ferrox Labs' own work under Apache-2.0 with no upstream credit", () => {
-    expect(ids).toHaveLength(21);
+    expect(ids).toHaveLength(10);
     for (const id of ids) {
       const head = readFileSync(join(library, id, "SKILL.md"), "utf8").split("---")[1];
       expect(head, id).toMatch(/^license: Apache-2\.0$/m);

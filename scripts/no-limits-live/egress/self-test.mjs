@@ -2,13 +2,14 @@
 import {execFileSync} from 'node:child_process';
 import {mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {checkContainment} from '../observe.mjs';
 const dir=resolve(process.argv[3]??'.afix-evidence/r3/egress');mkdirSync(dir,{recursive:true});
 const sha=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
 const rows=[];
 for(const [id,mutant]of [['Q4','none'],['M91','wildcard'],['M92','bridge'],['M94','unreachable'],['M95','dns']]){
  const report=join(dir,`${id}.json`);
- execFileSync('bash',[new URL('./provision.sh',import.meta.url).pathname,report,sha,mutant],{stdio:['ignore','pipe','pipe'],timeout:120000});
+ execFileSync('bash',[fileURLToPath(new URL('./provision.sh',import.meta.url)),report,sha,mutant],{stdio:['ignore','pipe','pipe'],timeout:120000});
  const r=JSON.parse(readFileSync(report)),accepted=checkContainment(r,{candidateSha:sha}),pass=id==='Q4'?accepted:!accepted;
  rows.push({id,pass,accepted,evidence:report});
  if(!pass)throw Error(`${id} containment qualification failed`);

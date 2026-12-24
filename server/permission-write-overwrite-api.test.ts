@@ -36,6 +36,8 @@ beforeAll(async () => {
   ` });
   const proof = await call("GET", "/api/desktop-secret");
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
+  // The card workflow starts at Ask even after 1f8fe17552 changed the owner-created default.
+  expect((await call("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
   model = (await call("GET", "/api/instances")).body.instances.find((i: any) => i.instanceId === "verification").models.options[0].id;
   console.log("permission overwrite fixture", JSON.stringify(fixture.info));
 }, 120_000);

@@ -75,13 +75,13 @@ describe("handlePhoneAsk", () => {
   };
   const spoolLeft = (d: string) => (existsSync(d) ? readdirSync(d) : []);
 
-  it("targets: forwarded with the five headers and the token's device and generation", async () => {
+  it("targets: forwarded with paired proof and the token's device and generation", async () => {
     const { o, harness } = mk();
     const r = await handlePhoneAsk({ method: "GET", path: "/api/phones/self/targets", authorization: `Bearer ${PA}`, body: chunks(0, 0) }, o);
     expect(r.status).toBe(200);
     expect(harness).toHaveBeenCalledTimes(1);
     const call = harness.mock.calls[0][0];
-    expect(call.headers).toEqual({ "x-murage-door-token": DOOR, "x-murage-phone-device": "devA", "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": "3", accept: "application/json" });
+    expect(call.headers).toEqual({ "x-murage-paired-profile": DOOR, "x-murage-door-token": DOOR, "x-murage-phone-device": "devA", "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": "3", accept: "application/json" });
     expect(call.body).toBeNull();
   });
   it("ask: body forwarded with content-type json; over 8 KB is 413", async () => {

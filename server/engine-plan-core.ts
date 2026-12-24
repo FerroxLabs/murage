@@ -13,7 +13,7 @@
 //   verify   plan again. The deletion is finished only when a fresh, complete plan of EVERY home, made after the last execute
 //            of this attempt, has no content step left. Nothing carries over from an earlier attempt as proof.
 //
-// This file and the planner files (engine-plan-acp.ts, engine-plan-files.ts) import no node:fs, node:sqlite or node:zlib and
+// This file and the planner files (engine-plan-acp.ts, engine-plan-files.ts) import no node:fs, Node's SQLite or node:zlib and
 // contain no try/catch: a read that fails throws PlanError out of EngineFs and the driver gives that home no plan at all.
 // engine-plan-structure.test.ts keeps it that way.
 import nodePath from "node:path";
@@ -119,6 +119,43 @@ export const UNDO_JOIN_TRIES = 3;
 /** A folder that holds session ids is not deleted where it stands: it is renamed to this sibling first, listed again, and
  * removed only if it holds nothing the plan did not list. The name is fixed so a plan made after a crash still finds it. */
 export const ASIDE_SUFFIX = ".murage-deleting";
+/** The longest name one file or folder may have, in BYTES (Linux counts bytes; macOS and Windows count characters, never fewer than a
+ * byte each, so a name that fits this fits everywhere). */
+export const NAME_MAX_BYTES = 255;
+/** The aside name of `name`: `name` and ASIDE_SUFFIX, or, when that is longer than a name may be (Fuigo's and Grok's session folders
+ * are the whole folder path, percent-encoded, up to 255 bytes), as much of the start of `name` as fits, the SHA-256 of ALL of it, and
+ * its extension. A pure function of the name, so the plan, the executor and a plan made after a crash find the same file; two names
+ * never share one; and it still starts and ends as `name` does, so a file found under it is recognised for what it is (a rollout, a
+ * transcript) and read. The short name less ASIDE_SUFFIX has the short name as its own aside, so a file known only by it is settled
+ * like any other. */
+export function asideName(name: string): string {
+  const plain = `${name}${ASIDE_SUFFIX}`;
+  if (Buffer.byteLength(plain) <= NAME_MAX_BYTES) return plain;
+  const extension = /(?:\.[A-Za-z0-9-]{1,16}){0,2}$/.exec(name)![0];
+  const tail = `-${createHash("sha256").update(name).digest("hex")}${extension}${ASIDE_SUFFIX}`;
+  let head = "", room = NAME_MAX_BYTES - Buffer.byteLength(tail);
+  for (const char of name) { room -= Buffer.byteLength(char); if (room < 0) break; head += char; }
+  return `${head}${tail}`;
+}
+/** The path a file or folder is renamed to (asideName, in the same folder). */
+export function asidePath(path: string): string {
+  const name = pathApiFor(path).basename(path);
+  return `${path.slice(0, path.length - name.length)}${asideName(name)}`;
+}
+/** Every aside `path` can have: the one Murage makes now, and, where that is the short one, the uncut one an earlier build made on a
+ * system that counts characters. */
+export const asidePaths = (nameable: (path: string) => boolean, path: string): string[] => [...new Set([asidePath(path), `${path}${ASIDE_SUFFIX}`])].filter(nameable);
+/** A copy of a Claude Code transcript that a custom-endpoint resume keeps or leaves beside it (drivers/claude-session-images.ts): the full copy
+ * kept before the images were shrunk, and the temporary file a killed shrink leaves. Each holds the whole transcript, so each is read and judged
+ * like the transcript itself. Here, not in the driver, because a planner imports no file-system module. */
+export const SESSION_BACKUP_SUFFIX = ".pre-shrink";
+export const SESSION_TEMP_SUFFIX = ".shrinking";
+/** `name` without its recovery marker (ASIDE_SUFFIX) and without a transcript copy marker: `<id>.jsonl` for any of the four forms. */
+export function transcriptName(name: string): string {
+  const plain = name.endsWith(ASIDE_SUFFIX) ? name.slice(0, -ASIDE_SUFFIX.length) : name;
+  for (const suffix of [SESSION_BACKUP_SUFFIX, SESSION_TEMP_SUFFIX]) if (plain.endsWith(suffix)) return plain.slice(0, -suffix.length);
+  return plain;
+}
 
 /** What a deletion keeps and clears in each JSONL file an engine owns. A row that belongs to the conversation is NEVER removed, cut,
  * moved or replaced: its content is overwritten in place, byte for byte, so the row stays valid for the engine that reads it, the
@@ -326,6 +363,9 @@ export type FileRef = number | HeldFile;
 export interface EngineFs {
   /** null when absent */
   lstat(path: string): Stats | null;
+  /** Can a file or folder have the last name of `path` here? False only when the system refuses that NAME as too long, so nothing can be
+   * there and asking for it would be a failed read. Anything else it answers is lstat's to report. */
+  nameable(path: string): boolean;
   /** is this home in a folder a sync client mirrors (told by the markers the clients leave, never by a folder's name)? Absent: no. */
   syncedHome?(path: string): boolean;
   /** names; absent, not a directory, or a symlink is empty */
@@ -412,9 +452,9 @@ export type Step = StepBase & (
   | { k: "rmdirIfEmpty"; root: string; target: string }
   | { k: "sqlDelete"; db: string; pragmas: string; /** the threads (ids) that must still belong to these folders, checked inside the transaction */ guard?: { ids: string[]; folders: string[] }; ids?: string[]; closure?: { table: string; idCol: string; parentCol: string; fact: string }; stmts: SqlStatement[] }
   | { k: "ownerCheck"; db: string; pragmas: string; ids: string[]; folders: string[] }
-  | { k: "ftsOptimize"; db: string }
+  | { k: "ftsOptimize"; db: string; /** the FTS tables found in the file (Hermes); a plan without it is Fuigo's session_docs_fts */ tables?: string[] }
   | { k: "checkpoint"; db: string }
-  | { k: "vacuumIfFree"; db: string }
+  | { k: "vacuumIfFree"; db: string; /** VACUUM even with no free page (a Hermes or Fuigo index delete: the merges reuse pages with old text) */ always?: boolean }
   | { k: "removeUnlessReferenced"; root: string; target: string; refFile: string; needle: string }
   | { k: "unlinkIfLinkTo"; path: string; suffixes: string[] }
 );
@@ -440,6 +480,9 @@ export interface HomePlanData {
   steps: Step[];
   /** the programs this engine is configured to run as (real paths of its CLI), so the process check knows a renamed copy */
   identities?: string[];
+  /** delholder-1024: the conversation the plan removes (its folders, its session ids as planned): a default-home CLI in it still holds
+   * the home at every write (engine-closed.ts homeScope) */
+  conversation?: { folders: string[]; needles: string[] };
   /** the home is in a folder a sync client mirrors (decided when it was planned) */
   synced?: true;
 }
@@ -496,7 +539,7 @@ export function slugsReferenced(fs: EngineFs, projects: string, slugs: readonly 
   for (const folder of fs.readdir(projects)) {
     const dir = api.join(projects, folder);
     for (const file of fs.readdir(dir)) {
-      const plain = file.endsWith(ASIDE_SUFFIX) ? file.slice(0, -ASIDE_SUFFIX.length) : file;
+      const plain = transcriptName(file);
       const path = api.join(dir, file);
       if (!plain.endsWith(".jsonl") || skip.has(path) || !fs.lstat(path)?.isFile()) continue;
       fs.eachRow(path, [], (row, line) => {
@@ -551,20 +594,24 @@ export class Planner {
    * (ASIDE_SUFFIX) first, as a step of its own, then the file or folder itself. A caller that read the file to decide ownership
    * (`fp`, or a rollout's first line) uses removeExact for each physical file instead. */
   remove(root: string, target: string): void {
-    this.removeExact(root, `${target}${ASIDE_SUFFIX}`);
-    this.removeExact(root, target);
+    for (const at of this.places(target).reverse()) this.removeExact(root, at);
+  }
+
+  /** `path` and every aside it can have (asidePaths), of those this system can hold (EngineFs.nameable). */
+  places(path: string): string[] {
+    return [...(this.fs.nameable(path) ? [path] : []), ...asidePaths((at) => this.fs.nameable(at), path)];
   }
 
   /** The names in `dir` and in its aside (see ASIDE_SUFFIX), so an id that a crash left in the aside is still found. */
   namesWithAside(dir: string): string[] {
-    return [...new Set([...this.fs.readdir(dir), ...this.fs.readdir(`${dir}${ASIDE_SUFFIX}`)])];
+    return [...new Set(this.places(dir).flatMap((at) => this.fs.readdir(at)))];
   }
 
   /** Remove a folder whose names this plan turned into ids. The executor renames it aside, lists it again, and removes the
    * entries of that listing one by one, only those in `expect` and (for a .jsonl entry in `assoc`) only while its association
    * fingerprint is unchanged. Anything else stays, and the home is planned again with what is there. */
   removeListed(root: string, target: string, expect: readonly string[], opts: { assoc?: Record<string, string> } = {}): void {
-    if (this.fs.lstat(target) === null && this.fs.lstat(`${target}${ASIDE_SUFFIX}`) === null) return;
+    if (this.places(target).every((at) => this.fs.lstat(at) === null)) return;
     this.push({ k: "remove", cls: "content", root, target, expect: [...new Set(expect)].sort(), ...(opts.assoc && Object.keys(opts.assoc).length ? { assoc: opts.assoc } : {}) });
   }
 
@@ -623,7 +670,7 @@ export class Planner {
     };
     // The aside first: it goes back to the name before the file there is cleared.
     // (an aside left by an earlier version, which moved Claude's history aside, is still settled the old way)
-    const away = `${path}${ASIDE_SUFFIX}`;
+    const away = asidePath(path);
     if (o.how === "inplace") {
       // An index rewritten in place is never moved, replaced or renamed. A legacy aside (an earlier build's) is cleared where it is,
       // then its surviving rows are appended to the public index in place (or, with no public index, it takes the name back).

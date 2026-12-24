@@ -68,7 +68,7 @@ describe("assertSafeToWipe admits", () => {
   it.skipIf(process.platform === "win32")("macOS's system /tmp, where Murage keeps short socket folders, on macOS only", () => {
     expect(assertSafeToWipe("/private/tmp/mb-0123456789abcdef", { ...opts, platform: "darwin" }).admitted).toBe("tmpdir");
     refuses("/private/tmp/mb-0123456789abcdef", /not under the OS temp directory/, { ...opts, platform: "linux", tmpdir: "/nonexistent-tmp" });
-    refuses("/private/tmp", /not under the OS temp directory/, { ...opts, platform: "darwin" });
+    for (const within of [undefined, "/private"]) refuses("/private/tmp", /is or contains the OS temp directory/, { ...opts, platform: "darwin", within });
   });
 
   it("a build output strictly inside a caller-named root, and nothing else there", () => {
@@ -146,6 +146,22 @@ describe("assertSafeToWipe refuses", () => {
     expect(assertSafeToWipe("/srv/lanes/.e2e/L1", { ...opts, env: { MURAGE_DATA_DIR: "/srv/lanes/.e2e/L1" } }).admitted).toBe("scratch-segment");
   });
 
+  it("the temp directory itself or a parent of it, whatever its name, while a folder inside it is still admitted", () => {
+    for (const name of ["os-tmp", "scratch-os-tmp", "scratch-parent/..cache"]) {
+      const tmp = join(scratch, name), inside = join(tmp, "x"); mkdirSync(inside, { recursive: true });
+      for (const checkLeases of [true, false]) refuses(tmp, /is or contains the OS temp directory/, { ...opts, tmpdir: tmp, checkLeases });
+      refuses(tmp, /is or contains the OS temp directory/, { ...opts, tmpdir: inside });
+      if (name.includes("/")) refuses(dirname(tmp), /is or contains the OS temp directory/, { ...opts, tmpdir: tmp });
+      expect(assertSafeToWipe(inside, { ...opts, tmpdir: tmp }).admitted).toBe("tmpdir");
+    }
+  });
+  it.skipIf(process.platform === "win32")("the temp directory named through a link that climbs out of another link", () => {
+    const base = join(scratch, "links"), tmp = join(base, "data", "scratch-os-tmp");
+    mkdirSync(join(base, "data", "child"), { recursive: true }); mkdirSync(tmp);
+    symlinkSync(join(base, "data", "child"), join(base, "jump"));
+    symlinkSync(`${base}/jump/../scratch-os-tmp`, join(base, "temp-link"));
+    refuses(tmp, /is or contains the OS temp directory/, { ...opts, tmpdir: join(base, "temp-link") });
+  });
   it("the working directory, its parents, and filesystem roots", () => {
     refuses(process.cwd(), /working directory/);
     // A checkout directly under / (a container mounted at /work) has the filesystem root as its parent.

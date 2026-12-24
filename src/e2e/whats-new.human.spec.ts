@@ -106,6 +106,7 @@ const DISPATCHED: Partial<Record<WhatsNewAction, unknown[]>> = {
   memory: [{ type: "toggleAppSettings", open: true, section: "memory" }],
   fuigo: [{ type: "toggleAppSettings", open: true, section: "engines" }],
   engines: [{ type: "toggleAppSettings", open: true, section: "engines" }],
+  gemini: [{ type: "toggleAppSettings", open: true, section: "models" }],
   backups: [{ type: "toggleAppSettings", open: true, section: "backups" }],
   needsYou: [{ type: "showNeedsYou" }],
   health: [{ type: "showHealth" }],

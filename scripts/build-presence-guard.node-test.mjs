@@ -62,7 +62,7 @@ test("Windows makes the Node import library then compiles C++17 with the static 
   assert.deepEqual(f.calls, [
     { command: "lib.exe", args: ["/nologo", "/def:" + def, "/machine:x64", "/out:" + lib], options: { timeout: 60000, stdio: "inherit" } },
     { command: "cl.exe", args: ["/nologo", "/std:c++17", "/EHsc", "/O2", "/W3", "/MT", "/LD", "/DNAPI_VERSION=9",
-      "/I" + headerDirectory, path.join(root, "native/presence-guard/presence-win.cc"), "/Fo" + directory.replace(/\\/g, "/") + "/",
+      "/I" + headerDirectory, path.join(root, "native/presence-guard/presence-win.cc"), path.join(root, "native/anchored-read/host-hook.c"), "/Fo" + directory.replace(/\\/g, "/") + "/",
       "/Fe" + path.join(directory, "presence-guard.node"), "/link", "/DELAYLOAD:node.exe", "delayimp.lib", "Shell32.lib", "User32.lib", lib], options: { timeout: 120000, stdio: "inherit" } },
   ]);
   const imports = f.files.get(def).split("\n").slice(2).filter(Boolean).map(s => s.trim());
@@ -72,7 +72,7 @@ test("Windows makes the Node import library then compiles C++17 with the static 
   assert.ok(imports.includes("napi_get_boolean"));
   assert.ok(imports.every(name => /^napi_/.test(name)));
   assert.equal(receipts[0].sha256, hash("fixture PE"));
-  assert.equal(receipts[0].sourceSha256, hash(["presence-win.cc", "lifetime.h"].map(name => readFileSync(path.join(root, "native/presence-guard", name), "utf8")).join("")));
+  assert.equal(receipts[0].sourceSha256, hash(["presence-guard/presence-win.cc", "presence-guard/lifetime.h", "anchored-read/host-hook.c"].map(name => readFileSync(path.join(root, "native", name), "utf8")).join("")));
 });
 
 test("Windows invokes VsDevCmd when the developer environment is absent", () => {
