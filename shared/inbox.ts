@@ -132,7 +132,8 @@ export interface ProjectInboxRow {
   groupId:string; name:string; sentence:string; count:number;
   approvals:Array<{requestId:string;threadId:string;messageId:string;summary:string;card:unknown}>;
   goals:Array<{goalId:string;state:"awaiting_plan_ok"|"awaiting_signoff"}>;
-  deadWaitCards:Array<{cardId:string;waitingKind:string;requestId:string|null}>;
+  /** `number` and `title` name the card (absent from an older server; `title` is empty when its text was forgotten). */
+  deadWaitCards:Array<{cardId:string;waitingKind:string;requestId:string|null;number?:number;title?:string}>;
 }
 /** What one bot (or room) would like to remember: how many wait, and how many of those can be kept together. */
 export interface InboxMemoryWaiting {

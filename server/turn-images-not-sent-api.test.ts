@@ -82,7 +82,7 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
       instances: {
         fuigo: {
           driver: "fuigoAgent",
-          environment: { FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_DUMP: rpcDump, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile },
+          environment: { FAKE_ACP_PROMPT_DUMP: promptDump, FAKE_ACP_RPC_DUMP: rpcDump, FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: gateFile, FAKE_ACP_MCP_READY: "1" },
           config: { cli: FAKE_ACP, fullAuto: false },
         },
       },

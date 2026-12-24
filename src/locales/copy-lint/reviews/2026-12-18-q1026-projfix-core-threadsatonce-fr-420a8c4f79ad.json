@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-projfix-core-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)"
+  },
+  "author": "q1026-projfix-core",
+  "date": "2026-12-18",
+  "base": "d46ede1401ed3a7635bccd5f6b3c0e152787a210",
+  "scope": "MAIN-RULING :33263 (2): fr Threads at once help line (correction proposed by q1026-projfix-core-copyrev2), first seat",
+  "strings": {
+    "fr:projects.settings.threadsAtOnceHelp": {
+      "text": "Les autres restent « En attente ».",
+      "en": "The rest wait as Queued.",
+      "verdict": "pass",
+      "note": "Quotes the status label exactly as projects.page.status.queued (En attente), in « » with plain spaces like the rest of fr.json. Les autres agrees with fils. Rester + status reads naturally and avoids the patienter/attente echo. No tu/vous form, no dash, no safe wording."
+    }
+  },
+  "files": {}
+}

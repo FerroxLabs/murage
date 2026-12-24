@@ -16,6 +16,7 @@ export interface MachineContext {
   gate: import("./upgrade-wait.mjs").EtaGateState; etaMinutes: number | null; slow: boolean; advance: { signature: string | null; movedAt: number | null };
   keepOpen: boolean; held: Tri; holdKey: string | null; capture: OnOff; recall: OnOff; storedMode: StoredMode; storage: StorageState; complete: Tri; checking: Tri;
   doneAt: number | null; ready: boolean; pollNow: boolean; suspendedAt: number | null;
+  setAside: UpgradeState["setAside"];
 }
 export type MachineEvent =
   | { type: "READING"; at: number; state: UpgradeState; copy?: { done: number; total: number } | null }

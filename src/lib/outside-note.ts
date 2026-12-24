@@ -55,3 +55,8 @@ export function localizeCallCardText(text: string, translate: Translate = t as T
     return source !== undefined && Object.hasOwn(OUTSIDE_SOURCE_KEYS, source) ? translate("noLimits.v1.callOutside", { source: translate(OUTSIDE_SOURCE_KEYS[source]!) }) : line;
   }).join("\n");
 }
+
+const PAY_NEW_CHAT = "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.";
+export function localizePaymentRefusal(text: string, translate: Translate = t as Translate): string {
+  return text === PAY_NEW_CHAT ? translate("noLimits.v1.payNewChat") : text;
+}

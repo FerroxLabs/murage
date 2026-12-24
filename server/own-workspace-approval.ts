@@ -192,10 +192,26 @@ export function ownWorkspaceRoots(scope: OwnWorkspaceScope): string[] {
 }
 
 export interface OwnWorkspaceRequest extends OwnWorkspaceScope {
+  /** Is the workspace owner behind this turn, by the server's own record
+   * (server/index.ts ownerBehindTurn)? Never the bot's word or the request's.
+   * Anything but `true` narrows this to the conversation's own folder. */
+  ownerTurn: boolean;
   /** The tool as the ENGINE named it — never model prose. */
   tool: unknown;
   /** Absolute paths from the engine's structured tool input (`toolFilePaths`). */
   paths?: readonly string[] | undefined;
+}
+
+/** This conversation's own folder and nothing else of the bot's: `threads/<id>`,
+ * and for a project desk both spellings of its desk. The rest of the bot's
+ * folder is the owner's: MEMORY.md, memory/ and every other conversation. A
+ * root that is a link, or sits below one, is dropped, because it would move
+ * "this conversation's folder" onto another. */
+function conversationRoots(scope: OwnWorkspaceScope): string[] {
+  try {
+    const roots = [taskWorkspacePath(scope.dataDir, scope.botId, scope.threadId), taskWorkspacePath(scope.dataDir, scope.botId, scope.threadId, true)];
+    return [...new Set(roots)].filter(root => !managedRootIsLinked(scope.dataDir, root));
+  } catch { return []; }
 }
 
 /** Is this permission request nothing but the bot's own bookkeeping?
@@ -205,7 +221,11 @@ export interface OwnWorkspaceRequest extends OwnWorkspaceScope {
  * inside the directories Murage manages for this bot. Anything else — a path
  * it could not read, one path of two outside, another bot's folder, a link
  * out, a `..`, a different spelling — is false, and false means the approval
- * card is raised exactly as it is today. */
+ * card is raised exactly as it is today.
+ *
+ * On a turn the owner is not behind (a channel contact, a webhook, a caller
+ * nobody proved), every path must ALSO be in this conversation's own folder:
+ * the check is added to the one above, so it can only ever narrow it. */
 export function isOwnWorkspaceBookkeeping(request: OwnWorkspaceRequest): boolean {
   if (!isOwnWorkspaceFileTool(request.tool)) return false;
   const paths = request.paths;
@@ -217,5 +237,6 @@ export function isOwnWorkspaceBookkeeping(request: OwnWorkspaceRequest): boolean
   // fires only after the shared in-project check passes too: real-path
   // placement segment by segment and the sensitive list, so a `.env` or a
   // `.git/config` inside the managed folders still asks.
-  return paths.every(path => roots.some(root => within(root, path) && inProjectCheck(path, root).ok));
+  const inside = (allowed: readonly string[]) => paths.every(path => allowed.some(root => within(root, path) && inProjectCheck(path, root).ok));
+  return inside(roots) && (request.ownerTurn === true || inside(conversationRoots(request)));
 }

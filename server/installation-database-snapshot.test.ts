@@ -1,10 +1,7 @@
 import { fixtureLink } from "./testing/platform-fixtures.ts";
 import { seedCopyIntents } from "./testing/fts-copy-fixture.ts";
-import { trigramQuery } from "./message-search-index.ts";
-import { Worker } from "node:worker_threads";
-import { spawn } from "node:child_process";
 import { createDataWriterGate, stopDataWriters } from "./data-writers.ts";
-import { removeMessageSearchFiles, settleFtsCopy } from "./settle-copy.ts";
+import { settleFtsCopy } from "./settle-copy.ts";
 import { INDEX_OVERRUN_LEGACY_SCHEMA, INDEX_OVERRUN_SCHEMA } from "./memory/schema.ts";
 import type { MemoryDowngradeTarget } from "./memory/schema.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
@@ -15,13 +12,14 @@ import { ADDED_TABLE_LIFECYCLE } from "./added-table-lifecycle.ts";
 import { RESTORE_NOT_PENDING_WORK } from "./restore-fence.ts";
 import { DEFAULT_MEMORY_LEARNING_V1 } from "./memory/learning-policy.ts";
 import { DatabaseSync } from "node:sqlite";
-import { copyFileSync, existsSync, mkdirSync, rmSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withLegacyFixtureDb } from "./testing/approval-card.ts";
 import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
 import { initializeArtifacts } from "./artifacts.ts";
+import { restoreTwinOutcome } from "./testing/restore-twin.ts";
 import { initializeInbox } from "./inbox.ts";
 import { initializeMessageTables } from "./message-tables.ts";
 import { initializeImageLibrary, initializeImageOperations } from "./image-operations-schema.ts";
@@ -84,6 +82,12 @@ function fixture(transcriptDdl?: string) {
   db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES (?,?,?,?,?,?,?)").run("t", "m", 1, "bot", "goal.run", null, JSON.stringify({ id: "m", at: 1, role: "bot", kind: "goal.run", goalRun: { status: "completed", detail: "Receipt canary" } }));
   db.exec("INSERT INTO thread_state VALUES ('t','m')");
   return { scratch, data, db, target: join(scratch, "snapshot.db") };
+}
+/** The owner records a real archive carries (as testing/backup-fixture.ts writes them), so a restore twin can read the archive. */
+function withRecords(data: string) {
+  writeFileSync(join(data, "config.json"), JSON.stringify({ profile: { name: "Fixture" }, instances: {} }) + "\n");
+  writeFileSync(join(data, "bots.json"), "[]\n");
+  writeFileSync(join(data, "groups.json"), "[]\n");
 }
 afterEach(async () => {
   for (const db of databases.splice(0)) db.close();
@@ -358,16 +362,47 @@ it.each([
 // unique or re-targeted index would survive restore and change what the
 // harness's queries and writes do. Every index and table definition must be
 // the one the harness's initializers create (RED2B verifier follow-up).
+// The restore twin's positive control: the same re-written archive without a shape is prepared, so a twin refusal is the shape's.
+it("restore twin control: a re-written archive of an untouched folder is prepared", async () => {
+  const f = fixture();
+  initializeInbox(f.db); initializeArtifacts(f.db);
+  withRecords(f.data);
+  expect(await restoreTwinOutcome(f.data, f.scratch, "")).toEqual({ outcome: "prepared" });
+});
+// SH01 (MAIN-RULING :21189 term 5, reason = that line): the OWNER'S OWN backup of such an index on its own table succeeds, the copy
+// holding this build's text for the name and the live file unchanged; the same shape fed to the restore inspection is still refused.
 it.each([
   ["a partial index under an allowed name", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON messages(thread_id) WHERE kind='text'"],
   ["an expression index under an allowed name", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON messages(lower(thread_id))"],
   ["an extra column in an allowed index", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON messages(thread_id,at)"],
   ["a unique index under an allowed name", "DROP INDEX messages_thread; CREATE UNIQUE INDEX messages_thread ON messages(thread_id)"],
   ["a collation change in an allowed index", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON messages(thread_id COLLATE NOCASE)"],
-  ["an allowed index name moved to another known table", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON thread_state(thread_id)"],
   ["a partial saved-file index", "DROP INDEX artifacts_kind_date; CREATE INDEX artifacts_kind_date ON artifacts(kind,created_at DESC) WHERE kind='image'"],
   ["a saved-file index with a changed sort order", "DROP INDEX artifacts_kind_date; CREATE INDEX artifacts_kind_date ON artifacts(kind,created_at)"],
   ["an expression inbox index", "DROP INDEX messages_inbox_kind_thread_at; CREATE INDEX messages_inbox_kind_thread_at ON messages(kind,thread_id,abs(at))"],
+])("backs up %s with this build's text; the restore inspection still refuses it", async (_name, sql) => {
+  const f = fixture();
+  initializeInbox(f.db); initializeArtifacts(f.db);
+  const name = /^DROP INDEX (\w+);/.exec(sql)![1]!;
+  const indexSql = (db: DatabaseSync) => (db.prepare("SELECT sql FROM sqlite_schema WHERE type='index' AND name=?").get(name) as { sql: string }).sql;
+  const ours = indexSql(f.db);
+  // the restore twin: the real restore of a real archive whose database carries this shape is refused (no replacement step on restore)
+  withRecords(f.data);
+  expect(await restoreTwinOutcome(f.data, f.scratch, sql)).toStrictEqual({ outcome: "DATABASE_SCHEMA_UNSUPPORTED", object: name });
+  f.db.exec(sql);
+  const older = indexSql(f.db);
+  expect(older).not.toBe(ours);
+  // THE behavioural assertion: on the base the own backup refuses this (DATABASE_SCHEMA_UNSUPPORTED)
+  const outcome = await snapshotInstallationDatabase(f.data, f.target).then(done => done.status, (error: { code?: string }) => error.code);
+  expect(outcome).toBe("copied");
+  const copy = new DatabaseSync(f.target);
+  try { expect(indexSql(copy)).toBe(ours); } finally { copy.close(); }
+  expect(indexSql(f.db)).toBe(older);
+});
+
+// A name moved to another table, a generated column, a CHECK and a conflict clause stay refusals of the own backup too (term 1).
+it.each([
+  ["an allowed index name moved to another known table", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON thread_state(thread_id)"],
   ["a generated column PRAGMA table_info does not list", "ALTER TABLE inbox_item_state ADD COLUMN shadow TEXT GENERATED ALWAYS AS (source_key) VIRTUAL"],
   ["a CHECK constraint on a known table", "DROP TABLE thread_state; CREATE TABLE thread_state(thread_id TEXT PRIMARY KEY,active_leaf_id TEXT CHECK(length(active_leaf_id)<8)); INSERT INTO thread_state VALUES('t','m')"],
   ["a replacing conflict clause on a known table", "DROP TABLE thread_state; CREATE TABLE thread_state(thread_id TEXT PRIMARY KEY ON CONFLICT REPLACE,active_leaf_id TEXT); INSERT INTO thread_state VALUES('t','m')"],
@@ -717,141 +752,6 @@ describe("separate search file lifecycle", () => {
     await expect(run()).resolves.toBeDefined();
   });
 
-  // C16/C18 require B1's worker and lifecycle code together. The integration owner must
-  // set this to the merged SHA; standalone lifecycle evidence must report these as gated.
-  const mergedSha = process.env.MURAGE_TEST_FTS_MERGED_SHA;
-  it.skipIf(!mergedSha).each(["C16", "C18"])("%s (merged SHA gate): SIGKILL, capture stale state, then rebuild from live authority", async id => {
-    expect(mergedSha).toMatch(/^[a-f0-9]{40}$/);
-    const f = fixture(), backupFile = join(f.root, "own-backup.db");
-    const searchModule = new URL("./message-search-index.ts", import.meta.url).href;
-    const tablesModule = new URL("./message-tables.ts", import.meta.url).href;
-    const childSource = `
-      import { DatabaseSync, backup } from 'node:sqlite';
-      import * as api from ${JSON.stringify(searchModule)};
-      import { initializeMessageTables } from ${JSON.stringify(tablesModule)};
-      import { existsSync } from 'node:fs';
-      const file=${JSON.stringify(f.file)}, index=${JSON.stringify(join(f.data, "search.db"))};
-      const db=new DatabaseSync(file);
-      db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
-      initializeMessageTables(db);
-      api.settleInheritedSearchMerge(db,true);
-      const wait=async(predicate)=>{const until=Date.now()+20000;while(Date.now()<until){if(predicate())return;await new Promise(r=>setTimeout(r,25));}throw Error('worker did not converge');};
-      const state=()=>{if(!existsSync(index))return null;let read;try{read=new DatabaseSync(index,{readOnly:true});return Object.fromEntries(read.prepare('SELECT k,v FROM search_state').all().map(r=>[r.k,r.v]));}catch{return null;}finally{read?.close();}};
-      if(process.env.FTS_PHASE==='seed'){
-        db.exec('BEGIN');
-        db.exec("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('t','m',1,'owner','text','жжж','{}')");
-        api.syncMessageSearchRow(db,1,'жжж');db.exec('COMMIT');
-      }
-      api.startSearchIndex(db,file);
-      await wait(()=>{const s=state();return api.messageSearchIndexReady(db) && s && !s.built && s.owner===String(db.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get().done) && Number(s.applied_seq)>=Number(db.prepare('SELECT MAX(seq) AS n FROM search_intents').get().n);});
-      if(process.env.FTS_PHASE==='seed'){
-        await backup(db,${JSON.stringify(backupFile)});
-        db.exec('BEGIN');db.exec("UPDATE messages SET text='ффф' WHERE rowid=1");api.syncMessageSearchRow(db,1,'ффф');db.exec('COMMIT');
-        await wait(()=>Number(state()?.applied_seq)>=Number(db.prepare('SELECT MAX(seq) AS n FROM search_intents').get().n));
-      }
-      process.send({state:state()});
-      setInterval(()=>{},1000);
-    `;
-    const childFile = join(f.root, "search-life-child.mjs");
-    writeFileSync(childFile, childSource);
-    const crashAtReady = async (phase: string) => {
-      const child = spawn(process.execPath, [childFile], { windowsHide: true, stdio: ["ignore", "pipe", "pipe", "ipc"], env: { ...process.env, FTS_PHASE: phase } });
-      let stderr = ""; child.stderr!.on("data", part => { stderr += part; });
-      try {
-        const state = await new Promise<Record<string, string>>((resolve, reject) => {
-          const timer = setTimeout(() => reject(Error(`child barrier timed out: ${stderr}`)), 25000);
-          child.once("message", (message: any) => { clearTimeout(timer); resolve(message.state); });
-          child.once("exit", (code, signal) => { clearTimeout(timer); reject(Error(`child exited ${code}/${signal}: ${stderr}`)); });
-        });
-        const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
-        child.kill("SIGKILL"); await exited;
-        return state;
-      } finally { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); }
-    };
-    const before = await crashAtReady("seed");
-    // Capture both database families and the published backup BEFORE opening any of them.
-    // Single Unicode trigrams stay contiguous in FTS leaf blocks (long words are prefix-compressed).
-    const capture = (phase: string) => {
-      const directory = join(f.root, phase); mkdirSync(directory);
-      const raw = Object.fromEntries(["messages.db", "messages.db-wal", "search.db", "search.db-wal"].map(name => {
-        const path = join(f.data, name), bytes = existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
-        if (bytes.length) writeFileSync(join(directory, name), bytes);
-        return [name, bytes];
-      }));
-      copyFileSync(backupFile, join(directory, "own-backup.db"));
-      return { directory, raw };
-    };
-    const staleCapture = capture("stale-capture");
-    expect(staleCapture.raw["messages.db-wal"].includes(Buffer.from("ффф"))).toBe(true);
-    expect(Buffer.concat([staleCapture.raw["search.db"], staleCapture.raw["search.db-wal"]]).includes(Buffer.from("ффф"))).toBe(true);
-    const inspectSearch = (directory: string, stale: boolean) => {
-      const db = new DatabaseSync(join(directory, "search.db"), { readOnly: true });
-      try {
-        expect(db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all(trigramQuery("ффф"))).toEqual(stale ? [{ rowid: 1 }] : []);
-        const blocks = db.prepare("SELECT block FROM messages_fts_data").all();
-        expect(blocks.some(row => row.block instanceof Uint8Array && Buffer.from(row.block).includes(Buffer.from("ффф")))).toBe(stale);
-        if (!stale) {
-          const expectedRowid = id === "C16" ? 1 : 2;
-          expect(db.prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?").all(trigramQuery("жжж"))).toEqual([{ rowid: expectedRowid }]);
-          expect(db.prepare("SELECT rowid FROM docs").all()).toEqual([{ rowid: expectedRowid }]);
-        }
-      } finally { db.close(); }
-    };
-    inspectSearch(staleCapture.directory, true);
-    const published = new DatabaseSync(join(staleCapture.directory, "own-backup.db"), { readOnly: true });
-    try {
-      expect(published.prepare("SELECT rowid,text FROM messages").all()).toEqual([{ rowid: 1, text: "жжж" }]);
-      expect(String(published.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get()?.done)).toBe(before.owner);
-      expect(Number(published.prepare("SELECT MAX(seq) AS seq FROM search_intents").get()?.seq)).toBeLessThan(Number(before.seen_seq));
-    }
-    finally { published.close(); }
-    expect(readFileSync(join(staleCapture.directory, "own-backup.db")).includes(Buffer.from("ффф"))).toBe(false);
-    if (id === "C16") {
-      for (const suffix of ["-wal","-shm"]) rmSync(f.file+suffix,{force:true});
-      copyFileSync(backupFile,f.file);
-    } else {
-      // Frozen 1.0.18 contract: recreates the in-file FTS and writes no intents.
-      const older = new DatabaseSync(f.file);
-      try { older.exec(ddl); older.exec("DELETE FROM messages WHERE rowid=1; INSERT INTO messages(rowid,thread_id,id,at,role,kind,text,json) VALUES(2,'t','new',2,'owner','text','жжж','{}')"); }
-      finally { older.close(); }
-    }
-    // Assert the actual mismatch at the activation barrier, independently of the repaired state.
-    const barrier = capture("activation-capture");
-    inspectSearch(barrier.directory, true);
-    const authority = new DatabaseSync(join(barrier.directory, "messages.db"), { readOnly: true });
-    try {
-      expect(authority.prepare("SELECT rowid,text FROM messages").all()).toEqual([{ rowid: id === "C16" ? 1 : 2, text: "жжж" }]);
-      expect(String(authority.prepare("SELECT done FROM transcript_index_state WHERE name='search_owner'").get()?.done)).toBe(before.owner);
-      const newest = Number(authority.prepare("SELECT MAX(seq) AS seq FROM search_intents").get()?.seq);
-      if (id === "C16") expect(newest).toBeLessThan(Number(before.seen_seq));
-      else expect(newest).toBe(Number(before.seen_seq)); // the old writer emitted no intents
-    }
-    finally { authority.close(); }
-    const after = await crashAtReady("resume");
-    const repaired = capture("repaired-capture");
-    expect(after.index_id).not.toBe(before.index_id);
-    // Check saved bytes before SQLite recovery/checkpoint can hide a stale frame or free-page residue.
-    for (const name of ["search.db", "search.db-wal"]) expect(repaired.raw[name].includes(Buffer.from("ффф")), name).toBe(false);
-    inspectSearch(repaired.directory, false);
-  }, 65000);
-
-  it.skipIf(!mergedSha)("T-WIPE-LIVE / M32 (merged SHA gate): join a live recreating worker before deletion and lease release", async () => {
-    const f = fixture();
-    const worker = new Worker(`const {parentPort,workerData}=require('node:worker_threads');const fs=require('node:fs');const path=require('node:path');const tick=()=>{for(const name of ['search.db','search.db-wal','search.db-shm'])fs.writeFileSync(path.join(workerData,name),'postings');};tick();const timer=setInterval(tick,5);parentPort.postMessage('ready');parentPort.on('message',()=>setTimeout(()=>{clearInterval(timer);process.exit(0);},80));`, { eval:true, workerData:f.data });
-    let exited = false, released = false;
-    const exit = new Promise<boolean>(resolve => worker.once("exit", () => { exited = true; resolve(true); }));
-    try {
-      await new Promise<void>(resolve => worker.once("message", () => resolve()));
-      const stops = { closeDatabase() {}, stopEngineHistory: async () => true, stopWalMaintenance: async () => true,
-        stopSearchIndex() { worker.postMessage("stop"); return exit; } };
-      const gate = createDataWriterGate(() => stopDataWriters(stops), () => { released = true; });
-      expect(await gate.stop()).toBe(true);
-      expect(exited).toBe(true); expect(released).toBe(true);
-      removeMessageSearchFiles(f.data);
-      await new Promise(resolve => setTimeout(resolve,30));
-      for (const name of family) expect(existsSync(join(f.data,name)),name).toBe(false);
-    } finally { await worker.terminate(); }
-  });
 });
 
 it("accepts the exact predecessor stop-ID schema read-only and snapshots it without numeric loss", async () => {

@@ -26,11 +26,15 @@ export function checkVendorEngineOutput({ set, target, output }) {
   const plan = VENDOR_SETS[set];
   assert(plan, `Unknown engine set ${set}`);
   const printed = `agent-browser ${reportedEngineVersion(set, target)}`;
-  if (set === "0.36.0") {
+  // 0.36.0 is desktop only and 0.38.1 Cloud home only; 0.45.0 serves both, so its Linux glibc targets pass both checks.
+  const desktop = set !== "0.38.1";
+  const cloud = set === "0.38.1" || (set === "0.45.0" && (target === "linux-x64" || target === "linux-arm64"));
+  if (desktop) {
     const asset = pinnedDesktopAsset(target);
     assert.equal(asset.version, vendorVersion(set, target), `The pinned ${target} asset is ${asset.version}; this build is ${vendorVersion(set, target)}`);
     assert(agentBrowserVersionOutputAccepted(output, asset), `Murage's launch check would refuse this engine: it printed "${output}" for pinned asset ${asset.version}`);
-  } else {
+  }
+  if (cloud) {
     assert.equal(CLOUD_BROWSER_PINS.agentVersion, plan.version, `The pinned Cloud home engine is ${CLOUD_BROWSER_PINS.agentVersion}; this build is ${plan.version}`);
     const asset = cloudHomeReleaseAsset(target === "linux-arm64" ? "arm64" : "x64");
     assert.equal(asset.reportedVersion, reportedEngineVersion(set, target));

@@ -10,6 +10,7 @@ const LABEL_MAX = 160;
 const TASKS_MAX = 64;
 
 export class SubtaskTracker {
+  private states = new Map<string, "open" | "omitted" | "ended">();
   private tasks = new Map<string, Subtask>();
 
   private label(raw: unknown, fallback: string): string {
@@ -19,7 +20,9 @@ export class SubtaskTracker {
 
   /** Register a task; a repeat of a known id changes nothing. */
   start(id: string, label: unknown, now = Date.now()): Subtask | null {
-    if (this.tasks.has(id) || this.tasks.size >= TASKS_MAX) return null;
+    if (this.states.has(id)) return null;
+    this.states.set(id, "open");
+    if (this.tasks.size >= TASKS_MAX) return null;
     const task: Subtask = { id, label: this.label(label, "Helper"), status: "started", startedAt: now, toolCount: 0 };
     this.tasks.set(id, task);
     return { ...task };
@@ -27,38 +30,54 @@ export class SubtaskTracker {
 
   progress(id: string, patch: { label?: unknown; toolCount?: unknown }): Subtask | null {
     const task = this.tasks.get(id);
-    if (!task || task.status === "done" || task.status === "failed") return null;
+    if (!task || !this.isOpen(id)) return null;
     task.status = "running";
     if (typeof patch.toolCount === "number" && Number.isFinite(patch.toolCount)) task.toolCount = Math.max(task.toolCount, patch.toolCount);
     if (patch.label !== undefined) task.label = this.label(patch.label, task.label);
     return { ...task };
   }
 
-  end(id: string, ok: boolean, now = Date.now()): Subtask | null {
+  end(id: string, result: boolean | "stopped", now = Date.now()): Subtask | null {
+    const state = this.states.get(id);
+    if (!state || state === "ended") return null;
+    this.states.set(id, "ended");
     const task = this.tasks.get(id);
-    if (!task || task.status === "done" || task.status === "failed") return null;
-    task.status = ok ? "done" : "failed";
+    if (!task) return null;
+    task.status = result === "stopped" ? result : result ? "done" : "failed";
     task.endedAt = now;
     return { ...task };
   }
 
-  /** Mark everything still open as failed; the changed tasks. */
-  endAll(ok: boolean, now = Date.now()): Subtask[] {
-    return [...this.tasks.keys()].map((id) => this.end(id, ok, now)).filter((task): task is Subtask => task !== null);
+  /** End everything still open and return only the changed tasks. */
+  endAll(result: boolean | "stopped", now = Date.now()): Subtask[] {
+    return [...this.states.keys()].filter(id => this.isOpen(id)).map(id => this.end(id, result, now))
+      .filter((task): task is Subtask => task !== null);
   }
 
   has(id: string): boolean {
-    return this.tasks.has(id);
+    return this.states.has(id);
+  }
+
+  isOpen(id: string): boolean {
+    return this.states.get(id) === "open";
+  }
+
+  /** A native list can drop a worker before its separate terminal receipt. */
+  omit(id: string): Subtask | null {
+    if (!this.isOpen(id)) return null;
+    this.states.set(id, "omitted");
+    const task = this.tasks.get(id);
+    return task ? { ...task } : null;
   }
 
   openCount(): number {
     let open = 0;
-    for (const task of this.tasks.values()) if (task.status === "started" || task.status === "running") open += 1;
+    for (const state of this.states.values()) if (state === "open") open += 1;
     return open;
   }
 
   snapshot(): Subtask[] {
-    return [...this.tasks.values()].map((task) => ({ ...task }));
+    return [...this.tasks.values()].filter(task => this.states.get(task.id) !== "omitted").map(task => ({ ...task }));
   }
 }
 

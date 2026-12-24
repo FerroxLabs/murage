@@ -156,9 +156,11 @@ async function bootWithDeletedGroup(mockSettle?: () => void) {
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   if (mockSettle) vi.doMock("./settle-copy.ts", async importOriginal => ({ ...await importOriginal<typeof import("./settle-copy.ts")>(), settleFtsCopy: mockSettle }));
+  const { database, holdSearchIndexUntil } = await import("./database.ts");
+  // The boot prune runs before listen, while the inherited search eraser is still held.
+  holdSearchIndexUntil(new Promise<void>(() => {}));
   const { Store } = await import("./store.ts");
   const migration = await import("./project-migration.ts");
-  const { database } = await import("./database.ts");
   const records = await import("./project-records.ts");
   const store = new Store(() => ({ instanceId: "claude", model: "m" }));
   const bot = store.createBot({ name: "Finch" }, { seedMessages: false });

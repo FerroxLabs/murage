@@ -12,7 +12,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { CALL_DEVICE, CALL_PROTOCOL } from "../shared/bot-calls-contract.ts";
 import { getIntent, getSession, liveSessions, markTurnCall, ringingIntent, type CallIntent, type CallSession, type SessionEnd } from "./bot-calls-machine.ts";
 import {
-  CallRuleInputError, botCallsEnabled, callRulesHold, callsOffUntil, setCallsOffUntil, listCallRules, putCallRules, rearmCallRules, rebuildWatchThreads, setBotCallsEnabled, setNeedsOwnerNowRule, inTransaction,
+  CallRuleInputError, botCallsEnabled, callRulesHold, callsOffUntil, setCallsOffUntil, listCallRules, putCallRules, rearmCallRules, rebuildWatchThreads, setBotCallsEnabled, setNeedsOwnerNowRule, setRuleEmergency, inTransaction,
   type CallRuleInput,
 } from "./bot-calls-schema.ts";
 import type { BotCallsRuntime } from "./bot-calls-runtime.ts";
@@ -266,12 +266,15 @@ export async function handleCallsRoute(method: string, path: string, url: URL, d
     if (body.enabled !== undefined && typeof body.enabled !== "boolean") return err(400, "enabled must be true or false");
     if (body.neededNow !== undefined && typeof body.neededNow !== "boolean") return err(400, "neededNow must be true or false");
     if (body.neededNow !== undefined && body.rules !== undefined) return err(400, "send rules or neededNow, not both");
+    if (body.emergency !== undefined && (body.rules !== undefined || body.neededNow !== undefined)) return err(400, "send emergency alone");
     // design 3: with no voice source the switch cannot be turned on, nor the urgent rule (GrokBuild r1 Medium); nothing is written
     if (!d.voiceReady(bot.id) && ((body.enabled === true && !botCallsEnabled(d.db(), bot.id)) || body.neededNow === true)) return err(409, "no_voice");
     try {
       if (Array.isArray(body.rules)) putCallRules(d.db(), bot.id, body.rules as CallRuleInput[], now());
       // the Settings switch's urgent rule (needs_owner_now): only that rule is written, never the whole list
       if (typeof body.neededNow === "boolean") for (const rule of setNeedsOwnerNowRule(d.db(), bot.id, body.neededNow, now())) d.runtime.cancel({ rule }, "rule_off");
+      // a rule's Emergency switch (Sean 12-09 audit H24): only that rule's emergency column is written
+      if (body.emergency !== undefined) { const e = objectOf(body.emergency); setRuleEmergency(d.db(), bot.id, e.ruleId, e.on, now()); }
     } catch (error) {
       if (error instanceof CallRuleInputError) return err(400, error.message);
       throw error;

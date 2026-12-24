@@ -220,6 +220,7 @@ const support: AcpSupport = {
   // U05: OPENAI_BASE_URL, else modelProviders / .env in ~/.qwen, else Qwen's own OAuth backend.
   fluxReach: (env) => qwenFluxReach(env),
   displayName: "Qwen",
+  asksBeforeReads: true,
   // Qwen starts each server handed at session/new (it is allowed by name,
   // qwenIsolationArgs, rig 0.15.6), with no readiness signal.
   mcpListedWait: true,

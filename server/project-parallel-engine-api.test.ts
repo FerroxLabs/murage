@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -28,7 +29,7 @@ beforeAll(async () => {
   for (const name of ["accepted", "stop-accepted", "retry-accepted", "mixed-accepted"]) mkdirSync(join(fixtureRoot, name));
   const fake = join(here, "testing", "fake-acp-cli.ts");
   chmodSync(fake, 0o755);
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${CARD_1025_INSTRUMENTATION}${POWER_BLOCK_UNWRAP_SOURCE}
     const fs=await import('node:fs');const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
     cfg.instances.cardlead={driver:'grokAgent',displayName:'Card lead fixture',environment:{FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MODE:'project-card-lead'},config:{cli:${JSON.stringify(fake)},fullAuto:true}};
@@ -207,6 +208,8 @@ it.each(["Stop all", "bot Stop", "restart"])("%s handles a live card beside a ba
     for (const [g, card] of [[group, live], [retryGroup, backoff]]) {
       await expect.poll(async () => (await board(g)).find((c: any) => c.id === card.id)?.waitingOn?.kind, { timeout: 45000 }).toBe(action === "restart" ? "restart" : "stopped");
       expect((await board(g)).find((c: any) => c.id === card.id)).toMatchObject({ state: "waiting", generation: 1, attempt: 1, failures: 0 });
+      // the restart cuts off the running card's run and the backoff run alike; P04d (MAIN-RULING 18:35Z): the 1.0.26 update's step 0 keeps card
+      // work instead of cancelling it (project-updates.ts drainCardWork), and each card still waits for the owner's Retry step or Skip
       if (action === "restart") expect(requestFor(card.id)?.state).toBe("unknown");
     }
     // Cross the abandoned retry deadline; no second provider prompt is accepted.

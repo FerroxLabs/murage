@@ -29,6 +29,7 @@ export function recoverOwnerSends(deps: OwnerSendsRecovery): void {
   try {
     const { unresolved } = withBusyBudget(1000, "boot-sends", () => sendStore.recover());
     sendStore.completeUnresolved(unresolved, deps.io);
+    if (deps.io.markUnboundSteer) sendStore.recoverUnboundSteers(deps.io.markUnboundSteer);
     void sendStore.pruneResolved().catch((error) => console.error("send ledger prune failed", error));
   } catch (error) {
     bootCaught("sends.recover", error);

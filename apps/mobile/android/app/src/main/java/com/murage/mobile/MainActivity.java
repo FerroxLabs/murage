@@ -5,6 +5,7 @@ import android.os.Bundle;
 import android.view.ViewGroup;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
+import androidx.activity.EdgeToEdge;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.lifecycle.Lifecycle;
 import com.getcapacitor.BridgeActivity;
@@ -45,6 +46,10 @@ public class MainActivity extends BridgeActivity {
         }
         SplashScreen.installSplashScreen(this);
         registerPlugin(ShellPlugin.class);
+        // Before super.onCreate (which sets the content view). Capacitor 8's SystemBars plugin
+        // then pads the decor view by systemBars|displayCutout|ime and sets the bar icons
+        // from the night mode, so no inset handling is added here (it would pad twice).
+        EdgeToEdge.enable(this);
         super.onCreate(state);
         PhoneJobServices.get(this).attach(this, new PhonePermissions(this));
         // Capacitor always loads CapacitorCookies, whose load() makes the WebView's

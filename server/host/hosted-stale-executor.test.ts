@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "../testing/cleanup.ts";
+import { PROPOSAL_1025_PRELOAD } from "../testing/project-legacy-1025.ts";
 import { freePortBlock } from "../testing/ports.ts";
 
 const SERVER_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -50,7 +51,7 @@ async function bootWithFuigo(label: string, unreadableCustody: boolean, reuseHom
   }
   chmodSync(FAKE_ACP, 0o755);
   let out = "";
-  const child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  const child = spawn(process.execPath, ["--import", PROPOSAL_1025_PRELOAD, join(SERVER_DIR, "index.ts")], {
     windowsHide: true, cwd: join(SERVER_DIR, ".."), stdio: ["ignore", "pipe", "pipe"],
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "" },

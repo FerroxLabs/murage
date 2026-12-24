@@ -20,6 +20,7 @@ import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { CLOSE_1025_INSTRUMENTATION } from "./testing/project-close-1025.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer | undefined, headers: Record<string, string> = {};
@@ -45,6 +46,8 @@ const planned = (groupId: string) => ({
 });
 /** The new goal's wake count: only its own lead wakes may count (recordLeadWake). */
 const wakes = (goalId: string) => read<{ lead_wakes: number; no_progress: number }>("SELECT lead_wakes,no_progress FROM project_goals WHERE id=?", goalId)[0];
+/** The project's stored goals (id, state, revision), to show a refused goal write changed none. */
+const readRows = (groupId: string) => read<{ id: string; state: string; revision: number }>("SELECT id,state,revision FROM project_goals WHERE group_id=? ORDER BY id", groupId).map(row => ({ ...row }));
 const refusalLines = async (groupId: string) => {
   const group = (await api("GET", "/api/bots?messages=0")).body.groups.find((candidate: any) => candidate.id === groupId);
   return ((await api("GET", `/api/threads/${group.threadId}/messages?limit=200`)).body.messages as Array<{ text?: string }>).filter(message => message.text?.includes("Your plan could not be read") || message.text?.includes("plan was not used")).length;
@@ -55,7 +58,7 @@ const settled = (groupId: string) => requests(groupId).every(request => ["done",
  * holding the turn whose prompt carries `holdMarker` until the gate opens.
  * The replies name the lead by its id, so they are written after it exists. */
 async function launch(seed: string, holdMarker: string, replies: string) {
-  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${CLOSE_1025_INSTRUMENTATION}
     const fs=await import('node:fs');const path=await import('node:path');
     const dir=process.env.MURAGE_DATA_DIR;
     const {Store}=await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});
@@ -81,17 +84,30 @@ async function launch(seed: string, holdMarker: string, replies: string) {
 }
 const held = () => existsSync(join(fixture!.info.dataDir, "tmp", "hold-seen")) && readFileSync(join(fixture!.info.dataDir, "tmp", "hold-seen"), "utf8").trim() ? true : undefined;
 const release = () => writeFileSync(join(fixture!.info.dataDir, "tmp", "hold-gate"), "open");
-const startNewGoal = async (base: string, title: string) => {
-  const made = await api("POST", `${base}/project/goals`, { title });
-  expect(made.status, JSON.stringify(made.body)).toBe(200);
-  const started = await api("PATCH", `${base}/project/goals/${made.body.goal.id}`, { expectedRevision: made.body.goal.revision, action: "start" });
-  expect(started.status, JSON.stringify(started.body)).toBe(200);
-  expect(started.body.goal.state).toBe("planning");
-  return made.body.goal.id as string;
+// MAIN-RULING :31925 (design r4 8.2): 1.0.26 makes and starts no goal. The owner's try is the retired-goal refusal and leaves the
+// project's goals as they were; the guard these cases keep is that a close or old turn never plans (cards 0), whatever it answers.
+const REFUSED = { status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } };
+// The goal the guards protect is then a planning goal 1.0.26 started (its goal_state activity carries app 1.0.26, LIVE_IN_1026), as
+// project-turn-engine-api.test.ts project() makes it: a fixture row, since no route starts one; such a goal is not retired (:32087).
+const tryNewGoal = async (base: string, title: string) => {
+  const groupId = base.split("/").pop()!;
+  const before = JSON.stringify(readRows(groupId));
+  expect(await api("POST", `${base}/project/goals`, { title })).toEqual(REFUSED);
+  expect(JSON.stringify(readRows(groupId)), "no goal was made").toBe(before);
+  const goalId = `goal-next-${groupId}`;
+  const db = new DatabaseSync(join(fixture!.info.dataDir, "messages.db"));
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    db.prepare("INSERT INTO project_goals (id, group_id, title, criteria, state, created_at, started_at) VALUES (?, ?, ?, ?, 'planning', ?, ?)")
+      .run(goalId, groupId, title, JSON.stringify([{ id: "k1", text: "It ships", setBy: "owner", proposed: false, met: false }]), Date.now(), Date.now());
+    db.prepare("INSERT INTO project_activity (id, group_id, at, kind, actor, goal_id, detail) VALUES (?, ?, ?, 'goal_state', 'owner', ?, ?)")
+      .run(`live-${goalId}`, groupId, Date.now(), goalId, JSON.stringify({ from: "draft", to: "planning", app: "1.0.26" }));
+  } finally { db.close(); }
+  return goalId;
 };
 
 posixOnly("R6 task B: afterProjectLeadTurn's planning guards, end to end", () => {
-  it("(1) close turns never plan: the summary, and the lead's lesson still running after Reopen and a new goal's Start, do not touch the new goal", async () => {
+  it("(1) close turns never plan: the summary, and the lead's lesson still running after Reopen (the new goal refused, a live one seeded), do not touch the new goal", async () => {
     await launch(`
       createProjectRows(database(),{clientId:'close-guard',purpose:'Close guard',mode:'goal',members:[lead.id],leadBotId:lead.id},[{id:lead.id,name:lead.name}],1);
       materializeProjectCreation(store,'close-guard');
@@ -112,20 +128,19 @@ posixOnly("R6 task B: afterProjectLeadTurn's planning guards, end to end", () =>
     expect((await api("POST", `${base}/project/reopen`, {})).status).toBe(200);
     const resumed = await api("POST", `${base}/project/control/resume`, {});
     expect(resumed.status, JSON.stringify(resumed.body)).toBe(200);
-    const goalId = await startNewGoal(base, "The next goal");
+    const goalId = await tryNewGoal(base, "The next goal");
     expect(requests("close-guard").find(request => request.id === lesson.id)?.state).toBe("running");
-    // the lesson now answers with a valid plan for the new goal: nothing is planned
+    // the lesson now answers with a valid plan for the new goal: nothing is planned and the goal is untouched
     release();
     await until(() => settled("close-guard"), () => JSON.stringify(requests("close-guard")));
-    expect(requests("close-guard").find(request => request.admission_key === `wake:goal-start:${goalId}`)?.state).toBe("done");
     expect(planned("close-guard")).toEqual({ cards: 0, cardActivity: 0 });
     expect((await api("GET", `${base}/project`)).body.goal).toMatchObject({ id: goalId, state: "planning" });
-    // only the new goal's own start wake counted, and no plan was read from the lesson
-    expect(wakes(goalId)).toEqual({ lead_wakes: 1, no_progress: 1 });
+    // no plan was read from the lesson, so no lead wake counted for the new goal (ended with goals: its own Start wake counting once)
+    expect(wakes(goalId)).toEqual({ lead_wakes: 0, no_progress: 0 });
     expect(await refusalLines("close-guard")).toBe(0);
   }, 60000);
 
-  it("(2) a lead turn issued for a signed-off goal never plans the goal started after it", async () => {
+  it("(2) a lead turn issued for a goal (its sign-off refused) never plans the goal started after it", async () => {
     await launch(`
       createProjectRows(database(),{clientId:'goal-guard',purpose:'Goal guard',mode:'goal',members:[lead.id],leadBotId:lead.id,goal:{title:'The first goal'}},[{id:lead.id,name:lead.name}],1);
       materializeProjectCreation(store,'goal-guard');
@@ -134,21 +149,31 @@ posixOnly("R6 task B: afterProjectLeadTurn's planning guards, end to end", () =>
     const base = "/api/groups/goal-guard";
     const first = (await api("GET", `${base}/project`)).body.goal as { id: string; revision: number; state: string };
     expect(first.state).toBe("awaiting_signoff");
+    // the first goal ran in 1.0.26 (LIVE_IN_1026), so it is the project's goal and the room turn carries it; an old one would be retired (:32087)
+    { const db = new DatabaseSync(join(fixture!.info.dataDir, "messages.db")); try {
+      db.exec("PRAGMA busy_timeout=5000");
+      db.prepare("INSERT INTO project_activity (id, group_id, at, kind, actor, goal_id, detail) VALUES (?, 'goal-guard', 1, 'goal_state', 'owner', ?, ?)")
+        .run(`live-${first.id}`, first.id, JSON.stringify({ from: "draft", to: "planning", app: "1.0.26" }));
+    } finally { db.close(); } }
     expect((await api("POST", `/api/groups/goal-guard/messages`, { text: "How is it going? HOLD_THIS_TURN" })).status).toBe(202);
     await until(held, () => JSON.stringify(requests("goal-guard")));
     const turn = await until(() => requests("goal-guard").find(request => request.verb === "room_turn" && request.state === "running"), () => JSON.stringify(requests("goal-guard")));
     expect(turn.project_goal_id).toBe(first.id);
-    // the owner signs the first goal off and starts the next one while that turn runs
-    const signed = await api("PATCH", `${base}/project/goals/${first.id}`, { expectedRevision: first.revision, action: "sign_off" });
-    expect(signed.status, JSON.stringify(signed.body)).toBe(200);
-    const goalId = await startNewGoal(base, "The next goal");
+    // the owner's sign-off while that turn runs is refused and the goal keeps its state and revision
+    expect(await api("PATCH", `${base}/project/goals/${first.id}`, { expectedRevision: first.revision, action: "sign_off" })).toEqual(REFUSED);
+    expect(readRows("goal-guard")).toEqual([{ id: first.id, state: "awaiting_signoff", revision: first.revision }]);
+    // fixture state only: the first goal ends (what its sign-off did before 1.0.26), and the next goal is a planning goal of its own
+    { const db = new DatabaseSync(join(fixture!.info.dataDir, "messages.db")); try {
+      db.exec("PRAGMA busy_timeout=5000"); db.prepare("UPDATE project_goals SET state='done' WHERE id=?").run(first.id);
+    } finally { db.close(); } }
+    const goalId = await tryNewGoal(base, "The next goal");
     expect(requests("goal-guard").find(request => request.id === turn.id)?.state).toBe("running");
-    // the old turn answers with a valid plan: it does not plan the new goal
+    // the old turn answers with a valid plan: it does not plan the goal started after it, and the old goal stays as it was
     release();
     await until(() => settled("goal-guard"), () => JSON.stringify(requests("goal-guard")));
     expect(requests("goal-guard").find(request => request.id === turn.id)?.state).toBe("done");
     expect(planned("goal-guard")).toEqual({ cards: 0, cardActivity: 0 });
     expect((await api("GET", `${base}/project`)).body.goal).toMatchObject({ id: goalId, state: "planning" });
-    expect(wakes(goalId)).toEqual({ lead_wakes: 1, no_progress: 1 });
+    expect(wakes(goalId)).toEqual({ lead_wakes: 0, no_progress: 0 });
   }, 60000);
 });

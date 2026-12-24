@@ -8,6 +8,7 @@
 // its normalized canonical events, the frames the driver wrote to the engine's stdin and the prompt bytes the engine
 // received must be byte-identical to the transcript recorded on the pre-extraction sha (__fixtures__/setup-boundary-
 // equality.json, recorded with ACP_SETUP_EQ_RECORD=<path> on e42188c177).
+// q1024-toolgaps2 changed the question and widget wording for the six scenarios without an agents mount.
 // BOUNDARY: the same turns hand AcpSupport.observeSetup exactly one record each when setup completes, holding only the
 // allow-listed content-free fields, and none when the turn ends inside setup.
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -238,10 +239,10 @@ describe("O1M2-EXTRACT: the ACP setup boundary", () => {
       recorded[name] = run.transcript; writeFileSync(record, JSON.stringify(recorded, null, 1) + "\n");
       observedRecords[name] = run.observed; writeFileSync(`${record}.observed.json`, JSON.stringify(observedRecords, null, 1) + "\n");
     }
-    // EQUALITY: events, stdin frames and prompt bytes equal the pre-extraction transcript.
+    // EQUALITY: events, stdin frames and prompt bytes equal the pinned transcript.
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as Record<string, string>;
     expect(golden[name], "a golden transcript is recorded for this turn").toBeTypeOf("string");
-    expect(run.transcript === golden[name], "byte-identical to the pre-extraction transcript").toBe(true);
+    expect(run.transcript === golden[name], "byte-identical to the pinned transcript").toBe(true);
     // BOUNDARY: one content-free record when setup completes, none when the turn ends inside it.
     const expected = [
       ...(scenario.record === null ? [] : [{ record: scenario.record, threadId: scenario.turn.threadId, turnId: run.completed?.turnId }]),

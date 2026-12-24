@@ -14,8 +14,10 @@ const source = readFileSync(fileURLToPath(new URL("./core.ts", import.meta.url))
 describe("ACP tree probes look at the engine, not the launcher (U24)", () => {
   it("baseline and reconcile probes use engineProcessPid", () => {
     expect(source.match(/descendantIdentities\(engineProcessPid\(proc\.child\)!\)/g)?.length).toBe(2);
-    expect(source).toContain("const reconcileReusedTree = async (proc: AcpProcess, servers: ReadonlyArray<{ command: string; args: string[] }>): Promise<{ baseline: ProcessIdentities; leftover: string | null }> => {\n        const pid = engineProcessPid(proc.child);");
+    expect(source).toContain("const reconcileReusedTree = async (proc: AcpProcess, servers: ReadonlyArray<{ name: string; command: string; args: string[] }>,\n        retainedShims?: ReadonlyMap<string, number>): Promise<{ baseline: ProcessIdentities; leftover: string | null }> => {\n        const pid = engineProcessPid(proc.child);");
     expect(source).toContain("const guardParkedTree = (threadId: string, proc: AcpProcess) => {\n        const pid = engineProcessPid(proc.child);");
+    // both tree listings (the parked check and the reuse check) are rooted at that pid
+    expect(source.match(/untrackedIdentified\(pid, /g)?.length).toBe(2);
     expect(source).not.toMatch(/descendantIdentities\(proc\.child\.pid\)/);
     expect(source).not.toMatch(/untrackedIdentified\(proc\.child\.pid/);
   });

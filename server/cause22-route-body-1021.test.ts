@@ -30,7 +30,7 @@ for await (const line of rl) {
   if (rpc.id === undefined) continue;
   let result;
   if (rpc.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'route-body-fake-host', version: '1' } };
-  else if (rpc.method === 'tools/list') result = { tools: [{ name: 'fixture_size', description: 'No computer action', inputSchema: { type: 'object', properties: {} } }] };
+  else if (rpc.method === 'tools/list') result = { tools: [{ name: 'list_sessions', description: 'No computer action', inputSchema: { type: 'object', properties: {} } }] };
   else if (rpc.method === 'tools/call') result = { content: [{ type: 'text', text: 'host-got=' + String((rpc.params.arguments && rpc.params.arguments.text) || '').length }] };
   else result = { isError: true, content: [{ type: 'text', text: 'unsupported fixture request' }] };
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }) + String.fromCharCode(10));
@@ -105,7 +105,7 @@ const big = () => "z".repeat(ITEM);
 type Site = { row: string; path: string; token: () => string | undefined; body: (text: string) => unknown; status: number; proof: (text: string) => string };
 const SITES: Site[] = [
   { row: "HC host computer route (index.ts /api/internal/host-computer)", path: "/api/internal/host-computer", token: () => servers.computer?.env?.MURAGE_CONTROL_TOKEN,
-    body: (text) => ({ method: "tools/call", params: { name: "fixture_size", arguments: { text } } }), status: 200, proof: (text) => `host-got=${text.length}` },
+    body: (text) => ({ method: "tools/call", params: { name: "list_sessions", arguments: { text } } }), status: 200, proof: (text) => `host-got=${text.length}` },
   { row: "UB unified browser route (index.ts /api/internal/unified-browser)", path: "/api/internal/unified-browser", token: () => servers.browser?.env?.MURAGE_CONTROL_TOKEN,
     body: (text) => ({ method: "tools/call", params: { name: "agent_browser_snapshot", arguments: { selector: text } } }), status: 200, proof: (text) => `browser-got=${text.length}` },
   // readInternalBody: the handler keeps the text it was sent (its own text bound is on `text`, not on the request) and answers with its id.

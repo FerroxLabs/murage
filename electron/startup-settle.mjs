@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Presentation owns shutdown: never let closing the last splash start it.
 export const startupFailureCode = error => typeof error?.code === 'string' && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : 'STARTUP_FAILED';
+/** SWEEP-1210 SE24: the last-resort startup box names the failure code and
+ * the log folder, with a button that opens it (button 0). */
+export const startupFailureBox = (error, logDir) => ({
+  type: 'error', title: 'Murage could not open this installation', buttons: ['Open log folder', 'Quit'], defaultId: 0, cancelId: 1, noLink: true,
+  message: 'Murage could not finish starting. Your data was kept as it is.',
+  detail: `Code: ${startupFailureCode(error)}. The details are in the log folder: ${logDir}. Open it, then reopen Murage. If it stops again, send the code and server.log from that folder.`,
+});
 const record = (deps, error) => { try { deps.record(error); } catch { /* storage cannot veto presentation */ } };
 const stopping = deps => ['owner', 'system', 'unclassified'].includes(deps.cause());
 
@@ -9,7 +16,7 @@ export async function fallbackDesktopStartup(error, deps) {
   if (stopping(deps)) { deps.closeSplash(); return; }
   deps.automatic();
   deps.closeSplash();
-  deps.showError(error);
+  await deps.showError(error);
   await finishStartupFailure(deps);
 }
 

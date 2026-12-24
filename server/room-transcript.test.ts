@@ -72,17 +72,20 @@ it("R7 inverted: a teammate's room reply made with its own recall stays in the n
   expect(stateOf("b-dax")).toBe("delivered");
 });
 
-it("R8 inverted: a roster change revokes every receipt, and the reply is still there for every member", () => {
+it("R8 inverted: only a roster change that reaches the room revokes its receipt, and the reply stays visible", () => {
   daxReplyWithOwnRecall();
-  // Adding a bot withdraws nothing (SCOPED-REVOKES.md); the bot then moving to another team is an audience change, which ends every receipt.
+  // 1020 ROSTER (ebae49a9df): a section move reaches the moved bot's rooms.
   const added: MemoryRoster = { ...roster, bots: [...roster.bots, { id: "kessler", threadId: "kessler-direct", section: "Ops" }] };
   reconcileMemoryRoster(added);
   expect(stateOf("b-dax")).toBe("delivered");
-  const grown: MemoryRoster = { ...roster, bots: [...roster.bots, { id: "kessler", threadId: "kessler-direct", section: "Dev Shop" }] };
-  reconcileMemoryRoster(grown);
+  const unrelatedMove: MemoryRoster = { ...added, bots: added.bots.map(bot => bot.id === "kessler" ? { ...bot, section: "Dev Shop" } : bot) };
+  reconcileMemoryRoster(unrelatedMove);
+  expect(stateOf("b-dax")).toBe("delivered");
+  const memberMove: MemoryRoster = { ...unrelatedMove, bots: unrelatedMove.bots.map(bot => bot.id === "dax" ? { ...bot, section: "Dev Shop" } : bot) };
+  reconcileMemoryRoster(memberMove);
   expect(stateOf("b-dax")).toBe("revoked");
   expect([...roomReplayWithheld(LineageAllowance.tool(), "closing-chat", transcript)]).toEqual([]);
-  const turn = roomTranscriptForTurn(LineageAllowance.tool(1_000_000_000), "closing-chat", transcript as Message[], true, access("finch", "closing-chat", grown));
+  const turn = roomTranscriptForTurn(LineageAllowance.tool(1_000_000_000), "closing-chat", transcript as Message[], true, access("finch", "closing-chat", memberMove));
   expect(turn.messages.map(m => m.id)).toEqual(["m-owner", "m-dax", "m-finch"]);
 });
 

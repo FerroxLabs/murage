@@ -3,6 +3,8 @@
 export interface DataDirLease {
   readonly ownerPid: number;
   readonly delegated: boolean;
+  /** H98 SMALL: the boot the earlier owner's record this claim retired names (null: none; undefined: none named). */
+  readonly earlierOwnerBoot: string | null | undefined;
   release(): boolean;
 }
 export interface ExitedServerChild {

@@ -368,7 +368,8 @@ describe("CF-1 stamping census (I-20)", () => {
     // changed memory frame, so the post-bundle memoryContinuationChanged rebuild is gone; the
     // revoked rebuild, the reset rebuild and the turn-context header remain labelled. b8f231378 (memory
     // validation on every write) added a fourth: the memory-refreshed rebuild of a retained session.
-    expect(index.match(/currentInstanceId:\s?instanceId/g)?.length).toBe(4);
+    // e7e671517c adds the last-resort replay with bot instructions and recent history.
+    expect(index.match(/currentInstanceId:\s*instanceId/g)?.length).toBe(5);
   });
 });
 
@@ -409,12 +410,16 @@ describe("CF-5 history is fixed (I-24)", () => {
       "decision/answer-as-send.ts",
       "decision/implementation.ts",
       "delegations.ts",
+      "handoff-status.ts", // 1dfd86d71a: updates only the hand-off chip's metadata.
       // a held reply's own dres- row: the settle sets or clears its withheldFromBots flag (REPLY-WITHHELD-CONTRACT C4); never its words
       "held-replies.ts",
       "image-operations.ts",
       "index.ts",
+      "limit-line.ts", // bb35b70564: rewrites the engine's refusal row with the limit line.
       "message-db.ts",
       "peer-approval.ts",
+      // 8955d46313 (projects 1.0.26 P04 D1): only the project's own update line (projectUpdateLineId(groupId)), its answer and words; never another row
+      "project-updates.ts",
       "publish/publish-ops.ts",
       // a routine run's own result card (ROUTINE-DELIVER-1010, stable id routineResultId(run.id)): a retry rewrites that card, never another row
       "routine-delivery.ts",
@@ -438,7 +443,7 @@ describe("CF-5 history is fixed (I-24)", () => {
       newestSince: (_threadId, _at, test) => rows.filter(test).at(-1),
       patchMessage: (threadId, messageId) => { patched.push(`${threadId} ${messageId}`); },
       appendMessage: (threadId, message) => { added.push(`${threadId} ${message.kind}`); },
-      patchGroup: () => undefined, patchTask: () => undefined, notifyChanged: () => undefined,
+      patchGroup: () => undefined, patchTask: () => undefined, notifyChanged: () => undefined, fullReport: () => true,
     };
     const source = { threadId: "t-room", bot: { id: "b1", name: "Painter", color: "#000" }, group: { id: "g1" } };
     const run = (id: string) => ({ id, routineId: "routine-1", routineName: "Morning", target: "bot", botId: "b1", status: "completed", manual: false,

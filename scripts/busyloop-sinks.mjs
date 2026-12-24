@@ -103,7 +103,7 @@ export function sinkInventory(overrides=new Map()) {
   const noteCommit=file==='server/drivers/engine-input.ts'
    && createHash('sha256').update(ast.text).digest('hex')==='17b4f3c5899d5a7ec9067099b1aa0b41a9bc76cd18485a40dd0f966bccea9711';
   walk(ast,n=>{
-   if(ts.isImportDeclaration(n)&&/^(?:openai|@anthropic-ai\/sdk|@google\/(?:generative-ai|genai)|@muse-code\/sdk|@aws-sdk\/client-bedrock)(?:$|\/)/.test(n.moduleSpecifier.text)) {
+   if(ts.isImportDeclaration(n)&&/^(?:openai|@anthropic-ai\/sdk|@google\/(?:generative-ai|genai)|@muse-code\/sdk|@aws-sdk\/client-(?:bedrock|sts))(?:$|\/)/.test(n.moduleSpecifier.text)) {
     if(n.importClause?.name)sdkImports.add(n.importClause.name.text);
     for(const e of n.importClause?.namedBindings?.elements??[])sdkImports.add(e.name.text);
    }

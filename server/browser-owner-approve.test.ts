@@ -52,7 +52,7 @@ const stringConst = (name: string): string => {
 
 type Reply = { status?: number; body?: any };
 type Call = { threadId: string; instanceId: string; requestId: string; behavior: string; options?: Record<string, unknown> };
-const CUT = ["respondToCard", "freshAuthRefusal", "browserFreshAuth", "folderTrustBrowserGate", "freshAuthRefusalBulk", "approveAllSurface", "requestBehavior", "botAnswerSurface"] as const;
+const CUT = ["respondToCard", "freshAuthRefusal", "browserFreshAuth", "folderTrustBrowserGate", "freshAuthRefusalBulk", "approveAllSurface", "requestBehavior", "botAnswerSurface", "sendDeviceFrom", "answerAskerFrom"] as const;
 const THREAD = "t1";
 
 interface Fixture {
@@ -100,12 +100,16 @@ function fixture(): Fixture {
     stopHitByRequest: new Map(),
     peerApprovalHolder: () => undefined,
     browserExtension: undefined,
-    store: { isMailboxSealed: () => false, botByThread: () => ({ id: "b1", name: "Bot" }), bot: () => ({ id: "b1", name: "Bot" }), cardForRequest: () => undefined },
+    store: { botByThread: () => ({ id: "b1", name: "Bot" }), bot: () => ({ id: "b1", name: "Bot" }), cardForRequest: () => undefined },
     taskGrantRefusal: () => undefined,
     answerLimitCard: () => null,
     isEmailRequestId: () => false,
     isVenuePostRequestId: () => false,
     answerAsSendReply: async () => null,
+    // respondToCard runs its as-send answer through the close drain (index.ts closeDrained); no shutdown happens in this fixture.
+    closeDrained: <T>(answer: () => Promise<T>) => answer(),
+    transcriptSender: () => undefined,
+    transcriptViewer: () => undefined,
     outsideFlights: new Set<string>(),
     answeredWhere: { attempt: () => undefined, forget: () => undefined },
     pushWarn: () => undefined,

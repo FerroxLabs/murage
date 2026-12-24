@@ -13,6 +13,10 @@ const api = async (method: string, path: string, body?: unknown, authority = hea
     body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json() as any };
 };
+async function authenticate() {
+  const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+}
 type Row = { threadId: string; bound: boolean; same: boolean; frozen: boolean; audience: null | { owner: boolean; scopeIds: string[] };
   receiptScopes: string[]; receiptCount: number };
 const rows = (threadId: string): Row[] => existsSync(dump) ? readFileSync(dump, "utf8").split("\n").filter(Boolean)
@@ -51,9 +55,13 @@ beforeAll(async () => {
     };
     StatementSync.prototype.all = earlyFault(origAll); StatementSync.prototype.get = earlyFault(origGet); StatementSync.prototype.iterate = earlyFault(origIterate);
     // Cleanup gate: while the flag exists, no pending deletion window is removed, so a deleted bot's cleanup stays unfinished.
+    const cleanupDelete = /^\\s*DELETE FROM memory_deny_pending\\b/;
     const origRun = StatementSync.prototype.run;
     StatementSync.prototype.run = function(...args) {
-      if (/^\s*DELETE FROM memory_deny_pending\b/.test(this.sourceSQL) && fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'cleanup-hold'))) return { changes: 0, lastInsertRowid: 0 };
+      if (cleanupDelete.test(this.sourceSQL) && fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'cleanup-hold'))) {
+        console.info('cleanup-hold intercepted', cleanupDelete.source, this.sourceSQL, new Error().stack);
+        return { changes: 0, lastInsertRowid: 0 };
+      }
       return origRun.apply(this, args);
     };
     await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/recall-ready-preload.mjs")).href)});
@@ -99,8 +107,7 @@ beforeAll(async () => {
     cfg.instances.keep = { driver: 'fakeKeeping', environment: { FAKE_KEEP_RESTORED: restored } };
     fs.writeFileSync(file, JSON.stringify(cfg));
   ` });
-  const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
-  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+  await authenticate();
   dump = join(fixture.info.dataDir, "reader-boundaries");
 }, 30_000);
 afterAll(async () => { await fixture?.close(); });
@@ -124,13 +131,19 @@ it("MC63 unrelated cleanup held: a room turn without memory and a direct turn st
     db.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,?)").run(990_001);
     const windows = () => Number((db.prepare("SELECT count(*) AS n FROM memory_deny_pending WHERE thread_id='*'").get() as { n: number }).n);
     expect(windows()).toBeGreaterThan(0);
+    // Startup resumes the orphan sweep even when the previous runner was idle.
+    await fixture.restart();
+    await authenticate();
+    const intercepted = () => readFileSync(fixture.info.logPath, "utf8").includes("cleanup-hold intercepted");
     expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
     expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Held room fixture" })).status).toBe(202);
     await expect.poll(() => rows(room.threadId).length, { timeout: 10_000 }).toBe(1);
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { text: "Held direct fixture", threadId: bot.threadId })).status).toBe(202);
     await expect.poll(() => rows(bot.threadId).length, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => intercepted() || windows() === 0).toBe(true);
     // The window was still there for both turns.
     expect(windows()).toBeGreaterThan(0);
+    expect(intercepted(), "server attempted a held cleanup").toBe(true);
   } finally {
     rmSync(hold, { force: true });
     try { db.prepare("DELETE FROM memory_deny_pending WHERE revoke_id=?").run(990_001); } finally { db.close(); }

@@ -8,10 +8,12 @@ import { creditFromHealth } from "@/lib/flux-credit";
 import { routeState } from "@/lib/route-state";
 import { useEngineHealthAnswer } from "@/components/today/use-engine-health";
 import { useStore } from "@/state/store";
+import { routeConnectionFor, useModelsKeyConnections } from "../use-models-key";
 
 export function EnginesReadout() {
   const { state } = useStore();
   const credit = creditFromHealth(useEngineHealthAnswer());
+  const connections = useModelsKeyConnections(state.instances);
   return (
     <div data-engines-readout className="flex flex-col gap-2">
       <p className="text-[12px] text-ink-secondary">Read-only here. Add keys and change engines on your computer.</p>
@@ -20,7 +22,7 @@ export function EnginesReadout() {
           {state.instances.map((instance) => (
             <li key={instance.instanceId} data-engine-readout={instance.instanceId} className="flex flex-wrap items-baseline justify-between gap-2 py-2 text-[13px]">
               <span className="text-ink">{instance.displayName}</span>
-              <span className="text-ink-secondary">{routeState(null, instance, null, credit).line}</span>
+              <span className="text-ink-secondary">{routeState(null, instance, routeConnectionFor(instance, connections), credit).line}</span>
             </li>
           ))}
         </ul>
