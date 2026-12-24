@@ -136,6 +136,13 @@ describe("route policy (strict)", () => {
     }
   });
 
+  // D42 (MAIN-RULING 12-11 10:05Z): seen-all stamps every bot's runs, so no Cloud scope that sees fewer runs may press it.
+  it("marking every routine run seen is denied to the Cloud chat browser, a service and nobody, stepped up or not", () => {
+    for (const scope of ["browser", "service", "anonymous"] as const) {
+      for (const steppedUp of [false, true]) expect(cloudRouteDecision("POST", "/api/routine-runs/seen-all", scope, {}, steppedUp), `${scope} ${steppedUp}`).toBe("deny");
+    }
+  });
+
   it("accepting the No limits terms is the desktop's alone; phone, door, bot and nobody are refused", () => {
     const route = "/api/no-limits/terms";
     expect(routePolicy("POST", route)).toMatchObject({ class: "desktop", path: route, cloudWrite: "step-up" });

@@ -10,6 +10,8 @@ import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, holdWritersForIndexBuild } from "../database.ts";
 import { setMemoryMode } from "./repository.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
+import { noteStatusAsked } from "./status-scan.ts";
+import { stopWithFakeTimers } from "./testing/stop-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const scans = vi.hoisted(() => ({ health: 0, retention: 0 }));
@@ -26,19 +28,21 @@ beforeEach(() => {
   scans.health = 0; scans.retention = 0;
   vi.mocked(fork).mockImplementation(() => { throw new Error("no helper is spawned in these tests"); });
 });
-afterEach(async () => { holdWritersForIndexBuild(false); await controller.stop().catch(() => {}); closeDatabase(); vi.useRealTimers(); vi.restoreAllMocks(); vi.clearAllMocks(); });
+afterEach(async () => { holdWritersForIndexBuild(false); await stopWithFakeTimers(controller); closeDatabase(); vi.restoreAllMocks(); vi.clearAllMocks(); });
 
 it("a writer hold keeps every background pass and write-bearing helper message off the serving thread until it is released", async () => {
   const idle = vi.fn(async () => false), maintenance = vi.fn(async () => undefined), warm = vi.fn(() => false);
   controller = new MemoryWorkerController({ onIdleConsolidation: idle, onMaintenance: maintenance, onLineageWarm: warm });
   const internals = controller as unknown as Internals & { child: unknown; receiveWorkerMessage(child: unknown, message: unknown): void };
-  const child = { kill() {}, on() {}, send() { return true; } };
+  const child = { kill() {}, on() {}, off() {}, send() { return true; } };
   internals.child = child; // a helper already running (no spawn in this test)
   const dispatched = vi.spyOn(internals, "onWorkerMessage");
   holdWritersForIndexBuild(true);
   controller.start();
   controller.wakeLineageWarm(0);
   controller.wake();
+  // Memory Details asks for its figures during the hold (q1024-bootload: a start alone no longer measures them; the ask is what waits)
+  noteStatusAsked();
   // the helper answers a search (read-only: dispatched at once) and says it is initialised (that writes the index owing: it waits)
   internals.receiveWorkerMessage(child, { type: "checkpoint-result", requestId: "none", ok: true });
   internals.receiveWorkerMessage(child, { type: "initialised" });

@@ -39,8 +39,26 @@ export function releaseNotesProblems(text) {
   const banned = body.match(/\b(?:safe|unsafe|safety|safely)\b/i);
   if (banned) problems.push(`the word "${banned[0]}": say what Murage does instead`);
   if (/composio/i.test(body)) problems.push('the word "Composio": say "connected apps"');
+  // Sean's standing copy rule: a fix is told as what Murage can now do, never as what was broken before.
+  const breakage = body.match(/\b(?:no\s+longer|stuck|stabilit(?:y|ies)|more stable|damaged|broken|crash(?:es|ed)?|bugs?)\b/i);
+  if (breakage) problems.push(`the words "${breakage[0]}": say what Murage can do now, not what was broken`);
+  // Sean's locked Forget sentence (12-07) replaced this draft claim.
+  if (/forget means gone/i.test(body)) problems.push('"Forget means gone": use the locked Forget sentence');
   if (/<\/?[a-z][^>]*>/i.test(body)) problems.push("HTML tags: the card shows plain text only");
   if (/[$€£]\s?\d|\bprice\b|\bpricing\b/i.test(body)) problems.push("price talk: the notes never mention prices");
+  // A headline is a heading, the summary line under the title, or a list item's bold lead; "At No limits" in a sentence is fine.
+  const lines = body.split("\n");
+  const headlines = [...lines.filter((line) => /^#+ |^\s*[-*] \*\*/.test(line)).map((line) => line.replace(/^(\s*[-*] \*\*[^*]*\*\*).*/, "$1")), /^# /.test(lines[0]) ? lines.slice(1).find((line) => line.trim()) ?? "" : ""];
+  if (headlines.some((line) => /no limits/i.test(line))) problems.push('"No limits" in a bold lead or heading: say what the bot does instead');
+  return problems;
+}
+
+function releaseCopyProblems(version, root, notes) {
+  const problems = releaseNotesProblems(notes);
+  const page = `apps/docs/content/docs/changelog/v${version.replaceAll(".", "-")}.mdx`;
+  const file = join(root, page);
+  const frame = existsSync(file) && readFileSync(file, "utf8").match(/\b(?:no\s+longer|stuck|stabilit(?:y|ies))\b/i);
+  if (frame) problems.push(`${page} has the words "${frame[0]}": say what works now, not what used to go wrong`);
   return problems;
 }
 
@@ -54,7 +72,7 @@ export function checkReleaseNotes(version, { root = ROOT } = {}) {
   if (!VERSION.test(String(version))) throw new Error(`not a release version: ${version}`);
   const source = join(root, curatedNotesPath(version));
   if (!existsSync(source)) throw new Error(missingNotesMessage(version));
-  const problems = releaseNotesProblems(readFileSync(source, "utf8"));
+  const problems = releaseCopyProblems(version, root, readFileSync(source, "utf8"));
   if (problems.length) throw new Error(`${curatedNotesPath(version)}:\n- ${problems.join("\n- ")}`);
   return curatedNotesPath(version);
 }
@@ -72,7 +90,7 @@ export function stageReleaseNotes(version, { root = ROOT, required = false } = {
     return undefined;
   }
   const text = readFileSync(source, "utf8");
-  const problems = releaseNotesProblems(text);
+  const problems = releaseCopyProblems(version, root, text);
   if (problems.length) {
     const message = `${curatedNotesPath(version)}:\n- ${problems.join("\n- ")}`;
     if (required) throw new Error(message);

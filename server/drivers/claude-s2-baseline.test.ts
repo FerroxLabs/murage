@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as s2ProcessWitness from "./claude-s2-process-witness.ts";
 import { mkdtempSync, readFileSync, writeFileSync, chmodSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,15 @@ import { ensureDirs } from "../config.ts";
 // an explicit injected receipt at this I/O edge, never an ambient test unlock.
 import * as qualification from "./claude-s2-qualification.ts";
 import * as processTree from "./process-tree.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
+import { CliMountRelay } from "./cli-mount-relay.ts";
+// S04 R1 (relay ticket witness) is proven on the real relay path (claude-s2r-reuse.test.ts W2). This suite's CLI fixture answers
+// reconnects without real relay shims, so the witness reads every mount authenticated, as the allowlist receipt was stubbed before.
+beforeEach(() => { vi.spyOn(CliMountRelay.prototype, "authenticatedMounts").mockImplementation(function (this: CliMountRelay) { return new Set(Object.keys(this.servers)); }); });
+// r3.5 R2: these peers do not start the real mount shims, so no shim pid is ever reported; the process witness has its own rows (claude-s2r-reuse W9-W11).
+beforeEach(() => { vi.spyOn(s2ProcessWitness, "claudeS2ProcessWitness").mockResolvedValue(true); });
 beforeEach(() => {
   const receipt = { platform: "linux" as const, arch: "fixture", version: "0.0.0",
     build: "0".repeat(64), evidence: "isolated-wire-fixture" };

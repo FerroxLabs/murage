@@ -4,6 +4,7 @@
 // A row says what each option's value is for; `readHost` reads any argv against a row; `inspectHost`
 // acts on the result. No reader outside this file decides which argv word is source.
 import {known,type ProcOpts,type Script,type ShellState,type Value,type Word} from './types.ts';
+import {eitherTexts} from './expand.ts';
 export type Lang='sh'|'fish'|'csh'|'pwsh'|'cmd'|'py'|'js'|'perl'|'ruby'|'php';
 export type Role='flag'|'inert'|'source'|'code'|'file'|'program'|'cwd'|'env-unset'|'env-split'|'shell'|'user'|'noexec'|'set-opt'|'clear-opt';
 export interface Opt{short?:string;long?:string[];arity:0|1|'optional';role:Role;lang?:Lang;ends?:boolean;sets?:Partial<ProcOpts>;pat?:RegExp}
@@ -239,7 +240,7 @@ export interface HostCtx{
  /** Reads an argv as a command of its own (the walker peels it). */
  peel(argv:Value[],from:ShellState):void;
  /** The text on this command's standard input, when the command line shows it. */
- stdin():string|undefined;
+ stdin():string[];
  /** Changes a state's working directory. */
  chdir(state:ShellState,path:Value):void;
  /** env -S: the words of a split string, expanded in the caller. */
@@ -303,7 +304,7 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
   return undefined;
  }
  if(host.kind==='shell'){
-  const stdin=()=>{const source=x.stdin();if(source!==undefined)x.run(source,host,child,read.setOpts,undefined,cwd);};
+  const stdin=()=>{for(const source of x.stdin())x.run(source,host,child,read.setOpts,undefined,cwd);};
   let cwd:Value|undefined;for(const path of read.cwd)cwd=path;
   if(host.style==='cmd'){
    if(!read.cmd)return stdin(),undefined;
@@ -341,7 +342,8 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
   // POSIX-family shells.
   if(read.sources.length){for(const source of read.sources){const s=str(source.text);if(s)x.run(s,host,child,read.setOpts);}return undefined;}
   const words=str(rest[0])==='-'?rest.slice(1):rest,readsStdin=str(rest[0])==='-'||read.flags.has('s');
-  if(read.sourceFlag){const source=str(words[0]);if(source)x.run(source,host,child,read.setOpts,[words[1]??known(x.program),...words.slice(2)]);return undefined;}
+  // H203 S2: a -c source that is $(...) of an either stdin runs each text it may read, whole, with the same positional arguments.
+  if(read.sourceFlag){const source=str(words[0]);for(const text of source?[source]:eitherTexts(words[0]))x.run(text,host,child,read.setOpts,[words[1]??known(x.program),...words.slice(2)]);return undefined;}
   if(words.length&&!readsStdin)return undefined;
   return stdin(),undefined;
  }

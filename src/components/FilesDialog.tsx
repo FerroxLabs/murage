@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import type { LoadedLayerProps } from "./LazyOverlay";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
 import { api, useStore } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
@@ -11,10 +12,11 @@ import { MESSAGE_PAGE_SIZE } from "@/lib/scrollback";
 import { ownerOfThread } from "@/lib/thread-owner";
 import { BOX_DIALOG } from "./ui/BoxShell";
 
-export function FilesDialog({ onClose, ...initial }: FilesOpenDetail & { onClose: () => void }) {
+export function FilesDialog({ layerLifecycle, onClose: requestedClose, ...initial }: FilesOpenDetail & { layerLifecycle?: LoadedLayerProps; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null), gate = useRef(false);
   const { state, dispatch } = useStore(), [error, setError] = useState<string>();
-  const layer = useNativeDialogLayer(dialog, { name: "files-native" });
+  const layer = useNativeDialogLayer(dialog, { name: "files-native", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
+  const onClose = () => layer.dismiss(requestedClose);
   useLayoutEffect(() => { layer.show(); }, []);
   const source = async (artifact: Artifact) => {
     if (gate.current) return; gate.current = true; setError(undefined);
@@ -53,7 +55,7 @@ export function FilesDialog({ onClose, ...initial }: FilesOpenDetail & { onClose
   // not the one it was opened from, so Show folder can never open another
   // conversation's workspace.
   const reveal = window.muragebox?.revealWorkspace ? (botId: string, threadId: string) => window.muragebox!.revealWorkspace!(botId, threadId) : undefined;
-  return <dialog ref={dialog} data-box-content="Files" aria-label={t("files.title")} onCancel={onClose} onClose={onClose} className={`${BOX_DIALOG} m-auto h-[min(900px,calc(0.92*var(--vvh,100dvh)))] w-[min(1050px,calc(100vw-24px))] rounded-2xl border border-hairline bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/60`}>
+  return <dialog ref={dialog} data-box-content="Files" aria-label={t("files.title")} onCancel={event => { event.preventDefault(); onClose(); }} onClose={onClose} className={`${BOX_DIALOG} m-auto h-[min(900px,calc(0.92*var(--vvh,100dvh)))] w-[min(1050px,calc(100vw-24px))] rounded-2xl border border-hairline bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/60`}>
     {error && <p role="alert" className="shrink-0 px-4 pt-3 text-[13px] text-danger">{error}</p>}
     <Files bots={state.bots} initialBotId={initial.botId} initialThreadId={initial.threadId} initialArtifactId={initial.artifactId} onClose={onClose} onSource={artifact => { void source(artifact); }}
       onRevealFolder={reveal ? scope => { void reveal(scope.botId, scope.threadId).catch(() => setError(t("files.workingFolderError"))); } : undefined}

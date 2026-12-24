@@ -17,7 +17,8 @@ it.each(['open-allow', 'replayed-allow', 'open-deny', 'unoffered-scope', 'failed
   const registered = { state: mode === 'replayed-allow' ? 'answered' : 'open', ref: {} };
   const DATA_DIR = mkdtempSync(join(tmpdir(), 'g2-task-allowance-'));
   onTestFinished(async () => { await flushDecisionLog(DATA_DIR); await removeTempDir(DATA_DIR); });
-  const { deliverAnswer } = wiring(['deliverAnswer', 'noteUnreachableAnswer'], {
+  // f2ced4a628: a failed delivery first asks the real renewedSince whether the card was renewed (this card has no approvalId: it was not).
+  const { deliverAnswer } = wiring(['deliverAnswer', 'noteUnreachableAnswer', 'renewedSince'], {
     DATA_DIR, appendDecision,
     HIGHLEVEL_REQUEST_PREFIX: 'highlevel-', RELEASE_SUPERSEDED: 'superseded', publishAnswerAllowed: () => true,
     homeExecutionGate: undefined, assertWorkResume: () => {}, askMessageByRequest: new Map([['thread:request', 'card']]),

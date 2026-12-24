@@ -185,7 +185,7 @@ describe("vendor questions through the ACP driver (fake CLI)", () => {
     await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(),
       threadId: "t-grok-bad",
       text: "go",
-      integrations: { agents: { command: process.execPath, args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, "/fake/agents-proxy.js"], env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_COMMS_TOKEN: "t" } } },
+      integrations: { agents: { command: process.execPath, args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), "/fake/agents-proxy.js"], env: { MURAGE_HARNESS_URL: "http://127.0.0.1:1", MURAGE_COMMS_TOKEN: "t" } } },
     });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(recorder.events.some((e) => e.type === "request.opened")).toBe(false);

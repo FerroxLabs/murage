@@ -18,7 +18,7 @@ import { preloadModelMetadata } from "@/lib/model-metadata";
 import { isThreadModelMutationLocked, refreshModelPickerCatalog } from "./ModelPicker";
 import { ModelPickerDialog, type ModelPickerDialogProps, EngineListNote, EngineOptionRows, PickerPriceNote, PickerRowMeta, pickerRowTitle, ModelPickerBusyNotice, ModelPickerNotices, modelPickerMaxHeight, modelPickerViewportOffset } from "./ModelPickerDialog";
 import { PRICE_UNKNOWN, priceBandNote, pickerModels, type PickerEngine, type PickerModel } from "@/lib/provider-model-picker";
-import { ENGINE_DISABLED_SUFFIX, engineMenuFamilies } from "@/lib/provider-model-picker-dialog";
+import { ENGINE_DISABLED_SUFFIX, engineMenuFamilies, orderedPickerModels } from "@/lib/provider-model-picker-dialog";
 
 const connection = (id: string, catalog: Partial<PublicProviderConnection["catalog"]> = {}): PublicProviderConnection => ({
   id, label: id, enabled: true, catalog: { models: [], ...catalog },
@@ -278,6 +278,44 @@ describe("PickerRowMeta", () => {
 
   it("draws a route's span rather than one band", () => {
     expect(meta(modelRow({ label: "Flux Auto", selection: { instanceId: "e", model: "flux-auto" } }))).toContain("$–$$$");
+  });
+
+  it("H145 A7: cached Flux Standard retains its tools and warning, with engine context as fallback", () => {
+    const instance: PickerEngine = { instanceId: "fixture", driverKind: "grok", displayName: "Fixture", snapshot: { state: "available" },
+      models: { default: "flux-auto", options: [{ id: "flux-auto", label: "Flux Auto" }, { id: "flux-standard", label: "Flux Standard", contextWindow: 128_000 }] } };
+    const cached = { ...connection("fixture-flux", { stale: true, models: [{
+      id: "flux-standard", label: "Flux Standard", connectionId: "fixture-flux", preset: "flux", enabled: true,
+      chatEligible: true, capabilities: { chat: true, tools: true, vision: false }, outputModalities: ["text"],
+    }] }), preset: "flux" as const, protocol: "openai" as const, configured: true };
+    const models = pickerModels(instance, [cached]);
+    const auto = models.find(row => row.selection.model === "flux-auto" && !row.selection.connectionId)!;
+    const rows = orderedPickerModels(models, "", [], [], auto.key).filter(row => row.selection.model === "flux-standard");
+    expect(rows).toHaveLength(1);
+    const markup = meta(rows[0]!);
+    expect(markup).toContain('data-capability="tools"');
+    expect(markup).toContain("Cached catalog");
+    expect(markup).toContain("128K context");
+    expect(markup).not.toContain('data-capability="vision"');
+  });
+  // REDESIGN 4 I3: tier metadata moves onto the native row only from the single Flux connection.
+  it.each([
+    ["a non-Flux connection listing the Standard tier id", [["fixture-other", "openai"]], 2],
+    ["two Flux connections", [["fixture-flux-a", "flux"], ["fixture-flux-b", "flux"]], 3],
+  ] as const)("H145 I3: %s leaves the native Standard row unmerged", (_name, routes, visible) => {
+    const instance: PickerEngine = { instanceId: "fixture", driverKind: "grok", displayName: "Fixture", snapshot: { state: "available" },
+      models: { default: "flux-auto", options: [{ id: "flux-auto", label: "Flux Auto" }, { id: "flux-standard", label: "Flux Standard", contextWindow: 128_000 }] } };
+    const connections = routes.map(([id, preset]) => ({ ...connection(id, { stale: true, models: [{
+      id: "flux-standard", label: "Flux Standard", connectionId: id, preset, enabled: true, contextWindow: 999_000,
+      chatEligible: true, capabilities: { chat: true, tools: true, vision: true }, outputModalities: ["text"],
+    }] }), preset, protocol: "openai" as const, configured: true }));
+    const models = pickerModels(instance, connections);
+    const auto = models.find(row => row.selection.model === "flux-auto" && !row.selection.connectionId)!;
+    const rows = orderedPickerModels(models, "", [], [], auto.key).filter(row => row.selection.model === "flux-standard");
+    expect(rows).toHaveLength(visible);
+    const native = meta(rows.find(row => !row.selection.connectionId)!);
+    expect(native).not.toContain('data-capability="vision"');
+    expect(native).not.toContain("Cached catalog");
+    expect(native).toContain("128K context");
   });
 
   it("marks vision and tools with icons, not words", () => {

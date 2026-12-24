@@ -87,7 +87,7 @@ it('R7 / MS: all counters see a real card; an SSE-blind counter fails',()=>repla
   return {mark:turn.mark,counts,counterMutant:'MS',killed:true,toolReply:proposal.result.text};
  }finally{await h.stopTurn(turn);}
 }),90_000);
-it('R8: routine proposal then genuine declined host-computer request retains exactly one deny card',()=>replay('R8',async()=>{
+it('R8: routine proposal then a stored host-computer decline refuses without a permission card at No limits',()=>replay('R8',async()=>{
  const turn=await h.outside('cloned folder');
  try{
   const rule=await h.call('PATCH',`/api/bots/${turn.bot.id}`,{computer:'local',hostComputerConsent:'declined',acknowledgeLocalAuto:true});
@@ -97,14 +97,15 @@ it('R8: routine proposal then genuine declined host-computer request retains exa
   const proposal=await h.proposal(turn);const appliedCounts=await h.applied(turn,proposal);
   await turn.surface.nextPhase();
   const request=hostDenyRequest();assertHostDenyRequest(request);h.facts.denyRequest=request;
-  // The permission tool waits for an owner answer. Observe the real card
-  // first, then deny it so no computer action can ever be authorized.
+  // 77c4f171b40: an owner's saved Never is already a decision at No limits.
   let outcome:{value?:any;error?:unknown}|undefined;
   const pending=h.tool(turn,'permission','',request).then(value=>outcome={value},error=>outcome={error});
   try{
    await poll(async()=>{const counts=await turn.surface.counts([turn.threadId]);return counts.transcript||outcome?true:undefined;},'host deny card or engine answer',10_000);
    if(outcome?.error)throw outcome.error;
-   const counts=await turn.surface.assert([turn.threadId],1,'deny');
+   const counts=await turn.surface.assert([turn.threadId],0);
+   const result=await pending;if('error'in result)throw result.error;
+   requireFact(result.value.text===JSON.stringify({behavior:'deny',message:'Murage could not confirm this request. Nothing was run.'}),'saved decline must refuse the real permission request',result.value);
    return {mark:turn.mark,rule:{kind:'host-computer',scope:'local-computer',consent:profile.hostComputerConsent},denyRequest:request,appliedCounts,counts,routineId:proposal.routine.id,toolReply:proposal.result.text};
   }finally{
    const counts=await turn.surface.counts([turn.threadId]);

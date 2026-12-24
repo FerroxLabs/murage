@@ -49,6 +49,10 @@ it('M15 cause-specific copy and STOP does not advance the repeat counter', () =>
 });
 
 import { refusalResetAt } from './drivers/flux-busyloop-readers.ts';
+it.each([false, true])('H145 A6: a relayed 402 reads the actual premium_locked field value %s', locked => {
+  const message = 'API Error: 402 ' + JSON.stringify({ _meta: { premium_locked: locked } });
+  expect(cliRefusal({ message }).decision).toMatchObject({ action: 'STOP', reason: locked ? 'planLocked' : 'fluxStop' });
+});
 it('M10 reset dates are copy only; waits keep the executable spec value', () => {
   const row = rows.find(r => r.id === '12.resp')!, v = input(row);
   const d = classify('resp', v.status, v.headers, v.body, frozenNow);

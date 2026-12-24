@@ -33,7 +33,7 @@ posixOnly("a handoff from a room turn nobody proved is the owner's", () => {
     fixture = await launchVerificationServer(process.env, undefined, { portRange: { from: 48_000, span: 900 }, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
       const fs=await import('node:fs');const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-      cfg.instances.delegator={driver:'grokAgent',displayName:'Delegator fixture',environment:{FAKE_ACP_MODE:'delegate-peer',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MCP_LIST:'all:ready'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
+      cfg.instances.delegator={driver:'grokAgent',displayName:'Delegator fixture',environment:{FAKE_ACP_PROMPT_DUMP:path.join(process.env.MURAGE_DATA_DIR,'delegator-prompt.json'),FAKE_ACP_MODE:'delegate-peer',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MCP_LIST:'all:ready'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       cfg.instances.piDump={driver:'piAgent',displayName:'Recording pi fixture',config:{cli:${JSON.stringify(FAKE_PI)},fullAuto:true},
         environment:{FAKE_PI_DUMP:path.join(process.env.MURAGE_DATA_DIR,'pi-dump.jsonl')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
@@ -86,11 +86,19 @@ posixOnly("a handoff from a room turn nobody proved is the owner's", () => {
     expect(prompts().length).toBe(bare);
     expect((await groupState(room.id)).working).toBeFalsy();
     // Words the door forwarded but nobody proved are the owner's still reach
-    // the room, and the handoff they start carries no memory.
-    const unproven = await handoff("Ember, hand this to Maple.", false);
-    expect(unproven).toContain("delegated task");
-    expect(unproven).not.toContain("VAULT-5521");
+    // the room, but that turn mounts no agents tools (MAIN-RULING :32646 row 2,
+    // q1026-ownerdoors 12ab0ce6c0): Ember cannot hand anything over, so Maple
+    // is handed nothing and none of its memory leaves (MAIN-RULING :33813 b).
+    const emberPrompt = join(fixture.info.dataDir, "delegator-prompt.json");
+    const unprovenBefore = prompts().length;
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Ember, hand this to Maple." }, false)).status).toBe(202);
+    await expect.poll(() => existsSync(emberPrompt) && readFileSync(emberPrompt, "utf8").includes("Ember, hand this to Maple."), { timeout: 30000, message: "the unproven words never reached Ember" }).toBe(true);
+    await expect.poll(async () => { const state = await groupState(room.id); return !state.working && !state.busyBotId; }, { timeout: 30000 }).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(prompts().slice(unprovenBefore), "a turn nobody proved handed work, and Maple's memory, to the teammate").toEqual([]);
+    // Control: the owner's own words do hand over, and Maple's turn carries its memory.
     const owner = await handoff("Ember, hand this to Maple again.", true);
+    expect(owner).toContain("delegated task");
     expect(owner).toContain("VAULT-5521");
   }, 120000);
 });

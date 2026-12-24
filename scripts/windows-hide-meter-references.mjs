@@ -26,6 +26,9 @@ const meterSyncLoop = tokensOf(`for(const api of ["spawnSync","execFileSync","ex
    return inside.run(true,()=>Reflect.apply(target,receiver,args));
   }})});
  }`);
+// The structural exception in check-windows-hide.mjs may bless only these
+// exact statements, so the import order cannot widen what the ruling allows.
+export const isReviewedMeterStatement = text => [meterPrototype, meterSyncLoop].includes(tokensOf(text));
 export function inspectMeterReferences(file, source) {
   const allowed = new Set(), failures = [];
   const result = { starts: allowed, failures };
@@ -52,8 +55,7 @@ export function inspectMeterReferences(file, source) {
     // Only direct statements of the installer qualify. Never bless a whole
     // function/file or aliases in neighbouring/nested scopes.
     for (const statement of installer.body.statements) {
-      const tokens = tokensOf(statement.getText(ast));
-      if (tokens !== meterPrototype && tokens !== meterSyncLoop) continue;
+      if (!isReviewedMeterStatement(statement.getText(ast))) continue;
       walk(statement, node => {
         if (ts.isIdentifier(node) && ['childProcess', 'original'].includes(node.text)
           || ts.isPropertyAccessExpression(node) && node.getText(ast) === 'childProcess.ChildProcess')

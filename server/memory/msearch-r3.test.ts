@@ -18,7 +18,7 @@ import { MemoryEligibility } from "./eligibility.ts";
 import { MemoryIndex, type IndexedMemory } from "./index.ts";
 import { closeMemoryIndexReader } from "./index-reader.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryAccess, type MemoryRoster } from "./policy.ts";
-import { fixtureMemoryAccess as memoryAccess, settleFixtureRecallViews } from "../testing/recall-access-fixture.ts";
+import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { pendingProjectionRecords } from "./projection.ts";
 import { setMemoryMode } from "./repository.ts";
 import { searchMemory, type MemorySearchBridge } from "./search.ts";
@@ -140,13 +140,24 @@ describe("round 3 P1: a refused record leaves no trace in anything a reader sees
     expect(none.coverageComplete).toBe(true);
   });
 
+  it("W-OWED-COVERED a word receipt still owed, read to the end of what the word index has not indexed, is coverage, not a fallback (MAIN-RULING memroot (3))", async () => {
+    add("kept", scope(), readable().text, true);
+    add("owed", scope(), "harbour lantern noted a moment ago", true);
+    // its words are owed to the word index (as capture leaves ~361 receipts on the owner's store); its vector is there, so meaning search scores it
+    database().prepare("UPDATE memory_projection_receipts SET lexical_status='pending' WHERE record_id='owed'").run();
+    const index = await world([readable(), entry("owed", scope(), "harbour lantern noted a moment ago")], { kept: [0.6, 0.8], owed: [0.6, 0.8] });
+    const answer = await searchMemory(QUERY, accessOf(), helperBridge(index, [1, 0]), { allowance: LineageAllowance.tool(1_000_000_000), caller: "tool", limit: 20 });
+    index.close();
+    expect({ owed: answer.hits.some(hit => hit.id === "owed"), partial: answer.partial ?? false }, "setup: the owed record is answered, in full").toEqual({ owed: true, partial: false });
+    expect({ fallback: answer.recentFallback ?? false, coverage: answer.coverageComplete }, "a walk that finished is coverage, not a fallback").toEqual({ fallback: false, coverage: true });
+  });
+
   it("a cursor is a token only its reader can use and names no record", async () => {
     const reader = accessOf();
     // a stopped scan with a readable record past the stop: the reader is given a token for where it stopped
     const scope = ensureScope("bot", "a");
     add("DENIED-RECORD-ID-0042", scope, "x", false);
     add("zzz-readable-past-the-stop", scope, "past the stop", true);
-    settleFixtureRecallViews();
     const deniedCursor = JSON.stringify(["DENIED-RECORD-ID-0042", 1]);
     const seenCursors: string[] = [];
     const bridge: MemorySearchBridge = { search: async input => { seenCursors.push(input.cursor); return { hits: [], vectorRows: 0, unvectored: [], resumeAfter: deniedCursor }; } };
@@ -154,7 +165,7 @@ describe("round 3 P1: a refused record leaves no trace in anything a reader sees
     expect(JSON.stringify(first)).not.toContain("DENIED-RECORD-ID");
     expect(first.nextCursor).toBeTruthy();
     expect(first.nextCursor).not.toContain("DENIED");
-    expect(first.degradedReason).toBe("semantic-capacity-paged");
+    expect(first.degradedReason).toBe("MEMORY_RECALL_PARTIAL"); // memremove-b R5 (MAIN-RULING simplify): a paged answer is partial; the separate label is deleted
     expect(first.coverageComplete).toBe(false);
     await searchMemory(QUERY, reader, bridge, { allowance: LineageAllowance.tool(1_000_000_000), lexical: null, cursor: first.nextCursor! });
     expect(seenCursors).toEqual(["", deniedCursor]);
@@ -222,7 +233,12 @@ describe("round 3 P2: refused candidates never crowd readable ones out", () => {
       const answer = await searchMemory(QUERY, accessOf(), helperBridge(index, null), { allowance: LineageAllowance.tool(1_000_000_000), ...options, caller: "tool", limit: 20 });
       index.close();
       expect(answer.hits.some(hit => hit.id.startsWith("refused"))).toBe(false);
-      expect(answer.coverageComplete).toBe(false);
+      // q1024-memrecall-fable (MAIN DESIGN RULING 2026-11-28T11:20Z: "BM25 over FTS5 is the PRIMARY path and its hits are ALWAYS returned, never
+      // dropped for time, coverage or index state ... delete the checks that cut a finished BM25 answer"): the main process's word index pages
+      // past every refused match to its end and finds the readable one, so its answer is complete; before, the scan of unindexed records
+      // (which also finds "kept") marked it incomplete. The helper's capped lists still say incomplete.
+      if ("lexical" in options) expect(answer.coverageComplete).toBe(false);
+      else expect({ ids: answer.hits.map(hit => hit.id), coverageComplete: answer.coverageComplete }).toEqual({ ids: ["kept"], coverageComplete: true });
     }, 60_000);
   }
 });

@@ -40,12 +40,13 @@ const ancestors = function* (path: string) {
 
 /** Built only at boot or after an explicit saved-state mutation. The capability
  * closes over private maps; old consumers cannot see a partially updated index. */
-export function buildFolderTrustSnapshot(records: ReadonlyMap<string, FolderTrustRecord>, readable = true): FolderTrustIndex {
+export function buildFolderTrustSnapshot(records: ReadonlyMap<string, FolderTrustRecord>, readable = true, forgotten: ReadonlySet<string> = new Set()): FolderTrustIndex {
   const byKey = new Map<string, FolderTrustRecord>();
   const trusts = new Set<string>(), picks = new Set<string>(), byPath = new Map<string, FolderTrustReject>();
   const rejects: FolderTrustReject[] = [];
   const ordered = [...records].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-  const fingerprint = createHash('sha256').update(JSON.stringify(ordered)).digest('hex');
+  // H261 D5 A4: a forgotten mark set or cleared changes the revision (and so the pool identity) as a record change does
+  const fingerprint = createHash('sha256').update(JSON.stringify(forgotten.size ? [ordered, [...forgotten].sort()] : ordered)).digest('hex');
   for (const [key, record] of ordered) {
     byKey.set(key, record);
     if (record.decision === 'reject') {
@@ -112,7 +113,8 @@ export function buildFolderTrustSnapshot(records: ReadonlyMap<string, FolderTrus
       const k = trustPath(key), seen = new Set<string>(), result: string[] = [];
       for (const reject of rejects) for (const raw of [reject.key, reject.folder]) {
         const path = trustPath(raw);
-        if (path !== k && !isUnrecordableTrustRoot(path) && (above ? pathStartsWith(k, path) : pathStartsWith(path, k))) {
+        // the string prefix test first: a saved No on an unrelated folder (a sleeping volume) is never resolved on the serving thread (1.0.24 S03)
+        if (path !== k && (above ? pathStartsWith(k, path) : pathStartsWith(path, k)) && !isUnrecordableTrustRoot(path)) {
           if (!seen.has(path)) { seen.add(path); result.push(raw); } break;
         }
       }

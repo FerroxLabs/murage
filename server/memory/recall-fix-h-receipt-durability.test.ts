@@ -11,11 +11,10 @@ import { FreshReplaySessionConfirmation } from './fresh-replay-session.ts';
 import { captureSendReplayProof } from './replay-lineage.ts';
 import { noteSessionFrame } from './session-proof-schema.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { proofModule, setupProofFixture } from './session-proof-fixture.ts';
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 it('a receipt delivered to an already retained session advances the durable prefix without fresh initialization', async () => {
   const f = setupProofFixture('direct'), p = await proofModule(), db = database();

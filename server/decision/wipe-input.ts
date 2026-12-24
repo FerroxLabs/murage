@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { freeze } from './bounds.ts';
+import { cutInputWipe } from '../wipe/cut-input.ts';
+import { wipeCheckFault } from '../wipe-breaker.ts';
 
 /** Keep complete inputs when possible. On capacity/integrity failure, retain
  * the executable/native fields independently of unrelated presentation data.
  * This sidecar is only evidence for the narrow breaker, never an execution copy. */
 export const WIPE_INPUT_MAX_BYTES = 16 * 1024 * 1024;
+export const retainedWipe = Symbol('retainedWipe');
 export function captureWipeInput<T>(value:T):T|null {
  let bytes=0,nodes=0;
  const copies=new Map<object,any>(),ancestors=new Set<object>();
@@ -61,5 +64,14 @@ export function captureWipeFields<T>(value:T):T|null {
   }
   ancestors.delete(v);return out;
  };
- try{return freeze(visit(value,0));}catch{return null;}
+ try{
+  const fields=visit(value,0);
+  if(!cutInputWipe(value))return freeze(fields);
+  // A coarse fault in a retained field cannot stand in for evidence lost from another field.
+  const kept=fields&&cutInputWipe(fields);
+  if(!kept||kept.rule===wipeCheckFault().rule)return null;
+  // The retained hit may be display text alone. Require confirmation in the decision's execution context.
+  Object.defineProperty(fields,retainedWipe,{value:true});
+  return freeze(fields);
+ }catch{return null;}
 }

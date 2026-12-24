@@ -6,11 +6,10 @@ import {DATA_DIR} from '../config.ts';
 import {closeDatabase,database} from '../database.ts';
 import {removeTempDirSync} from '../testing/cleanup.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
-import {stopRecallViewMaintenance} from './recall-view.ts';
 import {validateMemorySchema,downgradeMemorySchema,migrateMemorySchema} from './schema.ts';
 import {proofModule,setupProofFixture,receipts} from './session-proof-fixture.ts';
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 for(const size of [200,3000])for(const seeded of [false,true])it(`T-MIG: ${size} pre-checkpoint receipts, seeder=${seeded}`,async()=>{
   const f=setupProofFixture(),p=await proofModule(),db=database();await receipts(f,size);
   expect(typeof p.seedSessionChecksSlice).toBe('function');

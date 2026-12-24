@@ -16,8 +16,9 @@
 // that instance only, resolves "onnxruntime-node" to onnxruntime-web's Node
 // build and "sharp" (image pipelines, unused here) to an empty module. The
 // native instance and every other import resolve exactly as before.
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { lstatSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -25,7 +26,7 @@ export type MemoryBackend = "native" | "wasm";
 type Transformers = typeof import("@huggingface/transformers");
 
 /** The onnxruntime-web release the WebAssembly path runs: the same ONNX Runtime release as the pinned onnxruntime-node. */
-export const ORT_WEB_VERSION = "1.24.3";
+export const ORT_WEB_VERSION = "1.30.0";
 /** What the WebAssembly path needs from onnxruntime-web, and all it ships (scripts/stage-memory-runtime.mjs). */
 export const ORT_WASM_FILES = Object.freeze(["ort.node.min.mjs", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"]);
 /** Where scripts/stage-memory-runtime.mjs puts those files, beside the bundled memory worker (dist-server/memory). */
@@ -93,7 +94,17 @@ export function loadWasmTransformers(): Promise<Transformers> {
         return nextResolve(specifier, context);
       },
     });
-    const instance = await import(instanceUrl) as Transformers;
+    // Transformers.js 4.3 loads onnxruntime-node with createRequire (dist/transformers.node.mjs requireFromHere), not import.
+    // Once the native instance has made that require, CommonJS answers the same request from the same package from its
+    // cache before any resolve hook runs, so the redirect above is never asked. Take the native runtime's cache entry out
+    // while this instance loads and put it back after: the native instance keeps the module it already holds.
+    const requireHere = createRequire(fileURLToPath(import.meta.resolve("@huggingface/transformers")));
+    let nativeKey: string | undefined;
+    try { nativeKey = requireHere.resolve("onnxruntime-node"); } catch { nativeKey = undefined; }
+    const held = nativeKey === undefined ? undefined : requireHere.cache[nativeKey];
+    if (nativeKey !== undefined && held) delete requireHere.cache[nativeKey];
+    let instance: Transformers;
+    try { instance = await import(instanceUrl) as Transformers; } finally { if (nativeKey !== undefined && held) requireHere.cache[nativeKey] = held; }
     // A loader that ignored the separate URL would hand back the native instance: never run that as "wasm".
     if (!redirected) throw new Error("MEMORY_WASM_RUNTIME_UNAVAILABLE");
     instance.env.useWasmCache = false;
@@ -107,5 +118,10 @@ export function loadWasmTransformers(): Promise<Transformers> {
 export function pipelineOptions(backend: MemoryBackend) {
   return backend === "wasm"
     ? { dtype: "q8" as const, device: "cpu" as const, local_files_only: true, session_options: { executionProviders: ["wasm"] } }
-    : { dtype: "q8" as const, device: "cpu" as const, local_files_only: true };
+    : { dtype: "q8" as const, device: "cpu" as const, local_files_only: true, session_options: { intraOpNumThreads: NATIVE_THREADS, interOpNumThreads: 1 } };
 }
+
+/** q1026-catchupwrites M08/M13: the native runtime's default pool is one thread per physical core. On a catch-up the helper then holds
+ * every core (in a CPU-limited container, the whole quota), and the server's main thread waits behind it: owner turns start late and
+ * searches run over. The helper keeps at most half the computer, never more than 4 threads. */
+export const NATIVE_THREADS = Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)));

@@ -2096,7 +2096,7 @@ export class DeviceRegistry {
     token: string | undefined,
     scope: "detail" | "respond",
     now = Date.now(),
-  ): { deviceId: string; bindingId: string } | null {
+  ): { deviceId: string; bindingId: string; demo?: true } | null {
     if (!token || !PUSH_TOKEN[scope].test(token)) return null;
     this.recover();
     const hash = sha256(token);
@@ -2105,7 +2105,7 @@ export class DeviceRegistry {
     );
     // A pending removal can outlast the harness for a long while: the notification code and its answers stay shut meanwhile.
     if (!device?.push || device.removalPending || device.push.expiresAt <= now) return null;
-    return { deviceId: device.id, bindingId: device.push.bindingId };
+    return { deviceId: device.id, bindingId: device.push.bindingId, ...(device.demo ? { demo: true as const } : {}) };
   }
 
   /** Find the one app-class device whose approval key hashes to `keyId`.
@@ -2176,12 +2176,13 @@ export class DeviceRegistry {
     return { token, generation };
   }
 
-  authenticatePhoneAsk(token: string | undefined): { deviceId: string; generation: number } | null {
+  authenticatePhoneAsk(token: string | undefined): { deviceId: string; generation: number; demo?: true } | null {
     if (!token || !PHONE_ASK_TOKEN.test(token)) return null;
     this.recover();
     const hash = sha256(token);
     const device = this.devices.find((d) => d.ask && sameDigest(d.ask.tokenHash, hash));
-    return device && !device.removalPending && !this.askRefused(device) ? { deviceId: device.id, generation: device.askGeneration ?? 0 } : null;
+    // A demo pairing is named, so the door forwards its share or ask without the owner's paired-profile proof (phone-door.ts phoneAskHeaders).
+    return device && !device.removalPending && !this.askRefused(device) ? { deviceId: device.id, generation: device.askGeneration ?? 0, ...(device.demo === true ? { demo: true as const } : {}) } : null;
   }
 
   /** True when this process already knows a newer generation than the device record holds: the floor was raised but the record could not be

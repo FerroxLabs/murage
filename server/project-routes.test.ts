@@ -8,7 +8,9 @@ import { channelToProjectRows } from "./project-settings.ts";
 import { createDefaultPeriodBudget } from "./project-defaults.ts";
 import { insertRoomRequest } from "./room-requests.ts";
 import { handleProjectRoute } from "./project-routes.ts";
+import { enqueueCardRun, reassignProjectCard } from "./project-cards.ts";
 import { insertProjectActivity } from "./project-records.ts";
+import { createProjectGoal } from "./project-goals.ts";
 
 mkdirSync(DATA_DIR, { recursive: true });
 
@@ -92,10 +94,14 @@ describe("project route contract", () => {
     expect(call("GET", "project")).toMatchObject({ status: 404 });
     db.close();
   });
-  it("folds flags into reads without writes and refuses goal start", () => {
+  // MAIN-RULING :31925: creating a goal is a retired goal write (409, no row); an old goal (as 1.0.25 left it, written by its own writer) is
+  // still refused a Start, with the flags folded into reads without writes as before.
+  it("folds flags into reads without writes and refuses goal create and start", () => {
     const { db, call } = fixture();
-    const result = call("POST", "project/goals", { title: "Goal" })!;
-    const goal = result.body.goal as { id: string };
+    expect(call("POST", "project/goals", { title: "Goal" })).toEqual({ status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM project_goals").get()!.n).toBe(0);
+    const made = createProjectGoal(db, { groupId: "g", title: "Goal", now: 1 }); if (!made.ok) throw new Error(made.reason);
+    const goal = made.goal;
     const before = db.prepare("SELECT * FROM project_settings").get();
     expect(call("GET", "project", {}, { projectsLead: false })).toMatchObject({ body: { strip: { line: "Paused: the lead is off" } } });
     expect(db.prepare("SELECT * FROM project_settings").get()).toEqual(before);
@@ -104,16 +110,23 @@ describe("project route contract", () => {
   });
 });
 
-it("Interrupt card fails a current run and cancels its open asks", () => {
+const owner = { kind: "owner", lineage: { origin: "desktop", rootThreadId: "room", audienceFingerprint: "owner" } } as const;
+const retired = { status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } };
+
+it("Start is retired, but Interrupt still fails a legacy run and cancels its request", () => {
   const { db, call } = fixture();
   const made = call("POST", "board/cards", { clientId: "run", title: "Run", assigneeBotId: "worker" })!;
   const cardId = (made.body.card as { id: string }).id;
-  const queued = call("PATCH", `board/cards/${cardId}`, { expectedRevision: 0, action: "start" })!;
-  const requestId = String(queued.body.requestId);
+  expect(call("PATCH", `board/cards/${cardId}`, { expectedRevision: 0, action: "start" })).toEqual(retired);
+  expect(db.prepare("SELECT id FROM room_requests WHERE work_item_id=?").all(cardId)).toEqual([]);
+  const queued = enqueueCardRun(db, { cardId, actor: owner, now: 2 });
+  if (!queued.ok) throw new Error(queued.reason);
+  const requestId = queued.requestId;
   db.prepare("UPDATE project_work_items SET state='doing', request_id=?, generation=1 WHERE id=?").run(requestId, cardId);
   db.prepare("UPDATE room_requests SET state='running', card_generation=1 WHERE id=?").run(requestId);
   const rev = Number(db.prepare("SELECT revision FROM project_work_items WHERE id=?").get(cardId)!.revision);
   expect(call("PATCH", `board/cards/${cardId}`, { expectedRevision: rev, action: "interrupt" })).toMatchObject({ status: 200, body: { card: { state: "failed", failures: 1 } } });
+  expect(db.prepare("SELECT state FROM room_requests WHERE id=?").get(requestId)).toEqual({ state: "cancelled" });
   db.close();
 });
 
@@ -127,7 +140,9 @@ it("pins every U1 aggregate field and the empty usage shape", () => {
       sinceYouLeft: { messages: 0, cards: 0, decisions: 0 }, revision: 0,
     } });
     expect(Object.keys(call("GET", "project")!.body).sort()).toEqual(["brief", "budgets", "closeStep", "closing", "goal", "lifecycle", "revision", "settings", "sinceYouLeft", "strip"]);
-    const goal = call("POST", "project/goals", { title: "Finish" })!.body.goal as { id: string };
+    // the old goal as 1.0.25 left it (goal create is retired, MAIN-RULING :31925): the aggregate still reads it
+    const made = createProjectGoal(db, { groupId: "g", title: "Finish", now: 1 }); if (!made.ok) throw new Error(made.reason);
+    const goal = made.goal;
     const whereWorkIs = [{ text: "Draft", path: "/work/draft", by: "owner", at: 100 }];
     expect(call("PATCH", "project/brief", { expectedVersion: 1, whereWorkIs })!.status).toBe(200);
     const budget = createDefaultPeriodBudget(db, { groupId: "g", period: "week", tz: "UTC", now: 1 });
@@ -155,7 +170,7 @@ it("returns complete usage totals for reported, unreported and mixed ledger rows
   } finally { db.close(); }
 });
 
-it("pins U1 board columns, card keys and revision-fenced reassign and take-over bodies", () => {
+it("pins U1 board columns, retired reassign and revision-fenced take-over of a legacy assignment", () => {
   const { db, call } = fixture();
   try {
     const made = call("POST", "board/cards", { clientId: "ui", title: "Draft", assigneeBotId: "worker" })!;
@@ -168,7 +183,11 @@ it("pins U1 board columns, card keys and revision-fenced reassign and take-over 
       { id: "todo", title: "To do", state: "todo", position: 0 },
       expect.objectContaining({ id: "custom", title: "Next", state: "todo", position: 1 }),
     ]));
-    expect(call("PATCH", `board/cards/${card.id}`, { action: "reassign", expectedRevision: 0, assigneeBotId: "lead" })).toMatchObject({ status: 200, body: { card: { assigneeBotId: "lead", revision: 1 } } });
+    expect(call("PATCH", `board/cards/${card.id}`, { action: "reassign", expectedRevision: 0, assigneeBotId: "lead" })).toEqual(retired);
+    expect(call("GET", "board")).toEqual(board);
+    expect(db.prepare("SELECT id FROM room_requests WHERE work_item_id=?").all(card.id)).toEqual([]);
+    expect(reassignProjectCard(db, { cardId: card.id, actor: owner, memberIds: ["lead", "worker"], assigneeBotId: "lead", now: 2 }))
+      .toMatchObject({ ok: true, card: { assigneeBotId: "lead", revision: 1 } });
     expect(call("PATCH", `board/cards/${card.id}`, { action: "take_over", expectedRevision: 0 })).toMatchObject({ status: 409, body: { error: "changed", card: { revision: 1 } } });
     expect(call("PATCH", `board/cards/${card.id}`, { action: "take_over", expectedRevision: 1 })).toMatchObject({ status: 200, body: { card: { assigneeBotId: null, revision: 2 } } });
   } finally { db.close(); }

@@ -1,4 +1,6 @@
 import { NotModelRequest } from "../../../shared/engine-transport.ts";
+import { notOwnersTurn } from "../outsider-turn.ts";
+import { atProcessExit } from "../../process-exit.ts";
 import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 // Grok Build harness support — the official `grok` CLI over ACP stdio
 // (`grok … agent stdio`), on the grok.com subscription login
@@ -355,10 +357,10 @@ export function removeGrokLocalHost(
  *
  * 4. grok's NATIVE personal config in ~/.grok (config.toml [mcp_servers] and
  *    hooks, AGENTS.md, rules/, skills/, hooks/, plugins/): a scoped GROK_HOME
- *    from 1.0.50 (grok-scope.ts), whose auth.json is a link grok refreshes
- *    through (rig-proved: the token is never forked). Below 1.0.50 (or an
- *    unreadable version) the bot's turn is rejected with an update notice;
- *    Windows is scoped the same way; where symlinks are not allowed the turn is rejected with guidance (grok renames over auth.json, so a hardlink cannot share it).
+ *    from 1.0.50 (grok-scope.ts). On Windows, GROK_AUTH_PATH names the owner's
+ *    login. On Mac and Linux, Grok refreshes through the scoped auth.json link.
+ *    Below 1.0.50 (or an unreadable version) the bot's turn is rejected with an
+ *    update notice.
  */
 export const GROK_EXTERNAL_COMPAT_GATES = [
   "GROK_CLAUDE_SKILLS_ENABLED", "GROK_CLAUDE_RULES_ENABLED", "GROK_CLAUDE_AGENTS_ENABLED",
@@ -452,13 +454,13 @@ export function grokPersonalPluginNames(env: Record<string, string | undefined>)
 }
 
 let stubRoot: string | null = null;
+const removeStubRoot = () => { if (stubRoot) try { rmSync(stubRoot, { recursive: true, force: true }); } catch { /* best effort */ } };
 /** An empty plugin of this name, Murage's own, in a 0700 folder made for this
  *  process and removed when the server exits. */
 function grokPluginStub(name: string): string {
   if (!stubRoot || !existsSync(stubRoot)) {
     stubRoot = mkdtempSync(join(tmpdir(), "murage-grok-isolation-"));
-    const dir = stubRoot;
-    process.once("exit", () => { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } });
+    atProcessExit(removeStubRoot);
   }
   const dir = join(stubRoot, name);
   const manifest = join(dir, ".grok-plugin", "plugin.json");
@@ -524,6 +526,7 @@ const support: AcpSupport = {
   // U05: model hosts (base_url) live in the Grok home config; none is xAI.
   fluxReach: (env) => engineReach(env, { configFiles: [join(grokHome(env), "config.toml")], compiledDefault: "https://api.x.ai/v1" }),
   displayName: "Grok",
+  asksBeforeReads: true,
   // The same shell as Fuigo: a bare reject_once ends the prompt as `cancelled`
   // (10-29: a 15-minute card timeout ended a live image turn as "Stopped by
   // you"). grok 1.0.70 carries the same `followup_message` permission decision
@@ -565,13 +568,11 @@ const support: AcpSupport = {
   toolStamp: { key: "x.ai/tool", namespaces: { grok_build: "fuigo_build", grok_build_concise: "fuigo_build_concise", grok_build_hashline: "fuigo_build_hashline" } },
   loginNote: "Grok CLI is not signed in: run `grok login` in a terminal",
 
-  // No Windows one-liner: the installer is a POSIX shell script, and offering
-  // `curl … | bash` there would be advice that cannot run. Windows falls back
-  // to docsUrl, which is honest rather than broken.
   install: {
     command: {
       darwin: "curl -fsSL https://x.ai/cli/install.sh | bash",
       linux: "curl -fsSL https://x.ai/cli/install.sh | bash",
+      win32: "irm https://x.ai/cli/install.ps1 | iex",
     },
     docsUrl: "https://x.ai/cli",
     signInCommand: "grok login",
@@ -611,6 +612,8 @@ const support: AcpSupport = {
       // Murage owns persistent memory (same flag Fuigo and the headless reflection argv pass).
       "--no-memory",
       ...(turn.integrations?.agents && !(turn.permissionNow?.() ?? turn).noLimits ? ["--deny", "WebFetch"] : []),
+      // outsider-turn.ts: the ask rules cover shell and edits only, so its own reads and searches are off on such a turn
+      ...(notOwnersTurn(turn) ? ["--deny", "Read", "--deny", "Grep"] : []),
       "agent",
       // The owner's personal plugins off for this process (see grokIsolationArgs).
       ...grokIsolationArgs(ctx?.env ?? process.env, ctx?.cliVersion),

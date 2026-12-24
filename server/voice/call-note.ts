@@ -59,7 +59,7 @@ export function callNoteText(log: CallLogEntry[], durationMs: number): string | 
 export interface CallNoteDeps {
   bot(id: string): { id: string; threadId: string; tasks?: Array<{ threadId: string }> } | null;
   /** Writes what a call leaves (LINEAGE-DESIGN-S6 rule 21): its length as Murage's status line, and the owner's own words as an owner row. */
-  record(threadId: string, note: { minutes: number; ownerWords: string }): void;
+  record(threadId: string, note: { minutes: number; startedAt: number; said: Array<{ said: string; outcome: CallOutcome; detail?: string }> }): void;
   readBody(req: IncomingMessage): Promise<any>;
 }
 
@@ -101,8 +101,9 @@ export async function handleCallNoteRoute(
   }
   const duration = Number(body.durationMs);
   // only what the owner said: the call's answers are a model's words and never become owner words
-  const said = parseLog(body.log).map((entry) => entry.said.trim()).filter(Boolean);
+  const said = parseLog(body.log).map((entry) => ({ said: entry.said.trim(), outcome: entry.outcome, ...(entry.detail !== undefined ? { detail: entry.detail.trim() } : {}) })).filter((entry) => entry.said);
   if (!said.length) return send(200, { ok: true, written: false });
-  deps.record(threadId, { minutes: wholeMinutes(Number.isFinite(duration) ? duration : 0), ownerWords: said.join("\n") });
+  // with no usable length the call is taken to have started at 0, so a Forget made at any time still counts (index.ts call-note record)
+  deps.record(threadId, { minutes: wholeMinutes(Number.isFinite(duration) ? duration : 0), startedAt: Number.isFinite(duration) && duration > 0 ? Date.now() - duration : 0, said });
   return send(200, { ok: true, written: true });
 }

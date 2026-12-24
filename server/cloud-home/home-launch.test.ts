@@ -91,7 +91,7 @@ describe("image and unit deltas (sec. 2, sec. 7)", () => {
     expect(build).toContain("install -d -o root -g root -m 0755 /opt/murage-releases /opt/murage-releases/A /etc/murage-home /usr/local/libexec");
     expect(build).toContain("ln -s A /opt/murage-releases/current");
     expect(build).toContain("ln -s murage-releases/current /opt/murage");
-    expect(build).toContain('git -C "$source_dir" archive "$revision" | tar -x -C /opt/murage-releases/A');
+    expect(build).toContain('cp -a -- "$source_dir/." /opt/murage-releases/A/');
     expect(build).toContain("install -o root -g root -m 0755 deploy/cloud-home/murage-home-launch.py /usr/local/libexec/murage-home-launch");
     expect(build).toContain("chown -R root:root /opt/murage-releases");
     expect(build).toContain("chmod -R go-w /opt/murage-releases");

@@ -30,6 +30,10 @@ describe('bound provider routes',()=>{
    for(const name of ['memory_search','memory_get','memory_save','memory_propose_correction'])expect(rules).toContain(`pattern = "murage-memory__${name}"`);
    expect(rules).not.toContain('*');expect(rules).not.toContain('shell');expect(config).not.toContain(route.apiKey);
   }finally{bound.cleanup();}
+  // 1.0.25 core (q1025-memcore r17, OPUS :10820 HIGH 3): the memory_forget rule is written only while the MURAGE_MEMCORE switch is on
+  const forgetRule=(on:boolean)=>{const before=process.env.MURAGE_MEMCORE;if(on)process.env.MURAGE_MEMCORE='1';else delete process.env.MURAGE_MEMCORE;const home:NodeJS.ProcessEnv={};const made=applyProviderRoute('fuigoAgent',home,route,{threadId:'thread',memoryTools:true});
+   try{const text=readFileSync(join(home.FUIGO_HOME!,'config.toml'),'utf8');return [text.includes('pattern = "murage-memory__memory_forget"'),text.split('action = "allow"').length-1];}finally{made.cleanup();if(before===undefined)delete process.env.MURAGE_MEMCORE;else process.env.MURAGE_MEMCORE=before;}};
+  expect({on:forgetRule(true),off:forgetRule(false)}).toEqual({on:[true,8],off:[false,7]});
   const without:NodeJS.ProcessEnv={};const plain=applyProviderRoute('fuigoAgent',without,route,{threadId:'thread'});
   try{expect(readFileSync(join(without.FUIGO_HOME!,'config.toml'),'utf8')).not.toContain('[permission]');}finally{plain.cleanup();}
  });

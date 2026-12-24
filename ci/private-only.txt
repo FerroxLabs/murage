@@ -1,0 +1,5 @@
+# Directories the public source snapshot leaves out whole: directory <TAB> why.
+# A gate or extended file under one runs wherever the directory is present. Where nothing of it is present,
+# `node scripts/ci-test-tiers.mjs check` names the file as left out and `list` skips it. Any other listed file
+# that is missing, including one missing from a directory that is present, still fails the check.
+scripts/memgate	the real-store memory gate rig is internal: it reads build-host paths and no public code uses it

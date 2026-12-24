@@ -1,5 +1,5 @@
 import { askExecWipe, deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
-import { renderDriverReplay } from '../turn-context.ts';
+import { renderDriverReplay, textForNativeSession } from '../turn-context.ts';
 import { SEATBELT_LAUNCH_ATTEMPTS, takeNoLimitsPowerFallbackNotice } from "../host-power.ts";
 import type { EngineTransport } from "../../shared/engine-transport.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
@@ -50,18 +50,22 @@ import type {
   RuntimeEventListener, SendTurnInput, SteerDelivery,
 } from "../contracts.ts";
 import { newEventId, newId } from "../contracts.ts";
+import { NEUTRAL_TOOL_SURFACE, renderMurageTurn, type MurageToolMounts } from "../murage-tool-surface.ts";
 import { augmentedPath } from "../env-path.ts";
 import { awaitCliTreeStopped, describeSpawnFailure, engineJob, engineExecutableMissing, noteEngineMissing, resolveEngineExecutable, hostPowerRefused, spawnCli } from "../procs.ts";
-import { botFolderOrThrow } from "../bot-folder.ts";
+import { programFolderOrThrow } from "../bot-folder.ts";
 import { hostPowerPlatform } from "../host-power.ts";
 import { probeFolder } from "../probe-folder.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { answersFromMessage, fromCodex, type QuestionAnswer, type QuestionSpec } from "../question-normalize.ts";
-import { ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, askStopUnavailableLine, replyCarriesAskStopNote } from "./ask-stop.ts";
+import { AskStopRefusal, ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, askStopUnavailableLine, replyCarriesAskStopNote } from "./ask-stop.ts";
+import { notOwnersEngineLine, notOwnersTurn } from "./outsider-turn.ts";
 import { buildMcpServers } from "./mcp-mounts.ts";
 import { providerCloseDeadlineMs } from "./child-teardown.ts";
 import { createStopGate, GateStopped, type GateEntry, type StopGate } from "./stop-gate.ts";
 import { appendTurnText } from "./bounded-lines.ts";
+import { signInNeededLine } from "../engine-signin-recipe.ts";
+import { engineNotClosedSentence, sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 const DRIVER_KIND = "museCode";
 const ENGINE = "Muse Code";
@@ -366,6 +370,16 @@ export function museMcpServers(turn: SendTurnInput): Record<string, Record<strin
     };
   }
   return Object.keys(out).length ? out : null;
+}
+
+/** TOOLAUDIT-B H1: the names Murage's own servers are mounted under in this session, for renderMurageTurn. Muse's MSP
+ * fixes no model-visible spelling for a session MCP tool, so the turn names server and tool (NEUTRAL_TOOL_SURFACE),
+ * as Antigravity and the ACP engines do. */
+export function museMurageMounts(servers: Record<string, unknown> | null): MurageToolMounts {
+  return {
+    ...(servers?.agents ? { agents: "agents" } : {}), ...(servers?.["murage-memory"] ? { memory: "murage-memory" } : {}),
+    ...(servers?.phone ? { phone: "phone" } : {}), ...(servers?.browser ? { browser: "browser" } : {}),
+  };
 }
 
 /** Muse refused the model itself (an unknown or unavailable model id), not the sign-in or the session. */
@@ -790,7 +804,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
     // Genuine power failures retain ee05a26b9's shared bounded cooldown. No retry timer owns a child.
     let powerFailures = 0, powerRetryAt = 0;
     const powerSession = {};
-    const museJob = (noLimits = false) => engineJob({ noLimits, powerSession });
+    const museJob = (noLimits = false, ownerTurn = false) => engineJob({ noLimits, powerSession, ownerTurn });
     const powerBlocked = () => powerFailures > 0 && Date.now() < powerRetryAt;
     const powerRecovered = () => { powerFailures = 0; powerRetryAt = 0; };
     const watchPowerRefusal = (child: ReturnType<typeof spawnCli>) => {
@@ -817,25 +831,26 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
      *  finished: stopAll and dispose wait for all of them. */
     const shutting = new Set<Promise<unknown>>();
 
-    const emit = (event: Record<string, unknown> & { type: RuntimeEvent["type"]; threadId: string }) => {
+    const emit = (event: Record<string, unknown> & { type: RuntimeEvent["type"]; threadId: string }, source?: SendTurnInput["sourceContext"]) => {
       const full = { eventId: newEventId(), provider: DRIVER_KIND, providerInstanceId: instanceId, createdAt: new Date().toISOString(), ...event } as RuntimeEvent;
-      if (deliverWipeGuardTerminal(full, terminal => emit({ ...terminal }))) return;
-      for (const listener of listeners) listener(full);
+      if (deliverWipeGuardTerminal(full, terminal => emit({ ...terminal }, source))) return;
+      for (const listener of listeners) listener(full, source);
     };
     // STOP-NONACP (design r3 + r3.1): ONE gate. A turn starts only through entry.markStarted and ends only through entry.finish.
     // The sink drops undefined fields so a plain completion keeps its shape (no stopReason key).
     const gate = createStopGate({
       engineName: ENGINE,
-      emit: (event) => emit(Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined)) as Parameters<typeof emit>[0]),
+      emit: (event, source) => emit(Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined)) as Parameters<typeof emit>[0],
+        source as SendTurnInput["sourceContext"]),
       base: (threadId, turnId) => ({ threadId, turnId }),
     });
     /** Which thread a gate entry belongs to: dispose uses it to tell a turn held by an unconfirmed host shutdown from a stuck startup. */
     const entryThreads = new WeakMap<GateEntry, ThreadState>();
-    const startHost = async (args: string[], cwd: string, key: string, requestMcp: boolean, register?: (host: Host) => void, noLimits = false, powerRetries = 0, turnEnv?: NodeJS.ProcessEnv): Promise<Host> => {
+    const startHost = async (args: string[], cwd: string, key: string, requestMcp: boolean, register?: (host: Host) => void, noLimits = false, powerRetries = 0, turnEnv?: NodeJS.ProcessEnv, ownerTurn = false): Promise<Host> => {
       guardSpawn();
       if (!executable) throw new Error(MUSE_NOT_INSTALLED_NOTE);
-      if (powerBlocked() && !noLimits && powerRetries === 0) throw new Error(MUSE_POWER_REFUSED_NOTE);
-      const child = spawnCli(config.cli, args, { cwd, env: turnEnv ?? childEnv(), stdio: ["pipe", "pipe", "pipe"] }, museJob(noLimits));
+      if (powerBlocked() && !noLimits && !ownerTurn && powerRetries === 0) throw new Error(MUSE_POWER_REFUSED_NOTE);
+      const child = spawnCli(config.cli, args, { cwd, env: turnEnv ?? childEnv(), stdio: ["pipe", "pipe", "pipe"] }, museJob(noLimits, ownerTurn));
       let initializing = true;
       const recoveringStartup = () => initializing && (noLimits || (hostPowerPlatform() === "darwin" && powerRetries < SEATBELT_LAUNCH_ATTEMPTS));
       watchPowerRefusal(child);
@@ -856,7 +871,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         generation: ++generation, catalogGeneration, observationRevision: 0, observations: new Map(), unsafeObserved: new Set(),
         role: key === "models" ? "catalog" : "session", phase: "initialize", requestMcp, receipts: new Set(),
         grantedMcp: false,
-        // One shutdown per host, and every caller (Stop, dispose, a late setup) waits for the same one.
+        // Join one shutdown at a time. A thread host whose stop could not confirm must be checked again on retry.
         close: () => {
           host.closed = true;
           admissions.clear();
@@ -866,6 +881,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
               liveChildren.delete(child); auxiliary.delete(child); auxiliaryCleanup.delete(child);
             }, (error) => {
               if (host.role === "catalog") auxiliaryShutdownUnconfirmed = true;
+              else closing = undefined;
               host.shutdownFailed = true;
               throw error;
             });
@@ -925,7 +941,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           if (previousActive && (previousState?.active !== previousActive || previousActive.finished || previousActive.stopping || gate.why(previousActive.entry) !== null)) throw new Error(`${ENGINE} was stopped while it was starting.`);
           if (previousState && previousState.host === undefined) previousState.sessionId = previousSession;
           powerRecovered();
-          return startHost(args, cwd, key, requestMcp, register, noLimits, powerRetries + 1, turnEnv);
+          return startHost(args, cwd, key, requestMcp, register, noLimits, powerRetries + 1, turnEnv, ownerTurn);
         }
         if (hostPowerRefused(child)) throw new Error(MUSE_POWER_REFUSED_NOTE);
         throw spawnError ? new Error(describeSpawnFailure(spawnError, config.cli).message) : error;
@@ -934,10 +950,10 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       }
     };
 
-    const refreshModels = (options?: { manual?: boolean; noLimits?: boolean }): Promise<void> => {
+    const refreshModels = (options?: { manual?: boolean; noLimits?: boolean; ownerTurn?: boolean }): Promise<void> => {
       if (refreshing) return refreshing;
       if (!checkExecutable(options?.manual === true)) return Promise.resolve();
-      if (powerBlocked() && !options?.noLimits) return Promise.resolve();
+      if (powerBlocked() && !options?.noLimits && !options?.ownerTurn) return Promise.resolve();
       catalogLoaded = false;
       regularIds.clear();
       const current = ++catalogGeneration;
@@ -951,7 +967,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         let host: Host | undefined;
         let result: unknown;
         try {
-          host = await startHost(["serve", "--disable-shell", "--disable-write", "--no-session-log", ...MUSE_CONTRIBUTOR_OFF_ARGS], cwd, "models", false, launch => { host = launch; }, options?.noLimits);
+          host = await startHost(["serve", "--disable-shell", "--disable-write", "--no-session-log", ...MUSE_CONTRIBUTOR_OFF_ARGS], cwd, "models", false, launch => { host = launch; }, options?.noLimits, 0, undefined, options?.ownerTurn);
           let timer: NodeJS.Timeout | undefined;
           result = await Promise.race([
             NotModelRequest("Muse protocol initialization or model/list catalog query; no command launches inference", host.connection.request("model/list", {})),
@@ -1080,7 +1096,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       const auth = AUTH_FAILURE.test(message);
       // The failure card travels in the verdict; finish emits it (or, under a mark, the stopped pair / the engine-closed line instead).
       finishTurn(state, active, { ok: false, stopReason: "error", final, error: {
-        message: auth ? MUSE_SIGN_IN_NOTE : redactSecretsInText(message), ...(auth ? { authRequired: true, setup: true } : {}), ...extra } });
+        message: auth ? signInNeededLine(DRIVER_KIND, "Muse Code", MUSE_SIGN_IN_NOTE) : redactSecretsInText(message), ...(auth ? { authRequired: true, setup: true } : {}), ...extra } });
     };
 
     const closeHost = async (state: ThreadState) => {
@@ -1370,17 +1386,20 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       finishTurn(state, active, { ok: false, stopReason: "interrupted" });
     };
 
-    const ensureSession = async (state: ThreadState, turn: SendTurnInput, active: ActiveTurn): Promise<{ started: boolean; host: Host }> => {
+    const ensureSession = async (state: ThreadState, turn: SendTurnInput, active: ActiveTurn): Promise<{ started: boolean; restored?: string; host: Host; mounts: MurageToolMounts }> => {
       const e = active.entry;
       await gate.step(e, initialModels);
-      if (active.posture === "unlimited" && !catalogLoaded) { powerRecovered(); await gate.step(e, refreshModels({ noLimits: true })); }
+      // OVERREACH #5: the owner's own turn never waits on the power block: a catalog the wrapped refresh could not load is loaded unwrapped.
+      if (turn.hostPowerOwnerTurn === true && !catalogLoaded) { powerRecovered(); await gate.step(e, refreshModels({ ownerTurn: true })); }
+      else if (active.posture === "unlimited" && !catalogLoaded) { powerRecovered(); await gate.step(e, refreshModels({ noLimits: true })); }
       guardSpawn();
       if (active.finished || active.stopping || state.active !== active) throw new Error(`${ENGINE} was stopped while it was starting.`);
       const selected = turn.model !== undefined ? museTurnModel(turn.model) : museTurnModel(catalog.default) ?? museTurnModel(MUSE_DEFAULT_MODEL);
       if (!selected) throw new Error(MUSE_NO_REGULAR_MODEL_LINE);
-      const cwd = botFolderOrThrow(turn);
+      const cwd = programFolderOrThrow(turn);
       state.cwd = cwd;
       const mcpServers = museMcpServers(turn);
+      const mounts = museMurageMounts(mcpServers);
       const args = museServeArgs(active.posture);
       const turnEnv = await gate.step(e, wipeGuardTurnEnvironment({
         turn, turnId: active.turnId, env: childEnv(), signal: e.signal,
@@ -1397,7 +1416,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         }, state.threadId, active.turnId,
         () => state.active === active && !active.finished && !active.stopping && !e.done, request, signal),
       }));
-      const key = JSON.stringify([cwd, args, mcpServers, ...(turnEnv.MURAGE_WIPE_GUARD ? [turnEnv.MURAGE_WIPE_GUARD] : [])]);
+      const key = JSON.stringify([cwd, args, mcpServers, ...(turnEnv.MURAGE_WIPE_GUARD ? [turnEnv.MURAGE_WIPE_GUARD] : []), ...(turn.hostPowerOwnerTurn === true ? [{ ownerTurn: 1 }] : [])]);
       // Stop (and a newer turn) can land while an old host shuts down: a turn that lost the thread touches nothing.
       const lostThread = () => active.finished || Boolean(active.stopping) || state.active !== active;
       if (turn.sessionReset) {
@@ -1408,14 +1427,14 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       const cursor = !turn.sessionReset && typeof turn.resumeCursor === "string" ? turn.resumeCursor : undefined;
       if (state.host && !state.host.closed && !state.host.fatal && state.host.commands === 0 && state.host.key === key && state.sessionId && (!cursor || cursor === state.sessionId)) {
         state.host.owner = active.turnId;
-        return { started: false, host: state.host };
+        return { started: false, restored: state.sessionId, host: state.host, mounts };
       }
       await gate.step(e, closeHost(state));
       if (lostThread()) throw new Error(`${ENGINE} was stopped while it was starting.`);
       let host: Host;
       try {
         // A mark that lands while the host starts reaps the host it started (onStopped), then the step throws GateStopped.
-        host = await gate.step(e, startHost(args, cwd, key, mcpServers !== null, (launch) => { launch.owner = active.turnId; launch.state = state; launch.requested = selected; launch.selection = { model: selected, classification: classify(selected), revision: 0, generation: launch.generation, source: "requested", provisional: true }; state.host = launch; }, active.posture === "unlimited", 0, turnEnv),
+        host = await gate.step(e, startHost(args, cwd, key, mcpServers !== null, (launch) => { launch.owner = active.turnId; launch.state = state; launch.requested = selected; launch.selection = { model: selected, classification: classify(selected), revision: 0, generation: launch.generation, source: "requested", provisional: true }; state.host = launch; }, active.posture === "unlimited", 0, turnEnv, turn.hostPowerOwnerTurn === true),
           { onStopped: (started) => { void started.close().catch(() => {}); } });
       } catch (error) {
         if (error instanceof GateStopped) throw error;
@@ -1478,7 +1497,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
             if (stale()) throw stopped();
             state.sessionId = resumeId;
 
-            return { started: true, host };
+            return { started: true, restored: resumeId, host, mounts };
           }
           if (stale()) throw stopped();
         }
@@ -1491,7 +1510,7 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         bindSelection(host, session.sessionId, session.modelId, -1, "session response");
         state.sessionId = session.sessionId;
 
-        return { started: true, host };
+        return { started: true, host, mounts };
       } catch (error) {
         await gate.step(e, retireHost(host, error instanceof Error ? error.message : "Muse setup failed."));
         throw error;
@@ -1507,12 +1526,19 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       return true;
     };
 
-    const runTurn = async (state: ThreadState, turn: SendTurnInput, active: ActiveTurn) => {
+    const runTurn = async (state: ThreadState, turn: SendTurnInput, active: ActiveTurn, continuation = false) => {
       active.permissionNow=turn.permissionNow??(()=>turn);
       const threadId = turn.threadId;
       const e = active.entry;
       try {
-        const session = await gate.step(e, ensureSession(state, turn, active));
+        // SR11 (ASTRA n4:22407): a send past sendTurn's check that meets a failed catalog close inside ensureSession has not reached Muse (turn/start is below): W4, not the bare code.
+        // A posture continuation follows a message Muse already has, so it reads W3, never W4's "not sent" (ASTRA r8 Medium);
+        // the caller says so, never the text: an owner's first send of the same words is still not sent (ASTRA/FABLE r9 Medium).
+        let session: Awaited<ReturnType<typeof ensureSession>>;
+        try { session = await gate.step(e, ensureSession(state, turn, active)); } catch (error) {
+          const sentence = continuation ? engineNotClosedSentence(ENGINE) : sendRefusedNotClosedSentence(ENGINE);
+          throw error instanceof Error && error.message === "MUSE_SHUTDOWN_UNCONFIRMED" ? Object.assign(new Error(sentence), { code: "MUSE_SHUTDOWN_UNCONFIRMED" }) : error;
+        }
         const host = session.host;
         if (stoppedBeforeTurn(state, active, host)) return;
         const sessionId = state.sessionId!;
@@ -1528,8 +1554,11 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         if (!museTurnModel(host.selection?.model)) throw new Error(MUSE_NO_REGULAR_MODEL_LINE);
         // Native history cannot contain replies delivered by Murage between
         // turns. Carry the server's conversation context on resumed turns too.
-        const current = turn.transcript?.length ? [renderDriverReplay(turn.transcript, turn.replayMetadata), "", "[Latest message:]", turn.text].join("\n") : turn.text;
-        let text = turn.system && session.started ? `${turn.system}\n\n${current}` : current;
+        // TOOLAUDIT-B H1: tool references written with murageTool() become names of this session's mounts (or drop out).
+        const rendered = renderMurageTurn(turn, NEUTRAL_TOOL_SURFACE, session.mounts);
+        const current = turn.transcript?.length ? [renderDriverReplay(turn.transcript, turn.replayMetadata), "", "[Latest message:]", rendered.text].join("\n")
+          : textForNativeSession(rendered, continuation ? undefined : session.restored);
+        let text = rendered.system && session.started ? `${rendered.system}\n\n${current}` : current;
         if (active.posture === "ask") text = `${ASK_STOP_PROMPT}\n\n${text}`;
         const images = (turn.images ?? []).map((image) => ({ type: "image", mediaType: image.mimeType, base64Data: image.data }));
         if (stoppedBeforeTurn(state, active, host)) return;
@@ -1585,6 +1614,15 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       if (results.some(result => result.status === "rejected") || auxiliaryShutdownUnconfirmed) throw new Error("MUSE_SHUTDOWN_UNCONFIRMED");
     };
 
+    const resetThread = async (threadId: string): Promise<void> => {
+      gate.ask(threadId);
+      const state = threads.get(threadId);
+      if (!state) return;
+      if (state.active) await (state.active.stopping ??= endUnconfirmed(state, state.active));
+      await closeHost(state);
+      state.sessionId = undefined;
+    };
+
     const adapter: ProviderInstance["adapter"] = {
       provider: DRIVER_KIND,
       capabilities: {
@@ -1601,23 +1639,29 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         effortLevels: EFFORT_LEVELS,
         queueing: true,
       },
+      mcpToolSurface: NEUTRAL_TOOL_SURFACE,
       async sendTurn(turn) {
+        // Its reads at Ask are not proven to ask: it never answers someone other than the owner (outsider-turn.ts).
+        if (notOwnersTurn(turn)) throw new AskStopRefusal(notOwnersEngineLine(ENGINE, turn.botName));
         if ((turn.permissionNow?.() ?? turn).noLimits === true) powerRecovered();
+        // SR11: an engine child of this driver never confirmed its close; the send says so instead of guardSpawn's bare code.
+        if (auxiliaryShutdownUnconfirmed) throw Object.assign(new Error(sendRefusedNotClosedSentence(ENGINE)), { code: "MUSE_SHUTDOWN_UNCONFIRMED" });
         guardSpawn();
         if (!executable) throw new Error(MUSE_NOT_INSTALLED_NOTE);
         const state = threadOf(turn.threadId);
-        if (state.host?.shutdownFailed) throw new Error("MUSE_SHUTDOWN_UNCONFIRMED");
-        if (state.host?.fatal) throw new Error(`${ENGINE} is still stopping on this thread.`);
+        if (state.host?.shutdownFailed) throw Object.assign(new Error(sendRefusedNotClosedSentence(ENGINE)), { code: "MUSE_SHUTDOWN_UNCONFIRMED" });
+        if (state.host?.fatal) throw new Error(sendRefusedNotClosedSentence(ENGINE));
         if (state.active && !state.active.finished) throw new Error(`${ENGINE} is still working on this thread.`);
         const turnId = newId();
-        const e = gate.enter(turn.threadId, { turnId });
+        const e = gate.enter(turn.threadId, { turnId, source: turn.sourceContext });
         entryThreads.set(e, state);
         return gate.run(e, async () => {
           const active: ActiveTurn = { pendingAnswerDeliveries: 0, turnId, get posture() { return musePosture(turn); }, items: new Map(), streamed: new Map(), reply: "", finished: false, entry: e };
-          const barrier = active.postureBarrier = new PostureBarrier();
+          const barrier = new PostureBarrier();
           let applied = musePosture(turn);
           active.onPostureChange = async () => {
             if (active.finished || active.stopping || applied === musePosture(turn)) return;
+            if (!barrier.changing) active.postureBarrier = barrier;
             try { await gate.step(e, barrier.change(async () => {
               if (active.finished || active.stopping || state.active !== active) return;
               active.restarting = true;
@@ -1633,9 +1677,11 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
                 await gate.step(e, closeHost(state));
                 if (gate.why(e) !== null || active.finished) return;
                 active.nativeTurnId = undefined; active.pendingNativeCommandId = undefined; active.earlyTerminal = undefined;
+                // Only the old turn supplies a boundary. The replacement can finish before runTurn returns.
+                active.postureBarrier = undefined;
                 applied = musePosture(turn);
               } finally { active.restarting = false; }
-              await gate.step(e, runTurn(state, { ...turn, text: POSTURE_CONTINUATION }, active));
+              await gate.step(e, runTurn(state, { ...turn, text: POSTURE_CONTINUATION }, active, true));
               recordPostureAck(DRIVER_KIND, instanceId, state.threadId, turnId, turn.permissionNow?.() ?? turn, 'replacement-session');
             })); } catch (error) {
               if (!(error instanceof GateStopped)) throw error;
@@ -1670,7 +1716,10 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
         const state = threads.get(threadId);
         const active = state?.active;
         if (!state || !active || active.finished) return;
-        if (active.stopping) return active.stopping;
+        if (active.stopping) {
+          if (!state.host?.shutdownFailed || active.fatalPending) return active.stopping;
+          return active.stopping = endUnconfirmed(state, active);
+        }
         if (state.host && !state.host.fatal && state.host.selection?.classification === "regular" && state.sessionId && active.nativeTurnId) {
           const host = state.host;
           const interruptMethod = "turn/interrupt";
@@ -1800,13 +1849,12 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           return written ? "uncertain" : "rejected";
         } finally { host.commands--; }
       },
-      async resetSession(threadId) {
-        gate.ask(threadId);
+      resetSession: resetThread,
+      async closeThread(threadId) {
+        if (gate.hasOpen(threadId)) return false;
+        await resetThread(threadId);
         const state = threads.get(threadId);
-        if (!state) return;
-        if (state.active) await (state.active.stopping ??= endUnconfirmed(state, state.active));
-        await closeHost(state);
-        state.sessionId = undefined;
+        return !gate.hasOpen(threadId) && !state?.active && !state?.host;
       },
       hasSession: (threadId) => Boolean(threads.get(threadId)?.sessionId),
       async stopAll() {
@@ -1846,7 +1894,8 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           return { state: "unavailable", reason: MUSE_NOT_INSTALLED_NOTE, authenticated: false };
         }
         if (!museSignedIn(input.environment, childEnv())) {
-          return { state: "unavailable", reason: MUSE_SIGN_IN_NOTE, authenticated: false, version };
+          // Installed but signed out (SE27): available and not signed in, so the setup card shows Murage's own Sign in, not Install.
+          return { state: "available", reason: signInNeededLine(DRIVER_KIND, "Muse Code", MUSE_SIGN_IN_NOTE), authenticated: false, version };
         }
         return {
           state: "available", authenticated: true, version, billing: input.environment[MUSE_KEY_ENV]?.trim() ? "metered" : "subscription",

@@ -6,7 +6,8 @@
 // 1.0.1 and the RC kept it, the file is upgraded (U1 + U2, lineage-backfill.ts), and then, for every line of every thread and every retained
 // session, and for each reader (content only, and an audience reader), the frozen RC judge (testing/legacy-lineage, unmetered) and the new
 // lookup (deny-read.ts) are compared:
-//   - new shows, old withholds: always zero;
+//   - new shows, old withholds: zero for what the owner named (p1Of: DESIGN-REVOKE-SIMPLE-1026 P1); a line in another chat that read or
+//     carried it may show (the S1 outcome, NOT PROMISED :30-32, MAIN-RULING :18060 (3)), counted;
 //   - new withholds, old shows: only in a class OVERWITHHOLD.md lists (classOf maps the new verdict to its class).
 // Each action is compared twice: in the pending window right after U2's commits, and after the marker drained (memory-revocation.ts
 // drainRevokeMarker). After the drain no "pending" verdict is accepted.
@@ -142,6 +143,37 @@ function writeFresh(db: ReturnType<typeof database>, history: LegacyHistory, avo
   return out;
 }
 
+/** What the owner named by the action (DESIGN-REVOKE-SIMPLE-1026 P1 and TARGETS): the line and the rest of its chat after it, copies of a
+ * forgotten line, a deleted chat or a deleted bot's chats, the line that carries a revoked receipt and the rest of its chat (every receipt for a
+ * policy bump), and the sessions of each of those chats. Lines in other chats that read or carried them are the S1 outcome. A forget's chat
+ * range ends at the forget (its tombstone's time; a live forget commits after every line); a receipt revoked by a settings path or a policy
+ * bump binds audience readers only (TARGETS 'receipt-revoked'). */
+function p1Of(db: ReturnType<typeof database>, action: Action, target: string, history: LegacyHistory): { from: Map<string, number>; until: number; audienceOnly: boolean; lines: Set<string>; sessionThreads: Set<string> } {
+  const from = new Map<string, number>(), lines = new Set<string>();
+  let until = Infinity;
+  const fromLine = (thread: string, id: string) => {
+    const at = (history.lines.get(thread) ?? []).findIndex(line => line.id === id);
+    if (at >= 0 && at < (from.get(thread) ?? Infinity)) from.set(thread, at);
+  };
+  switch (action) {
+    case "forget-early": case "forget-late": case "forget-copied": case "forget-live": case "hide": {
+      const [thread, id] = target.split("/") as [string, string];
+      lines.add(target); fromLine(thread, id);
+      const forgot = db.prepare("SELECT created_at AS at FROM memory_tombstones WHERE id=?").get(`tomb-${messageSource(thread, id)}`)?.at;
+      if (action !== "forget-live") until = action === "hide" ? -Infinity : Number(forgot ?? -Infinity);
+      for (const [other, list] of history.lines) for (const line of list) if (line.copyOf?.threadId === thread && line.copyOf.messageIds.includes(id)) lines.add(`${other}/${line.id}`);
+      break;
+    }
+    case "delete-conversation": from.set(target, 0); break;
+    case "delete-bot": for (const thread of history.threads) if (history.scopeOf.get(thread) === target) from.set(thread, 0); break;
+    case "receipt-revoke": case "receipt-revoke-after": case "policy-bump":
+      for (const [thread, list] of history.lines) for (const line of list) if (line.receipt !== null && (action === "policy-bump" || line.receipt === target)) fromLine(thread, line.id);
+      break;
+    case "unhide": case "record-archive": case "source-revise": break;
+  }
+  return { from, until, audienceOnly: action === "receipt-revoke" || action === "receipt-revoke-after" || action === "policy-bump", lines, sessionThreads: new Set(from.keys()) };
+}
+
 function apply(action: Action, history: LegacyHistory, seed: number): string {
   const db = database(), random = prng(seed * 977 + ACTIONS.indexOf(action)), pick = <T,>(list: readonly T[]) => list[Math.floor(random() * list.length)]!;
   const bots = [...history.lines].flatMap(([thread, lines]) => lines.filter(line => line.role === "bot").map(line => ({ thread, line })));
@@ -201,7 +233,7 @@ it(`${RUN_ACTIONS.length} owner actions x ${SEEDS} histories: the new lookup nev
   const listed = listedClasses();
   expect(listed.has("positional")).toBe(true);
   const newSide = new Map<string, number>();
-  const tally = { pairs: 0, fresh: 0, unsafe: [] as string[], unproven: [] as string[], unlisted: [] as string[], byClass: new Map<string, number>(), oldWithheld: 0, oldShown: 0, storage: { messages: 0, receiptBytes: 0, receiptRows: 0, lineageBytes: 0, carryBytes: 0 } };
+  const tally = { pairs: 0, fresh: 0, unsafe: [] as string[], s1: 0, p1Withheld: 0, unsafeBy: new Map<string, number>(), unproven: [] as string[], unlisted: [] as string[], byClass: new Map<string, number>(), oldWithheld: 0, oldShown: 0, storage: { messages: 0, receiptBytes: 0, receiptRows: 0, lineageBytes: 0, carryBytes: 0 } };
   /** bytes of the named tables and their indexes (dbstat) */
   const bytesOf = (db: ReturnType<typeof database>, tables: readonly string[]): number => Number(db.prepare(`SELECT coalesce(sum(s.pgsize),0) AS b FROM dbstat s JOIN sqlite_schema m ON m.name=s.name WHERE m.tbl_name IN (${tables.map(() => "?").join(",")})`).get(...tables)!.b);
   for (let seed = 1; seed <= SEEDS; seed++) {
@@ -214,6 +246,8 @@ it(`${RUN_ACTIONS.length} owner actions x ${SEEDS} histories: the new lookup nev
       const started = performance.now();
       const t = { build: started - (globalThis as { __diffT0?: number }).__diffT0!, backfill: 0, rc: 0, now: 0, classify: 0, drain: 0 };
       const target = apply(action, history, seed);
+      const p1 = p1Of(db, action, target, history);
+      const atOf = (thread: string, id: string) => Number(db.prepare("SELECT at FROM messages WHERE thread_id=? AND id=?").get(thread, id)?.at ?? -Infinity);
       // the upgrade: U1 + U2 to their end; the certificate must be ready (no stub is left to block U2)
       markUpgraded(db);
       for (let slices = 0; lineageBackfillSlice(db, { budgetMs: 500 }).more; slices++) if (slices > 1_000_000) throw new Error("backfill without end");
@@ -303,11 +337,27 @@ it(`${RUN_ACTIONS.length} owner actions x ${SEEDS} histories: the new lookup nev
       };
       /** The RC's content verdicts, thread by thread (the lines it shows), for the propagation proof; filled per phase before judging. */
       const oldShownContent = new Map<string, Set<string>>();
+      const isP1 = (what: string): boolean => {
+        if (p1.audienceOnly && !what.startsWith("audience ")) return false;
+        const session = / session (.+)\/[^/]+$/.exec(what);
+        if (session) return p1.sessionThreads.has(session[1]!);
+        const line = / (.+)\/([^/]+)$/.exec(what)!;
+        if (p1.lines.has(`${line[1]}/${line[2]}`)) return true;
+        const from = p1.from.get(line[1]!);
+        if (from === undefined || (history.lines.get(line[1]!) ?? []).findIndex(entry => entry.id === line[2]) < from) return false;
+        // a deleted chat's lines are gone (no time): all of them; otherwise the range ends at the forget
+        return p1.until === Infinity || !db.prepare("SELECT 1 AS x FROM messages WHERE thread_id=? AND id=?").get(line[1]!, line[2]!) || atOf(line[1]!, line[2]!) <= p1.until;
+      };
       const judge = (oldWithholds: boolean, verdict: LineageVerdict, what: string, positional: () => string | null = () => null, rangeProof: () => string | null = () => null) => {
         tally.pairs++;
         if (oldWithholds) tally.oldWithheld++; else tally.oldShown++;
         const shows = verdict.state === "shown";
-        if (shows && oldWithholds) tally.unsafe.push(`${where()}: ${what}`);
+        // SIMPLE (DESIGN-REVOKE-SIMPLE-1026 P1 :19-22, NOT PROMISED :30-32; MAIN-RULING :18060 (3)): shown where the RC judge withholds is
+        // unsafe only for what the owner named (p1Of); a line in another chat that read or carried it is the S1 outcome, counted, not unsafe
+        const named = oldWithholds && isP1(what);
+        if (oldWithholds && named) tally.p1Withheld++;
+        if (shows && oldWithholds) { if (named) tally.unsafe.push(`${where()}: ${what}`); else tally.s1++; }
+        if (shows && named) tally.unsafeBy.set(`${action} ${what.split(" ")[0]}${what.includes(" session ") ? " session" : ""}`, (tally.unsafeBy.get(`${action} ${what.split(" ")[0]}${what.includes(" session ") ? " session" : ""}`) ?? 0) + 1);
         if (!shows && !oldWithholds) {
           const c0 = performance.now();
           const cls = classOf(verdict, drained, positional, rangeProof);
@@ -402,7 +452,10 @@ it(`${RUN_ACTIONS.length} owner actions x ${SEEDS} histories: the new lookup nev
   const perMessage = (bytes: number) => (bytes / Math.max(1, tally.storage.messages)).toFixed(1);
   console.log(`WRITETIME-DIFFERENTIAL-STORAGE scale=${EXTREME ? "extreme" : "default"} messages ${tally.storage.messages}, receipt rows ${tally.storage.receiptRows}, bytes per message: receipts ${perMessage(tally.storage.receiptBytes)}, lineage ${perMessage(tally.storage.lineageBytes)}, carries ${perMessage(tally.storage.carryBytes)}`);
   if (NO_ORACLE) return;
-  expect(tally.unsafe.slice(0, 20), "new shows what the RC judge withheld").toEqual([]);
+  console.log(`WRITETIME-DIFFERENTIAL-S1 named pairs the RC withholds ${tally.p1Withheld}, S1 shown (read or carried in another chat) ${tally.s1}, named shown by action ${JSON.stringify(Object.fromEntries(tally.unsafeBy))}`);
+  // the oracle is not empty: the named lines and sessions the RC withholds are judged, and every one of them must be withheld
+  expect(tally.p1Withheld).toBeGreaterThan(0);
+  expect(tally.unsafe.slice(0, 20), "new shows what the owner named (P1) and the RC judge withheld").toEqual([]);
   expect(tally.unproven.slice(0, 20), "a range-based withhold of a line the RC shows that is neither proven positional nor a counted over-withhold").toEqual([]);
   expect(tally.unlisted.slice(0, 20), "new withholds more in a case OVERWITHHOLD.md does not list").toEqual([]);
   // the histories exercise the judge: it withholds after the actions and shows a good part of the rest

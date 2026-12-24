@@ -23,6 +23,7 @@ export type InternalCapability = Readonly<{
 }>;
 type Budget = { committed: number; pending: number };
 type Generation = {
+  channelCurrent?: () => boolean;
   botId: string;
   humanPrincipal?: HumanPrincipal;
   id: string;
@@ -42,7 +43,7 @@ export function requiredInternalKind(path: string): InternalCapabilityKind {
   if (path.startsWith("/api/internal/mcp-remote/")) return "mcp";
   if (path.startsWith("/api/internal/box/v1/")) return "computer";
   if (path.startsWith("/api/internal/device/")) return "device";
-  if (["/api/internal/computer-control", "/api/internal/computer-activity", "/api/internal/headless-browser", "/api/internal/unified-browser", "/api/internal/host-computer"].includes(path)) return "computer";
+  if (["/api/internal/computer-control", "/api/internal/computer-activity", "/api/internal/unified-browser", "/api/internal/host-computer"].includes(path)) return "computer";
   return "agents";
 }
 
@@ -102,12 +103,12 @@ export class InternalCapabilities {
     }
   }
 
-  begin(botId: string, threadId: string, generation: string = randomUUID(), humanPrincipal?: HumanPrincipal): string {
+  begin(botId: string, threadId: string, generation: string = randomUUID(), humanPrincipal?: HumanPrincipal, channelCurrent?: () => boolean): string {
     if (!botId || !threadId || !generation) throw new Error("invalid internal turn owner");
     this.revokeThread(threadId);
     noteGeneration(threadId, 1);
     this.#generations.set(threadId, {
-      botId, humanPrincipal, id: generation, claims: new Set(),
+      botId, humanPrincipal, channelCurrent, id: generation, claims: new Set(),
       budgets: { create: { committed: 0, pending: 0 }, handoff: { committed: 0, pending: 0 } },
     });
     return generation;
@@ -165,7 +166,7 @@ export class InternalCapabilities {
     if(claim.humanPrincipal){try{assertHumanPrincipal(claim.humanPrincipal);}catch{this.#releaseMemoryViews(claim);return false;}}
     const owner = this.#generations.get(claim.threadId);
     const active = Boolean(owner && owner.id === claim.generation && owner.botId === claim.botId
-      && owner.claims.has(claim) && claim.expiresAt > this.#now());
+      && owner.claims.has(claim) && claim.expiresAt > this.#now() && (!owner.channelCurrent || owner.channelCurrent()));
     if (!active) this.#releaseMemoryViews(claim);
     return active;
   }

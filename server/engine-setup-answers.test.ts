@@ -8,6 +8,8 @@ import { CAPABILITY_FACTS_LINE_CHARS, capabilityFacts } from "../shared/capabili
 import { searchHelp } from "../shared/help-search.ts";
 import { CAPABILITY_ENTRIES } from "../shared/capability-db.ts";
 import { capabilitiesPrimer, ENGINE_SETUP_FACTS_LINE, ENGINE_SETUP_LINE, type PrimerFacts } from "./capabilities-primer.ts";
+import type { SendTurnInput } from "./contracts.ts";
+import { NO_TOOL_SURFACE, renderMurageTurn } from "./murage-tool-surface.ts";
 
 const PLAN = "cap:engines.continue-with-chatgpt-grok";
 const ROUTER = "cap:engines.use-my-subscription";
@@ -52,7 +54,10 @@ describe("engine setup questions in the owner's words", () => {
   it("carries each answer whole in the facts block, with no step clipped", () => {
     for (const id of [PLAN, ROUTER, CLAUDE, ENGINE]) {
       const entry = CAPABILITY_ENTRIES.find((candidate) => candidate.id === id)!;
-      const line = capabilityFacts(entry.heading!.split(" / ")[0]).split("\n").find((text) => text.startsWith(`- ${entry.title}:`))!;
+      // The no-Help dispatch must carry the full answer into the engine input (board :25520).
+      const turn = { text: entry.heading!.split(" / ")[0] } as SendTurnInput;
+      const { text } = renderMurageTurn(turn, NO_TOOL_SURFACE, {});
+      const line = text.split("\n").find((fact) => fact.startsWith(`- ${entry.title}:`))!;
       expect(line.length).toBeLessThanOrEqual(CAPABILITY_FACTS_LINE_CHARS);
       expect(line, id).toContain(entry.answer);
     }
@@ -66,10 +71,12 @@ describe("engine setup questions in the owner's words", () => {
     expect(words(CLAUDE).answer).not.toContain("Open install in Terminal");
     expect(words(ENGINE).answer).toContain("Open install in Terminal");
     expect(words(ENGINE).answer).toContain("Terminal is a window for typed commands.");
-    expect(words(ENGINE).limits).toContain("nodejs.org");
+    // q1026-gapengine 5c14de1a65 (FIXR :31977, FABLE AGREE :31979): the Get Node.js card replaced the nodejs.org link
+    expect(words(ENGINE).limits).toContain("If the card shows Get Node.js, install a compatible Node.js version with npm, then press Check again.");
     expect(words(CLAUDE).answer).not.toContain("nodejs.org");
     expect(words(ROUTER).limits).toContain("SuperGrok or X Premium");
-    expect(words(PLAN).limits).toContain("Unofficial");
+    // 61eb13530d (in 1.0.25 685e4130ed): 1.0.25 ships this sentence, not the 1.0.21-removed Unofficial badge
+    expect(words(PLAN).limits).toContain("xAI has not published the Grok sign-in for other apps yet");
     expect(words(PLAN).engines).not.toContain("claude");
     expect(words(ROUTER).answer).toMatch(/^Which one do you pay for: ChatGPT, Grok or Claude\?/);
     expect(words(PLAN).answer).toContain("your bots use the plan on Fuigo");
