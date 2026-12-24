@@ -11,12 +11,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { writeFileAtomic } from "./atomic.ts";
 import { askTombstonePathFor, mergeIntoAskTombstone, mergeIntoTombstone, tombstonePathFor, type AskTombstoneRow, type TombstoneRow } from "./phones/revocation-tombstone.ts";
 import { dropWriteRevisionTriggers } from "./app-write-revision.ts";
+import { dropSenderSubjectTriggers } from "./sender-subject-store.ts";
 import { LEGACY_DELEGATIONS_FILE, syncDirectory } from "./pending-delegations-schema.ts";
 import { runBranchChangeSlice } from "./memory/branch-change.ts";
 import { SCHEMA_1_0_1, type Schema101Object } from "./schema-1.0.1.ts";
 import { TURN_INDEX } from "./message-tables.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { restoreWindowOpen } from "./email/restore-job.ts";
+import type { SendState } from "./email/email-store.ts";
 
 /** PROVISIONAL INTERFACE: §6.5 freezes the objects and ordering, but not
  * the helper name. M2 leaves before the existing target-specific seq step.
@@ -44,7 +46,7 @@ export function downgradeTurnIndexTo117(db: DatabaseSync, testing:{beforeEnd?:()
  *  build's database check refuses an object it does not know. Declared before APP_SCHEMA_102_ADDITIONS, which lists them too. */
 export const SPEECH_INDEXES_AFTER_117: readonly string[] = Object.freeze(["speech_generation_provider", "speech_generation_bot", "speech_generation_bound", "speech_generation_running", "speech_generation_identity", "speech_generation_unbound_done", "speech_generation_bound_done", "speech_settlement_time", "speech_settlement_thread", "speech_session_connection", "speech_session_closed", "speech_session_active", "speech_automatic_claim", "speech_attempt_rate", "speech_message_rate", "speech_thread_active", "speech_attempt_live_session", "speech_attempt_terminal", "speech_commands_pending", "speech_commands_pending_attempt"]);
 export const SPEECH_TABLES_AFTER_117: readonly string[] = Object.freeze(["speech_clock", "speech_threads", "speech_prompts", "speech_generations", "speech_settlements", "speech_sessions", "speech_accounts", "speech_plans", "speech_attempts", "speech_commands"]);
-const DELEGATION_PACK_OBJECTS = Object.freeze({ indexes: ["delegation_packs_source", "delegation_packs_destination"], tables: ["delegation_packs"] });
+const DELEGATION_PACK_OBJECTS = Object.freeze({ indexes: ["delegation_packs_source", "delegation_packs_destination", "handoff_status_open"], tables: ["delegation_packs", "handoff_status"] });
 /** Every non-memory object Murage 1.0.2 adds to messages.db beyond what 1.0.1 reads. Frozen by name: a retry after a crash must drop exactly the
  * same set, and a 1.0.2 object that is not listed here fails server/pm-sends-102-r22.test.ts (the check against the real 1.0.1 inspector). Memory objects
  * (`memory_*`) are not here: the memory downgrade (server/memory/schema.ts) owns them. Dropped in this order: triggers, indexes, tables. */
@@ -57,18 +59,41 @@ Object.assign(ADDED_TABLE_LIFECYCLE, {
   decision_continuations: { kind: 'retained', by: 'deleteContinuationRecord' },
 });
 // Schema-removal owner: tri-s1-rd. Full-downgrade preflight owner: tri-s1-rd.
-// A legacy inspector cannot read these tables. Only empty scaffolding may leave;
-// retained receipts, exclusions, cleanup and retirement keys must stay intact.
+// A legacy inspector cannot read these tables. They leave together only when no row is HELD (assertSendReceiptsMayLeave, H283).
 const SEND_ATTEMPT_TABLES_AFTER_101 = ['send_attempt_bindings','send_actions','send_replay_exclusions','send_replay_epochs','turn_cleanup_owed','send_retirement_keys','retired_send_ids','send_attempts'] as const;
-const SEND_ATTEMPT_INDEXES_AFTER_101 = ['send_attempts_message','send_attempt_bindings_provider','send_attempt_bindings_active','send_actions_replacement_attempt','send_actions_replacement_send','send_replay_exclusions_attempt','send_retirement_keys_active','turn_cleanup_owner_stop'] as const;
+const SEND_ATTEMPT_INDEXES_AFTER_101 = ['send_attempts_message','send_attempts_open','send_attempt_bindings_provider','send_attempt_bindings_active','send_actions_replacement_attempt','send_actions_replacement_send','send_replay_exclusions_attempt','send_retirement_keys_active','turn_cleanup_owner_stop'] as const;
 // Send-custody schema owner: tri-s1-rd. Lifecycle registration repair: tri3-g2-e.
 Object.assign(ADDED_TABLE_LIFECYCLE, Object.fromEntries(SEND_ATTEMPT_TABLES_AFTER_101.map(table => [table,
-  { kind: 'marker', reason: 'durable send custody, exclusion and retirement metadata; retained with the send, and nonempty custody refuses full downgrade' },
+  { kind: 'marker', reason: 'durable send custody, exclusion and retirement metadata; retained with the send, and nonempty custody refuses downgrade through 1.0.2' },
 ])));
-export function assertEmptySendAttemptTablesFor101(db: DatabaseSync): void {
+export function assertEmptySendAttemptTablesForDowngrade(db: DatabaseSync): void {
   for (const table of SEND_ATTEMPT_TABLES_AFTER_101) {
     if (has(db, 'table', table) && db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get()) throw Object.assign(new Error(DOWNGRADE_WORK_PENDING), {code: DOWNGRADE_WORK_PENDING});
   }
+}
+// Sealed mail custody (message-tables.ts, 1.0.26) is newer than every downgrade target. It holds a sealed conversation's original rows
+// and files after their generic copies were replaced, so only empty tables may leave: a sealed conversation refuses every downgrade.
+export const MAILBOX_CUSTODY_TABLES = ['mailbox_sealed_threads','mailbox_sealed_rows','mailbox_sealed_media','mailbox_sealed_media_cursor'] as const;
+Object.assign(ADDED_TABLE_LIFECYCLE, Object.fromEntries(MAILBOX_CUSTODY_TABLES.map(table => [table,
+  { kind: 'marker', reason: 'sealed mail custody: the only copy of a sealed conversation\'s rows and files; nonempty custody refuses every downgrade' },
+])));
+export function assertEmptyMailboxCustodyForDowngrade(db: DatabaseSync): void {
+  for (const table of MAILBOX_CUSTODY_TABLES) {
+    if (has(db, 'table', table) && db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get()) throw Object.assign(new Error(DOWNGRADE_WORK_PENDING), {code: DOWNGRADE_WORK_PENDING});
+  }
+}
+// An own mailbox's email that is not finished (1.0.26, mailbox/accounts.ts) refuses every downgrade: the mailbox tables leave on the way to every
+// older build, and its SMTP commit mark is the only record that the email may already have gone out. Without it the next start says
+// "Not sent. Send it again" (settleMailboxRows) and the owner could send it twice. Any state that is not finished counts, a new one included.
+const FINISHED_SEND_STATES = ['sent', 'refused', 'withdrawn', 'declined', 'expired'] as const satisfies readonly SendState[];
+export function assertNoOpenMailboxSendsForDowngrade(db: DatabaseSync): void {
+  if (has(db, 'table', 'email_sends') && db.prepare(`SELECT 1 FROM email_sends WHERE inbox_id GLOB 'mbx_*' AND state NOT IN (${FINISHED_SEND_STATES.map(state => `'${state}'`).join(',')}) LIMIT 1`).get())
+    throw Object.assign(new Error(DOWNGRADE_WORK_PENDING), {code: DOWNGRADE_WORK_PENDING});
+}
+/** Drops the mail custody tables on the way to any older build, refusing first if one holds a row. */
+export function downgradeMailboxCustody(db: DatabaseSync): void {
+  assertEmptyMailboxCustodyForDowngrade(db);
+  for (const table of MAILBOX_CUSTODY_TABLES) db.exec(`DROP TABLE IF EXISTS ${quoted(table)}`);
 }
 /** Derived routine links can be rebuilt from messages by the next current open.
  * Older releases do not register their tables or triggers. */
@@ -81,12 +106,78 @@ export function downgradeRoutineMessageLinks(db: DatabaseSync): void {
   } catch (error) { undoWrite(db, "downgrade_routine_links"); throw error; }
 }
 
-/** Remove only empty send custody scaffolding. A newer-target downgrade keeps
- * durable receipts. The 1.0.1 rewind separately refuses retained custody in
- * its read-only preflight. */
+/** A completed owner-limit row can still fence an old send. */
+export function assertEmptyOwnerLimitStorageForDowngrade(db: DatabaseSync): void {
+  const [epochs, applications, cards, failovers] = OWNER_LIMIT_OBJECTS.tables;
+  const nonempty = (table: string) => has(db, "table", table) && !!db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get();
+  const approvals = has(db, "table", "approval_records");
+  // Every limit card leaves its epoch for good, but only an open card can act on it (owner-limit-continuation.ts cardCurrent callers):
+  // a settled or pruned card's epoch alone does not refuse. Without approval_records an open card cannot be ruled out.
+  const openCard = nonempty(cards) && (!approvals || !!db.prepare(
+    "SELECT 1 FROM owner_limit_card_epochs c JOIN approval_records a ON a.id=c.approval_id WHERE a.state='open' LIMIT 1"
+  ).get());
+  // A chat's move to its limit backup is never deleted, so its row refuses for good: it gets its own reason first, never the card's "try again".
+  if (nonempty(failovers)) throw Object.assign(new Error(DOWNGRADE_WORK_PENDING), { code: DOWNGRADE_WORK_PENDING, reason: "limit-failover" });
+  // Stop creates an epoch even when there was no limit application to cancel.
+  if (nonempty(applications) || openCard || (has(db, "table", epochs) && approvals && db.prepare(
+    "SELECT 1 FROM approval_records a JOIN owner_limit_epochs e ON e.thread_id=a.thread_id WHERE a.state='open' AND (a.service='event-limit' OR a.queue_kind='event-limit') LIMIT 1"
+  ).get())) throw Object.assign(new Error(DOWNGRADE_WORK_PENDING), { code: DOWNGRADE_WORK_PENDING, reason: "limit-card" });
+}
+
+export function downgradeEmptyOwnerLimitStorage(db: DatabaseSync): void {
+  beginWrite(db, "downgrade_owner_limit_storage");
+  try {
+    assertEmptyOwnerLimitStorageForDowngrade(db);
+    for (const [kind, names] of [["TRIGGER", OWNER_LIMIT_OBJECTS.triggers], ["INDEX", OWNER_LIMIT_OBJECTS.indexes], ["TABLE", OWNER_LIMIT_OBJECTS.tables]] as const) {
+      for (const name of names) db.exec(`DROP ${kind} IF EXISTS ${quoted(name)}`);
+    }
+    endWrite(db, "downgrade_owner_limit_storage");
+  } catch (error) { undoWrite(db, "downgrade_owner_limit_storage"); throw error; }
+}
+
+// H283 (designs/DESIGN-STEPSETTLED-1026.md): the owner lines of the four reasons a send receipt cannot leave on a step back to 1.0.3-1.0.18
+// (targets 11 to 13). Wording proposed by the page; MAIN owns it. The desktop shows the same lines by reason (electron/prepare-work-pending.mjs).
+export const SEND_UNKNOWN_LINE = "Murage can't tell whether some messages here reached your bot. 1.0.18 and earlier can't keep that record, so Murage can't go back that far. Nothing was changed. To go back, choose Help > Prepare to reinstall Murage 1.0.24.";
+export const SEND_FORGOTTEN_LINE = "Murage keeps a record of a conversation you removed so its messages can never be sent again. 1.0.18 and earlier can't keep that record, so Murage can't go back that far. Nothing was changed. To go back, choose Help > Prepare to reinstall Murage 1.0.24.";
+export const SEND_UNSENT_LINE = "A message you stopped or that failed was never given to your bot, and it is still in one of your conversations. 1.0.18 and earlier would give it to the bot, so Murage can't go back that far. Nothing was changed. To go back, choose Help > Prepare to reinstall Murage 1.0.24.";
+export const SEND_OPEN_LINE = "Some messages are not finished yet. Reopen this version of Murage, let it finish starting, dismiss any 'not sent' message you already sent again, then quit and try again. Nothing was changed. If you see this again after that, choose Help > Prepare to reinstall Murage 1.0.24.";
+/** H283: the eight receipt tables leave together on a step back to 1.0.3-1.0.18 only when no row is HELD; one HELD row refuses before any write.
+ * Reads only. Order: F (a forgotten send id, for good), U (unknown delivery, for good), S (a not_submitted mark whose line, or a line copied from
+ * its conversation, still exists: the only record keeping a stopped or failed line from a bot, send-attempt-state.ts send_replay_exclusions),
+ * the flagged-send line, then O (open work that this build's next start or the owner ends). */
+export function assertSendReceiptsMayLeave(db: DatabaseSync): void {
+  const table = (name: string) => has(db, "table", name);
+  const any = (sql: string) => !!db.prepare(sql).get();
+  const refuse = (line: string, reason: string) => { throw Object.assign(new Error(line), { code: DOWNGRADE_WORK_PENDING, reason }); };
+  if (table("retired_send_ids") && any("SELECT 1 FROM retired_send_ids LIMIT 1")) refuse(SEND_FORGOTTEN_LINE, "send-forgotten");
+  const attempts = table("send_attempts"), marks = table("send_replay_exclusions");
+  if (attempts && any("SELECT 1 FROM send_attempts WHERE delivery='uncertain' OR terminal_outcome='abandoned_uncertain' LIMIT 1")
+    || marks && any("SELECT 1 FROM send_replay_exclusions WHERE reason<>'not_submitted' LIMIT 1")) refuse(SEND_UNKNOWN_LINE, "send-unknown");
+  if (marks) {
+    // a mark under an open receipt is O, below; a copy names its origin conversation in json.copyOf.threadId (memory/replay-walk.ts), and a row
+    // whose json cannot be read may be a copy of any conversation, so it holds every mark whose own line is gone
+    const open = attempts ? " AND NOT EXISTS (SELECT 1 FROM send_attempts a WHERE a.attempt_id=e.attempt_id AND a.phase<>'terminal')" : "";
+    const lines = table("messages");
+    if (any(`SELECT 1 FROM send_replay_exclusions e WHERE e.reason='not_submitted'${open}${lines ? ` AND (
+      EXISTS (SELECT 1 FROM messages m WHERE m.thread_id=e.thread_id AND m.id=e.message_id)
+      OR EXISTS (SELECT 1 FROM messages m WHERE NOT json_valid(m.json) OR json_extract(m.json,'$.copyOf.threadId')=e.thread_id))` : ""} LIMIT 1`))
+      refuse(SEND_UNSENT_LINE, "send-unsent");
+  }
+  assertNoSendRecordsOlderBuildsLose(db);
+  const sends = table("owner_sends") && new Set(db.prepare("PRAGMA table_info(owner_sends)").all().map(column => String(column.name))).has("queue_id");
+  if (attempts && any("SELECT 1 FROM send_attempts WHERE phase<>'terminal' LIMIT 1")
+    || table("send_attempt_bindings") && any("SELECT 1 FROM send_attempt_bindings WHERE active=1 LIMIT 1")
+    || table("turn_cleanup_owed") && any("SELECT 1 FROM turn_cleanup_owed WHERE status IN ('owned','pending','owner_stop') LIMIT 1")
+    // a Send again already pressed on a chip the owner still sees: without its action record a second press would send the words again
+    || attempts && sends && table("send_actions") && any(`SELECT 1 FROM send_actions x JOIN send_attempts a ON a.attempt_id=x.target_attempt_id
+      JOIN owner_sends o ON o.queue_id=a.queue_id WHERE x.kind='resend' AND x.status='done' AND o.status IN ('failed','refused') LIMIT 1`))
+    refuse(SEND_OPEN_LINE, "send-open");
+}
+
+/** H283: the eight send receipt tables leave together, refusing first (assertSendReceiptsMayLeave) while any row is HELD. Targets through 1.0.2
+ * refuse any row during the read-only preflight, so they reach here only with empty tables. */
 export function downgradeEmptySendAttemptTables(db: DatabaseSync): void {
-  for (const table of SEND_ATTEMPT_TABLES_AFTER_101)
-    if (has(db, "table", table) && db.prepare(`SELECT 1 FROM ${quoted(table)} LIMIT 1`).get()) return;
+  assertSendReceiptsMayLeave(db);
   beginWrite(db, "downgrade_empty_send_attempts");
   try {
     for (const name of SEND_ATTEMPT_TABLES_AFTER_101) db.exec(`DROP TABLE IF EXISTS ${quoted(name)}`);
@@ -204,12 +295,22 @@ export const APP_SCHEMA_102_ADDITIONS = Object.freeze({
   ],
   tables: [
     "own_write_holds",
+    ...MAILBOX_CUSTODY_TABLES,
     ...OWNER_LIMIT_OBJECTS.tables,
     "turn_index_dirty", "turn_index_state",
     ...SEND_ATTEMPT_TABLES_AFTER_101,
     "send_replay_session_nodes",
     "send_replay_sessions",
     "flux_space_meta", "flux_key_off", "flux_mem_used", "flux_mem_receipt", "flux_mem_owed", "flux_mem_tombstone", "flux_mem_limit", "flux_mem_proven",
+    "flux_mem_forget_msg", "notebook_forget_owed",
+    // a words forget's phrase list and call rows (memory/forgotten-phrases.ts), 1.0.26
+    "forgotten_phrases", "forget_owed", "forget_vacuum_1026", "forgotten_phrase_marks", "forgotten_core_ids",
+    // the project Forget clock (project-forget.ts), 1.0.26
+    "project_forget_clock",
+    // the turn that saved a bot's prompt block version (image-library-shown.ts, M21), 1.0.26
+    "image_prompt_block_saves",
+    // a bot's own mailbox over SMTP and IMAP (mailbox/accounts.ts, H41), 1.0.26: no older build reads them; dropped with their rows
+    "mail_accounts", "mail_send_commits",
     "gh18_operations",
     ...ROUTINE_LINK_OBJECTS.tables,
     "highlevel_thread_marks",
@@ -383,15 +484,36 @@ export function downgradeOwnerSendProof(db: DatabaseSync): void {
  * the form those builds wrote and read (refusal='spend_limit' beside its retry row, which stays), then the column leaves. It is the last column,
  * so the drop restores the text the table had before it was appended. A second run finds nothing to do. */
 export function downgradeRoomRequestPark(db: DatabaseSync): void {
-  if (!has(db, "table", "room_requests") || !db.prepare("PRAGMA table_info(room_requests)").all().some(column => column.name === "parked_refusal")) return;
+  if (!has(db, "table", "room_requests")) return;
+  const present = new Set(db.prepare("PRAGMA table_info(room_requests)").all().map(column => String(column.name)));
+  if (!present.has("parked_refusal") && !present.has("sender_subject")) return;
   beginWrite(db, "room_request_park_downgrade");
   try {
+    // q1026-h122-transcript (1.0.26, appended after parked_refusal, so it leaves first): no older build reads the sender context
+    if (present.has("sender_subject")) db.exec("ALTER TABLE room_requests DROP COLUMN sender_subject");
+    if (!present.has("parked_refusal")) { endWrite(db, "room_request_park_downgrade"); return; }
     db.exec("UPDATE room_requests SET refusal=parked_refusal WHERE parked_refusal IS NOT NULL AND state='queued' AND refusal='retained_unresolved'");
     // the trigger reads the column: it goes first
     db.exec("DROP TRIGGER IF EXISTS room_request_park_left");
     db.exec("ALTER TABLE room_requests DROP COLUMN parked_refusal");
     endWrite(db, "room_request_park_downgrade");
   } catch (error) { undoWrite(db, "room_request_park_downgrade"); throw error; }
+}
+
+function hasEmailSendSource(db: DatabaseSync): boolean {
+  return has(db, "table", "email_sends") && db.prepare("PRAGMA table_info(email_sends)").all().some(column => column.name === "source_routine");
+}
+
+/** An older build cannot recheck the routine's authority on an unfinished send. */
+export function assertNoOpenRoutineSendsForDowngrade(db: DatabaseSync): void {
+  if (hasEmailSendSource(db) && db.prepare(`SELECT 1 FROM email_sends WHERE source_routine IS NOT NULL AND state NOT IN (${FINISHED_SEND_STATES.map(state => `'${state}'`).join(',')}) LIMIT 1`).get())
+    throw Object.assign(new Error(DOWNGRADE_WORK_PENDING), { code: DOWNGRADE_WORK_PENDING });
+}
+
+/** Older backup readers need the earlier table definition once every routine send has settled. */
+export function downgradeEmailSendSource(db: DatabaseSync): void {
+  assertNoOpenRoutineSendsForDowngrade(db);
+  if (hasEmailSendSource(db)) db.exec("ALTER TABLE email_sends DROP COLUMN source_routine");
 }
 
 /** Older builds do not know pack metadata or the owner-rooted proof column.
@@ -414,6 +536,7 @@ export function downgradeDelegationPacks(db: DatabaseSync): void {
       for (const item of dependents) db.exec(item.sql);
     }
     db.exec("DROP TABLE IF EXISTS delegation_packs");
+    db.exec("DROP TABLE IF EXISTS handoff_status");
     endWrite(db, "delegation_pack_downgrade");
   } catch (error) {
     undoWrite(db, "delegation_pack_downgrade");
@@ -624,21 +747,35 @@ export function assertNoPendingPhoneWork(db: DatabaseSync): void {
   if (open > 0) throw Object.assign(new Error(`You have ${open} message${open === 1 ? "" : "s"} from a phone still waiting to send. Send or cancel ${open === 1 ? "it" : "them"}, then try again.`), { code: DOWNGRADE_WORK_PENDING });
 }
 
+export const SEND_RECORD_LINE = "Some messages here were sent again after a sign-in or turned down after they looked sent, and 1.0.18 and earlier can't keep that record, so Murage can't go back that far. Nothing was changed. To go back, choose Help > Prepare to reinstall Murage 1.0.24.";
+/** Refuses (DOWNGRADE_WORK_PENDING, reason "send-record") while some owner_sends row holds isolated=1 (a send re-run after a sign-in) or
+ * late_refused=1 (a send turned down after it looked sent). The step back has to drop both columns, or 1.0.17/1.0.18 refuse the file, and the rows
+ * never settle further, so they refuse for good and the owner is pointed at 1.0.24 (it keeps both). Reads only; the memory downgrade's preflight runs it. */
+export function assertNoSendRecordsOlderBuildsLose(db: DatabaseSync): void {
+  if (!has(db, "table", "owner_sends")) return;
+  const present = new Set(db.prepare("PRAGMA table_info(owner_sends)").all().map(column => String(column.name)));
+  const flagged = ["isolated", "late_refused"].filter(name => present.has(name)).map(name => `${name}=1`);
+  if (flagged.length > 0 && db.prepare(`SELECT 1 FROM owner_sends WHERE ${flagged.join(" OR ")} LIMIT 1`).get())
+    throw Object.assign(new Error(SEND_RECORD_LINE), { code: DOWNGRADE_WORK_PENDING, reason: "send-record" });
+}
+
 /** 1.0.17/18 understand phone send rows but predate ask admission evidence.
  * Keep every send and its phone metadata; remove only the unsupported proof.
  * Pending proof-bearing work must settle before any authority is discarded. */
 export function downgradeOwnerSendAskProof(db: DatabaseSync): void {
   if (!has(db, "table", "owner_sends")) return;
   const present = new Set(db.prepare("PRAGMA table_info(owner_sends)").all().map(column => String(column.name)));
+  assertNoSendRecordsOlderBuildsLose(db);
   beginWrite(db, "owner_send_proof_downgrade");
   try {
     assertNoPendingPhoneWork(db);
     if (present.has("via_proof")) db.exec("ALTER TABLE owner_sends DROP COLUMN via_proof");
-    // Empty queues have no isolation or late-refusal evidence to retain. Old
-    // inspectors reject those newer columns even when they contain no rows.
-    if (!db.prepare("SELECT 1 FROM owner_sends LIMIT 1").get())
-      for (const column of ["isolated", "late_refused"])
-        if (present.has(column)) db.exec(`ALTER TABLE owner_sends DROP COLUMN ${column}`);
+    // q1026-h122-transcript (1.0.26): no older build reads or accepts the sender context; its rows read as every older build showed them, to anyone
+    if (present.has("sender_subject")) db.exec("ALTER TABLE owner_sends DROP COLUMN sender_subject");
+    // Old inspectors reject these newer columns even when they hold no rows. imgCHS5 (MC63 19:31Z): no row holds either flag here (refused
+    // above), so there is no isolation or late-refusal evidence to lose and both leave on a settled queue too, as on an empty one.
+    for (const column of ["isolated", "late_refused"])
+      if (present.has(column)) db.exec(`ALTER TABLE owner_sends DROP COLUMN ${column}`);
     endWrite(db, "owner_send_proof_downgrade");
   } catch (error) { undoWrite(db, "owner_send_proof_downgrade"); throw error; }
 }
@@ -724,7 +861,7 @@ export function assertNoOwedWorkForDowngrade(db: DatabaseSync, dataDir: string):
   // The direct application-schema entry point needs the same read-only guard
   // as the full memory downgrade: an applying write may still have an effect.
   if (has(db, "table", "own_write_holds") && db.prepare("SELECT 1 FROM own_write_holds WHERE state='applying' LIMIT 1").get()) {
-    throw Object.assign(new Error("A reviewed change may still be running. Check its result before downgrading."), { code: DOWNGRADE_WORK_PENDING });
+    throw Object.assign(new Error("A reviewed change may still be running. Check its result before downgrading."), { code: DOWNGRADE_WORK_PENDING, reason: "write-applying" });
   }
   const pending = pendingOwnerWork(db);
   if (pending > 0) {
@@ -766,7 +903,8 @@ export function finishBranchChangeForDowngrade(db: DatabaseSync, progress?: (sli
  *     columns differ rebuilt from its executable original definition (schema-1.0.1.ts `ddl`); COMMIT.
  * A crash anywhere leaves the rows (or the finished result): a retry recomputes the same files and the same drops. */
 export function downgradeApplicationSchemaTo101(db: DatabaseSync, dataDir: string, hooks: { beforeCommit?: () => void; branchChangeProgress?: (slices: number) => void } = {}): AppSchemaDowngrade {
-  assertEmptySendAttemptTablesFor101(db);
+  assertEmptySendAttemptTablesForDowngrade(db);
+  assertEmptyMailboxCustodyForDowngrade(db);
   // (the memory downgrade already ran these in its preflight and its finish step; a direct caller gets them here, and the repeat is a no-op)
   assertNoRestoreWindowOpen(dataDir);
   assertNoHeldVenuePosts(db);
@@ -832,7 +970,8 @@ export function downgradeApplicationSchemaTo101(db: DatabaseSync, dataDir: strin
   try {
     db.exec("BEGIN IMMEDIATE");
     try {
-      assertEmptySendAttemptTablesFor101(db);
+      assertEmptySendAttemptTablesForDowngrade(db);
+      assertEmptyMailboxCustodyForDowngrade(db);
       if (has(db, "table", "room_requests")) {
         // a spend park (1.0.19 parked_refusal) goes back to the form 1.0.1 reads, refusal='spend_limit' beside its retry row, before the reset below
         if ((db.prepare("PRAGMA table_info(room_requests)").all() as Array<{ name: string }>).some(column => column.name === "parked_refusal")) {
@@ -852,6 +991,8 @@ export function downgradeApplicationSchemaTo101(db: DatabaseSync, dataDir: strin
       dropRetiredSearchTables(db);
       // the counter triggers (app-write-revision.ts) are temporary triggers of this connection that write app_write_revision: they go before it
       dropWriteRevisionTriggers(db);
+      // so are the sender context delete fences (sender-subject-store.ts), which write transcript_index_state
+      dropSenderSubjectTriggers(db);
       for (const [type, names] of [["trigger", APP_SCHEMA_102_ADDITIONS.triggers], ["index", APP_SCHEMA_102_ADDITIONS.indexes], ["table", APP_SCHEMA_102_ADDITIONS.tables]] as const) {
         for (const name of names) {
           if (!has(db, type, name)) continue;
@@ -940,7 +1081,7 @@ export function downgradeMessageSearch(db: DatabaseSync): void {
 
 /** The Flux-space ledger is new in this port; every supported older release rejects these tables.
  * A used space must keep its deletion destinations until the owner deletes it and Flux confirms the erase. */
-export const FLUX_MEMORY_TABLES_AFTER_118 = Object.freeze(["flux_space_meta", "flux_key_off", "flux_mem_used", "flux_mem_receipt", "flux_mem_owed", "flux_mem_tombstone", "flux_mem_limit", "flux_mem_proven"]);
+export const FLUX_MEMORY_TABLES_AFTER_118 = Object.freeze(["flux_space_meta", "flux_key_off", "flux_mem_used", "flux_mem_receipt", "flux_mem_owed", "flux_mem_tombstone", "flux_mem_limit", "flux_mem_proven", "flux_mem_forget_msg"]);
 export function assertNoFluxMemoryForDowngrade(db: DatabaseSync): void {
   for (const table of ["flux_mem_used", "flux_mem_owed", "flux_mem_receipt"]) {
     if (has(db, "table", table) && db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get())

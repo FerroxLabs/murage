@@ -18,7 +18,7 @@ const mutations = [
   ['restart-skips-retirement', 'restart retires',
     "const listed = listContinuations({ kind: 'background-job'", "if (requestId === undefined) return; const listed = listContinuations({ kind: 'background-job'"],
   ['memory-drops-authority', 'HTTP memory entry',
-    'async()=>authenticatedMemoryAgentRoute(internalCapabilities,internalClaim,path,', 'async()=>memoryAgentRoute(path,'],
+    'return authenticatedMemoryAgentRoute(internalCapabilities,internalClaim,path,', 'return memoryAgentRoute(path,'],
 ];
 const witness = 'server/decision-wiring/fix-round2.test.ts';
 const intended = {

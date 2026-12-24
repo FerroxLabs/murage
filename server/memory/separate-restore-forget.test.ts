@@ -4,12 +4,13 @@
 // (audit A-1). This runs the real runSeparateDesktopRecovery from
 // electron/main.mjs against real messages.db files, with only the restore
 // worker and the selection publisher stubbed, and checks the memory outcome.
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { backup, DatabaseSync } from "node:sqlite";
 import { beforeEach, expect, it } from "vitest";
+import { allocateSeparateInstallation, discardSeparateInstallation, planSeparateInstallation } from "../../electron/installation-selection.mjs";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
@@ -30,8 +31,8 @@ function realSeparateRestore(scope: Record<string, unknown>) {
   let body = main.slice(start, main.indexOf("async function runEncryptedSeparateDesktopRecovery(", start));
   const loader = 'await import(pathToFileURL(path.join(process.resourcesPath, "server", "memory", "restore.js")).href)';
   body = body.replace(loader, "await loadMemoryRestore()");
-  const keys = Object.keys(scope);
-  return new Function(...keys, "let retainedSeparateDirectory=null;" + body + ";return runSeparateDesktopRecovery;")(...keys.map(key => scope[key]));
+  const bindings = { discardSeparateInstallation, path: { sep }, ...scope };
+  return new Function(...Object.keys(bindings), "let retainedSeparateDirectory=null;" + body + ";return runSeparateDesktopRecovery;")(...Object.values(bindings));
 }
 
 it("a plain restore into a separate installation keeps a forgotten memory forgotten", async () => {
@@ -68,16 +69,34 @@ it("a plain restore into a separate installation keeps a forgotten memory forgot
 
 it("a restore that cannot carry the original's deletions never publishes the selection", async () => {
   const events: string[] = [];
+  const userData = join(DATA_DIR, "desktop");
+  const original = join(DATA_DIR, "original");
+  mkdirSync(userData);
+  mkdirSync(original);
+  const plan = planSeparateInstallation(userData, original, original);
+  const stagedFile = join(plan.dataDirectory, "notes.md");
   const run = realSeparateRestore({
     canRestoreSeparateInstallation: () => true,
-    allocateSeparateInstallation: (plan: unknown) => plan,
-    acquireDataDirLease: () => ({ release: () => events.push("release"), utilityServerLeaseEnvironment: () => {} }),
-    runDesktopRecovery: async () => ({ ok: true }),
+    allocateSeparateInstallation,
+    acquireDataDirLease: () => ({
+      release: () => {
+        expect(existsSync(stagedFile)).toBe(true);
+        events.push("release");
+      },
+      utilityServerLeaseEnvironment: () => {},
+    }),
+    runDesktopRecovery: async () => {
+      mkdirSync(plan.dataDirectory);
+      writeFileSync(stagedFile, "fixture words from before the Forget");
+      return { ok: true };
+    },
     publishInstallationSelection: () => events.push("publish"),
     desktopShutdownStarted: false,
-    desktopDataDir: DATA_DIR,
+    desktopDataDir: plan.originalRoot,
     loadMemoryRestore: async () => ({ mergeOriginalMemoryDeletions: () => { throw new Error("merge failed"); } }),
   });
-  await expect(run({}, { originalRoot: DATA_DIR, dataDirectory: "/x" })).rejects.toThrow("merge failed");
+  await expect(run({}, plan)).rejects.toThrow("merge failed");
   expect(events).toEqual(["release"]);
+  expect(existsSync(plan.selector)).toBe(false);
+  expect(existsSync(plan.container), "the refused copy is removed after lease release").toBe(false);
 });

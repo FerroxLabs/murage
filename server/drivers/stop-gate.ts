@@ -215,16 +215,29 @@ export function createStopGate(env: GateEnv) {
     }
   };
 
-  /** Awaits p fully, then reads the gate. A mark (or an already settled entry) reaps via onStopped, reaches a live handle, and throws GateStopped. */
-  const step = async <T>(e: GateEntry, p: Promise<T>, o?: { onStopped?(v: T): void }): Promise<T> => {
-    const v = await p;
-    const w = why(e);
-    if (w || e.done) {
-      o?.onStopped?.(v);
-      if (e.live && !e.done) e.stopLive?.(w ?? "closing");
-      throw new GateStopped(w);
+  /** A shared probe can finish on its own. A turn-owned step waits for its result so onStopped can reap it. */
+  const step = async <T>(e: GateEntry, p: Promise<T>, o?: { sharedProbe: true } | { sharedProbe?: false; onStopped?(v: T): void }): Promise<T> => {
+    let stopWaiting: (() => void) | undefined;
+    if (o?.sharedProbe) {
+      const stopped = new Promise<never>((_, reject) => {
+        stopWaiting = () => reject(new GateStopped(why(e)));
+        if (e.signal.aborted) stopWaiting();
+        else e.signal.addEventListener("abort", stopWaiting, { once: true });
+      });
+      p = Promise.race([p, stopped]);
     }
-    return v;
+    try {
+      const v = await p;
+      const w = why(e);
+      if (w || e.done) {
+        if (!o?.sharedProbe) o?.onStopped?.(v);
+        if (e.live && !e.done) e.stopLive?.(w ?? "closing");
+        throw new GateStopped(w);
+      }
+      return v;
+    } finally {
+      if (stopWaiting) e.signal.removeEventListener("abort", stopWaiting);
+    }
   };
 
   /** Awaits p for a stop or close continuation: never throws on a mark, never reaches a live handle, never reads `done`. */
@@ -307,7 +320,12 @@ export function createStopGate(env: GateEnv) {
     })();
   };
 
-  return { enter, leave, ask, close, why, drain, settleOutstanding, step, cleanupStep, launch, bindLive, run, handoff, size: () => entries.size };
+  const hasOpen = (threadId: string): boolean => {
+    for (const entry of entries) if (entry.threadId === threadId) return true;
+    return false;
+  };
+
+  return { enter, leave, ask, close, why, drain, settleOutstanding, step, cleanupStep, launch, bindLive, run, handoff, hasOpen, size: () => entries.size };
 }
 
 export type StopGate = ReturnType<typeof createStopGate>;

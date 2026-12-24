@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // BOARD-1019 row 22. This is the documented isolated launcher with a fake
 // Flux reader; all external fetches are refused and no real credential exists.
+import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -10,6 +11,7 @@ let fixture: VerificationServer;
 let headers: Record<string, string>;
 const actions: unknown[] = [];
 const key = "sk-flux-gap-spend-fixture-000000000000";
+const subject = randomUUID();
 const stateFile = () => join(fixture.info.dataDir, "pause-fixture.json");
 const api = async (method: string, path: string, body?: unknown, proof = headers) => {
   const response = await fetch(fixture.info.url + path, { method, headers: { "content-type": "application/json", ...proof }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -25,13 +27,22 @@ beforeAll(async () => {
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json');
     const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
     cfg.flux = { apiKey: ${JSON.stringify(key)} }; cfg.spend = { monthlyLimitUsd: 100 };
+    cfg.profile = { ...cfg.profile, subject: ${JSON.stringify(subject)} };
     fs.writeFileSync(file, JSON.stringify(cfg));
+    const { loadConfig } = await import(${JSON.stringify(new URL("./config.ts", import.meta.url).href)});
+    fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, "runtime-profile.json"), JSON.stringify(loadConfig().profile ?? {}));
     const state = path.join(process.env.MURAGE_DATA_DIR, 'pause-fixture.json');
     if (!fs.existsSync(state)) fs.writeFileSync(state, JSON.stringify({spent: 100, fail: false}));
+    const fluxRequests = path.join(process.env.MURAGE_DATA_DIR, "flux-requests.jsonl");
     let seq = 0; const original = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (url.hostname === 'api.fluxrouter.ai' || url.hostname === 'fluxrouter.ai') {
+        fs.appendFileSync(fluxRequests, JSON.stringify({
+          url: url.href,
+          headers: Array.from(new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))),
+          body: init?.body ?? (input instanceof Request ? await input.clone().text() : undefined),
+        }) + '\\n');
         if (url.pathname === '/v1/key/limits') {
           const row = JSON.parse(fs.readFileSync(state, 'utf8'));
           if (row.fail) return Response.json({error: 'fixture unreadable'}, {status: 503});
@@ -88,6 +99,8 @@ it("spending writes are desktop-only and malformed limits cannot mutate the save
 });
 
 it("an owner Flux send refuses before taking its words, while the fake native engine still answers", async () => {
+  const config = await api("PUT", "/api/config", { profile: { name: "Privacy fixture", email: "fixture@example.invalid" } });
+  expect(config.status).toBe(200);
   await api("PUT", "/api/spend/limit", { monthlyLimitUsd: 100 });
   const instances = (await api("GET", "/api/instances")).body.instances;
   const nativeModel = instances.find((item: any) => item.instanceId === "verification").models.options.find((model: any) => !model.id.includes("flux")).id;
@@ -107,7 +120,29 @@ it("an owner Flux send refuses before taking its words, while the fake native en
   expect(refused).toMatchObject({ status: 409, body: { code: "spend_limit", retry: "never" } });
   const transcript = await api("GET", `/api/threads/${flux.body.bot.threadId}/messages?limit=100`);
   expect(transcript.body.messages.some((message: any) => message.role === "user" && message.text === "these words stay in the composer")).toBe(false);
+  const captured = {
+    flux: readFileSync(join(fixture.info.dataDir, "flux-requests.jsonl"), "utf8"),
+    log: readFileSync(fixture.info.logPath, "utf8"),
+    context: readFileSync(fixture.fixtureTurnLogPath, "utf8"),
+    startup: readFileSync(fixture.fixtureDumpPath, "utf8"),
+    runtimeProfile: readFileSync(join(fixture.info.dataDir, "runtime-profile.json"), "utf8"),
+  };
+  expect(captured.flux).toContain("/v1/key/limits");
+  expect(captured.context).toContain("native fixture still answers");
+  expect(typeof JSON.parse(captured.startup).systemPrompt).toBe("string");
+  expect({
+    runtimePrivate: !captured.runtimeProfile.includes(subject),
+    fluxPrivate: !captured.flux.includes(subject),
+    logsPrivate: !captured.log.includes(subject),
+    botContextPrivate: ![captured.context, captured.startup].some(context => context.includes(subject)),
+  }).toEqual({ runtimePrivate: true, fluxPrivate: true, logsPrivate: true, botContextPrivate: true });
 }, 60_000);
+
+it("returns the persisted subject to its owner after a profile save", async () => {
+  const saved = await api("PUT", "/api/config", { profile: { name: "Privacy fixture", email: "fixture@example.invalid" } });
+  expect(saved.status).toBe(200);
+  expect(saved.body.profile?.subject).toBe(subject);
+});
 
 it("a refused Flux start raises no approval, question or other card at the caller: the thread and the owner's decisions are untouched", async () => {
   await api("PUT", "/api/spend/limit", { monthlyLimitUsd: 100 });

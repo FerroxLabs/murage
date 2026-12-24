@@ -8,6 +8,8 @@ machine id and the canonical tree digest (the home's own seal walk, computed by 
 tree whose digest is no longer the marked one refuses the build. Stage 2 then recomputes the digest again and requires the signed manifest's
 treeSha256 to equal it, so the marker is a first, early refusal and the signature is the final authority.
 
+The source-digest action also gives qualification and the builder the same canonical view of the unpacked source export.
+Usage: image-stage.py source-digest MURAGE_COMMANDS TREE
 Usage: image-stage.py mark|check MURAGE_COMMANDS TREE REVISION MARKER HOST_ID_FILE
 Exit 0 on success; on refusal exit 1 with one line on stderr.
 """
@@ -21,7 +23,7 @@ FORMAT = "murage-image-stage1-v1"
 
 
 def load_commands(path):
-    sys.dont_write_bytecode = True  # the checkout must stay clean: stage 2 refuses a dirty one
+    sys.dont_write_bytecode = True  # Keep bytecode out of the source tree.
     loader = importlib.machinery.SourceFileLoader("mc", path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
@@ -46,6 +48,13 @@ def host_id(path):
 
 
 def main(argv):
+    if len(argv) == 4 and argv[1] == "source-digest":
+        home = load_commands(argv[2])
+        try:
+            print(tree_digest(home, argv[3]))
+        except (OSError, UnicodeError, home.LayoutRefused):
+            sys.exit("image stage: source tree unreadable or invalid")
+        return
     if len(argv) != 7 or argv[1] not in ("mark", "check"):
         sys.exit("usage: image-stage.py mark|check MURAGE_COMMANDS TREE REVISION MARKER HOST_ID_FILE")
     action, commands, tree, revision, marker, host_file = argv[1:]

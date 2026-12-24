@@ -115,17 +115,20 @@ it("finding 2: a copy of a reply made from private memory is not shown to a read
   expect(filterMemoryReplay(LineageAllowance.tool(), "pair-chat", pair, access("finch", "pair-chat", true), { persist: false }).map(m => m.id)).toEqual(["m-ask"]);
 });
 
-it("finding 3: a reply that recalled a withheld copy is withheld too", () => {
+// 1.0.26 S1 (DESIGN-REVOKE-SIMPLE-1026.md:31-33, Sean YES :13699; MAIN-RULING 2026-12-16 17:25Z (2)): a Forget hides by id what rests
+// DIRECTLY on the target (P1: the reply written on its receipt and that reply's copy); a reply that only READ the copy is not chased and
+// stays visible. Before S1 the walk also withheld Finch's reply; this row pins exactly the S1 promise, both halves.
+it("finding 3: after a Forget the copy is withheld; a reply that recalled the copy is not chased (S1)", () => {
   const record = daxMemory();
-  copied(record);
+  const copy = copied(record);
   // Finch recalled the copy's chunk and answered in the pair room.
   const chunk = database().prepare("SELECT r.id,r.version FROM memory_evidence e JOIN memory_records r ON r.id=e.record_id AND r.version=e.record_version WHERE e.source_id='message:pair-chat:m-copy' AND r.kind='source'").get() as { id: string; version: number };
   disclose("b-finch", "pair-chat", [chunk], ["m-finch"]);
   const later = [bot("m-finch", "Per Dax, rows 83-86 went out on the 26th.")];
   writtenWithReceipts("pair-chat", "dax", ["b-finch"], () => insertMessage("pair-chat", later[0]!), () => "m-finch"); // 1.0.2: replayed lines are stored lines, written inside the turn that held the receipt (see finding 2)
-  expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", later)]).toEqual([]);
+  expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", [copy, ...later])]).toEqual([]);
   forget(record);
-  expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", later)]).toEqual(["m-finch"]);
+  expect([...roomReplayWithheld(LineageAllowance.tool(), "pair-chat", [copy, ...later])]).toEqual(["m-copy"]);
 });
 
 it("finding 4: an approved projection of a record saved from a withheld reply is withheld with it", () => {
@@ -339,7 +342,7 @@ it("R2-1/9/10: a turn that is not the owner's gets no standing material, no owed
   expect(source).toContain("const memoryNotOwner = !humanIsOwner || !surfacesForOwner || opts?.notOwnerAudience === true;");
   // (SL-E r3.2 (A2): a linked person's own turn judges the copy by that person's reader; every other not-owner turn still gets the withheld line)
   expect(source).toContain("const personTurnReader = !isWorkspaceOwner(humanPrincipal) && !isGroupPrincipal(humanPrincipal);");
-  expect(source).toContain("const verdict = memoryNotOwner ? (personTurnReader ? personCopyHandOver(personCopyReaders, bot.id, threadId, message, personTurnScopes()) : { withheld: true, unproven: false }) : capturedMessageVerdict(allowance, threadId, id);");
+  expect(source).toContain("const verdict = memoryNotOwner ? (personTurnReader ? personCopyHandOver(personCopyReaders, bot.id, threadId, message, personTurnScopes()) : { withheld: true, unproven: false }) : repliesKeptFromChat(database(), threadId, [message]).size ? { withheld: true, unproven: false } : capturedMessageVerdict(allowance, threadId, id);");
   expect(source).toContain("if (verdict.withheld) { pendingWithheld.add(id); return { id, text: withheldRoomLine(message, false, verdict.unproven), source }; }");
   expect(source).toContain("replyForPrompt(threadId, opts?.replyTo && promptRows(botMessages(database(), botViewer(bot.id), threadId, [opts.replyTo]), turnRouteHasTools, task.externalUpdates)[0], memoryNotOwner),");
   // recall leaves the notebook and brief out by the thread's audience, never

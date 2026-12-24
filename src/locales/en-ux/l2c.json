@@ -50,5 +50,6 @@
   "ux.l2c.pause.promiseTitle": "How the limit works",
   "ux.l2c.pause.promise": "Murage checks Flux Router’s billed figure before each new piece of work on Flux Router and stops starting new work once your limit is reached. Work already running finishes, and Flux Router can take up to 5 minutes to record a charge, so the month can end above your limit by the cost of that work. While the figure cannot be read, new work on Flux Router waits. Bots on other engines keep working. A limit you set inside Flux Router is separate from this one.",
   "ux.l2c.pause.accountBilled": "Account spend through Flux Router this month: {amount}",
-  "ux.l2c.pause.accountOfLimit": "Account spend through Flux Router: {amount} of {limit} · {percent}%"
+  "ux.l2c.pause.accountOfLimit": "Account spend through Flux Router: {amount} of {limit} · {percent}%",
+  "ux.l2c.email.blindCopyReplyAll": "Replying to all shows this inbox address to everyone who gets your reply."
 }

@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OpenclawAgentDriver } from "./drivers/acp/openclaw.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import { bootFleet, FAKE_ACP_CLI, type Fleet } from "./testing/delegation-fleet.ts";
+import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 describe("delegate_bot to an OpenClaw own-tools teammate (fake ACP CLI)", () => {
   let fleet: Fleet;
@@ -39,6 +40,8 @@ describe("delegate_bot to an OpenClaw own-tools teammate (fake ACP CLI)", () => 
       // coverage at every level. Supply the reviewed fixture seam for this
       // fake CLI; the production guard remains closed without a verifier.
       { instrumentationSource: `
+        process.env.NODE_ENV = 'test';
+        ${POWER_BLOCK_UNWRAP_SOURCE}
         ${process.env.DELEGATION_TRACE ? `process.env.DELEGATION_TRACE = ${JSON.stringify(process.env.DELEGATION_TRACE)}; process.env.DELEGATION_DIAG_PROFILE = ${JSON.stringify(process.env.DELEGATION_DIAG_PROFILE ?? "")}; await import(${JSON.stringify(new URL(process.env.DELEGATION_DIAG_PROFILE ? "../evidence/fixm9-g3-diag/observer.mjs" : "../evidence/fixm9-g3/round3/provider-trace.mjs", import.meta.url).href)});` : ""}
         import { appendFileSync } from 'node:fs';
         import { isMainThread } from 'node:worker_threads';
@@ -106,16 +109,20 @@ describe("delegate_bot to an OpenClaw own-tools teammate (fake ACP CLI)", () => 
     const settled = await waitFor("delegation never folded back", 40_000, (state) => {
       const c = state.bots.find((b: any) => b.id === chief.id);
       const m = state.bots.find((b: any) => b.id === mate.id);
-      const queued = c.messages.some((x: any) => x.kind === "activity" && x.tool?.name === "Delegated to @Claw: followup");
+      // F2 (6d3eaa2db5) records the hand-off as a chip that reaches Done.
+      const chips = c.messages.filter((x: any) => x.kind === "activity" && x.tool?.handoff?.to === "Claw");
       const receipt = c.messages.find(
         (x: any) => x.role === "bot" && x.kind === "text" && x.from?.botId === mate.id
           && x.text?.includes("replied to the delegated task") && x.text?.includes("hello from fake acp"),
       );
-      return queued && receipt && !m.busy && !c.busy ? { c, m, receipt } : undefined;
+      return chips.some((x: any) => x.tool?.handoff?.state === "done") && receipt && !m.busy && !c.busy ? { c, m, receipt, chips } : undefined;
     });
 
     // (2) the queue acknowledgement is Chief's own and does not carry the reply
     const ack = settled.c.messages.find((x: any) => x.kind === "text" && x.role === "bot" && x.text?.includes("delegated:"));
+    expect(settled.chips).toHaveLength(1);
+    expect(settled.chips[0].tool).toMatchObject({ name: "Done", handoff: { state: "done", to: "Claw" } });
+    expect(ack.text).toContain("Delegation queued: @Claw");
     expect(ack.text).not.toContain("hello from fake acp");
     // (3) the receipt is attributed to the teammate and carries its terminal text
     expect(settled.receipt.from.botId).toBe(mate.id);

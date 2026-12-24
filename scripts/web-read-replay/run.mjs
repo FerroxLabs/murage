@@ -374,7 +374,9 @@ registerHooks({ load(url, context, nextLoad) {
   }
   if (${fakeNative} && url.endsWith('/browser-native-relay.ts')) {
     const original = readFileSync(new URL(url), 'utf8');
-    const sink = original.split('async request(method, params) {')[1]?.split('await warm();')[0] ?? '';
+    const request = original.split('async request(method, params, options) {');
+    if (request.length !== 2 || !request[1].includes('await warm();')) throw Error('Native browser request fixture could not locate its preflight');
+    const sink = request[1].split('await warm();', 1)[0];
     return { format: 'module', shortCircuit: true, source: \`
       import { appendFileSync } from 'node:fs';
       const log = value => appendFileSync(\${JSON.stringify(browserEvents)}, JSON.stringify(value) + String.fromCharCode(10));

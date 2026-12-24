@@ -11,7 +11,7 @@ import { LayerSurface } from './LayerSurface';
 import { CommandPaletteHost } from './CommandPaletteHost';
 import { OPEN_PALETTE_EVENT } from '../lib/app-events';
 import { SettingsModal } from './SettingsModal';
-import { ModelPicker } from './ModelPicker';
+import { ModelPicker, loadModelPickerDialog } from './ModelPicker';
 import { pbConfig, pbAboutMe, pbTimeZone } from '../e2e/pullback-layers.responses';
 import { configReply } from '../state/hydrate-bodies';
 import { skillRecorderEnabled } from '../lib/feature-flags';
@@ -75,8 +75,11 @@ describe('actual window attachments', () => {
     const close = vi.fn(); opener();
     mount(h(LazyOverlay, { name: 'picker-window', kind: 'window', covers: 'always', onDismiss: close, onRetry: vi.fn() }, h(PickerWindow, { bot, close })));
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    // The dialog is a lazy chunk since 1.0.19 slice P. Its first import (the module transform, cold in a full shard) is loaded here, so
+    // the wait below is for the draw alone: in a loaded shard the import outran waitFor's 1 s and the row failed "dialog not drawn yet".
+    await loadModelPickerDialog();
     act(() => trigger.click()); await settle();
-    // The dialog is a lazy chunk since 1.0.19 slice P: wait for it to draw.
+    // wait for it to draw.
     await vi.waitFor(() => { if (!document.querySelector("[data-model-picker-content] input")) throw new Error("dialog not drawn yet"); });
     const search = document.querySelector<HTMLInputElement>('[data-model-picker-content] input')!;
     search.focus(); inputValue(search, 'query');

@@ -637,7 +637,7 @@ it("V5-W: over random rows and random insert/delete/job/rollback/savepoint order
       else if (op < 0.50) {
         const table = random() < 0.6 ? "memory_deny_pending" : "memory_deny_pending_scope";
         const n = Number((f.db.prepare(`/*test*/ SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
-        if (n) { const burst = random() < 0.2 ? 40 : 1; f.db.prepare(`DELETE FROM ${table} WHERE (${table === "memory_deny_pending" ? "thread_id" : "scope_id"},since_lsn,revoke_id) IN (SELECT * FROM ${table} LIMIT ? OFFSET ?)`).run(burst, pick(n)); }
+        if (n) { const burst = random() < 0.2 ? 40 : 1; f.db.prepare(`DELETE FROM ${table} WHERE (${table === "memory_deny_pending" ? "thread_id" : "scope_id"},since_lsn,revoke_id) IN (SELECT ${table === "memory_deny_pending" ? "thread_id" : "scope_id"},since_lsn,revoke_id FROM ${table} LIMIT ? OFFSET ?)`).run(burst, pick(n)); }
       }
       else if (op < 0.56) { const j = someJob(); if (j !== undefined) f.db.prepare("UPDATE memory_revoke_jobs SET state=CASE state WHEN 'seeding' THEN 'active' ELSE 'seeding' END WHERE revoke_id=?").run(j); }
       else if (op < 0.62) { const j = someJob(); if (j !== undefined) f.db.prepare("UPDATE memory_revoke_jobs SET started_lsn=? WHERE revoke_id=?").run(3000 + pick(7000), j); }

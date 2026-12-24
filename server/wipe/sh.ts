@@ -23,7 +23,7 @@ function readSh(text: string, depth: number, noCertainty: boolean): {script:Scri
  const documents: {c:SimpleCommand;r:Redirect;delimiter:string;tabs:boolean}[]=[];
  const finishCommand=()=>{
   if(!c.words.length&&!c.assigns.length&&c.redirects.length&&(pipeline.at(-1)?.k==='group'||pipeline.at(-1)?.k==='subshell'||redirectReceiver.length)){
-   const queue=redirectReceiver.length?redirectReceiver.slice():[pipeline.at(-1)!];while(queue.length){const node=queue.pop()!;if(node.k==='cmd')node.c.redirects.push(...c.redirects);else if(node.k==='group'||node.k==='subshell')queue.push(...node.body.nodes);else if(node.k==='pipe')queue.push(...node.stages);else if(node.k==='list')queue.push(...node.items);}redirectReceiver=[];
+   const queue=redirectReceiver.length?redirectReceiver.slice():[pipeline.at(-1)!];while(queue.length){const node=queue.pop()!;if(node.k==='cmd')node.c.redirects.unshift(...c.redirects);else if(node.k==='group'||node.k==='subshell')queue.push(...node.body.nodes);else if(node.k==='pipe')queue.push(...node.stages);else if(node.k==='list')queue.push(...node.items);}redirectReceiver=[];
   }else if(c.words.length||c.assigns.length||c.redirects.length)pipeline.push({k:'cmd',c,span:[start,i],cond:conditional>0||pendingConditional});
   c=command();start=i;
  };
@@ -150,10 +150,11 @@ function readSh(text: string, depth: number, noCertainty: boolean): {script:Scri
    }
   }
   // Process substitutions are word syntax, not redirects.
-  const redirect=/^(?:(\d+)?(<<<|<<-|<<|&>>|&>|>>|>&|<&|<>|>\||>|<))/.exec(text.slice(i));
-  if(redirect&&!(text[i+redirect[0].length]==='('&&/^[<>]$/.test(redirect[2]!))){
+  // A named fd (`{v}<&0`) opens a fresh fd >= 10 and stores it in v: fd -1, which no dup names; a dup through v is untracked (fdWalk).
+  const redirect=/^(?:(\d+)|\{([A-Za-z_]\w*)\})?(<<<|<<-|<<|&>>|&>|>>|>&|<&|<>|>\||>|<)/.exec(text.slice(i));
+  if(redirect&&!(text[i+redirect[0].length]==='('&&/^[<>]$/.test(redirect[3]!))){
    i+=redirect[0].length;while(text[i]===' '||text[i]==='\t')i++;
-   const target=word(),r:Redirect={op:redirect[2] as Redirect['op'],target,...(redirect[1]?{fd:Number(redirect[1])}:{})};r.expanding=!target.parts.some(p=>p.k==='lit'&&p.quoted);c.redirects.push(r);
+   const target=word(),r:Redirect={op:redirect[3] as Redirect['op'],target,...(redirect[1]?{fd:Number(redirect[1])}:redirect[2]?{fd:-1,fdVar:redirect[2]}:{})};r.expanding=!target.parts.some(p=>p.k==='lit'&&p.quoted);c.redirects.push(r);
    if(r.op==='<<'||r.op==='<<-')documents.push({c,r,delimiter:target.parts.map(p=>p.k==='lit'?p.s:p.k==='var'?'$'+p.name:'').join(''),tabs:r.op==='<<-'});
    continue;
   }

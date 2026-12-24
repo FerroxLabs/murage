@@ -11,9 +11,10 @@ import { HELP_INDEX } from "./help-index";
 
 const pages = SECTION_PAGES.map(({ id }) => ({ id, label: settingsPageLabel(id) }));
 
-/** Text after an app Settings arrow may continue as prose. Match the whole current page label at its start. */
+/** Text after an app Settings arrow may continue as prose. Match the whole current page label at its start. A label followed by
+ * " &" is a longer label, never prose (d41caa7709 added a page named "Tools", so the retired "Tools & Connections" must not read as it). */
 function pageForPath(tail: string) {
-  return pages.find(({ label }) => tail.startsWith(label) && /^(?:$|\s|[→>.,;:!?*)\]])/.test(tail.slice(label.length)));
+  return pages.find(({ label }) => tail.startsWith(label) && /^(?:$|\s(?!&)|[→>.,;:!?*)\]])/.test(tail.slice(label.length)));
 }
 
 function checkSettingsPaths(text: string, context: string): number {

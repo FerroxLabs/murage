@@ -1,4 +1,5 @@
 import { types } from "node:util";
+import { aliasAsk } from "../../shared/connected-app-aliases.ts";
 import { checkAllHookCanon } from "../hook-safety.ts";
 // Fan-in event bus — port of upstream's ProviderService fan-in +
 // EventNdjsonLogger tee, minus Effect. Every adapter's event stream merges
@@ -7,18 +8,21 @@ import { checkAllHookCanon } from "../hook-safety.ts";
 // agentcal lean on), and delivered to subscribers (the SSE endpoint and
 // the server-side message folder).
 import { looksLikeAuthFailure, noteInstanceAuthFailure, noteInstanceTurnOk } from "../key-rejections.ts";
+// the engines that sign in with an account (Claude, Codex, Grok, Kimi, OpenCode, Antigravity), by their real driver kinds
+import { SIGNIN_ENGINE_LABELS } from "../cloud-home/engine-signins.ts";
 import { appendFileSync } from "../counted-fs.ts";
 import { join } from "node:path";
 
 import { EVENTS_DIR } from "../config.ts";
 import { redactSecrets } from "../redact.ts";
+import { settledOwnerReplyText } from "../memory/lineage-write.ts";
 import { LOGGED_TOOL_KINDS, loggedRuntimeEvent } from "../runtime-event-out.ts";
 import { isPhoneRequest } from "../phones/withhold.ts";
 import { PHONE_TOOL_NAMES } from "../../shared/phone-jobs-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { RuntimeAudienceCollector, attachedEventCharge, chargeExecutionEvent } from "./audience-collector.ts";
 import type { MaskedValueView } from "./masked-values.ts";
-import type { AudienceEmission, SourceContext, TurnTextPolicy, AttachmentCapability } from "../contracts.ts";
+import type { AudienceEmission, SourceContext, TurnAdmission, TurnTextPolicy, AttachmentCapability } from "../contracts.ts";
 import { boundedEventCharge } from "./event-charge.ts";
 import { IntakeValve } from "./intake.ts";
 import { observeTurnEvent } from "../health/turn-observer.ts";
@@ -267,6 +271,12 @@ export class EventBus {
   dupTerminalRejected = 0;
   private executionSources = new WeakMap<object, SourceContext>();
   sourceForExecution(event: RuntimeEvent): SourceContext | undefined { return this.executionSources.get(event); }
+  // Keep the transcript sender on the host admission, out of provider inputs and wire payloads.
+  private senders = new WeakMap<TurnAdmission, string>();
+  senderForExecution(event: RuntimeEvent): string | undefined {
+    const admission = this.sourceForExecution(event)?.admission;
+    return admission && this.senders.get(admission);
+  }
   private audienceListeners = new Map<(event: AudienceEmission) => void, { durable?: boolean }>();
   private audienceByExecution = new WeakMap<object, readonly AudienceEmission[]>();
   private maskedByExecution = new WeakMap<object, boolean>();
@@ -345,6 +355,40 @@ export class EventBus {
     this.appendLog = appendLog;
   }
 
+  /** E15-V3: the instance each delivered event came from (read-only; oversize events carry no providerInstanceId field). */
+  private readonly instanceByEvent = new WeakMap<object, string>();
+  /** E15-V3: events still queued when their instance was detached, with the detach's sequence number. */
+  private readonly detachedByEvent = new WeakMap<object, number>();
+  private detachCounter = 0;
+  /** E15-V3 r3: queue entries a detach stamped, by entry, and how many of each detach's are still queued (released at its last shift). */
+  private readonly detachedEntries = new WeakMap<object, number>();
+  private readonly detachedLeft = new Map<number, number>();
+  private readonly detachDrained = new Set<(seq: number) => void>();
+  /** The instance an event was published for (the object listeners receive). */
+  instanceOf(event: RuntimeEvent): string | undefined { return this.instanceByEvent.get(event); }
+  /** E15-V3: the number of detaches so far that removed an attachment. */
+  detachCount(): number { return this.detachCounter; }
+  /** E15-V3: the detach sequence that cut this event off from its fleet when it was still queued (undefined: not from a detached fleet). */
+  detachedSeq(event: RuntimeEvent): number | undefined { return this.detachedByEvent.get(event); }
+  /** E15-V3 r3: events this detach stamped that are still queued (0 once the last one has been delivered to every listener). */
+  detachedQueued(seq: number): number { return this.detachedLeft.get(seq) ?? 0; }
+  /** E15-V3 r3: called once per detach when the last event it stamped leaves the queue, after every listener ran for it. */
+  onDetachDrained(listener: (seq: number) => void): () => void {
+    this.detachDrained.add(listener);
+    return () => { this.detachDrained.delete(listener); };
+  }
+  private detachedDelivered(entry: object): void {
+    const seq = this.detachedEntries.get(entry);
+    if (seq === undefined) return;
+    this.detachedEntries.delete(entry);
+    const left = (this.detachedLeft.get(seq) ?? 1) - 1;
+    if (left > 0) { this.detachedLeft.set(seq, left); return; }
+    this.detachedLeft.delete(seq);
+    for (const listener of [...this.detachDrained]) {
+      try { listener(seq); } catch { console.error("bus: detach drained listener threw"); }
+    }
+  }
+
   private boundResolution?: (threadId: string, turnId: string) => boolean;
   /** A raw engine resolution needs an immutable dispatch binding before any consumer can use it. */
   bindRequestResolutions(bound: (threadId: string, turnId: string) => boolean): void { this.boundResolution = bound; }
@@ -363,19 +407,33 @@ export class EventBus {
         if (!accepted && !current(source)) return;
         // hard invariant borrowed from correlateRuntimeEventWithInstance:
         // an adapter may only emit events for its own driver kind
-        if (descriptorLogEvent(event).provider !== instance.driverKind) {
+        const route = descriptorLogEvent(event);
+        if (route.provider !== instance.driverKind) {
           console.error(`bus: dropped cross-driver event from ${instance.instanceId}`);
           return;
         }
-        if (instance.tracksKeyRejection !== true) observeSignIn(instance.instanceId, descriptorLogEvent(event), instance.driverKind === "claude" || instance.driverKind === "codex");
+        if (instance.tracksKeyRejection !== true) observeSignIn(instance.instanceId, route, Object.hasOwn(SIGNIN_ENGINE_LABELS, instance.driverKind));
         const charge = chargeExecutionEvent(event);
         // The ordinary schema-only wrapper keeps legacy execution correlation;
         // hostile/oversize graphs are handed off untouched and accounted once.
-        const stamped = charge.oversize ? event : Object.create(Object.getPrototypeOf(event), {
-          ...Object.getOwnPropertyDescriptors(event), providerInstanceId: { value: instance.instanceId, enumerable: true },
-        }) as RuntimeEvent;
+        const descriptors = charge.oversize ? undefined : Object.getOwnPropertyDescriptors(event) as Record<string, PropertyDescriptor>;
+        // the owner's reply, and its thinking, which streams only as deltas (the owner sees both live)
+        const field = route.type === "item.completed" && route.itemType === "assistant_text" ? "text"
+          : route.type === "content.delta" && (route.streamKind === "assistant_text" || route.streamKind === "reasoning_text") ? "delta" : undefined;
+        const old = field && descriptors?.[field];
+        if (old && typeof old.value === "string") old.value = settledOwnerReplyText(route.threadId, route.turnId, old.value, field === "delta");
+        const stamped = descriptors ? Object.create(Object.getPrototypeOf(event), {
+          ...descriptors, providerInstanceId: { value: instance.instanceId, enumerable: true },
+        }) as RuntimeEvent : event;
         chargeExecutionEvent(stamped, event);
-        this.publish(stamped, source);
+        // F11-V3: the ONE intake of a plain-name app call. A proven own-connector alias ask is filed as the equal execute call,
+        // before the decision registry, the execution fold or any reader sees it (the engine's own call is untouched).
+        // an oversize graph is handed off untouched; a rewrite that throws leaves the ask as filed (it then stops as unread)
+        const asked = charge.oversize ? stamped : (() => { try { return aliasAsk(stamped as RuntimeEvent & { type: string }); } catch { return stamped; } })();
+        if (asked !== stamped) chargeExecutionEvent(asked, event);
+        // E15-V3: the instance is recorded for every event as published, the oversize ones (handed over unstamped) and an alias rewrite included.
+        this.instanceByEvent.set(asked, instance.instanceId);
+        this.publish(asked as RuntimeEvent, source);
       };
       // cause22-E (b) (MAIN-RULING 2026-11-22T17:58:19Z, event loop): the secret scan is synchronous. A reply or delta longer
       // than LONG_TEXT is handed to the turn policy as content.delta chunks that each end at a line end, and the event loop
@@ -423,7 +481,7 @@ export class EventBus {
 
   /** The send fence allocates this before invoking any adapter. The context is
    * host-only and travels as the callback's second argument. */
-  admitNewTurn(instanceId: string, threadId: string, options?: Readonly<{ redispatch?: boolean }>): SourceContext {
+  admitNewTurn(instanceId: string, threadId: string, options?: Readonly<{ redispatch?: boolean; senderSubject?: string }>): SourceContext {
     const attachment = this.attachments.get(instanceId);
     if (!attachment) throw new Error("instance_not_attached");
     const previous = this.hostSources.get(threadId);
@@ -437,6 +495,7 @@ export class EventBus {
     const carried = options?.redispatch && earlier?.admission ? this.collector.carriedValues(earlier.admission) : undefined;
     if (previous?.admission) this.collector.cancel(previous.admission);
     const source = this.collector.source(this.collector.admitNewTurn({ instanceId, threadId, attachment }, carried));
+    if (source.admission && options?.senderSubject !== undefined) this.senders.set(source.admission, options.senderSubject);
     this.hostSources.set(threadId, source);
     return source;
   }
@@ -448,6 +507,20 @@ export class EventBus {
     if (source && this.hostSources.get(threadId) === source) this.hostSources.delete(threadId);
     // 1.0.22 cause B: a Stop ends the message; what its refused attempt masked is not carried into anything after it
     this.refusedSources.delete(threadId);
+  }
+
+  /** A delayed cancel belongs to the source present when Stop began. The thread's events already waiting behind a chunked intake
+   * when it runs (the engine sent them before its close was confirmed, e.g. the stopped helper rows) are taken in first. */
+  captureTurnCancellation(threadId: string): () => void {
+    const source = this.hostSources.get(threadId);
+    const refused = this.refusedSources.get(threadId);
+    const cancel = () => {
+      if (this.hostSources.get(threadId) === source && this.refusedSources.get(threadId) === refused) this.cancelTurn(threadId);
+    };
+    return () => {
+      const waiting = this.intakeTails.get(`t:${threadId}`);
+      if (waiting) void waiting.then(cancel); else cancel();
+    };
   }
 
   /** Host-owned terminal control for a sealed ledger. It carries no provider
@@ -491,7 +564,8 @@ export class EventBus {
     this.maskedByExecution.set(event, this.collector.masked(source));
     if (this.collector.maskedBySecret(source)) this.secretMaskedByExecution.set(event, true);
     if (this.collector.withheld(source)) this.withheldByExecution.set(event, true);
-    const maskedValues = this.collector.maskedValues(source);
+    // q1026-ownerverb F1 R2: a terminal event carries the turn's FINAL list (its admission retired inside this intake)
+    const maskedValues = event.type === "turn.completed" || event.type === "session.exited" ? this.collector.finalValues(source) : this.collector.maskedValues(source);
     if (maskedValues) this.maskedValuesByExecution.set(event, maskedValues);
     if (route.type === "item.completed" && route.itemType === "tool") checkAllHookCanon("V-ANY");
     observeTurnEvent(route);
@@ -672,6 +746,7 @@ export class EventBus {
             break;
           }
           queue.shift(); budget--;
+          this.detachedDelivered(head);
           if (head.reserved) { this.reserveCount--; this.reserveBytes -= head.bytes; }
           else {
             this.pendingCount--; this.pendingBytes -= head.bytes;
@@ -712,6 +787,19 @@ export class EventBus {
   /** Stop delivering only these instances' events; every other engine stays
    * attached (a scoped provider reload, server/index.ts reloadProviders). */
   detach(instanceIds: ReadonlySet<string>) {
+    if ([...instanceIds].some(instanceId => this.attachments.has(instanceId))) {
+      // E15-V3: the queue keeps draining after a detach, so an event queued now is still the old fleet's, and its listeners must be able to tell
+      const seq = ++this.detachCounter;
+      for (const queue of this.pendingByThread.values()) for (const entry of queue) {
+        const from = this.instanceByEvent.get(entry.event);
+        // an event an earlier detach already cut off keeps that detach's sequence: the next fleet reuses the instance id
+        if (from !== undefined && instanceIds.has(from) && this.attachments.has(from) && !this.detachedByEvent.has(entry.event)) {
+          this.detachedByEvent.set(entry.event, seq);
+          this.detachedEntries.set(entry, seq);
+          this.detachedLeft.set(seq, (this.detachedLeft.get(seq) ?? 0) + 1);
+        }
+      }
+    }
     for (const instanceId of instanceIds) {
       const attachment = this.attachments.get(instanceId);
       // Events this attachment already handed over may still wait behind a chunked reply: its admissions end after them.

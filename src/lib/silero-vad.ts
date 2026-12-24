@@ -1,7 +1,7 @@
 // Speech, not just sound: Silero VAD on the call's microphone.
 //
 // A call used to count anything loud enough as the owner talking, so a
-// TradingView alert beep stopped the bot mid-sentence. Silero VAD is a small
+// short alert beep stopped the bot mid-sentence. Silero VAD is a small
 // model (2 MB) trained to tell speech from everything else; LiveKit Agents
 // and Pipecat both run it for exactly this. The model file is Silero's
 // (github.com/snakers4/silero-vad, MIT). How it is run follows Pipecat's

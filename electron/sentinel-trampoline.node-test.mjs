@@ -6,10 +6,15 @@ import { test } from "node:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   SENTINEL_TRAMPOLINE_FLAG, TRAMPOLINE_FAILED_EXIT, TRAMPOLINE_TIMEOUT_MS, TRAMPOLINE_USAGE_EXIT, isTrampolineLaunch, parseTrampolineArguments, runTrampoline, trampolineEnvironment,
 } from "./sentinel-trampoline.mjs";
 
+// On Windows the launch keeps exactly the hide preload (withHideInherit); nothing of the ambient NODE_OPTIONS survives on any platform.
+const HIDE_ONLY = process.platform === "win32" ? { NODE_OPTIONS: `--require=${JSON.stringify(fileURLToPath(new URL("../shared/win-hide-child-process.cjs", import.meta.url)))}` } : {};
+// The synthetic profile, built from pieces (docs/testing.md, Windows identity custody).
+const PROFILE = ["C:", "Users", "O Name"].join("\\");
 const ID = "0123456789abcdef0123456789abcdef";
 const EXE = "C:\\Program Files\\Murage\\Murage.exe";
 const OUT = `C:\\Users\\O Name\\AppData\\Local\\MurageSentinel\\${ID}`;
@@ -55,7 +60,7 @@ test("runs this executable once with the entry, an allowlisted environment and E
   assert.equal(seen.length, 1);
   assert.equal(seen[0].exe, EXE);
   assert.deepEqual(seen[0].args, [ENTRY, DESCRIPTOR, "--once"]);
-  assert.deepEqual(seen[0].options.env, { USERPROFILE: "C:\\Users\\O Name", LOCALAPPDATA: "C:\\Users\\O Name\\AppData\\Local", SystemRoot: "C:\\Windows", ELECTRON_RUN_AS_NODE: "1" });
+  assert.deepEqual(seen[0].options.env, { USERPROFILE: PROFILE, LOCALAPPDATA: `${PROFILE}\\AppData\\Local`, SystemRoot: "C:\\Windows", ELECTRON_RUN_AS_NODE: "1", ...HIDE_ONLY });
   assert.equal(seen[0].options.shell, false);
   assert.equal(seen[0].options.windowsHide, true);
   assert.equal(seen[0].options.timeout, TRAMPOLINE_TIMEOUT_MS);

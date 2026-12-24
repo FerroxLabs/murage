@@ -62,8 +62,9 @@ async function proxy(mode: string, role = "") {
       const frame = typeof value === "string" ? value : JSON.stringify(value);
       return release.release(JSON.parse(frame).id ?? null, { frame, refs: [], descriptor });
     },
-    proxyFetch: async (_role: string, ...args: Parameters<typeof globalThis.fetch>) => {
-      const awaited = await globalThis.fetch(...args);
+    // Only the fetch arguments go on: the fourth proxyFetch parameter is its own retry option (d2fix2), never a fetch argument.
+    proxyFetch: async (_role: string, input: Parameters<typeof globalThis.fetch>[0], init?: Parameters<typeof globalThis.fetch>[1]) => {
+      const awaited = await globalThis.fetch(input, init);
       try { return withUpstreamOwner({ budgets: [fixture.budget], refuse: () => release.transportLost() }, () => accountedResponse(awaited)); }
       catch (error) { release.transportLost(); throw error; }
     },

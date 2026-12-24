@@ -6,16 +6,22 @@
 // and only when it answers the token the last launch recorded. A recorded pid
 // on its own never gets anything killed: pids are reused.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { SIDECAR_PID_FILE, forgetSidecar, listeningPid, procListeningPids, recordSidecar, safeStorageSeal, stopStaleSidecar } from "./companion-stale.mjs";
+import * as stale from "./companion-stale.mjs";
+const {
+  SIDECAR_PID_FILE, SIDECAR_RUNS_DIR, forgetSidecar, listeningPid, processStartMark, procListeningPids, reconcileOrphanSidecars, recordSidecar,
+  safeStorageSeal, stopStaleSidecar,
+} = stale;
 
 const TOKEN = "k".repeat(43);
 const OTHER_TOKEN = "z".repeat(43);
+const RUN_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const RUN_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const dirs = [];
 const children = [];
 afterEach(() => {
@@ -89,7 +95,7 @@ describe("a sidecar a crashed desktop left behind", () => {
     const dir = tempDir();
     const port = await freePort();
     const ours = await sidecarStandIn(port, TOKEN);
-    expect(await recordSidecar(dir, { pid: ours.pid, recoveryToken: TOKEN }, SEAL)).toBe("recorded");
+    await record(dir, ours.pid);
     const exited = new Promise((resolve) => ours.once("exit", resolve));
     const outcome = await stopStaleSidecar({ dir, controlPort: port, seal: SEAL, kill: () => { throw new Error("must not kill"); } });
     expect(outcome).toBe("stopped-itself");
@@ -102,7 +108,7 @@ describe("a sidecar a crashed desktop left behind", () => {
     const dir = tempDir();
     const port = await freePort();
     const ours = await sidecarStandIn(port, TOKEN, { stubborn: true });
-    expect(await recordSidecar(dir, { pid: ours.pid, recoveryToken: TOKEN }, SEAL)).toBe("recorded");
+    await record(dir, ours.pid);
     const exited = new Promise((resolve) => ours.once("exit", resolve));
     // The real OS lookup, not a mock.
     const outcome = await stopStaleSidecar({ dir, controlPort: port, seal: SEAL });
@@ -178,21 +184,29 @@ describe("a sidecar a crashed desktop left behind", () => {
     expect(signals).toEqual([[5555, "SIGTERM"], [5555, "SIGKILL"]]);
   });
 
-  it("records the pid and token encrypted and owner-only, and a clean exit forgets only its own", async () => {
+  it("records each run encrypted and owner-only in its own file, with a courtesy legacy copy, and a clean exit forgets only its own run", async () => {
     const dir = tempDir();
-    expect(await recordSidecar(dir, { pid: 5150, recoveryToken: TOKEN }, SEAL)).toBe("recorded");
-    const file = path.join(dir, SIDECAR_PID_FILE);
-    const bytes = readFileSync(file);
+    expect(await recordSidecar(dir, { pid: 5150, recoveryToken: TOKEN, runId: RUN_A, startMark: "abc-1:42" }, SEAL)).toBe("recorded");
+    expect(await recordSidecar(dir, { pid: 5151, recoveryToken: OTHER_TOKEN, runId: RUN_B }, SEAL)).toBe("recorded");
+    const own = path.join(dir, SIDECAR_RUNS_DIR, `${RUN_A}.bin`);
+    const bytes = readFileSync(own);
     expect(bytes.toString()).not.toContain(TOKEN);
     expect(bytes.toString()).not.toContain("5150");
-    expect(JSON.parse(await SEAL.decrypt(bytes))).toEqual({ pid: 5150, recoveryToken: TOKEN });
-    if (process.platform !== "win32") expect(statSync(file).mode & 0o077).toBe(0);
-    await forgetSidecar(dir, 9999, SEAL);
-    expect(existsSync(file)).toBe(true);
-    await forgetSidecar(dir, 5150, SEAL);
-    expect(existsSync(file)).toBe(false);
-    expect(await recordSidecar(dir, { pid: 5150, recoveryToken: "short" }, SEAL)).toBe("unsealed");
-    expect(existsSync(file)).toBe(false);
+    expect(JSON.parse(await SEAL.decrypt(bytes))).toEqual({ pid: 5150, startMark: "abc-1:42", runId: RUN_A, recoveryToken: TOKEN });
+    // the legacy file a 1.0.25 build reads names the latest run, in its old shape
+    const legacy = path.join(dir, SIDECAR_PID_FILE);
+    expect(JSON.parse(await SEAL.decrypt(readFileSync(legacy)))).toEqual({ pid: 5151, recoveryToken: OTHER_TOKEN });
+    if (process.platform !== "win32") {
+      expect(statSync(own).mode & 0o077).toBe(0);
+      expect(statSync(legacy).mode & 0o077).toBe(0);
+    }
+    await forgetSidecar(dir, RUN_A);
+    expect(existsSync(own)).toBe(false);
+    expect(existsSync(path.join(dir, SIDECAR_RUNS_DIR, `${RUN_B}.bin`))).toBe(true);
+    expect(readdirSync(path.join(dir, SIDECAR_RUNS_DIR))).toEqual([`${RUN_B}.bin`]);
+    expect(await recordSidecar(dir, { pid: 5150, recoveryToken: "short", runId: RUN_A }, SEAL)).toBe("unsealed");
+    expect(await recordSidecar(dir, { pid: 5150, recoveryToken: TOKEN, runId: "../escape" }, SEAL)).toBe("unsealed");
+    expect(existsSync(own)).toBe(false);
   });
 
   it("without the credential store: no token on disk, no recovery, nothing killed", async () => {
@@ -201,8 +215,9 @@ describe("a sidecar a crashed desktop left behind", () => {
     for (const seal of [NO_SEAL, null, undefined]) {
       // an older record is removed rather than left readable
       writeFileSync(file, "left over");
-      expect(await recordSidecar(dir, { pid: 5150, recoveryToken: TOKEN }, seal)).toBe("unsealed");
+      expect(await recordSidecar(dir, { pid: 5150, recoveryToken: TOKEN, runId: RUN_A }, seal)).toBe("unsealed");
       expect(existsSync(file)).toBe(false);
+      expect(existsSync(path.join(dir, SIDECAR_RUNS_DIR))).toBe(false);
       await record(dir, 4242);
       expect(await stopStaleSidecar({
         dir, controlPort: 1, seal,
@@ -291,4 +306,224 @@ describe("the port owner lookup", () => {
     expect(await listeningPid(8811, "darwin", async () => "321\n")).toBe(321);
     expect(await listeningPid(8811, "linux", async (command) => command === "ss" ? "LISTEN 0 511 127.0.0.1:8811 0.0.0.0:* users:((\"node\",pid=999,fd=21))" : "")).toBe(999);
   });
+});
+
+/** A stand-in whose /state stalls until `release()` writes to its stdin, the way a
+ * sidecar stuck in a slow write does; after that it answers like control.ts. */
+async function stallingStandIn(port, token) {
+  const script = `
+    const token = ${JSON.stringify(token)};
+    let released = false;
+    const waiting = [];
+    process.stdin.on("data", () => { released = true; for (const go of waiting.splice(0)) go(); });
+    require("node:http").createServer((q, s) => {
+      const ok = q.headers["x-murage-recovery-token"] === token;
+      const send = (status, body) => { s.writeHead(status, { "content-type": "application/json" }); s.end(JSON.stringify(body)); };
+      const answer = () => {
+        if (ok && q.method === "GET" && q.url === "/state") return send(200, { pid: process.pid });
+        if (ok && q.method === "POST" && q.url === "/recovery/stop") { send(202, { stopping: true }); setTimeout(() => process.exit(0), 50); return; }
+        send(403, { error: "forbidden" });
+      };
+      if (released) answer(); else waiting.push(answer);
+    }).listen(${port}, "127.0.0.1", () => process.stdout.write("up\\n"));`;
+  const child = spawn(process.execPath, ["-e", script], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+  children.push(child);
+  await new Promise((resolve, reject) => {
+    child.stdout.once("data", resolve);
+    child.once("exit", () => reject(new Error("stand-in exited early")));
+  });
+  child.release = () => child.stdin.write("go\n");
+  return child;
+}
+
+const answers = (port) => fetch(`http://127.0.0.1:${port}/state`, { headers: { "x-murage-recovery-token": TOKEN }, signal: AbortSignal.timeout(2_000) })
+  .then((res) => res.status === 200, () => false);
+const runRecord = (dir, runId) => path.join(dir, SIDECAR_RUNS_DIR, `${runId}.bin`);
+
+describe("arbiter imgA: per-run sidecar records survive rollback and late cleanup, and only exact exit clears them", () => {
+  it("F2: a rolled-back build deleting the legacy file loses nothing; the per-run record stays until the orphan's exact exit", async () => {
+    const dir = tempDir();
+    const port = await freePort();
+    // crash before withdrawal: the orphan is up and recorded, and its probe stalls
+    const orphan = await stallingStandIn(port, TOKEN);
+    expect(await recordSidecar(dir, { pid: orphan.pid, recoveryToken: TOKEN, runId: RUN_A, startMark: processStartMark(orphan.pid) }, SEAL)).toBe("recorded");
+    // the unmodified 1.0.25 algorithm on its legacy file: no answer, so it drops it
+    expect(await stopStaleSidecar({ dir, controlPort: port, seal: SEAL, kill: () => { throw new Error("must not kill"); } })).toBe("not-ours");
+    expect(existsSync(path.join(dir, SIDECAR_PID_FILE))).toBe(false);
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(true);
+    // the revised build while the probe still stalls: unresolved, kept, nothing killed
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL, kill: () => { throw new Error("must not kill"); } }))
+      .toEqual({ resolved: 0, unresolved: 1 });
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(true);
+    expect(alive(orphan.pid)).toBe(true);
+    // release the orphan and reopen with the revised build
+    orphan.release();
+    const exited = new Promise((resolve) => orphan.once("exit", resolve));
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL })).toEqual({ resolved: 1, unresolved: 0 });
+    await exited;
+    expect(alive(orphan.pid)).toBe(false);
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(false);
+    expect(await answers(port)).toBe(false);
+  }, 30_000);
+
+  for (const order of ["issued before the successor records", "issued after the successor records"]) {
+    it(`F3: a late cleanup of the old run (${order}) never erases the successor's record; restart stops the successor by its exact pid`, async () => {
+      const dir = tempDir();
+      const port = await freePort();
+      let releaseDecrypt;
+      const held = new Promise((resolve) => { releaseDecrypt = resolve; });
+      const holdingSeal = { ...SEAL, decrypt: async (bytes) => { await held; return SEAL.decrypt(bytes); } };
+      // the old run exited; its cleanup is late, with any decrypt held
+      expect(await recordSidecar(dir, { pid: 4242, recoveryToken: OTHER_TOKEN, runId: RUN_A }, holdingSeal)).toBe("recorded");
+      let lateForget = order.includes("before") ? forgetSidecar(dir, RUN_A) : null;
+      // the successor starts, is recorded and publishes
+      const successor = await sidecarStandIn(port, TOKEN);
+      expect(await recordSidecar(dir, { pid: successor.pid, recoveryToken: TOKEN, runId: RUN_B, startMark: processStartMark(successor.pid) }, holdingSeal)).toBe("recorded");
+      lateForget ??= forgetSidecar(dir, RUN_A);
+      releaseDecrypt();
+      await lateForget;
+      // main crashes; the successor's record is still there
+      expect(existsSync(runRecord(dir, RUN_B))).toBe(true);
+      expect(existsSync(runRecord(dir, RUN_A))).toBe(false);
+      // restart with remembered access off: the boot reconciliation alone stops it, by exact pid
+      const exited = new Promise((resolve) => successor.once("exit", resolve));
+      const kills = [];
+      expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL, kill: (pid, signal) => kills.push([pid, signal]) }))
+        .toEqual({ resolved: 1, unresolved: 0 });
+      await exited;
+      expect(kills).toEqual([]);
+      expect(existsSync(runRecord(dir, RUN_B))).toBe(false);
+      expect(await answers(port)).toBe(false);
+    }, 30_000);
+  }
+
+  it("keeps a record whose process survives: stop accepted but not taken, kill refused, unreadable record or no store", async () => {
+    const dir = tempDir();
+    const port = await freePort();
+    const stubborn = await sidecarStandIn(port, TOKEN, { stubborn: true });
+    expect(await recordSidecar(dir, { pid: stubborn.pid, recoveryToken: TOKEN, runId: RUN_A, startMark: processStartMark(stubborn.pid) }, SEAL)).toBe("recorded");
+    const signals = [];
+    // agrees to stop, stays, and the kill does not take
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL, sleep: async () => {}, kill: (pid, signal) => signals.push([pid, signal]) }))
+      .toEqual({ resolved: 0, unresolved: 1 });
+    expect(signals).toEqual([[stubborn.pid, "SIGTERM"], [stubborn.pid, "SIGKILL"]]);
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(true);
+    // the OS names someone else on the port: nothing is killed, the record stays
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL, sleep: async () => {}, portOwner: async () => 777, kill: () => { throw new Error("must not kill"); } }))
+      .toEqual({ resolved: 0, unresolved: 1 });
+    // no credential store, or a record it cannot open: kept, never probed
+    for (const seal of [NO_SEAL, { ...SEAL, decrypt: async () => { throw new Error("locked"); } }]) {
+      expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal, probe: async () => { throw new Error("must not probe"); } }))
+        .toEqual({ resolved: 0, unresolved: 1 });
+      expect(existsSync(runRecord(dir, RUN_A))).toBe(true);
+    }
+    // this launch's own live run is never an orphan
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL, exclude: new Set([RUN_A]), probe: async () => { throw new Error("must not probe"); } }))
+      .toEqual({ resolved: 0, unresolved: 0 });
+    // the real OS lookup names the stand-in, so the real kill takes
+    const exited = new Promise((resolve) => stubborn.once("exit", resolve));
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL })).toEqual({ resolved: 1, unresolved: 0 });
+    await exited;
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(false);
+  }, 30_000);
+
+  it("checks the process generation after the listening PID lookup before signaling", async () => {
+    const dir = tempDir(), port = await freePort();
+    const orphan = await sidecarStandIn(port, TOKEN, { stubborn: true });
+    const originalMark = "00ab-cd:1";
+    await recordSidecar(dir, { pid: orphan.pid, recoveryToken: TOKEN, runId: RUN_A, startMark: originalMark }, SEAL);
+    let mark = originalMark;
+    const signals = [];
+    const result = await (reconcileOrphanSidecars ?? stopStaleSidecar)({
+      dir, controlPort: port, seal: SEAL,
+      sleep: async () => {},
+      startMarkOf: () => mark,
+      portOwner: async () => { mark = "00ab-cd:2"; return orphan.pid; },
+      kill: (pid, signal) => signals.push([pid, signal]),
+    });
+    expect(signals).toEqual([]);
+    expect(result).toEqual({ resolved: 1, unresolved: 0 });
+    expect(alive(orphan.pid)).toBe(true);
+  });
+
+  it("clears a record only on exact exit: a dead pid, or a pid that now belongs to a process with another start mark", async () => {
+    const dir = tempDir();
+    const recycled = stranger();
+    await recordSidecar(dir, { pid: recycled.pid, recoveryToken: TOKEN, runId: RUN_A, startMark: "00ab-cd:1" }, SEAL);
+    await recordSidecar(dir, { pid: recycled.pid, recoveryToken: TOKEN, runId: RUN_B, startMark: null }, SEAL);
+    const quiet = { probe: async () => null, kill: () => { throw new Error("must not kill"); } };
+    // RUN_A's start mark differs from the live process's: the recorded process is gone. RUN_B has no mark: kept.
+    expect(await reconcileOrphanSidecars({ dir, controlPort: 1, seal: SEAL, startMarkOf: () => "00ab-cd:2", ...quiet })).toEqual({ resolved: 1, unresolved: 1 });
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(false);
+    expect(existsSync(runRecord(dir, RUN_B))).toBe(true);
+    expect(alive(recycled.pid)).toBe(true);
+    expect(await reconcileOrphanSidecars({ dir, controlPort: 1, seal: SEAL, isAlive: () => false, ...quiet })).toEqual({ resolved: 1, unresolved: 0 });
+    expect(readdirSync(path.join(dir, SIDECAR_RUNS_DIR))).toEqual([]);
+    if (process.platform === "linux") expect(processStartMark(recycled.pid)).toMatch(/^[0-9a-f-]+:\d+$/);
+  });
+
+  it("an orphan only a pre-upgrade build recorded (legacy file alone) is stopped too, and its file goes only on exit", async () => {
+    const dir = tempDir();
+    const port = await freePort();
+    const orphan = await stallingStandIn(port, TOKEN);
+    await record(dir, orphan.pid);
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL })).toEqual({ resolved: 0, unresolved: 1 });
+    expect(existsSync(path.join(dir, SIDECAR_PID_FILE))).toBe(true);
+    orphan.release();
+    const exited = new Promise((resolve) => orphan.once("exit", resolve));
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL })).toEqual({ resolved: 1, unresolved: 0 });
+    await exited;
+    expect(existsSync(path.join(dir, SIDECAR_PID_FILE))).toBe(false);
+  }, 30_000);
+});
+
+describe("arbiter imgA F4: the boot reconciles before any early-return route, and every start joins it", () => {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const companion = readFileSync(new URL("./companion.mjs", import.meta.url), "utf8");
+  it("main starts the stop-only reconciliation right after taking the data owner, before the backup, update-wait and recovery returns", () => {
+    const owner = main.indexOf("if (app.isPackaged) acquireDesktopDataOwner();");
+    const reconcile = main.indexOf("void reconcileCompanionOrphans({ sidecarSeal: safeStorageSeal(safeStorage), log: slog });");
+    expect(owner).toBeGreaterThan(0);
+    expect(reconcile).toBeGreaterThan(owner);
+    // no early return between the data owner and the reconciliation
+    expect(main.slice(owner, reconcile)).not.toMatch(/return;/);
+    for (const route of [
+      'if(backupDispatch.blocked){showDesktopRecovery("BACKUP_REQUESTED");return;}',
+      'if(backupDispatch.route==="offline"){',
+      "const upgrade=backupScheduleHost?.pendingUpgrade();",
+      'if (app.isPackaged && backupDispatch.route==="recovery") {',
+      "secureCredentials = await loadSecureCredentials();",
+    ]) {
+      expect(main.indexOf(route), route).toBeGreaterThan(reconcile);
+    }
+    // not awaited: a recovery route never waits for it
+    expect(main).not.toMatch(/await reconcileCompanionOrphans/);
+  });
+
+  it("a companion start joins the boot reconciliation and records its run before the sidecar gets any secret", () => {
+    const start = companion.slice(companion.indexOf("async function start("));
+    const join = start.indexOf("await bootReconciliation;");
+    const fork = start.indexOf("utilityProcess.fork(");
+    expect(join).toBeGreaterThan(0);
+    expect(join).toBeLessThan(fork);
+    const recorded = start.indexOf("await recorded;");
+    expect(recorded).toBeGreaterThan(fork);
+    expect(recorded).toBeLessThan(start.indexOf('sendLaunchSecretParent(child, "MURAGE_COMPANION_RECOVERY_TOKEN"'));
+    expect(recorded).toBeLessThan(start.indexOf('sendLaunchSecretParent(child, "MURAGE_COMPANION_CONTROL_TOKEN"'));
+    expect(companion).toMatch(/forgetSidecar\(sidecarDir, runId\)/);
+    expect(companion).not.toMatch(/stopStaleSidecar/);
+  });
+
+  it("an advertising orphan from a crash is gone after the boot pass alone, with no start", async () => {
+    const dir = tempDir();
+    const port = await freePort();
+    const orphan = await sidecarStandIn(port, TOKEN);
+    await recordSidecar(dir, { pid: orphan.pid, recoveryToken: TOKEN, runId: RUN_A, startMark: processStartMark(orphan.pid) }, SEAL);
+    expect(await answers(port)).toBe(true);
+    const exited = new Promise((resolve) => orphan.once("exit", resolve));
+    expect(await reconcileOrphanSidecars({ dir, controlPort: port, seal: SEAL })).toEqual({ resolved: 1, unresolved: 0 });
+    await exited;
+    expect(await answers(port)).toBe(false);
+    expect(existsSync(runRecord(dir, RUN_A))).toBe(false);
+  }, 30_000);
 });

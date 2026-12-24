@@ -8,9 +8,11 @@
 import { mkdirSync } from "node:fs";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { closeDatabase, database, memoryHoldCode } from "../database.ts";
+import { closeDatabase, database, memoryHoldCode, transaction } from "../database.ts";
 import { enterReadOnly } from "../read-only-start.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { beginIntegrityPass, markIntegrityPassProven, readIntegrityPass } from "./integrity-state.ts";
+import { openBulkRevoke } from "./revoke-commit.ts";
 import { memoVersion, onWake, probeWakes, resetWakeForTest, wakeInstalled, wakeStats, watchMemo } from "./wake.ts";
 
 const turns = async (count = 6) => { for (let i = 0; i < count; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
@@ -21,7 +23,13 @@ it("a process that turns read-only after the open: the bus goes quiet (no drain,
   const db = database();
   expect(wakeInstalled(db)).toBe(true);
   const runs: string[] = []; onWake("window", () => { runs.push("window"); });
-  db.exec("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('thread-a',1,1)"); // work that exists on disk
+  transaction(tx => {
+    beginIntegrityPass(tx);
+    markIntegrityPassProven(tx);
+    // A seeding bulk's window survives a reopen without owing an older-revoke settle.
+    const revokeId = openBulkRevoke(tx, "upgrade-receipts", false);
+    tx.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('thread-a',1,?)").run(revokeId);
+  });
   await turns();
   expect(runs).toEqual(["window"]); runs.length = 0;
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -54,6 +62,7 @@ it("a read-only start installs nothing (no TEMP object, no function, no probe) a
   expect(Number(db.prepare("SELECT count(*) AS n FROM memory_deny_pending").get()!.n)).toBe(1);
   expect(memoVersion("read_only_witness")).not.toBe(memoVersion("read_only_witness"));
   expect(memoryHoldCode()).toBeNull();
+  expect(readIntegrityPass(db)?.result).toBe("passed");
   await turns();
   expect(wakeStats().drains).toBe(after.drains);
 });

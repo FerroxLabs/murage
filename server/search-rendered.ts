@@ -1,7 +1,7 @@
 import type { Message } from "./store.ts";
 import { folderPromptShowing } from "../shared/mac-folder-prompt.ts";
 import { hostStoppedReason, isStoppedMidDesktopAction } from "../shared/host-stop.ts";
-import { folderTrustNotice } from "../shared/folder-trust.ts";
+import { FOLDER_TRUST_PROCESS_NAME, folderTrustNotice } from "../shared/folder-trust.ts";
 import { browserUnavailableReason } from "../shared/browser-unavailable.ts";
 import { imagesLeftOutCount } from "../shared/images-left-out.ts";
 import { imagesNotSent } from "../shared/turn-image-note.ts";
@@ -15,7 +15,7 @@ import { TURN_STOPPED_NOTE } from "./turn-outcome.ts";
 export function searchRowRendered(message: Message, showTools: boolean, now = Date.now()): boolean {
   if (message.kind !== "activity") return true;
   const tool = message.tool;
-  if (!tool) return false;
+  if (!tool || tool.name === FOLDER_TRUST_PROCESS_NAME) return false;
   if (message.folderPrompt) return folderPromptShowing(message, now);
   if (showTools) return true;
   const name = tool.name;

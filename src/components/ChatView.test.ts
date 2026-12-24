@@ -256,11 +256,12 @@ describe("the chat header answers to its container, not the window", () => {
     expect(header).not.toContain("@container");
     // What changes the chips' width without changing the header's box —
     // a task switch, a model change — restarts the ladder through the key.
-    expect(header).toMatch(/const contentKey = \[[\s\S]*task\?\.title[\s\S]*bot\.modelSelection\.model[\s\S]*\]\.join/);
+    // TEACH-ENTRY D1: the key is built by chatHeaderContentKey (which adds the Teach term); the same inputs ride it.
+    expect(header).toMatch(/const contentKey = chatHeaderContentKey\(\[[\s\S]*task\?\.title[\s\S]*bot\.modelSelection\.model[\s\S]*\], teachAvailable\)/);
   });
 
   it("keeps identity, Stop, the task/model context and the call button at every width", () => {
-    for (const fixed of ["<TaskPicker bot={bot} />", "<CallButton bot={bot} />", "<BotAvatar", "<RenameTitle"]) {
+    for (const fixed of ["<TaskPicker bot={bot} dock />", "<CallButton bot={bot} />", "<BotAvatar", "<RenameTitle"]) {
       expect(header).toContain(fixed);
     }
     // None of the four is wrapped in an `inHeader(...)` gate.
@@ -343,8 +344,8 @@ describe("the running turn's live detail", () => {
     // when answer text streams or a tool starts, and carries the elapsed time
     // while the model is still thinking.
     expect(liveTail).toMatch(/\{bot\.busy && reasoning \? \(\s*<LiveThinking key=\{bot\.threadId\} text=\{reasoning\} answering=\{!modelStillThinking\(activityLabel, Boolean\(streaming\)\)\} since=\{busySince\} \/>/);
-    // and the working line leaves "Thinking" to the row, then says Answering
-    expect(chat).toMatch(/label=\{turnStatusLabel\(activityLabel, \{ answering: Boolean\(streaming\), thinkingRow: Boolean\(bot\.busy && reasoning\) \}\)\}/);
+    // and the working line leaves "Thinking" to the row, then says Answering (GH02: a turn held on a card says Waiting for you)
+    expect(chat).toMatch(/label=\{waitingOnYou \? queueStatusWords\("waiting"\) : turnStatusLabel\(activityLabel, \{ answering: Boolean\(streaming\), thinkingRow: Boolean\(bot\.busy && reasoning\) \}\)\}/);
     // not behind Settings → Tool calls, and not opened by default
     expect(liveTail).not.toMatch(/showToolCalls|showThinking|defaultOpen/);
   });
@@ -355,14 +356,14 @@ describe("the reply is shown as it streams", () => {
     expect(chat).toContain("const liveReply = useStreamPaint(streamPaintText(streaming, { busy: Boolean(bot.busy) }));");
     expect(chat).toMatch(/liveReply \? \(\s*<LiveReplyBubble text=\{liveReply\}/);
     expect(chat).toContain('answering={popping !== null || liveReply !== ""}');
-    expect(chat).toContain('waiting || popping !== null || liveReply !== ""');
+    expect(chat).toContain('waiting || waitingOnYou || popping !== null || liveReply !== ""');
     const bubble = read("./LiveReplyBubble.tsx");
     expect(bubble).toContain("<ChatMarkdown text={text} streaming");
   });
 
   it("does not pop the reply in a second time and keeps following the end", () => {
     expect(chat).toMatch(/if \(liveReply\) wasWaiting\.current = false;/);
-    expect(chat).toContain("[transcriptKey, messages.length, streaming, liveReply, reasoning, plan, bot.busy, composerDock.pad, keyboardInsetPx]");
+    expect(chat).toContain("[transcriptKey, messages.length, newestId, newestIsSetupCard, streaming, liveReply, reasoning, plan, bot.busy, composerDock.pad, keyboardInsetPx]");
   });
 });
 

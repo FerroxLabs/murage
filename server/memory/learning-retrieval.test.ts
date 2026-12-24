@@ -32,19 +32,25 @@ function access() {
   const token = registry.mint({ botId: "bot", threadId: "thread", generation, depth: 0, kind: "memory", skillAuthoring: false });
   return memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
 }
-/** Publish every pending capture the way the worker does, refreshing the thread checkpoint. */
+/** The thread checkpoints still owed, oldest first (the durable markers worker-controller.ts recoverCheckpoints walks). */
+const owed = () => database().prepare("SELECT id FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='checkpoint-pending' ORDER BY rowid").all().map(row => String(row.id).slice("checkpoint-debt:".length));
+/** Publish every pending capture the way the worker does, refreshing the thread checkpoint, then roll the checkpoints still owed the way its
+ * controller does: a tool outcome and a turn's settlement are written complete and only owe the roll (capture.ts, memory v2 mem-f6). */
 function drain() {
   const jobs = new Map<string, string>();
   for (let work = claimMemoryJob("fixture"); work; work = claimMemoryJob("fixture")) {
     publishMemoryWork(work, "fixture", captureWork(work)); refreshMemoryCheckpoint(work.id);
     jobs.set(String(database().prepare("SELECT source_id FROM memory_jobs WHERE id=?").get(work.id)!.source_id), work.id);
   }
+  for (const jobId of owed()) if (owed().includes(jobId)) refreshMemoryCheckpoint(jobId);
+  expect(owed()).toEqual([]);
   return jobs;
 }
+const completedJob = (sourceId: string) => database().prepare("SELECT id FROM memory_jobs WHERE source_id=? AND stage='capture' AND status='complete'").get(sourceId)?.id;
 function capture(id: string, text: string, speaker = "owner", outcome = "recorded", turnId?: string) {
   captureSource(database(), { id, threadId: "thread", origin:{kind:"attended"},kind: "text", speaker, outcome, text, ...(turnId ? { turnId } : {}),
     ...(speaker === "tool" ? { action: { label: "fixture", reportedOutcome: outcome as "completed" | "failed", verification: "tool-reported" as const } } : {}) });
-  const job = drain().get(id); expect(job).toBeTruthy(); return job!;
+  drain(); const job = completedJob(id); expect(job).toBeTruthy(); return String(job);
 }
 const signal = () => new AbortController().signal;
 const extract = (quote: string, claimType: string, text = quote): TextOnlyExtractor => async () => JSON.stringify([{ text, quote, claimType, startByte: 0, endByte: Buffer.byteLength(quote) }]);
@@ -126,6 +132,26 @@ it("marks a turn interrupted by restart as unsettled so its assistant claim leav
   expect(database().prepare("SELECT outcome FROM memory_sources WHERE id='turn:thread:turn-2'").get()?.outcome).toBe("interrupted");
   for (const hit of await recall("emailed supplier")) expect(hit.text).not.toContain(claim);
   expect(await bundleText("emailed supplier")).not.toContain(claim);
+});
+
+it("never lets a running turn's assistant claim into current recall, and keeps it out when a restart interrupts the turn, before any roll", async () => {
+  const claim = "I have already emailed the supplier.", ask = "Please email the supplier about the invoice.";
+  const absent = async () => {
+    for (const hit of await recall("emailed supplier")) expect(hit.text).not.toContain(claim);
+    expect(await bundleText("emailed supplier")).not.toContain(claim);
+  };
+  // the order the server writes them in: the turn is recorded as working when it starts, its reply is captured after
+  recordMemorySettlement("thread", "turn-3", "working");
+  capture("owner-ask", ask, "owner", "recorded", "turn-3");
+  capture("assistant-running", claim, "assistant", "recorded", "turn-3");
+  expect((await recall("email supplier invoice")).some(hit => hit.text.includes(ask))).toBe(true);
+  await absent();
+  closeDatabase();
+  reconcileInterruptedMemoryTurns();
+  // settled, its checkpoint roll still owed: nothing the bot can recall names the claim in between either
+  expect(owed()).toHaveLength(1); await absent();
+  drain(); await absent();
+  expect((await recall("email supplier invoice")).some(hit => hit.text.includes(ask))).toBe(true);
 });
 
 it("completes deferred distillation after restart exactly once", async () => {

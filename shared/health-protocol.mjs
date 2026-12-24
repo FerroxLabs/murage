@@ -119,6 +119,11 @@ export const EXTRACTION_OUTCOMES = closed("admitted", "complete", "unusable", "c
 export const BACKUP_PHASES = closed("off", "idle", "due", "capturing", "verifying", "waiting-owner", "failed");
 export const BACKUP_RESULTS = closed("verified", "failed", "waiting", "off");
 export const BACKUP_FAILURE_CODES = closed("capture-failed", "verification-failed", "destination-unavailable", "key-unavailable", "source-changed", "unclassified-component", "deadline-passed", "disk-full", "permission-denied", "binding-changed");
+/** The idle bar (bytes/min), the one definition: what the watchdog judges an idle minute against, what idle admission may write,
+ *  and the Sentinel S02 idle limit. Lives in this leaf because the Sentinel bundle may inline only server/sentinel and this contract
+ *  (scripts/sentinel-bundle-check.mjs). server/admission-shared.ts checkpointLedger keeps a self-contained copy (the WM worker
+ *  evaluates its source), pinned by a test. MAIN-RULING 2026-11-30T20:14:18Z q1024-catchup: 4 MiB, was 1 MiB. */
+export const IO_BUDGET_IDLE_BYTES_PER_MINUTE = 4 * MiB;
 export const IO_SOURCE_CLASSES = closed("messages-db", "memory", "memory-index-db", "skill-index-db", "connected-app-ledger-db", "engine-history", "backup-work");
 export const HOLDER_STATES = closed("held", "clear", "unknown");
 export const OBLIGATION_CODES = closed("deletion", "engine-history", "memory-revocation");

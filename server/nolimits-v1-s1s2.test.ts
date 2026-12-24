@@ -145,30 +145,40 @@ describe("S1 4.1: INTERP narrowed to inline code (U15)", () => {
   });
 });
 
-describe("S2 A3: the call that brings content in is judged clean, once", () => {
+describe("S2 A3: the call that brings content in is judged clean, by its engine call id", () => {
   it("U10b: Claude `curl` runs (its own mark is read without it), the next call cards", () => {
     wire();
-    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-curl", input: { command: "curl https://x -o p.html" } }, "/w");
-    expect(outsideContextFields("t1", "/w", { key: "k-curl" }).outsideRead).toBeNull();
-    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-test", input: { command: "npm test" } }, "/w");
-    expect(outsideContextFields("t1", "/w", { key: "k-test" }).outsideRead).toEqual(["network command"]);
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-curl", callId: "id-curl", input: { command: "curl https://x -o p.html" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "id-curl" }).outsideRead).toBeNull();
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-test", callId: "id-test", input: { command: "npm test" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "id-test" }).outsideRead).toEqual(["network command"]);
   });
-  it("U10d: the exemption is one-shot; an ambiguous key reads marked; no key reads marked", () => {
+  // askcardpay3 arbiter (MAIN-RULING q1025-askcardport UNHOLD 2026-12-06T00:47Z): the one-shot is gone, so the same call reads
+  // the same answer on every read (ask, engine edge, re-decide); a byte-identical second call has its own id and voids it.
+  it("U10d: every read of the call is clean; a byte-identical second call voids it; an ambiguous key, no id or the content key reads marked", () => {
     wire();
-    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-i", input: { command: "npm install left-pad" } }, "/w");
-    expect(outsideContextFields("t1", "/w", { key: "k-i" }).outsideRead).toBeNull();
-    expect(outsideContextFields("t1", "/w", { key: "k-i" }).outsideRead).toEqual(["package install"]);
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-i", callId: "id-i1", input: { command: "npm install left-pad" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "id-i1" }).outsideRead).toBeNull();
+    expect(outsideContextFields("t1", "/w", { id: "id-i1" }).outsideRead).toBeNull();
+    expect(outsideContextFields("t1", "/w", { id: "k-i" }).outsideRead).toEqual(["package install"]);
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-i", callId: "id-i2", input: { command: "npm install left-pad" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "id-i1" }).outsideRead).toEqual(["package install"]);
+    expect(outsideContextFields("t1", "/w", { id: "id-i2" }).outsideRead).toEqual(["package install"]);
     forgetOutsideState();
     wire();
-    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-j", input: { command: "npm install left-pad" } }, "/w");
-    expect(outsideContextFields("t1", "/w", { key: "k-j", ambiguous: true }).outsideRead).toEqual(["package install"]);
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-j", callId: "id-j", input: { command: "npm install left-pad" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "id-j", ambiguous: true }).outsideRead).toEqual(["package install"]);
     expect(outsideContextFields("t1", "/w").outsideRead).toEqual(["package install"]);
+    forgetOutsideState();
+    wire();
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-n", input: { command: "npm install left-pad" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "k-n" }).outsideRead).toEqual(["package install"]);
   });
   it("U10: a mark that came before the call (a turn-start mark) is never exempt", () => {
     wire();
-    noteToolStartOutside("t1", { origin: "engine", title: "WebFetch", callKey: "k-web", input: { url: "https://x" } }, "/w");
-    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-curl", input: { command: "curl https://x" } }, "/w");
-    expect(outsideContextFields("t1", "/w", { key: "k-curl" }).outsideRead).toEqual(["web page"]);
+    noteToolStartOutside("t1", { origin: "engine", title: "WebFetch", callKey: "k-web", callId: "id-web", input: { url: "https://x" } }, "/w");
+    noteToolStartOutside("t1", { origin: "engine", title: "Bash", callKey: "k-curl", callId: "id-curl", input: { command: "curl https://x" } }, "/w");
+    expect(outsideContextFields("t1", "/w", { id: "id-curl" }).outsideRead).toEqual(["web page"]);
   });
 });
 

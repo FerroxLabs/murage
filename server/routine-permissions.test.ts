@@ -123,7 +123,8 @@ describe("a routine run's verdict at each level", () => {
     expect(autoVerdict(chosen, "mcp__stripe__create_charge", "Create charge", {
       ...routine, unattended: true, stopLine: payment, routineAllow: ["stop:pay:stripe:cus_1"],
     }).approve).toBeTruthy();
-    expect(autoVerdict(unlimited, "mcp__stripe__create_charge", "Create charge", {...routine, unattended:true, stopLine:payment}).approve).toBeNull();
+    // c28 (Sean 11-12, MAIN-RULING SWARM-2): the owner's own unattended routine keeps the bot's No limits with no marker.
+    expect(autoVerdict(unlimited, "mcp__stripe__create_charge", "Create charge", {...routine, unattended:true, stopLine:payment})).toMatchObject({approve:expect.any(String),source:"no-limits"});
   });
 
   it("setup requests (a new routine, skill or trusted folder) still ask in a routine run", () => {
@@ -154,7 +155,9 @@ it('Sean 2026-11-12: a No limits routine runs key and stop-line work, but a visi
  const explicit=applyRoutinePermissionMode(unlimited,'unlimited');
  for(const command of ['cat ~/.zshrc','rm ~/.ssh/id_rsa','rm ~/Documents/fixture'])expect(autoVerdict(explicit,'Bash',command,{...context,commandText:command}).approve).toBeTruthy();
  expect(autoVerdict(explicit,'Bash','rm -rf ~',{...context,commandText:'rm -rf ~'}).approve).toBeNull();
- expect(autoVerdict(unlimited,'Bash','rm ~/.ssh/id_rsa',{...context,commandText:'rm ~/.ssh/id_rsa'}).approve).toBeNull();
+ // c28 (Sean 11-12, MAIN-RULING SWARM-2): with no marker the routine keeps the bot's No limits; the wipe still cards.
+ expect(autoVerdict(unlimited,'Bash','rm ~/.ssh/id_rsa',{...context,commandText:'rm ~/.ssh/id_rsa'}).approve).toBeTruthy();
+ expect(autoVerdict(unlimited,'Bash','rm -rf ~',{...context,commandText:'rm -rf ~'}).approve).toBeNull();
 });
 
 describe("Always allow for this routine", () => {

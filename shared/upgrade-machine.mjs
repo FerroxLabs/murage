@@ -41,7 +41,7 @@ export function initialContext(family = "app") {
     stage: "unknown", phase: "unknown", step: { awakeElapsedMs: 0, unit: "none" }, counts: { exact: false }, copy: null,
     gate: newGate(), etaMinutes: null, slow: false, advance: { signature: null, movedAt: null },
     keepOpen: true, held: "unknown", holdKey: null, capture: "unknown", recall: "unknown", storedMode: "unknown", storage: "unknown", complete: "unknown", checking: "unknown",
-    doneAt: null, ready: false, pollNow: false, suspendedAt: null, legacyWorking: false,
+    doneAt: null, ready: false, pollNow: false, suspendedAt: null, legacyWorking: false, setAside: undefined,
   };
 }
 
@@ -115,6 +115,7 @@ function applyReading(before, event) {
   const nothingPending = !pending && s.complete !== true;
   let out = {
     ...run, mode, modeBeforeHold: mode === "held" ? modeBeforeHold : null, held, holdKey, capture, recall,
+    setAside: ctx.family === "app" ? s.setAside : undefined,
     storedMode: s.storedMode !== "unknown" ? s.storedMode : run.storedMode,
     storage: s.storage !== "unknown" ? s.storage : run.storage,
     checking: s.checking !== "unknown" ? s.checking : run.checking,
@@ -209,8 +210,9 @@ const advancing = (ctx) => ctx.advance.movedAt !== null && ctx.now - ctx.advance
 export function selectPoll(ctx, { hidden = false } = {}) {
   const settled = ctx.mode === "idle" || ctx.mode === "reclaim";
   // polling ends only when a known launch has said it is idle; it goes on while the storage conversion is running (no separate poll for it)
-  const active = !(settled && ctx.launch !== null && ctx.storage !== "converting" && ctx.checking !== true);
-  const intervalMs = ctx.mode === "unknown" || settled ? (hidden ? POLL_UNSETTLED_MS * 3 : POLL_UNSETTLED_MS) : hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS;
+  const recovered = ctx.setAside === "recovered";
+  const active = recovered || !(settled && ctx.launch !== null && ctx.storage !== "converting" && ctx.checking !== true);
+  const intervalMs = !recovered && (ctx.mode === "unknown" || settled) ? (hidden ? POLL_UNSETTLED_MS * 3 : POLL_UNSETTLED_MS) : hidden ? POLL_HIDDEN_MS : POLL_VISIBLE_MS;
   return { active, intervalMs, now: ctx.pollNow };
 }
 
