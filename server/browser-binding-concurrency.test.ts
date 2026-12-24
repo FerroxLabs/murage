@@ -41,7 +41,8 @@ const instrumentationSource = `
     const result = next(url, context);
     if (!url.endsWith('/server/index.ts')) return result;
     let source = String(result.source);
-    const anchor = 'async function unifiedBrowserBinding(botId: string, profile: string | undefined) {';
+    // R15G (q1026-gg2): ba8189fc890 (F32 browser ladder) added the ladderOwn parameter
+    const anchor = 'async function unifiedBrowserBinding(botId: string, profile: string | undefined, ladderOwn = false) {';
     if (source.split(anchor).length !== 2) throw Error('Binding fixture anchor changed');
     source = source.replace(anchor, anchor + ' globalThis.bindingAttempt(botId);');
     source = source.replaceAll('await settledBrowserEngineStatus()', 'await Promise.resolve({kind:"ready",binaryPath:"fixture"})');

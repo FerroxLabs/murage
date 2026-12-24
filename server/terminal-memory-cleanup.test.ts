@@ -15,9 +15,16 @@ const subscription = ast.statements.find(s => ts.isExpressionStatement(s) && s.g
   && s.getText(ast).includes('observeOwnerLimitProvider(event)')) as ts.ExpressionStatement;
 const callback = (subscription.expression as ts.CallExpression).arguments[0]!.getText(ast);
 const dispatch = ast.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'terminalDispatchFor')?.getText(ast) ?? '';
+const release = ast.statements.find(s => ts.isFunctionDeclaration(s) && s.name?.text === 'releasePendingReplies')?.getText(ast) ?? '';
 // design1019-approval-attention (attniso-race fix): the terminal callback's finally retires the ended generation through
 // production retireAttention/retireInternalTurn; both are compiled here and run against the real attention module.
 const retirement = ast.statements.filter(s => ts.isFunctionDeclaration(s) && ['retireInternalTurn', 'retireAttention'].includes(s.name?.text ?? ''))
+  .map(s => s.getText(ast)).join('\n');
+
+// WINTERRY: the callback asks production isLifecycleEvent whether an event is the engine's first response; the real one (and the set it
+// keeps) is compiled here, so a completion counting as a first response fails these tests (firstResponse below throws).
+const lifecycle = ast.statements.filter(s => ts.isVariableStatement(s)
+  && s.declarationList.declarations.some(d => ts.isIdentifier(d.name) && ['murageLifecycleItems', 'isLifecycleEvent'].includes(d.name.text)))
   .map(s => s.getText(ast)).join('\n');
 
 function fixture(failure?: 'project' | 'terminal', change?: string) {
@@ -37,11 +44,15 @@ function fixture(failure?: 'project' | 'terminal', change?: string) {
   const noop = () => {};
   const receipts = new Map();
   let prepared = false;
-  const observer = runInNewContext(`${stripTypeScriptTypes(retirement)}\n${stripTypeScriptTypes(dispatch)}\n(${stripTypeScriptTypes(callback)})`, {
+  // q1024-longoom: the ended generation's response binding goes with it (retireInternalTurn)
+  const bindings = new Map<string, unknown>([[generation, {}]]);
+  const observer = runInNewContext(stripTypeScriptTypes([lifecycle, retirement, dispatch, release, `(${callback})`].join('\n')), {
+    internalResponseBindings: bindings, Set,
     observeOwnerLimitProvider: noop, registry: { get: () => undefined },
     botOutsideWrites: { ledger: { by_ptid: new Map(), gen_of: () => undefined } },
     isLedgerEventRefused: () => false, shouldIgnoreProviderEvent: () => false,
-    bus: { sourceForExecution: () => change === 'source' ? { admission: {}, attachment: source.attachment } : source },
+    bus: { sourceForExecution: () => change === 'source' ? { admission: {}, attachment: source.attachment } : source, audienceMaskedValuesFor: noop },
+    pendingReplies: new WeakMap(), releasedAdmissions: new WeakSet(), releasedSpeech: new WeakMap(),
     ledgerLeasesByAdmission: new WeakMap([[source.admission, lease]]),
     ledgerCompletionSources: new WeakMap([[lease, source]]), ledgerProviderInstances: new WeakMap([[lease, 'fixture-instance']]),
     admittedLedgerLeases: new Map([[generation, lease]]), memoryDispatches: receipts, pendingRoomStops: new Map(),
@@ -55,11 +66,11 @@ function fixture(failure?: 'project' | 'terminal', change?: string) {
     },
     terminalPreparations: new WeakMap(), internalCapabilities: registry, internalTurnOwners: owners, approvalAttention,
     queueMicrotask, console: { debug: noop }, traceEngineEvent: noop, notePromptSent: noop,
-    watchdog: { settleCompleted: noop }, releaseBrowserCapabilityForThread: noop,
+    watchdog: { settleCompleted: noop, firstResponse: () => { throw Error('a completion is not a first response'); } }, releaseBrowserCapabilityForThread: noop,
   }) as (event: unknown) => void;
   const event = { type: 'turn.completed', threadId: change === 'thread' ? 'other-thread' : 'fixture-thread',
     turnId: change === 'turn' ? 'other-turn' : 'fixture-turn', providerInstanceId: change === 'instance' ? 'other-instance' : 'fixture-instance', ok: !change?.endsWith('failed'), ...(change?.endsWith('stopped') ? { stopReason: 'cancelled' } : {}) };
-  return { registry, generation: current, token, owners, approvalAttention, observer, event, receipts, prepared: () => prepared };
+  return { registry, generation: current, token, owners, approvalAttention, observer, event, receipts, bindings, prepared: () => prepared };
 }
 
 it('a stopped turn cannot bind or complete an unbound successor receipt', () => {
@@ -79,6 +90,7 @@ it.each(['project', 'terminal'] as const)('%s persistence failure still revokes 
   expect(f.registry.resolve(`Bearer ${f.token}`)).toBeNull();
   expect(f.registry.activeGeneration('fixture-thread')).toBeUndefined();
   expect(f.owners.has('fixture-thread')).toBe(false);
+  expect(f.bindings.size).toBe(0);
   // the ended generation's attention scope is retired with it (nothing retained)
   expect(f.approvalAttention.scopeOf('fixture-thread', f.generation)).toBeUndefined();
   expect(f.approvalAttention.stats().scopes).toBe(0);

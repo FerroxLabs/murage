@@ -84,7 +84,8 @@ for(const path of ['queue','card','memory','owner','queue-proven','memory-proven
    for(const kind of ['routine','webhook'] as const){
     const name='FABLE proposal '+path+' '+kind;
     const result=await api('POST','/api/internal/routine-requests',{fromBotId:bot.id,fromThreadId:bot.threadId,action:'create',...(kind==='routine'?{routine:{name,instructions:'Inert fixture work',schedule:{type:'interval',everyMinutes:60}}}:{kind:'webhook',webhook:{name,instructions:'Inert fixture work'}})},auth);
-    expect.soft(result.status,JSON.stringify(result.body)).toBe(201);
+    // e0dd5130c3: a source proved to be another human cannot even file the proposal.
+    expect.soft(result.status,JSON.stringify(result.body)).toBe(proven?201:403);
     expect.soft(result.body.autoApproved===true).toBe(proven);
     const saved=(await api('GET',kind==='routine'?'/api/routines':'/api/webhooks')).body;
     expect.soft((kind==='routine'?saved.routines:saved.webhooks).some((row:any)=>row.name===name)).toBe(proven);

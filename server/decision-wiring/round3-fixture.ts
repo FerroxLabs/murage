@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from "../sqlite-open.ts";
 import { expect, vi } from 'vitest';
 import { initializeProjectTables } from '../project-tables.ts';
 import { source, wiring, routine } from './fixture.ts';
@@ -7,7 +7,7 @@ export const helpers = ['chainIds', 'awaitSharedChainSaves', 'governingSharedSou
 export const flush = () => new Promise(resolve => setImmediate(resolve));
 export function deferred() { let resolve!: () => void; const done = new Promise<void>(r => { resolve = r; }); return { done, resolve }; }
 export function fixture() {
-  const db = new DatabaseSync(':memory:');
+  const db = openSqlite(':memory:');
   initializeProjectTables(db);
   const saved = new Map<string, any>(), saves = new Map<string, any>();
   const ops = { statements: 0, rows: 0, reads: 0, lists: 0, examined: 0, deletes: 0, lookups: 0 };

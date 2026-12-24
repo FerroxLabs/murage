@@ -26,6 +26,7 @@ beforeAll(async () => {
   const configPath = join(fixture.info.dataDir, "config.json");
   const config = JSON.parse(readFileSync(configPath, "utf8"));
   config.instances.updatable = { driver: "claudeAgent", displayName: "Updatable Claude", config: { cli: `"${process.execPath}" "${script}"` } };
+  config.instances.gone = { driver: "claudeAgent", displayName: "Gone Claude", config: { cli: join(fixture.info.dataDir, "no-such-claude") } };
   config.instances.hermes = { driver: "hermesAgent", config: { cli: `"${process.execPath}" "${script}"` } };
   writeFileSync(configPath, JSON.stringify(config));
   await fixture.restart();
@@ -62,5 +63,18 @@ describe("Update Claude for me", () => {
     // A sign-in probe can land in the log at any moment; only the updater's calls count.
     const calls = readFileSync(log, "utf8").trim().split("\n").filter((line) => !line.startsWith("auth "));
     expect(calls).toEqual(["update", "--version"]);
+  });
+
+  // SWEEP-1210 SE19: when Murage cannot start Claude Code at all, the same
+  // command typed by hand fails the same way. The answer is Murage's own
+  // install on the page that has it, in words that fit every platform.
+  it("a Claude Code Murage cannot start points at Murage's own install, not at Terminal", async () => {
+    const { status, body } = await call("/api/instances/gone/claude-update");
+    expect(status).toBe(500);
+    const error = String(body.error);
+    expect(error).toContain("Open Settings, Models & engines and install Claude Code there");
+    expect(error).not.toMatch(/Terminal|claude update/);
+    // The code the card reads to offer the install page instead of the command (ClaudeUpdatePrompt.dom.test.ts).
+    expect(body.code).toBe("CLAUDE_NOT_STARTABLE");
   });
 });

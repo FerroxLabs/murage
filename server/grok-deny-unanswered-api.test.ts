@@ -7,7 +7,7 @@
 //   - a direct-chat card has no deadline (Sean 10-29): it waits for the owner, like a routine's;
 //   - the owner's late Deny reaches grok with the follow-up note, so the turn carries on; no "Stopped by you";
 //   - an engine that still ends the prompt after a deny gets a line saying why, never "Stopped by you";
-//   - a card closed by anything but the owner (Stop here) reads "Not answered", never "Denied" (LONGWORK H2);
+//   - a card closed by anything but the owner (Stop here) closes as Cancelled, which the card renders as stopped waiting (LONGWORK H2);
 //   - the server log names who answered (approvals: resolved ... source=user).
 //
 // HEADLESS ONLY: a throwaway temp HOME and a probed port, clear of 8799.
@@ -15,10 +15,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
+import { fixtureDisplayApi } from "./testing/display-fixture.ts";
+import { fakeEngineServerArgs } from "./testing/fake-engine-server.ts";
+import { powerBlockTestEnv } from "./testing/power-block-test.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { sessionBoundAcpPermissionEnvironment } from "./testing/acp-permission-fixture.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
@@ -32,14 +36,14 @@ let home: string;
 let stderr = "";
 let stdout = "";
 
-const request = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
+const request = fixtureDisplayApi(() => join(home, ".murage", "messages.db"), async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const res = await fetch(`${base}${path}`, {
     method,
     headers: { ...desktopHeaders, ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, body: await res.json().catch(() => null) };
-};
+});
 const threadMessages = async (threadId: string) => ((await request("GET", `/api/threads/${threadId}/messages?limit=200`)).body.messages ?? []) as any[];
 const cardFor = async (threadId: string) =>
   (await threadMessages(threadId)).find((m) => m.kind === "options" && m.card?.requestId) ?? null;
@@ -64,14 +68,14 @@ async function makeBot(name: string, instanceId: string) {
 
 let serverPort = 0;
 async function startServer() {
-  child = spawn(process.execPath, ["--import", pathToFileURL(join(home, "fake-engine-setup.mjs")).href, join(SERVER_DIR, "index.ts")], {
+  child = spawn(process.execPath, fakeEngineServerArgs(join(SERVER_DIR, "index.ts")), {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
+      ...powerBlockTestEnv(),
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       HOME: home,
       USERPROFILE: home,
-      NODE_ENV: "test",
       MURAGE_PORT: String(serverPort),
       MURAGE_WEBHOOK_PORT: String(serverPort + 1),
       MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
@@ -115,14 +119,18 @@ describe.skipIf(process.platform === "win32")("a Grok card nobody answered", () 
     chmodSync(FAKE_CLI, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-grok-deny-api-"));
     expect(home.startsWith(tmpdir())).toBe(true);
-    writeFileSync(join(home, "fake-engine-setup.mjs"), "globalThis[Symbol.for('murage.hostPower.testUnwrapped')] = true;\n");
     mkdirSync(join(home, ".murage"), { recursive: true });
     const grok = (rule: string) => ({
       driver: "grokAgent",
-      environment: { FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: "printf 'tick 13:25' >> notes/log.md", FAKE_ACP_BARE_REJECT_CANCELS: rule },
+      environment: sessionBoundAcpPermissionEnvironment({
+        FAKE_ACP_MODE: "permission", FAKE_ACP_PERMISSION_COMMAND: "printf 'tick 13:25' >> notes/log.md", FAKE_ACP_BARE_REJECT_CANCELS: rule,
+      }),
       config: { cli: FAKE_CLI, fullAuto: false },
     });
-    writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({ instances: { "grok-follow": grok("1"), "grok-ignores": grok("always") } }));
+    writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
+      newBots: { permissionLevel: "ask" },
+      instances: { "grok-follow": grok("1"), "grok-ignores": grok("always") },
+    }));
     serverPort = port;
     await startServer();
   }, 40_000);
@@ -156,13 +164,13 @@ describe.skipIf(process.platform === "win32")("a Grok card nobody answered", () 
     expect(JSON.stringify(rows)).not.toContain("\u2014");
   }, 60_000);
 
-  it("Stop with a card open: the card reads Not answered, never Denied", async () => {
+  it("Stop with a card open: the card closes as Cancelled and records no Deny", async () => {
     const { bot, card } = await waitingCard("Ember", "grok-follow");
     expect((await request("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBeLessThan(300);
     const closed = await poll(async () => {
       const row = (await threadMessages(bot.threadId)).find((m) => m.id === card.id);
       return row?.card?.answered !== undefined ? row : null;
     }, 20_000);
-    expect(closed?.card).toMatchObject({ answered: "unavailable", dismissed: true });
+    expect(closed?.card).toMatchObject({ answered: "Cancelled", dismissed: true });
   }, 60_000);
 });

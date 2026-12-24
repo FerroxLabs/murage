@@ -29,6 +29,8 @@ export function createParkPort(runtime: Pick<EmailRuntime, "services">): ParkPor
       if (!services) return { ok: false, status: 409, code: "inbox_gone" };
       const auth = services.bindings.gate.authorize({ kind: "park", botId, parkId: expect.parkId, parkRev: expect.parkRev, by });
       if (isGateRefusal(auth)) return { ok: false, status: 409, code: auth.code === "keep_pending" ? "keep_pending" : "confirm_expired" };
+      // the owner's Remove is authorized: the bot's open sends end now, before any Flux call (the send tick runs before the removal resumer)
+      if (auth.changed) services.send.withdrawAllForBot(botId, "inbox_removed");
       await services.bindings.continueRemoval(auth.start, auth.authority);
       return { ok: true };
     },

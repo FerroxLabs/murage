@@ -12,9 +12,11 @@ export interface CalendarSidebarProps {
   onSelectDate: (at: number) => void;
   onCreate: () => void;
   canCreate?: boolean;
+  /** false while the roster has not answered yet: an empty list then is not "no bots" (H105) */
+  loaded?: boolean;
 }
 
-export function CalendarSidebar({ bots, anchor, onSelectDate, onCreate, canCreate = false }: CalendarSidebarProps) {
+export function CalendarSidebar({ bots, anchor, onSelectDate, onCreate, canCreate = false, loaded = true }: CalendarSidebarProps) {
   const [query, setQuery] = useState("");
   const filteredBots = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
@@ -107,7 +109,7 @@ export function CalendarSidebar({ bots, anchor, onSelectDate, onCreate, canCreat
             </div>
           ))}
 
-          {filteredBots.length === 0 && (
+          {filteredBots.length === 0 && (bots.length > 0 || loaded) && (
             <div className="px-3 py-8 text-center text-[11px] leading-relaxed text-ink-secondary">
               {bots.length === 0 ? "Create a bot to schedule work." : "No bots match your search."}
             </div>

@@ -1,3 +1,6 @@
+import { realpathSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { cleanupAfter } from "./cleanup-after.ts";
 
@@ -39,4 +42,13 @@ it("a failing body with a clean cleanup rethrows the original error unchanged", 
   expect(seen).toBe(original);
   expect(seen.message).toBe("expected card to be answered");
   expect(runs).toBe(1);
+});
+
+it("gives every test file real folders, also where the OS temp folder is a link (macOS: /var -> /private/var)", () => {
+  expect({ tmp: tmpdir(), home: homedir() }).toEqual({ tmp: realpathSync(tmpdir()), home: realpathSync(homedir()) });
+});
+
+it("keeps the temp folder no longer than the OS one gives, so a test's Unix socket still fits where resolving adds /private", () => {
+  const osTmpdir = (globalThis as Record<symbol, unknown>)[Symbol.for("murage.test.osTmpdir")] as string;
+  expect(Buffer.byteLength(tmpdir())).toBeLessThanOrEqual(Buffer.byteLength(join(osTmpdir, "murage-worker-XXXXXX")));
 });

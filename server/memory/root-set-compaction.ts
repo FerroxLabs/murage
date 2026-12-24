@@ -1,4 +1,5 @@
 import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -26,9 +27,14 @@ import { Worker } from "node:worker_threads";
 import { settleWal } from "../wal-maintenance.ts";
 import { integrityFlags } from "./integrity-flags.ts";
 import { lineageRepairPending } from "./schema.ts";
+import { isCloudHome } from "../cloud-home/role.ts";
+import { CLOUD_HOME_FREE_SPACE_STEP } from "../db-busy.ts";
 import { reclaimVacuumWaiting, readTimeJudgeRetired, nextReclaimStep, reclaimApplies, reclaimCertified, reclaimShortOfDisk, rootSetReclaimStatus } from "./root-set-reclaim.ts";
 import { ensureRootSetWorklist, ROOT_SET_WORKLIST_TABLE } from "./upgrade-app-tables.ts";
 import { verifyDerivedRows } from "../branch-index.ts";
+import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
+import { DISK_FLOOR_BYTES } from "../disk-space.ts";
+import { FORGET_VACUUM, FORGET_VACUUM_DDL } from "./forgotten-phrases.ts";
 
 
 export type LineageStorageState = "converting" | "reclaim-available" | "waiting-for-disk" | "waiting" | "idle";
@@ -80,7 +86,8 @@ function compactionRow(db: DatabaseSync) {
   return hasTable(db, "memory_root_set_compaction") ? db.prepare("SELECT total,done,finished_at,reclaimed_at FROM memory_root_set_compaction WHERE id=1").get() : undefined;
 }
 const unset = (value: unknown) => value === null || value === undefined;
-const WAITING_MESSAGE = "Murage made your memory smaller, but needs more available disk space to hand the space back. Free up some space and restart Murage; nothing is lost in the meantime.";
+// MAIN-RULING 2026-12-06T19:45:16Z (2): a Cloud home cannot be restarted by hand, so its line names the Fix it button on the Murage Cloud page
+const WAITING_MESSAGE = `Murage made your memory smaller, but needs more available disk space to hand the space back. ${isCloudHome() ? `${CLOUD_HOME_FREE_SPACE_STEP} Nothing is lost in the meantime.` : "Free up some space and restart Murage; nothing is lost in the meantime."}`;
 
 export function lineageStorageStatus(db: DatabaseSync): LineageStorageStatus {
   const file = mainFile(db);
@@ -602,29 +609,42 @@ export function reclaimLineageSpace(db: DatabaseSync, options: StartupStorageOpt
     diskShort.delete(db);
     result.vacuumed = true;
   } catch (error) {
-    // short of disk after all, or anything else: memory is whole either way, a later call tries again
-    result.skippedForDisk = true; diskShort.add(db);
+    // memory is whole either way and a later call tries again; the disk is named as the cause only when SQLite or the OS said so by code
+    if (diskFullByCode(error)) { result.skippedForDisk = true; diskShort.add(db); }
     console.warn(`[memory] the space hand-back was skipped (${error instanceof Error ? error.message : String(error)}); it can be tried again`);
   }
   return result;
 }
 
+/** SQLITE_FULL (errcode 13) or ENOSPC, by code only: no other failure is reported as short of disk. */
+function diskFullByCode(error: unknown): boolean {
+  const e = error as { errcode?: unknown; code?: unknown } | null;
+  return Boolean(e) && (e!.errcode === 13 || e!.code === "ENOSPC");
+}
+
 const RECLAIM_WORKER_SOURCE = `
 const { workerData, parentPort } = require("node:worker_threads");
-const { DatabaseSync } = require("node:sqlite");
+${WORKER_OPEN_SQLITE}
 const fs = require("node:fs");
 let db;
 try {
-  db = new DatabaseSync(workerData.file);
+  db = openSqlite(workerData.file);
   db.exec("PRAGMA busy_timeout=60000");
   ${writeSetGuardCall("root-set-compaction")}
   const number = (name) => { const row = db.prepare("PRAGMA " + name).get(); return row ? Number(Object.values(row)[0] || 0) : 0; };
+  // H264: a VACUUM builds the file again page by page, and a page it splits keeps the old image of its rows in the gap unless this
+  // connection zeroes what it frees (SQLite's default is off; the server's own connection is ON, database.ts). Set here, read back
+  // here: a worker that cannot read back 1 rewrites nothing, and the forget stays not finished (clearFreedPages answers false).
+  db.exec("PRAGMA secure_delete=ON");
+  if (number("secure_delete") !== 1) throw new Error("secure_delete is not on for the rewrite");
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-  db.exec("DROP INDEX IF EXISTS " + workerData.index);
+  if (workerData.index) db.exec("DROP INDEX IF EXISTS " + workerData.index);
   const total = (() => { try { return fs.statSync(workerData.file).size; } catch { return 0; } })();
   const free = number("freelist_count") * number("page_size");
-  const worthwhile = !(free === 0 || free < workerData.minBytes || free < total * workerData.fraction);
+  // the forget's one VACUUM (clearFreedPages) always runs, its temp copy to a file
+  const worthwhile = workerData.forget || !(free === 0 || free < workerData.minBytes || free < total * workerData.fraction);
   if (worthwhile) {
+    if (workerData.forget) db.exec("PRAGMA temp_store=FILE");
     db.exec("PRAGMA auto_vacuum=INCREMENTAL");
     db.exec("VACUUM");
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
@@ -633,7 +653,7 @@ try {
   parentPort.postMessage({ ok: true, vacuumed: worthwhile });
 } catch (error) {
   try { db && db.close(); } catch {}
-  parentPort.postMessage({ ok: false, message: String(error && error.message || error) });
+  parentPort.postMessage({ ok: false, message: String(error && error.message || error), errcode: error && error.errcode, code: error && error.code });
 }
 `;
 /** The owner's hand-back, off the serving thread: the index drop and the rewrite run on a connection of their own in a worker, with owner writes held
@@ -652,27 +672,36 @@ export function reclaimLineageSpaceInWorker(db: DatabaseSync, options: StartupSt
     return Promise.resolve(result);
   }
   try { options.onProgress?.({ phase: "reclaiming", dbBytes: total }); } catch { /* a status note never stops the hand-back */ }
-  return new Promise<StartupStorageResult>(resolve => {
+  return reclaimWorker({ file, index: LEGACY_MEMBER_INDEX, minBytes: options.reclaimMinBytes ?? RECLAIM_MIN_BYTES, fraction: options.reclaimFraction ?? 0.2 }, options.hold).then(({ ok, vacuumed, message, failure }) => {
+    if (ok) {
+      try { db.prepare("UPDATE memory_root_set_compaction SET reclaimed_at=? WHERE id=1").run(Date.now()); } catch { /* the next start settles it */ }
+      diskShort.delete(db); result.vacuumed = vacuumed;
+      if (vacuumed) { try { verifyDerivedRows(db); } catch { /* the next start checks again */ } } // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
+    } else if (message !== SEALED) { if (diskFullByCode(failure)) { result.skippedForDisk = true; diskShort.add(db); } console.warn(`[memory] the space hand-back was skipped (${message ?? "unknown"}); it can be tried again`); }
+    return result;
+  });
+}
+const SEALED = "sealed for shutdown";
+/** The worker of the owner's hand-back and of the forget's one VACUUM: its own connection, owner writes held (asynchronously) while it runs. */
+function reclaimWorker(data: { file: string; index?: string; minBytes?: number; fraction?: number; forget?: boolean }, hold?: (on: boolean) => void): Promise<{ ok: boolean; vacuumed: boolean; message?: string; failure?: unknown }> {
+  return new Promise(resolve => {
     let settled = false;
-    const finish = (ok: boolean, vacuumed: boolean, message?: string) => {
+    const finish = (ok: boolean, vacuumed: boolean, message?: string, failure?: unknown) => {
       if (settled) return; settled = true;
-      try { options.hold?.(false); } catch { /* released */ }
-      if (ok) {
-        try { db.prepare("UPDATE memory_root_set_compaction SET reclaimed_at=? WHERE id=1").run(Date.now()); } catch { /* the next start settles it */ }
-        diskShort.delete(db); result.vacuumed = vacuumed;
-        if (vacuumed) { try { verifyDerivedRows(db); } catch { /* the next start checks again */ } } // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
-      } else { result.skippedForDisk = true; diskShort.add(db); console.warn(`[memory] the space hand-back was skipped (${message ?? "unknown"}); it can be tried again`); }
-      resolve(result);
+      try { hold?.(false); } catch { /* released */ }
+      resolve({ ok, vacuumed, message, failure });
     };
+    if (sealedForShutdown()) { resolve({ ok: false, vacuumed: false, message: SEALED }); return; } // the worker opens the file by name: not after the shutdown close
     try {
-      options.hold?.(true);
-      const worker = new Worker(windowsHidePrelude + RECLAIM_WORKER_SOURCE, { eval: true, workerData: { file, index: LEGACY_MEMBER_INDEX, minBytes: options.reclaimMinBytes ?? RECLAIM_MIN_BYTES, fraction: options.reclaimFraction ?? 0.2 } });
+      hold?.(true);
+      const worker = new Worker(windowsHidePrelude + RECLAIM_WORKER_SOURCE, { eval: true, workerData: data });
       adoptWorker(worker, "root-set-compaction");
-      worker.on("message", (message: { ok: boolean; vacuumed?: boolean; message?: string }) => finish(message.ok, Boolean(message.vacuumed), message.message));
-      worker.on("error", (error: Error) => finish(false, false, error.message));
+      trackFileWorker(worker);
+      worker.on("message", (message: { ok: boolean; vacuumed?: boolean; message?: string; errcode?: unknown; code?: unknown }) => finish(message.ok, Boolean(message.vacuumed), message.message, message));
+      worker.on("error", (error: Error) => finish(false, false, error.message, error));
       worker.on("exit", () => finish(false, false, "the worker ended early"));
       worker.unref();
-    } catch (error) { finish(false, false, error instanceof Error ? error.message : String(error)); }
+    } catch (error) { finish(false, false, error instanceof Error ? error.message : String(error), error); }
   });
 }
 
@@ -703,12 +732,27 @@ export interface StorageMaintenanceOptions {
 }
 /** Slices of root-set collection one background pass may take. */
 export const MAINTAIN_SLICES = 40;
+/** 1.0.22 q1022-sqlite (HIDDEN-COST: each 30 s idle sweep ran up to 64 incremental_vacuum(512) commits for any free page, and moving pages to the
+ * end writes 2-3x what is freed): the idle sweep hands free pages back only once they are this share of the file or this many bytes. Below it
+ * SQLite reuses them for the next rows. Freed pages are already zeroed by secure_delete=ON (database.ts), so a kept free page keeps no text. */
+export const VACUUM_MIN_FREE_FRACTION = 0.05;
+export const VACUUM_MIN_FREE_BYTES = 64 * 1024 * 1024;
+function freeWorthHandingBack(db: DatabaseSync): boolean {
+  const free = pragmaNumber(db, "freelist_count"), pages = pragmaNumber(db, "page_count");
+  return free > 0 && (free >= pages * VACUUM_MIN_FREE_FRACTION || free * pragmaNumber(db, "page_size") >= VACUUM_MIN_FREE_BYTES);
+}
+/** 1.0.25 q1025-vacpace (MAIN-RULING q1025-writestorm (B)): the hand-back wrote ~10 MB bursts each idle minute after the upgrade (owner copy:
+ * 191 MiB free). An idle pass now hands back one step of this many pages: measured on the owner copy, one step plus its checkpoint writes
+ * ~200 KiB (N=16 ~350 KiB, N=512 ~4 MiB), so even a 5 s window of the 05io meter stays under its 4 MiB/min bar. Same total, same end state:
+ * once started, the hand-back goes on each idle pass until no free page is left (below the start bound too). */
+export const VACUUM_STEP_PAGES = 8;
+let handingBack = false;
 const pause = (ms: number) => new Promise<void>(resolve => { const timer = setTimeout(resolve, ms); timer.unref?.(); });
 
 /** One background pass (the memory worker's idle sweep): only short writes,
  * with pauses between them, so turns and the UI keep the event loop and the
  * lock. Collects unused sets, cuts the log back, and where the file has
- * incremental vacuum, hands free pages back a few megabytes at a time. */
+ * incremental vacuum, hands free pages back one small step per pass. */
 export async function maintainLineageStorage(options: StorageMaintenanceOptions): Promise<LineageStorageStatus> {
   const { pauseMs = 60, signal } = options;
   // an owner turn (or any turn) going on stops the pass between slices: the next idle pass carries on from the cursor
@@ -720,16 +764,63 @@ export async function maintainLineageStorage(options: StorageMaintenanceOptions)
     if (slice.wrapped && slice.removed === 0 && !slice.draining) break;
     await pause(pauseMs);
   }
-  let db = options.database();
-  if (!stop() && pragmaNumber(db, "auto_vacuum") === 2) {
-    let rounds = 0;
-    while (!stop() && pragmaNumber(db, "freelist_count") > 0 && rounds++ < 64) {
-      db.exec("PRAGMA incremental_vacuum(512)");
-      await pause(pauseMs);
-      db = options.database();
-    }
+  const db = options.database();
+  if (!stop() && pragmaNumber(db, "auto_vacuum") === 2 && pragmaNumber(db, "freelist_count") > 0 && (handingBack || freeWorthHandingBack(db))) {
+    db.exec(`PRAGMA incremental_vacuum(${VACUUM_STEP_PAGES})`);
+    handingBack = pragmaNumber(db, "freelist_count") > 0;
   }
   const status = lineageStorageStatus(db);
   if (!stop() && (status.walBytes > WAL_TRUNCATE_BYTES || (options.idle() && status.walBytes > WAL_QUIET_BYTES))) await settleWal({ nudge: true });
   return lineageStorageStatus(db);
+}
+
+/** H117 C3 (DESIGN-FORGETFREE-1026 rev 7 section 4, MAIN-RULING n4:25136 item 3): the one VACUUM a data folder owes the first forget after the
+ * upgrade, for the gaps and overflow tails 1.0.22 to 1.0.25 left at secure_delete=FAST. A folder first created on 1.0.26 has this row from its
+ * first open (database.ts), so it never owes it. */
+/** H100 step back: the mark is a transcript_index_state row (done=1, cursor=at), as recall-view-schema.ts RECALL_UPGRADE_MARK, never a table
+ *  1.0.25 would refuse; stepBack25.ts moves an earlier 1.0.26 build's table row here. */
+export function markForgetVacuumDone(db: DatabaseSync): void {
+  db.exec(FORGET_VACUUM_DDL);
+  db.prepare("INSERT OR IGNORE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,?,0)").run(FORGET_VACUUM, Date.now());
+}
+export const forgetVacuumOwed = (db: DatabaseSync): boolean => !hasTable(db, "transcript_index_state") || !db.prepare("SELECT 1 FROM transcript_index_state WHERE name=?").get(FORGET_VACUUM);
+
+/** H117 C2: every free page of messages.db handed back (an incremental file). True when the file holds no free page after it; false while
+ * the one VACUUM is still owed (clearFreedPages), for a file that cannot hand pages back, or on any error. Synchronous, short. */
+export function handBackFreePages(db: DatabaseSync): boolean {
+  try {
+    if (db.isTransaction || forgetVacuumOwed(db)) return false;
+    if (pragmaNumber(db, "freelist_count") === 0) return true;
+    if (pragmaNumber(db, "auto_vacuum") !== 2) return false;
+    db.exec("PRAGMA incremental_vacuum");
+    return pragmaNumber(db, "freelist_count") === 0;
+  } catch { return false; }
+}
+/** H117 C2 + C3: inside a forget (and the start's finish of an owed one), after its rewrite and before its log scrub, no page of messages.db
+ * keeps bytes no row owns. The first time, the one VACUUM (C3), off the serving thread (MAIN-RULING n4:25282): the owner's hand-back worker
+ * (its own connection, temp copy to a file, owner writes held asynchronously, so health and reads answer), which the forget awaits; then
+ * every free page is handed back (C2). Fail closed, never throws: a transaction open on the connection, not room for the rewrite (the temp
+ * copy and the log, about the file's size each, above the start floor), a rewrite that may not move rowids now, a file that cannot hand
+ * pages back, or any error -> false, and the forget says pending "disk-log" and keeps its call row. */
+let forgetVacuumInFlight: Promise<{ ok: boolean; vacuumed: boolean; message?: string }> | null = null;
+/** MAIN-RULING n4:26298 (N1): a forget that arrives while that VACUUM runs (the start's owed one, or another forget's) waits for it here,
+ *  asynchronously and before its first write, instead of meeting its writer hold (503). Never rejects. */
+export function forgetVacuumSettled(): Promise<void> { return forgetVacuumInFlight ? forgetVacuumInFlight.then(() => undefined, () => undefined) : Promise.resolve(); }
+export async function clearFreedPages(db: DatabaseSync, options: { freeDiskBytes?: (path: string) => number | null; hold?: (on: boolean) => void } = {}): Promise<boolean> {
+  try {
+    if (db.isTransaction) return false;
+    if (forgetVacuumOwed(db)) {
+      // the same rules as the owner's hand-back: rowid floors of a running integrity pass, a waiting revocation job's cursors
+      if (integrityFlags(db).pending || revocationJobWaiting(db) || markerJobsWaiting(db)) return false;
+      const file = mainFile(db), total = file ? fileBytes(file) : 0;
+      const available = (options.freeDiskBytes ?? diskFree)(file);
+      if (!file || available === null || available < 2 * total + DISK_FLOOR_BYTES) return false;
+      // one VACUUM at a time: a second forget (by id, by words, the start's) awaits the one in flight, never a second worker (Opus r11 High 2)
+      const done = await (forgetVacuumInFlight ??= reclaimWorker({ file, forget: true }, options.hold).finally(() => { forgetVacuumInFlight = null; }));
+      if (!done.ok || !done.vacuumed) return false;
+      verifyDerivedRows(db); // a rewrite that moved rowids sends the derived transcript tables back to be filled
+      markForgetVacuumDone(db);
+    }
+    return handBackFreePages(db);
+  } catch { return false; }
 }

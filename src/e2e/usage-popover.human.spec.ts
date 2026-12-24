@@ -36,7 +36,7 @@ const withBankedUsage = async (page: Page) => {
     const body = await response.json().catch(() => null);
     if (!Array.isArray(body?.bots)) return route.fulfill({ response });
     for (const bot of body.bots) {
-      if (bot.name !== FIXTURES.smartTrader.name) continue;
+      if (bot.name !== FIXTURES.configured.name) continue;
       const tasks = Array.isArray(bot.tasks) && bot.tasks.length
         ? bot.tasks
         : [{ threadId: bot.threadId, title: "Task", createdAt: Date.now() }];
@@ -54,7 +54,7 @@ const panel = (page: Page) => page.getByRole("group", { name: "Usage detail" });
 
 const openTrader = async (page: Page) => {
   const sidebar = await openSidebar(page);
-  await sidebar.getByText(FIXTURES.smartTrader.name, { exact: true }).click();
+  await sidebar.getByText(FIXTURES.configured.name, { exact: true }).click();
 };
 
 /** The measurement, printed into the report so a number is on the record
@@ -197,7 +197,7 @@ test.describe("a bot that is mid-turn", () => {
       const body = await response.json().catch(() => null);
       if (!Array.isArray(body?.bots)) return route.fulfill({ response });
       for (const bot of body.bots) {
-        if (bot.name !== FIXTURES.smartTrader.name) continue;
+        if (bot.name !== FIXTURES.configured.name) continue;
         // `usage` is banked once per SETTLED turn. A bot with a turn in flight
         // therefore shows the PREVIOUS turn's figures, and used to do so with
         // nothing at all marking them as previous.
@@ -229,7 +229,7 @@ test.describe("an engine that reports neither a cache nor a cost", () => {
       const body = await response.json().catch(() => null);
       if (!Array.isArray(body?.bots)) return route.fulfill({ response });
       for (const bot of body.bots) {
-        if (bot.name !== FIXTURES.smartTrader.name) continue;
+        if (bot.name !== FIXTURES.configured.name) continue;
         const tasks = Array.isArray(bot.tasks) && bot.tasks.length
           ? bot.tasks
           : [{ threadId: bot.threadId, title: "Task", createdAt: Date.now() }];

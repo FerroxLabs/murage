@@ -19,6 +19,9 @@ import { ClaudeDriver } from "./claude.ts";
 import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
 import { claudeMountConfiguration } from "../testing/claude-mount-configuration.ts";
 import { createTurnCredentialStore } from "./turn-credentials.ts";
+import { setWarmS2rSource } from "./warm-s2r-flag.ts";
+// S04: mounted reuse is the warm.s2r flag (MAIN flips it); these suites exercise the reuse path, so it is ON here.
+setWarmS2rSource(() => ({ warmS2r: true }));
 
 // Explicit receipt injection for the scripted executable's identity I/O
 // edge; native qualification and environment handling remain production code.

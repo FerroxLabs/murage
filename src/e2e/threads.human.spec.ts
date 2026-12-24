@@ -30,7 +30,8 @@ test.beforeAll(async()=>{
   labelOne=models[0].label;labelTwo=models[1].label;
   const bot=(await api("POST","/api/bots",{name:"Threads UI fixture",modelSelection:{instanceId:"verification",model:models[0].id}})).bot;
   botId=bot.id;
-  await api("PATCH",`/api/bots/${botId}`,{computer:"off",browser:false,composio:false});
+  // Make the first thread inherit Ask regardless of the new-bot default (board :31718).
+  await api("PATCH",`/api/bots/${botId}`,{computer:"off",browser:false,composio:false,autoApprove:false});
   // Independent provider turns begin in two new empty tasks. Preserve the
   // original greeting/intake thread and verify the actual send precondition.
   first=(await api("POST",`/api/bots/${botId}/tasks`,{title:"First thread"})).task.threadId;
@@ -139,7 +140,7 @@ test("thread controls, sends, Stop and read state follow the visible conversatio
   await expect(model).toHaveAttribute("aria-label",`Thread model: ${labelOne}`);
   await openThreadModel(page);await page.getByRole("combobox",{name:"Thread effort",exact:true}).selectOption("high");await page.keyboard.press("Escape");
   await expect(model).toHaveAttribute("aria-label",`Thread model: ${labelOne} · high effort`);
-  await expectApprovalLevel(page,"Ask for approval","Ask");
+  await expectApprovalLevel(page,"Ask first. Switch to Automatic","Ask");
   await send(page,"__fixture_hold_authority__ first UI conversation",first);
   await expect.poll(async()=>(await state()).tasks.find((task:any)=>task.threadId===first).busy).toBe(true);
   await choose(page,"Second thread");

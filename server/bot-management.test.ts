@@ -5,6 +5,7 @@ import { closeDatabase, database } from "./database.ts";
 import { Store, canReach } from "./store.ts";
 import { MASCOT_BODY_IDS } from "../shared/mascot-bodies.ts";
 import { managedBotProfile, manageBot, mayInspectBot, organizationRevision } from "./bot-management.ts";
+import { authorityParts, softChangedSince } from "./memory/authority-epoch.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import type { StagedBot } from "./bot-staging-types.ts";
 
@@ -70,9 +71,13 @@ it("requires Chief authority and current organization revision for moves and lea
   const threadId = specialist.threadId;
   expect(() => manageBot(store, lead, request("move", { section: "Other", organizationRevision: organizationRevision(store, lead) }), options)).toThrow("Only the Chief");
   const policyBefore = Number(database().prepare("SELECT policy_revision FROM memory_meta").get()!.policy_revision);
+  const seq = authorityParts()!.seq;
   manageBot(store, chief, request("move", { section: "Other", organizationRevision: organizationRevision(store, chief) }), options);
   expect(specialist.section).toBe("Other"); expect(specialist.threadId).toBe(threadId);
-  expect(Number(database().prepare("SELECT policy_revision FROM memory_meta").get()!.policy_revision)).toBeGreaterThan(policyBefore);
+  // 388fe0d5654: this unpartitioned move revokes the specialist's thread without invalidating the workspace.
+  const changedThreads = [...(softChangedSince(seq) ?? [])].filter(id => id.startsWith("thread:"));
+  expect(changedThreads).toEqual([`thread:${threadId}`]);
+  expect(Number(database().prepare("SELECT policy_revision FROM memory_meta").get()!.policy_revision)).toBe(policyBefore);
   manageBot(store, chief, request("set-lead", { organizationRevision: organizationRevision(store, chief) }), options);
   expect(specialist.chiefOfStaff).toBe(true); expect(store.workspaceChief()?.id).toBe(chief.id);
 });

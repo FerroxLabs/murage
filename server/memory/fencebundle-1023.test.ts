@@ -18,7 +18,7 @@ import { reconcileMemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { setMemoryMode } from "./repository.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
-import { assertMemoryBundle, buildMemoryBundle, bundleFenceOmissionCount } from "./bundle.ts";
+import { assertMemoryBundle, buildMemoryBundle, bundleFenceOmissionCount, supersededThreadCheckpoint } from "./bundle.ts";
 import { bindMemoryDisclosureSession, deliverMemoryDisclosure, prepareMemoryDisclosure, revokedReason } from "./disclosures.ts";
 import { initializeFreshSessionProof, proveRetainedSession } from "./session-proof.ts";
 import { noteSessionFrame } from "./session-proof-schema.ts";
@@ -292,3 +292,86 @@ it("W-FENCE-13 (guard): a checkpoint read whose allowance ran out while lines we
   expect(bundle.degradedReason).toBe("MEMORY_OPTIONAL_EVIDENCE_UNAVAILABLE");
 });
 
+
+/** An older build's unfinished revoke marker (memory-warm-keep-api.test.ts old-pending): a '*' pending window whose frontier cannot be read,
+ * so the strict reader holds every line as checking. The owner's own direct turn reads by the durable deny rows (OWNER_TURN_READER). */
+function oldPendingWindow() {
+  const db = database();
+  db.exec("BEGIN IMMEDIATE");
+  db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(700001,'line',?,1,1,'mark','','active')")
+    .run(JSON.stringify({ kind: "line", threadId: "unrelated-fixture-thread", lines: 1, cause: "edit" }));
+  db.exec("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',1,700001); INSERT INTO memory_revoke_frontier VALUES(700001,1,'{unreadable'); COMMIT");
+}
+/** A fresh session shown `bundle` and delivered, as W-FENCE-11 makes it. */
+function shownSession(reader: ReturnType<typeof access>, name: string) {
+  const key = { threadId, driverInstance: "fixture-driver", nativeSession: name }, db = database();
+  stampFreshSession(db, threadId, key.driverInstance, key.nativeSession);
+  const confirmation = new FreshReplaySessionConfirmation(captureSendReplayProof(threadId, []), key.driverInstance, () => assertMemoryAccess(reader), { generation: reader.generation });
+  confirmation.sessionStarted("fixture-live-turn", key, true);
+  noteSessionFrame(db, key, false);
+  initializeFreshSessionProof(key, reader, undefined, { fresh: true, confirmation });
+  return { key, deliver: (bundleId: string) => { initializeFreshSessionProof(key, reader, () => { bindMemoryDisclosureSession(bundleId, key.nativeSession); deliverMemoryDisclosure(bundleId, reader); }, { fresh: true, confirmation }); } };
+}
+
+it("W-FENCE-11-OWNER: the owner's own turn resumes a session shown the partial checkpoint while an older build's pending window is open (lines re-read by the owner's reader)", async () => {
+  const one = complete("FB_KEEP_ALPHA2 the boiler is serviced in May."); refreshMemoryCheckpoint(one.jobId);
+  const two = complete("FB_HIDDEN_BRAVO2 my passport is in the blue box."); refreshMemoryCheckpoint(two.jobId);
+  const reader = access(), saw = shownSession(reader, "fb-owner-saw"), db = database();
+  // a session shown the line before the owner hid it: that session saw the words, so even the owner's turn must not resume it
+  const whole = await bundleOf(reader);
+  expect(whole.checkpoint.map(record => record.text).join("\n")).toContain("FB_HIDDEN_BRAVO2");
+  prepareMemoryDisclosure(whole, reader, saw.key.driverInstance);
+  saw.deliver(whole.bundleId);
+  db.prepare("UPDATE memory_session_checks SET up_to=0 WHERE thread_id=? AND driver_instance=? AND native_session=?").run(threadId, saw.key.driverInstance, saw.key.nativeSession);
+  hide(two.messageId);
+  const session = shownSession(reader, "fb-owner-lines"), strict = shownSession(reader, "fb-strict-lines");
+  for (const shown of [session, strict]) {
+    const after = await bundleOf(reader);
+    expect(after.checkpoint.map(record => record.text).join("\n")).toContain("FB_KEEP_ALPHA2");
+    prepareMemoryDisclosure(after, reader, shown.key.driverInstance);
+    shown.deliver(after.bundleId);
+    db.prepare("UPDATE memory_session_checks SET up_to=0 WHERE thread_id=? AND driver_instance=? AND native_session=?").run(threadId, shown.key.driverInstance, shown.key.nativeSession);
+  }
+  oldPendingWindow();
+  // the real continuation entry (index.ts resume path) on the owner's own turn: the receipt's checkpoint is refused whole (hidden line), and
+  // its line-wise re-read (disclosures.ts revokedReason, checkpointLines) must use the owner's reader too, else the window resets the session
+  // every other caller stays strict: a twin session shown the same, proved without the owner's turn, meets the window (RED for a proof that
+  // always resumes)
+  expect(proveRetainedSession(LineageAllowance.tool(), strict.key, { access: reader, disclosed: true })).toMatchObject({ kind: "fresh" });
+  expect(proveRetainedSession(LineageAllowance.tool(), session.key, { access: reader, disclosed: true, ownerTurn: true })).toEqual({ kind: "resume" });
+  // privacy: the owner's reader still reads the hide (a durable deny row), so the session that saw the hidden line is not resumed
+  expect(proveRetainedSession(LineageAllowance.tool(), saw.key, { access: reader, disclosed: true, ownerTurn: true })).toMatchObject({ kind: "fresh" });
+});
+
+it("W-FENCE-14-OWNER: the owner's own turn resumes a session whose cited legacy checkpoint an older build rolled (archived, newer version active) while that build's pending window is open", async () => {
+  const one = complete("FB_KEEP_CHARLIE2 the train leaves at nine."); refreshMemoryCheckpoint(one.jobId);
+  const two = complete("FB_KEEP_DELTA2 the invoice is due Friday."); refreshMemoryCheckpoint(two.jobId);
+  const family = legacyCheckpoint(), db = database();
+  const reader = access(), session = shownSession(reader, "fb-owner-superseded"), strict = shownSession(reader, "fb-strict-superseded");
+  for (const shown of [session, strict]) {
+    const before = await bundleOf(reader);
+    expect(before.checkpoint.map(record => `${record.id}@${record.version}`)).toEqual([`${family}@1`]);
+    prepareMemoryDisclosure(before, reader, shown.key.driverInstance);
+    shown.deliver(before.bundleId);
+  }
+  // the older build's rolling checkpoint: version 1 archived, version 2 active with the same evidence (the record trigger logs record:<family>)
+  const v1 = db.prepare("SELECT scope_id,text FROM memory_records WHERE id=? AND version=1").get(family)!;
+  db.exec("BEGIN IMMEDIATE");
+  db.prepare("UPDATE memory_records SET state='archived' WHERE id=? AND version=1").run(family);
+  insertMemoryRecord(db, { id: family, version: 2, scopeId: String(v1.scope_id), kind: "checkpoint", text: String(v1.text), assertion: "assistant-inference", state: "active", validFrom: Date.now(), createdAt: Date.now() });
+  for (const row of db.prepare("SELECT source_id,source_revision,start_byte,end_byte FROM memory_evidence WHERE record_id=? AND record_version=1").all(family)) {
+    db.prepare("INSERT INTO memory_evidence VALUES(?,2,?,?,?,?)").run(family, row.source_id, row.source_revision, row.start_byte, row.end_byte);
+    inheritEdge(db, { kind: "record", id: family, version: 2 }, { kind: "source", id: String(row.source_id) });
+  }
+  db.exec("COMMIT");
+  // setup: the proof walks that change (session-proof.ts change-log span) and the cited version is a superseded thread checkpoint
+  expect(db.prepare("SELECT 1 FROM memory_session_change_log WHERE id=?").get(`record:${family}`)).toBeTruthy();
+  expect(supersededThreadCheckpoint(family, 1, reader)).toBe(true);
+  oldPendingWindow();
+  // the real continuation entry on the owner's own turn: the superseded version is re-read by the owner's reader, not the strict one the
+  // older build's window holds as checking
+  // every other caller stays strict: a twin session shown the same, proved without the owner's turn, meets the window (RED for a proof that
+  // always resumes)
+  expect(proveRetainedSession(LineageAllowance.tool(), strict.key, { access: reader, disclosed: true })).toMatchObject({ kind: "fresh" });
+  expect(proveRetainedSession(LineageAllowance.tool(), session.key, { access: reader, disclosed: true, ownerTurn: true })).toEqual({ kind: "resume" });
+});

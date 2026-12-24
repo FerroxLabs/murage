@@ -8,7 +8,7 @@
  * and the newest TASK_WINDOW. Everything older is one request away
  * (`GET /api/bots/:id/tasks?before=`), and `tasksTotal` says how many exist.
  * The window is chosen from the records in memory: no message is read. */
-import { addTokenCounts, coverage, reportedCacheRead, tokenCount, type UsageAccounting } from "../shared/prompt-cache-usage.ts";
+import { addTokenCounts, cacheSplitUnsound, coverage, reportedCacheRead, tokenCount, type UsageAccounting } from "../shared/prompt-cache-usage.ts";
 
 export const TASK_WINDOW = 50;
 /** The roster (`GET /api/bots`) carries a smaller window than a bot frame: the sidebar shows the newest few, and the rest page in through the tasks route. */
@@ -20,6 +20,7 @@ export const TASK_PAGE_DEFAULT = 50;
 export interface WindowTask {
   threadId: string;
   createdAt: number;
+  archivedAt?: number;
   pinned?: boolean;
   unread?: boolean;
   busy?: boolean;
@@ -120,7 +121,7 @@ export function pageTasks<T extends WindowTask>(tasks: readonly T[], before: str
   return { tasks: page, next: rest.length > size ? encodeTaskCursor(page[page.length - 1]!) : null, total: tasks.length };
 }
 
-interface UsageLike { usageAccounting?: UsageAccounting; input: number; output: number; cachedInput?: number; costUsd: number | null; turns: number }
+interface UsageLike { usageAccounting?: UsageAccounting; cacheUnmarkedOnly?: true; input: number; output: number; cachedInput?: number; costUsd: number | null; turns: number }
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 
@@ -129,10 +130,11 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
  * need not hold the list. */
 export function sumTaskUsage(tasks: ReadonlyArray<{ usage?: UsageLike }>): UsageLike {
   const out: UsageLike = { input: 0, output: 0, costUsd: null, turns: 0 };
-  let inputComplete = true, cacheComplete = true;
+  let inputComplete = true, cacheComplete = true, unsound = 0;
   for (const { usage } of tasks) {
     if (!usage) continue;
     const c = coverage(usage);
+    unsound += Number(cacheSplitUnsound(usage));
     inputComplete &&= c.inputComplete; cacheComplete &&= c.cacheComplete;
     out.input = addTokenCounts(out.input, usage.input);
     out.output = addTokenCounts(out.output, usage.output);
@@ -142,6 +144,7 @@ export function sumTaskUsage(tasks: ReadonlyArray<{ usage?: UsageLike }>): Usage
     if (finite(usage.costUsd)) out.costUsd = (out.costUsd ?? 0) + usage.costUsd;
   }
   out.usageAccounting = coverage({ ...out, usageAccounting: { version: 1, inputComplete, cacheComplete } });
+  if (unsound === 0 && !out.usageAccounting.cacheComplete) out.cacheUnmarkedOnly = true;
   return out;
 }
 
@@ -157,8 +160,14 @@ export const taskWindowWork = { builds: 0, tasksVisited: 0 };
 
 export interface TaskAggregates<T> {
   window: TaskWindow<T>;
+  activeTotal: number;
   usage: UsageLike;
   grants: string[];
+}
+
+/** Archived threads still page into search. Main and Done stay in the list. */
+export function activeTaskCount(tasks: readonly WindowTask[]): number {
+  return tasks.reduce((count, task) => task.archivedAt == null ? count + 1 : count, 0);
 }
 
 function couldRestoreTokenTotal(sum: number, before: number, after: number): boolean {
@@ -169,7 +178,7 @@ function replaceTokenCount(sum: number, before: number, after: number): number {
   return tokenCount(sum) && tokenCount(before) ? addTokenCounts(sum - before, after) : Number.NaN;
 }
 
-interface CachedAggregates { tasks: readonly WindowTask[]; length: number; key: string; value: TaskAggregates<never>; cachedReports: number; unknownInput: number; incompleteCache: number; costs: number }
+interface CachedAggregates { tasks: readonly WindowTask[]; length: number; key: string; value: TaskAggregates<never>; cachedReports: number; unknownInput: number; incompleteCache: number; unsoundCache: number; costs: number }
 
 /** Remembers each bot's window, usage total and grant list until something they were built from changes. `revision` is the
  * caller's counter, moved by any task, usage or grant write (Store.revision) and by any run write (the live run threads the window
@@ -198,6 +207,7 @@ export function createTaskAggregateCache(maxBots = 4096) {
       held.cachedReports += Number(nextRead !== undefined) - Number(previousRead !== undefined);
       held.unknownInput += Number(!coverage(after).inputComplete) - Number(!!before && !coverage(before).inputComplete);
       held.incompleteCache += Number(!coverage(after).cacheComplete) - Number(!!before && !coverage(before).cacheComplete);
+      held.unsoundCache += Number(cacheSplitUnsound(after)) - Number(!!before && cacheSplitUnsound(before));
       held.costs+=Number(finite(after.costUsd))-Number(finite(before?.costUsd));
       sum.input = replaceTokenCount(sum.input, previousInput, after.input);
       sum.output = replaceTokenCount(sum.output, previousOutput, after.output);
@@ -207,6 +217,7 @@ export function createTaskAggregateCache(maxBots = 4096) {
       if (held.cachedReports > 0) sum.cachedInput = replaceTokenCount(sum.cachedInput ?? 0, previousRead ?? 0, nextRead ?? 0);
       else delete sum.cachedInput;
       sum.usageAccounting = coverage({ ...sum, usageAccounting: { version: 1, inputComplete: held.unknownInput === 0, cacheComplete: held.incompleteCache === 0 } });
+      if (held.unsoundCache === 0 && !sum.usageAccounting.cacheComplete) sum.cacheUnmarkedOnly = true; else delete sum.cacheUnmarkedOnly;
     },
     get<T extends WindowTask & { usage?: UsageLike; alwaysAllow?: string[] }>(
       botId: string,
@@ -226,19 +237,21 @@ export function createTaskAggregateCache(maxBots = 4096) {
       taskWindowWork.tasksVisited += tasks.length;
       const value: TaskAggregates<T> = {
         window: windowTasks(tasks, currentThreadId, extra(), size),
+        activeTotal: activeTaskCount(tasks),
         usage: sumTaskUsage(tasks),
         grants: taskGrants(tasks),
       };
-      let cachedReports = 0, unknownInput = 0, incompleteCache = 0, costs = 0;
+      let cachedReports = 0, unknownInput = 0, incompleteCache = 0, unsoundCache = 0, costs = 0;
       for (const { usage } of tasks) {
         if (!usage) continue;
         const c = coverage(usage);
         unknownInput += Number(!c.inputComplete);
         incompleteCache += Number(!c.cacheComplete);
+        unsoundCache += Number(cacheSplitUnsound(usage));
         costs += Number(finite(usage.costUsd));
         cachedReports += Number(reportedCacheRead(usage) !== undefined);
       }
-      entries.set(botId, { tasks, length: tasks.length, key, value: value as unknown as TaskAggregates<never>, cachedReports, unknownInput, incompleteCache, costs });
+      entries.set(botId, { tasks, length: tasks.length, key, value: value as unknown as TaskAggregates<never>, cachedReports, unknownInput, incompleteCache, unsoundCache, costs });
       if (entries.size > maxBots) entries.delete(entries.keys().next().value as string);
       return value;
     },

@@ -75,7 +75,7 @@ export function createBrowserEngineLoginBridge(deps: BrowserBridgeDeps): EngineL
         socket.onerror = () => { if (!opened) resolve(failure("refused", "Your Cloud home did not open the sign-in. Try again in a moment.")); };
         socket.onclose = (event) => {
           if (!opened) { resolve(failure("refused", "Your Cloud home did not open the sign-in. Try again in a moment.")); return; }
-          closed(id, stopped.delete(id) ? "stopped" : event.reason && /^[a-z-]{2,24}$/.test(event.reason) ? event.reason : event.code === 1000 ? "done" : "error");
+          closed(id, stopped.delete(id) ? "stopped" : event.reason && /^[a-z-]{2,24}$/.test(event.reason) ? event.reason : event.code === 1000 ? "ended" : "error");
         };
       });
     },

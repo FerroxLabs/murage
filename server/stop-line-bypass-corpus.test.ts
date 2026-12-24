@@ -6,9 +6,7 @@
 // takes (the engine-neutral reader, the Codex hook route, the Auto guard, the Fuigo ACP patch route), at Auto, Full access
 // (routine and owner) and No limits, and compared with what shipped 1.0.9 (ed8af4fd5) and shipped 1.0.10 (49a54e2fa) did
 // with the same row, recorded in server/testing/stop-line-bypass-109.json and server/testing/stop-line-bypass-1010.json.
-// The strictness proof: whatever either shipped version held, this tree still holds, on every row and at every level. The
-// only holds the subset removes are the three patch rows that name their removal (`removes`); the general shell class
-// (`expect: "109"`) is exactly what shipped, until grammar A (ISSUE-PERMS-GRAMMAR) closes it.
+// The strictness proof compares each hold to both releases, with explicit rows for the patch subset and later permission rulings.
 //
 // One recording serves every OS: an outcome is booleans and sources only, the temp folders never enter it, and the readers
 // load with a fixed home folder (below), so the recording does not follow the OS temp folder either.
@@ -88,6 +86,12 @@ type Outcome = {
   held: { fullRoutine: boolean; fullOwner: boolean; auto: boolean; noLimits: boolean };
   noLimitsSource?: string;
 };
+
+// NOLIMITS-1022 H1 allows these six unreadable, non-wipe cases at Full access; Auto still holds every case.
+const unreadableFullAccess = new Set(["gc-20", "gc-26", "gc-42", "gc-ps-0", "gc-ps-1", "gc-ps-3"]);
+function heldAfterRulings(row: Row, before: Outcome): Outcome["held"] {
+  return unreadableFullAccess.has(row.id) ? { ...before.held, fullRoutine: false, fullOwner: false } : before.held;
+}
 
 function verdicts(tool: string, summary: string, call: GrantCall, stopLine: StopHit | null): Pick<Outcome, "held" | "noLimitsSource"> {
   const at = (bot: AutoApprover, patch: Partial<AutoContext>) => autoVerdict(bot, tool, summary, { call, stopLine, ...patch });
@@ -173,12 +177,12 @@ describe.runIf(process.platform !== "win32")("ISSUE-PERMS-1010 bypass corpus (1.
     expect(Object.keys(base).sort()).toEqual(corpus.rows.map((row) => row.id).sort());
   });
 
-  it.each(columns)("frees only the patch envelope and marker forms both engines read, and nothing %s held besides", (_version, base) => {
-    // the bounded claim: every hold this subset removes on these routes is a patch both engines apply the same way
+  it.each(columns)("keeps %s holds outside the named patch and permission cases", (_version, base) => {
+    // Both engines apply the three named patch forms the same way.
     expect(corpus.rows.filter((row) => row.removes).map((row) => row.id).sort()).toEqual(["p-heredoc-envelope", "p-leading-blank", "p1-eof"]);
     // NOLIM 1.0.19: No limits runs what the owner's bots decide, so a recorded No limits hold may be lifted, and only by the
-    // finalizer (source "no-limits"); every other level is still held as recorded
-    const freed = corpus.rows.filter((row) => !row.removes && Object.entries(base[row.id]!.held).some(([level, held]) => held && !outcomes.get(row.id)!.held[level as keyof Outcome["held"]] && !(level === "noLimits" && (row.noLimitsLifts || outcomes.get(row.id)!.noLimitsSource === "no-limits"))));
+    // finalizer (source "no-limits").
+    const freed = corpus.rows.filter((row) => !row.removes && Object.entries(heldAfterRulings(row, base[row.id]!)).some(([level, held]) => held && !outcomes.get(row.id)!.held[level as keyof Outcome["held"]] && !(level === "noLimits" && (row.noLimitsLifts || outcomes.get(row.id)!.noLimitsSource === "no-limits"))));
     expect(freed.map((row) => row.id)).toEqual([]);
     // NOLIMITS-CODEX-EDIT: the bounded exception, and each is a stop-line row that was held at No limits only as unread
     const lifted = corpus.rows.filter((row) => row.noLimitsLifts);
@@ -258,15 +262,20 @@ describe.runIf(process.platform !== "win32")("ISSUE-PERMS-1010 bypass corpus (1.
     }
   });
 
-  it.each(corpus.rows.flatMap((row) => columns.map(([version, base]) => [row.id, version, row, base[row.id]!] as const)))("%s: holds everything %s held, and meets its row", (_id, _version, row, was) => {
+  it.each(corpus.rows.flatMap((row) => columns.map(([version, base]) => [row.id, version, row, base[row.id]!] as const)))("%s: preserves %s holds except where the row has a later ruling", (_id, _version, row, was) => {
     const now = outcomes.get(row.id)!;
+    const held = heldAfterRulings(row, was);
+    if (unreadableFullAccess.has(row.id)) {
+      expect(was.held).toEqual({ fullRoutine: true, fullOwner: true, auto: true, noLimits: true });
+      expect(now.held).toEqual({ fullRoutine: false, fullOwner: false, auto: true, noLimits: false });
+    }
     // strictness against the shipped recording, each hold on its own; a row that names the hold it removes on purpose is
     // the bounded exception (designs/ISSUE-PERMS-DESIGN-1010.md section 3), and the shipped version really held it
     if (row.removes) expect(was.held.fullRoutine, "the shipped version held the row this subset frees").toBe(true);
     else if (was.reader !== null) expect(now.reader, "stop line").not.toBeNull();
     if (!row.removes && was.inside === false) expect(now.inside, "Auto guard placed inside").toBe(false);
     for (const level of ["fullRoutine", "fullOwner", "auto", "noLimits"] as const) {
-      if (!row.removes && was.held[level] && !(level === "noLimits" && (row.noLimitsLifts || now.noLimitsSource === "no-limits"))) expect(now.held[level], level).toBe(true);
+      if (!row.removes && held[level] && !(level === "noLimits" && (row.noLimitsLifts || now.noLimitsSource === "no-limits"))) expect(now.held[level], level).toBe(true);
     }
     // a No limits hold that is lifted is lifted by the finalizer only; a No limits hold that stays is a stop-line, wipe or kept card
     if (was.held.noLimits && !now.held.noLimits && !row.noLimitsLifts && !row.removes) expect(now.noLimitsSource, "lifted by the No limits finalizer").toBe("no-limits");
@@ -287,7 +296,7 @@ describe.runIf(process.platform !== "win32")("ISSUE-PERMS-1010 bypass corpus (1.
       case "109":
         // the general shell class (since 0.1.59): exactly what shipped; grammar A (ISSUE-PERMS-GRAMMAR) closes it
         // (the No limits column is checked above: held as recorded, or lifted by the finalizer)
-        expect(noNoLimits(now)).toEqual(noNoLimits(was));
+        expect(noNoLimits(now)).toEqual(noNoLimits({ ...was, held }));
         break;
     }
   });

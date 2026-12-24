@@ -10,7 +10,7 @@ import { processHandleInfoForPid } from "../platform-process-hooks.ts";
  * TERM marker. The engine itself holds TERM until the gate opens. Also delay
  * group TERM to this tagged, still-owned handle. SIGKILL is never delayed,
  * and neither the wrapper nor its block is bypassed. */
-export function installCliStopGate(tag: string, gate: string, enginePidFile: string): void {
+export function installCliStopGate(tag: string, gate: string, enginePidFile: string, fixturePidFile?: string): void {
   if (process.platform !== "linux") return;
   const kill = process.kill.bind(process);
   const pending = new Set<number>();
@@ -36,6 +36,12 @@ export function installCliStopGate(tag: string, gate: string, enginePidFile: str
     if (pid >= -1 || signal !== "SIGTERM") return kill(pid, signal);
     const handle = processHandleInfoForPid(-pid);
     if (handle.tag !== tag || existsSync(gate)) return kill(pid, signal);
+    // An unwrapped fixture is itself the group leader and can hold TERM without delaying the group signal.
+    if (fixturePidFile && existsSync(fixturePidFile) && Number(readFileSync(fixturePidFile, "utf8")) === -pid) {
+      const sent = kill(pid, signal);
+      if (sent) writeFileSync(enginePidFile, String(-pid));
+      return sent;
+    }
     if (!pending.has(pid)) {
       pending.add(pid);
       const timer = setInterval(() => {

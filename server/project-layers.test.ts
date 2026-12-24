@@ -124,7 +124,7 @@ it("the budget: nothing trimmed on a normal window; on a small one the transcrip
   expect(tiny.caps.transcript).toBeLessThan(PROJECT_LAYER_CAPS.transcript);
   // the owner's own layers are never cut for the model's window
   expect(tiny.caps.brief).toBe(PROJECT_LAYER_CAPS.brief);
-  expect(rendered(trimmedLine(tiny.trimmed))).toBe("This model has a small context window, so earlier messages, remembered notes, the project summary, the board were shortened. Ask for what you need with mcp__agents__project_read_messages or mcp__murage-memory__memory_search.");
+  expect(rendered(trimmedLine(tiny.trimmed))).toBe("This model has a small context window, so earlier messages, remembered notes, the project summary, the board were shortened. Ask for what you need with mcp__agents__project_read_messages or mcp__murage_memory__memory_search.");
   expect(trimmedLine([])).toBe("");
 });
 
@@ -165,6 +165,13 @@ it("onKept names exactly the lines that stay (send-fence A2: only rows the promp
     expect(out).not.toContain("y".repeat(5000));
     expect(clippedKept).toEqual([]);
   }
+});
+
+it("M304 keeps the project read pointer and unseen rows in the retained form", () => {
+  let retained: string | undefined;
+  const full = fitProjectTranscript(["Bot: prior", "Bot: new"], 1, 1000, "[Pinned by the owner]", false, undefined,
+    { retained: new Set([0]), render: text => { retained = text; } });
+  expect(retained).toBe(full.replace("Bot: prior\n", ""));
 });
 
 it("Astra r1 #11: the transcript budget is a hard bound, one long line and a pin included", () => {

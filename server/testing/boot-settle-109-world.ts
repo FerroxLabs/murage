@@ -27,6 +27,7 @@ export function cardDeps(store: Store, notified: string[], over: Partial<Routine
     patchGroup: (id, patch) => store.patchGroup(id, patch),
     patchTask: (b, t, patch) => store.patchTask(b, t, patch),
     notifyChanged: (_s, summary) => { notified.push(summary); },
+    fullReport: () => true,
     ...over,
   };
 }

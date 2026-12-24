@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudHomeCopy } from "./copy.ts";
 import {
@@ -17,6 +18,15 @@ const NEVER = /flux|fluxrouter|manage_url|kid_123|home-secret-name|sk-flux|https
 
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
+it("H145 A6: Cloud payment refusals read the Flux plan flag only on a Flux route", () => {
+  const raw = { status: 402, body: { ...budgetBody(), _meta: { premium_locked: false } } };
+  expect(classifyFluxRefusal(raw, { fromRouter: true })?.kind).toBe("credits_used");
+  const locked = { status: 402, body: { detail: { error: "premium_locked" } } };
+  expect(classifyFluxRefusal(locked)).toBeNull();
+  expect(classifyFluxRefusal(locked, { fromRouter: true })).toMatchObject({
+    kind: "plan_locked", message: "That model isn't on your plan", retryable: false,
+  });
+});
 describe("402 key_budget_reached: this home's credits for the month are used", () => {
   it("says the credits come back on the reset date and how to carry on, with none of the router's text", () => {
     const refusal = classifyFluxRefusal({ status: 402, body: budgetBody(), headers: new Headers() });
@@ -48,17 +58,37 @@ describe("402 key_budget_reached: this home's credits for the month are used", (
   });
 });
 
+// q1026-fluxbudget (MAIN-RULING r183): a hold body names no customer code; a budget body with the header is the budget (below).
+const holdBody = () => ({ error: { message: ROUTER_TEXT, type: "hold" } });
 describe("402 with X-Flux-Hold-Reason: the shared service stopped", () => {
   it("is on our side, never credits used up, and carries an errorCode to alarm on", () => {
     for (const headers of [new Headers({ "X-Flux-Hold-Reason": "incident" }), { "x-flux-hold-reason": "incident" }, { "X-FLUX-HOLD-REASON": ["incident"] }, [["X-Flux-Hold-Reason", "incident"]]]) {
-      const refusal = classifyFluxRefusal({ status: 402, body: budgetBody(), headers });
+      const refusal = classifyFluxRefusal({ status: 402, body: holdBody(), headers });
       expect(refusal).toMatchObject({ kind: "service_hold", message: SERVICE_HOLD_MESSAGE, retryable: false, errorCode: FLUX_REFUSAL_CODES.serviceHold });
       expect(refusal!.message).not.toMatch(/credits|used/i);
       expect(refusal!.message).not.toMatch(NEVER);
     }
   });
-  it("wins over a budget body, so a held service is never called used-up credits", () => {
-    expect(classifyFluxRefusal({ status: 402, body: budgetBody(), headers: { "X-Flux-Hold-Reason": "x" } })!.kind).toBe("service_hold");
+  // Was "wins over a budget body, so a held service is never called used-up credits" (expected service_hold). MAIN-RULING r183
+  // (2026-12-22T19:24:46Z): "the body's error code wins over the header: key_budget_reached ... shows the customer's own limit
+  // message; the outage line only when the code is a Flux-side hold". Flux sends the header on its key_budget_reached 402 too.
+  it("q1026-fluxbudget r183: a budget body wins over the header, so this home's used credits are never called a held service", () => {
+    expect(classifyFluxRefusal({ status: 402, body: budgetBody(), headers: { "X-Flux-Hold-Reason": "x" } })).toMatchObject({ kind: "credits_used", message: creditsUsedMessage({ resetsAt: "2026-11-01T00:00:00.000Z" }), errorCode: null });
+  });
+  it("q1026-fluxbudget r183: the recorded Flux 402 key_budget_reached with its hold header is credits used, with the reset day", () => {
+    const fixture = JSON.parse(readFileSync(new URL("../__fixtures__/flux-refusals/prod-00000000/12-402-key_budget_reached.json", import.meta.url), "utf8")) as { body: unknown };
+    for (const body of [fixture.body, JSON.stringify(fixture.body)]) {
+      const refusal = classifyFluxRefusal({ status: 402, body, headers: new Headers({ "X-Flux-Hold-Reason": "key_budget_reached" }) }, { fromRouter: true });
+      expect(refusal).toMatchObject({ kind: "credits_used", resetsAt: "2026-12-01T00:00:00.000Z" });
+      expect(refusal!.message).toMatch(/^You've used this month's credits\. They come back on December 1\./);
+      expect(refusal!.message).not.toBe(SERVICE_HOLD_MESSAGE);
+    }
+    // The engine's RPC error shape (error.data with the response headers), as a Cloud home's ACP path reads it.
+    const rpc = classifyFluxRefusalFromRpcError({ data: { http_status: 402, body: fixture.body, response_headers: { "x-flux-hold-reason": "key_budget_reached" } } }, { owned: true });
+    expect(rpc?.kind).toBe("credits_used");
+  });
+  it("q1026-fluxbudget r183: a header that itself names key_budget_reached, with no readable body, is credits used too", () => {
+    expect(classifyFluxRefusal({ status: 402, body: "", headers: { "x-flux-hold-reason": "key_budget_reached" } }, { fromRouter: true })).toMatchObject({ kind: "credits_used", resetsAt: null });
   });
   it("an empty header is no hold", () => {
     expect(classifyFluxRefusal({ status: 402, body: budgetBody(), headers: { "X-Flux-Hold-Reason": " " } })!.kind).toBe("credits_used");
@@ -66,7 +96,7 @@ describe("402 with X-Flux-Hold-Reason: the shared service stopped", () => {
   it("logs the errorCode and nothing from the answer", () => {
     vi.stubEnv("MURAGE_CLOUD_ROLE", "home");
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    const refusal = classifyFluxRefusal({ status: 402, body: budgetBody(), headers: { "X-Flux-Hold-Reason": "secret-reason" } })!;
+    const refusal = classifyFluxRefusal({ status: 402, body: holdBody(), headers: { "X-Flux-Hold-Reason": "secret-reason" } })!;
     reportFluxRefusal(refusal);
     expect(spy).toHaveBeenCalledWith(`Cloud model service refusal errorCode=${FLUX_REFUSAL_CODES.serviceHold} kind=service_hold`);
     expect(JSON.stringify(spy.mock.calls)).not.toMatch(/secret-reason|fluxrouter|kid_123/);
@@ -105,12 +135,14 @@ describe("a missing or odd field falls back, never to raw text", () => {
   it("without fromRouter an unrecognised 402 is left to the caller (a customer's own provider keeps its own words)", () => {
     expect(classifyFluxRefusal({ status: 402, body: { error: "other" } })).toBeNull();
   });
-  it("a Flux 401, 402 or 403 on a Cloud home is the one approved line, and a plain provider 401 or 403 is left alone", () => {
+  // H95 (MAIN-RULING :22563): a bare 401/403 gave no reason, so it is the refused line, not "credit is still getting ready";
+  // cloud_home_unfunded keeps the not-ready line. This test pinned the not-ready line for every 401/403 before.
+  it("a Flux 401, 402 or 403 on a Cloud home is its approved line, and a plain provider 401 or 403 is left alone", () => {
     const approved = "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.";
     expect(TRY_AGAIN_SOON_MESSAGE).toBe(approved);
     for (const status of [401, 402, 403]) {
       for (const options of [{ fromRouter: true }, { owned: true }]) {
-        expect(classifyFluxRefusal({ status, body: { error: "other" } }, options), `${status} ${JSON.stringify(options)}`).toMatchObject({ kind: "payment_other", message: approved });
+        expect(classifyFluxRefusal({ status, body: { error: "other" } }, options), `${status} ${JSON.stringify(options)}`).toMatchObject({ kind: "payment_other", message: status === 402 ? approved : "The AI service refused this request and didn't say why. Your message is kept. Try again." });
       }
       expect(classifyFluxRefusal({ status, body: { error: { code: "cloud_home_unfunded" } } }), `${status} unfunded`).toMatchObject({ message: approved });
       expect(classifyFluxRefusal({ status, body: { error: "other" } }), `${status} not Flux`).toBeNull();

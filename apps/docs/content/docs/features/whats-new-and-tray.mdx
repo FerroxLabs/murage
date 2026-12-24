@@ -1,12 +1,12 @@
 ---
 title: What's new and the tray
-description: See what changed after an update, reopen What's new, and use the menu-bar or tray icon to answer approvals and message a bot.
+description: See what changed after an update, reopen What's new, and use the menu bar or tray icon, its quick panel and its menu to answer approvals and message a bot.
 icon: Bell
 ---
 
 ## What's new
 
-After an update, Murage shows What's new once: a few cards about what changed. Click any card to try that feature right away. Next moves through the cards, and Read the full release notes opens the notes for the release.
+After an update, Murage shows What's new once: a few cards about what changed. Use the button on a feature card to open that feature. The highlights list is for reading. Next moves through the cards, and Read the full release notes opens the notes for the release.
 
 To see it again later, open the menu under your name at the bottom of the sidebar and choose What's new, or open **Settings → About & help**. It is there in the desktop app whenever the current version has a What's new page.
 
@@ -18,9 +18,34 @@ To see it again later, open the menu under your name at the bottom of the sideba
 
 The Murage icon in the menu bar (macOS) or system tray (Windows and Linux) shows what needs you. On macOS the count sits next to the icon; on Windows and Linux the icon changes to show that something is waiting.
 
-Its menu lists, from the top:
+The icon has two parts: a quick panel and a menu.
 
-- **Needs you**, with one row per approval or question. Ordinary approvals open a small menu with Open, Allow once and Deny, so you can answer right there. Sensitive ones open the full card in the app.
+### Turn the quick panel on or off
+
+Turn the quick panel on or off under **Notify me** in **Settings → General**, on the computer running Murage. It is called Menu bar popover on macOS, Tray flyout on Windows and Tray popup on Linux. On a new install it starts on for Windows and Linux and off for macOS. If you updated from a version without this choice, it starts off.
+
+### What a click on the icon does
+
+| | Quick panel on | Quick panel off |
+| --- | --- | --- |
+| **macOS** | Click the icon for the panel. Right-click for the menu. | Click the icon for the menu. |
+| **Windows** | Click the icon for the panel. Right-click for the menu. | Click the icon to open Murage. Right-click for the menu. |
+| **Linux** | Open the icon's menu and choose Open quick panel. On some desktops, clicking the icon opens the panel directly. | Open the icon's menu. |
+
+A Linux desktop without a system tray shows no icon. Use the Murage window there.
+
+### The quick panel
+
+- **Needs you** shows the first waiting request. When you can answer it there, its card has Allow, Deny and Reply. Every card has Open, which opens the request in the app. With nothing waiting, the panel says so.
+- **Running** lists what your bots are doing now, and **Latest receipts** lists up to three finished jobs. Each shows only when there is something in it.
+- **Talk to your Chief** sends a message to your chief of staff, if you have one.
+- **Open Murage** and **Pause automations** are at the bottom.
+
+### The menu
+
+The menu has the same items on macOS, Windows and Linux. On Linux, Open quick panel comes first when the panel is on.
+
+- **Needs you**, with up to five approvals or questions, when something is waiting. An ordinary approval opens a small submenu with Open, Allow once and Deny, so you can answer right there. Any other request opens in the app.
 - **See all in Inbox**.
 - **Working now**: what each bot is doing and for how long.
 - **New message to…**: pick a bot to message it.

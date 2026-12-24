@@ -15,7 +15,6 @@ import { closeDatabase, database } from "./database.ts";
 import { inspectInstallationDatabase, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
 import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
-import { stopSearchIndex } from "./message-search-index.ts";
 import { Store } from "./store.ts";
 import { rawAgeHost, testAgeKeys } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -24,7 +23,7 @@ import { stopWalMaintenance } from "./wal-maintenance.ts";
 const selection = { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const;
 const marker = (db: DatabaseSync) => db.prepare("SELECT type, sql FROM sqlite_schema WHERE name='bot_create_commits'").all();
 const botIds = (db: DatabaseSync) => db.prepare("SELECT DISTINCT thread_id FROM messages ORDER BY thread_id").all();
-async function quiesce() { closeDatabase(); await stopWalMaintenance(); await stopSearchIndex(); }
+async function quiesce() { closeDatabase(); await stopWalMaintenance(); }
 function asInstallation(dir: string): void {
   writeFileSync(join(dir, "config.json"), JSON.stringify({ profile: { name: "Fixture" }, instances: {}, appearance: { skin: "light" } }) + "\n");
   writeFileSync(join(dir, "groups.json"), "[]\n");

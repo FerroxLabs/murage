@@ -8,7 +8,7 @@ import { desktopCallerHeaders } from "./live-events";
 
 export const CLEANUP_PREF_KEY = "murage.cleanUpDictation";
 export const CLEANUP_NOTICE_KEY = "murage.dictationCleanupNoticeShown";
-export const CLEANUP_NOTICE = "Dictation is tidied by your AI model (Flux or your connected account) before you send. Turn this off in Settings > Voice.";
+export const CLEANUP_NOTICE = "Dictation is tidied by your AI model (Flux or your connected account) before you send. Turn this off in Settings > Search, images and dictation.";
 
 const cleanupNoticeListeners = new Set<() => void>();
 let cleanupNoticeState: string | null = null;

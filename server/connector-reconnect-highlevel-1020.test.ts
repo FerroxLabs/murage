@@ -12,7 +12,6 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reconnectApps } from "./reconnect-apps.ts";
-import { HIGHLEVEL_MOVED_LINE, takeHighLevelMovedLine } from "./highlevel-moved-notice.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const cfg = {} as AppConfig;
@@ -111,7 +110,7 @@ it("HLS1 start retires every saved HighLevel prompt and nothing else", () => {
   expect(store.get("owner-a", "highlevel")).toBeUndefined();
   expect(store.get("owner-b", "highlevel")).toBeUndefined();
   expect(store.get("owner-a", "gmail")?.cause).toBe("sign-in no longer accepted");
-  // An owner's own MCP server (the path the moved line points to) keeps its own sign-in.
+  // An owner's own MCP server (the path HighLevel now uses) keeps its own sign-in.
   expect(store.get("owner-b", "mcp-highlevel")?.cause).toBe("sign-in no longer accepted");
   expect(composio.retireHighLevelSignInMarks()).toBe(0);
 });
@@ -120,15 +119,13 @@ it("HLS1 start retires every saved HighLevel prompt and nothing else", () => {
 // / Later" AND the Needs you row "Sign in to HighLevel again"): with Murage's own HighLevel removed, an expired stored
 // HighLevel token asks nothing anywhere. Every surface (band, Needs you, tray, push, the bot's reconnect line) reads the
 // same incidents, so the witness drives the real store, the real inventory read and the real relay, then reads the
-// incidents and the band's rows (server/reconnect-apps.ts), the only inputs of the Needs you lines. The one moved line still
-// shows once. Gmail is the control: the same inputs still ask for it.
-it("HLN1 an expired stored HighLevel token: no band, no Needs you row, no sign-in card; the moved line shows once", async () => {
+// incidents and the band's rows (server/reconnect-apps.ts), the only inputs of the Needs you lines. Gmail is the control: the same inputs still ask for it.
+it("HLN1 an expired stored HighLevel token: no band, no Needs you row, no sign-in card", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "hl-expired-"));
   try {
     // Sean's stored state: the native token is still saved (expired) and its folder is there; the connected-apps
     // rows are expired; an older build saved HighLevel marks of both kinds.
     mkdirSync(join(dataDir, "highlevel")); writeFileSync(join(dataDir, "highlevel", "token.json"), JSON.stringify({ expiresAt: 1 }));
-    const notice = { dataDir, privateToken: "pit-fixture-expired", bots: [] };
     accounts.highlevel = [{ id: "H", alias: "agency", status: "EXPIRED" }, { id: "H3", alias: "second", status: "EXPIRED" }];
     accounts.gmail![0]!.status = "EXPIRED";
     await read();
@@ -150,8 +147,6 @@ it("HLN1 an expired stored HighLevel token: no band, no Needs you row, no sign-i
     // you connection rows one per incident app (server/index.ts onePerApp(connectorIncidents())): none names HighLevel.
     expect([...new Set(incidents.map(incident => incident.slug))]).toEqual(["gmail"]);
     expect(JSON.stringify({ incidents, band })).not.toMatch(/highlevel/i);
-    expect(takeHighLevelMovedLine(notice)).toBe(HIGHLEVEL_MOVED_LINE);
-    expect(takeHighLevelMovedLine(notice)).toBeNull();
     expect(readFileSync(join(dataDir, "highlevel", "token.json"), "utf8")).toBe(JSON.stringify({ expiresAt: 1 }));
     // The calls really went out (the refusal came from HighLevel, not from a relay that never sent them).
     expect(calls).toHaveLength(2);

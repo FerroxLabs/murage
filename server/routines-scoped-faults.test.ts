@@ -44,6 +44,10 @@ vi.mock("./counted-fs.ts", async original => {
     return (counted.writeSync as (...values: unknown[]) => number)(...args);
   } };
 });
+// server/testing/setup.ts preloads message-db.ts, whose store.ts -> bot-create-rollback.ts imports routine-runs-journal.ts (since
+// aaf1e5e35c), and atomic.ts -> counted-fs.ts: those copies bound the real node:fs and counted-fs before this file's mocks, so no fault or
+// meter here reached the journal. A fresh module graph binds the mocks (setup settles every copy, testing/setup.ts).
+vi.resetModules();
 const { RoutineManager, routineWorkCounters, RecoveryRequired } = await import("./routines.ts");
 const { readRoutinesWithRuns, routineRunsDir, routineRunsFileName } = await import("./routine-runs-journal.ts");
 const roots: string[] = [], managers: InstanceType<typeof RoutineManager>[] = [];
@@ -155,6 +159,9 @@ describe("A4 bounded rollback and crash boundaries", () => {
     await expect(f.m.cancelRun(run.id)).rejects.toThrow("fsync");
     expect(i.unsavedStartTasks.get(run.id)).toBe(task); expect(i.indexes.runsById.get(run.id)).toBe(run);
     f.m.recoverPersistence(); const created = f.createTask.mock.calls.length;
+    // The start's "database busy" (errcode 5) armed the BUSY back-off (routines.ts retrySoon: busyUntil = now + 1 s); this fixture's clock
+    // does not move by itself, so step it past the back-off before the tick that reuses the retained task.
+    f.advance();
     await f.m.tick(); expect(f.createTask).toHaveBeenCalledTimes(created); expect(run.threadId).toBe(task); expect(run.status).toBe("running");
   });
   it("P14/P11: a watched cancellation scopes both canonical records and aborts only after durable success", async () => {

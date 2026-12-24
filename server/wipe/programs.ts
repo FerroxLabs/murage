@@ -5,7 +5,7 @@ import {effectRecord,invocationSnapshot} from './effect-records.ts';
 import {findRecords} from './find.ts';
 import {interpreterEffects} from './interp.ts';
 import {peel} from './invocation.ts';
-import { operand } from './expand.ts';
+import { eitherTexts, operand, streams } from './expand.ts';
 import {hostFor,readHost} from './hosts.ts';
 import {cmdletFor,pwshEffects} from './pwsh-model.ts';
 export interface Grammar {shortFlags:string;shortWithValue:string;longFlags:string[];longWithValue:string[]; optionalValue?:string}
@@ -52,7 +52,7 @@ export function readOptions(argv:Value[],g:Grammar,stop=false):Options {
  return out;
 }
 const str=(v:Value|undefined)=>v?.k==='known'?v.s:undefined;
-const unknownOptionWord=(argv:Value[])=>{for(const value of argv){if(value.k==='known'&&value.s==='--')return false;if(value.k==='opaque'&&['variable','unresolved-variable'].includes(value.why))return true;}return false;};
+const unknownOptionWord=(argv:Value[])=>{for(const value of argv){if(value.k==='known'&&value.s==='--')return false;if(value.k==='opaque'&&['variable','unresolved-variable','stdin-either'].includes(value.why))return true;}return false;};
 const local=(v:Value)=>v.k==='opaque'||!(/^(?:rsync:\/\/)|^[^/\\]+:/.test(v.s)&&!/^\w:[\\/]/.test(v.s));
 function cmdOptions(inv:Invocation):Options {
  const out:Options={positionals:[],flags:new Set(),values:new Map(),uncertain:false,consumed:[],restAt:inv.argv.length};
@@ -83,7 +83,7 @@ function programRecords(inv:Invocation):EffectRecord[] {
   if(interp.subcommands&&!coded&&interp.subcommands[str(operands[0])??'']==='code'){coded=true;const code=operands.slice(1).find(v=>v.k!=='known'||!v.s.startsWith('-'));if(code?.k==='known')sources.push(code.s);}
   // Fail direction: every word after an option the grammar does not know is read once as source.
   for(const word of read.uncertain)if(word.k==='known'&&!word.s.startsWith('-'))sources.push(word.s);
-  if(!coded&&!read.fileMode&&(!operands.length||str(operands[0])==='-')&&p!=='deno'&&inv.stdin?.k==='known')sources.push(inv.stdin.s);
+  if(!coded&&!read.fileMode&&(!operands.length||str(operands[0])==='-')&&p!=='deno')for(const v of streams(inv.stdin))if(v.k==='known')sources.push(v.s);
   for(const source of sources){const scan=interpreterEffects(source,inv.env?.get('HOME')??inv.env?.get('USERPROFILE')??inv.home??'',p);emit(...scan.effects.map(effect=>effect.k==='delete'?{...effect,target:target(effect.target)}:effect.k==='move-away'?{...effect,source:target(effect.source),...(effect.destination===undefined?{}:{destination:target(effect.destination)})}:effect));const state={env:new Map(inv.env),home:inv.home??'',cwd:inv.cwd,dialect:'sh' as const,depth:0,platform:inv.platform,drive:inv.drive,links:inv.links};for(const body of scan.shells)effects.push(...peel([known('sh'),known('-c'),known(body)],state).flatMap(effectRecordsOf));for(const argv of scan.argv)effects.push(...peel(argv,state).flatMap(effectRecordsOf));}
   return effects;
  }
@@ -94,7 +94,7 @@ function programRecords(inv:Invocation):EffectRecord[] {
   return effects;
  }
  if(p==='find'&&['--help','--version','-help','-version'].includes(words[0]??''))return effects;
- if(p==='find')return [...effects,...findRecords(inv)];
+ if(p==='find')return [...effects,...findRecords(inv,false,origin??=invocationSnapshot(inv))];
  // PowerShell consumers and producers: one effect model (pwsh-model.ts). MAIN RULING WIPE-V3-PREMISE is applied there.
  if(inv.dialect==='pwsh'&&cmdletFor(p))return [...effects,...pwshEffects(inv).map(record)];
  if(['rd','del','erase','move','ren','rename','robocopy'].includes(p)||p==='rmdir'&&inv.dialect!=='sh'){
@@ -113,7 +113,12 @@ function programRecords(inv:Invocation):EffectRecord[] {
  if(p==='truncate')return [...effects,...a.filter(v=>!!v.entryOf).map(v=>record({k:'delete',target:v,recursive:false}))];
  const opts=readOptions(a,grammars[p==='srm'||p==='grm'?'rm':p]!),has=(...names:string[])=>names.some(n=>opts.flags.has(n));
  if(has('help','version'))return effects;
- if(p==='rm'||p==='srm'||p==='grm'||p==='unlink')for(const v of opts.positionals)emit({k:'delete',target:target(v),recursive:has('r','R','recursive')});
+ if(p==='rm'||p==='srm'||p==='grm'||p==='unlink'){
+  // H203 S1: an operand that is $(...) of an either stdin may be any text it reads; each is deleted whole and per blank-separated field,
+  // recursive when the command's flags or any field of those texts say so (`echo '-rf /' | rm $(...)`: the option comes from the stream too).
+  const recursive=has('r','R','recursive'),texts=opts.positionals.map(v=>eitherTexts(v).map(text=>({text,fields:text.split(/[ \t\n]+/).filter(Boolean)}))),
+   deep=recursive||texts.flat().some(t=>t.fields.some(f=>/^-[^-]*[rR]/.test(f)||f==='--recursive'));
+  opts.positionals.forEach((v,i)=>{emit({k:'delete',target:target(v),recursive});for(const t of texts[i]!)for(const s of new Set([t.text,...t.fields]))emit({k:'delete',target:target(known(s)),recursive:deep});});}
  if(p==='mv'){
   const targetDir=has('t','target-directory'),noTargetDir=has('T','no-target-directory');
   const sources=targetDir?opts.positionals:noTargetDir?opts.positionals.slice(0,1):opts.positionals.slice(0,-1);

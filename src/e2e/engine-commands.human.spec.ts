@@ -47,6 +47,8 @@ test.beforeAll(async () => {
     await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
     // Moss has run once, so its engine has reported its commands. Fern has not.
     if (name === "Moss") {
+      // Seating the workspace Chief changes the authority bound to a resumed session.
+      await api("GET", "/api/setup");
       await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Hello" });
       await expect.poll(async () => (await api("GET", `/api/bots/${bot.id}/engine-commands`)).status, { timeout: 20_000 }).toBe("ready");
       await expect.poll(idle, { timeout: 20_000 }).toBe(true);

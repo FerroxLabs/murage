@@ -29,6 +29,7 @@ export const CLOUD_REFUSED_PATTERNS = Object.freeze([
   "engine:open-setup-terminal",
   "local-engine-login:*",
   "desktop:pick-folder",
+  "desktop:open-server-log", // SE04: opens a file on THIS computer
   "desktop:surface-secret", // sync: the refused sender gets ""
   "credential:set",
   "model-signin:*",
@@ -113,6 +114,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "backup-mode:save-recovery-key-copy",
   "backup-mode:status",
   // backup-schedule
+  "backup-schedule:changes",
   "backup-schedule:clear-review",
   "backup-schedule:configure",
   "backup-schedule:finish-first-run",
@@ -134,6 +136,8 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   // clipboard
   "clipboard:write",
   // companion-account
+  "companion-account:computers",
+  "companion-account:remove-computer",
   "companion-account:request-code",
   "companion-account:retry",
   "companion-account:sign-out",
@@ -145,6 +149,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "companion:lan-pairing",
   "companion:pairing",
   "companion:refresh-tailscale",
+  "companion:removal-status",
   "companion:remote-access",
   "companion:revoke",
   "companion:share-ask",
@@ -160,6 +165,7 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "cloud-home:list-bots",
   "cloud-home:list-engines",
   "cloud-home:list-homes",
+  "cloud-home:owned-spend",
   "cloud-home:open",
   "cloud-home:state",
   // composio
@@ -192,7 +198,9 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "desktop:capabilities",
   "desktop:export-diagnostics",
   "desktop:open-chat",
+  "desktop:open-server-log",
   "desktop:pick-folder",
+  "desktop:post-question",
   "desktop:quit",
   "desktop:reveal-workspace",
   "desktop:save-file",
@@ -278,6 +286,8 @@ export const LOCAL_ONLY_CHANNELS = Object.freeze([
   "startup:pending-whats-new",
   // update
   "update:check",
+  "update:get-early",
+  "update:set-early",
   "update:download",
   "update:get-state",
   "update:notice-report",

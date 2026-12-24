@@ -188,8 +188,8 @@ it("one million messages and one early lineage pointer: every call stays near it
   reconcileMemoryRoster({ bots: [{ id: "b", threadId: thread }], groups: [] });
   const db = database(), scope = ensureScope("conversation", thread);
   for (const row of db.prepare("SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='messages' AND sql IS NOT NULL AND name<>'messages_thread'").all()) db.exec(`DROP INDEX ${String(row.name)}`);
-  // (the bulk load is not what is measured: the triggers of this throwaway file's messages are dropped for it)
-  for (const row of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='messages'").all()) db.exec(`DROP TRIGGER ${String(row.name)}`);
+  // Skip insert work during setup. Reopening requires the session proof update and delete triggers.
+  for (const row of db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='messages' AND sql LIKE '% INSERT ON messages%'").all()) db.exec(`DROP TRIGGER ${String(row.name)}`);
   db.exec("BEGIN");
   db.prepare("INSERT INTO memory_sources VALUES(?,?,?,?,NULL,1,'hash','text','bot:b','settled',NULL,'active')").run(`message:${thread}:m3`, scope, thread, "m3");
   db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1000000)

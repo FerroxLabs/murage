@@ -398,17 +398,45 @@ test("R2/R12 (Astra item 3): a begin that fails for a non-timeout reason has clo
   const { home } = layout();
   const event = `Local\\anchor-exitstall-${process.pid}-${Date.now()}`;
   await beginWhenFree(home, 5000).then((s) => hooks.anchorEnd(s));
-  hooks.anchorTestStallExit(event);   // the exiting worker parks just before its final close-all, so only cleanup done BEFORE the throw counts
+  hooks.anchorTestStallExit(event);   // the failed begin's own worker parks just before its final close-all, so only cleanup done BEFORE the throw counts
   hooks.anchorTestFail("device");
   let moved = false;
   try {
-    assert.notEqual(code(() => hooks.anchorBegin(home, 5000)), "none", "the forced failure refuses the begin");
+    assert.equal(code(() => hooks.anchorBegin(home, 5000)), "EIO", "the forced failure refuses the begin (not a slot still held by an earlier worker)");
     renameSync(home, `${home}-moved`);   // fails with a sharing violation while the failed begin still holds the home
     moved = true;
     renameSync(`${home}-moved`, home);
   } finally {
     hooks.anchorTestRelease(event);
     if (!moved) await wait(200);
+  }
+  assert.ok(moved, "the home of a failed begin is free the moment the error is thrown");
+  hooks.anchorEnd(await beginWhenFree(home, 5000));
+});
+
+test("R2/R12 (:406 EBUSY): the exit stall parks the failed begin's own worker, never an earlier worker that is still exiting", { skip: needTestBuild }, async () => {
+  const { home } = layout();
+  const closeEvent = `Local\\anchor-prevclose-${process.pid}-${Date.now()}`;
+  const exitEvent = `Local\\anchor-prevexit-${process.pid}-${Date.now()}`;
+  // the earlier session ends while its worker is parked on a close, so that worker is still exiting when the exit stall is armed
+  const earlier = await beginWhenFree(home, 5000);
+  const claude = hooks.anchorOpen(earlier, ".claude", "dir");
+  hooks.anchorTestStall(closeEvent);
+  hooks.anchorClose(claude.handle);
+  hooks.anchorEnd(earlier);
+  hooks.anchorTestStallExit(exitEvent);
+  hooks.anchorTestRelease(closeEvent);   // the earlier worker now runs to its exit
+  hooks.anchorTestFail("device");
+  let moved = false;
+  try {
+    assert.equal(code(() => hooks.anchorBegin(home, 5000)), "EIO", "the forced failure refuses the begin (the earlier worker did not park holding the slot)");
+    renameSync(home, `${home}-moved`);
+    moved = true;
+    renameSync(`${home}-moved`, home);
+    assert.equal(stats().activeWorkers, 1, "the failed begin's own worker is the one parked at its exit");
+  } finally {
+    hooks.anchorTestFail("none");
+    hooks.anchorTestRelease(exitEvent);
   }
   assert.ok(moved, "the home of a failed begin is free the moment the error is thrown");
   hooks.anchorEnd(await beginWhenFree(home, 5000));

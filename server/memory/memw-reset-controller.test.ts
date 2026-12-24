@@ -31,7 +31,7 @@ import {
 } from "./worker-controller.ts";
 
 type FakeChild = import("node:events").EventEmitter & { sent: Array<Record<string, unknown>>; killed: string[]; connected: boolean; stderr: null; send(m: Record<string, unknown>): boolean; kill(signal?: string): boolean };
-const h = vi.hoisted(() => ({ children: [] as unknown[], drain: null as null | ((cap: number) => Promise<"drained" | "stuck">), drains: 0, logs: [] as string[] }));
+const h = vi.hoisted(() => ({ children: [] as unknown[], drain: null as null | ((cap: number) => Promise<"drained" | "stuck">), drains: 0, scans: 0, logs: [] as string[] }));
 vi.mock("node:child_process", async importOriginal => {
   const real = await importOriginal<typeof import("node:child_process")>();
   const { EventEmitter } = await import("node:events");
@@ -45,7 +45,7 @@ vi.mock("node:child_process", async importOriginal => {
 });
 vi.mock("./index-reader.ts", async importOriginal => {
   const real = await importOriginal<typeof import("./index-reader.ts")>();
-  return { ...real, drainMemoryIndexReaders: (cap: number) => { h.drains++; return h.drain ? h.drain(cap) : real.drainMemoryIndexReaders(cap); } };
+  return { ...real, drainMemoryIndexReaders: (cap: number) => { h.drains++; return h.drain ? h.drain(cap) : real.drainMemoryIndexReaders(cap); }, memoryIndexScansActive: () => h.scans || real.memoryIndexScansActive() };
 });
 // WP1 exports removeStopMarker (r3.2.8 3.3 step 2); until WP1 is merged under this branch, its exact body stands in here.
 vi.mock("./index-quarantine.ts", async importOriginal => {
@@ -75,7 +75,7 @@ const MARKER = () => join(DATA_DIR, "memory-index.db-walstop");
 let controller: MemoryWorkerController, internals: Internals;
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); reconcileMemoryRoster(roster); setMemoryMode("capture");
-  h.children.length = 0; h.drain = null; h.drains = 0; h.logs.length = 0;
+  h.children.length = 0; h.drain = null; h.drains = 0; h.scans = 0; h.logs.length = 0;
   delete resetCompletionIo.unlink; delete resetCompletionIo.fsyncDir;
   controller = new MemoryWorkerController({ startHoldMs: 0, manifest: { model: "fixture", revision: "1", dimensions: 1, files: [] } as never, modelDirectory: "/unused/model" });
   internals = controller as unknown as Internals;
@@ -271,4 +271,86 @@ it("r3.2.8 3.1.2 + 3.1.4: a stop reported by a running helper (start without R) 
   (internals as unknown as { respawnAt: number }).respawnAt = 0;
   const last = startHelper();
   expect(last.sent.find(m => m.type === "init")!.reset).toBeUndefined();
+});
+
+// ASTRA precheck of q1024-memsearch-fable r6 (High, worker-controller.ts spawnWithReset): the start made for a search left waiting by the
+// helper's planned exit can itself wait, behind the reader drain of a requested reset. If the owner pauses memory or turns it off
+// during that drain, the deferred start must not be made. Entry: MemoryWorkerController.search, the helper's exit callback, then the
+// drain's answer. The fixture holds one index scan open (h.scans) and answers the drain by hand; the controller is the product's.
+async function searchWaitingBehindDrain(then: "paused" | "off" | "active") {
+  setMemoryMode("active");
+  const child = startHelper();
+  internals.onWorkerMessage(child, { type: "initialised", walOverStop: null });
+  internals.plannedResetExit(child);
+  const outcome = controller.search({ query: "gate", scopeIds: ["s"] } as never, new AbortController().signal).then(() => "answered", (error: Error) => error.message);
+  requestReset(); h.scans = 1;
+  let answer: ((verdict: "drained" | "stuck") => void) | null = null;
+  h.drain = () => new Promise(resolve => { answer = resolve; });
+  child.emit("exit", 0, null);
+  expect({ drains: h.drains, helpers: h.children.length, waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size }, "fixture: the start for the waiting search is not held behind the reader drain").toEqual({ drains: 1, helpers: 1, waiting: 1 });
+  if (then !== "active") setMemoryMode(then);
+  h.scans = 0; answer!("drained");
+  await new Promise(resolve => setImmediate(resolve));
+  return { outcome };
+}
+it.each(["paused", "off"] as const)("W-PAUSED-SEARCH-DRAIN memory %s: a start held behind the reader drain for a waiting search is not made once the owner has paused memory, and the search is answered", async mode => {
+  const { outcome } = await searchWaitingBehindDrain(mode);
+  expect(h.children.length, `a helper was started after the drain with memory ${mode}`).toBe(1);
+  expect({ outcome: await Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve("still waiting"), 300))]), waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size }, "the waiting search was not answered").toEqual({ outcome: "MEMORY_WORKER_EXITED", waiting: 0 });
+});
+it("W-PAUSED-SEARCH-DRAIN memory still on: the start held behind the reader drain is made when the drain ends, and the search stays waiting for that helper", async () => {
+  const { outcome } = await searchWaitingBehindDrain("active");
+  expect({ helpers: h.children.length, waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size }, "with memory on, the held start was not made").toEqual({ helpers: 2, waiting: 1 });
+  void outcome;
+});
+
+// FABLE n4:9536 (b) / (c), OPUS n4:9535 (2): one reader drain serves every start asked for while it runs, so the start is decided
+// when the drain ends, from what is owed then and not from who asked first. Entry: the tick (a capture owed, memory on), or
+// MemoryWorkerController.search with the helper's exit callback, then indexOwnerSave (the owner's save hook) and the drain's answer.
+async function tickStartBehindDrain(then: "paused" | "off" | "active", deletionOwed = false) {
+  setMemoryMode("active");
+  pendingRecord();
+  requestReset(); h.scans = 1;
+  let answer: ((verdict: "drained" | "stuck") => void) | null = null;
+  h.drain = () => new Promise(resolve => { answer = resolve; });
+  internals.tick(true);
+  expect({ drains: h.drains, helpers: h.children.length }, "fixture: the tick's start for the owed capture is not held behind the reader drain").toEqual({ drains: 1, helpers: 0 });
+  if (then !== "active") setMemoryMode(then);
+  // (control row only: the scrub an owner deletion leaves, which the tick starts a helper for in every mode)
+  if (deletionOwed) Reflect.set(controller, "scrubOwed", true);
+  h.scans = 0; answer!("drained");
+  await new Promise(resolve => setImmediate(resolve));
+}
+it.each(["paused", "off"] as const)("W-TICK-DRAIN memory %s: the tick's start held behind the reader drain is not made once the owner has paused memory", async mode => {
+  await tickStartBehindDrain(mode);
+  expect(h.children.length, `a helper was started for capture work after the drain with memory ${mode}`).toBe(0);
+});
+it("W-TICK-DRAIN control: still on, the held start is made", async () => {
+  await tickStartBehindDrain("active");
+  expect(h.children.length, "with memory on, the held start was not made").toBe(1);
+});
+it("W-TICK-DRAIN control: paused with an owner deletion's scrub owed, the held start is made (the deletion is owed in every mode)", async () => {
+  await tickStartBehindDrain("paused", true);
+  expect(h.children.length, "the start owed for the owner deletion's scrub was not made").toBe(1);
+});
+it.each(["paused", "off"] as const)("W-DRAIN-OWNER-SAVE memory %s: a search waits behind the drain and the owner saves meanwhile: the helper starts for the save, and the search is answered as the helper having left", async mode => {
+  setMemoryMode("active");
+  const child = startHelper();
+  internals.onWorkerMessage(child, { type: "initialised", walOverStop: null });
+  internals.plannedResetExit(child);
+  const outcome = controller.search({ query: "gate", scopeIds: ["s"] } as never, new AbortController().signal).then(() => "answered", (error: Error) => error.message);
+  requestReset(); h.scans = 1;
+  let answer: ((verdict: "drained" | "stuck") => void) | null = null;
+  h.drain = () => new Promise(resolve => { answer = resolve; });
+  child.emit("exit", 0, null);
+  setMemoryMode(mode);
+  // (the controller is not started in this file; its save hook is live once started)
+  Reflect.set(controller, "started", true);
+  controller.indexOwnerSave(randomUUID(), 1);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect({ drains: h.drains, helpers: h.children.length, waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size, saves: (Reflect.get(controller, "ownerSaves") as Map<string, unknown>).size }, "fixture: the search and the save are not both held behind one reader drain").toEqual({ drains: 1, helpers: 1, waiting: 1, saves: 1 });
+  h.scans = 0; answer!("drained");
+  await new Promise(resolve => setImmediate(resolve));
+  expect(h.children.length, `no helper was started for the owner's save after the drain with memory ${mode}`).toBe(2);
+  expect({ outcome: await Promise.race([outcome, new Promise(resolve => setTimeout(() => resolve("still waiting"), 300))]), waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size }, "the waiting search was handed to the helper started for the save").toEqual({ outcome: "MEMORY_WORKER_EXITED", waiting: 0 });
 });

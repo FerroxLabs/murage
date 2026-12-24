@@ -1,5 +1,5 @@
 import { maskFinancialIdentifiers } from "./financial-ids.mjs";
-import { VENDOR_SECRET_PATTERN, vendorSecretSpans } from "./provider-secret-mask.mjs";
+import { TURN_PROVIDER_PATTERN, VENDOR_SECRET_PATTERN, vendorSecretSpans } from "./provider-secret-mask.mjs";
 // Shared original-offset secret-label vocabulary, standalone candidate policy,
 // and incremental detector. Machine/speech compatibility exports stay intact.
 // User-text activation is owned by Wave 2A; this module does not activate sinks.
@@ -8,6 +8,7 @@ import { VENDOR_SECRET_PATTERN, vendorSecretSpans } from "./provider-secret-mask
 const SECRET_NAME = "(?:api[ _-]?key|apikey|secret|token|password|passwd|authorization|auth[ _-]?token|access[ _-]?key|private[ _-]?key)s?";
 const SECRET_LABEL = new RegExp(SECRET_NAME + "[ \\t]*[=:]", "gi");
 const SECRET_NAME_LINE = new RegExp("^[ \\t]*" + SECRET_NAME + "[ \\t]*$", "i");
+const SHORT_TOKEN_CODE = /^[A-Za-z]{1,8}-\d{1,8}(?![A-Za-z0-9_-])/;
 const MARKS = new Set(["*", "`", "~", "«", "»"]);
 const LEAD = new Set([">", "-", "+", " ", "\t"]);
 const ALNUM = /[A-Za-z0-9]/;
@@ -320,10 +321,6 @@ export function scanLabelDelta(st, raw) {
 export const SECRET_SCAN_BUDGET = 1_048_576;
 export const SECRET_TYPE_WORDS = Object.freeze(["string", "number", "boolean", "null", "object", "array", "undefined", "unknown", "any", "void", "never", "token"]);
 const TYPES = new Set(SECRET_TYPE_WORDS);
-// Provider registry shared with the candidate adapter. Wave 2A can consume
-// these spans before its legacy rewrites. Complete scalar tails and folded
-// SG/PyPI segments belong to the same credential, not independent regex hits.
-export const SECRET_PROVIDER_PATTERN = /\b(?:sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gl(?:pat|dt|rtr?)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*|xox[abposr]-[A-Za-z0-9-]{20,}|xapp-\d-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}\b|AIza[0-9A-Za-z_-]{30,}|npm_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{40,}|hf_[A-Za-z0-9]{30,}|SG\.[A-Za-z0-9_-]{22}\.[ \t]*(?:\r?\n[ \t]*)?[A-Za-z0-9_-]{43,}|pypi-[A-Za-z0-9_-]{16,}(?:\r?\n[ \t]*[A-Za-z0-9_-]+)?)/g;
 const AUTH_SPAN = /\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{12,})/gi;
 const PEM_BEGIN = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/g;
@@ -343,11 +340,11 @@ function providerSpans(text, spend) {
     if (!close) break;
     PEM_BEGIN.lastIndex = close.index + close[0].length;
   }
-  SECRET_PROVIDER_PATTERN.lastIndex = 0;
-  for (let m; (m = SECRET_PROVIDER_PATTERN.exec(text));) {
-    let to = SECRET_PROVIDER_PATTERN.lastIndex;
+  TURN_PROVIDER_PATTERN.lastIndex = 0;
+  for (let m; (m = TURN_PROVIDER_PATTERN.exec(text));) {
+    let to = TURN_PROVIDER_PATTERN.lastIndex;
     while (to < text.length && SCALAR_TAIL.test(text[to])) { spend(); to++; }
-    out.push({ from: m.index, to }); SECRET_PROVIDER_PATTERN.lastIndex = to;
+    out.push({ from: m.index, to }); TURN_PROVIDER_PATTERN.lastIndex = to;
   }
   AUTH_SPAN.lastIndex = 0;
   for (let m; (m = AUTH_SPAN.exec(text));) {
@@ -424,6 +421,12 @@ export function scan(text, options = {}, complete) {
           spans.push({ from: start + valueStart, to: gluedEnd, wrapped: false });
         } else if (n[sep] === ":" && (m.index === 0 || !/[A-Za-z0-9]/.test(n[m.index - 1])) && plainValue && !TYPES.has(word) && !(name === "tokens" && /^\d+$/.test(word))) {
           spans.push({ from: start + valueStart, to: start + wordEnd, wrapped: false });
+        } else if (n[sep] === ":" && name === "token" && !plainValue && (m.index === 0 || !/[A-Za-z0-9]/.test(n[m.index - 1]))) {
+          // A labelled code has a value boundary even with a sentence after it.
+          const head = line.slice(valueStart, valueStart + 18);
+          spend(head.length);
+          const code = SHORT_TOKEN_CODE.exec(head)?.[0];
+          if (code) spans.push({ from: start + valueStart, to: start + valueStart + code.length, wrapped: false });
         }
       }
       if (spans.at(-1)?.wrapped) break;
