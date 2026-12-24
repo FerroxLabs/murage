@@ -46,9 +46,10 @@ describe.skipIf(process.platform === "win32")("a direct hand-off's completion no
     const asker = await newBot("Asker notice"), peer = await newBot("Peer notice");
     expect((await post(`/api/bots/${asker.id}/messages`, { text: `NOTICE_ASK ${HOLD}` })).status).toBeLessThan(300);
     const askerTurn = await turnFor("NOTICE_ASK");
-    const stream = await openSse(`${fixture.info.url}/api/events`);
+    const stream = await openSse(`${fixture.info.url}/api/events`, desktop);
+    const unsigned = await openSse(`${fixture.info.url}/api/events`);
     try {
-      await stream.until(frame => frame.kind === "hello");
+      await Promise.all([stream.until(frame => frame.kind === "hello"), unsigned.until(frame => frame.kind === "hello")]);
       const handoff = post("/api/internal/delegate-bot", { fromBotId: asker.id, fromThreadId: asker.threadId, toBotId: peer.id, message: `Do it. NOTICE_PEER ${HOLD}` }, { authorization: `Bearer ${tokenOf(askerTurn)}` });
       const started = await Promise.race([handoff, sleep(8000).then(() => null)]);
       expect(started, "delegate-bot did not answer").not.toBeNull();
@@ -66,14 +67,15 @@ describe.skipIf(process.platform === "win32")("a direct hand-off's completion no
       const dones = (stream.frames as Frame[]).filter(frame => frame.kind === "notify" && frame.notification?.kind === "done");
       expect((stream.frames as Frame[]).filter(handoffNotice)).toHaveLength(1);
       expect(dones.filter(frame => frame.notification!.threadId === peer.threadId)).toHaveLength(0);
-    } finally { stream.close(); finish(askerTurn); }
+      expect((unsigned.frames as Frame[]).filter(handoffNotice)).toHaveLength(0);
+    } finally { unsigned.close(); stream.close(); finish(askerTurn); }
   }, 120000);
 
   it("control: the same peer finishing an ordinary owner turn keeps its own done notice", async () => {
     const peer = await newBot("Peer control");
     expect((await post(`/api/bots/${peer.id}/messages`, { text: `CONTROL_PEER ${HOLD}` })).status).toBeLessThan(300);
     const turn = await turnFor("CONTROL_PEER");
-    const stream = await openSse(`${fixture.info.url}/api/events`);
+    const stream = await openSse(`${fixture.info.url}/api/events`, desktop);
     try {
       await stream.until(frame => frame.kind === "hello");
       finish(turn);

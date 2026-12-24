@@ -52,7 +52,7 @@ if(existsSync(buildPayload)) {
 }
 mkdirSync(join(root, 'node_modules'));
 for (const name of readdirSync('/work/node_modules')) if (!['.vite', '.vite-temp', '.cache'].includes(name)) symlinkSync(`/work/node_modules/${name}`, join(root, 'node_modules', name));
-for(const ref of ['.v101-ref','.v102-ref','.vrel-ref'])if(existsSync(join(root,ref)))symlinkSync(join(root,'node_modules'),join(root,ref,'node_modules'));
+for(const ref of ['.v101-ref','.v102-ref','.vrel-ref','.v120-ref', '.v125-ref'])if(existsSync(join(root,ref)))symlinkSync(join(root,'node_modules'),join(root,ref,'node_modules'));
 mkdirSync(join(scratch, 'home')); mkdirSync(join(scratch, 'data')); writeFileSync(join(scratch, 'gitconfig'), '');
 const env = { ...process.env, CI: '1', OPENCLAW_PACKAGE_DIR: '/work/.test-tmp/truth/openclaw/package', HOME: join(scratch, 'home'), MURAGE_E2E_DATA_DIR: join(scratch, 'data'), MURAGE_BACKUP_TEST_AGE_DIR: '/work/.test-tmp/truth/age', PUBLIC_LEAK_GUARD_SHARED_DIR: '/work/.test-tmp/truth/shared', GIT_CONFIG_GLOBAL: join(scratch, 'gitconfig'), GIT_CONFIG_SYSTEM: join(scratch, 'gitconfig'), MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: '1' };
 const vitest = ['node_modules/vitest/vitest.mjs'];

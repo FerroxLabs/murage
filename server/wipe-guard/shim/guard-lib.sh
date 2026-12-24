@@ -31,12 +31,14 @@ wg_fast_string() {
 # which Git Bash needs for a single oversized line; Bash 3.2 reads one byte
 # per system call with -n, so it keeps plain reads and the length check.
 wg_shell_caps() {
-    wg_bash=0; wg_bash_read=0; wg_probe=
+    wg_bash=0; wg_bash_read=0; wg_bash_bulk=0; wg_probe=
     [ -n "${BASH_VERSION-}" ] || return 0
     printf -v wg_probe %s 1 >/dev/null 2>&1
     [ "$wg_probe" = 1 ] || return 0
     wg_bash=1
     case $BASH_VERSION in [0-3].*) ;; *) wg_bash_read=1 ;; esac
+    # read -N and ${var@a} (wg_bulk_guard) need Bash 4.4.
+    case $BASH_VERSION in [0-3].*|4.[0-3]*) ;; *) wg_bash_bulk=1 ;; esac
 }
 
 # $1 is the IFS for this one read; it never outlives the read builtin.
@@ -49,8 +51,68 @@ wg_read_line() {
     fi
 }
 
+# Git Bash is a Cygwin build: its read and mapfile take one system call per
+# byte from any file (bash 5.3 read.def:480-485, :736-737; mapfile.def:163-173),
+# thousands per shim call for a 64-root guard. Only read -N outside POSIX mode
+# reads in blocks (read.def:664, :734-735). Read the file in that one call and
+# split it as the reads in wg_read_guard would. Any other status, size or line
+# shape returns 1 and those reads run as before, from the start of the file.
+wg_bulk_guard() {
+    [ "${wg_bash_bulk-}" = 1 ] || return 1
+    wg_bulk=
+    case :${SHELLOPTS-}: in
+        *:posix:*)
+            # set +o posix unsets POSIXLY_CORRECT and set -o posix sets it
+            # again: put back its exact value and export state (allexport
+            # would export it), which the real tool inherits. Other
+            # attributes keep the line reads.
+            [ "${POSIXLY_CORRECT+x}" = x ] || return 1
+            wg_posix_value=$POSIXLY_CORRECT; wg_posix_attr=${POSIXLY_CORRECT@a}
+            case $wg_posix_attr in ''|x) ;; *) return 1 ;; esac
+            set +o posix
+            IFS= read -r -N 1048578 wg_bulk < "$MURAGE_WIPE_GUARD"
+            wg_status=$?
+            set -o posix
+            POSIXLY_CORRECT=$wg_posix_value
+            if [ "$wg_posix_attr" = x ]; then export POSIXLY_CORRECT
+            else export -n POSIXLY_CORRECT
+            fi ;;
+        *)
+            IFS= read -r -N 1048578 wg_bulk < "$MURAGE_WIPE_GUARD"
+            wg_status=$? ;;
+    esac
+    # 1 is end of file. A read error assigns nothing (an empty file reads the
+    # same); 0 means more than 1 MiB: both keep the line reads' answer.
+    [ "$wg_status" = 1 ] && [ -n "$wg_bulk" ] && [ "${#wg_bulk}" -le 1048576 ] || { wg_bulk=; return 1; }
+    # Text after a newline always made the line reads keep the whole file.
+    # Only the first line can split. No # or % removal with * on this text:
+    # bash takes quadratic time for those on a long line.
+    case $wg_bulk in *"$wg_nl"?*) wg_guard_text=$wg_bulk; wg_bulk=; wg_end=; return 0 ;; esac
+    wg_end=; wg_line=$wg_bulk; wg_bulk=
+    case $wg_line in *"$wg_nl") wg_end=$wg_nl; wg_line=${wg_line%"$wg_nl"} ;; esac
+    # IFS='[]' read: four fields end at the first four brackets; the last
+    # holds the rest. Splitting keeps empty fields but drops a final empty
+    # one, so a line ending in a bracket (read drops that bracket from a
+    # one-word rest) and any count but four keep the line reads.
+    case $wg_line in *[][]) return 1 ;; esac
+    case $- in *f*) wg_noglob=1 ;; *) wg_noglob=0; set -f ;; esac
+    wg_ifs_set=${IFS+x}; wg_ifs=${IFS-}
+    IFS='[]'; set -- $wg_line
+    if [ "$wg_ifs_set" = x ]; then IFS=$wg_ifs; else unset IFS; fi
+    [ "$wg_noglob" = 1 ] || set +f
+    [ "$#" = 5 ] || return 1
+    wg_header=$1; wg_root_items=$2; wg_between=$3; wg_client_items=$4; wg_guard_tail=$5
+    wg_guard_text=
+    case $wg_header:$wg_between:$wg_guard_tail in
+        *'"roots":':',"client":':',"realTools":{'*) wg_split_guard=1; wg_line=; return 0 ;;
+    esac
+    # The whole text, as the line loop below ends (wg_end empty).
+    wg_guard_text=$wg_line$wg_end; wg_line=; wg_end=
+}
+
 wg_read_guard() {
     wg_split_guard=0
+    ! wg_bulk_guard || return 0
     # read can split the two arrays in C while it reads the compact file. This
     # avoids shell glob searches over a growing roots array. The final variable
     # preserves the remainder verbatim. Unusual brackets/formatting fall back.
@@ -167,6 +229,10 @@ wg_fast_read() {
     else
         case $wg_root_text in *'\'*|*'"'[a-zA-Z]':'*) wg_decode=1 ;; esac
     fi
+    # A plain rm runs on argv alone (wg_main), so it never reads the roots:
+    # leave them undecoded. The Windows writer spells every root C:/...,
+    # which made every plain rm under Git Bash parse the request library.
+    [ "$wg_plain" = 1 ] && wg_decode=2
     case $wg_decode in
         1)
             # Escaped/non-POSIX roots need the complete decoder and normalizer.
@@ -178,7 +244,7 @@ wg_fast_read() {
                 wg_strings || return 1
                 [ -z "$wg_json" ] || return 1
             fi ;;
-        *) wg_fast_roots=1 ;;
+        0) wg_fast_roots=1 ;;
     esac
     wg_fast=1
 }
@@ -274,6 +340,7 @@ wg_main() {
     wg_dir=$PWD; wg_shim_dir=$PWD
     CDPATH= cd -P -- "$wg_cwd" 2>/dev/null || wg_unchecked "$@" || return 1
     wg_valid=0; wg_fast=0; wg_fast_roots=0; wg_split=0; wg_request_loaded=0
+    wg_plain=0; if wg_plain_rm "$@"; then wg_plain=1; fi
     wg_shell_caps
     # A guard path that is readable but not a file (a folder) reads as end of
     # file with no bytes; it is not an absent guard.
@@ -300,15 +367,37 @@ wg_main() {
         if wg_plain_rm "$@"; then wg_exec "$@"; fi
         # Path resolution and argv scanning live in the on-demand library.
         wg_load_request || wg_unchecked "$@" || wg_exec "$@"
+        # PC05: Git Bash names a folder entered by its Windows path (a cd to
+        # D:/..., the folder a Windows program started it in) through its mount
+        # table, e.g. /tmp/... for %TEMP%, while roots read as /d/... and the
+        # app reads /d/... as D:/. Take the drive spelling of the folder once,
+        # on this slow path only; cd -P keeps a /d/... spelling as given.
+        case ${OSTYPE-} in msys*|cygwin*)
+            if wg_win_cwd=$(pwd -W 2>/dev/null); then
+                wg_path=$wg_win_cwd; wg_drive_path
+                case $wg_path in /[a-z]/*)
+                    if CDPATH= cd -P -- "$wg_path" 2>/dev/null; then wg_cwd=$PWD
+                    else CDPATH= cd -P -- "$wg_cwd" 2>/dev/null || wg_unchecked "$@" || wg_exec "$@"
+                    fi ;;
+                esac
+            fi ;;
+        esac
         # Canonicalize the roots once as well (also normalizes Windows forms).
-        wg_k=1
+        # PC05n: the Windows writer spells every root C:/... (A:/ first), so a
+        # drive-spelled root marks a Windows guard file; only then does a /x/
+        # path fold its backslashes (wg_drive_path).
+        wg_k=1; wg_win_roots=0
         while [ "$wg_k" -le "$wg_roots" ]; do
             eval 'wg_value=${wg_root_'"$wg_k"'}'
             # Guard-file roots are already canonical by contract. Only unusual
             # forms (including Git Bash drive paths) need normalization here.
             case $wg_value in
                 '') wg_exec "$@" ;;
-                [a-zA-Z]:*|/[a-zA-Z]/*|*/../*|*/./*|*/..|*/.|*/)
+                [a-zA-Z]:*)
+                    wg_win_roots=1
+                    if ! wg_canon_root "$wg_value"; then wg_unchecked "$@" || wg_exec "$@"; fi
+                    eval "wg_root_$wg_k=\$wg_path" ;;
+                /[a-zA-Z]/*|*/../*|*/./*|*/..|*/.|*/)
                     if ! wg_canon_root "$wg_value"; then wg_unchecked "$@" || wg_exec "$@"; fi
                     eval "wg_root_$wg_k=\$wg_path" ;;
             esac

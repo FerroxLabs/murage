@@ -1,0 +1,216 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-cloudempty-copyrev",
+    "account": "r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them"
+  },
+  "author": "q1026-cloudempty",
+  "date": "2026-12-22",
+  "base": "2b151a95cbc31cf049d77b48a24e2e0866d71dd0",
+  "scope": "r171 not-connected Cloud screen",
+  "strings": {
+    "en:cloudConnect.empty.title": {
+      "text": "Your team, with your computer off",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.empty.alwaysOn": {
+      "text": "No computer to keep awake.",
+      "en": "No computer to keep awake.",
+      "verdict": "pass",
+      "note": "Fixed: now matches website (\"No host computer to keep awake\")."
+    },
+    "en:cloudConnect.empty.whileOff": {
+      "text": "Routines keep running while your computer sleeps or is off.",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.empty.phone": {
+      "text": "Reach it from your phone, with no VPN to set up.",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "en:cloudConnect.empty.private": {
+      "text": "Your own private server in the EU, backed up every night.",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass",
+      "note": "Website says \"private virtual server\"; dropping \"virtual\" is acceptable plain-language simplification."
+    },
+    "de:cloudConnect.empty.title": {
+      "text": "Dein Team, auch wenn dein Computer aus ist",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.empty.alwaysOn": {
+      "text": "Kein Computer, der wach bleiben muss.",
+      "en": "No computer to keep awake.",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.empty.whileOff": {
+      "text": "Routinen laufen weiter, während dein Computer schläft oder aus ist.",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass"
+    },
+    "de:cloudConnect.empty.phone": {
+      "text": "Erreichbar von deinem Handy, ohne VPN einzurichten.",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass",
+      "note": "Optional polish: \"Erreichbar über dein Handy, ohne ein VPN einrichten zu müssen.\""
+    },
+    "de:cloudConnect.empty.private": {
+      "text": "Dein eigener privater Server in der EU, jede Nacht gesichert.",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.empty.title": {
+      "text": "Tu equipo, con tu ordenador apagado",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.empty.alwaysOn": {
+      "text": "Ningún ordenador que mantener encendido.",
+      "en": "No computer to keep awake.",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.empty.whileOff": {
+      "text": "Las rutinas siguen funcionando mientras tu ordenador está en reposo o apagado.",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass",
+      "note": "\"en reposo\" matches pack usage."
+    },
+    "es:cloudConnect.empty.phone": {
+      "text": "Accede desde tu teléfono, sin configurar una VPN.",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "es:cloudConnect.empty.private": {
+      "text": "Tu propio servidor privado en la UE, con copia de seguridad cada noche.",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.empty.title": {
+      "text": "Ton équipe, même ordinateur éteint",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.empty.alwaysOn": {
+      "text": "Aucun ordinateur à garder allumé.",
+      "en": "No computer to keep awake.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.empty.whileOff": {
+      "text": "Les routines continuent pendant que ton ordinateur est en veille ou éteint.",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.empty.phone": {
+      "text": "Accessible depuis ton téléphone, sans VPN à configurer.",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "fr:cloudConnect.empty.private": {
+      "text": "Ton propre serveur privé dans l'UE, sauvegardé chaque nuit.",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.empty.title": {
+      "text": "आपकी टीम, आपका कंप्यूटर बंद होने पर भी",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.empty.alwaysOn": {
+      "text": "किसी कंप्यूटर को जगाए रखने की ज़रूरत नहीं।",
+      "en": "No computer to keep awake.",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.empty.whileOff": {
+      "text": "आपका कंप्यूटर स्लीप में हो या बंद, रूटीन चलते रहते हैं।",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass",
+      "note": "\"स्लीप में हो\" is natural."
+    },
+    "hi:cloudConnect.empty.phone": {
+      "text": "अपने फ़ोन से पहुँचें, कोई VPN सेट करने की ज़रूरत नहीं।",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "hi:cloudConnect.empty.private": {
+      "text": "EU में आपका अपना निजी सर्वर, हर रात बैकअप के साथ।",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.empty.title": {
+      "text": "コンピューターがオフでも、あなたのチーム",
+      "en": "Your team, with your computer off",
+      "verdict": "pass",
+      "note": "Optional: \"コンピューターがオフでも働くチーム\" reads more naturally."
+    },
+    "ja:cloudConnect.empty.whileOff": {
+      "text": "コンピューターがスリープ中やオフでも、ルーティンは動き続けます。",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.empty.phone": {
+      "text": "VPN の設定なしで、スマートフォンからアクセスできます。",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "ja:cloudConnect.empty.private": {
+      "text": "EU にあるあなた専用のプライベートサーバー。毎晩バックアップされます。",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.empty.title": {
+      "text": "Sua equipe, com o computador desligado",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.empty.alwaysOn": {
+      "text": "Nenhum computador para manter ligado.",
+      "en": "No computer to keep awake.",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.empty.whileOff": {
+      "text": "As rotinas continuam rodando enquanto seu computador dorme ou está desligado.",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.empty.phone": {
+      "text": "Acesse pelo seu celular, sem configurar uma VPN.",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "pt-br:cloudConnect.empty.private": {
+      "text": "Seu próprio servidor privado na UE, com backup todas as noites.",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.empty.title": {
+      "text": "电脑关着，你的团队照常工作",
+      "en": "Your team, with your computer off",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.empty.alwaysOn": {
+      "text": "无需让电脑保持唤醒。",
+      "en": "No computer to keep awake.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.empty.whileOff": {
+      "text": "电脑睡眠或关机时，例行任务照常运行。",
+      "en": "Routines keep running while your computer sleeps or is off.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.empty.phone": {
+      "text": "用手机即可访问，无需设置 VPN。",
+      "en": "Reach it from your phone, with no VPN to set up.",
+      "verdict": "pass"
+    },
+    "zh:cloudConnect.empty.private": {
+      "text": "你在欧盟的专属私有服务器，每晚备份。",
+      "en": "Your own private server in the EU, backed up every night.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

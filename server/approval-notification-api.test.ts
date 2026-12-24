@@ -36,7 +36,7 @@ afterAll(async()=>{await fixture?.close();});
 it.each([false])("human approval includes stable identity with autoApprove=%s",async autoApprove=>{
   const {bot}=await api<BotResponse>("POST","/api/bots",{name:"Approval fixture",modelSelection:{instanceId:"alert",model:"late-1"}});
   await api("PATCH",`/api/bots/${bot.id}`,{notifications:true,autoApprove,autoReview:"off",computer:"off"});
-  const stream=await openSse(fixture.info.url+"/api/events");
+  const stream=await openSse(fixture.info.url+"/api/events",headers);
   try{
     await stream.until(frame=>frame.kind==="hello");
     await api("POST",`/api/bots/${bot.id}/messages`,{text:"Approval fixture",threadId:bot.threadId});
@@ -62,7 +62,7 @@ it.each([false])("human approval includes stable identity with autoApprove=%s",a
 it("an automatic Allow the engine no longer holds raises no card and no notification (#1170)",async()=>{
   const {bot}=await api<BotResponse>("POST","/api/bots",{name:"Closed ask",modelSelection:{instanceId:"alert",model:"late-1"}});
   await api("PATCH",`/api/bots/${bot.id}`,{notifications:true,autoApprove:true,autoReview:"off",computer:"off"});
-  const stream=await openSse(fixture.info.url+"/api/events");
+  const stream=await openSse(fixture.info.url+"/api/events",headers);
   try{
     await stream.until(frame=>frame.kind==="hello");
     await api("POST",`/api/bots/${bot.id}/messages`,{text:"Approval fixture",threadId:bot.threadId});
@@ -78,7 +78,7 @@ it("an automatic Allow the engine no longer holds raises no card and no notifica
 it("suppressed bot approvals remain pending without a notification",async()=>{
   const {bot}=await api<BotResponse>("POST","/api/bots",{name:"Quiet approval",modelSelection:{instanceId:"alert",model:"late-1"}});
   await api("PATCH",`/api/bots/${bot.id}`,{notifications:false,autoApprove:false,autoReview:"off",computer:"off"});
-  const stream=await openSse(fixture.info.url+"/api/events");
+  const stream=await openSse(fixture.info.url+"/api/events",headers);
   try{
     await stream.until(frame=>frame.kind==="hello");
     await api("POST",`/api/bots/${bot.id}/messages`,{text:"Approval fixture",threadId:bot.threadId});
@@ -104,3 +104,26 @@ it("wires harness-native producers through the same pending-card notification ga
   expect(source).toContain("notifyApproval(owner.id, owner.threadId, proposal.requestId, proposal.messageId)");
   expect(source).toContain("card.requestId !== requestId || card.answered || card.dismissed");
 });
+
+it("TS-APPROVAL the delayed approval body stays with the card", async () => {
+  const { bot } = await api<BotResponse>("POST", "/api/bots", { name: "Review notes", modelSelection: { instanceId: "alert", model: "late-1" } });
+  await api("PATCH", `/api/bots/${bot.id}`, { notifications: true, autoApprove: false, autoReview: "off", computer: "off" });
+  const token = String(process.env.MURAGE_TEST_DOOR_TOKEN);
+  const other = { "x-murage-companion": "1", "x-murage-door-token": token };
+  const url = fixture.info.url + "/api/events";
+  const owner = await openSse(url, headers);
+  const paired = await openSse(url, { ...other, "x-murage-paired-profile": token });
+  const demo = await openSse(url, other);
+  try {
+    await api("POST", `/api/bots/${bot.id}/messages`, { text: "Review notes", threadId: bot.threadId });
+    const approval = (f: any) => f.kind === "notify" && f.notification?.botId === bot.id && f.notification.kind === "approval";
+    const body = (await owner.until(approval)).notification.body;
+    expect(body.length).toBeGreaterThan(0);
+    const { bot: end } = await api<BotResponse>("POST", "/api/bots", { name: "After approval" });
+    const read = async (stream: typeof owner) => {
+      await stream.until(f => f.kind === "bot" && f.bot?.id === end.id);
+      return stream.frames.filter(approval).map(f => f.notification.body);
+    };
+    expect([await read(paired), await read(demo)]).toEqual([[body], []]);
+  } finally { owner.close(); paired.close(); demo.close(); }
+}, 60000);

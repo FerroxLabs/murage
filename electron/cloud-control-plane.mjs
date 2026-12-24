@@ -8,8 +8,10 @@
 // then the built-in prod entry. An origin with no pin, or a pin with no JWK, is refused and never trusted.
 // Both entries carry their own key, and a home-key envelope is verified only against the key of the environment in use.
 // Staging is reachable only for qualification (developer override on; MURAGE_CLOUD_CP=prod opts out)
-// or by MURAGE_CONTROL_PLANE_URL naming the staging origin; it is never a customer-facing result.
+// or by MURAGE_CONTROL_PLANE_URL naming the staging origin; it is never a customer-facing result. A build made with the
+// staging qualification channel baked in (cloud-build-channel.mjs, G1) resolves staging only.
 import { normalizeControlPlaneURL } from "./control-plane-client.mjs";
+import { CLOUD_BUILD_CHANNEL, isStagingQualification } from "./cloud-build-channel.mjs";
 
 /**
  * CP public verification keys built into the app, and the site Connect opens for each. prod.jwk is the production CP
@@ -36,13 +38,16 @@ export function configuredControlPlaneOrigin(environment = {}) {
 
 /**
  * @returns {{ environment: "staging" | "prod", baseUrl: string, siteOrigin?: string, jwk: object, source: "env" | "qualification" | "builtin" } | null}
+ * `channel` is the baked build channel (cloud-build-channel.mjs); tests pass it, the app never does.
  * null means refuse: unpinned origin, or a pin without its JWK.
  */
-export function resolveCloudControlPlane({ env = {}, qualification = false, table = CLOUD_HOME_CP } = {}) {
+export function resolveCloudControlPlane({ env = {}, qualification = false, table = CLOUD_HOME_CP, channel = CLOUD_BUILD_CHANNEL } = {}) {
   const pick = (environment, source) => {
     const entry = table[environment];
     return entry?.jwk && entry.baseUrl ? { environment, baseUrl: entry.baseUrl, siteOrigin: entry.siteOrigin, jwk: entry.jwk, source } : null;
   };
+  // G1: a build made with the staging qualification channel baked in talks to staging only; no environment variable moves it.
+  if (isStagingQualification(channel)) return pick("staging", "qualification");
   const configured = configuredControlPlaneOrigin(env);
   if (configured === null) return null;
   if (configured) {

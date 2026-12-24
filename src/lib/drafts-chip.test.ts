@@ -13,13 +13,13 @@ const storage = () => {
   };
 };
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
-const load = async (store = storage()) => { vi.resetModules(); vi.stubGlobal("localStorage", store); return { drafts: await import("./drafts"), store }; };
+const load = async (store = storage()) => { vi.resetModules(); vi.stubGlobal("localStorage", store); const drafts = await import("./drafts"); drafts.setDraftSubject("owner"); return { drafts, store }; };
 const flush = async () => { for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 const build = (sendId: string, content: { text: string }) => ({ sendId, kind: "bot" as const, botId: "b", threadId: "t1", text: content.text, at: 1, attempts: 0 });
 const sendFrom = async (drafts: typeof import("./drafts"), id: string, text: string) => {
   drafts.setComposerDraftText(id, text);
   await flush();
-  const begun = await drafts.beginDraftSend(id, { text, att: [], mode: "chat" }, build);
+  const begun = await drafts.beginDraftSend(id, { text, att: [], mode: "chat" }, (sid, content) => ({ ...build(sid, content), threadId: id.split(":")[2] }));
   if (!begun.ok) throw new Error(begun.reason);
   return begun;
 };
@@ -48,10 +48,14 @@ it("a chip for a failed send whose words are still in the box clears them; an ed
 
 it("a retry-list item for the sendId is released too", async () => {
   const { drafts } = await load();
-  drafts.rememberFailedComposerSend("bot:b:t4", { sendId: "send-chip-0000000000003", text: "words", requestText: "words", threadId: "t4" });
-  expect(drafts.failedComposerSends("bot:b:t4")).toHaveLength(1);
-  drafts.releaseRecoveredSend("send-chip-0000000000003");
-  expect(drafts.failedComposerSends("bot:b:t4")).toEqual([]);
+  const account = "one@example.invalid";
+  await drafts.withDraftLock(() => drafts.keepFailedWords({
+    account, at: 1, sendId: "send-chip-0000000000003", text: "words", keep: { draftId: "bot:b:t4", text: "words" }, threadId: "t4",
+  }));
+  expect(drafts.failedComposerSends("bot:b:t4", account)).toHaveLength(1);
+  drafts.releaseRecoveredSend("send-chip-0000000000003", { account });
+  await flush();
+  expect(drafts.failedComposerSends("bot:b:t4", account)).toEqual([]);
 });
 
 it("a chip clears a persisted retry item of a conversation that is not loaded", async () => {
@@ -61,6 +65,7 @@ it("a chip clears a persisted retry item of a conversation that is not loaded", 
   }));
   const { drafts } = await load(store);
   drafts.noteRefusedChips(new Set(["send-chip-0000000000009"]));
+  await flush();
   expect(JSON.parse(store.getItem("murage-draft-failed-sends") ?? "{}")["bot:b:other"] ?? []).toEqual([]);
   expect(drafts.failedComposerSends("bot:b:other")).toEqual([]);
 });

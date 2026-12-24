@@ -116,7 +116,7 @@ test("A3: an unreadable marker (corrupt, symlinked, oversized, wrong version) fa
   for (const make of [d => writeFileSync(markerFile(d), "{nope"), d => symlinkSync(join(d, "elsewhere"), markerFile(d)), d => writeFileSync(markerFile(d), "x".repeat(9000)), d => writeFileSync(markerFile(d), JSON.stringify({ v: 9, origin: "new" })), d => writeFileSync(markerFile(d), JSON.stringify({ v: 1, origin: "maybe" }))]) {
     const d = fixture(); make(d);
     const ns = createNotifySurfaces({ profileDir: d, platform: "linux" });
-    assert.equal(ns.get().origin, "upgrade"); assert.equal(ns.get().chooser, "done"); assert.equal(ns.get().notifyActions, false);
+    assert.equal(ns.get().origin, "upgrade"); assert.equal(ns.get().chooser, "done"); assert.equal(ns.get().notifyActions, false); // N05 (MAIN 12-20): the 1.0.25 default, banner actions off for upgraders
   }
 });
 test("A3: a symlinked marker is never written through", () => {
@@ -193,4 +193,40 @@ test("R9 crash fence: write the trust marker before replacing corrupt preference
     relaunched.set("surfaces.notify", true);
     assert.equal(createNotifySurfaces(options).trusted, true);
   }
+});
+
+// MAIN r196 (Sean: "Needs you for all", "Hide when idle"): a file from before 1.0.26 (no chiefHome) counts Needs you and keeps
+// the Chief at the notch exactly where the pill is on today; a new install starts with the switch off; Unread stays a choice.
+const legacy = (pill, badgeCount = "unread", origin = "upgrade") => JSON.stringify({ v: 1, origin, badgeCount,
+  surfaces: { notify: true, receipt: true, tray: false, pill, badge: true, bubble: false, dock: false, shortcut: false } });
+test("r196 migration: a file with the pill on keeps the Chief at the notch and moves the count to Needs you", () => {
+  const ns = createNotifySurfaces({ profileDir: fixture({ [NOTIFY_SURFACES_FILE]: legacy(true), "messages.db": "x" }), platform: "darwin" });
+  assert.equal(ns.get().chiefHome, true, "the pill is on today: Chief at the notch stays on");
+  assert.equal(ns.get().badgeCount, "needs-you", "an upgraded install counts Needs you like every other surface");
+});
+test("r196 migration: a file with the pill off, or any file off a Mac, leaves Chief at the notch off", () => {
+  for (const [pill, platform] of [[false, "darwin"], [true, "win32"], [true, "linux"]]) {
+    const ns = createNotifySurfaces({ profileDir: fixture({ [NOTIFY_SURFACES_FILE]: legacy(pill, "unread", "new") }), platform });
+    assert.equal(ns.get().chiefHome, false, `${platform} pill=${pill}`);
+    assert.equal(ns.get().badgeCount, "needs-you", `${platform} pill=${pill}`);
+  }
+  assert.throws(() => createNotifySurfaces({ profileDir: fixture(), platform: "win32" }).set("chiefHome", true), TypeError, "no pill off a Mac");
+});
+test("r196 new installs: Chief at the notch off with the pill on; upgrades without a file count Needs you", () => {
+  const fresh = createNotifySurfaces({ profileDir: fixture(), platform: "darwin" });
+  assert.equal(fresh.get().surfaces.pill, true);
+  assert.equal(fresh.get().chiefHome, false, "a new Mac install hides the idle pill");
+  assert.equal(fresh.get().badgeCount, "needs-you");
+  const upgraded = createNotifySurfaces({ profileDir: fixture({ "messages.db": "x" }), platform: "darwin" });
+  assert.equal(upgraded.get().badgeCount, "needs-you");
+  assert.equal(upgraded.get().chiefHome, false);
+});
+test("r196: Unread and the switch stay the owner's choice once this version wrote the file", () => {
+  const d = fixture({ [NOTIFY_SURFACES_FILE]: legacy(true), "messages.db": "x" });
+  const first = createNotifySurfaces({ profileDir: d, platform: "darwin" });
+  first.set("badgeCount", "unread");
+  assert.doesNotThrow(() => first.set("chiefHome", false), "the switch is a setting this version saves");
+  const again = createNotifySurfaces({ profileDir: d, platform: "darwin" }).get();
+  assert.equal(again.badgeCount, "unread", "a later Unread choice survives the next start");
+  assert.equal(again.chiefHome, false, "a later switch-off survives the next start");
 });

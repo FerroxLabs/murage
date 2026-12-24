@@ -83,6 +83,11 @@ export class PullbackFixture {
               res.write(`data: ${JSON.stringify({ kind: 'hello', resumed: false })}\n\n`);
               fixture.streams.add(res); req.on('close', () => fixture.streams.delete(res)); return;
             }
+            if (path === `/api/bots/${BOT}/access`) {
+              json({ enabled: false, accounts: [], catalog: [], pending: [],
+                policy: { revision: 0, roleBinding: 'fixture', mode: 'restricted', allowWrites: false, grants: [], requests: [], denials: [] } });
+              return;
+            }
             if (path === `/api/bots/${BOT}/interrupt`) {
               let text = ''; for await (const chunk of req) text += chunk;
               fixture.interrupts.push({ method: req.method, body: JSON.parse(text) });
@@ -103,6 +108,7 @@ export class PullbackFixture {
             if (path === '/api/section-context') { json({ section: 'fixture', label: 'Fixture team', text: '', updatedAt: null, maxBytes: 24000 }); return; }
             if (path === '/api/terms') { json({ accepted: true, version: TERMS_VERSION }); return; }
             if (path === '/api/config') { json(pbConfig); return; }
+            if (path === '/api/folder-trust') { json({ gated: false, sources: [], record: null }); return; }
             if (path === '/api/about-me') { json(pbAboutMe); return; }
             if (path === '/api/owner/timezone') { json(pbTimeZone); return; }
             if (path === '/api/instances') { json({ instances: [] }); return; }

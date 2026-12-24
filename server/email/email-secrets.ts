@@ -17,6 +17,7 @@ export const EMAIL_SECRETS_ENV = "MURAGE_EMAIL_SECRETS";
 type RetiredSlots = Record<string, FluxCredential & { botId: string }>;
 export interface EmailSecretsDoc { owner?: FluxCredential; bots: Record<string, FluxCredential & { label: string }>; retired?: RetiredSlots | FluxCredential[]; legacyRetired?: FluxCredential[];
   /** EMAIL-ACCOUNT-CHANGE r4 section 2: during a rotation the old key stays on disk here until the new key is acked and the ref names it. */
+  mailboxes?: Record<string, { password: string }>;
   prev?: Record<string, FluxCredential> }
 
 export const KEY_ID = /^[\w.:-]{1,200}$/;
@@ -30,10 +31,20 @@ export function credential(raw: unknown): FluxCredential | null {
   return { token, keyId };
 }
 
+export function mailboxPassword(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 1024 && !/[\0\r\n]/.test(value);
+}
+
 export function sanitizeEmailSecrets(raw: unknown): EmailSecretsDoc {
   const out: EmailSecretsDoc = { bots: Object.create(null) as EmailSecretsDoc["bots"] };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
   const record = raw as Record<string, unknown>;
+  if (record.mailboxes && typeof record.mailboxes === "object" && !Array.isArray(record.mailboxes)) {
+    out.mailboxes = {};
+    for (const [id, slot] of Object.entries(record.mailboxes)) {
+      if (/^mbx_[a-f0-9-]{32,36}$/.test(id) && mailboxPassword(slot?.password)) out.mailboxes[id] = { password: slot.password };
+    }
+  }
   const owner = credential(record.owner);
   if (owner) out.owner = owner;
   const bots = record.bots;
@@ -78,7 +89,7 @@ export function credentialFingerprint(token: string): string { return createHash
  *  since restarted is never taken as this one's. */
 export interface EmailSecretsSaveMeta { rev: number; epoch: string }
 /** r4 section 1: the shell's ack lists the key ids it READ BACK from disk after the durable write. */
-export interface EmailSecretsAck { rev?: unknown; epoch?: unknown; keyIds?: unknown }
+export interface EmailSecretsAck { rev?: unknown; epoch?: unknown; keyIds?: unknown; mailboxes?: unknown }
 /** The persist hook: true when a shell will answer `murage:email-secrets-saved {rev, epoch}` once the doc is on disk; anything else (no
  *  shell: tests, headless) counts the save as done at once, since nothing more durable exists. */
 export type EmailSecretsPersist = (doc: EmailSecretsDoc, meta: EmailSecretsSaveMeta) => boolean | void;
@@ -98,6 +109,7 @@ export class EmailSecretStore {
   private acked = 0;
   /** Keys this process added that no ack has listed yet (by key id): a key is used only once an ack's read-back list names it. */
   private readonly pending = new Set<string>();
+  private mailboxAck: EmailSecretsAck | undefined;
   private readonly waiters = new Set<() => void>();
   /** EMAIL-ACCOUNT-CHANGE r4 section 1: why bot email is off this run, or null. "cloud": a Cloud home has no durable email key store yet
    *  (CLOUD-EMAIL-KEYSTORE-1019). "store": no shell can keep the keys (plain Node, or the shell's key store could not be read this launch).
@@ -113,7 +125,7 @@ export class EmailSecretStore {
     // r4 section 1: an ack with no key id list is not an ack (the shell always sends what it read back); only listed keys become durable
     if (!Array.isArray(meta.keyIds) || meta.keyIds.some(id => typeof id !== "string")) return;
     for (const id of meta.keyIds as string[]) this.pending.delete(id);
-    if (meta.rev > this.acked) this.acked = meta.rev;
+    if (meta.rev > this.acked) { this.acked = meta.rev; this.mailboxAck = meta; }
     for (const wake of [...this.waiters]) wake();
   }
   /** Whether a key this process added is on disk, by key id (a key loaded at boot always is). */
@@ -148,6 +160,7 @@ export class EmailSecretStore {
     if (this.fenced) return;
     this.cloud = { storeId: boot.storeId, gen: boot.gen, ownerRev: boot.ownerRev };
     this.doc = sanitizeEmailSecrets({ ...(boot.doc as object), ...(boot.owner ? { owner: boot.owner } : {}) });
+    delete this.doc.mailboxes;
   }
   storeId(): string | null { return this.cloud?.storeId ?? null; }
   cloudGen(): number | null { return this.cloud?.gen ?? null; }
@@ -163,6 +176,42 @@ export class EmailSecretStore {
     else { const owner = credential(m.owner); if (!owner) return true; this.doc.owner = owner; }
     this.cloud.ownerRev = m.ownerRev;
     return true;
+  }
+
+  mailboxIds(): string[] { return Object.keys(this.doc.mailboxes ?? {}); }
+  hasMailbox(id: string): boolean { return Object.hasOwn(this.doc.mailboxes ?? {}, id); }
+
+  mailboxPassword(id: string) { return this.hasMailbox(id) ? this.doc.mailboxes![id]!.password : undefined; }
+
+  async saveMailbox(id: string, password: string | null): Promise<boolean> {
+    if (!this.available || this.fenced || this.cloud || !/^mbx_[a-f0-9-]{32,36}$/.test(id)) return false;
+    const slots = this.doc.mailboxes ??= {};
+    const previous = slots[id];
+    if (password === null) delete slots[id];
+    else slots[id] = { password };
+    const revision = this.rev + 1;
+    this.save();
+    if (this.acked < revision) await new Promise<void>(resolve => {
+      const wake = () => {
+        if (this.acked < revision) return;
+        clearTimeout(timer);
+        this.waiters.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(() => { this.waiters.delete(wake); resolve(); }, 5000);
+      this.waiters.add(wake);
+    });
+    const ack = this.mailboxAck;
+    const disk = ack?.mailboxes;
+    if (this.acked >= revision && !this.fenced && disk && typeof disk === "object" && !Array.isArray(disk) && Array.isArray(ack.keyIds)) {
+      if (password === null ? !Object.hasOwn(disk, id) && !ack.keyIds.includes(id)
+        : ack.keyIds.includes(id) && (disk as Record<string, unknown>)[id] === createHash("sha256").update(id).update(password).digest("hex")) return true;
+    }
+    // A later unrelated key save must never retry a rejected replacement.
+    if (previous) slots[id] = previous;
+    else delete slots[id];
+    this.save();
+    return false;
   }
 
   owner(): FluxCredential | null { return this.doc.owner ? { ...this.doc.owner } : null; }
@@ -251,7 +300,7 @@ export class EmailSecretStore {
   /** Every key id held (fingerprint-free): used by the env-leak checks and by rotation to tell which key is current. */
   keyIds(): string[] { return [...Object.values(this.doc.bots).map(cred => cred.keyId), ...Object.values(this.doc.prev ?? {}).map(cred => cred.keyId), ...Object.values(this.doc.retired ?? {}).map(cred => cred.keyId), ...(this.doc.legacyRetired ?? []).map(cred => cred.keyId), ...(this.doc.owner ? [this.doc.owner.keyId] : [])]; }
   /** Every token held, for the spawn-env leak check (compared by fingerprint only). */
-  fingerprints(): string[] { return [...Object.values(this.doc.bots).map(cred => credentialFingerprint(cred.token)), ...Object.values(this.doc.prev ?? {}).map(cred => credentialFingerprint(cred.token)), ...Object.values(this.doc.retired ?? {}).map(cred => credentialFingerprint(cred.token)), ...(this.doc.legacyRetired ?? []).map(cred => credentialFingerprint(cred.token)), ...(this.doc.owner ? [credentialFingerprint(this.doc.owner.token)] : [])]; }
+  fingerprints(): string[] { return [...Object.values(this.doc.mailboxes ?? {}).map(slot => credentialFingerprint(slot.password)), ...Object.values(this.doc.bots).map(cred => credentialFingerprint(cred.token)), ...Object.values(this.doc.prev ?? {}).map(cred => credentialFingerprint(cred.token)), ...Object.values(this.doc.retired ?? {}).map(cred => credentialFingerprint(cred.token)), ...(this.doc.legacyRetired ?? []).map(cred => credentialFingerprint(cred.token)), ...(this.doc.owner ? [credentialFingerprint(this.doc.owner.token)] : [])]; }
 
   private save(): void {
     if (this.fenced || !this.available) return;
@@ -279,7 +328,7 @@ export function isCloudEmailOwnerMessage(message: unknown): boolean {
 /** Main -> server (EMAIL-ACCOUNT-CHANGE r3): the doc of save {rev, epoch} is in the encrypted store (or no store exists to hold it). */
 export const EMAIL_SECRETS_SAVED = "murage:email-secrets-saved";
 
-export function isEmailShellMessage(message: unknown): message is { type: typeof EMAIL_OWNER_MESSAGE | typeof EMAIL_SECRETS_SAVED; owner?: unknown; rev?: unknown; epoch?: unknown; keyIds?: unknown } {
+export function isEmailShellMessage(message: unknown): message is { type: typeof EMAIL_OWNER_MESSAGE | typeof EMAIL_SECRETS_SAVED; owner?: unknown; rev?: unknown; epoch?: unknown; keyIds?: unknown; mailboxes?: unknown } {
   const type = !!message && typeof message === "object" ? (message as { type?: unknown }).type : undefined;
   return type === EMAIL_OWNER_MESSAGE || type === EMAIL_SECRETS_SAVED;
 }

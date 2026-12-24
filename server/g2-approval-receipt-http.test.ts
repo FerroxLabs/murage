@@ -58,10 +58,12 @@ it("the real approval API returns 503 and records terminal failed delivery witho
     }}));
   `;
   const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource });
-  const stream = await openSse(fixture.info.url + "/api/events");
+  let stream: Awaited<ReturnType<typeof openSse>> | undefined;
   try {
     const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
     const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    // H122 (MAIN :27985) keeps a desktop turn's card off unsigned streams.
+    stream = await openSse(fixture.info.url + "/api/events", headers);
     const post = (path: string, body: unknown) => fetch(fixture.info.url + path, { method: "POST", headers, body: JSON.stringify(body) });
     const created = await post("/api/bots", { name: "Approval fixture", modelSelection: { instanceId: "approval", model: "fixture" } });
     expect(created.ok).toBe(true);
@@ -76,7 +78,7 @@ it("the real approval API returns 503 and records terminal failed delivery witho
     const opened = await stream.until(frame => frame.kind === "message" && frame.threadId === bot.threadId && frame.message?.card?.requestHandle, 30_000).catch((error: unknown) => {
       // A runner failure must be readable from the job log alone: every frame
       // the stream carried, and the end of the fixture server's own log.
-      console.error(`[approval fixture frames]\n${stream.frames.map(frame => JSON.stringify(frame).slice(0, 1500)).join("\n")}`);
+      console.error(`[approval fixture frames]\n${stream?.frames.map(frame => JSON.stringify(frame).slice(0, 1500)).join("\n")}`);
       try { console.error(`[fixture server log, last 12000 bytes]\n${readFileSync(fixture.info.logPath, "utf8").slice(-12000)}`); } catch { /* no log yet */ }
       throw error;
     });
@@ -105,7 +107,7 @@ it("the real approval API returns 503 and records terminal failed delivery witho
     expect(outcomes.filter(row => row.phase === "attempt")).toHaveLength(1);
     expect(outcomes.filter(row => row.phase === "grant")).toHaveLength(0);
   } finally {
-    stream.close();
+    stream?.close();
     await fixture.close();
   }
 }, 60000);

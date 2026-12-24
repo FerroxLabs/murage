@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { expect, it } from 'vitest';
+import ts from 'typescript';
 import { judgeReplay, releaseGateVerdict, replayBrowserRead } from './run.mjs';
 import { registeredInternalRoute } from '../../server/consuming-sink-inventory.ts';
 import { evidenceDir, writeEvidence } from './evidence-fs.mjs';
@@ -104,9 +105,14 @@ it.each(['success', 'validation'])('web_read actual %s response declares externa
   const start = source.indexOf('      if (method === "POST" && path === "/api/internal/web-read")');
   const end = source.indexOf('      if (method === "POST" && path === "/api/internal/web-search")', start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
-  const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-  const handler = new AsyncFunction('method', 'path', 'req', 'res', 'readBody', 'assertInternalIdentity', 'requireActiveInternal', 'readWebPage', 'webDocuments', 'internalClaim', 'internalCapabilities', 'localJson', 'json', source.slice(start, end));
+  // The route is TypeScript (adb4e60c76 result-id transport): transpile the actual slice, and pass the names it reads on the url path
+  // (the page-reading switch, the per-bot admission and its store) as parameters, so the route's own conditions stay under test.
+  const params = ['method', 'path', 'req', 'res', 'readBody', 'assertInternalIdentity', 'requireActiveInternal', 'readWebPage', 'webDocuments', 'internalClaim', 'internalCapabilities', 'localJson', 'json', 'webReadEnabled', 'admitTool', 'cfg', 'store'];
+  const js = ts.transpileModule(`async function handler(${params.join(', ')}) {\n${source.slice(start, end)}\n}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+  const handler = new Function(`${js}\nreturn handler;`)();
   const claims = { botId: 'fixture-bot', threadId: 'fixture-thread' }, active = () => true;
+  const admitted = [], fixtureBot = { id: claims.botId };
+  const admitTool = (_cfg, bot, tool, input) => { admitted.push([bot, tool, input]); return { ok: true }; };
   const read = async (_input, options) => {
     expect(options.scope).toBe(JSON.stringify([claims.botId, claims.threadId]));
     expect(options.authorize()).toBe(true); await options.admitUrl();
@@ -115,6 +121,7 @@ it.each(['success', 'validation'])('web_read actual %s response declares externa
   };
   const response = await handler('POST', '/api/internal/web-read', {}, {}, async () => ({ input: {} }), () => {}, active, read, {}, claims, { isActive: claim => claim === claims },
     (_res, status, body) => ({ status, body, provenance: 'external' }),
-    (_res, status, body) => ({ status, body, provenance: 'undeclared' }));
+    (_res, status, body) => ({ status, body, provenance: 'undeclared' }), () => true, admitTool, {}, { bot: id => id === claims.botId ? fixtureBot : undefined });
+  expect(admitted).toEqual([[fixtureBot, 'web_read', {}]]);
   expect(response).toEqual({ status: kind === 'success' ? 200 : 400, body: kind === 'success' ? { text: 'external fixture page', eof: true, untrusted: true } : { error: 'Fixture URL refused' }, provenance: 'external' });
 });

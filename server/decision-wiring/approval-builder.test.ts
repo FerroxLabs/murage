@@ -4,6 +4,7 @@ import ts from 'typescript';
 import vm from 'node:vm';
 import { source, wiring } from './fixture.ts';
 import { wipeContextFor } from '../wipe/context.ts';
+import { partitionFileRefusal } from '../partition-files.ts';
 import { d, fixture, baseCard, card } from '../decision/fixture.ts';
 
 it('H1 production boot captures before consumers and installs the builder after host reset before recovery', async () => {
@@ -20,7 +21,9 @@ it('H1 production boot captures before consumers and installs the builder after 
   for(const level of ['ask','full'] as const) {
     const f=fixture(level);
     try {
-      const {decisionEngineApprovalAction}=wiring(['decisionEngineApprovalAction','approveAllTurnOrigin'],{
+      // 123998d363 passes the real cross-partition refusal into installDecisionHost; it is read from index.ts like the action.
+      const {decisionEngineApprovalAction,enginePartitionRefusal}=wiring(['decisionEngineApprovalAction','approveAllTurnOrigin','enginePartitionRefusal'],{
+        partitionFileRefusal,
         approvalCardGrants:()=>({}), approvalIsCut:()=>false, isQuestionTool:()=>false,
         store:{botByThread:()=>undefined,groupByThread:()=>undefined}, groupSpeakers:new Map(),
         exactAllowKeyFor:()=>undefined, routineCardFields:()=>({}), actionGrantSet:()=>undefined,
@@ -31,8 +34,8 @@ it('H1 production boot captures before consumers and installs the builder after 
       const code=calls.map(node=>node.getText(ast)).join('\n');
       vm.runInNewContext(ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2023,module:ts.ModuleKind.None}}).outputText,{
         installDecisionHost:d.installDecisionHost,installEngineApprovalBuilder:d.installEngineApprovalBuilder,
-        installRequestIngress:()=>{},wipeContextFor,store:f.store,decisionEngineView:()=>({title:'Approval',subtitle:''}),skillSettlementPreflight:()=>({kind:"stale",retire:true}),
-        decisionEngineApprovalAction,bus:{},
+        installRequestIngress:()=>{},wipeContextFor,store:f.store,decisionEngineView:()=>({title:'Approval',subtitle:''}),skillSettlementPreflight:()=>({kind:'stale',retire:true}),
+        decisionEngineApprovalAction,enginePartitionRefusal,engineApprovalEdge:()=>undefined,confirmedStopGenerations:new Set(),bus:{},
       });
       const result=d.decide(f.open(),baseCard);
       expect(result.kind).toBe('card');

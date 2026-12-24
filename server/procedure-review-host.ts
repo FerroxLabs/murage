@@ -38,13 +38,12 @@ const handles = (snapshot: ProcedureReviewSnapshot) => snapshot.evidence.map(({ 
  * evaluator nor a memory-tool caller chooses a bot, audience or publication API. */
 export function createProcedureReviewHost(options: ProcedureHostOptions) {
   const store = options.store;
-  const roster = () => ({ bots: store.bots, groups: store.groups });
   const audience = (botId: string, threadId: string) => {
-    try { return backgroundMemoryAudience(botId, threadId, roster()); } catch { return null; }
+    try { return backgroundMemoryAudience(botId, threadId, store); } catch { return null; }
   };
   const contextsForThread = (threadId: string): Audience[] => {
-    const room = store.groups.find(group => group.threadId === threadId || group.tasks?.some(task => task.threadId === threadId));
-    const bots = room ? store.bots.filter(bot => room.memberIds.includes(bot.id)) : store.bots.filter(bot => bot.threadId === threadId || bot.tasks?.some(task => task.threadId === threadId));
+    const room = store.groupByThread(threadId);
+    const bots = store.bots.filter(bot => room ? room.memberIds.includes(bot.id) : bot.threadId === threadId || store.taskByThread(bot.id, threadId));
     return bots.map(bot => audience(bot.id, threadId)).filter((value): value is Audience => value !== null);
   };
   const contextsForScope = (scopeId: string): Audience[] => {
@@ -58,7 +57,7 @@ export function createProcedureReviewHost(options: ProcedureHostOptions) {
     const result: Audience[] = [];
     for (const bot of store.bots) {
       if (scope.kind === "bot" && bot.id !== String(scope.owner_key).split("#")[0]) continue;
-      for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map(task => task.threadId)])) {
+      for (const threadId of store.threadIdsForBot(bot.id)) {
         const context = audience(bot.id, threadId);
         if (context?.scopeIds.includes(scopeId)) { result.push(context); break; }
       }
@@ -83,7 +82,7 @@ export function createProcedureReviewHost(options: ProcedureHostOptions) {
     };
   });
   const pinFor = (context: Audience) => {
-    const room = store.groups.find(group => group.threadId === context.threadId || group.tasks?.some(task => task.threadId === context.threadId));
+    const room = store.groupByThread(context.threadId);
     // A pair room is its own pin holder; any other room holds pins on its tasks
     // (the same rule index.ts uses when it pins, store.pinGroupProcedures).
     const holder = room?.dm && room.threadId === context.threadId ? room : room ? store.groupTaskByThread(room.id, context.threadId) : undefined;
@@ -99,7 +98,7 @@ export function createProcedureReviewHost(options: ProcedureHostOptions) {
     }
     const bot = store.bot(routine.botId);
     if (!bot) return [];
-    for (const threadId of new Set([bot.threadId, ...(bot.tasks ?? []).map(task => task.threadId)])) {
+    for (const threadId of store.threadIdsForBot(bot.id)) {
       const context = audience(bot.id, threadId);
       if (context && isWorkspaceOwner(context.humanPrincipal) && context.audienceKey === `bot:${bot.id}:owner`) return [context];
     }
@@ -108,7 +107,7 @@ export function createProcedureReviewHost(options: ProcedureHostOptions) {
   let authorizedRoutine: { snapshot: ProcedureReviewSnapshot; receipt: ProcedureEvaluationReceipt } | undefined;
   /** `observeOnly`: the recovery of a half-finished change reads what the text is now whatever the memory mode is (reading it is not a use of memory). */
   const currentInstructionRevision=(target:ProcedureReviewTarget,observeOnly=false)=>{
-    let context:Audience|null=null;try{context=backgroundMemoryAudience(target.ownerId,target.threadId,roster(),observeOnly);}catch{context=null;}if(!context||context.scopeId!==target.scopeId)throw Error("PROCEDURE_TARGET_STALE");
+    let context:Audience|null=null;try{context=backgroundMemoryAudience(target.ownerId,target.threadId,store,observeOnly);}catch{context=null;}if(!context||context.scopeId!==target.scopeId)throw Error("PROCEDURE_TARGET_STALE");
     if(target.kind==="skill"){const current=options.skills.current(target.ownerId,target.artifactId,context);if(!current)throw Error("PROCEDURE_TARGET_STALE");return current;}
     const routine=options.routines()?.listRoutines().find(item=>item.id===target.artifactId);
     if(target.kind!=="routine"||!routine||routine.botId!==target.ownerId)throw Error("PROCEDURE_TARGET_STALE");
@@ -227,7 +226,7 @@ export function createProcedureReviewHost(options: ProcedureHostOptions) {
       if(published)options.onPublished?.(snapshot,receipt,currentInstructionRevision(snapshot.target));return published;
     },
     publish(snapshot, input) {
-      assertMemoryGate(database(), "publish-procedure"); // the callers gate first; this is the last look before a file changes
+      assertMemoryGate(database(), "publish-procedure"); // the callers gate first (the automatic review asks automatic-publish, which waits for the pass); this is the last look for a hold before a file changes
       assertProcedurePublicationCurrent(snapshot, host);
       const receipt = validateProcedureEvaluationReceipt(snapshot, input);
       if (receipt.decision !== "accepted" || !host.canPublish(snapshot)) throw new Error("PROCEDURE_PUBLICATION_REVOKED");

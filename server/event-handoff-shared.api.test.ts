@@ -107,14 +107,14 @@ describe("an event run that hands work to a bot shared from another team", () =>
     // the shared bot hands work on in turn: that is the run's fifth, so the owner is asked (it used to go through unmetered)
     const handing = fetch(fixture.info.url + "/api/internal/delegate-bot", { method: "POST", headers: { authorization: `Bearer ${targetTurn.token}`, "content-type": "application/json" },
       body: JSON.stringify({ fromBotId: target.id, fromThreadId: targetTurn.threadId, toBotId: helper.id, message: "Extra work from the shared bot", depth: 1 }) });
-    let limitCard: { card: { requestId: string; tool: string } } | undefined;
+    let limitCard: { card: { requestHandle: string; tool: string } } | undefined;
     for (let i = 0; i < 200 && !limitCard; i++) {
       const messages = (await api("GET", `/api/threads/${targetTurn.threadId}/messages`)).body?.messages as Array<{ card?: { tool?: string; answered?: string } }> | undefined;
       limitCard = messages?.find(item => item.card?.tool === "more_handoffs" && !item.card.answered) as typeof limitCard;
       if (!limitCard) await sleep(150);
     }
     expect(limitCard, "the shared bot's hand-off should have asked the owner at the run's limit").toBeTruthy();
-    expect((await api("POST", `/api/threads/${targetTurn.threadId}/respond`, { requestId: limitCard!.card.requestId, behavior: "deny" })).status).toBe(200);
+    expect((await api("POST", `/api/threads/${targetTurn.threadId}/respond`, { requestHandle: limitCard!.card.requestHandle, action: "deny" })).status).toBe(200);
     const refused = await handing;
     expect(refused.status).toBe(409);
     expect(((await refused.json()) as { error: string }).error).toMatch(/said not now to more hand-offs/);
@@ -189,9 +189,10 @@ describe("an event run that hands work to a bot shared from another team", () =>
     const foreign = await status(targetTurn.token, target.id, targetTurn.threadId);
     expect(foreign.status).toBe(403);
     expect(((await foreign.json()) as { error: string }).error).toBe("that task belongs to a different conversation");
-    // a task nobody knows is still plain not-found
+    // An unregistered task takes the consuming route's context-free refusal before status lookup.
     const unknown = await fetch(`${fixture.info.url}/api/internal/delegations/nothing-here-1?fromBotId=${asker.id}&fromThreadId=${run.turn.threadId}&wait_ms=0`, { headers: { authorization: `Bearer ${run.turn.token}` } });
-    expect(unknown.status).toBe(404);
+    expect(unknown.status).toBe(409);
+    expect(await unknown.text()).toBe("I stopped this turn because some of its context is no longer available.");
     abort.abort(); await asking;
     for (const tag of ["G", "H"]) writeFileSync(dataFile("gate" + tag), "go");
   }, 180_000);

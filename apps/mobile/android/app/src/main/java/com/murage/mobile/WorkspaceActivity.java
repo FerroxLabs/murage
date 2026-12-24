@@ -37,9 +37,12 @@ import android.widget.FrameLayout;
 import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -66,6 +69,7 @@ import com.murage.mobile.shell.PendingOpen;
 import com.murage.mobile.shell.ProbeVerdict;
 import com.murage.mobile.shell.SameDocument;
 import com.murage.mobile.shell.WorkspaceOrigin;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -169,6 +173,17 @@ public class WorkspaceActivity extends AppCompatActivity {
     private boolean callSessionOpen;
     private PermissionRequest pendingPermission;
     private ActivityResultLauncher<Intent> filePicker;
+    /** The page's image inputs: capture opens the camera, plain images the system photo picker (FileChooserPlan). */
+    private ActivityResultLauncher<Uri> cameraShot;
+    private ActivityResultLauncher<String> cameraPermissionAsk;
+    private ActivityResultLauncher<PickVisualMediaRequest> photoPicker;
+    private ActivityResultLauncher<PickVisualMediaRequest> photosPicker;
+    /** The picture the camera is writing now (cache/capture/), deleted when the shot is cancelled. */
+    private File captureFile;
+    private Uri captureUri;
+    private static final String STATE_CAPTURE_FILE = "murage.captureFile";
+    /** Whether the chooser that is waiting asked for several files (the photo-picker fallback needs it). */
+    private boolean pendingMultiple;
     private ActivityResultLauncher<String[]> permissionAsk;
     private ActivityResultLauncher<String> pushPermissionAsk;
     /** registerPush calls waiting on the notification prompt; granted or denied, each then registers (the plan answers "denied"). */
@@ -203,7 +218,11 @@ public class WorkspaceActivity extends AppCompatActivity {
     }
 
     @Override protected void onCreate(Bundle state) {
+        EdgeToEdge.enable(this); // before super.onCreate and setContentView, as the androidx docs require
         super.onCreate(state);
+        // A shot in flight when the activity was recreated: its callback cannot survive (the page and
+        // WebView are gone), so only the file path is kept, and the late camera result deletes it.
+        if (state != null) captureFile = FileChooserPlan.captureFileAt(getCacheDir(), state.getString(STATE_CAPTURE_FILE));
         // The app-switcher snapshot is the exposure (SEC-008). Android 13+ can hide just that
         // thumbnail, so owners can still screenshot or share a chat; 10-12 have no narrower
         // switch, so this workspace window alone is marked secure.
@@ -250,6 +269,33 @@ public class WorkspaceActivity extends AppCompatActivity {
             // R4-01: a result after the workspace closed delivers no files.
             pending.deliverFiles(bridge.allowsNativeAction(), WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), result.getData()));
         });
+        cameraShot = registerForActivityResult(new ActivityResultContracts.TakePicture(), saved -> {
+            File file = captureFile;
+            Uri uri = captureUri;
+            captureFile = null;
+            captureUri = null;
+            boolean open = bridge.allowsNativeAction();
+            // Delivered only for a real picture with a page still waiting (a recreated activity has no callback or uri).
+            if (Boolean.TRUE.equals(saved) && open && uri != null && FileChooserPlan.hasContent(file) && pending.hasFiles()) {
+                pending.deliverFiles(true, new Uri[] {uri});
+            } else {
+                if (file != null) file.delete(); // cancelled, empty, orphaned or closed: no stray picture left in the cache
+                pending.deliverFiles(open, null);
+            }
+        });
+        cameraPermissionAsk = registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+            if (!bridge.allowsNativeAction()) { pending.deliverFiles(false, null); return; }
+            if (!pending.hasFiles()) return; // a recreated activity has no page waiting: open nothing for nobody
+            if (granted && startCapture()) return;
+            // Denied (even "don't ask again") or no camera: the same pending callback goes to the photo picker, never silent.
+            if (!launchPhotos(pendingMultiple)) pending.deliverFiles(false, null);
+        });
+        photoPicker = registerForActivityResult(new ActivityResultContracts.PickVisualMedia(), picked ->
+            pending.deliverFiles(bridge.allowsNativeAction(), picked == null ? null : new Uri[] {picked}));
+        photosPicker = registerForActivityResult(new ActivityResultContracts.PickMultipleVisualMedia(), picked ->
+            pending.deliverFiles(bridge.allowsNativeAction(), picked == null || picked.isEmpty() ? null : picked.toArray(new Uri[0])));
+        // A capture the camera never finished (process killed mid-shot) is cleared a day later.
+        io.execute(() -> FileChooserPlan.deleteStale(getCacheDir(), System.currentTimeMillis()));
         permissionAsk = registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), granted -> {
             PermissionRequest request = pendingPermission;
             pendingPermission = null;
@@ -965,6 +1011,44 @@ public class WorkspaceActivity extends AppCompatActivity {
         emit("pause", null, null);
     }
 
+    /** Opens the camera on a new temporary file; false when it could not start (the caller answers the page with nothing). */
+    private boolean startCapture() {
+        File file = null;
+        try {
+            file = FileChooserPlan.newCaptureFile(getCacheDir());
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".capture", file);
+            captureFile = file;
+            captureUri = uri;
+            cameraShot.launch(uri);
+            return true;
+        } catch (java.io.IOException | IllegalArgumentException | ActivityNotFoundException | SecurityException failed) {
+            ShellLog.i("camera not started error=" + failed.getClass().getSimpleName());
+            if (file != null) file.delete();
+            captureFile = null;
+            captureUri = null;
+            return false;
+        }
+    }
+
+    /** Opens the system photo picker for the waiting chooser; false when none could start (the caller answers the page). */
+    private boolean launchPhotos(boolean multiple) {
+        try {
+            PickVisualMediaRequest images = new PickVisualMediaRequest.Builder()
+                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build();
+            if (multiple) photosPicker.launch(images);
+            else photoPicker.launch(images);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException failed) {
+            ShellLog.i("photo picker not started error=" + failed.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (captureFile != null) out.putString(STATE_CAPTURE_FILE, captureFile.getPath());
+    }
+
     @Override protected void onDestroy() {
         if (phoneForBots != null) phoneForBots.close();
         if (phoneAskSetup != null) phoneAskSetup.close();
@@ -977,6 +1061,7 @@ public class WorkspaceActivity extends AppCompatActivity {
         if (saves != null) saves.dispose();
         // Nothing the page is waiting on is left unanswered.
         pending.settle(); // their page has gone with the WebView
+        if (isFinishing()) FileChooserPlan.deleteAll(getCacheDir()); // closed for good: no capture outlives the workspace
         if (pendingPermission != null) {
             pendingPermission.deny();
             pendingPermission = null;
@@ -1256,10 +1341,29 @@ public class WorkspaceActivity extends AppCompatActivity {
         @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
             if (!bridge.allowsNativeAction()) { callback.onReceiveValue(null); return true; }
             pending.awaitFiles(callback);
+            pendingMultiple = params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+            // The camera is for the saved workspace page only: the main-frame URL decides. Known limit:
+            // Android does not say which frame asked, so a frame inside the workspace page can still
+            // request the camera; the user must still press the shutter.
+            boolean workspacePage = origin.contains(view.getUrl());
             try {
-                filePicker.launch(params.createIntent());
-                return true;
-            } catch (ActivityNotFoundException none) {
+                // Camera = image/* + capture (workspace page); Photos = image/*; Files = anything else (today's chooser).
+                switch (FileChooserPlan.kind(params.isCaptureEnabled(), params.getAcceptTypes(), workspacePage)) {
+                    case CAMERA:
+                        if (ContextCompat.checkSelfPermission(WorkspaceActivity.this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            if (!startCapture()) { pending.dropFiles(); return false; }
+                        } else {
+                            cameraPermissionAsk.launch(Manifest.permission.CAMERA);
+                        }
+                        return true;
+                    case PHOTOS:
+                        if (!launchPhotos(pendingMultiple)) { pending.dropFiles(); return false; }
+                        return true;
+                    default:
+                        filePicker.launch(params.createIntent());
+                        return true;
+                }
+            } catch (ActivityNotFoundException | SecurityException none) {
                 pending.dropFiles();
                 return false;
             }

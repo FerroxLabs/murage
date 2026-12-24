@@ -6,12 +6,14 @@
 // died under load, a local program held 8799, the replacement came up on 18799
 // and the window kept calling 8799.
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { createServer } from "node:http";
+import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
-import { LAUNCH_HEADER, launchIdOf, openChatThread, restartedWindowTarget } from "./server-follow.mjs";
+import { computeProof, newChallenge, proofKeyOf, PROOF_CHALLENGE_HEADER } from "../shared/boot-proof.mjs";
+import { LAUNCH_HEADER, postQuestion, launchIdOf, openChatThread, restartedWindowTarget } from "./server-follow.mjs";
 import { CRASH_WINDOW_MS, createServerSupervisor, exitCodeNote } from "./server-supervisor.mjs";
 
 const MAIN = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
@@ -67,25 +69,26 @@ function packagedMain({ held }) {
     mcpServers: { resume: async () => {} },
     assertDesktopStartupActive: () => {},
     app: { isPackaged: true },
+    process: { platform: "linux" }, setCuaHarnessPort() {}, onCuaHarnessExit() {},
     nativeTheme: { shouldUseDarkColors: false },
     splashPage: () => "data:text/html,reconnecting",
     RECONNECTING_LINE: "Reconnecting…",
     desktopShutdownStarted: false, quitRequested: false,
     serverRestarting: false, serverReady: true, serverStartConflictOnly: false,
-    memoryUpgradeBlocked: null, serverStartSlow: false,
+    memoryUpgradeBlocked: null, serverStartSlow: false, serverStartLowDisk: false,
     pendingSwap: null, replacingMainWindow: false, lastWindowReplaceAt: 0,
     pendingRevealWindows: new Set(), maximizeOnShow: new Set(),
     backgroundLifecycle: null,
     openChat: null,
     FOLLOW_RETRIES: 10, FOLLOW_RETRY_MS: 1000,
     SERVER_PORT: 8799,
-    serverLaunchId: launchIdOf("nonce-first"),
+    serverLaunchId: launchIdOf("nonce-first"), serverBootNonce: "nonce-first",
     // The fork. startServerOn's refusal of a port another program holds is the real one's ("foreign-owner").
     startServerOn: async (port) => {
       if (held.includes(port)) { logs.push(`port ${port} is in use by another process; not starting the server there`); return { proc: null, reason: "foreign-owner" }; }
       const proc = new EventEmitter();
       engines.push({ port, proc });
-      return { proc, lifecycle: {}, launch: launchIdOf(`nonce-${port}`) };
+      return { proc, lifecycle: {}, bootNonce: `nonce-${port}`, launch: launchIdOf(`nonce-${port}`) };
     },
     // createWindow's contract: a window is created for the origin the engine has NOW (its preload bridge
     // belongs to that origin), and it opens the given URL only on that origin.
@@ -123,6 +126,7 @@ test("WITNESS 2026-11-18: 8799 taken during the restart: the chat loads from the
   main.scope.openChat = "thread-alpha";
   const before = main.first.loaded.length;
   main.engine.emit("exit", 6);
+  assert.equal(main.scope.serverBootNonce, "");
   await settle();
 
   assert.equal(main.scope.SERVER_PORT, 18799, "the replacement came up on 18799");
@@ -133,6 +137,7 @@ test("WITNESS 2026-11-18: 8799 taken during the restart: the chat loads from the
   assert.equal(main.first.destroyed, true, "the window on the dead origin is gone");
   assert.deepEqual(main.first.loaded.slice(before), [], "nothing was loaded from 8799 after the engine died");
   for (const w of main.windows) for (const url of w.loaded.slice(w === main.first ? before : 0)) assert.ok(!url.startsWith("http://127.0.0.1:8799"), url);
+  assert.equal(main.scope.serverBootNonce, "nonce-18799");
   assert.equal(main.scope.serverLaunchId, launchIdOf("nonce-18799"), "the renderer is told the replacement's launch id");
 });
 
@@ -194,6 +199,65 @@ test("the launch id is the SHA-256 of the nonce, as server/memory/boot-nonce.ts 
   const serverSource = readFileSync(new URL("../server/index.ts", import.meta.url), "utf8");
   const handler = serverSource.slice(serverSource.indexOf("const server = createServer((req, res) => {"));
   assert.match(handler.slice(0, 600), /res\.setHeader\("x-murage-launch", bootLaunchId\(\)\);/, "every answer carries it, first thing in the handler");
+});
+
+test("only the current page can post a question through the desktop engine", async () => {
+  const start = MAIN.indexOf('ipcMain.handle("desktop:post-question"');
+  const end = MAIN.indexOf("\n});", start);
+  let post;
+  const calls = [];
+  const scope = {
+    ipcMain: { handle: (_, handler) => { post = handler; } },
+    serverReady: true, desktopShutdownStarted: false, desktopRecoveryMode: false,
+    serverLaunchId: "current", serverBootNonce: newChallenge(), SERVER_PORT: 8799, desktopSurfaceSecret: "proof",
+    postQuestion: (...args) => calls.push(args),
+  };
+  vm.runInNewContext(MAIN.slice(start, end + 4), scope);
+  const path = "/api/threads/t1/respond";
+  for (const launch of ["", "earlier"]) assert.equal(await post({}, launch, path, "{}"), null);
+  scope.serverReady = false;
+  assert.equal(await post({}, "current", path, "{}"), null);
+  scope.serverReady = true;
+  await post({}, "current", path, "{}");
+  assert.equal(calls.length, 1);
+  const [[{ nonce, ...target }, route, body]] = calls;
+  assert.deepEqual([target, route, body], [{ port: 8799, launch: "current", secret: "proof" }, path, "{}"]);
+  assert.equal(nonce(), scope.serverBootNonce);
+  scope.serverLaunchId = "replacement";
+  assert.equal(nonce(), null);
+});
+
+test("each question requires a new proof even on the same launch", async () => {
+  const nonce = newChallenge(), launch = launchIdOf(nonce);
+  const challenges = [];
+  let recorded, posts = 0;
+  const server = createServer((req, res) => {
+    res.setHeader(LAUNCH_HEADER, launch);
+    if (req.method === "POST") {
+      posts++;
+      return res.end("{}");
+    }
+    const challenge = req.headers[PROOF_CHALLENGE_HEADER];
+    challenges.push(challenge);
+    recorded ??= JSON.stringify({
+      app: "murage", launch, pid: 7, static: true,
+      proof: computeProof(proofKeyOf(nonce), challenge, { status: 200, pid: 7, launch, isStatic: true, upgrading: false }),
+    });
+    res.end(recorded);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const target = { port: server.address().port, launch, nonce: () => nonce, secret: newChallenge() };
+    const send = () => postQuestion(target, "/api/threads/t1/respond", "{}");
+    assert.equal((await send())?.status, 200);
+    assert.equal(await send(), null);
+    assert.equal(posts, 1);
+    assert.equal(new Set(challenges).size, 2);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test("exit code 6 is logged as SIGABRT on macOS and Linux", () => {

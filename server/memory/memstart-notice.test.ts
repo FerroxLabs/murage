@@ -5,7 +5,8 @@ import { source as serverSource, wiring } from "../decision-wiring/fixture.ts";
 import { EngineInputRevoked } from "../drivers/engine-input.ts";
 import { DirectRebuildCancelled } from "../independent-thread-runs.ts";
 import { MemoryRefusalCauses, memoryRefusalCause, sessionCheckRefusal, turnRefusedLine } from "./dispatch.ts";
-import { awaitExactPendingCheck as settleRefusedFence } from "./fence-pending.ts";
+import { awaitExactPendingCheck as settleRefusedFence, OWNER_PENDING_WAIT_MS } from "./fence-pending.ts";
+import { fenceRefusalDiagnosis } from "./send-fence.ts";
 
 const checking = new EngineInputRevoked({ state: "checking", reason: "pending" });
 const withheld = new EngineInputRevoked({ state: "withheld", reason: "deny-line" });
@@ -53,6 +54,10 @@ describe("MEMSTART B / T10 cause selection", () => {
 });
 
 // Exercise the production rebuild helper, including admission that returns without launching (a held continuation).
+// index.ts pendingWaitBound (the exact wait's bound the rebuild asks), evaluated as written over its real imports (index.ts:54, :1134)
+const pendingWaitBoundAt = serverSource.indexOf("const pendingWaitBound = ");
+const pendingWaitBound = new Function("fenceRefusalDiagnosis", "OWNER_PENDING_WAIT_MS",
+  ts.transpile(serverSource.slice(pendingWaitBoundAt, serverSource.indexOf("\n", pendingWaitBoundAt))) + ";return pendingWaitBound;")(fenceRefusalDiagnosis, OWNER_PENDING_WAIT_MS);
 function rebuildFixture(active = true, refusal = withheld) {
   const causes = new MemoryRefusalCauses(); causes.record("message", withheld, true);
   const db = new DatabaseSync(":memory:");
@@ -61,7 +66,7 @@ function rebuildFixture(active = true, refusal = withheld) {
   const { rebuildRefusedDirectTurn } = wiring(["rebuildRefusedDirectTurn"], {
     settleRefusedFence, database: () => db, directRuns: { rebuilding: () => active },
     memoryRefusalCauses: causes, freeThreadAfterRebuild: free, markLastResort: (id: string) => markers.add(id),
-    lastResortMessages: markers, DirectRebuildCancelled, schedulePendingFenceCheck: wake,
+    lastResortMessages: markers, DirectRebuildCancelled, schedulePendingFenceCheck: wake, pendingWaitBound,
   });
   const held = { generation: "generation" }, owner = { held: () => active };
   return { causes, markers, free, wake, run: (start: () => Promise<unknown>) =>

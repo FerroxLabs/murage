@@ -36,7 +36,7 @@ const ALLOW: ReadonlyArray<{ file: string; needle: string; why: string }> = [
   { file: "lib/save-file.ts", needle: "fetch(url", why: "reads a blob: or data: URL the page itself made, never an /api path" },
   { file: "lib/session-check.ts", needle: "globalThis.fetch(path, init)", why: "delegate whose callers pass the /session routes (SESSION_PATH), which are not under /api" },
   { file: "lib/workspace-pane.ts", needle: "fetchImpl: FetchLike", why: "the default delegate of workspaceApi(), which adds the surface mark and secret to every call before it reaches here" },
-  { file: "lib/composer-attachments.ts", needle: "fetch(`/api/attachments", why: "the shared parser takes the proof from its caller; composer-image-upload.ts always supplies it and the test below stops components importing the bare function" },
+  { file: "lib/composer-attachments.ts", needle: "...surfaceHeaders, \"content-type\"", why: "the shared parsers (/api/attachments, /api/files) take the proof from their caller as a required argument: composer-image-upload.ts and composer-file-upload.ts supply it, intakeFiles has no default uploader (no uploadFile = refused, nothing sent), and the test below stops any other src file importing either bare parser" },
   { file: "lib/silero-vad.ts", needle: "fetch(modelUrl", why: "fetches the bundled VAD model file, not an /api route" },
   { file: "lib/owner-code.ts", needle: "fetch(path, { method: \"POST\"", why: "runs only after onHomePage() (a page a Cloud home served), where the browser's own session cookie is the proof and no desktop secret exists" },
 ];
@@ -140,8 +140,8 @@ export function findUnprovenApiRequests(source: string, file: string): RawReques
       const paren = match[0].lastIndexOf("(");
       const args = paren < 0 ? source.slice(at, at + 400) : callArguments(source, at + paren);
       const target = resolveTarget(source, firstArgument(args));
-      // A call whose target is known and is not /api goes somewhere else.
-      if (target.resolved && !/\/api\b/.test(target.text)) continue;
+      // A call whose target is known and is not /api goes somewhere else ("//api.github.com" is a host, not the /api path).
+      if (target.resolved && !/\/api\b(?!\.)/.test(target.text)) continue;
       const window = `${lines.slice(Math.max(0, lineNo - 13), lineNo - 1).join("\n")}\n${match[0]}${args}`;
       if (carriesProof(window)) continue;
       if (ALLOW.some((entry) => file.endsWith(entry.file) && (`${text}\n${match[0]}${args}${window}`.includes(entry.needle)))) continue;
@@ -368,6 +368,8 @@ describe("every raw request from src/ to the harness carries the desktop proof",
       expect(flag("fetch('/api/x', { headers: desktopCallerHeaders() });")).toEqual([]);
       expect(flag("fetch('/session/device', { method: 'DELETE' });")).toEqual([]);
       expect(flag("const SESSION = '/session';\nfetch(SESSION);")).toEqual([]);
+      expect(flag("const STARS = \"https://api.github.com/repos/o/r\";\nawait fetchImpl(STARS, {});")).toEqual([]);
+      expect(flag("const MINE = \"https://api.example.com/api/x\";\nawait fetchImpl(MINE, {});")).toEqual(["fetch:2"]);
     });
   });
 
@@ -435,9 +437,14 @@ describe("every raw request from src/ to the harness carries the desktop proof",
     ])("%s loads its /api image sources through a ticket", (file, count) => {
       expect((read(file).match(/<DesktopImg\b|ticketedResourceUrl\(/g) ?? []).length).toBeGreaterThanOrEqual(count);
     });
-    it("no component uploads through the shared parser's unproven default", () => {
-      const offenders = sourceFiles(join(SRC, "components")).filter((path) => /import\s*\{[^}]*\bimageAttachmentFromFile\b[^}]*\}\s*from\s*["']@\/lib\/composer-attachments["']/.test(readFileSync(path, "utf8")));
+    it("only the two proof wrappers call the shared parsers", () => {
+      const wrappers = ["lib/composer-image-upload.ts", "lib/composer-file-upload.ts"];
+      const offenders = sourceFiles(SRC).filter((path) => !wrappers.includes(srcPath(path)) && /import\s*\{[^}]*\b(?:image|binary)AttachmentFromFile\b[^}]*\}\s*from\s*["'][^"']*\/composer-attachments(?:\.ts)?["']/.test(readFileSync(path, "utf8")));
       expect(offenders.map((path) => srcPath(path))).toEqual([]);
+    });
+    it("the shared parsers' own file never calls them as a default uploader (R15G-UI3)", () => {
+      const own = readFileSync(join(SRC, "lib/composer-attachments.ts"), "utf8");
+      expect({ image: own.match(/\bimageAttachmentFromFile\b/g)?.length, binary: own.match(/\bbinaryAttachmentFromFile\b/g)?.length }).toEqual({ image: 1, binary: 1 });
     });
   });
 });

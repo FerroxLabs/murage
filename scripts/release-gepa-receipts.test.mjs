@@ -124,8 +124,9 @@ describe("release.yml GEPA receipts", () => {
 
   it("keeps release credentials out of every build and preparation job", () => {
     for (const [name, job] of Object.entries(release.jobs)) {
-      if (name !== 'assemble') expect(JSON.stringify(job)).not.toContain('RELEASES_PAT');
+      if (name !== 'assemble' && name !== 'publish') expect(JSON.stringify(job)).not.toContain('RELEASES_PAT');
     }
+    expect(release.jobs.publish.environment).toBe('publish');
     expect(release.jobs.assemble.steps.some(step => step.run === 'node scripts/release-guard.mjs wait-stage')).toBe(true);
     expect(release.jobs.stage.permissions.contents).toBe('read');
   });

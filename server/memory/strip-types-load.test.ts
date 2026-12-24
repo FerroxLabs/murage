@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..", "..");
@@ -39,8 +40,18 @@ describe("GATE strip-types loadability", () => {
   it("there are crash children to check", () => { expect(children.length).toBeGreaterThan(0); });
   for (const child of children) {
     it(`${child}: every module it imports loads under node --experimental-strip-types (stderr surfaced)`, () => {
-      const text = readFileSync(join(testing, child), "utf8");
-      const targets = [...text.matchAll(/from\s+"(\.{1,2}\/[^"]+\.ts)"/g)].map(match => new URL(match[1]!, `file://${join(testing, child)}`).href);
+      const file = join(testing, child);
+      const text = readFileSync(file, "utf8");
+      // Some children defer their imports until after validating the fixture environment.
+      const targets = [...text.matchAll(/\b(?:from\s+|import\s*\(\s*)(["'])(\.{1,2}\/[^"']+\.ts)\1/g)]
+        .map(match => new URL(match[2]!, pathToFileURL(file)).href);
+      // rollback-1025-child.ts names its modules under a tree given at run time (the real 1.0.25, m14-retired-index-1026.test.ts runs that);
+      // here the same names load from this checkout.
+      if (child === "rollback-1025-child.ts") {
+        const named = [...text.matchAll(/\bat\("([^"]+\.ts)"\)/g)].map(match => pathToFileURL(join(ROOT, "server", "memory", match[1]!)).href);
+        expect(named.length, "modules named under the given tree").toBe(2);
+        targets.push(...named);
+      }
       expect(targets.length, "relative .ts imports").toBeGreaterThan(0);
       const script = `for (const t of ${JSON.stringify(targets)}) await import(t);`;
       const run = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script],

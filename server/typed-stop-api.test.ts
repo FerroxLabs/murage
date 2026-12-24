@@ -57,7 +57,10 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
   writeFileSync(join(homeDir, ".fuigo", "auth.json"), "{}");
   const instances = Object.fromEntries(Object.entries(INSTANCES).map(([name, driver]) => [name, {
     driver,
-    environment: { FAKE_ACP_RPC_LOG: join(homeDir, `${name}-rpc.log`), FAKE_ACP_INTERJECT: "fallback", ...(driver === "customAcp" ? { FAKE_ACP_MODELS: "fake-acp-model" } : {}) },
+    environment: {
+      FAKE_ACP_RPC_LOG: join(homeDir, `${name}-rpc.log`), FAKE_ACP_PROMPT_DUMP: join(homeDir, `${name}-prompt.txt`), FAKE_ACP_INTERJECT: "fallback",
+      ...(driver === "customAcp" ? { FAKE_ACP_MODELS: "fake-acp-model" } : { FAKE_ACP_MCP_READY: "1" }),
+    },
     config: { cli: FAKE_ACP, fullAuto: false },
   }]));
   writeFileSync(join(homeDir, ".murage", "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances }));
@@ -141,10 +144,16 @@ posixOnly("typed stop (fake ACP CLI through the server)", () => {
     expect(stop.body.cancelled).toBeUndefined(); // an acknowledgement: the composer keeps no draft of the words
     expect(stop.body.steered).toBeUndefined();
     expect(stop.body.queued).toBeUndefined();
+    expect(count("fuigoStop", "session/cancel")).toBe(1);
+    // Board :7513 and reviewed f22d4e230b keep a steer that the stopped turn could not answer: it "goes back in line and is sent as the next turn".
+    await expect.poll(() => count("fuigoStop", "session/prompt"), { timeout: 15_000 }).toBe(2);
+    const retriedPrompt = readFileSync(join(home, "fuigoStop-prompt.txt"), "utf8");
+    expect(retriedPrompt).toContain("stop using tabs");
+    expect(retriedPrompt).not.toContain("Stop!");
     await expect.poll(() => busy(bot.id), { timeout: 15_000 }).toBe(false);
     await settle();
     expect(count("fuigoStop", "_fuigo/interject")).toBe(interjects); // the stop was never steered
-    expect(count("fuigoStop", "session/prompt")).toBe(1);             // nor run as a turn
+    expect(count("fuigoStop", "session/prompt")).toBe(2);             // nor run as a turn
     // the words leave no line (nothing to quote, recall or replay); the stopped turn shows as a button Stop does
     expect(await userTexts(bot.threadId)).toEqual([`Count the invoices${HOLD}`, "stop using tabs"]);
   }, 60_000);

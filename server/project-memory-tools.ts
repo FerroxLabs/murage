@@ -25,6 +25,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { bringInToProject } from "./memory/bring-in.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { roomReplayWithheld } from "./memory/disclosures.ts";
+import { deletedChatRepliesKeptFrom } from "./memory/deleted-chat-reply.ts";
 import { isMurageVoice } from "./murage-voice.ts";
 import { capturedMessageWithheld, LineageAllowance, messageSourceForgotten } from "./memory/replay-lineage.ts";
 import { copiedFromOwner } from "./memory/bring-in.ts";
@@ -37,6 +38,7 @@ import { ROOM_REPLY_CHECKING, ROOM_REPLY_FORGOTTEN, ROOM_REPLY_WITHHELD } from "
 import { currentTurnLineage } from "./memory/lineage-write.ts";
 import type { LineageRef, PromptPart, ToolText, TurnLineage } from "./memory/lineage-types.ts";
 import { attachResultProvenance } from "./consuming-turn-response.ts";
+import { memcoreOn } from "./memcore/door.ts";
 import { lineRefs, murageObjectRef, promptPart, recordTurnObject, turnRefs, turnToolText, memoryRefs, noneRef } from "./memory/prompt-parts.ts";
 
 export const READ_MESSAGES_MAX = 50;
@@ -236,7 +238,10 @@ function readProjectPageWork(db: DatabaseSync, roster: NamedRoster, groupId: str
   const checking = new Set<string>();
   // with each copy's link, so a copy of a forgotten original is withheld too (Astra r2 #13)
   const copyOf = (row: Row) => { try { const copy = rowToMessage({ json: row.json }).copyOf; return copy && typeof copy.threadId === "string" && Array.isArray(copy.messageIds) ? { copyOf: { threadId: copy.threadId as string, messageIds: (copy.messageIds as unknown[]).filter((id): id is string => typeof id === "string") } } : {}; } catch { return {}; } };
-  try { withheld = roomReplayWithheld(LineageAllowance.tool(), threadId, page.map(row => ({ id: row.id, role: row.role, ...copyOf(row) })), checking); }
+  try { withheld = roomReplayWithheld(LineageAllowance.tool(), threadId, page.map(row => ({ id: row.id, role: row.role, ...copyOf(row) })), checking);
+    // D1: a kept reply made with a deleted chat's words is not handed to a bot through the project page (the owner's page shows it)
+    if (bot) for (const id of deletedChatRepliesKeptFrom(db, null, threadId, page.map(row => row.id))) withheld.add(id);
+  }
   catch { if (options.venue) throw new Error("venue lineage unavailable"); return { status: 403, body: { error: "That conversation is not part of this project." } }; }
   const names = new Map(roster.bots.map(bot => [bot.id, bot.name ?? "a member"]));
   // A bot reads the page through the reader door (bot-read.ts): a Murage-voice row never, a line the lineage withholds never. Every row is
@@ -472,6 +477,8 @@ export function registerProjectMemoryTools(dependencies: ProjectMemoryToolDeps):
     const refused = strict(body, ["recordId", "sourceMessageId", "threadId", "text"]);
     if (refused) return refused;
     for (const key of ["recordId", "sourceMessageId", "threadId", "text"] as const) if (body[key] !== undefined && typeof body[key] !== "string") return bad(`${key} must be text`);
+    // D4 (lane q1025-memraw-cutover): with the 1.0.25 core switched on a bot brings nothing into the old store's project memory
+    if (memcoreOn()) return { status: 409, body: { error: "MEMORY_MOVED_TO_CORE: memory is kept in the new memory now; a bot cannot bring anything into the old project memory", code: "MEMORY_MOVED_TO_CORE" } };
     const roster = deps!.roster();
     const group = roster.groups.find(entry => entry.id === call.groupId);
     if (!group) return { status: 404, body: { error: "no such project" } };

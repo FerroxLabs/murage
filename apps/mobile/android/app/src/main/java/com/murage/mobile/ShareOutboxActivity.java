@@ -2,8 +2,14 @@ package com.murage.mobile;
 
 import android.os.Bundle;
 import android.widget.*;
+import androidx.activity.EdgeToEdge;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.murage.mobile.shell.*;
 import java.util.List;
 import org.json.JSONObject;
@@ -14,10 +20,23 @@ public final class ShareOutboxActivity extends AppCompatActivity {
     private LinearLayout rows;
     private final Runnable changed = () -> runOnUiThread(() -> { if (!isDestroyed() && !isFinishing()) refresh(); });
     @Override protected void onCreate(Bundle state) {
+        EdgeToEdge.enable(this); // before super.onCreate and setContentView, as the androidx docs require
         super.onCreate(state); services = PhoneShareServices.get(this);
         rows = new LinearLayout(this); rows.setOrientation(LinearLayout.VERTICAL);
         int pad = (int) (20 * getResources().getDisplayMetrics().density); rows.setPadding(pad, pad, pad, pad);
         ScrollView scroll = new ScrollView(this); scroll.addView(rows); setContentView(scroll);
+        // Edge-to-edge: the theme no longer paints the bars, so pad the root by the system bars and
+        // match the bar icons to the canvas (murage_is_light), as the old theme colours did.
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        ViewCompat.setOnApplyWindowInsetsListener(scroll, (view, insets) -> {
+            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        WindowInsetsControllerCompat appearance = WindowCompat.getInsetsController(getWindow(), scroll);
+        boolean light = getResources().getBoolean(R.bool.murage_is_light);
+        appearance.setAppearanceLightStatusBars(light);
+        appearance.setAppearanceLightNavigationBars(light);
         setTitle(R.string.share_outbox_waiting);
         services.changeListeners.add(changed);
     }

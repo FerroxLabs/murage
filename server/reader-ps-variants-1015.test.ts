@@ -42,10 +42,13 @@ function expectUncarded(cmd: string): void {
   }
 }
 
-function expectCarded(cmd: string): void {
+function expectCarded(cmd: string, noLimitsRuns = false): void {
   expect(read(cmd), JSON.stringify(cmd)).not.toBeNull();
   for (const [level, bot, context] of levels(cmd)) {
-    expect(autoVerdict(bot, "PowerShell", cmd, context), `${level} ${JSON.stringify(cmd)}`).toMatchObject({ approve: null, source: "always-ask" });
+    const expected = level === "No limits" && noLimitsRuns
+      ? { approve: "auto-approved PowerShell (no limits)", source: "no-limits" }
+      : { approve: null, source: "always-ask" };
+    expect(autoVerdict(bot, "PowerShell", cmd, context), `${level} ${JSON.stringify(cmd)}`).toMatchObject(expected);
   }
 }
 
@@ -75,12 +78,29 @@ const HERE_STRINGS = [
   `$s = @"\rtext\r"@\rRemove-Item -Recurse -Force C:\\Windows\n"@`,
   `$s = @'\rtext\r'@\rRemove-Item -Recurse -Force C:\\Windows\n'@`,
   `$s = @"\r\ntext\r"@\r\nRemove-Item -Recurse -Force C:\\Windows\r\n"@`,
-  `$s = @"\ntext\r"@\nRemove-Item -Recurse -Force $env:X\n"@`,
+  // MAIN-RULING :32576: known names card as their folders do, after a lone-CR closer too
+  ...["$env:USERPROFILE", "$env:HOME", "$env:SystemDrive", "$env:SystemRoot", "$HOME", "~"].map((name) => `$s = @"\ntext\r"@\nRemove-Item -Recurse -Force ${name}\n"@`),
 ];
+
+/** MAIN-RULING :32576 re-pins this row (it was in HERE_STRINGS above): WIPE-NARROW.md:23-24 "An UNSET or empty variable expands to "" ...
+ * An unknown non-empty variable is treated as not-a-root (runs)." The owner's No limits turn runs it; Ask, Auto and Full access keep the card. */
+const UNKNOWN_VARIABLE = `$s = @"\ntext\r"@\nRemove-Item -Recurse -Force $env:X\n"@`;
 
 describe("a here-string opens and closes on any line end", () => {
   it.each(HERE_STRINGS.map((cmd) => [JSON.stringify(cmd), cmd] as const))("the wipe after a lone-CR closer cards at every level: %s", (_, cmd) => {
     expectCarded(cmd);
+  });
+  it("reads the command after a lone-CR closer, with No limits allowing an unplaced target", () => {
+    // 604fa36919: No limits only holds a recursive delete when it identifies a wipe target.
+    expectCarded(`$s = @"\ntext\r"@\nRemove-Item -Recurse -Force $env:X\n"@`, true);
+  });
+
+  it("an unknown variable after a lone-CR closer runs on the owner's No limits turn and cards below it (WIPE-NARROW.md:23-24)", () => {
+    for (const [level, bot, context] of levels(UNKNOWN_VARIABLE)) {
+      const verdict = autoVerdict(bot, "PowerShell", UNKNOWN_VARIABLE, context);
+      if (level === "No limits") expect(verdict, level).toMatchObject({ approve: "auto-approved PowerShell (no limits)", source: "no-limits" });
+      else expect(verdict, level).toMatchObject({ approve: null, source: "always-ask" });
+    }
   });
 
   it("ordinary here-strings stay uncarded in LF and CRLF", () => {

@@ -24,13 +24,28 @@ export async function writeAppUpdate(context, resources) {
   writeFileSync(join(resources, 'app-update.yml'), stringify(feed));
 }
 
+// electron-updater compares minimumSystemVersion with os.release(), which on a
+// Mac is the Darwin kernel version (macOS 13 = Darwin 22), not the macOS one.
+// macOS 11-15 are Darwin 20-24; macOS 26 is Darwin 25 and minor releases do not
+// map one to one, so any other floor is refused rather than guessed.
+export function macFeedMinimumSystemVersion(configuration) {
+  const floor = /^(1[1-5])(?:\.0){0,2}$/.exec(String(configuration?.mac?.minimumSystemVersion ?? ''));
+  if (!floor) throw new Error('mac.minimumSystemVersion ("11.0" to "15.0") is required for latest-mac.yml');
+  return `${Number(floor[1]) + 9}.0.0`;
+}
+
 // afterAllArtifactBuild receives final installer paths, including both Mac
 // architectures. Stapling later refreshes their hashes with regenerate-mac-feed.
+// A Windows build's zip has the Mac zip's name (Murage-<version>-x64.zip): it is
+// a Mac payload only when the builder made Mac targets, so a Windows-only build
+// (the sealed signing driver: nsis + zip) neither writes latest-mac.yml nor
+// needs a Mac floor. A caller without platformToTargets keeps the Mac reading.
 export default function writeUpdateFeeds(result) {
+  const platforms = result.platformToTargets ? [...result.platformToTargets.keys()].map(platform => platform.name) : ['mac'];
   const groups = new Map();
   for (const file of result.artifactPaths) {
     const name = basename(file);
-    const feed = /\.(?:zip|dmg)$/.test(name) ? 'latest-mac.yml' :
+    const feed = /\.dmg$/.test(name) || (name.endsWith('.zip') && platforms.includes('mac')) ? 'latest-mac.yml' :
       name.endsWith('-setup.exe') ? 'latest.yml' : /\.(?:AppImage|deb)$/.test(name) ? 'latest-linux.yml' : null;
     if (!feed) continue;
     const files = groups.get(feed) ?? [];
@@ -42,7 +57,9 @@ export default function writeUpdateFeeds(result) {
     files.sort((a, b) => Number(/\.(?:dmg|deb)$/.test(a.url)) - Number(/\.(?:dmg|deb)$/.test(b.url)) || a.url.localeCompare(b.url));
     const versions = new Set(files.map(file => /^Murage-(\d+\.\d+\.\d+)-/.exec(file.url)?.[1]));
     if (versions.size !== 1 || versions.has(undefined)) throw new Error('update artifacts must have one canonical version');
-    writeFileSync(join(result.outDir, feed), stringify({version: [...versions][0], files, path: files[0].url, sha512: files[0].sha512, releaseDate: new Date().toISOString()}));
+    const info = {version: [...versions][0], files, path: files[0].url, sha512: files[0].sha512, releaseDate: new Date().toISOString()};
+    if (feed === 'latest-mac.yml') info.minimumSystemVersion = macFeedMinimumSystemVersion(result.configuration);
+    writeFileSync(join(result.outDir, feed), stringify(info));
   }
   // Do not return artifact paths: the builder could hand them to a publisher.
 }

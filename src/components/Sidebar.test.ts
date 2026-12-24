@@ -430,6 +430,9 @@ describe("what the archived-bot delete confirmation says", () => {
   it("says the same counts when a bot still in use is deleted from its menu, and offers Archive", () => {
     const detail = botDeleteDetail(bot("k", "Kessler", { tasks: tasks(12), hidden: false }), [group("g1", "Launch", ["k"])]);
     expect(detail).toContain("Permanently deletes Kessler: 12 conversations with it");
+    // SU07: the server removes a deleted bot's routines, so the dialog names them (1.0.25 only paused them).
+    expect(detail, "SU07 the owner is told the routines go").toContain("plus its files, memory, routines and any skills");
+    expect(archivedBotsDeleteDetail([bot("a", "Aria"), bot("b", "Bram")], []), "SU07 bulk delete names the routines").toContain("memory, routines and skills");
     expect(detail).toContain("Kept: the channel it was in (Launch)");
     expect(detail).toMatch(/Archive it instead if you might want it back\.$/);
     expect(detail).not.toMatch(/—|\bsafe/i);

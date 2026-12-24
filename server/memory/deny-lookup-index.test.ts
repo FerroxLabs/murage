@@ -10,9 +10,10 @@ it("a page's lineage lookup seeks both the thread and each message rather than w
     fixture.reply("thread", "reply", 2);
     resetDenyReadMeter();
     expect(denyLookup(fixture.db, { threadId: "thread", lines: [{ messageId: "reply", author: "generated" }] }, CONTENT).get("reply")).toEqual({ state: "shown" });
-    const sql = denyReadMeter().sql.find(sql => sql.startsWith("SELECT message_id,lsn,turn_lsn,mem_lsn,footprint FROM memory_line_lineage"));
+    const sql = denyReadMeter().sql.find(sql => sql.startsWith("SELECT message_id,lsn,turn_lsn,mem_lsn,footprint,") && sql.includes("FROM memory_line_lineage l "));
     expect(sql).toBeDefined();
-    const plan = fixture.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(testThreadNo(fixture.db, "thread"), JSON.stringify(["reply"]));
-    expect(plan.some(row => /SEARCH memory_line_lineage .*\(thread_no=\? AND message_id=\?\)/.test(String(row.detail)))).toBe(true);
+    const plan = fixture.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all("thread", testThreadNo(fixture.db, "thread"), JSON.stringify(["reply"]));
+    expect(plan.some(row => /SEARCH l USING INDEX memory_line_lineage_msg \(thread_no=\? AND message_id=\?\)/.test(String(row.detail)))).toBe(true);
+    expect(plan.some(row => /SEARCH memory_deny_point .*\(thread_id=\? AND lsn=\?\)/.test(String(row.detail)))).toBe(true);
   } finally { fixture.close(); }
 });

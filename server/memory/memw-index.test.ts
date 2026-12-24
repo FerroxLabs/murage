@@ -212,10 +212,10 @@ describe("A19: EXPLAIN QUERY PLAN of every statement a step prepares has no SCAN
   });
 });
 
-// Group planning must follow row work: resizing rows cannot shorten a fixed
-// sidecar/commit stall, and extra commits change the FTS merge schedule.
+// Settled groups stay atomic when the index sees a slow row or commit.
+// Another commit would change the FTS merge schedule.
 describe("group timing feedback", () => {
-  for (const delayAt of ["commit", "rows"] as const) it(`sizes the next group from row work after a slow ${delayAt}`, async () => {
+  for (const delayAt of ["commit", "rows"] as const) it(`keeps the next batch atomic after a slow ${delayAt}`, async () => {
     const index = await openTestIndex(join(dir(), "timing.db"));
     const db = (index as unknown as { db: DatabaseSync }).db;
     const clock = performance.now.bind(performance);
@@ -245,12 +245,8 @@ describe("group timing feedback", () => {
       expect(await index.applyBatch(Array.from({ length: 16 }, (_, i) => rec(i)))).toEqual({ status: "done" });
       expect(await index.applyBatch(Array.from({ length: 16 }, (_, i) => rec(i + 16)))).toEqual({ status: "done" });
       expect(delayed).toBe(true);
-      if (delayAt === "commit") expect(groups, "fixed commit latency must not split the next row group").toEqual([16, 16]);
-      else {
-        expect(groups[0]).toBe(16);
-        expect(groups.length, "slow row work must still shrink subsequent groups").toBeGreaterThan(2);
-        expect(Math.max(...groups.slice(1))).toBeLessThan(16);
-      }
+      // MAIN :25310, 71adfaaa9e: a batch's row work, like commit latency, does not fracture its checked transaction.
+      expect(groups, "both supplied batches keep their atomic row groups").toEqual([16, 16]);
       expect(index.entriesLive()).toBe(32);
     } finally {
       delete walTestHooks.point;

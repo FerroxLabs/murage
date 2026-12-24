@@ -253,7 +253,12 @@ export async function recordHealth(env: Env, homeId: string, health: HomeHealth 
   }
   for (const event of health.events ?? []) {
     const detail = `reported by the home, event time ${event.at}`;
-    const keyed = event.type === "restore.aborted" || event.type === "restore.stuck" || event.type === "home.event_spool_failed";
+    if (event.type === "restore.finished" || event.type === "restore.failed" || event.type === "restore.aborted") {
+      await recordRestoreTerminal(env.DB, homeId, event.type, event.at, detail, now);
+      continue;
+    }
+    // Every negotiated Home event commits with its receipt key. Mining keeps the legacy alert path.
+    const keyed = event.type !== "abuse.mining_suspected";
     const opened = await raiseAlert(env, { homeId, kind: event.type, severity: "high", detail }, now, fetcher, keyed ? event.at : undefined, "sweep");
     // One open alert per home and kind. A second, distinct report while it is open (a different event time) is not dropped: the open row
     // keeps its id and delivery state and carries the LATEST event time. An older or repeated report changes nothing.
@@ -261,6 +266,29 @@ export async function recordHealth(env: Env, homeId: string, health: HomeHealth 
       AND CAST(substr(detail, instr(detail, 'event time ') + 11) AS INTEGER) < ?4`).bind(detail, homeId, event.type, event.at).run();
   }
   return epoch;
+}
+
+const newHomeEventKey = "NOT EXISTS (SELECT 1 FROM home_event_keys WHERE home_id=? AND kind=? AND at=?)";
+const insertHomeEventKey = `INSERT INTO home_event_keys (home_id,kind,at,seq,first_seen)
+  SELECT ?,?,?,COALESCE(MAX(seq),0)+1,? FROM home_event_keys WHERE home_id=? AND kind=? ON CONFLICT DO NOTHING`;
+
+async function recordRestoreTerminal(db: D1Database, homeId: string, kind: "restore.finished" | "restore.failed" | "restore.aborted",
+  at: number, detail: string, now: number) {
+  const key = [homeId, kind, at];
+  // Replaying a terminal event cannot close a later stuck page.
+  await db.batch([
+    db.prepare(`UPDATE cloud_alerts SET resolved_at=?,resolve_notice_due=1 WHERE home_id=? AND kind='restore.stuck'
+      AND resolved_at IS NULL AND ${newHomeEventKey}`).bind(now, homeId, ...key),
+    ...(kind === "restore.finished" ? [] : [
+      db.prepare(`INSERT INTO cloud_alerts (id,home_id,kind,severity,detail,raised_at,delivered_at)
+        SELECT ?,?,?,'high',?,?,? WHERE ${newHomeEventKey} ON CONFLICT DO NOTHING`)
+        .bind(crypto.randomUUID(), homeId, kind, detail, now, now, ...key),
+      db.prepare(`UPDATE cloud_alerts SET detail=? WHERE home_id=? AND kind=? AND resolved_at IS NULL
+        AND CAST(substr(detail, instr(detail, 'event time ') + 11) AS INTEGER) < ? AND ${newHomeEventKey}`)
+        .bind(detail, ...key, ...key),
+    ]),
+    db.prepare(insertHomeEventKey).bind(...key, now, homeId, kind),
+  ]);
 }
 
 /** Opens an alert unless one of this kind is already open for the home and only records it (Astra AUTOCANARY-6 P2): no network. The
@@ -318,17 +346,15 @@ export async function raiseAlert(env: Env, alert: { homeId: string; kind: string
   let inserted: boolean;
   if (eventAt !== undefined) {
     // The replay key, alert and latest detail commit together. A known key changes neither alert nor detail.
+    const key = [alert.homeId, alert.kind, eventAt];
     const results = await env.DB.batch([
       env.DB.prepare(`INSERT INTO cloud_alerts (id,home_id,kind,severity,detail,raised_at) SELECT ?,?,?,?,?,?
-        WHERE NOT EXISTS (SELECT 1 FROM home_event_keys WHERE home_id=? AND kind=? AND at=?) ON CONFLICT DO NOTHING`)
-        .bind(id, alert.homeId, alert.kind, alert.severity, alert.detail, now, alert.homeId, alert.kind, eventAt),
+        WHERE ${newHomeEventKey} ON CONFLICT DO NOTHING`)
+        .bind(id, alert.homeId, alert.kind, alert.severity, alert.detail, now, ...key),
       env.DB.prepare(`UPDATE cloud_alerts SET detail=? WHERE home_id=? AND kind=? AND resolved_at IS NULL
-        AND CAST(substr(detail, instr(detail, 'event time ') + 11) AS INTEGER) < ?
-        AND NOT EXISTS (SELECT 1 FROM home_event_keys WHERE home_id=? AND kind=? AND at=?)`)
-        .bind(alert.detail, alert.homeId, alert.kind, eventAt, alert.homeId, alert.kind, eventAt),
-      env.DB.prepare(`INSERT INTO home_event_keys (home_id,kind,at,seq,first_seen)
-        SELECT ?,?,?,COALESCE(MAX(seq),0)+1,? FROM home_event_keys WHERE home_id=? AND kind=? ON CONFLICT DO NOTHING`)
-        .bind(alert.homeId, alert.kind, eventAt, now, alert.homeId, alert.kind),
+        AND CAST(substr(detail, instr(detail, 'event time ') + 11) AS INTEGER) < ? AND ${newHomeEventKey}`)
+        .bind(alert.detail, ...key, ...key),
+      env.DB.prepare(insertHomeEventKey).bind(...key, now, alert.homeId, alert.kind),
     ]);
     if (results[2].meta.changes !== 1) return "duplicate" as const;
     inserted = results[0].meta.changes === 1;

@@ -84,7 +84,7 @@ export function openSettingsAddress(address: SettingsAddress, context: AddressCo
       : undefined;
     if (entry?.advanced && settingsMode() === "simple") {
       returnTo = { mode: "simple", botId: context.selectedBotId,
-        section: botLocation?.section ?? lastBotSection(BOT_SETTINGS_SECTIONS.map(item => item.id)) ?? "overview" };
+        section: botLocation?.section ?? lastBotSection(BOT_SETTINGS_SECTIONS.map(item => item.id)) ?? BOT_SETTINGS_SECTIONS[0].id };
       setSettingsMode("advanced");
     }
     for (const action of actions) dispatch(action);

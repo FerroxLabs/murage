@@ -233,3 +233,18 @@ it("C2-LOW: a complete unprepared walk rejects a truly off-branch anchor", () =>
   expect(branchRows(T, "leaf").contains(messages.messagePosition(T, "off")!)).toBe(false);
   expect(messages.textLinesAlongBranch(T, "leaf", "off", "before", 3)).toEqual({ anchorOnBranch: false, rows: [], more: false });
 });
+
+it.each([false, true])("H219 branch fill decodes each body once and keeps the neighboring line and image (damaged=%s)", damaged => {
+  const db = database();
+  if (damaged) db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,json) VALUES(?,'invalid',1,'bot','activity','null')").run(T);
+  const body = JSON.stringify(row("picture", null, { attachments: [{ path: "picture.png" }] }));
+  db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,'picture',2,'user','text','words of picture',?)").run(T, body);
+  const parse = vi.spyOn(JSON, "parse");
+  try {
+    expect(() => prepareThreadSync(T)).not.toThrow();
+    const reads = parse.mock.calls.filter(([input]) => input === body).length;
+    const line = db.prepare("SELECT count(*) AS n FROM line JOIN messages ON messages.rowid=line.mrow WHERE id='picture'").get()!.n;
+    const image = db.prepare("SELECT path FROM message_image WHERE thread_id=? AND id='picture'").get(T)?.path;
+    expect({ reads, line, image }, `damaged=${damaged}`).toEqual({ reads: 1, line: 1, image: "picture.png" });
+  } finally { parse.mockRestore(); }
+});

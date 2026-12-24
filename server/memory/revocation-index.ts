@@ -15,6 +15,7 @@
 // Until then every revocation reads the JSON as 1.0.1 did (revocation.ts
 // revocationIndexReady). Offline-safe: schema helpers only.
 import type { DatabaseSync } from "node:sqlite";
+import { isBgDeferred } from "../bg-admission.ts";
 import { beginBackground } from "../database.ts";
 import { bundleInRange, nextBundleBound, REVOCATION_REF_INDEX, REVOCATION_REF_INDEX_SQL, revocationRefsExpectedSql } from "./schema.ts";
 
@@ -29,14 +30,18 @@ function buildRow(db: DatabaseSync): BuildRow | null | undefined {
   try { return (db.prepare("SELECT ready,cursor,done,total,finished_at FROM memory_revocation_index_build WHERE id=1").get() as BuildRow | undefined) ?? null; }
   catch { return undefined; }
 }
+/** r6 E1 (I): the build is owed when the flag row is not ready=1 or is missing (null: the backfill rebuilds it); no table or ready=1: not owed,
+ * as startRevocationIndexBackfill itself decides. */
+export function revocationIndexOwed(db: DatabaseSync): boolean { const row = buildRow(db); return row !== undefined && (row === null || Number(row.ready) !== 1); }
 const rollback = (db: DatabaseSync) => { if (db.isTransaction) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } } };
 const indexExists = (db: DatabaseSync) => Boolean(db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='index' AND name=?").get(REVOCATION_REF_INDEX));
 /** A lock (SQLITE_BUSY 5, SQLITE_LOCKED 6: "database is locked", "database table is locked"): never a reason to end the build. */
 export const lockedError = (error: unknown): boolean => {
   const e = error as { errcode?: unknown; message?: unknown } | null;
   if (!e || typeof e !== "object") return false;
-  // the background budget's own refusal (database.ts beginBackground, DatabaseBusyError): try later too
-  if ((e as { code?: unknown }).code === "DATABASE_BUSY") return true;
+  // the background budget's own refusal (database.ts beginBackground, DatabaseBusyError) and the start's background gate (BgDeferred,
+  // wal-maintenance.ts C3): try later too
+  if ((e as { code?: unknown }).code === "DATABASE_BUSY" || isBgDeferred(error)) return true;
   if (typeof e.errcode === "number" && ((e.errcode & 0xff) === 5 || (e.errcode & 0xff) === 6)) return true;
   return typeof e.message === "string" && /database (table )?is locked|SQLITE_(BUSY|LOCKED)/i.test(e.message);
 };
@@ -186,7 +191,7 @@ export function nextBackfillSliceRows(size: number, ms: number, targetMs: number
  * resumes from it. Until the ready flag flips, revocation reads the JSON, so nothing waits on this.
  * A lock or any other failure delays the slice and it is tried again (capped backoff, forever until
  * ready; only stop() ends it), so one bad moment never leaves a heavy install on the JSON scan. */
-export function startRevocationIndexBackfill(db: DatabaseSync, options: { busy?: () => boolean; admit?: () => Promise<void>; targetMs?: number; pauseMs?: number; busyPauseMs?: number; slice?: number; retryMs?: number; retryCapMs?: number; afterChunk?: () => void; onError?: (error: unknown) => void; onReady?: () => void } = {}): RevocationIndexBackfill {
+export function startRevocationIndexBackfill(db: DatabaseSync, options: { busy?: () => boolean; admit?: () => Promise<void>; targetMs?: number; pauseMs?: number; busyPauseMs?: number; slice?: number; retryMs?: number; retryCapMs?: number; afterChunk?: () => void; onError?: (error: unknown) => void; onReady?: () => void; onSlice?: () => void } = {}): RevocationIndexBackfill {
   const target = options.targetMs ?? BACKFILL_SLICE_TARGET_MS, pause = Math.max(1, options.pauseMs ?? BACKFILL_PAUSE_MS), busyPause = Math.max(1, options.busyPauseMs ?? BACKFILL_BUSY_PAUSE_MS);
   const stats: RevocationIndexBackfill["stats"] = { slices: 0, maxSliceMs: 0, lockedRetries: 0, maxSliceRows: 0, errorRetries: 0 };
   let stopped = false, timer: ReturnType<typeof setTimeout> | null = null, resolve!: (value: { built: boolean }) => void;
@@ -205,6 +210,8 @@ export function startRevocationIndexBackfill(db: DatabaseSync, options: { busy?:
       if (stopped) return;
       const t0 = performance.now();
       const step = buildRevocationIndexStep(db, size, { budgetMs: target, afterChunk: options.afterChunk });
+      // after the step RETURNED (its COMMIT), never afterChunk (before it): a slice that rolls back never reports progress (r6 E2 b3)
+      try { options.onSlice?.(); } catch { /* a progress note never throws into the loop */ }
       const ms = performance.now() - t0;
       stats.slices++;
       stats.maxSliceMs = Math.max(stats.maxSliceMs, ms);

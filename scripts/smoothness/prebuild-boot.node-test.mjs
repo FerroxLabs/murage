@@ -106,6 +106,37 @@ async function explainDifferences(product, version, differences, prebuildFile, b
         reason: "Absent before prebuild; boot creates this empty app table (full DDL difference listed separately).",
         source: [ref(appTables[diff.name], `CREATE TABLE IF NOT EXISTS ${diff.name}`)],
       };
+    } else if (diff.kind === "table" && diff.name === "memory_revocation_index_build") {
+      const left = tableRows(prebuildFile, diff.name), right = tableRows(bootFile, diff.name);
+      diff.rows = { prebuild: left, boot: right };
+      assert.equal(left.length, 1); assert.equal(right.length, 1);
+      const omit = ({ started_at, ...row }) => row;
+      // both migrations queued the same unbuilt index: nothing is ready, so a Forget still reads the JSON on either file
+      for (const row of [left[0], right[0]]) {
+        assert.deepEqual(omit(row), { id: 1, ready: 0, cursor: null, done: 0, total: 0, finished_at: null });
+        assert.ok(Number.isSafeInteger(row.started_at) && row.started_at > 0);
+      }
+      diff.explanation = {
+        reason: "Both migrations queue the same unbuilt revocation index stamped with their own wall-clock start; every other column matches.",
+        source: [ref("server/memory/schema.ts", 'if (from >= 8) db.prepare("UPDATE memory_revocation_index_build SET ready=0')],
+      };
+    } else if (diff.kind === "table" && diff.name === "transcript_index_state") {
+      const { REPAIR_CURSOR } = await import(url("server/memory/s2rest-repair.ts"));
+      const split = file => {
+        const rows = tableRows(file, diff.name).map(row => ({ ...row }));
+        return { cursor: rows.filter(row => row.name === REPAIR_CURSOR), rest: rows.filter(row => row.name !== REPAIR_CURSOR) };
+      };
+      const left = split(prebuildFile), right = split(bootFile);
+      diff.rows = { prebuild: left.cursor, boot: right.cursor };
+      assert.deepEqual(left.rest, right.rest, "only the kept-chat repair cursor may differ in transcript_index_state");
+      // The fixture has no chats, so the boot's one page finds none and leaves the cursor at the end stage (done 1).
+      assert.deepEqual(left.cursor, [{ name: REPAIR_CURSOR, done: 0, cursor: 0, skipped: 0 }]);
+      assert.deepEqual(right.cursor, [{ name: REPAIR_CURSOR, done: 1, cursor: 0, skipped: 0 }]);
+      diff.explanation = {
+        reason: "Both migrations owe the kept-chat repair from the first chat; the product boot also runs its first page, prebuild does not.",
+        source: [ref("server/memory/schema.ts", "VALUES('revoke_repair_cursor',0,0,0)"), ref("server/database.ts", "if (repairOwed(db)) repairPage(db);"),
+          ref("server/memory/s2rest-repair.ts", "if (!next) { setCursor(db, S_END, 0, 0, 0)")],
+      };
     } else if (diff.kind === "table" && ["app_write_revision", "upgrade_integrity_pass"].includes(diff.name)) {
       const left = tableRows(prebuildFile, diff.name), right = tableRows(bootFile, diff.name);
       diff.rows = { prebuild: left, boot: right };
@@ -117,7 +148,7 @@ async function explainDifferences(product, version, differences, prebuildFile, b
         for (const row of [...left, ...right]) assert.match(row.epoch, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
         diff.explanation = {
           reason: "Migrating product boot invalidates cached counts with a fresh random epoch; prebuild does not run that app bookkeeping.",
-          source: [ref("server/database.ts", "if (migrating) { try { bumpWriteEpoch(db)"), ref("server/app-write-revision.ts", "SET epoch=?,n=0 WHERE id=1")],
+          source: [ref("server/database.ts", "if (migrating && !memoryAside) { try { bumpWriteEpoch(db)"), ref("server/app-write-revision.ts", "SET epoch=?,n=0 WHERE id=1")],
         };
       } else {
         for (const row of [...left, ...right]) assert.ok(Number.isSafeInteger(row.started_at) && row.started_at > 0);

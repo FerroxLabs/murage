@@ -44,13 +44,15 @@ import { ancestryThreadRepaired, TOMBSTONE_FORGETS_INDEX } from "./schema.ts";
 import { allowanceHooks, LineageAllowance, ROWS_PER_NODE, TURN_LINEAGE_NODES, setTurnLineageNodesForTest } from "./lineage-allowance.ts";
 import { forgetRootSetHandles, handleFor, handleKeys, layeredOf, LayeredRoots, onHandlesForgotten, setHandleGrowthGuard, storeLayered, type Handle, type HandleCache, type ReadMeter, type RootView } from "./root-set-handles.ts";
 import { heldStep } from "../observe.ts";
-import { copyFieldsChanged } from "../message-copy-fields.ts";
+import { botsWithheld, copyFieldsChanged } from "../message-copy-fields.ts";
 import { DENIED_RECORD_SCOPE, DENIED_SOURCE } from "./deny.ts";
+import { anchorRevokesSql, DENY_OBJECT, DENY_POINT, KEPT_LINE } from "./deny-rule.ts";
+import { holdsForgottenWords } from "./forget-siblings.ts";
 import { denyLookup, lineageLive, memoryLookup } from "./deny-read.ts";
 import { chainJudge } from "../bot-read.ts";
 import type { Message } from "../store.ts";
 import { readTimeRetired, withoutDroppedTableTriggers } from "./read-time-retired.ts";
-import { FOOTPRINT_STAR, memoryRefKey, type SessionKey } from "./lineage-types.ts";
+import { FOOTPRINT_STAR, memoryRefKey, type LineageReader, type SessionKey } from "./lineage-types.ts";
 import { bumpHandleEpoch, proofBucket, verdictStore as store, type ConfirmCounters, type Owner, type Verdict, type VerdictReads } from "./verdict-store.ts";
 // TURNSTART r14 S6 / r15 epoch split: every handle-layer clear in root-set-handles.ts moves the store's handleEpoch
 onHandlesForgotten(why => bumpHandleEpoch(`handles:${why}`));
@@ -606,13 +608,27 @@ export function largeReceiptThread(threadId: string): boolean {
 
 /** The copy link a stored message carries, if any. */
 export function messageCopy(threadId: string, messageId: string): MessageCopy | undefined {
+  return storedReplaySource(threadId, messageId).copy;
+}
+
+/** Read the stored role with the copy link so recall can apply the transcript's reader rule. */
+export function storedReplaySource(threadId: string, messageId: string): { role?: string; copy?: MessageCopy } {
   dirtyMessage(threadId, messageId);
-  const row = stmt(database(), "SELECT json_extract(json,'$.copyOf') AS copy FROM messages WHERE thread_id=? AND id=?").get(threadId, messageId);
-  if (typeof row?.copy !== "string") return undefined;
+  const row = stmt(database(), "SELECT role, json_extract(json,'$.copyOf') AS copy FROM messages WHERE thread_id=? AND id=?").get(threadId, messageId);
+  const role = typeof row?.role === "string" ? row.role : undefined;
+  if (typeof row?.copy !== "string") return { role };
   try {
     const copy = JSON.parse(row.copy) as MessageCopy;
-    return typeof copy?.threadId === "string" && Array.isArray(copy.messageIds) ? { threadId: copy.threadId, messageIds: copy.messageIds.filter(id => typeof id === "string") } : undefined;
-  } catch { return undefined; }
+    return { role, copy: typeof copy?.threadId === "string" && Array.isArray(copy.messageIds) ? { threadId: copy.threadId, messageIds: copy.messageIds.filter(id => typeof id === "string") } : undefined };
+  } catch { return { role }; }
+}
+
+/** q1026-ownerholdfix (MAIN 2026-12-16 19:22Z, :33390): the stored message is an owner reply kept under the owner mask (store.ts ownerMasked):
+ * its stored words are the owner's alone, so a reader whose audience is not the owner never reads a record that rests on it. */
+export function messageOwnerMasked(threadId: string, messageId: string): boolean {
+  dirtyMessage(threadId, messageId);
+  const row = stmt(database(), "SELECT json_extract(json,'$.ownerMasked') AS masked FROM messages WHERE thread_id=? AND id=?").get(threadId, messageId);
+  return Number(row?.masked) === 1;
 }
 
 /** A copy's original is not there to be copied from, judged by the reader door's chain judge (bot-read.ts chainJudge, LINEAGE-DESIGN-S6 rules 9
@@ -634,6 +650,15 @@ export function copyOriginUnavailable(threadId: string, messageId: string): bool
   return row.withheld !== null && row.withheld !== undefined && row.withheld !== 0 && row.withheld !== "false" && row.withheld !== "checking";
 }
 
+/** q1024-forgettool r7 (real Claude turn, locker shape): a line a sibling memory keeps (forget-siblings.ts) still holds the bytes an
+ *  owner-forgotten record rested on, so it is withheld and told forgotten like an ended line; it was replayed whole to the same chat's next
+ *  turn, X included. A non-empty span on the line's current revision; `?1` the json list of source ids. Only an item (a saved memory or the
+ *  words-forget anchor), never a checkpoint: forgetting a room's notes never withholds the lines they quoted (room-forget-notes.test.ts). */
+const KEPT_WITH_FORGOTTEN_WORDS = `SELECT c.source_id FROM memory_evidence_by_source c JOIN memory_sources s ON s.id=c.source_id AND s.revision=c.source_revision
+      JOIN memory_tombstones t ON t.target_type='record' AND t.target_id=c.record_id AND (t.revision IS NULL OR t.revision=c.record_version) AND t.reason='owner-forget'
+      JOIN memory_evidence f ON f.record_id=c.record_id AND f.record_version=c.record_version AND f.source_id=c.source_id AND f.source_revision=c.source_revision AND f.start_byte=c.start_byte
+      JOIN memory_records r ON r.id=c.record_id AND r.version=c.record_version AND r.kind NOT IN ('checkpoint','source')
+      WHERE c.source_id IN (SELECT value FROM json_each(?1)) AND f.end_byte>f.start_byte`;
 /** The owner forgot the message itself (its captured source is deleted or tombstoned). */
 /** messageSourceForgotten for many lines of one thread at once: ONE statement per 500 lines (the conversation's deny row, deleted
  * or denied sources, source tombstones), so a turn pays a statement per batch, not two per line. */
@@ -648,7 +673,8 @@ export function forgottenMessageSources(threadId: string, messageIds: readonly s
     const ids = JSON.stringify(messageIds.slice(at, at + 500).map(id => `${prefix}${id}`));
     for (const row of stmt(db, `SELECT value AS id FROM json_each(?1) WHERE EXISTS (SELECT 1 FROM memory_deny WHERE kind='thread' AND id=?2)
       UNION SELECT s.id FROM memory_sources s WHERE s.id IN (SELECT value FROM json_each(?1)) AND (s.state='deleted' OR ${DENIED_SOURCE("s")})
-      UNION SELECT target_id FROM memory_tombstones WHERE target_type='source' AND target_id IN (SELECT value FROM json_each(?1))`).all(ids, threadId)) out.add(String(row.id).slice(prefix.length));
+      UNION SELECT target_id FROM memory_tombstones WHERE target_type='source' AND target_id IN (SELECT value FROM json_each(?1))
+      UNION ${KEPT_WITH_FORGOTTEN_WORDS}`).all(ids, threadId)) out.add(String(row.id).slice(prefix.length));
   }
   return out;
 }
@@ -2674,17 +2700,22 @@ export function ancestryWithheld(db: DatabaseSync, thread: string): boolean {
  * that roll back. A cached verdict holds only while it is unchanged. */
 export function databaseStamp(): string | undefined {
   if (database().isTransaction) return undefined;
-  const row = stmt(database(), "SELECT total_changes() AS changes, (SELECT data_version FROM pragma_data_version) AS version").get();
+  const row = stmt(database(), "SELECT total_changes() AS changes").get();
   // Hexadecimal connection ids can begin with the trigger stamp prefix.
-  return `d${connectionId(database())}.${row?.changes}:${row?.version}`;
+  return `d${connectionId(database())}.${row?.changes}:${dataVersion(database())}`;
 }
+/** data_version by the PRAGMA statement on this connection, never the table-valued pragma_data_version: that name resolves to a TEMP table
+ * or view of the same name first (MAIN 11-21 DATA_VERSION READS). The counters read beside it (total_changes(), temp.lineage_epoch,
+ * temp.lineage_structure) belong to this connection alone and move only by its own statements, none of which runs between the two reads;
+ * inside a transaction both reads see its one snapshot. So the pair is the one a single statement would have read. */
+function dataVersion(db: DatabaseSync): number { return Number(stmt(db, "PRAGMA data_version").get()?.data_version ?? 0); }
 /** Commits by another connection (1.0.2 lineage-cold r3). This connection's triggers do not see them, so a commit nothing accounted for moves
  * the generation, which drops the cache as before (fail closed). A commit made through foreignLineageWrite is accounted for: the writing
  * connection carries the same triggers, and the keys they noted are applied here, so only the verdicts that read what it changed go. */
 const foreignSeen = new WeakMap<object, { version: number; generation: number }>();
 function foreignGeneration(db: ReturnType<typeof database>, read?: unknown): number {
   // the caller's own statement usually read data_version already (one statement per stamp, as before)
-  const version = Number(read ?? stmt(db, "SELECT data_version AS v FROM pragma_data_version").get()?.v ?? 0);
+  const version = Number(read ?? dataVersion(db));
   const seen = foreignSeen.get(db);
   if (!seen) { foreignSeen.set(db, { version, generation: 0 }); return 0; }
   if (version !== seen.version) { seen.version = version; seen.generation++; }
@@ -2712,24 +2743,29 @@ export function foreignLineageWrite<T>(writer: DatabaseSync, work: () => T): T {
   if (Number(after?.structure) !== Number(before?.structure)) db.exec(STRUCT);
   // the commit just made is accounted for: unless another one came in between (the generation moved), this connection's view of it is absorbed
   const seen = foreignSeen.get(db);
-  if (seen && seen.generation === generation) seen.version = Number(stmt(db, "SELECT data_version AS v FROM pragma_data_version").get()?.v ?? seen.version);
+  if (seen && seen.generation === generation) seen.version = dataVersion(db);
   return value;
 }
 /** The stamp the verdict cache is held under: the counter of changes a verdict cannot be
  * tracked through, and other connections' commits. Falls back to every change if the
  * triggers could not be installed. */
-let passStamp: { pass: number; db: object; writes: number; value: string | undefined } | null = null;
-function lineageStamp(): string | undefined {
+type LineageStamps = { verdict: string | undefined; handles: string | undefined };
+let passStamp: { pass: number; db: object; writes: number; value: LineageStamps } | null = null;
+function lineageStamps(): LineageStamps | undefined {
   const db = database();
   if (db.isTransaction) return undefined;
   // Inside a synchronous pass with no write since it was last read, the stamp has not moved (see verdictCache).
   const pass = statementReusePassId(), writes = writeStamp(db);
   if (pass && writes !== undefined && passStamp && passStamp.pass === pass && passStamp.db === db && passStamp.writes === writes) return passStamp.value;
-  let value: string | undefined;
-  if (!installEpoch(db)) value = databaseStamp();
+  let value: LineageStamps;
+  if (!installEpoch(db)) value = { verdict: databaseStamp(), handles: undefined };
   else {
-    const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT data_version FROM pragma_data_version) AS version").get();
-    value = `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row?.epoch}:${foreignGeneration(db, row?.version)}`;
+    const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT n FROM temp.lineage_structure) AS structure").get();
+    const id = connectionId(db), unrepaired = ancestryUnrepaired(db), foreign = foreignGeneration(db, dataVersion(db));
+    value = {
+      verdict: `e${id}${unrepaired ? "u" : ""}.${row?.epoch}:${foreign}`,
+      handles: `h${id}.${row?.structure}:${foreign}`,
+    };
   }
   passStamp = pass && writes !== undefined ? { pass, db, writes, value } : null;
   return value;
@@ -2748,14 +2784,15 @@ function verdictCache(): VerdictReads | undefined {
 function currentVerdictCache(): VerdictReads | undefined {
   if (database().isTransaction) return transactionVerdictCache();
   txnTainted = false;
-  const stamp = lineageStamp();
+  const stamps = lineageStamps(), stamp = stamps?.verdict;
   if (stamp === undefined) return undefined;
   const db = database();
   // a different connection (a restore, a data-dir switch) shares nothing with the last
   if (verdictDb !== db) { verdictDb = db; forgetVerdicts(true, "connection"); chains.clear(); bumpHandleEpoch("chains"); verdictStamp = ""; proving.clear(); }
   if (stamp !== verdictStamp) { forgetVerdicts(false, "stamp"); chains.clear(); bumpHandleEpoch("chains"); verdictStamp = stamp; if (stamp.startsWith("e")) db.exec("DELETE FROM temp.lineage_dirty"); }
   else if (stamp.startsWith("e")) drainDirty(db);
-  keepHandlesCurrent(db);
+  const nextHandleStamp = stamps?.handles;
+  if (nextHandleStamp === undefined || nextHandleStamp !== handleStamp) { forgetRootSetHandles(sharedHandles); handleStamp = nextHandleStamp ?? ""; }
   if (chains.size > 4096) chains.clear();
   return store.verdictReads;
 }
@@ -2768,12 +2805,8 @@ function structureStamp(db: ReturnType<typeof database>): string | undefined {
   // the counter tables are made outside a transaction (a rollback would take them): inside one, only if they are already there
   if (db.isTransaction && epochReady.get(db) !== true) return undefined;
   if (!installEpoch(db)) return undefined;
-  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_structure) AS structure, (SELECT data_version FROM pragma_data_version) AS version").get();
-  return `h${connectionId(db)}.${row?.structure}:${foreignGeneration(db, row?.version)}`;
-}
-function keepHandlesCurrent(db: ReturnType<typeof database>): void {
-  const now = structureStamp(db);
-  if (now === undefined || now !== handleStamp) { forgetRootSetHandles(sharedHandles); handleStamp = now ?? ""; }
+  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_structure) AS structure").get();
+  return `h${connectionId(db)}.${row?.structure}:${foreignGeneration(db, dataVersion(db))}`;
 }
 /** Brings the verdict cache up to date before a transaction that judges messages (the checkpoint refresh): inside one,
  * the cache serves only while nothing is waiting to be applied, so what committed since the last look is applied now. */
@@ -2785,8 +2818,8 @@ export function prepareLineageCache(): void { if (!database().isTransaction) ver
 function transactionVerdictCache(): VerdictReads | undefined {
   const db = database();
   if (verdictDb !== db || !verdictStamp.startsWith("e") || !installEpoch(db)) return undefined;
-  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, (SELECT data_version FROM pragma_data_version) AS version, EXISTS(SELECT 1 FROM temp.lineage_dirty) AS dirty").get();
-  if (!row || `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row.epoch}:${foreignGeneration(db, row.version)}` !== verdictStamp) return undefined;
+  const row = stmt(db, "SELECT (SELECT n FROM temp.lineage_epoch) AS epoch, EXISTS(SELECT 1 FROM temp.lineage_dirty) AS dirty").get();
+  if (!row || `e${connectionId(db)}${ancestryUnrepaired(db) ? "u" : ""}.${row.epoch}:${foreignGeneration(db, dataVersion(db))}` !== verdictStamp) return undefined;
   if (Number(row.dirty)) {
     // The transaction has written something a kept verdict may rest on (the capture of a reply writes its own outputs and sources).
     // The verdicts that consulted a written key are dropped, exactly as after the commit (dropping is never wrong, and a rollback
@@ -2812,9 +2845,9 @@ export function capturedMessageWithheld(allowance: LineageAllowance, threadId: s
 }
 /** The same answer with why: `unproven` when it is withheld only because the check could not finish (shown as "still being checked",
  * never as deleted or changed). */
-export function capturedMessageVerdict(allowance: LineageAllowance, threadId: string, messageId: string): { withheld: boolean; unproven: boolean } {
+export function capturedMessageVerdict(allowance: LineageAllowance, threadId: string, messageId: string, reader?: LineageReader): { withheld: boolean; unproven: boolean } {
   if (captureSendReplayProof(threadId, [messageId]).excludedIds.has(messageId)) return { withheld: true, unproven: false };
-  const verdict = capturedMessageVerdicts(allowance, threadId, [messageId]).get(messageId)!;
+  const verdict = capturedMessageVerdicts(allowance, threadId, [messageId], reader).get(messageId)!;
   return { withheld: verdict.withheld, unproven: verdict.withheld && verdict.unproven };
 }
 /** The verdicts of captured messages of one thread. The ones not kept yet are judged together, in one check, as the
@@ -2826,12 +2859,12 @@ export function capturedMessageVerdict(allowance: LineageAllowance, threadId: st
  * there: never deeper than the limit, each verdict judged once. Every verdict an outermost call works out is kept for
  * that call (`scratch`), so it is reused even where the shared cache cannot hold it (inside a transaction): nothing
  * writes while it runs. */
-function capturedMessageVerdictsWork(allowance: LineageAllowance, threadId: string, messageIds: readonly string[]): Map<string, Verdict> {
-  // retired (S6): the write-time lookup answers, for a content reader; "checking" is withheld and unproven (shown as "still being checked")
+function capturedMessageVerdictsWork(allowance: LineageAllowance, threadId: string, messageIds: readonly string[], reader: LineageReader = { audience: null }): Map<string, Verdict> {
+  // Only the uncached write-time lookup uses the caller’s view. The legacy verdict cache is shared.
   if (readTimeRetired(database())) {
-    const shown = writetimeContentWithheld(database(), threadId, messageIds.map(id => ({ id, role: "bot" })));
+    const shown = writetimeContentWithheld(database(), threadId, messageIds.map(id => ({ id, role: "bot" })), undefined, reader);
     const checking = new Set<string>();
-    if (shown.size) for (const [id, verdict] of denyLookup(database(), { threadId, lines: [...shown].map(messageId => ({ messageId, author: "generated" as const })) }, { audience: null })) if (verdict.state === "checking") checking.add(id);
+    if (shown.size) for (const [id, verdict] of denyLookup(database(), { threadId, lines: [...shown].map(messageId => ({ messageId, author: "generated" as const })) }, reader)) if (verdict.state === "checking") checking.add(id);
     return new Map(messageIds.map(id => [id, { withheld: shown.has(id), unproven: checking.has(id), deps: new Set<string>() }]));
   }
   if (nesting > 0) return judgeCapturedMessages(allowance, threadId, messageIds);
@@ -3033,12 +3066,73 @@ function derivationAncestryCurrentWork(allowance: LineageAllowance, db: Database
 
 /** Edges of a derivation walk read on its first page, and the rows each edge reads (the edge, its parent, its child, a tombstone). */
 const DERIVATION_PAGE = 4, DERIVATION_EDGE_ROWS = 4;
-/** A captured source that carries a generated message withheld on content
- * (what its reply used was forgotten, deleted, changed or archived). The
- * owner's and a person's own words are never withheld this way. */
+/** Read only visibility and line IDs, even when the evidence itself is already cached. */
+function flaggedLines(allowance: LineageAllowance, db: ReturnType<typeof database>, lines: readonly { thread: string; message: string }[]): Set<string> {
+  if (!lines.length) return new Set();
+  allowance.reserveRows("", lines.length);
+  const rows = stmt(db, `SELECT thread_id,id FROM messages WHERE (thread_id,id) IN
+    (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))
+    AND ${botsWithheld("json_extract(json,'$.withheldFromBots')")}`).all(JSON.stringify(lines.map(({thread, message}) => [thread, message])));
+  allowance.spendRows("", lines.length);
+  return new Set(rows.map(({thread_id, id}) => lineKey(String(thread_id), String(id))));
+}
+const lineKey = (thread: string, message: string) => `${thread}\0${message}`;
+/** A record and every record it was derived from (an owner's correction does not carry the old words: that history edge is no dependency). */
+const DERIVATION_CHAIN = `WITH RECURSIVE chain(id,version) AS (
+      SELECT ?,? UNION SELECT d.parent_id,d.parent_version FROM memory_derivations d JOIN chain c ON d.child_id=c.id AND d.child_version=c.version
+      LEFT JOIN memory_records child ON child.id=d.child_id AND child.version=d.child_version
+      WHERE NOT (COALESCE(child.assertion,'')='owner-statement' AND COALESCE(child.supersedes_id,'')=d.parent_id) LIMIT 66)`;
+/** H274 (MAIN-RULING :36943 on :36905): a Forget of one of two memories saved from one owner line notes that line forgotten for bots, and a
+ * room turn stores the note (index.ts syncOwnerWithheldNotes). The other memory, on other bytes of the line, stays readable (deny-rule.ts
+ * KEPT_LINE, forget-siblings.ts). So a saved memory read by a tool is let through a noted line only when ALL FOUR hold, each read here
+ * because not every caller passes readable.ts first: (i) the line is the record's OWN evidence, no record it was derived from rests on it;
+ * (ii) that evidence is the line's own message source and the line is the owner's own; (iii) the note is the Forget's ("forgotten"), the
+ * line carries the Forget's kept mark and no other mark, range, source deny or source tombstone withholds it; (iv) the record's own span
+ * overlaps no owner-forgotten record's span. Source capture, room notes and a line's own record never come here and stay refused. */
+function keptSiblingLines(allowance: LineageAllowance, db: ReturnType<typeof database>, recordId: string, version: number, flagged: ReadonlySet<string>): boolean {
+  if (holdsForgottenWords(db, recordId, version)) return false;
+  allowance.reserveRows("", 257 * 2);
+  const own = stmt(db, `SELECT s.id,s.thread_id,s.message_id,s.speaker,e.source_revision AS revision FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id
+    WHERE e.record_id=? AND e.record_version=? AND s.thread_id IS NOT NULL AND s.message_id IS NOT NULL LIMIT 257`).all(recordId, version);
+  const ancestors = stmt(db, `${DERIVATION_CHAIN} SELECT DISTINCT s.thread_id,s.message_id FROM chain c JOIN memory_evidence e ON e.record_id=c.id AND e.record_version=c.version
+    JOIN memory_sources s ON s.id=e.source_id WHERE NOT (c.id=? AND c.version=?) AND s.thread_id IS NOT NULL AND s.message_id IS NOT NULL LIMIT 257`).all(recordId, version, recordId, version);
+  allowance.spendRows("", Math.max(1, own.length + ancestors.length) * 2);
+  if (own.length > 256 || ancestors.length > 256) return false;
+  const inherited = new Set(ancestors.map(row => lineKey(String(row.thread_id), String(row.message_id))));
+  allowance.reserveRows("", flagged.size * 8);
+  const kept = stmt(db, `SELECT 1 AS ok FROM messages m WHERE m.thread_id=?1 AND m.id=?2 AND json_extract(m.json,'$.withheldFromBots')='forgotten'
+    AND EXISTS (SELECT 1 FROM memory_thread_no t JOIN memory_line_lineage l INDEXED BY memory_line_lineage_msg ON l.thread_no=t.no AND l.message_id=?2
+      JOIN ${DENY_POINT} p ON p.thread_id=?1 AND p.lsn=l.lsn WHERE t.thread_id=?1 AND p.reason='${KEPT_LINE}')
+    AND NOT EXISTS (SELECT 1 FROM memory_thread_no t JOIN memory_line_lineage l INDEXED BY memory_line_lineage_msg ON l.thread_no=t.no AND l.message_id=?2
+      JOIN ${DENY_POINT} p ON p.thread_id=?1 AND p.lsn=l.lsn WHERE t.thread_id=?1 AND p.reason<>'${KEPT_LINE}')
+    AND NOT EXISTS (${anchorRevokesSql("?3")})
+    AND NOT EXISTS (SELECT 1 FROM ${DENY_OBJECT} o WHERE o.kind='source' AND o.id=?3 AND o.version IN (0,?4))
+    AND NOT EXISTS (SELECT 1 FROM memory_tombstones x WHERE x.target_type='source' AND x.target_id=?3 AND (x.revision IS NULL OR x.revision=?4))`);
+  try {
+    for (const key of flagged) {
+      const [thread, message] = key.split("\0") as [string, string];
+      if (inherited.has(key)) return false;
+      const evidence = own.filter(row => String(row.thread_id) === thread && String(row.message_id) === message);
+      if (!evidence.length) return false;
+      for (const row of evidence) {
+        if (row.id !== `message:${thread}:${message}` || row.speaker !== "owner") return false;
+        if (!kept.get(thread, message, row.id, row.revision)) return false;
+      }
+    }
+    return true;
+  } finally { allowance.spendRows("", flagged.size * 8); }
+}
+
+/** Check the source's own flag before applying generated-message lineage rules. */
 export function capturedSourceWithheld(allowance: LineageAllowance, source: {thread_id?: unknown; message_id?: unknown; speaker?: unknown}): boolean {
   if (typeof source.thread_id !== "string" || typeof source.message_id !== "string") return false;
   if (captureSendReplayProof(source.thread_id, [source.message_id]).excludedIds.has(source.message_id)) return true;
+  try {
+    if (flaggedLines(allowance, database(), [{thread: source.thread_id, message: source.message_id}]).size) return true;
+  } catch (error) {
+    if (isLineageLimit(error)) return true;
+    throw error;
+  }
   if (!generatedSpeaker(source.speaker)) return false;
   return capturedMessageWithheld(allowance, source.thread_id, source.message_id);
 }
@@ -3049,9 +3143,9 @@ export function capturedSourceWithheld(allowance: LineageAllowance, source: {thr
  * own transcript rule (a room turn that is not the owner's). */
 function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId: string, version: number, alsoWithheld?: (threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean, requireComplete = false,
   /** 1.0.23 deny rule: the reader the record's own write-time mark is read for (readable.ts and bundle.ts pass the owner's own turn's
-   *  reader, lineage-types.ts OWNER_TURN_READER; every other caller keeps the content reader, every pending window counted). Only this
-   *  uncached lookup takes it: the per-message verdicts below are cached per message and stay as every reader gets them. */
-  markReader: import("./lineage-types.ts").LineageReader = { audience: null }): boolean {
+   *  reader, lineage-types.ts OWNER_TURN_READER; every other caller keeps the content reader, every pending window counted).
+   *  The uncached reply verdict also takes it for the record’s evidence chain. */
+  markReader: LineageReader = { audience: null }): boolean {
   // The record and every record it was derived from (an approved projection
   // carries no evidence of its own): a line resting on a withheld reply
   // anywhere up that chain rests on it.
@@ -3072,10 +3166,7 @@ function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId:
   let rows = chains.get(chainKey);
   if (rows === undefined) {
     store.noteHandleMiss();
-    const chain = `WITH RECURSIVE chain(id,version) AS (
-      SELECT ?,? UNION SELECT d.parent_id,d.parent_version FROM memory_derivations d JOIN chain c ON d.child_id=c.id AND d.child_version=c.version
-      LEFT JOIN memory_records child ON child.id=d.child_id AND child.version=d.child_version
-      WHERE NOT (COALESCE(child.assertion,'')='owner-statement' AND COALESCE(child.supersedes_id,'')=d.parent_id) LIMIT 66)`;
+    const chain = DERIVATION_CHAIN;
     // A chain longer than the budget is not established: it counts as resting
     // on a withheld reply, whether or not its first records carry evidence.
     // paid for before each read (1.0.2 lineage-cold r3): the chain is at most 66 records, its evidence at most 257 rows, a first page of 17
@@ -3094,7 +3185,7 @@ function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId:
       allowance.spendRows("", Math.max(1, found.length) * 2);
       rows = found.length > 256 ? "many" : found.map(row => ({ thread: String(row.thread_id), message: String(row.message_id), generated: generatedSpeaker(row.speaker) }));
     }
-    if (stamp !== undefined && lineageStamp() === stamp) chains.set(chainKey, rows);
+    if (stamp !== undefined && lineageStamps()?.verdict === stamp) chains.set(chainKey, rows);
   }
   if (rows === "long" || rows === "many") return true;
   // The chain cache stores identities, not eligibility. Failed owner inputs
@@ -3107,9 +3198,17 @@ function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId:
     ids.push(row.message);
   }
   for (const [thread, ids] of candidates) if (captureSendReplayProof(thread, ids).excludedIds.size) return true;
+  try {
+    const flagged = flaggedLines(allowance, db, rows);
+    if (flagged.size && !keptSiblingLines(allowance, db, recordId, version, flagged)) return true;
+  } catch (error) {
+    if (!isLineageLimit(error)) throw error;
+    if (requireComplete) throw new MemoryPinProjectionPending();
+    return true;
+  }
   return rows.some(row => {
     if (row.generated) {
-      const verdict = capturedMessageVerdict(allowance, row.thread, row.message);
+      const verdict = capturedMessageVerdict(allowance, row.thread, row.message, markReader);
       if (requireComplete && verdict.unproven) throw new MemoryPinProjectionPending();
       if (verdict.withheld) return true;
     }
@@ -3125,20 +3224,23 @@ function recordRestsOnWithheldMessageWork(allowance: LineageAllowance, recordId:
  * reader's own rule) judged for each line of a checkpoint read by lines (readable.ts CheckpointLines), never for the record as a whole: the
  * lines it returns rest on a withheld message and are left out. The record's own mark is judged by the caller (checkpointLineRefusal), and a
  * checkpoint derives from no record (one that does is refused whole there), so there is no chain to walk. */
-export function checkpointLinesOnWithheldMessage<T extends { sourceId: unknown }>(allowance: LineageAllowance, lines: readonly T[], alsoWithheld?: (threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean, seen?: { checking?: boolean }): Set<T> {
+export function checkpointLinesOnWithheldMessage<T extends { sourceId: unknown }>(allowance: LineageAllowance, lines: readonly T[], alsoWithheld?: (threadId: string, messageId: string, allowance: LineageAllowance, verdict?: { checking?: boolean }) => boolean, seen?: { checking?: boolean }, reader?: LineageReader): Set<T> {
   return allowance.timed(() => {
     const db = database(), out = new Set<T>();
     allowance.reserveRows("", Math.max(1, lines.length) * 2);
     const read = stmt(db, "SELECT thread_id,message_id,speaker FROM memory_sources WHERE id=? AND thread_id IS NOT NULL AND message_id IS NOT NULL");
     const rows = lines.map(line => ({ line, row: read.get(String(line.sourceId)) }));
     allowance.spendRows("", Math.max(1, lines.length) * 2);
+    const flagged = flaggedLines(allowance, db, rows.flatMap(({row}) =>
+      row ? [{thread: String(row.thread_id), message: String(row.message_id)}] : []));
     for (const { line, row } of rows) {
       if (!row) continue;
       const thread = String(row.thread_id), message = String(row.message_id);
       if (captureSendReplayProof(thread, [message]).excludedIds.size) { out.add(line); continue; }
+      if (flagged.has(lineKey(thread, message))) { out.add(line); continue; }
       if (generatedSpeaker(row.speaker)) {
         // r3 (Astra 47ebd52cfd): a reply withheld only because it is not proven yet (unproven: still being checked) is checking, not settled
-        const captured = capturedMessageVerdict(allowance, thread, message);
+        const captured = capturedMessageVerdict(allowance, thread, message, reader);
         if (captured.withheld) { out.add(line); if (captured.unproven && seen) seen.checking = true; continue; }
       }
       // r3 (Astra 34edc0e4a5): the rule's own "checking" (not known now) reaches the caller, so a line it leaves out as checking is never
@@ -3233,12 +3335,11 @@ const handles = (): HandleCache => {
 };
 /** The members of one stored root set, into `into`; an unknown or empty id,
  * or a chain that cannot be proven, is unprovable. */
-function addSetMembers(into: OutputRoots & { roots: LayeredRoots }, setId: string, allowance: LineageAllowance, thread: string): void {
-  const db = database();
+function addSetMembers(into: OutputRoots & { roots: LayeredRoots }, setId: string, allowance: LineageAllowance, thread: string, joinedSize?: number): void {
   if (!setId) { into.over = true; return; }
-  const size = stmt(db, "SELECT size FROM memory_root_sets WHERE set_id=?").get(setId);
-  if (!size || Number(size.size) > rootCeiling()) { into.over = true; return; }
-  const handle = storedHandle(handles(), setId, Number(size.size), allowance.meter(thread));
+  const size = joinedSize ?? stmt(database(), "SELECT size FROM memory_root_sets WHERE set_id=?").get(setId)?.size;
+  if (size == null || Number(size) > rootCeiling()) { into.over = true; return; }
+  const handle = storedHandle(handles(), setId, Number(size), allowance.meter(thread));
   if (!handle) { into.over = true; return; }
   into.roots.absorb(handle);
 }
@@ -3360,7 +3461,7 @@ function sessionOutputRootsWork(allowance: LineageAllowance, threadId: string, d
   if (row.size === null || row.size === undefined || Number(row.size) > sessionCeiling()) { found.over = true; return found; }
   // A CHECK of the session reads a cold chain within the allowance, page by page, and what it cannot read is unproven, not past the
   // ceiling: the session resets until the warmer has read the chain. A writer of the session's roots passes writerAllowance and reads it whole.
-  try { addSetMembers(found, String(row.set_id), allowance, threadId); }
+  try { addSetMembers(found, String(row.set_id), allowance, threadId, Number(row.size)); }
   catch (error) {
     if (!isLineageLimit(error)) throw error;
     found.over = true; found.unproven = true;

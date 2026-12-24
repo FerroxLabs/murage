@@ -25,7 +25,7 @@ const owner = { botId: "moss", audience: "owner" as const, decidedOwner: true };
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   reconcileMemoryRoster(roster); setMemoryMode("active"); setMemoryCaptureRoster(() => roster as never);
-  setFluxMemorySettings({}); setFluxExternalMemory(undefined);
+  setFluxMemorySettings({}); setFluxExternalMemory(true);
 });
 afterEach(() => { setMemoryCaptureRoster(null); setFluxMemorySettings({}); setFluxExternalMemory(undefined); });
 
