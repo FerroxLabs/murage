@@ -1,0 +1,178 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-notifypill-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them"
+  },
+  "author": "q1026-notifypill",
+  "date": "2026-12-23",
+  "base": "2ae4b746df5",
+  "scope": "Notify me v2 item 6: notch pill states (one, several, named finished line)",
+  "strings": {
+    "en:pill.needsYou": {
+      "text": "{bot} needs you",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "en:pill.needsYouTwo": {
+      "text": "{first} and {second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "en:pill.needsYouMore": {
+      "text": "{first}, {second} and {count} more",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "pass"
+    },
+    "en:pill.finishedBy": {
+      "text": "{bot} finished",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    },
+    "de:pill.needsYou": {
+      "text": "{bot} braucht dich",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "de:pill.needsYouTwo": {
+      "text": "{first} und {second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "de:pill.needsYouMore": {
+      "text": "{first}, {second} und {count} weitere",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "pass"
+    },
+    "de:pill.finishedBy": {
+      "text": "{bot} ist fertig",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    },
+    "es:pill.needsYou": {
+      "text": "{bot} te necesita",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "es:pill.needsYouTwo": {
+      "text": "{first} y {second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "es:pill.needsYouMore": {
+      "text": "{first}, {second} y {count} más",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "pass"
+    },
+    "es:pill.finishedBy": {
+      "text": "{bot} ha terminado",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    },
+    "fr:pill.needsYou": {
+      "text": "{bot} a besoin de toi",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "fr:pill.needsYouTwo": {
+      "text": "{first} et {second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "fr:pill.needsYouMore": {
+      "text": "{first}, {second} et {count} autres",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "fail",
+      "note": "With {count}=1 (no plural support in t(); Pill.tsx passes names.length-2) this renders \"Aria, Max et 1 autres\", a plural agreement error. Use a number-neutral form: \"{first}, {second} et {count} de plus\"."
+    },
+    "fr:pill.finishedBy": {
+      "text": "{bot} a terminé",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    },
+    "hi:pill.needsYou": {
+      "text": "{bot} को आपकी ज़रूरत है",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "hi:pill.needsYouTwo": {
+      "text": "{first} और {second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "hi:pill.needsYouMore": {
+      "text": "{first}, {second} और {count} अन्य",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "pass"
+    },
+    "hi:pill.finishedBy": {
+      "text": "{bot} ने काम पूरा किया",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    },
+    "ja:pill.needsYou": {
+      "text": "{bot}が対応を待っています",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "ja:pill.needsYouTwo": {
+      "text": "{first}と{second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "ja:pill.needsYouMore": {
+      "text": "{first}、{second}ほか{count}件",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "fail",
+      "note": "件 counts items/cases, not named assistants; \"Aria、Maxほか1件\" reads like \"1 other matter\". Use a counter for personified agents: \"{first}、{second}ほか{count}名\"."
+    },
+    "ja:pill.finishedBy": {
+      "text": "{bot}が完了しました",
+      "en": "{bot} finished",
+      "verdict": "fail",
+      "note": "\"Maxが完了しました\" makes the bot itself the thing that got completed, which sounds off to a native reader; the task completes. Match existing pill.finished (\"タスクが完了しました。\"): \"{bot}がタスクを完了しました\"."
+    },
+    "pt-br:pill.needsYou": {
+      "text": "{bot} precisa de você",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "pt-br:pill.needsYouTwo": {
+      "text": "{first} e {second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "pt-br:pill.needsYouMore": {
+      "text": "{first}, {second} e mais {count}",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "pass"
+    },
+    "pt-br:pill.finishedBy": {
+      "text": "{bot} terminou",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    },
+    "zh:pill.needsYou": {
+      "text": "{bot} 需要你处理",
+      "en": "{bot} needs you",
+      "verdict": "pass"
+    },
+    "zh:pill.needsYouTwo": {
+      "text": "{first}和{second}",
+      "en": "{first} and {second}",
+      "verdict": "pass"
+    },
+    "zh:pill.needsYouMore": {
+      "text": "{first}、{second}及另外 {count} 个",
+      "en": "{first}, {second} and {count} more",
+      "verdict": "pass"
+    },
+    "zh:pill.finishedBy": {
+      "text": "{bot} 已完成",
+      "en": "{bot} finished",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

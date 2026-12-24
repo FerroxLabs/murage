@@ -35,6 +35,7 @@ import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSyn
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fetchPinned } from "./download-retry.mjs";
+import { downloadWithRetry, requireOkResponse } from "./fetch-build-input.mjs";
 import { CAGE_BUILD_IMAGE, floorDockerArgs, verifyGlibcFloor, verifyNeededLibraries } from "./linux-floor.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -146,7 +147,7 @@ export function cageArguments(args) {
 export async function buildMurageCage({ arch = process.arch, platform = process.platform, hostArch = process.arch,
   tarball = process.env.MURAGE_CAGE_TARBALL, libcapTarball = process.env.MURAGE_CAGE_LIBCAP_TARBALL,
   outputRoot = path.join(root, "dist-native/cage"),
-  exec = execFileSync, fetcher = globalThis.fetch, env = process.env } = {}) {
+  exec = execFileSync, fetcher = globalThis.fetch, env = process.env, sleep, log } = {}) {
   if (platform !== "linux") throw new Error("CAGE_LINUX_REQUIRED");
   if (!["x64", "arm64"].includes(arch)) throw new Error("CAGE_ARCH_UNSUPPORTED");
   if (arch !== hostArch) throw new Error("CAGE_NATIVE_ARCH_REQUIRED: use a native target-architecture host with docker");
@@ -174,22 +175,12 @@ export async function buildMurageCage({ arch = process.arch, platform = process.
     const libcapSource = path.join(work, `libcap-${LIBCAP_VERSION}.tar.xz`);
     if (libcapTarball) copyFileSync(path.resolve(libcapTarball), libcapSource);
     else {
-      let lastError;
-      let downloaded = false;
-      for (const url of LIBCAP_URLS) {
-        try {
-          const response = await fetcher(url, { signal: AbortSignal.timeout(120000) });
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          writeFileSync(libcapSource, Buffer.from(await response.arrayBuffer()));
-          downloaded = true;
-          break;
-        } catch (error) {
-          lastError = error;
-        }
-      }
-      if (!downloaded) {
-        throw new Error(`CAGE_LIBCAP_SOURCE_DOWNLOAD: ${lastError.message}`, { cause: lastError });
-      }
+      const bytes = await downloadWithRetry(path.basename(libcapSource), LIBCAP_URLS, async url => {
+        const response = await fetcher(url, { signal: AbortSignal.timeout(120000) });
+        await requireOkResponse(response);
+        return Buffer.from(await response.arrayBuffer());
+      }, { sleep, log }).catch(error => { throw new Error(`CAGE_LIBCAP_SOURCE_DOWNLOAD: ${error.message}`, { cause: error }); });
+      writeFileSync(libcapSource, bytes);
     }
     const libcapSourceSha256 = verifyLibcapSource(libcapSource);
     writeFileSync(path.join(work, "build.sh"), CAGE_BUILD_SCRIPT);

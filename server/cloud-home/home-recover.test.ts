@@ -34,9 +34,9 @@ it("skips when home is active or the volume exited 78, otherwise starts home, pr
   expect(conditions.some((c) => c.includes("ExecMainStatus") && c.includes("murage-volume.service") && c.includes("grep -qx 78") && c.includes("'! "))).toBe(true);
   const starts = service.match(/^ExecStart=.*$/gm) ?? [];
   expect(starts).toEqual(["ExecStart=/usr/bin/systemctl start murage-home.service murage-proxy.service murage-egress-proxy.service",
-    "ExecStart=/usr/bin/systemctl start --no-block murage-tunnel-token.service"]);
+    "ExecStart=/usr/bin/systemctl start --no-block murage-tunnel-token.service murage-tunnel.service"]);
   // Skipped only when the home runs AND its tunnel connector was fetched (a first-boot tunnel-token dependency failure is retried here).
-  expect(conditions.some((c) => c.includes("murage-tunnel-token.service") && c.includes("murage-home.service") && c.includes("&&"))).toBe(true);
+  expect(conditions.some((c) => c.includes("murage-tunnel-token.service") && c.includes("murage-tunnel.service") && c.includes("murage-home.service") && c.includes("&&"))).toBe(true);
   expect(service).not.toMatch(/Restart=/);
 });
 

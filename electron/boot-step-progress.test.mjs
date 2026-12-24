@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import vm from "node:vm";
 import { test } from "vitest";
+import { moveWorkspaceSecrets, WORKSPACE_SECRETS } from "./launch-secret.mjs";
+import { secretWriteRefusal } from "./secret-storage-policy.mjs";
 
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { readDataVersion, showsNewerDataScreen } from "../shared/data-version-marker.mjs";
@@ -81,10 +83,12 @@ async function startThroughMain({ screen, dir, pid, language = "en", drive }) {
     app: { isPackaged: true, getVersion: () => "1.0.0", getPath: () => "/fixture/user-data", getAppPath: () => "/fixture/resources/app.asar" },
     companionToken: "private-companion", modelProviderCommitToken: "private-model-provider-commit", mcpCommitToken: "private-mcp-commit",
     secureCredentials: {}, credentialStoreUnavailable: false, desktopSurfaceSecret: "", browserHost: null,
-    launchSecretVia: () => ({}), sendLaunchSecretParent() {}, managedComposioChildEnvironment: (_url, _keys, env) => env, composioBrokerUrl: () => null,
+    launchSecretVia: () => ({}), sendLaunchSecretParent() {}, moveWorkspaceSecrets, WORKSPACE_SECRETS, managedComposioChildEnvironment: (_url, _keys, env) => env, composioBrokerUrl: () => null,
     fluxComposioBrokerUrlValue: () => "", composioLegacyUntilValue: () => "", phoneSecretsEnv: () => "{}", harnessResourceEnvironment: () => ({}),
     packagedGepaManifestEnvironment: () => ({ MURAGE_GEPA_MANIFEST_SHA256: "" }), workspaceCredentialEnv: () => ({}), desktopFluxEnvironment: () => ({}),
     secretSaveRefusedReason: async () => "", slog() {}, compileCacheEnvironment: () => ({}), desktopMark() {},
+    // the child's mailbox storage line (main.mjs MURAGE_MAILBOX_STORAGE) asks the real policy; the store here can save keys
+    secretWriteRefusal, safeStorage: { isAsyncEncryptionAvailable: async () => true, getSelectedStorageBackend: () => "gnome_libsecret" },
     utilityProcess: { fork: () => proc }, receiveDesktopSurfaceSecret: () => false, receiveBrowserControlHold: () => false, receiveBrowserLifecycleCleanup: () => false,
     syncBrowserConnection() {}, portAvailable: async () => true, SERVER_BOOT_TIMEOUT_MS: 25, SERVER_BOOT_SLOW_LIMIT_MS: 25,
     desktopDataOwner: { utilityServerLeaseEnvironment: () => ({ MURAGE_INTERNAL_DATA_DIR_LEASE: "private-fixture-capability" }) }, desktopDataDir: dir,

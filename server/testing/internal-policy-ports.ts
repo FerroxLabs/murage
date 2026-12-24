@@ -113,7 +113,6 @@ export function policyFixturePorts(context:InternalPortContext):StatePort[]{
       type Deps=Parameters<typeof createProjectCardExecutor>[0];
       return createProjectCardExecutor({
         db:context.database,admission:makeAdmission(),now:Date.now,
-        ready:context.production<NonNullable<Deps["ready"]>>("projectCardExecutor.ready"),
         redeliver:context.production<NonNullable<Deps["redeliver"]>>("projectCardExecutor.redeliver"),
         authorize:context.production<NonNullable<Deps["authorize"]>>("projectCardExecutor.authorize"),
         open:context.production<Deps["open"]>("projectCardExecutor.open"),

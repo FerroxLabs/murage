@@ -1,7 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Switch } from "./SettingsPrimitives";
+import { NOT_ON_PLAN_LINE } from "../../shared/flux-refusal-copy.ts";
 import {
   BRIEF_KEY,
   CONTINUITY_CHANGED_SENTENCE,
@@ -66,6 +67,7 @@ export interface ContinuityViewProps {
   reflectThreads?: Array<{ id: string; title: string }>;
   onReflectExclude?: (threadId: string, excluded: boolean) => Promise<boolean> | boolean | void;
   onReflectToggle?: (on: boolean) => void;
+  reflectionModelPicker?: ReactNode;
   proposals?: ProposalView[];
   disputes?: DisputeView[];
   status?: ReflectionStatus | null;
@@ -205,14 +207,17 @@ function ProposedList({ proposals, busy, onConfirm, onDismiss }: { proposals: Pr
 }
 
 function ReflectionStatusBlock({ status, now, busy, onRetry }: { status: ReflectionStatus; now: number; busy?: boolean; onRetry?: ContinuityViewProps["onRetryReflection"] }) {
-  const refusals = status.refusals.slice(0, 3);
+  const supportLine = status.support.copy ?? reflectedLine(status.lastAppliedAt, now);
+  const refusals = status.refusals.slice(0, 3).map(item => ({ id: item.runId, line: refusalLine(item.state, item.reason) }));
+  const firstPlanRefusal = supportLine === NOT_ON_PLAN_LINE ? undefined : refusals.find(item => item.line === NOT_ON_PLAN_LINE);
   return <div className="space-y-1.5" aria-label={STATUS_HEADLINE}>
     <h4 className="text-[13px] font-medium text-ink">{STATUS_HEADLINE}</h4>
-    <p className={NOTE}>{status.support.copy ?? reflectedLine(status.lastAppliedAt, now)}</p>
+    <p className={NOTE}>{supportLine}</p>
     <p className={NOTE}>{dailyRunsLine(status)}</p>
     {status.unreflected > 0 && <p className={NOTE}>{status.unreflected} {status.unreflected === 1 ? "turn" : "turns"} not reflected yet</p>}
     {status.reportedOverLimit && <p className={NOTE}>The engine reported more output tokens than requested.</p>}
-    {refusals.map((item) => <p key={item.runId} className={NOTE}>{refusalLine(item.state, item.reason)}</p>)}
+    {refusals.filter(item => item.line !== NOT_ON_PLAN_LINE || item === firstPlanRefusal)
+      .map(item => <p key={item.id} className={NOTE}>{item.line}</p>)}
     {canRetryReflection(status) && onRetry && <button type="button" className={BUTTON} disabled={busy} onClick={() => { void succeeded(onRetry()); }}>Try again</button>}
   </div>;
 }
@@ -248,6 +253,7 @@ export function ContinuityView(props: ContinuityViewProps) {
             <Switch checked={props.reflectOn === true} aria-label={REFLECT_HEADLINE} disabled={busy || !props.onReflectToggle} onClick={() => props.onReflectToggle?.(props.reflectOn !== true)} />
           </div>
         </div>
+        {props.reflectionModelPicker}
       </div>
       {proposals.length > 0 && <ProposedList proposals={proposals} busy={busy} onConfirm={props.onConfirmProposal} onDismiss={props.onDismissProposal} />}
       {Boolean(props.reflectThreads?.length) && props.onReflectExclude && <div className="space-y-1.5" aria-label="Conversations for reflection">

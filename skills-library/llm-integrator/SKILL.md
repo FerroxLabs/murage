@@ -53,7 +53,7 @@ from anthropic import Anthropic, AsyncAnthropic
 client = Anthropic(api_key=environment-variables["ANTHROPIC_API_KEY"])
 
 response = client.messages.create(
-    model="claude-sonnet-4-20250514",
+    model="claude-sonnet-5-5",
     max_tokens=1024,
     system="You are an expert software architect.",
     messages=[
@@ -113,7 +113,7 @@ def stream_openai(prompt: str):
 def stream_anthropic(prompt: str):
     """Stream with Anthropic's event-based API."""
     with client.messages.stream(
-        model="claude-sonnet-4-20250514",
+        model="claude-sonnet-5-5",
         max_tokens=1024,
         messages=[{"role": "user", "content": prompt}],
     ) as stream:
@@ -137,7 +137,7 @@ app = FastAPI()
 async def chat_stream(prompt: str):
     async def event_generator():
         async with async_client.messages.stream(
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-5-5",
             max_tokens=1024,
             # ... (condensed) ...
     return StreamingResponse(

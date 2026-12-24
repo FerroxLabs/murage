@@ -100,6 +100,8 @@ export function exportTargets(exportsField) {
   return out.filter(({ target }) => target.startsWith("./") && !target.endsWith("/"));
 }
 
+const DECLARATION = /\.d\.[cm]?ts$/;
+
 /** Resolves a package-relative `exports` target (or pattern) in `dir`. Wildcard targets expand against the
  * unpruned source file list when there is one, so every file the pattern reaches must be staged. */
 function exportProblems(dir, source, targets) {
@@ -107,7 +109,8 @@ function exportProblems(dir, source, targets) {
   let stagedFiles, sourceFiles;
   for (const { key, target } of targets) {
     if (!target.includes("*")) {
-      if (isFile(join(dir, target))) continue;
+      // Type declarations (a `types` condition) are never loaded by Node; packages drop them (electron-builder.yml).
+      if (isFile(join(dir, target)) || DECLARATION.test(target)) continue;
       // A target the unpruned package does not ship either is the package's own defect, not the stager's: warn.
       if (source && !isFile(join(source, target))) warnings.push(`exports ${key} -> ${target} is missing from the installed package too`);
       else problems.push(`exports ${key} -> ${target} is missing${source ? " (removed by pruning)" : ""}`);
@@ -123,7 +126,7 @@ function exportProblems(dir, source, targets) {
     const staged = new Set(stagedFiles);
     sourceFiles ??= walkFiles(source);
     // Documentation text and source maps matched by a catch-all pattern are never loaded code or data.
-    const wanted = matches(sourceFiles).filter(f => !isPrunableDocFile(basename(f), dirname(f) === "." ? "" : dirname(f)));
+    const wanted = matches(sourceFiles).filter(f => !isPrunableDocFile(basename(f), dirname(f) === "." ? "" : dirname(f)) && !DECLARATION.test(f));
     const missing = wanted.filter(f => !staged.has(f));
     if (wanted.length === 0) warnings.push(`exports ${key} -> ${target} matches no installed file`);
     for (const f of missing.slice(0, 5)) problems.push(`exports ${key} -> ${target}: ./${f} is missing (removed by pruning)`);

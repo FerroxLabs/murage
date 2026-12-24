@@ -21,13 +21,13 @@ Bots use explicitly assigned tabs. A named group shows the bot's work area. Shar
 
 Use **Pause** or **Stop** in the extension. Stop remains in effect after reconnection. Use the extension's owner controls to resume or share a tab. Unexpected typing or clicks in a controlled page pause the task. Use the explicit Pause control before private input; automatic detection cannot distinguish every input that coincides with automation.
 
-Site access and action approval are separate. Allowing a site does not approve purchases, messages or deletions. A page requesting an action is not your permission. Password, payment-detail and other protected pages are handed to you. Relevant page text and images can reach the model provider configured in Murage; the local helper does not make all model processing local.
+Site access and action approval are separate. Allowing a site does not approve purchases, messages or deletions. A page requesting an action is not your permission. Password, payment-detail and other protected pages are handed to you, unless the bot is at No limits. Relevant page text and images can reach the model provider configured in Murage; the local helper does not make all model processing local.
 
 ## Other agents
 
 **Settings > Computer & browser > Browser access for other agents** is off by default. Enable it and pair a named client with a connected profile. Murage creates a dedicated conversation and a private pairing file. Copy the displayed MCP configuration into your client. It contains a path to the pairing file rather than Murage's master credential.
 
-Murage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases and other changes still require Murage approval.
+Murage must remain running. Revoking a client or disabling external access invalidates its authority. Purchases are handed to you. Other changes follow how you chose the bot asks in your browser, under Use my Chrome setup below.
 
 ## Qualification so far
 
@@ -41,6 +41,6 @@ A bot's Browser panel opens **Use my Chrome** with three steps, and it shows you
 
 1. **Add Murage for Chrome.** Open the Chrome Web Store from the step, add it, then press I have added it.
 2. **Connect it.** Press Connect my browser, then click the Murage for Chrome icon at the top of your browser. Your bot connects by itself. For Edge or Brave, choose it from the picker first. If the connection needs repair, use Repair connection.
-3. **Choose how your bot asks.** Ask each step, Ask once per task (Recommended), or Full access (a danger zone). Whatever you choose, your bot never agrees to terms or cookies, answers a human check, enters passwords, codes, card or ID details, or presses the final pay button. It hands those to you.
+3. **Choose how your bot asks.** Ask each step, Ask once per task (Recommended), or Full access (a danger zone). Whatever you choose here, a bot below No limits never agrees to terms or cookies, answers a human check, enters passwords, codes, card or ID details, or presses the final pay button. It hands those to you. A bot at No limits can do these steps without asking.
 
 When setup is done the panel shows how your bot asks. Press Change to choose again.

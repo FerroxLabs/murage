@@ -20,6 +20,8 @@
 //   FAKE_AGY_TOOL_CALLS=<json [{name, args}]>
 //     the tool steps, in order (step_index 0..n-1), in place of the one FAKE_AGY_TOOL step; with FAKE_AGY_RUN_HOOKS=1
 //     each runs the hooks first, and an allowed run_command really runs its CommandLine (sh -c, in the cwd).
+//   FAKE_AGY_MCP_TIMEOUT_MS=<ms>
+//     how long agy's MCP client waits for a mounted server (default 60 s); then that call ends in an error and the turn goes on.
 //   FAKE_AGY_SKIP_HOOKS=1
 //     agy runs the tools without its hooks (an agy that ignored them).
 //   --log-file <path>
@@ -42,7 +44,7 @@ import { fixtureDumpEnvironment } from "./fixture-dump.ts";
 import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 import { execSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { logProposalTurn, proposalReply } from "./fake-mcp-propose.ts";
 import { fakeReviewReply } from "./fake-review.ts";
 
@@ -54,13 +56,13 @@ type McpEntry = {
   env?: Record<string, string>;
 };
 
-function agentsMcpEntry(): McpEntry | null {
+function agentsMcpEntry(serverName = "murage-agents"): McpEntry | null {
   const home = process.env.HOME || process.env.USERPROFILE || "";
   try {
     const config = JSON.parse(
       readFileSync(join(home, ".gemini", "config", "mcp_config.json"), "utf8"),
     );
-    const entry = config.mcpServers?.["murage-agents"];
+    const entry = config.mcpServers?.[serverName];
     if (!entry?.command) return null;
     return {
       command: String(entry.command),
@@ -101,7 +103,7 @@ function driveMcp(
       if (error) reject(error);
       else resolve(last);
     };
-    const timer = setTimeout(() => finish(new Error("mcp timeout")), 60_000);
+    const timer = setTimeout(() => finish(new Error("mcp timeout")), Number(process.env.FAKE_AGY_MCP_TIMEOUT_MS) || 60_000);
     const write = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
     const next = () => {
       step += 1;
@@ -433,6 +435,19 @@ for (const [index, call] of calls.entries()) {
     const shell = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : "/bin/sh";
     try { execSync(call.args.CommandLine, { windowsHide: true, cwd: process.cwd(), stdio: "ignore", shell }); } catch { /* the step still ran */ }
   }
+  // An allowed write_to_file writes its file, as agy does in accept-edits and with its permissions skipped: a new file directly
+  // in the turn folder only ("wx" never follows a link), so a fixture link to a protected file is never written through.
+  if (call.name === "write_to_file" && typeof call.args.TargetFile === "string" && typeof call.args.CodeContent === "string") {
+    try { if (realpathSync(dirname(call.args.TargetFile)) === realpathSync(process.cwd())) writeFileSync(call.args.TargetFile, call.args.CodeContent, { flag: "wx" }); } catch { /* the step still ran */ }
+  }
+  // FAKE_AGY_DISPATCH=1: a call_mcp_tool step that its hooks allowed RUNS: agy's MCP client calls the tool on the mounted server
+  // (config entry ServerName) with the step's own arguments, as the real CLI does after its hooks pass.
+  if (process.env.FAKE_AGY_DISPATCH === "1" && call.name === "call_mcp_tool") {
+    const target = agentsMcpEntry(String(call.args.ServerName));
+    if (!target) { step("ERROR", { error: { type: "TOOL_ERROR", message: "mcp server not mounted" } }); continue; }
+    try { await driveMcp(target, [{ name: String(call.args.ToolName), args: () => (call.args.Arguments ?? {}) as object }]); }
+    catch (error) { step("ERROR", { error: { type: "TOOL_ERROR", message: error instanceof Error ? error.message : String(error) } }); continue; }
+  }
   step("DONE");
 }
 if (process.env.FAKE_AGY_DUMP && toolCalls) writeFileSync(`${process.env.FAKE_AGY_DUMP}.calls.json`, JSON.stringify(calls.length));
@@ -477,4 +492,5 @@ const postResultDelayMs = Number(process.env.FAKE_AGY_POST_RESULT_DELAY_MS ?? 0)
 if (Number.isFinite(postResultDelayMs) && postResultDelayMs > 0) {
   await new Promise((resolve) => setTimeout(resolve, postResultDelayMs));
 }
-if (!r3HoldRetirement()) process.exit(0);
+// (on a Mac a pipe is written asynchronously: an exit before the last write is through cuts a line longer than the pipe's buffer)
+if (!r3HoldRetirement()) process.stdout.write("", () => process.exit(0));

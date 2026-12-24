@@ -2,21 +2,22 @@
 // check (windowsDirectoryInheritCheck) and the production store (LedgerStore). Skipped everywhere but Windows: no other platform has these ACLs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { currentUserSid, parseDacl, windowsAclRestrict, windowsDirectoryInheritCheck } from '../../server/sentinel/win-acl.ts';
+import { currentUserSid, defaultRunner, parseDacl, windowsAclRestrict, windowsDirectoryInheritCheck } from '../../server/sentinel/win-acl.ts';
 import { LEDGER_DB, LedgerStore } from '../../server/channels/delivery-ledger-store.ts';
 import { safeWipeSync } from '../../server/testing/safe-wipe.mjs';
+import { fixturePid } from './native-launcher.mjs';
 
 const native = process.platform === 'win32';
 const skip = native ? false : `needs native Windows ACLs (icacls); this is ${process.platform}`;
-const icacls = (...args) => execFileSync(join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'icacls.exe'), args, { encoding: 'utf8', windowsHide: true });
+// The production check's own bounded runner (win-acl.ts), so this file starts no process of its own.
+const icacls = (...args) => defaultRunner(join(process.env.SystemRoot ?? process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'icacls.exe'), args);
 const roots = [];
 const folder = () => { const root = mkdtempSync(join(tmpdir(), 'ledger-acl-')); roots.push(root); const dir = join(root, 'channels'); mkdirSync(dir); return dir; };
 const dacl = (path) => {
-  const out = join(tmpdir(), `ledger-acl-${process.pid}-${Math.random().toString(16).slice(2)}.txt`);
+  const out = join(tmpdir(), `ledger-acl-${fixturePid()}-${Math.random().toString(16).slice(2)}.txt`);
   try { icacls(path, '/save', out, '/q'); return parseDacl(readFileSync(out).toString('utf16le').replace(/^\uFEFF/, '')); }
   finally { rmSync(out, { force: true }); }
 };

@@ -6,6 +6,7 @@
 // button and the "Calls off for today" switch share. Pure, so the renderer suite (no DOM) can test it.
 import { CALL_COPY, CALL_DEVICE } from "../../shared/bot-calls-contract";
 import { t } from "./i18n";
+import type { LocaleKey } from "@/locales";
 
 /** The window event the live stream raises for each SSE frame of kind "call"; the app re-reads GET /api/calls/active on each. */
 export { CALL_EVENT } from "./bot-call-event";
@@ -43,6 +44,7 @@ export const BOT_CALL_WORDS = {
   history: "Calls to you",
   historyEmpty: "No bot has called you yet.",
   get failed() { return t("calls.failed"); },
+  get missed() { return t("calls.missed"); },
   couldNotConnect: "The call couldn't connect, so it ended. Try again in a moment.",
   // Bot settings > Voice & alerts > Calls (design 3 and 8; MurageMain 11-02, BOT-CALLS-UNREACHABLE). These live in the
   // language catalog (calls.botSettings.*), read when shown, so bot settings in another language carry no English.
@@ -147,7 +149,15 @@ export function deviceZone(): string | undefined {
 }
 
 // Bot settings > Voice & alerts > Calls (BotCallsSettings.tsx): GET /api/bots/:id/calls/rules and the PUT bodies it sends.
-export interface CallRuleView { id: string; kind: string; enabled: boolean; demoted?: boolean }
+export interface CallRuleView { id: string; kind: string; enabled: boolean; demoted?: boolean; tier?: "A" | "B"; label?: string | null; emergency?: boolean; params?: Record<string, unknown> }
+
+/** The rules that can carry the owner's Emergency switch (design 4.6, Sean 12-09 audit H24): the bot's standing Tier A rules
+ * that are on. A one-time "Call me when this finishes" mark (a turn_end rule bound to one turnId) is not listed. */
+export const emergencyRules = (rules: readonly CallRuleView[] | undefined): CallRuleView[] =>
+  (rules ?? []).filter((r) => r.tier === "A" && r.enabled && !(r.kind === "turn_end" && typeof r.params?.turnId === "string"));
+const KIND_WORDS: Partial<Record<string, LocaleKey>> = { timed: "ux.callscards.kind.timed", watch: "ux.callscards.kind.watch", webhook: "ux.callscards.kind.webhook", sender: "ux.callscards.kind.sender", turn_end: "ux.callscards.kind.turn_end" };
+/** A Tier A rule's name in Settings: the owner's own label, else the words for its kind. */
+export const ruleName = (r: CallRuleView): string => r.label?.trim() || (KIND_WORDS[r.kind] ? t(KIND_WORDS[r.kind]!) : r.kind);
 export interface BotCallRulesView {
   enabled: boolean;
   rules: CallRuleView[];

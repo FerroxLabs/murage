@@ -16,7 +16,7 @@ test('P3 every shipped engine selects an advertised native route on an isolated 
   const specs=shippedEngineSpecs().map(spec=>({...spec,...configs[spec.id],path:configs[spec.id].cli,requestedModel:configs[spec.id].model}));
   fixture=await launchLive(out,specs);
   const {instances}=await fixture.client.api('GET','/api/instances?fresh=1');
-  assert.equal(specs.length,24);
+  assert.equal(specs.length,28);
   const failures=[];
   for(const spec of specs){try{
    const instance=instances.find(i=>i.instanceId===spec.id);

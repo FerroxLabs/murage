@@ -13,8 +13,7 @@ import { DATA_DIR } from "./config.ts";
 import { checkpointLedger } from "./admission-shared.ts";
 import { ADMISSION_MISS_BACKOFF_MS, ioBudget } from "./io-budget.ts";
 import { JOURNAL_SIZE_LIMIT_BYTES, closeDatabase, database } from "./database.ts";
-import { checkpointPassive, readWalHeader, settleWal, startWalMaintenance, stopWalMaintenance, walMaintenanceCounters, walMaintenanceReady, walResetFence } from "./wal-maintenance.ts";
-import { searchCleanupPending, stopSearchIndex } from "./message-search-index.ts";
+import { checkpointPassive, readWalHeader, settleWal, startWalMaintenance, stopWalMaintenance, walMaintenanceCounters, walMaintenanceReady, walResetFence, WAL_PACE } from "./wal-maintenance.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { TRANSFORM_MARKER } from "./testing/wal-transform.mjs";
 
@@ -25,6 +24,8 @@ const walFile = () => `${messagesFile()}-wal`;
 // The D13 schedule stays independent of the source transformed by the worker.
 const stepBytes = 4 * MB;
 const expectedSchedule = { STEP_BYTES: stepBytes, DUE_MS: 250, threshold: stepBytes };
+// The shipped quiet time (1.0.22): a change below one step waits until the log has been quiet this long.
+const QUIET_MS = 5_000;
 
 function scheduleConstants() {
   const dir = process.env.WAL_PROD_HEAD_DIR;
@@ -32,7 +33,7 @@ function scheduleConstants() {
   const src = readFileSync(join(dir, "server/wal-maintenance.ts"), "utf8");
   const step = /export const STEP_BYTES = (\d+) \* 1024 \* 1024;/.exec(src);
   const due = /export const DUE_MS = (\d+);/.exec(src);
-  const rule = /work = changed && \(saltChanged \|\| h\.logSize - base >= stepBytes( \* (\d+))?\);/.exec(src);
+  const rule = /work = changed && \(quietMs <= 0 && saltChanged \|\| h\.logSize - base >= stepBytes( \* (\d+))?\);/.exec(src);
   expect(step && due && rule, "the unmutated source carries the STEP_BYTES, DUE_MS and step-rule anchors").toBeTruthy();
   const STEP_BYTES = Number(step![1]) * MB, DUE_MS = Number(due![1]);
   expect(expectedSchedule).toEqual({ STEP_BYTES, DUE_MS, threshold: STEP_BYTES * Number(rule![2] ?? 1) });
@@ -61,7 +62,7 @@ const tick = (advance = 0) => rpc(workers[workers.length - 1]!, { walTest: "tick
 const unhandled: unknown[] = [];
 const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
 async function cleanSlate() {
-  closeDatabase(); await stopSearchIndex(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
+  closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
 }
 beforeEach(() => {
   workers.length = 0; unhandled.length = 0; process.on("unhandledRejection", onUnhandled);
@@ -89,6 +90,7 @@ function stepPorts(db: DatabaseSync) {
     async nudge() { const version = Number(db.prepare("PRAGMA user_version").get()!.user_version); db.exec(`PRAGMA user_version=${version}`); return true; },
     journalSizeLimit: () => Number(db.prepare("PRAGMA journal_size_limit").get()!.journal_size_limit),
     pinJournalSizeLimit: () => { db.exec(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}`); },
+    setJournalSizeLimit: (bytes: number) => { db.exec(`PRAGMA journal_size_limit=${bytes}`); }, // 1.0.22: as the server ports (database.ts)
   };
 }
 function commit(db: DatabaseSync, megabytes: number) {
@@ -102,8 +104,6 @@ async function drivenReady() {
   await cleanSlate();
   process.env.WAL_TEST_CLOCK = "1";
   const db = database();
-  await vi.waitFor(() => expect(searchCleanupPending(db)).toBe(false), { timeout: 10_000, interval: 10 });
-  await stopSearchIndex();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true), { timeout: 10_000, interval: 5 });
   db.exec("CREATE TABLE IF NOT EXISTS canary(thread_id TEXT, body BLOB)");
   expect(await settleWal({ nudge: true })).toBe(true);
@@ -193,8 +193,9 @@ it("D2 stamps: the deferral and the accepted start are on one worker clock, and 
   } finally { walResetFence().leave(); pin.close(); }
 });
 
-it("D2 late poll: a change below the step threshold starts a pass exactly when the worker clock reaches lastAt + DUE_MS", { timeout: 60_000 }, async () => {
+it("D2 late poll: a change below the step threshold with no quiet time starts a pass exactly when the worker clock reaches lastAt + DUE_MS", { timeout: 60_000 }, async () => {
   const { DUE_MS } = scheduleConstants();
+  const shipped = WAL_PACE.quietMs; WAL_PACE.quietMs = 0; // the DUE_MS rule by itself (wal-maintenance.ts WAL_PACE: 0 = no quiet time)
   const db = await drivenReady();
   const pin = pinReader();
   try {
@@ -209,6 +210,26 @@ it("D2 late poll: a change below the step threshold starts a pass exactly when t
     const due = await tick(1);
     expect(due.t - due.rec!.lastAt, "the clock is exactly DUE_MS after the last pass").toBe(DUE_MS);
     expect(due.rec!.started, "DUE_MS after the last pass: the timed rule starts the pass on this tick").toBe(true);
+  } finally { WAL_PACE.quietMs = shipped; pin.close(); }
+});
+
+it("D2 quiet time: at the shipped pace a change below the step threshold waits past DUE_MS and starts a pass exactly when the log has been quiet for QUIET_MS", { timeout: 60_000 }, async () => {
+  const { DUE_MS } = scheduleConstants();
+  expect(WAL_PACE.quietMs, "the pace the product ships").toBe(QUIET_MS);
+  const db = await drivenReady();
+  const pin = pinReader();
+  try {
+    commit(db, 5);
+    pin.advance();
+    expect((await tick(0)).rec!.started, "setup: the first step is copied").toBe(true);
+    db.prepare("INSERT INTO canary VALUES(?, randomblob(?))").run("small", 100);
+    pin.advance();
+    expect((await tick(0)).rec!.started, "the change is seen, the quiet time begins").toBe(false);
+    const due = await tick(DUE_MS);
+    expect(due.rec!.work, "below the step threshold").toBe(false);
+    expect(due.rec!.started, "DUE_MS alone does not start it").toBe(false);
+    expect((await tick(QUIET_MS - DUE_MS - 1)).rec!.started, "one millisecond short of the quiet time: not yet").toBe(false);
+    expect((await tick(1)).rec!.started, "quiet for QUIET_MS: the pass starts on this tick").toBe(true);
   } finally { pin.close(); }
 });
 

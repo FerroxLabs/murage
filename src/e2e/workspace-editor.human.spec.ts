@@ -229,6 +229,7 @@ test.beforeAll(async () => {
   ].join("\n") });
   try {
     await ownerProof();
+    await api("/api/config", "PATCH", { features: { fileDisplay: "full" } });
     otherBot = (await api("/api/bots", "POST", { name: "Unrelated editor bot", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
     bot = (await api("/api/bots", "POST", { name: "Report editor bot", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
     vite = await createServer({ configFile: false, root: ROOT, envFile: false, cacheDir: join(fixture.info.dataDir, "workspace-editor-vite-cache"), resolve: { alias: { "@": join(ROOT, "src") } },
@@ -283,10 +284,10 @@ test("a Markdown report a bot writes into outputs/ without a register call is on
   const shown = transcriptCard(page, artifactId);
   await expect(shown).toHaveCount(1);
   await expect(shown).toContainText("weekly-report.md");
-  await expect(shown).toContainText("Saved copy");
+  await expect(page.locator(`main [aria-label="Saved files"] [data-artifact-id="${artifactId}"]`)).toHaveCount(1);
   await expect(page.locator("main [data-artifact-id]")).toHaveCount(1);
   await expect(pane(page)).toHaveCount(0);
-  await shown.getByRole("button", { name: `Open the working file ${RELATIVE_PATH} here` }).click();
+  await shown.locator('[data-pane-action="open-here"]').and(page.getByRole("button", { name: "Open", exact: true })).click();
   await expect(pane(page)).toBeVisible();
   await expect(pane(page)).toHaveAttribute("data-layout", "rail");
   await expect(page.getByTestId("workspace-tab")).toHaveCount(1);
@@ -310,7 +311,7 @@ test("a Markdown report a bot writes into outputs/ without a register call is on
 test("Edit and Save writes the owner's bytes and keeps the replaced revision; a save during a bot turn is held; the bot's competing write is a conflict, not a clobber", async ({ page }, testInfo) => {
   await openApp(page);
   await selectBot(page, bot);
-  await transcriptCard(page, firstCard.artifactId).getByRole("button", { name: `Open the working file ${RELATIVE_PATH} here` }).click();
+  await transcriptCard(page, firstCard.artifactId).locator('[data-pane-action="open-here"]').and(page.getByRole("button", { name: "Open", exact: true })).click();
   await expect(pane(page)).toBeVisible();
 
   // Help stays one tap away, and the floating tab does not sit on the pane's buttons.
@@ -427,7 +428,7 @@ test("after a restart the cards, the saved versions and the working file's curre
   await expect(second).toContainText("Original file has changed. The saved version is retained.");
   const first = await scrolledToCard(page, firstCard.artifactId);
   await expect(first).toContainText("Original file has changed. The saved version is retained.");
-  await expect(first.getByRole("button", { name: /^Open the working file/ })).toHaveCount(0);
+  await expect(first.locator('[data-pane-action="open-here"]')).toHaveCount(0);
   // INLINE1: the retained bytes are rendered inside the card itself, not the
   // working file, and the card offers no Preview that leaves the chat.
   const retained = first.locator('[data-artifact-inline="markdown"]');

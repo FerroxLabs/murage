@@ -18,7 +18,8 @@ const api = async (method: string, path: string, headers: Record<string, string>
   return { status: response.status, body: (text ? JSON.parse(text) : {}) as any };
 };
 const envelope = (scope: string, extra: Record<string, string> = {}) => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": DEVICE, "x-murage-phone-scope": scope, ...extra });
-const ask = envelope("ask", { "x-murage-phone-ask-gen": "1" });
+// an owner-paired phone's ask envelope carries the paired-profile proof (companion phone-door.ts phoneAskHeaders, q1026-h122-transcript M4)
+const ask = envelope("ask", { "x-murage-phone-ask-gen": "1", "x-murage-paired-profile": DOOR });
 const jobs = envelope("jobs");
 
 posixOnly("GET /api/phones/self/targets through the real server (S34)", () => {

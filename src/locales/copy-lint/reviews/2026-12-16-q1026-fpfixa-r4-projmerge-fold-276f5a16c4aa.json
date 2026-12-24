@@ -1,0 +1,298 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-fpfixA-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them"
+  },
+  "author": "q1026-projmerge",
+  "date": "2026-12-16",
+  "base": "e7fd53a63d5528221579e02fad0188bcf11aef24",
+  "scope": "inherited Projects fold strings never reviewed (setup Node lines, sendNotice.forgotten, blind-copy line)",
+  "strings": {
+    "en:ux.l2c.email.blindCopyReplyAll": {
+      "text": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "en:setup.nodeMissing": {
+      "text": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass",
+      "note": "Also shown when an older Node is installed (too-old); 'It' = 'Node.js {min} or newer' so still true. Optional: 'This computer doesn't have it yet.' Translations already say 'no compatible version', which is clearer."
+    },
+    "en:setup.getNode": {
+      "text": "Get Node.js",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "en:setup.npmMissing": {
+      "text": "This installer needs npm. Get Node.js with npm, then check again.",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "en:setup.nodeUnsupported": {
+      "text": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "en:setup.copilotNpmFallback": {
+      "text": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "en:sendNotice.forgotten": {
+      "text": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass",
+      "note": "Accurate: shown when a Forget rewrote a held message."
+    },
+    "de:setup.nodeMissing": {
+      "text": "{name} benötigt Node.js {min} oder neuer. Auf diesem Computer ist noch keine passende Version installiert.",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "de:setup.getNode": {
+      "text": "Node.js herunterladen",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "de:setup.npmMissing": {
+      "text": "Dieses Installationsprogramm benötigt npm. Lade Node.js mit npm herunter und prüfe dann erneut.",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "de:setup.nodeUnsupported": {
+      "text": "{name} benötigt eine unterstützte Node.js-Version. Kompatible Versionen findest du in der Installationsanleitung.",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "de:setup.copilotNpmFallback": {
+      "text": "Die npm-Alternative in der GitHub-Installationsanleitung benötigt Node.js 22 oder neuer.",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "de:sendNotice.forgotten": {
+      "text": "Einige Wörter in dieser Nachricht wurden vergessen. Prüfe sie und sende sie erneut, wenn du sie noch möchtest.",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass"
+    },
+    "de:ux.l2c.email.blindCopyReplyAll": {
+      "text": "Wenn du allen antwortest, sehen alle, die deine Antwort bekommen, die Adresse dieses Postfachs.",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "es:setup.nodeMissing": {
+      "text": "{name} necesita Node.js {min} o una versión posterior. Aún no hay una versión compatible en este equipo.",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "es:setup.getNode": {
+      "text": "Descargar Node.js",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "es:setup.npmMissing": {
+      "text": "Este instalador necesita npm. Descarga Node.js con npm y vuelve a comprobar.",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "es:setup.nodeUnsupported": {
+      "text": "{name} necesita una versión compatible de Node.js. Consulta las versiones compatibles en la guía de instalación.",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "es:setup.copilotNpmFallback": {
+      "text": "La alternativa con npm de la guía de GitHub necesita Node.js 22 o una versión posterior.",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "es:sendNotice.forgotten": {
+      "text": "Algunas palabras de este mensaje se olvidaron. Revísalo y vuelve a enviarlo si todavía lo quieres.",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass"
+    },
+    "es:ux.l2c.email.blindCopyReplyAll": {
+      "text": "Si respondes a todos, todas las personas que reciban tu respuesta verán la dirección de este buzón.",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "fr:setup.nodeMissing": {
+      "text": "{name} nécessite Node.js {min} ou une version plus récente. Aucune version compatible n’est encore installée sur cet ordinateur.",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "fr:setup.getNode": {
+      "text": "Télécharger Node.js",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "fr:setup.npmMissing": {
+      "text": "Ce programme d’installation nécessite npm. Télécharge Node.js avec npm, puis vérifie à nouveau.",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "fr:setup.nodeUnsupported": {
+      "text": "{name} nécessite une version compatible de Node.js. Consulte les versions compatibles dans le guide d’installation.",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "fr:setup.copilotNpmFallback": {
+      "text": "La méthode avec npm du guide GitHub nécessite Node.js 22 ou une version plus récente.",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "fr:sendNotice.forgotten": {
+      "text": "Certains mots de ce message ont été oubliés. Vérifie-le, puis renvoie-le si tu le veux toujours.",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2c.email.blindCopyReplyAll": {
+      "text": "Répondre à tous montre l'adresse de cette boîte de réception à toutes les personnes qui reçoivent ta réponse.",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "hi:setup.nodeMissing": {
+      "text": "{name} के लिए Node.js {min} या उससे नया वर्शन चाहिए। इस कंप्यूटर पर अभी कोई संगत वर्शन इंस्टॉल नहीं है।",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "hi:setup.getNode": {
+      "text": "Node.js डाउनलोड करें",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "hi:setup.npmMissing": {
+      "text": "इस इंस्टॉलर के लिए npm चाहिए। npm के साथ Node.js डाउनलोड करें, फिर दोबारा जाँचें।",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "hi:setup.nodeUnsupported": {
+      "text": "{name} के लिए Node.js का समर्थित वर्शन चाहिए। संगत वर्शन के लिए सेटअप गाइड देखें।",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "hi:setup.copilotNpmFallback": {
+      "text": "GitHub की सेटअप गाइड में दिए गए npm विकल्प के लिए Node.js 22 या उससे नया वर्शन चाहिए।",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "hi:sendNotice.forgotten": {
+      "text": "इस संदेश के कुछ शब्द भुला दिए गए हैं। इसे जाँच लें, फिर अगर आप अब भी चाहते हैं तो इसे दोबारा भेजें।",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2c.email.blindCopyReplyAll": {
+      "text": "सभी को जवाब देने से आपका जवाब पाने वाले हर व्यक्ति को इस इनबॉक्स का पता दिखेगा।",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "ja:setup.nodeMissing": {
+      "text": "{name} には Node.js {min} 以降が必要です。このコンピューターには対応するバージョンがまだ入っていません。",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "ja:setup.getNode": {
+      "text": "Node.js を入手",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "ja:setup.npmMissing": {
+      "text": "このインストーラーには npm が必要です。npm が付属した Node.js を入手し、もう一度確認してください。",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "ja:setup.nodeUnsupported": {
+      "text": "{name} には対応バージョンの Node.js が必要です。対応バージョンはセットアップガイドを確認してください。",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "ja:setup.copilotNpmFallback": {
+      "text": "GitHub のセットアップガイドにある npm を使う方法には Node.js 22 以降が必要です。",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "ja:sendNotice.forgotten": {
+      "text": "このメッセージの一部の言葉は忘れられました。内容を確認し、まだ必要ならもう一度送信してください。",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2c.email.blindCopyReplyAll": {
+      "text": "全員に返信すると、返信を受け取る全員にこの受信箱のアドレスが表示されます。",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "pt-br:setup.nodeMissing": {
+      "text": "{name} precisa do Node.js {min} ou mais recente. Este computador ainda não tem uma versão compatível.",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "pt-br:setup.getNode": {
+      "text": "Baixar Node.js",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "pt-br:setup.npmMissing": {
+      "text": "Este instalador precisa do npm. Baixe o Node.js com npm e verifique novamente.",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "pt-br:setup.nodeUnsupported": {
+      "text": "{name} precisa de uma versão compatível do Node.js. Consulte as versões compatíveis no guia de instalação.",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "pt-br:setup.copilotNpmFallback": {
+      "text": "A alternativa com npm no guia do GitHub precisa do Node.js 22 ou mais recente.",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "pt-br:sendNotice.forgotten": {
+      "text": "Algumas palavras desta mensagem foram esquecidas. Confira e envie de novo se ainda quiser.",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2c.email.blindCopyReplyAll": {
+      "text": "Responder a todos mostra o endereço desta caixa de entrada para todas as pessoas que recebem sua resposta.",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    },
+    "zh:setup.nodeMissing": {
+      "text": "{name} 需要 Node.js {min} 或更高版本。此电脑尚未安装兼容版本。",
+      "en": "{name} needs Node.js {min} or newer. It isn't on this computer yet.",
+      "verdict": "pass"
+    },
+    "zh:setup.getNode": {
+      "text": "获取 Node.js",
+      "en": "Get Node.js",
+      "verdict": "pass"
+    },
+    "zh:setup.npmMissing": {
+      "text": "此安装程序需要 npm。请获取附带 npm 的 Node.js，然后重新检查。",
+      "en": "This installer needs npm. Get Node.js with npm, then check again.",
+      "verdict": "pass"
+    },
+    "zh:setup.nodeUnsupported": {
+      "text": "{name} 需要受支持的 Node.js 版本。请在安装指南中查看兼容版本。",
+      "en": "{name} needs a supported Node.js version. See the setup guide for compatible versions.",
+      "verdict": "pass"
+    },
+    "zh:setup.copilotNpmFallback": {
+      "text": "GitHub 安装指南中的 npm 备用方式需要 Node.js 22 或更高版本。",
+      "en": "The npm fallback in GitHub's setup guide needs Node.js 22 or newer.",
+      "verdict": "pass"
+    },
+    "zh:sendNotice.forgotten": {
+      "text": "这条消息中的部分词语已被遗忘。请检查一下，如果仍需要，再重新发送。",
+      "en": "Some words in this message were forgotten. Check it, then send it again if you still want it.",
+      "verdict": "pass",
+      "note": "Optional: 遗忘 vs the Forget button's 忘记; '已被忘记' would tie it to Forget more directly."
+    },
+    "zh:ux.l2c.email.blindCopyReplyAll": {
+      "text": "全部回复会让收到你回复的每个人看到此收件箱的地址。",
+      "en": "Replying to all shows this inbox address to everyone who gets your reply.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

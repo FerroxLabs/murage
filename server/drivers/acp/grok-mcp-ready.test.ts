@@ -24,8 +24,8 @@ import { removeTempDirSync } from "../../testing/cleanup.ts";
 
 const cli = fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url));
 const mounts = {
-  agents: { command: process.execPath, args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, "fixture-agents"], env: {} },
-  memory: { command: process.execPath, args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, "fixture-memory"], env: {} },
+  agents: { command: process.execPath, args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), "fixture-agents"], env: {} },
+  memory: { command: process.execPath, args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), "fixture-memory"], env: {} },
 };
 
 describe("Grok Build without MCP-ready notifications", () => {
@@ -118,7 +118,7 @@ describe("Grok Build without MCP-ready notifications", () => {
   it("a failed server and an unnamed one: both warnings and the unknown-readiness flag survive", async () => {
     await create({ FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_LIST: JSON.stringify({ agents: "failed" }), MURAGE_MCP_RECONNECT_WAIT_MS: "0" });
     await instance.adapter.sendTurn({ threadId: "g-mixed", text: "hello", cwd: dir,
-      integrations: { agents: { command: process.execPath, args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, "fixture-agents"], env: {} }, composio: { command: process.execPath, args: [new URL("../../testing/fake-idle-mcp.mjs", import.meta.url).pathname, "fixture-composio"], env: {} } } });
+      integrations: { agents: { command: process.execPath, args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), "fixture-agents"], env: {} }, composio: { command: process.execPath, args: [fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url)), "fixture-composio"], env: {} } } });
     const done = await recorder.until((e) => e.threadId === "g-mixed" && e.type === "turn.completed", 30_000) as Extract<RuntimeEvent, { type: "turn.completed" }>;
     // MAIN RULING INT-CONFLICT-DEFAULT e466d1fa346 eb01447e7d1: failed and absent consuming servers keep both facts on a refusal, without submitting warning text as a prompt.
     expect(done).toMatchObject({ ok: false, mcpReadiness: "unknown", toolsUnavailable: ["messaging other bots"] });

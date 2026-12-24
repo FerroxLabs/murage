@@ -10,6 +10,7 @@ import { BotAvatar } from "./Avatar";
 import { cn } from "@/lib/cn";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
+import { FOLDER_TRUST_PROCESS_NAME } from "../../shared/folder-trust";
 
 export const MIN_QUERY = 3;
 const DEBOUNCE_MS = 250;
@@ -18,7 +19,9 @@ export function SearchResults({ query, onLanded }: { query: string; onLanded: ()
   const { state, dispatch } = useStore();
   const q = query.trim();
   const held = useChatResource<HitsPage>(q.length < MIN_QUERY ? null : `/api/search?view=chats&q=${encodeURIComponent(q)}&limit=40`, undefined, DEBOUNCE_MS);
-  const hits = held.eligible ? held.data?.hits ?? null : null;
+  const hits = held.eligible
+    ? held.data?.hits.filter(hit => hit.kind !== "activity" || hit.snippet !== FOLDER_TRUST_PROCESS_NAME) ?? null
+    : null;
   const error = held.error ? String(held.error) : null;
   const partial = held.data?.partial;
 

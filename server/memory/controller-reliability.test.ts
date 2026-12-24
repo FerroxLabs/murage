@@ -19,6 +19,7 @@ import { MemoryWorkerController, TURN_HOLD_MAX_MS } from "./worker-controller.ts
 import { resetWorkerLog } from "./worker-log.ts";
 import { resetMemoryClaimCursor } from "./jobs.ts";
 import type { MemoryWork } from "./worker-protocol.ts";
+import { stopWithFakeTimers } from "./testing/stop-controller.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const state = vi.hoisted(() => ({ claimThrows: null as Error | null, claims: 0 }));
@@ -43,7 +44,7 @@ beforeEach(() => {
   vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   controller = new MemoryWorkerController();
   internals = controller as unknown as Internals;
-  internals.child = { kill() {}, on() {}, send: (message: any) => {
+  internals.child = { kill() {}, on() {}, off() {}, send: (message: any) => {
     sent.push(message);
     // This stand-in performs no index writes. Return its unused byte permit
     // independently of the result acknowledgement controlled by each test.
@@ -51,7 +52,7 @@ beforeEach(() => {
   } };
   internals.ready = true;
 });
-afterEach(async () => { try { other?.close(); } catch { /* closed */ } await controller.stop().catch(() => {}); vi.useRealTimers(); vi.restoreAllMocks(); setObserveSink(); });
+afterEach(async () => { try { other?.close(); } catch { /* closed */ } await stopWithFakeTimers(controller); vi.restoreAllMocks(); setObserveSink(); });
 
 const messages = (n: number) => { for (let i = 0; i < n; i++) appendMessage("thread", { id: `m${i}`, ...(i ? { parentId: `m${i - 1}` } : {}), at: i + 1, role: "user", kind: "text", text: `Durable evidence number ${i}` }); };
 const jobs = () => database().prepare("SELECT status,attempts,error FROM memory_jobs ORDER BY rowid").all().map(row => ({ status: String(row.status), attempts: Number(row.attempts), error: row.error === null ? null : String(row.error) }));

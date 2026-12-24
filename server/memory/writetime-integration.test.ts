@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { appendMessage, closeMessageDb } from "../message-db.ts";
+import { initializeMessageTables } from "../message-tables.ts";
 import type { Message } from "../store.ts";
 import { denyLookup } from "./deny-read.ts";
 import { linkMemoryDisclosureOutput } from "./disclosures.ts";
@@ -218,6 +219,8 @@ describe("the root-set reclaim (1.0.2): drop, then one VACUUM to incremental, on
     const members = options.members ?? MEMBERS;
     if (options.incremental) db.exec("PRAGMA auto_vacuum=INCREMENTAL");
     if (options.wal) db.exec("PRAGMA journal_mode=WAL");
+    // MAIN :28852: "requiring both session-proof triggers and the MEMORY_OPEN_HOLD withholding are correct and must not be relaxed."
+    initializeMessageTables(db, { defer: true });
     migrateMemorySchema(db);
     db.exec("CREATE INDEX IF NOT EXISTS memory_root_set_members_root ON memory_root_set_members(root_thread_id,root_message_id)");
     db.exec("BEGIN");
@@ -370,10 +373,12 @@ describe("the root-set reclaim (1.0.2): drop, then one VACUUM to incremental, on
   it("a downgrade after the hand-back makes the v9 tables again, empty, and marks every generated line unprovable for the older build", () => {
     const { db, path } = bloated();
     for (let steps = 0; steps < 200_000 && runReclaimStep(db, { freeDiskBytes: () => null }).step.kind !== "done"; steps++) { /* to the end */ }
-    db.exec("CREATE TABLE IF NOT EXISTS messages(thread_id TEXT, id TEXT, at INTEGER, role TEXT, kind TEXT, text TEXT, json TEXT, PRIMARY KEY(thread_id,id))");
     db.prepare("INSERT INTO memory_thread_no(thread_id,no) VALUES('old',1)").run();
     db.prepare("INSERT INTO memory_line_lineage(thread_no,lsn,message_id,turn_lsn,mem_lsn,footprint) VALUES(1,-5,'g',-6,NULL,NULL),(1,-4,'o',NULL,NULL,NULL)").run();
     copyFileSync(path, `${path}.before`);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('memory_session_proof_line_delete','memory_session_proof_line_update') ORDER BY name").all()).toEqual([
+      { name: "memory_session_proof_line_delete" }, { name: "memory_session_proof_line_update" },
+    ]);
     expect(downgradeMemorySchema(db, 9).status).toBe("downgraded");
     expect(db.prepare("SELECT set_id FROM memory_output_roots WHERE thread_id='old' AND message_id='g'").get()).toEqual({ set_id: "" });
     expect(db.prepare("SELECT 1 AS x FROM memory_output_roots WHERE message_id='o'").get()).toBeUndefined();

@@ -7,11 +7,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { ENGINE_CLOSED_LATE_NOTE, PROVIDER_STOP_UNCONFIRMED_LINE } from "./direct-late-close.ts";
+import { W1_LINE } from "./testing/sr11-words.ts";
 
 describe("late-close wording", () => {
   it("says the conversation continues once the engine exits", () => {
-    expect(PROVIDER_STOP_UNCONFIRMED_LINE.startsWith("error: provider stop is unconfirmed")).toBe(true);
-    expect(PROVIDER_STOP_UNCONFIRMED_LINE).toContain("continues once the engine exits");
+    expect(PROVIDER_STOP_UNCONFIRMED_LINE).toBe(W1_LINE);
     expect(PROVIDER_STOP_UNCONFIRMED_LINE).not.toContain("restart Murage before continuing");
     expect(ENGINE_CLOSED_LATE_NOTE).toContain("you can continue this conversation");
   });
@@ -19,7 +19,10 @@ describe("late-close wording", () => {
   it("the server writes that line, not the old one", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(index).not.toContain("restart Murage before continuing this thread");
-    expect(index).toContain("tool:{name:PROVIDER_STOP_UNCONFIRMED_LINE,ok:false}");
+    // q1026-busyresendfix 2d06736f74: the line is written through noteDirectClose, which keeps a pending busy resend on its leaf.
+    expect(index).toContain("noteDirectClose(threadId, generation, PROVIDER_STOP_UNCONFIRMED_LINE, false);");
+    const note = index.slice(index.indexOf("function noteDirectClose("), index.indexOf("function unconfirmedDirectStop("));
+    expect(note).toContain("store.appendMessage(threadId, murageLine({ role: \"bot\", kind: \"activity\", tool: { name, ok } }));");
   });
 });
 

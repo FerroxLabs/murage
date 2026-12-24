@@ -12,6 +12,9 @@ import { newContext, simpleCommand } from './shell/walk.ts';
 import { lex } from './shell/lex.ts';
 import { inspectOwnerOperation } from './no-limits-inspection.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
+// On a Mac /tmp and /etc are links into /private, so climbing out of them lands in /private, a system folder. The ordinary tail
+// there is the temp folder itself.
+const ordinary = process.platform === 'darwin' ? 'tmp' : 'ordinary';
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
 function fixture() {
@@ -28,7 +31,8 @@ for (const [id, command] of [
   const context = { commandCwd: id === 'A4' ? fixture() : '/w', commandText: command,
     fullAccessOrigin: 'owner' as const, ownerStarted: true, outsideRead: null };
   expect(noLimitsProtectedWrite(command, context)).toMatchObject({ rule: 'protected-path' });
-  expect(autoVerdict({ autoApprove: true, fullAccess: true }, 'Bash', command, context).approve).toBeNull();
+  // OVERREACH #6: the owner's own Full access turn runs a protected-path write, as No limits does
+  expect(autoVerdict({ autoApprove: true, fullAccess: true }, 'Bash', command, context).approve).toBeTruthy();
 });
 for (const command of [
   'tar -xf /tmp/a.tar -C "$dest"', 'unzip /tmp/a.zip -d "$dest"',
@@ -71,9 +75,12 @@ it('S5 an implicit unknown extraction root is not a global producer dependency',
 
 for (const protectedTail of [true, false]) it(`S5 member climbs retain the physical extraction root, protected=${protectedTail}`, () => {
   const cwd = fixture(); mkdirSync(join(cwd, 'a/b'), { recursive: true }); mkdirSync(join(cwd, 'physical'));
-  // The scratch root may be nested below /work; three climbs must still reach /etc.
-  symlinkSync('/tmp', join(cwd, 'a/b/root'));
-  const command = `tar -xPf /tmp/a.tar -C ${cwd}/a/b/root ../../../${protectedTail ? 'etc' : 'ordinary'}/hosts`;
+  // The scratch root may be nested below /work; three climbs must still reach /etc. On a Mac /private/tmp itself counts as a system
+  // folder, so the root there is an ordinary folder in it, also three climbs deep.
+  const root = process.platform === 'darwin' ? mkdtempSync('/tmp/murage-s5-') : '/tmp';
+  if (root !== '/tmp') roots.push(root);
+  symlinkSync(root, join(cwd, 'a/b/root'));
+  const command = `tar -xPf /tmp/a.tar -C ${cwd}/a/b/root ../../../${protectedTail ? 'etc' : ordinary}/hosts`;
   const result = inspectOwnerOperation({ kind: 'exec', dialect: 'sh', text: command, cwd, cwdInvalid: false });
   expect(result.decisions.length > 0).toBe(protectedTail);
   expect(!!noLimitsProtectedWrite(command, { commandCwd: cwd })).toBe(protectedTail);
@@ -85,7 +92,7 @@ it('S5 relative unzip roots are known when cwd is known', () => {
 
 for (const protectedTail of [true, false]) it(`S5 member climbs retain links inside the member path, protected=${protectedTail}`, () => {
   const cwd = fixture(); symlinkSync('/tmp', join(cwd, 'jump'));
-  const command = `tar -xPf /tmp/a.tar -C ${cwd} jump/../${protectedTail ? 'etc' : 'ordinary'}/hosts`;
+  const command = `tar -xPf /tmp/a.tar -C ${cwd} jump/../${protectedTail ? 'etc' : ordinary}/hosts`;
   expect(inspectOwnerOperation({ kind: 'exec', dialect: 'sh', text: command, cwd, cwdInvalid: false }).decisions.length > 0).toBe(protectedTail);
   expect(!!noLimitsProtectedWrite(command, { commandCwd: cwd })).toBe(protectedTail);
 });
@@ -97,7 +104,7 @@ it('S5 member climbs do not hide exhausted links', () => {
 });
 
 it('S5 legacy fallback normalizes a member climb out of a protected prefix', () => {
-  const command = 'tar -xPf /tmp/a.tar /etc/../ordinary/notes';
+  const command = `tar -xPf /tmp/a.tar /etc/../${ordinary}/notes`;
   expect(inspectOwnerOperation({ kind: 'exec', dialect: 'sh', text: command, cwd: '/w', cwdInvalid: false }).decisions).toEqual([]);
   expect(noLimitsProtectedWrite(command, { commandCwd: '/w' })).toBeNull();
 });

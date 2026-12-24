@@ -10,7 +10,11 @@ import {writeFileSync as countedWrite} from "../counted-fs.ts";
 import {ioMeterSnapshot} from "../io-meter.ts";
 const root=process.argv[2];
 if(process.argv[3]==="file-log"){
- const usage=process.resourceUsage.bind(process);process.resourceUsage=()=>({...usage(),fsWrite:0});
+ // The OS block count stops here (a platform whose count does not move), so only the meter can count what follows. The preload already
+ // sent a receipt with the real count, and a lower count is never the same process, so it stays at that count rather than dropping to 0;
+ // counted writes then pass it, so the final receipt is the meter's (the census line has to be counted to reach the asserted total).
+ const usage=process.resourceUsage.bind(process),frozen=usage().fsWrite;process.resourceUsage=()=>({...usage(),fsWrite:frozen});
+ writeFileSync(join(root,"floor"),Buffer.alloc(frozen*512+1));
 }
 writeFileSync(join(root,"raw"),"12345");appendFileSync(join(root,"raw"),"123");
 const fd=openSync(join(root,"descriptor"),"w");try{writeSync(fd,Buffer.from("1234"));}finally{closeSync(fd);}

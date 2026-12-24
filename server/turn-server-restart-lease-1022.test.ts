@@ -6,9 +6,9 @@
 // PROCESS closes is NOT kept for the next start: it gets the close line once, its send ends and the next server never runs it.
 // This is the lease-terminal twin of LATE-HOLD / LATE-START in turn-server-restart-1022.test.ts (there the refusal is decided by the engine's
 // terminal fold; here by the ledger lease's own terminal, an ACP engine with its memory MCP catalogs, the c11 fixture).
-// Real server process, real HTTP send route, a real roster-independent audience change (PATCH individual) that makes the memory fence refuse the
-// engine's first write, a real SIGTERM the server sends itself the moment holdForRebuild kept the run (every hook calls the real method) and a
-// real second start on the same data folder. The hold site is proven by the server's own log line.
+// The booted server loses the mounted ACP child's release response before the
+// first prompt. Both restart timings use SIGTERM and reopen the same data folder.
+// The server log identifies the hold site.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -62,6 +62,24 @@ describe.skipIf(process.platform === "win32")("an owner turn held at the lease t
       await import(${JSON.stringify(new URL("./testing/recall-ready-preload.mjs", import.meta.url).href)});
       const fs=await import('node:fs'), path=await import('node:path');
       const dir=process.env.MURAGE_DATA_DIR;
+      const { registerHooks } = await import('node:module');
+      const releaseGate = path.join(dir,'${INSTANCE}-release-thread');
+      // Lose one authenticated exchange after the release door attaches its close listener.
+      globalThis.dropFixtureLeaseRelease = (threadId, response) => {
+        if (!fs.existsSync(releaseGate) || fs.readFileSync(releaseGate,'utf8') !== threadId) return false;
+        fs.rmSync(releaseGate,{force:true});
+        fs.writeFileSync(releaseGate + '.lost', threadId);
+        response.destroy();
+        return true;
+      };
+      registerHooks({load(url, context, next) {
+        const out = next(url,context);
+        if (!url.endsWith('/server/turn-release-door.ts')) return out;
+        const source = String(out.source);
+        const anchor = 'const envelope = authority.verdict(claim, body);';
+        if (source.split(anchor).length !== 2) throw new Error('Release response anchor changed');
+        return {...out, source: source.replace(anchor,'if (globalThis.dropFixtureLeaseRelease(claim.threadId, res)) return; ' + anchor)};
+      }});
       const arm=name=>{const f=path.join(dir,'${INSTANCE}-arm-'+name);if(!fs.existsSync(f))return false;fs.rmSync(f,{force:true});return true;};
       const runs=await import(${JSON.stringify(pathToFileURL(join(dir, "independent-thread-runs.ts")).href)});
       const {Store}=await import(${JSON.stringify(pathToFileURL(join(dir, "store.ts")).href)});
@@ -98,8 +116,7 @@ describe.skipIf(process.platform === "win32")("an owner turn held at the lease t
   }, 180_000);
   afterAll(async () => { await fixture?.close(); });
 
-  /** The owner's send reaches an engine that accepts a provider turn; before its first write the audience changes (the memory fence refuses that write at the
-   * lease terminal, proven unwritten), the held turn meets a real SIGTERM at `moment`, and the next server starts on the same folder. */
+  /** The owner's mounted turn has a lease but the first prompt is still unwritten when its release connection closes. */
   const refusedAtLeaseAsServerCloses = async (name: string, moment: "lease-hold" | "lease-start") => {
     rmSync(join(fixture.info.dataDir, "native/opencode-tool-limits.json"), { force: true });
     await new ToolLimitStore(join(fixture.info.dataDir, "native/opencode-tool-limits.json")).learn("a".repeat(64), 40, "opencode/mock");
@@ -112,11 +129,12 @@ describe.skipIf(process.platform === "win32")("an owner turn held at the lease t
     writeFileSync(file(`arm-${moment}`), "");
     const sent = await raw("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: QUESTION });
     await expect.poll(() => existsSync(file(`${gate}.waiting`)), { timeout: 20_000 }).toBe(true);
-    // the audience change that makes the memory fence refuse the engine's first write (the bot has no other past, so it is the bot's own role)
-    await api("PATCH", `/api/bots/${bot.id}`, { individual: true });
+    rmSync(file("release-thread.lost"), { force: true });
+    writeFileSync(file("release-thread"), bot.threadId);
     writeFileSync(file(gate), "");
     for (let waited = 0; waited < 30_000 && !exited(closing); waited += 50) await sleep(50);
     const closeLog = existsSync(closingLog) ? readFileSync(closingLog, "utf8") : "";
+    const releaseLost = existsSync(file("release-thread.lost")) && readFileSync(file("release-thread.lost"), "utf8") === bot.threadId;
     const promptsBeforeRestart = prompts() - promptsAtStart;
     await fixture.restart();
     await login();
@@ -127,6 +145,7 @@ describe.skipIf(process.platform === "win32")("an owner turn held at the lease t
     const rows = after.slice(from < 0 ? 0 : from).filter(message => message.role === "bot" && message.kind === "activity");
     return {
       exited: exited(closing), closedAtThisThread: existsSync(file("closed-at")) && readFileSync(file("closed-at"), "utf8") === bot.threadId,
+      releaseLost,
       siteLines: ["late-lease", "late-fold", "setup"].filter(site => closeLog.includes(SITE_LOG(site, bot.threadId))),
       sendAnswer: sent.status,
       ownerLines: after.filter(message => message.role === "user" && message.text === QUESTION).length,
@@ -144,6 +163,7 @@ describe.skipIf(process.platform === "win32")("an owner turn held at the lease t
     expect(late.sendStatuses, "its send row is neither waiting nor started").toEqual([]);
     expect({ keptAt: late.keptAt, promptsAfterRestart: late.promptsAfterRestart, answers: late.answers }, "never run again").toEqual({ keptAt: "none", promptsAfterRestart: 0, answers: 0 });
     expect({ exited: late.exited, closedAtThisThread: late.closedAtThisThread, sendAnswer: late.sendAnswer, ownerLines: late.ownerLines, promptsBeforeRestart: late.promptsBeforeRestart }).toEqual({ exited: true, closedAtThisThread: true, sendAnswer: 202, ownerLines: 1, promptsBeforeRestart: 0 });
+    expect(late.releaseLost).toBe(true);
     expect(late.siteLines, "the hold site this cell went through (the lease terminal), asserted last: the behaviour above is what the cell guards").toEqual(["late-lease"]);
   };
   it("LEASE-HOLD: a turn refused at its lease terminal and held for its rebuild when the close begins gets the close line once, is not kept and never runs again", async () => {

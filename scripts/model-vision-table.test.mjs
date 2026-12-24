@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { REPO_ROOT, SNAPSHOT_FILE, VISION_TABLE_FILE, buildVisionTable, renderVisionTable, visionKey } from "./build-model-metadata.mjs";
+import { KNOWN_MODELS_FILE, REPO_ROOT, SNAPSHOT_FILE, VISION_TABLE_FILE, buildKnownModels, buildVisionTable, renderKnownModels, renderVisionTable, visionKey } from "./build-model-metadata.mjs";
 
 describe("the server's vision table", () => {
   const snapshot = JSON.parse(readFileSync(join(REPO_ROOT, SNAPSHOT_FILE), "utf8"));
@@ -37,5 +37,18 @@ describe("the server's vision table", () => {
     const table = JSON.parse(expected);
     expect(table.textOnly).toContain("deepseek-v4-pro");
     expect(table.vision.some((id) => id.startsWith("claude-"))).toBe(true);
+  });
+});
+
+// H109 / MC63: shared/known-models.json is the app's own model list, the only names a model label may show.
+describe("the known model list", () => {
+  const snapshot = JSON.parse(readFileSync(join(REPO_ROOT, SNAPSHOT_FILE), "utf8"));
+
+  it("is exactly what the snapshot renders", () => {
+    expect(readFileSync(join(REPO_ROOT, KNOWN_MODELS_FILE), "utf8")).toBe(renderKnownModels(buildKnownModels(snapshot)));
+  });
+
+  it("holds every listed id once, keyed like the vision table, and nothing else", () => {
+    expect(buildKnownModels({ digest: "d", providers: { a: { models: { "x/One": {}, two: {} } }, b: { models: { one: {} } } } })).toEqual({ source: "d", ids: ["one", "two"] });
   });
 });

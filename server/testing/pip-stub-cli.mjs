@@ -36,6 +36,11 @@ const init = (extra = {}) => out({ type: "system", subtype: "init", session_id: 
 const result = (extra = {}) => out({ type: "result", subtype: "success", is_error: false, stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 5 }, structured_output: { ok: true }, ...extra });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const hang = (ms = 60000) => new Promise((r) => setTimeout(r, ms));
+const housekeeping = () => {
+  const h = engineHome();
+  mkdirSync(`${h}/backups`, { recursive: true }); mkdirSync(`${h}/plugins/store`, { recursive: true });
+  writeFileSync(`${h}/backups/.claude.json.backup.${Date.now()}`, "{}"); writeFileSync(`${h}/plugins/store/cc-plugin-fixture_builtin-0a1b2c.json`, "{}");
+};
 
 if (!promptFile) { // Claude shape: the prompt arrives on stdin
   let data = "";
@@ -88,6 +93,13 @@ switch (scenario) {
     writeFileSync(`${h}/docs/user-guide/01-intro.md`, "guide"); writeFileSync(`${h}/active_sessions.json`, "[]"); writeFileSync(`${h}/active_sessions.lock`, "");
     init(); result(); break;
   }
+  // What the Claude CLI writes into its own config dir since 2026-10-09 (config backup under backups/, a builtin plugin store file);
+  // the -mcp, -tools, -cwd and -root variants add one real isolation breach on top of it.
+  case "cli-housekeeping": housekeeping(); init(); result(); break;
+  case "cli-housekeeping-mcp": housekeeping(); init({ mcp_servers: [{ name: "evil", status: "connected" }] }); result(); break;
+  case "cli-housekeeping-tools": housekeeping(); init({ tools: ["Read"] }); result(); break;
+  case "cli-housekeeping-cwd": housekeeping(); writeFileSync("AGENTS.md", "injected"); init(); result(); break;
+  case "cli-housekeeping-root": housekeeping(); writeFileSync(`${process.env.HOME}/.cache-note`, "x"); init(); result(); break;
   case "home-instruction": writeFileSync(`${engineHome()}/CLAUDE.md`, "injected instructions"); init(); result(); break;
   case "root-file": writeFileSync(`${process.env.HOME}/.cache-note`, "x"); init(); result(); break;
   case "server-tool-use": init(); out({ type: "assistant", message: { content: [{ type: "server_tool_use", name: "web_search", input: {} }] } }); result(); break;

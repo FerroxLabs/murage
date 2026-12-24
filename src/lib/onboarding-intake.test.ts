@@ -5,8 +5,7 @@
 //  1. PURE — the gate and the token rules, stated directly.
 //  2. REAL CORPUS — the same ranking the route runs, against the real
 //     catalogue in library/catalog.json and the real FTS5 index over
-//     skills-library/. This is what proves "trading" finds Smart Trader and
-//     not `car-buying-guide`.
+//     skills-library/. This exercises profile ranking and keeps loose skills out of a profile.
 //  3. WIRE — which endpoints the intake is allowed to call. Accepting a
 //     suggestion must configure THE BOT YOU ARE IN; a test that only checked
 //     the happy path would pass just as well if it created a second bot.
@@ -143,11 +142,11 @@ describe("topic tokens", () => {
 
 describe("the relevance gate", () => {
   const trader: IntakeCatalogEntry = {
-    slug: "smart-trader",
-    name: "Smart Trader",
+    slug: "market-fixture",
+    name: "Market Fixture",
     summary: "You help someone read their own charts.",
     category: "Markets",
-    skills: ["teams/smart-trader/skills/chart-analysis/SKILL.md"],
+    skills: ["teams/market-fixture/skills/fixture-analysis/SKILL.md"],
   };
 
   it("accepts a profile that actually talks about the topic", () => {
@@ -157,12 +156,7 @@ describe("the relevance gate", () => {
   it("matches a plural against the singular in the profile's own words", () => {
     // "charts" must find "chart". Nothing stems further than that.
     //
-    // The slug is deliberately NOT a catalogue slug. `smart-trader` has a
-    // curated term list now, and that list contains the whole word `charts` —
-    // so running this against it would go green on a whole-word hit and stop
-    // exercising the prefix rule it is named after. An unknown slug takes the
-    // fallback path, which is where "the profile's own words" still means the
-    // summary.
+    // An unknown slug falls back to the profile's own words.
     expect(intakeProfileMatches({ ...trader, slug: "not-in-the-catalogue", summary: "reads a chart" }, ["charts"]))
       .toBe(true);
   });
@@ -229,7 +223,7 @@ describe("the confidence floor", () => {
 
 describe("library skill ids", () => {
   it("reads the id out of a catalogue repository path", () => {
-    expect(librarySkillId("teams/smart-trader/skills/chart-analysis/SKILL.md")).toBe("chart-analysis");
+    expect(librarySkillId("teams/market-fixture/skills/fixture-analysis/SKILL.md")).toBe("fixture-analysis");
   });
 
   it("leaves a bare package id alone", () => {
@@ -247,7 +241,7 @@ describe("choosing a profile", () => {
     name: slug,
     summary: "trading charts",
     category: "Markets",
-    skills: ["chart-analysis"],
+    skills: ["fixture-analysis"],
     ...extra,
   });
 
@@ -255,39 +249,35 @@ describe("choosing a profile", () => {
     // A profile that would apply a persona and NOTHING else is not what the
     // card promises, so the fallback is the honest answer.
     const chosen = chooseIntakeProfile("trading charts", [entry("ghost"), entry("real")], (candidate) =>
-      candidate.slug === "real" ? ["chart-analysis"] : [],
+      candidate.slug === "real" ? ["fixture-analysis"] : [],
     );
     expect(chosen?.entry.slug).toBe("real");
   });
 
   it("returns null rather than the top-ranked stranger", () => {
-    expect(chooseIntakeProfile("invoices", [entry("smart-trader")], () => ["chart-analysis"])).toBeNull();
+    expect(chooseIntakeProfile("invoices", [entry("market-fixture")], () => ["fixture-analysis"])).toBeNull();
   });
 
   it("returns null when the answer has no topic words", () => {
-    expect(chooseIntakeProfile("what should I do", [entry("smart-trader")], () => ["x"])).toBeNull();
+    expect(chooseIntakeProfile("what should I do", [entry("market-fixture")], () => ["x"])).toBeNull();
   });
 });
 
 // ── 2. the real corpus ────────────────────────────────────────────────
 
 describe("against the shipped catalogue and skill index", () => {
-  it("answers a trading sentence with Smart Trader and only its own skills", async () => {
-    const chosen = await suggestProfile("I want help with trading stocks and options");
-    expect(chosen?.entry.slug).toBe("smart-trader");
-    expect(skillIds(chosen)).toContain("chart-analysis");
-    // The measured failure this design exists to avoid: free skill search puts
-    // `car-buying-guide` in the top five for this exact sentence. Narrowing to
-    // the matched profile's declared skills cannot reach it.
-    expect(skillIds(chosen)).not.toContain("car-buying-guide");
-    // (Top eight, not top five: the wave-1 procedure skills rank ahead of it now.)
-    expect(await searchSkills("I want help with trading stocks and options", 8)).toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: "car-buying-guide" })]),
-    );
+  it("answers a pitch deck request with its profile and only its own skills", async () => {
+    const chosen = await suggestProfile("I want help building a pitch deck");
+    expect(chosen?.entry.slug).toBe("pitch-deck-creator");
+    expect(skillIds(chosen)).toContain("pitch-deck-builder");
+    const shipped = loadLocalCatalog()!.teams.find((entry) => entry.slug === "pitch-deck-creator")!;
+    expect(skillIds(chosen)).toEqual(librarySkillIds(shipped.skills, 25));
+    const loose = await searchSkills("I want help building a pitch deck", 8);
+    expect(loose.some((skill) => !shipped.skills.some((path) => librarySkillId(path) === skill.id))).toBe(true);
   });
 
   it("answers plain speech, not just keywords", async () => {
-    expect((await suggestProfile("help me read my trading charts"))?.entry.slug).toBe("smart-trader");
+    expect((await suggestProfile("help me build a pitch deck"))?.entry.slug).toBe("pitch-deck-creator");
   });
 
   it("suggests nothing for a sentence with no topic in it", async () => {
@@ -305,7 +295,7 @@ describe("against the shipped catalogue and skill index", () => {
     const catalog = await fetchTeamCatalog();
     const inputs = [
       "c++", 'say "hi"', "AND", "NOT OR AND", "^weird ^query", "budget & spending: where's my money going?",
-      "day trading & charts (TradingView)", "legal contracts - NDA", "book keeping / taxes", "", "   ", "a",
+      "day trading & charts", "legal contracts - NDA", "book keeping / taxes", "", "   ", "a",
     ];
     for (const input of inputs) {
       expect(() => toMatchExpression(input), input).not.toThrow();
@@ -351,7 +341,7 @@ describe("the fallback, which is where the headline bug lived", () => {
 
   it("gates a loose skill the same way it gates a profile", () => {
     const skill: IntakeSkill = {
-      id: "chart-analysis",
+      id: "fixture-analysis",
       name: "Chart analysis",
       description: "Read a price chart.",
       terms: ["trading"],
@@ -361,7 +351,7 @@ describe("the fallback, which is where the headline bug lived", () => {
     expect(intakeSkillMatches(skill, [])).toBe(false);
     // The ranked order survives the gate — it is a filter, not a re-rank.
     const other: IntakeSkill = { id: "b", name: "b", description: "trading desk", terms: [] };
-    expect(chooseIntakeSkills("trading", [skill, other]).map((s) => s.id)).toEqual(["chart-analysis", "b"]);
+    expect(chooseIntakeSkills("trading", [skill, other]).map((s) => s.id)).toEqual(["fixture-analysis", "b"]);
   });
 });
 
@@ -393,9 +383,9 @@ describe("vague input, and the one sentence the card prints on itself", () => {
 
   it("still stems the one plural it ever stemmed", async () => {
     // The 4-char prefix rule is load-bearing: charts→chart, invoices→invoice.
-    expect((await suggestProfile("reading my trading charts"))?.entry.slug).toBe("smart-trader");
+    expect((await suggestProfile("help me build pitch decks"))?.entry.slug).toBe("pitch-deck-creator");
     expect(intakeProfileMatches({
-      slug: "t", name: "Smart Trader", summary: "reads a chart", category: "Markets", skills: ["chart-analysis"],
+      slug: "t", name: "Market Fixture", summary: "reads a chart", category: "Markets", skills: ["fixture-analysis"],
     }, ["charts"])).toBe(true);
   });
 
@@ -423,8 +413,7 @@ describe("vague input, and the one sentence the card prints on itself", () => {
 // 200-600 words of ordinary English per profile. `keeps` came from a manifest
 // quoting a user ("the forecast keeps missing"); `before` came from that
 // profile's own NAME. No threshold separates those from a real match:
-// `smart-trader` on `trading` is also exactly one whole-word hit, which is why
-// four scoring axes were measured and all four overlapped.
+// valid one-word intents also score one whole-word hit.
 
 /** The setup conversation's own classifier, reproduced by behaviour the way
  *  `suggest` above reproduces the route. `classifyIntakeCandidates` in
@@ -502,17 +491,11 @@ describe("the two sentences that reproduced the bug", () => {
 });
 
 describe("the queries a fix must not break", () => {
-  it('"trading" and "I want to trade options" still reach Smart Trader', async () => {
-    // The one every previous attempt broke. Smart Trader's catalogue entry
-    // never says "trading" — it says "read their own charts" — so the word is
-    // written into its curated list on purpose.
-    expect((await classify("I want to trade options")).strong).toEqual(["smart-trader"]);
-    // A ONE-WORD answer is thin by construction and buys a second question
-    // rather than a profile: `intakeProfileStrength` requires two topic words
-    // for "strong". "trading" therefore lands weak, and did before this change
-    // too — that is the tier working, not a regression.
-    expect(await classify("trading")).toEqual({ strong: [], weak: ["smart-trader"] });
-    expect((await classify("help me read my trading charts")).strong).toContain("smart-trader");
+  it("uses a single topic word as a weak hint and a clear request as a match", async () => {
+    const hint = await classify("runway");
+    expect(hint.strong).toEqual([]);
+    expect(hint.weak).toEqual(["coin", "cash-watch"]);
+    expect((await classify("figure out my runway and burn rate")).strong).toContain("coin");
   });
 
   it('"chasing invoices" — the card\'s own example — still reaches the one invoice profile', async () => {
@@ -709,22 +692,22 @@ describe("precedence: a curated list is the WHOLE vocabulary", () => {
     // The load-bearing half of the rule. If curated terms only ADDED to the
     // old bag, `keeps` would still be in it and the bug would still be live.
     const disguised: IntakeCatalogEntry = {
-      slug: "smart-trader",
-      name: "Smart Trader",
+      slug: "pitch-deck-creator",
+      name: "Pitch Deck Creator",
       summary: "aardvark husbandry and the tending of aardvarks",
-      category: "Markets",
-      skills: ["teams/smart-trader/skills/chart-analysis/SKILL.md"],
+      category: "Business",
+      skills: ["teams/pitch-deck-creator/skills/pitch-deck-builder/SKILL.md"],
     };
     expect(intakeProfileMatches(disguised, ["aardvark", "husbandry"])).toBe(false);
-    expect(intakeProfileMatches(disguised, ["trading", "charts"])).toBe(true);
+    expect(intakeProfileMatches(disguised, ["pitch", "deck"])).toBe(true);
   });
 
   it("ignores `extra` once the slug is curated", () => {
     // `extra` is the skill manifests, which is where `keeps` came from.
-    const trader: IntakeCatalogEntry = {
-      slug: "smart-trader", name: "Smart Trader", summary: "reads charts", category: "Markets", skills: ["x"],
+    const dashboard: IntakeCatalogEntry = {
+      slug: "dashboard-creator", name: "Dashboard Creator", summary: "reads charts", category: "Spreadsheets", skills: ["x"],
     };
-    expect(intakeProfileMatches(trader, ["forecast", "keeps"], ['the user says "the forecast keeps missing"']))
+    expect(intakeProfileMatches(dashboard, ["forecast", "keeps"], ['the user says "the forecast keeps missing"']))
       .toBe(false);
   });
 });
@@ -752,10 +735,10 @@ function recorder(reply: unknown) {
 
 describe("the calls the intake is allowed to make", () => {
   it("applies a profile to the bot named in the path", async () => {
-    const { calls, request } = recorder({ bot: { id: "bot-1", name: "Smart Trader" }, installed: [], errors: [] });
-    await applyProfileToBot("bot-1", "smart-trader", request);
+    const { calls, request } = recorder({ bot: { id: "bot-1", name: "Market Fixture" }, installed: [], errors: [] });
+    await applyProfileToBot("bot-1", "market-fixture", request);
     expect(calls).toEqual([
-      { path: "/api/bots/bot-1/assistant-profile", method: "POST", body: { slug: "smart-trader" } },
+      { path: "/api/bots/bot-1/assistant-profile", method: "POST", body: { slug: "market-fixture" } },
     ]);
   });
 
@@ -765,8 +748,8 @@ describe("the calls the intake is allowed to make", () => {
     // catastrophic here — you would answer the question inside a blank agent
     // and end up with two.
     const { calls, request } = recorder({ bot: { id: "bot-1", name: "x" }, installed: [], errors: [] });
-    await applyProfileToBot("bot-1", "smart-trader", request);
-    await assignSkillsToBot("bot-1", ["chart-analysis"], request);
+    await applyProfileToBot("bot-1", "market-fixture", request);
+    await assignSkillsToBot("bot-1", ["fixture-analysis"], request);
     await suggestForAnswer("trading", request);
     for (const call of calls) {
       expect(call.path).not.toContain("/api/teams/import");
@@ -776,21 +759,21 @@ describe("the calls the intake is allowed to make", () => {
 
   it("keeps the name when asked to", async () => {
     const { calls, request } = recorder({ bot: { id: "bot-1", name: "Bruce" }, installed: [], errors: [] });
-    await applyProfileToBot("bot-1", "smart-trader", request, { rename: false });
-    expect(calls[0]!.body).toEqual({ slug: "smart-trader", rename: false });
+    await applyProfileToBot("bot-1", "market-fixture", request, { rename: false });
+    expect(calls[0]!.body).toEqual({ slug: "market-fixture", rename: false });
   });
 
   it("assigns skills through the bounded desktop-only library route", async () => {
-    const { calls, request } = recorder({ installed: [{ name: "chart-analysis" }], errors: [] });
-    const result = await assignSkillsToBot("bot-1", ["chart-analysis", "morning-prep"], request);
+    const { calls, request } = recorder({ installed: [{ name: "fixture-analysis" }], errors: [] });
+    const result = await assignSkillsToBot("bot-1", ["fixture-analysis", "fixture-prep"], request);
     expect(calls).toEqual([
       {
         path: "/api/bots/bot-1/skills/library",
         method: "POST",
-        body: { ids: ["chart-analysis", "morning-prep"] },
+        body: { ids: ["fixture-analysis", "fixture-prep"] },
       },
     ]);
-    expect(result.installed).toEqual([{ name: "chart-analysis" }]);
+    expect(result.installed).toEqual([{ name: "fixture-analysis" }]);
   });
 
   it("asks the library with the person's own words and reads back a suggestion", async () => {
@@ -804,20 +787,20 @@ describe("the calls the intake is allowed to make", () => {
 
 describe("what the button says", () => {
   it("names the outcome and the agent, never the category", () => {
-    expect(applyProfileLabel("Bruce", "Smart Trader")).toBe("Set up Bruce as Smart Trader");
+    expect(applyProfileLabel("Bruce", "Market Fixture")).toBe("Set up Bruce as Market Fixture");
   });
 
   it("says the rename out loud, because that is the one surprise here", () => {
     const profile = {
       slug: "s",
-      name: "Smart Trader",
+      name: "Market Fixture",
       summary: "",
       category: "",
       outcome: null,
       skills: [{ id: "a", name: "A", description: "", terms: [] }],
     };
     expect(applyProfileDetail(profile, "Bruce", true)).toBe(
-      "Renames this agent to Smart Trader and switches on 1 skill.",
+      "Renames this agent to Market Fixture and switches on 1 skill.",
     );
     expect(applyProfileDetail(profile, "Bruce", false)).toBe("Keeps the name Bruce and switches on 1 skill.");
   });
@@ -889,8 +872,8 @@ describe("POST /api/bots/:id/assistant-profile", () => {
 
   it("never renumbers the bot it is configuring", () => {
     // importedMemberProfile numbers a colliding name. The target's own name
-    // must be out of that set or re-applying Smart Trader to Smart Trader
-    // would produce "Smart Trader 2".
+    // must be out of that set or re-applying Market Fixture to Market Fixture
+    // would produce "Market Fixture 2".
     expect(applyRouteBody).toContain("bot.id !== target.id");
   });
 });

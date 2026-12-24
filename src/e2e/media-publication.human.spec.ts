@@ -28,7 +28,7 @@ import { test, expect, type Page } from "./page-error-guard";
 import { createServer, type ViteDevServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "./scoped-tailwind";
-import { spawn, type ChildProcess } from "node:child_process";
+import { enableAgentsMailbox, heldAgents } from "./held-agents.ts";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -41,11 +41,10 @@ import { openSidebarPlace } from "./sidebar-nav";
 import { withTurnSecrets } from "../../server/testing/fixture-dump.ts";
 
 interface Fixture {
-  info: { url: string; dataDir: string; logPath: string }; fixtureDumpPath: string; child: ChildProcess;
+  info: { url: string; dataDir: string; logPath: string }; fixtureDumpPath: string;
   restart(): Promise<void>; close(): Promise<void>;
 }
 type Launcher = (environment: NodeJS.ProcessEnv, signal?: AbortSignal, options?: { instrumentationSource?: string }) => Promise<Fixture>;
-interface Mount { command: string; args: string[]; env: Record<string, string> }
 interface Bot { id: string; threadId: string; name: string }
 interface Receipt { calls: number; url: string; model: string }
 
@@ -70,11 +69,10 @@ const NARRATION = wav(2, 440), NARRATION_SHA = sha256(NARRATION);
 
 test.describe.configure({ mode: "serial" });
 
-let fixture: Fixture, vite: ViteDevServer, origin: string, headers: Record<string, string>, serverEnv: NodeJS.ProcessEnv;
+let fixture: Fixture, vite: ViteDevServer, origin: string, headers: Record<string, string>;
 /** The harness data directory as the server itself resolves it (realpath). */
 let dataRoot: string;
 let imageBot: Bot, otherBot: Bot, echoBot: Bot;
-const proxies: ChildProcess[] = [];
 /** What the first test established; the later tests build on it. */
 let first: { referenceId: string; artifactId: string };
 
@@ -144,23 +142,20 @@ async function retryAfterRevocation(what: string, attempt: number): Promise<void
   await new Promise(resolve => setTimeout(resolve, TURN_RETRY_PAUSE_MS));
 }
 
-/** Holds a real fake-provider turn open and returns the agents MCP mount the
- * driver wrote for it, with this turn's own bearer. The dump is written once
- * per CLI process, so it is removed first and read back when it names this
- * bot with a fresh token. */
-async function holdTurn(bot: Bot, previousToken?: string, text = "__fixture_hold_authority__", readyMs = 15_000, attempt = 1): Promise<Mount> {
+/** Address the held turn only after its dump proves the bot and turn identity. */
+async function holdTurn(bot: Bot, previousToken?: string, text = "__fixture_hold_authority__", readyMs = 15_000, attempt = 1): Promise<ReturnType<typeof heldAgents>> {
   await expect.poll(() => busy(bot), { timeout: 10_000 }).toBe(false);
   rmSync(fixture.fixtureDumpPath, { force: true });
   const started = await request(`/api/bots/${bot.id}/messages`, "POST", { text });
   expect(started.status).toBe(202);
-  let mount: Mount | undefined, seen = "no dump yet";
+  let seen = "no dump yet";
   const deadline = Date.now() + readyMs;
-  while (!mount) {
+  for (;;) {
     try {
       const dump = withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")));
-      const candidate = dump.mcpConfig?.mcpServers?.agents as Mount | undefined;
+      const candidate = dump.mcpConfig?.mcpServers?.agents;
       seen = `dump pid ${dump.pid}, mount for ${candidate?.env?.MURAGE_BOT_ID ?? "nobody"}, mcpConfig ${dump.mcpConfig ? "present" : "absent"}`;
-      if (candidate?.env?.MURAGE_COMMS_TOKEN && candidate.env.MURAGE_BOT_ID === bot.id && candidate.env.MURAGE_COMMS_TOKEN !== previousToken) { mount = candidate; break; }
+      if (candidate?.env?.MURAGE_COMMS_TOKEN && candidate.env.MURAGE_BOT_ID === bot.id && candidate.env.MURAGE_COMMS_TOKEN !== previousToken) return heldAgents(fixture.info.dataDir, dump.pid, 30_000);
     } catch { /* not written yet */ }
     if (await turnRevokedBeforeEngine(bot)) {
       await retryAfterRevocation(`${bot.name}'s held turn`, attempt);
@@ -172,58 +167,12 @@ async function holdTurn(bot: Bot, previousToken?: string, text = "__fixture_hold
     }
     await new Promise(resolve => setTimeout(resolve, 100));
   }
-  return mount;
 }
 async function endTurn(bot: Bot) {
   await api(`/api/bots/${bot.id}/interrupt`, "POST");
   await expect.poll(() => busy(bot), { timeout: 10_000 }).toBe(false);
 }
 
-async function stop(child?: ChildProcess) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
-  const closed = new Promise<void>(resolve => child.once("close", () => resolve()));
-  child.kill("SIGTERM");
-  const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-  try { await closed; } finally { clearTimeout(timer); }
-}
-
-/** The real mounted MCP proxy, exactly as the driver would start it. */
-function connect(mount: Mount) {
-  const proxy = spawn(mount.command, mount.args, { env: { ...serverEnv, ...mount.env }, stdio: ["pipe", "pipe", "pipe"] });
-  proxies.push(proxy);
-  const replies = new Map<number, any>(); let buffered = "", stderr = "";
-  proxy.stdout!.on("data", chunk => {
-    buffered += String(chunk);
-    for (;;) {
-      const end = buffered.indexOf("\n"); if (end < 0) break;
-      const line = buffered.slice(0, end); buffered = buffered.slice(end + 1);
-      try { const value = JSON.parse(line); if (typeof value.id === "number") replies.set(value.id, value); } catch {}
-    }
-  });
-  proxy.stderr!.on("data", chunk => { stderr += String(chunk); });
-  let next = 1;
-  const rpc = async (method: string, params: Record<string, unknown>) => {
-    const id = next++;
-    proxy.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
-    await expect.poll(() => replies.has(id), { timeout: 20_000, message: `MCP ${method} #${id} answered (stderr: ${stderr.slice(-400)})` }).toBe(true);
-    return replies.get(id);
-  };
-  /** Sends a tool call and returns its pending result, so an approval can be answered meanwhile. */
-  const call = (name: string, args: Record<string, unknown>) => {
-    const id = next++;
-    proxy.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) + "\n");
-    return (async () => {
-      await expect.poll(() => replies.has(id), { timeout: 30_000, message: `MCP ${name} #${id} answered (stderr: ${stderr.slice(-400)})` }).toBe(true);
-      return replies.get(id).result as { isError?: boolean; content: Array<{ text: string }> };
-    })();
-  };
-  return { proxy, rpc, call, close: () => stop(proxy) };
-}
-async function session(mount: Mount) {
-  const client = connect(mount);
-  await client.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "media-publication-fixture", version: "1" } });
-  return client;
-}
 async function approveNext(bot: Bot, title: string) {
   let card: any;
   await expect.poll(async () => { card = (await messagesOf(bot)).find(message => message.card?.tool === "generate_image" && !message.card.answered); return Boolean(card); }, { timeout: 15_000 }).toBe(true);
@@ -261,27 +210,21 @@ test.beforeAll(async () => {
   // Fixture-owned observation and transport only, inside the launched child:
   // the server suite's image provider fixture (receipt per call, no
   // pass-through), a finish gate for held turns, one extra instance whose
-  // fake CLI echoes the prompt after a gate, and the child's environment so
-  // the MCP proxy can be started the way the driver starts it.
+  // fake CLI echoes the prompt after a gate, and the fake engine’s tool mailbox.
   const preload = pathToFileURL(join(ROOT, "server", "testing", "search-fetch-preload.mjs")).href;
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: [
-    "import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';",
-    "import {join} from 'node:path';",
+    enableAgentsMailbox("config.instances.echo = { driver: 'claudeAgent', displayName: 'Echo fixture', environment: { FAKE_CLAUDE_MODE: 'slow', FAKE_CLAUDE_REPLY_GATE: join(dataDir, 'echo-gate'), FAKE_CLAUDE_DUMP_EACH_TURN: '1' }, config: { cli: config.instances.verification.config.cli } };"),
+    "import {mkdirSync} from 'node:fs';",
     `await import(${JSON.stringify(preload)});`,
-    "const dataDir = process.env.MURAGE_DATA_DIR;",
     "const gateDir = join(dataDir, 'finish-fake'); mkdirSync(gateDir, {recursive: true});",
     "process.env.FAKE_CLAUDE_FINISH_GATE_DIR = gateDir;",
-    "const configPath = join(dataDir, 'config.json'); const config = JSON.parse(readFileSync(configPath, 'utf8'));",
-    "config.instances.echo = { driver: 'claudeAgent', displayName: 'Echo fixture', environment: { FAKE_CLAUDE_MODE: 'slow', FAKE_CLAUDE_REPLY_GATE: join(dataDir, 'echo-gate'), FAKE_CLAUDE_DUMP_EACH_TURN: '1' }, config: { cli: config.instances.verification.config.cli } };",
-    "writeFileSync(configPath, JSON.stringify(config, null, 2));",
-    "writeFileSync(join(dataDir, 'media-publication-environment.json'), JSON.stringify(process.env), {mode: 0o600});",
   ].join("\n") });
   try {
     await ownerProof();
     dataRoot = realpathSync.native(fixture.info.dataDir);
-    serverEnv = JSON.parse(readFileSync(join(fixture.info.dataDir, "media-publication-environment.json"), "utf8"));
     otherBot = (await api("/api/bots", "POST", { name: "Unrelated media bot", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
     imageBot = (await api("/api/bots", "POST", { name: "Media publication bot", modelSelection: { instanceId: "verification", model: "sonnet" } })).bot;
+    await api(`/api/bots/${imageBot.id}`, "PATCH", { imageApproval: "ask", autoReview: "off", autoApprove: false });
     echoBot = (await api("/api/bots", "POST", { name: "Media narration bot", modelSelection: { instanceId: "echo", model: "sonnet" } })).bot;
     // The fixture image key; the fixture origin accepts only it (exact-origin proof).
     expect((await request("/api/config?secretStorage=external", "PATCH", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
@@ -295,19 +238,15 @@ test.beforeAll(async () => {
   } catch (error) { await vite?.close(); await fixture.close(); throw error; }
 });
 test.afterAll(async () => {
-  try { await vite?.close(); } finally {
-    for (const proxy of proxies) await stop(proxy);
-    await fixture?.close();
-  }
+  try { await vite?.close(); } finally { await fixture?.close(); }
 });
 
 test("one approved generation is one attachment, one receipt and one saved version, and every way of reaching it names the same bytes", async ({ page }, testInfo) => {
   // The first CLI launch of a fresh harness also warms its indexes; on a
   // loaded machine that is the slowest step of the whole run.
-  const mount = await holdTurn(imageBot, undefined, undefined, 30_000);
-  const client = await session(mount);
+  const call = await holdTurn(imageBot, undefined, undefined, 30_000);
   expect(existsSync(join(fixture.info.dataDir, "image-fixture-calls.json"))).toBe(false);
-  const pending = client.call("generate_image", { request_id: "joined-one", prompt: "Synthetic joined fixture", connection_id: "openai", model: "gpt-image-2" });
+  const pending = call("generate_image", { request_id: "joined-one", prompt: "Synthetic joined fixture", connection_id: "openai", model: "gpt-image-2" });
   await approveNext(imageBot, "Approve image generation");
   const result = await pending;
   expect(result.isError, result.content?.[0]?.text).not.toBe(true);
@@ -370,7 +309,7 @@ test("one approved generation is one attachment, one receipt and one saved versi
 
   // Reference: the MCP resolver and the desktop route both pin the same bytes
   // by attachment id and by saved version, with no further provider call.
-  const references = await client.call("resolve_image_reference", { sources: [{ attachment_id: referenceId }, { artifact_id: artifactId, sha256: FIXTURE_SHA }] });
+  const references = await call("resolve_image_reference", { sources: [{ attachment_id: referenceId }, { artifact_id: artifactId, sha256: FIXTURE_SHA }] });
   expect(references.isError, references.content?.[0]?.text).not.toBe(true);
   const prepared = JSON.parse(references.content[0].text).references as Array<{ id: string; sha256: string; source: string }>;
   expect(prepared.map(item => item.sha256)).toEqual([FIXTURE_SHA, FIXTURE_SHA]);
@@ -381,7 +320,6 @@ test("one approved generation is one attachment, one receipt and one saved versi
   expect(useAsReference.attachment.path).toBe(attachmentPath);
   expect(JSON.parse(imageReceipt()).calls).toBe(1);
   expect(pngsOnDisk(attachmentsDir())).toEqual([referenceId]);
-  await client.close();
   await endTurn(imageBot);
   first = { referenceId, artifactId };
 
@@ -444,14 +382,13 @@ test("one approved generation is one attachment, one receipt and one saved versi
 });
 
 test("a received image whose attachment cannot be written is retained, shown as unpublished, and finished after a restart with zero provider calls", async ({ page }, testInfo) => {
-  const mount = await holdTurn(imageBot);
-  const client = await session(mount);
+  const call = await holdTurn(imageBot);
   // The conversation attachment step fails at the filesystem: the directory
   // stops accepting new files, after the provider has already answered.
   chmodSync(attachmentsDir(), 0o500);
   let refused: { isError?: boolean; content: Array<{ text: string }> };
   try {
-    const pending = client.call("generate_image", { request_id: "joined-two", prompt: "Synthetic joined fixture, second", connection_id: "openai", model: "gpt-image-2" });
+    const pending = call("generate_image", { request_id: "joined-two", prompt: "Synthetic joined fixture, second", connection_id: "openai", model: "gpt-image-2" });
     await approveNext(imageBot, "Approve image generation");
     refused = await pending;
   } finally { chmodSync(attachmentsDir(), 0o700); }
@@ -474,7 +411,6 @@ test("a received image whose attachment cannot be written is retained, shown as 
   expect(pngsOnDisk(attachmentsDir())).toEqual([first.referenceId]);
   expect((await messagesOf(imageBot)).filter(message => message.attachments?.length)).toHaveLength(1);
   expect((await imageArtifactsOf(imageBot)).map(item => item.id)).toEqual([first.artifactId]);
-  await client.close();
   await endTurn(imageBot);
 
   // A real restart of the same harness over the same data: startup finishes
@@ -607,7 +543,7 @@ test("a WAV a bot turn leaves in outputs/ is one saved version and one host card
   const card = page.locator(`[data-artifact-id="${artifactId}"]`);
   await expect(card).toHaveCount(1);
   await expect(card).toContainText("narration.wav");
-  await expect(card).toContainText("Saved copy");
+  await expect(page.locator(`[aria-label="Saved files"] [data-artifact-id="${artifactId}"]`)).toHaveCount(1);
   // INLINE1: the card plays the saved copy in place through its own capability
   // URL — the same bytes, silent until asked — and offers no Preview.
   const cardPlayer = card.getByTestId("media-player-audio");
@@ -618,6 +554,7 @@ test("a WAV a bot turn leaves in outputs/ is one saved version and one host card
   expect(await cardPlayer.evaluate((element: HTMLMediaElement) => element.paused && !element.autoplay)).toBe(true);
   expect(sha256(await bytesOf(cardSrc, false))).toBe(NARRATION_SHA);
   await expect(card.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
+  await card.locator("summary").click();
   expect(await downloadedSha(page, () => card.getByRole("button", { name: "Download", exact: true }).click())).toBe(NARRATION_SHA);
   await page.screenshot({ path: testInfo.outputPath("player-and-saved-copy.png"), fullPage: true });
   // The other bot sees neither the player nor the saved copy.

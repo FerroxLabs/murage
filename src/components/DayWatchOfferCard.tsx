@@ -1,0 +1,41 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { useState } from "react";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { api, type Message } from "@/state/store";
+import { DAY_WATCH_CHOICES } from "../../shared/day-watch-offer";
+
+export function DayWatchOfferCard({ threadId, card }: { threadId: string; card: NonNullable<Message["card"]> }) {
+  const desktop = useDesktopSurface();
+  const [busy, setBusy] = useState(false);
+  const [answered, setAnswered] = useState<string>();
+  const [error, setError] = useState<string>();
+  const answer = card.answered ?? answered;
+
+  async function resolve(choice: keyof typeof DAY_WATCH_CHOICES) {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await api("/api/routines/day-watch", { method: "POST", body: JSON.stringify({ threadId, choice }) });
+      setAnswered(DAY_WATCH_CHOICES[choice]);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "That answer did not go through. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="w-full max-w-[840px] rounded-2xl border border-hairline/50 bg-card p-4" aria-busy={busy}>
+      <div className="text-[15px] font-semibold text-ink">{card.title}</div>
+      {answer && <p className="mt-2 text-[13px] text-ink-secondary">{answer}</p>}
+      {error && <p role="alert" className="mt-2 text-[13px] text-warning">{error}</p>}
+      {!answer && desktop === true && card.options.length === 2 && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" disabled={busy} onClick={() => void resolve("turn-on")} className="min-h-9 rounded-lg bg-accent px-3 text-[13px] font-medium text-white disabled:opacity-60">{card.options[0]}</button>
+          <button type="button" disabled={busy} onClick={() => void resolve("not-now")} className="min-h-9 rounded-lg bg-control px-3 text-[13px] font-medium text-ink disabled:opacity-60">{card.options[1]}</button>
+        </div>
+      )}
+    </div>
+  );
+}

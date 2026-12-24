@@ -14,7 +14,7 @@ import {
   type ImageReferenceSource, type MediaReferenceRequest, type MediaReferenceResponse,
 } from "../../shared/media-assets";
 import { attachmentBasename, type ImageAttachment } from "./composer-attachments";
-import { appendComposerDraftAttachments } from "./drafts";
+import { appendComposerDraftAttachments, draftKey } from "./drafts";
 
 /** A mounted composer that can receive a reference chip. */
 export interface ComposerReferenceTarget { threadId: string; draftId: string; botId?: string }
@@ -92,12 +92,17 @@ export async function addImageReference(
   append: (draftId: string, attachments: ImageAttachment[]) => Promise<boolean> = appendComposerDraftAttachments,
 ): Promise<AddImageReferenceResult> {
   const target = composerReferenceTarget(input.threadId);
+  const at = Date.now();
   if (!target) return { status: "no-conversation" };
+  const key = draftKey(target.draftId);
+  const add = append === appendComposerDraftAttachments
+    ? (items: Parameters<typeof append>[1]) => appendComposerDraftAttachments(key, items, { at })
+    : (items: Parameters<typeof append>[1]) => append(target.draftId, items);
   const botId = input.botId ?? target.botId;
   const body: MediaReferenceRequest = { threadId: target.threadId, ...(botId ? { botId } : {}), source: input.source };
   const response = await request(MEDIA_ROUTES.reference, { method: "POST", body: JSON.stringify(body) }) as MediaReferenceResponse;
   if (!response?.attachment?.path || !response.reference?.id) throw new Error("The image could not be prepared as a reference.");
   const chip = referenceChip(response);
-  if (!(await append(target.draftId, [chip]))) return { status: "not-saved", target };
+  if (!(await add([chip]))) return { status: "not-saved", target };
   return { status: "added", target, chip };
 }

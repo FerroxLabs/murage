@@ -15,6 +15,7 @@ import { denyLookup, memoryLookup } from "./deny-read.ts";
 import { lineageBackfillSlice, lineageCertProgress, resetLineageBackfillForTest } from "./lineage-backfill.ts";
 import { addTurnParents, closeTurnLineage, openTurnLineage } from "./lineage-write.ts";
 import type { LineageReader, LineageRef, MemoryRef } from "./lineage-types.ts";
+import { memoryRefKey } from "./lineage-types.ts";
 import { drainRevokeMarker } from "./memory-revocation.ts";
 import { buildPrompt, promptPart, recordTurnObject, sendFence } from "./prompt-parts.ts";
 import { commitRevoke } from "./revoke-commit.ts";
@@ -46,7 +47,7 @@ beforeEach(() => {
 });
 
 describe("Astra audit P1", () => {
-  it("1. two destination threads whose open turns share a head and a source line both lose their replies when the source is forgotten (the carry key includes the child thread)", () => {
+  it("1. two destination threads whose open turns share a head and a source line keep their replies when the source is forgotten, and the source is withheld (S1)", () => {
     appendMessage("s", owner("so1")); appendMessage("s", msg("s1", { parentId: "so1" }));
     appendMessage("a", owner("ao1")); appendMessage("b", owner("bo1"));
     const ta = openTurnLineage(database(), { threadId: "a", turnId: "ta" }), tb = openTurnLineage(database(), { threadId: "b", turnId: "tb" });
@@ -55,10 +56,19 @@ describe("Astra audit P1", () => {
     addTurnParents(ta, [source]); addTurnParents(tb, [source]);
     appendMessage("a", msg("a1", { parentId: "ao1" })); appendMessage("b", msg("b1", { parentId: "bo1" }));
     closeTurnLineage(ta); closeTurnLineage(tb);
+    inTurn("s", "turn-s2", () => appendMessage("s", msg("s2", { parentId: "so1" })));
+    expect(verdict("s", "s2").state).toBe("shown");
     commitRevoke(database(), { kind: "line", threadId: "s", messageIds: ["s1"], cause: "forget" });
     drain();
-    expect(verdict("a", "a1").state).toBe("withheld");
-    expect(verdict("b", "b1").state).toBe("withheld");
+    // P1: the forgotten line is withheld for the content and the owner reader
+    expect(verdict("s", "s1").state).toBe("withheld");
+    expect(denyLookup(database(), { threadId: "s", lines: [{ messageId: "s1", author: "generated" }] }, OWNER_READER).get("s1")?.state).toBe("withheld");
+    // P1: s1's chat range: a later reply of chat s whose turn began before the forget
+    expect(verdict("s", "s2").state).toBe("withheld");
+    expect(denyLookup(database(), { threadId: "s", lines: [{ messageId: "s2", author: "generated" }] }, OWNER_READER).get("s2")?.state).toBe("withheld");
+    // S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32, MAIN-RULING :19852): replies in other chats linked to s1 only by a carry stay shown
+    expect(verdict("a", "a1").state).toBe("shown");
+    expect(verdict("b", "b1").state).toBe("shown");
   });
 
   it("2. a receipt citing an active record whose evidence source has advanced is withheld after the upgrade, as the frozen judge withholds it", () => {
@@ -84,7 +94,7 @@ describe("Astra audit P1", () => {
     expect(verdict(thread, line.id).state).toBe("withheld");
   });
 
-  it("3. a note a bot wrote from a secret-bearing turn, read by another thread's turn, withholds that thread's reply when the secret is forgotten", () => {
+  it("3. a note tied to a secret-bearing line only by a carry row, read by another thread's turn, stays shown with that reply when the secret is forgotten (S1)", () => {
     const db = database();
     const note: MemoryRef = { kind: "note", id: "n1" };
     appendMessage("A", owner("ao1"));
@@ -92,10 +102,16 @@ describe("Astra audit P1", () => {
     appendMessage("B", owner("bo1"));
     inTurn("B", "turn-b", turn => { deliveredToolText(turn, "the note's words", [{ kind: "memory", ref: note }]); appendMessage("B", msg("b1", { parentId: "bo1" })); });
     expect(verdict("B", "b1").state).toBe("shown");
+    inTurn("A", "turn-a2", () => appendMessage("A", msg("a2", { parentId: "ao1" })));
     commitRevoke(db, { kind: "line", threadId: "A", messageIds: ["a1"], cause: "forget" });
     drain();
-    expect(memoryLookup(db, [note], CONTENT).get("note:n1:0")).toEqual({ state: "withheld", reason: "deny-memory" });
-    expect(verdict("B", "b1").state).toBe("withheld");
+    // P1: the forgotten line is withheld, and chat A's range from it on
+    expect(verdict("A", "a1").state).toBe("withheld");
+    expect(verdict("A", "a2").state).toBe("withheld");
+    // S1 (NOT PROMISED :30-32, MAIN-RULING :19852): the note is tied to a1 only by a carry row (no capture or anchor row), so it and the
+    // reply that read it stay shown
+    expect(memoryLookup(db, [note], CONTENT).get("note:n1:0")?.state).toBe("shown");
+    expect(verdict("B", "b1").state).toBe("shown");
   });
 
   describe("4. a card the owner's forget reached never reaches the working context or the send", () => {
@@ -180,7 +196,7 @@ describe("Astra audit P1", () => {
     expect(verdict("t", "r2").state).toBe("shown");
   });
 
-  it("8. (found by the extended generator) a source the owner forgets still withholds, from the content reader, the outputs of a receipt that cites it and was revoked earlier", () => {
+  it("8. (found by the extended generator) a source the owner forgets is withheld, and the outputs of a receipt that cites it and was revoked earlier stay shown (S1)", () => {
     const db = database();
     appendMessage("S", owner("so1"));
     inTurn("S", "turn-s", () => appendMessage("S", msg("sx", { parentId: "so1" })));
@@ -195,8 +211,11 @@ describe("Astra audit P1", () => {
     expect(verdict("t", "r1").state).toBe("shown");
     commitRevoke(db, { kind: "line", threadId: "S", messageIds: ["sx"], cause: "forget" });
     drain();
+    // P1: the forgotten source line is withheld, and so is the source it is as a memory
     expect(verdict("S", "sx").state).toBe("withheld");
-    expect(verdict("t", "r1").state).toBe("withheld");
+    expect(memoryLookup(db, [{ kind: "source", id: "message:S:sx" }], CONTENT).get(memoryRefKey({ kind: "source", id: "message:S:sx" }))?.state).toBe("withheld");
+    // S1 (NOT PROMISED :30-32, MAIN-RULING :19852; holdRevokedReceipt deleted, R-1): the reply of a receipt revoked earlier stays shown
+    expect(verdict("t", "r1").state).toBe("shown");
   });
 
   it("9. a v10 file the earlier lane wrote (the carry key without the child thread, NULL for a record child) is rebuilt with every row and validates", () => {

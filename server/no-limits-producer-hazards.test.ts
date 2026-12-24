@@ -1,10 +1,12 @@
 // Independent C3 hazard preparation; archive integration is deliberately absent.
 import { afterEach, expect, it } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { noLimitsDisk, type NoLimitsDisk } from './no-limits-fs.ts';
 import { producerHazards, type ProducerOperand } from './no-limits-producer-hazards.ts';
+// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
 function fixture(){const cwd=mkdtempSync(join(tmpdir(),'nl-hazard-'));roots.push(cwd);mkdirSync(join(cwd,'home'));mkdirSync(join(cwd,'a'));mkdirSync(join(cwd,'data'));writeFileSync(join(cwd,'plain'),'fixture');return {cwd,home:join(cwd,'home')};}
@@ -37,7 +39,7 @@ it('tree dependencies use actual affected roots rather than common parent prefix
 it('subtree aliases retain protected source evidence and ordinary RUN twin',()=>{
  const ctx=fixture();symlinkSync('/etc/hosts',join(ctx.cwd,'a/h'));
  const hazards=producerHazards('op',[operand('./a',true)],[],ctx);
- expect(hazards.some(h=>h.cause==='protected'&&h.decisions.some(d=>d.physical==='/etc/hosts'&&d.op==='alias-hazard'))).toBe(true);
+ expect(hazards.some(h=>h.cause==='protected'&&h.decisions.some(d=>d.physical===`${etc}/hosts`&&d.op==='alias-hazard'))).toBe(true);
  const ordinary=fixture();symlinkSync(join(ordinary.cwd,'plain'),join(ordinary.cwd,'a/h'));
  expect(producerHazards('op',[operand('./a',true)],[],ordinary)).toEqual([]);
 });
@@ -50,7 +52,7 @@ it('unreadable tree entries preserve evidence and continue to protected siblings
  const disk:NoLimitsDisk={...noLimitsDisk,lstat:path=>{if(path.endsWith('/0-denied'))throw Object.assign(new Error('denied'),{code:'EACCES'});return noLimitsDisk.lstat(path);}};
  const hazards=producerHazards('op',[operand('./a',true)],[],{...ctx,disk});
  expect(hazards.some(h=>h.cause==='other-unknown')).toBe(true);
- expect(hazards.some(h=>h.cause==='protected'&&h.decisions.some(d=>d.physical==='/etc/hosts'))).toBe(true);
+ expect(hazards.some(h=>h.cause==='protected'&&h.decisions.some(d=>d.physical===`${etc}/hosts`))).toBe(true);
 });
 it('named protected inode source evidence remains lossless',()=>{
  const ctx=fixture();writeFileSync(join(ctx.home,'.zshrc'),'fixture');linkSync(join(ctx.home,'.zshrc'),join(ctx.cwd,'a/h'));

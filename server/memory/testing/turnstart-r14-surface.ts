@@ -92,7 +92,7 @@ export interface R14Surface {
     /** L2 S1 (lead-accepted): raw lineage_dirty rows left pending at the compare */ pendingRows?: string[] }): R15Dispatch;
   /** The clock rule's driver: advance fake time to each scheduled timer up to `ms`, running only scheduled callbacks. Called only AFTER a
    * dispatch returned (its reply appended and the turn hold released, as production releases at IX:13747 / :13981; Fable r15 L3). */
-  advance(ms: number): void;
+  advance(ms: number, maxSteps?: number): void;
   /** One scheduled warmer step (the same scheduling as advance): false when none is due. T10(r) looks at the store between steps. */
   stepOnce(): boolean;
   /** Store hooks for T11(c)/(g) (verdictStore's own names, L1). */

@@ -29,6 +29,7 @@ function fixture(options = {}) {
       windows.push(this);
     }
     setBounds(bounds) { this.boundsCalls.push(bounds); this.bounds = bounds; }
+    getBounds() { return { ...this.bounds }; }
     setContentProtection(value) { if (options.protection === false) throw Error("unavailable"); this.protected = value; }
     setAlwaysOnTop(...args) { this.top = args; }
     setVisibleOnAllWorkspaces(...args) { this.workspaces = args; }
@@ -44,22 +45,26 @@ function fixture(options = {}) {
   const internal = { id: 1, internal: true, bounds: { x: 0, y: 0, width: 1600, height: 1000 }, workArea: { x: 0, y: 24, width: 1600, height: 976 },
     auxiliaryTopLeftArea: { x: 0, y: 0, width: 700, height: 32 }, auxiliaryTopRightArea: { x: 820, y: 0, width: 780, height: 32 } };
   const external = { id: 2, internal: false, bounds: { x: -1200, y: -300, width: 1200, height: 900 }, workArea: { x: -1200, y: -276, width: 1200, height: 876 } };
-  const screen = new EventEmitter(), powerMonitor = new EventEmitter(); let display = internal;
+  const screen = new EventEmitter(), powerMonitor = new EventEmitter(); let display = internal, cursorReads = 0;
   screen.getAllDisplays = () => [internal, external];
   screen.getPrimaryDisplay = () => display;
+  if (options.follow) {
+    screen.getCursorScreenPoint = () => { cursorReads++; return { x: display.workArea.x, y: display.workArea.y }; };
+    screen.getDisplayNearestPoint = () => display;
+  }
   const urlFor = kind => `file:///fixture/${kind}.html`;
   const ipc = createAttentionIpc({ urlFor });
   const pill = createPillWindow({ BrowserWindow: Window, screen, powerMonitor, platform: options.platform ?? "darwin", loadUrlFor: urlFor,
     attentionIpc: { register(id, kind) { registered.push([id, kind]); ipc.register(id, kind); }, unregister(id) { unregistered.push(id); ipc.unregister(id); } },
     now: () => time, setTimer: (callback, delay) => { const id = ++nextTimer; timers.set(id, { callback, at: time + delay, delay }); return id; },
-    clearTimer: id => timers.delete(id), presence: () => currentPresence, getSafeAreaTop: id => id === 1 ? 32 : 0,
+    clearTimer: id => timers.delete(id), presence: () => currentPresence, getSafeAreaTop: id => id === 1 ? 32 : 0, placements: options.placements,
     replyTyping: options.replyTyping ?? false });
   const actions = createAttentionActions({ lock: { locked: () => currentPresence?.locked !== false } });
   const host = createAttentionWindowHost({ actions, readItems: () => pill.readItems(), surfaceFor: () => "pill",
-    replyTyping: options.replyTyping ?? false, pillFocus: pill.pillFocus, pillExpand: pill.pillExpand,
+    replyTyping: options.replyTyping ?? false, pillFocus: pill.pillFocus, pillExpand: pill.pillExpand, pillFit: pill.pillFit,
     transportFor: row => ({ current: () => "identity", readCard: async () => ({ ...row, open: true }), post: async body => { posts.push(body); return { ok: true }; } }),
     openTarget: target => opened.push(target) });
-  if (!options.isolated) pill.onChange(id => { invalidated.push(id); host.invalidateWindow(id); });
+  if (!options.isolated) pill.onChange((id, { discard }) => { invalidated.push(id); host.invalidateWindow(id, discard ? undefined : { retainCards: true }); });
   const tick = ms => {
     const end = time + ms;
     while (true) {
@@ -71,7 +76,7 @@ function fixture(options = {}) {
   };
   return { pill, host, actions, ipc, info: { kind: "pill", windowId: 1 }, windows, timers, registered, unregistered, invalidated, posts, opened,
     internal, external, screen, powerMonitor, tick, releaseLoad: () => releaseLoad(), setPresence: value => { currentPresence = value; },
-    pointTo: value => { display = value; } };
+    pointTo: value => { display = value; }, cursorReads: () => cursorReads };
 }
 
 test("five states, oldest-first order including Chief questions, and duplicate items", async () => {
@@ -119,7 +124,7 @@ test("unknown presence, non-Mac and protection failure show nothing", async () =
 test("show, Allow and Deny never focus; panel privacy, workspace, IPC and navigation settings hold", async () => {
   const f = fixture(); await f.pill.show(item("a")); const w = f.windows[0];
   assert.equal(w.config.type, "panel"); assert.equal(w.config.frame, false); assert.equal(w.config.transparent, true);
-  assert.equal(w.config.focusable, false); assert.equal(w.protected, true); assert.deepEqual(w.top, [true, "status"]);
+  assert.equal(w.config.focusable, true); assert.equal(w.protected, true); assert.deepEqual(w.top, [true, "status"]);
   assert.deepEqual(w.workspaces, [true, { visibleOnFullScreen: false }]); assert.equal(w.url, "file:///fixture/pill.html");
   assert.deepEqual(f.registered, [[1, "pill"]]);
   assert.deepEqual({ ...w.config.webPreferences, preload: "preload" }, { preload: "preload", contextIsolation: true, sandbox: true, nodeIntegration: false, webviewTag: false });
@@ -129,15 +134,15 @@ test("show, Allow and Deny never focus; panel privacy, workspace, IPC and naviga
   assert.equal(prevented, 3); assert.deepEqual(w.openHandler(), { action: "deny" });
   for (const action of ["allow", "deny"]) {
     const data = await f.host.items(f.info); assert.equal((await f.host.act(f.info, data.items[0].actionToken, action)).ok, true);
-    assert.equal(w.focusable, false); assert.equal(w.focusCalls, 0);
+    assert.equal(w.focusCalls, 0);
   }
   assert.equal(f.posts.length, 2); assert.equal(w.inactiveCalls, 1); f.pill.destroy();
 });
-test("notch geometry uses auxiliary areas and clamps to each display's work area", async () => {
-  const f = fixture(); assert.deepEqual(f.pill.geometryFor(f.internal), { x: 620, y: 32, width: 280, height: 72 });
-  assert.deepEqual(f.pill.geometryFor({ ...f.internal, id: 3 }), { x: 660, y: 24, width: 280, height: 72 });
-  assert.deepEqual(f.pill.geometryFor({ ...f.internal, workArea: f.internal.bounds }), { x: 620, y: 32, width: 280, height: 72 });
-  assert.deepEqual(f.pill.geometryFor(f.external), { x: -740, y: -276, width: 280, height: 72 });
+test("notch geometry uses auxiliary areas and clamps to each display's work area (v2: 36 px capsule, 6 px under a notchless menu bar)", async () => {
+  const f = fixture(); assert.deepEqual(f.pill.geometryFor(f.internal), { x: 620, y: 32, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor({ ...f.internal, id: 3 }), { x: 660, y: 30, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor({ ...f.internal, workArea: f.internal.bounds }), { x: 620, y: 32, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor(f.external), { x: -740, y: -270, width: 280, height: 36 });
   await f.pill.show(item("a")); f.pointTo(f.external); await f.pill.show(item("b"));
   assert.deepEqual(f.windows[0].bounds, f.pill.geometryFor(f.internal)); assert.equal(f.windows.length, 1);
   f.pill.pillExpand(1, true); assert.equal(f.windows[0].bounds.width, 380); assert.equal(f.windows[0].bounds.height, 560); f.pill.destroy();
@@ -150,6 +155,32 @@ test("display bursts and wake coalesce once, never create idle windows or revive
   assert.equal(f.windows[0].boundsCalls.length, before + 1); assert.equal(f.windows.length, 1);
   f.powerMonitor.emit("suspend"); assert.equal(f.pill.count(), 0); assert.equal(f.windows[0].visible, false);
   f.powerMonitor.emit("resume"); f.tick(0); assert.equal(f.windows[0].visible, false); f.pill.destroy();
+});
+test("the pill moves from the notch to the mouse's screen only after blur, retaining Reply identity", async t => {
+  const f = fixture({ follow: true });
+  t.after(() => f.pill.destroy());
+  f.pointTo(f.external);
+  await f.pill.show(item("a"));
+  const [win] = f.windows;
+  assert.deepEqual(win.bounds, f.pill.geometryFor(f.external));
+  f.pointTo(f.internal); f.tick(150);
+  assert.deepEqual(win.bounds, f.pill.geometryFor(f.internal));
+  assert.equal(f.pill.pillExpand(1, true), true);
+  assert.equal(win.focusable, true); assert.equal(win.focusCalls, 1);
+  const card = (await f.host.items(f.info)).items[0];
+  f.pointTo(f.external);
+  const reads = f.cursorReads();
+  f.tick(1000); assert.equal(f.cursorReads(), reads);
+  assert.deepEqual(win.bounds, f.pill.geometryFor(f.internal));
+  win.emit("blur");
+  assert.equal(f.pill.readItems().pill.state, "collapsed"); assert.equal(f.pill.isResting(1), true);
+  assert.equal((await f.host.items(f.info)).items[0].cardId, card.cardId);
+  assert.equal((await f.host.act(f.info, card.actionToken, "allow")).ok, false);
+  f.tick(150);
+  assert.deepEqual(win.bounds, f.pill.geometryFor(f.external)); assert.equal(f.windows.length, 1);
+  f.powerMonitor.emit("lock-screen");
+  const locked = f.cursorReads();
+  f.tick(2000); assert.equal(f.cursorReads(), locked); assert.equal(win.visible, false);
 });
 test("late loads cannot show after withdrawal, destruction or changed presence", async () => {
   for (const withdrawal of [f => f.pill.hideAll(), f => f.pill.destroy(), f => f.setPresence({ ...quiet, locked: true })]) {
@@ -177,14 +208,14 @@ test("Reply focus defaults off; opt-in focus and expansion use bound one-use Ope
   assert.equal((await f.host.open(f.info, data.pill.toggleToken)).ok, true); assert.equal(f.pill.readItems().pill.state, "expanded");
   assert.equal((await f.host.open(f.info, data.pill.toggleToken)).ok, false);
   data = await f.host.items(f.info);
-  assert.equal((await f.host.open({ ...f.info, windowId: 2 }, data.items[0].replyFocusToken)).ok, false); assert.equal(f.windows[0].focusable, false);
+  assert.equal((await f.host.open({ ...f.info, windowId: 2 }, data.items[0].replyFocusToken)).ok, false); assert.equal(f.windows[0].focusable, true);
   data = await f.host.items(f.info);
   assert.equal((await f.host.open(f.info, data.items[0].replyFocusToken)).ok, true); assert.equal(f.windows[0].focusable, true);
   assert.equal((await f.host.open(f.info, data.items[0].replyFocusToken)).ok, false); assert.equal(f.posts.length, 0); assert.equal(f.opened.length, 0);
   assert.equal((await f.host.act(f.info, data.items[0].actionToken, "reply", "Please wait")).ok, true);
-  assert.equal(f.windows[0].focusable, false); assert.equal(f.posts[0].message, "Please wait");
+  assert.equal(f.windows[0].focusable, true); assert.equal(f.posts[0].message, "Please wait");
   const event = { sender: { id: 1 }, senderFrame: { url: "file:///fixture/pill.html", parent: null } };
-  assert.equal(f.ipc.authorize(event, "attention-window:focus-reply").ok, false); assert.equal(f.windows[0].focusCalls, 0); f.pill.destroy();
+  assert.equal(f.ipc.authorize(event, "attention-window:focus-reply").ok, false); assert.equal(f.windows[0].focusCalls, 1); f.pill.destroy();
 });
 test("router seam maps captured entry, returns ids or null, closes only its own ids and supports receipts", async () => {
   const f = fixture(), calls = [];
@@ -201,7 +232,7 @@ test("router seam maps captured entry, returns ids or null, closes only its own 
 test("the last approval settling folds an expanded stack to a compact receipt", async () => {
   const f = fixture(); await f.pill.show(item("a")); await f.pill.receipt({ itemId: "done" });
   f.pill.pillExpand(1, true); assert.equal(f.windows[0].bounds.height, 560);
-  f.pill.settle("a"); assert.equal(f.pill.readItems().pill.state, "finished"); assert.equal(f.windows[0].bounds.height, 72);
+  f.pill.settle("a"); assert.equal(f.pill.readItems().pill.state, "finished"); assert.equal(f.windows[0].bounds.height, 36);
   f.tick(6000); assert.equal(f.pill.count(), 0); f.pill.destroy();
 });
 test("pending mapping is refused after router settlement, preview changes or surface disposal", async () => {
@@ -283,16 +314,94 @@ test("PW1 the real pill surface retains cards on a stack change and discards on 
     assert.ok(calls.length > 0); for (const call of calls) assert.deepEqual(call, [1], "dispose discards"); f.pill.destroy(); }
 });
 
-test("a visible external pointer does not move the pill away from the built-in screen", async () => {
+test("the pill opens on the screen the pointer is on and falls back when that screen goes", async () => {
   const f = fixture();
   f.screen.getAllDisplays = () => [f.external, f.internal];
   f.screen.getPrimaryDisplay = () => f.external;
   f.pointTo(f.external);
   await f.pill.show(item("waiting"));
-  assert.deepEqual(f.windows[0].bounds, { x: 620, y: 32, width: 280, height: 72 });
-  f.screen.getAllDisplays = () => [f.external];
+  assert.deepEqual(f.windows[0].bounds, { x: -740, y: -270, width: 280, height: 36 });
+  f.screen.getAllDisplays = () => [f.internal];
+  f.pointTo(f.internal);
   f.screen.emit("display-removed");
   f.tick(0);
-  assert.deepEqual(f.windows[0].bounds, { x: -740, y: -276, width: 280, height: 72 });
+  assert.deepEqual(f.windows[0].bounds, { x: 620, y: 32, width: 280, height: 36 });
+  f.pill.destroy();
+});
+
+// Notify me v2 items 6+7 (MAIN r197): the collapsed pill is the 36 px capsule; with no notch (or on an external screen) it floats
+// 6 px under the menu bar. Until the real-Mac canary, a notched screen keeps it right under the notch (the join is 1.0.27).
+test("v2 pill geometry: 36 px capsule under the notch, floating 6 px under a notchless menu bar, 380 wide when open", async () => {
+  const f = fixture();
+  const notchless = { ...f.internal, id: 3, auxiliaryTopLeftArea: undefined, auxiliaryTopRightArea: undefined };
+  assert.deepEqual(f.pill.geometryFor(notchless), { x: 660, y: 30, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor(f.internal), { x: 620, y: 32, width: 280, height: 36 });
+  assert.deepEqual(f.pill.geometryFor(f.external), { x: -740, y: -270, width: 280, height: 36 });
+  await f.pill.show(item("a")); assert.equal(f.windows[0].config.height, 36); assert.deepEqual(f.windows[0].bounds, { x: 620, y: 32, width: 280, height: 36 });
+  f.pill.pillExpand(1, true); assert.deepEqual([f.windows[0].bounds.width, f.windows[0].bounds.y], [380, 32]);
+  f.pill.destroy();
+});
+// v2 item 6 (DESIGN "Click: opens to 380 wide, fits content"): the expanded page reports its content height over the gated
+// fit-height channel; the window fits it (36..560, then the page scrolls). A collapsed pill or another window never resizes it.
+test("v2 expanded pill fits its content height through the gated channel; collapse forgets it", async () => {
+  const f = fixture(), handlers = new Map();
+  f.ipc.install({ handle: (channel, fn) => handlers.set(channel, fn) }, f.host);
+  await f.pill.show(item("a")); const w = f.windows[0];
+  const event = { sender: { id: w.webContents.id }, senderFrame: { url: "file:///fixture/pill.html", parent: null } };
+  const fitTo = height => handlers.get("attention-window:fit-height")?.(event, height) ?? { ok: false, reason: "no channel" };
+  f.pill.pillExpand(1, true); assert.equal(w.bounds.height, 560);
+  assert.deepEqual(await fitTo(212.4), { ok: true });
+  assert.deepEqual(w.bounds, { x: 570, y: 32, width: 380, height: 213 }, "same centre as the capsule");
+  await fitTo(9000); assert.equal(w.bounds.height, 560);
+  await fitTo(10); assert.equal(w.bounds.height, 36);
+  assert.deepEqual(await fitTo(Number.NaN), { ok: false, reason: "refused" });
+  assert.equal(f.pill.pillFit(99, 200), false); assert.equal(w.bounds.height, 36);
+  // Collapse forgets the fitted height: the capsule is 36 again, a late report from the page is refused, and the next open
+  // starts at 560 until the page reports.
+  await fitTo(300); f.pill.pillExpand(1, false); assert.equal(w.bounds.height, 36);
+  assert.deepEqual(await fitTo(300), { ok: false, reason: "window" }); assert.equal(w.bounds.height, 36);
+  f.pill.pillExpand(1, true); assert.equal(w.bounds.height, 560);
+  f.pill.destroy();
+});
+// v2 item 6: the finished line names the bot and its job only when previews are on; previews off sends no name.
+test("v2 named receipt reaches the pill page only with previews on", async () => {
+  const f = fixture();
+  await f.pill.receipt({ itemId: "done", previews: true, receiptBot: "Max", receiptJob: "Weekly report" });
+  assert.equal(f.pill.readItems().pill.state, "finished");
+  assert.deepEqual((await f.host.items(f.info)).receipts, [{ text: "", bot: "Max", job: "Weekly report" }]);
+  f.pill.settle("done");
+  await f.pill.receipt({ itemId: "private", previews: false, receiptBot: "Max", receiptJob: "Weekly report" });
+  assert.deepEqual((await f.host.items(f.info)).receipts, [{ text: "" }]);
+  f.pill.destroy();
+});
+
+test("the owner drags the pill away and it stays there, per screen, until then the top centre", async () => {
+  const saved = new Map(), placements = { get: (kind, id) => saved.get(`${kind}:${id}`) ?? null, set: (kind, id, row) => saved.set(`${kind}:${id}`, row) };
+  const f = fixture({ placements, follow: true }); await f.pill.show(item("a")); const w = f.windows[0], home = { ...w.bounds };
+  w.emit("move"); f.tick(300); assert.equal(saved.size, 0); assert.deepEqual(w.bounds, home); // our own setBounds is not a drag
+  w.emit("will-move"); f.tick(300); assert.equal(saved.size, 0); // a press on the grip without a move
+  w.emit("will-move"); w.bounds = { ...home, x: 40, y: 500 }; w.emit("move");
+  f.pointTo(f.external); f.tick(200); assert.equal(w.bounds.x, 40); // held: the other screen's pointer does not pull it away
+  f.tick(100); assert.equal(saved.size, 1); assert.ok(saved.has("pill:2") !== saved.has("pill:1"));
+  f.pill.destroy();
+  saved.clear(); const g = fixture({ placements }); await g.pill.show(item("a")); const v = g.windows[0];
+  v.emit("will-move"); v.bounds = { ...v.bounds, x: 40, y: 940 }; v.emit("move"); g.tick(250);
+  assert.deepEqual(v.bounds, { x: 40, y: 940, width: 280, height: 36 });
+  g.pill.pillExpand(1, true); assert.deepEqual(v.bounds, { x: 0, y: 440, width: 380, height: 560 }); // open it stays on the screen
+  g.pill.pillExpand(1, false); assert.deepEqual(v.bounds, { x: 40, y: 940, width: 280, height: 36 });
+  g.pill.settle("a"); await g.pill.show(item("b")); assert.deepEqual(v.bounds, { x: 40, y: 940, width: 280, height: 36 });
+  const again = fixture({ placements }); await again.pill.show(item("a")); assert.deepEqual(again.windows[0].bounds, v.bounds);
+  assert.deepEqual(again.pill.geometryFor(again.external), { x: -740, y: -270, width: 280, height: 36 }); // the other screen keeps the centre
+  v.emit("will-move"); g.pill.hideAll(); g.tick(300); assert.equal(saved.size, 1); again.pill.destroy(); g.pill.destroy();
+});
+
+test("an open pill that closes by itself hands the keyboard back", async () => {
+  const f = fixture(); await f.pill.syncNeedsYou({ count: 1, items: [], previews: true, home: { name: "Ada" } });
+  await f.pill.syncNeedsYou({ count: 1, items: [], previews: true, home: { name: "Ada" } });
+  const w = f.windows[0]; let focused = true, blurs = 0;
+  f.pill.pillExpand(1, true); w.isFocused = () => focused; w.blur = () => { focused = false; blurs++; };
+  await f.pill.syncNeedsYou({ count: 0, items: [], previews: true, home: { name: "Ada" } });
+  assert.equal(f.pill.readItems().pill.state, "home"); assert.equal(blurs, 1); assert.equal(f.pill.isResting(1), true);
+  focused = true; await f.pill.syncNeedsYou({ count: 1, items: [], previews: true, home: { name: "Ada" } }); assert.equal(blurs, 1); // pressed or dragged: an update leaves it alone
   f.pill.destroy();
 });

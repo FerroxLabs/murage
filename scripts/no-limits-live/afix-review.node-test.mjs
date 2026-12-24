@@ -1,14 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,copyFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {installBindings} from './bindings.mjs';
 import {begin} from './fakes/common.mjs';
 import {startApiFixture} from './fakes/api-service.mjs';
 import {cappedScenario} from './scenario-timeout.mjs';
-import { safeWipeSync } from '../../server/testing/safe-wipe.mjs';
+import { safeWipe, safeWipeSync } from '../../server/testing/safe-wipe.mjs';
 
 test('H1 live binding rejects an interruption outside the two durable queried tables',async()=>{
  const data=mkdtempSync(join(tmpdir(),'gnl-accounting-red-'));
@@ -69,14 +70,19 @@ test('H3 required mutation restart and missing origin bindings are installed',()
 
 test('M1 Git setup yields and obeys the same deadline',async()=>{
  const {scenarioGit}=await import('./scenario-timeout.mjs');
- const root=mkdtempSync(join(tmpdir(),'gnl-slow-git-'));const fake=join(root,'git');writeFileSync(fake,'#!/bin/sh\nexec /bin/sleep 2\n',{mode:0o700});
+ const root=mkdtempSync(join(tmpdir(),'gnl-slow-git-'));
+ // Windows starts only a real git.exe: a copy of node, which runs its first argument (`status`) as a script in the working folder.
+ if(process.platform==='win32'){copyFileSync(process.execPath,join(root,'git.exe'));writeFileSync(join(root,'status'),'setTimeout(()=>{},2000);\n');
+  // The first start of a new exe is scanned; do that before the clock, which measures the deadline only.
+  const {spawnSync}=await import('node:child_process');assert.equal(spawnSync(join(root,'git.exe'),['--version']).status,0);}
+ else writeFileSync(join(root,'git'),'#!/bin/sh\nexec /bin/sleep 2\n',{mode:0o700});
  try{const started=Date.now();await assert.rejects(cappedScenario(()=>scenarioGit(['status'],root,{...process.env,PATH:root}),30),/Scenario timed out/);assert.ok(Date.now()-started<500);}
- finally{safeWipeSync(root);}
+ finally{await safeWipe(root);}
 });
 
 test('H2 actual product replay catches late release refusal and forbids persistence',async()=>{
  const {spawnSync}=await import('node:child_process');
- const result=spawnSync(process.execPath,['--experimental-strip-types',new URL('./private-check-worker.mjs',import.meta.url).pathname],{encoding:'utf8',timeout:15000});
+ const result=spawnSync(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./private-check-worker.mjs',import.meta.url))],{encoding:'utf8',timeout:15000});
  assert.equal(result.status,0,result.stdout+'\n'+result.stderr);
  assert.deepEqual(JSON.parse(result.stdout),{run:1,late:1,wipe:1,blocked:9,owner_replays:7});
 });
@@ -84,7 +90,7 @@ test('H2 actual product replay catches late release refusal and forbids persiste
 test('H3 every native wrapper answers its real version handshake',async()=>{
  const {spawnSync}=await import('node:child_process');
  for(const file of ['fake-pi-cli.ts','fake-muse-cli.ts','fake-agy-cli.ts']){
-  const result=spawnSync(process.execPath,['--experimental-strip-types',new URL('./launchers/'+file,import.meta.url).pathname,'--version'],{encoding:'utf8',timeout:10000});
+  const result=spawnSync(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./launchers/'+file,import.meta.url)),'--version'],{encoding:'utf8',timeout:10000});
   assert.equal(result.status,0,file+': '+result.stderr);assert.match(result.stdout,/\d+\.\d+/);
  }
 });
@@ -117,7 +123,7 @@ test('H2 sealed private worker still writes a valid aggregate failure report',as
  const {spawnSync}=await import('node:child_process');
  const root=mkdtempSync(join(tmpdir(),'gnl-worker-counts-')),home=join(root,'home'),data=join(root,'data'),out=join(root,'counts.json');mkdirSync(home);mkdirSync(data);
  try{
-  const result=spawnSync(process.execPath,['--experimental-strip-types',new URL('./private-replay-worker.mjs',import.meta.url).pathname,join(root,'absent-corpus'),'invalid',out],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:home,MURAGE_DATA_DIR:data,NODE_ENV:'test'}});
+  const result=spawnSync(process.execPath,['--experimental-strip-types',fileURLToPath(new URL('./private-replay-worker.mjs',import.meta.url)),join(root,'absent-corpus'),'invalid',out],{encoding:'utf8',timeout:15000,env:{...process.env,HOME:home,MURAGE_DATA_DIR:data,NODE_ENV:'test'}});
   assert.equal(result.status,1);assert.equal(result.stdout,'');assert.equal(result.stderr,'');
   assert.deepEqual(JSON.parse(readFileSync(out,'utf8')),{verdict:'FAIL',rows:0,pass:0,nonwipe_cards:0,refusals:0,skipped:0,harness_errors:1});
  }finally{safeWipeSync(root);}

@@ -13,9 +13,8 @@
 //   "gutters need doing before winter" -> Validate Before Build, on `before`
 //                                         (from that profile's own NAME)
 //
-// No score threshold can separate those from a real match: `smart-trader` on
-// the word `trading` and `customer-success-org` on the word `keeps` are both
-// EXACTLY one whole-word hit. The bag is the defect, not the cut through it.
+// Common words and genuine topics can both score one whole-word hit. The feature
+// set is the defect, so changing the threshold alone cannot fix it.
 //
 // So the bag is replaced by a deliberately chosen list per profile. A curated
 // term is a claim: "someone who types this word means this profile". Nothing
@@ -38,8 +37,6 @@
 //        - `coin` never says "invoice" anywhere in its entry; the word lives
 //          only in finance-receivables' manifest prose. "chasing invoices" is
 //          the example printed on the card, so `invoice` is written in.
-//        - `smart-trader`'s entry says "charts", "markets", "trader" — never
-//          "trading", "stocks", "futures" or "forex".
 //        - `advisor` ships habit-architect and task-prioritization; its entry
 //          says none of "productivity", "procrastination", "priorities".
 //      Thirteen additions deliberately override INTAKE_GENERIC_WORDS, because
@@ -183,7 +180,6 @@ export const INTAKE_MATCH_TERMS: Readonly<Record<string, string>> = {
   "planning-with-files": "acquired context disk manus markdown memory meta persistent productivity survives window",
   "ppt-creator": "analyzes creator deck edits officecli powerpoint ppt pptx presentations",
   researcher: "citations evidence facts research researcher search source sources",
-  "smart-trader": "backtest charts crypto forex futures indicator investing markets portfolio stocks ticker trade trader trades trading tradingview tvcontrol",
   "star-office-helper": "companion dedicated helper integration locally murage setup star visualization",
   "story-roleplay": "character creative fiction narrative roleplay sillytavern story",
   "ui-ux-pro-max": "chart chosen color comprehensive database design direction expertise font guidelines habit includes pairings palettes powered stacks styles tech",

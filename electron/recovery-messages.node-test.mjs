@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = {}; context.globalThis = context;
 vm.runInNewContext(readFileSync(new URL("./recovery/messages.js", import.meta.url), "utf8"), context);
-const { messages, captureMessages, fallback, sentence, undoRetry } = context.murageRecoveryMessages;
+const { messages, captureMessages, fallback, sentence, undoRetry, restoreRetry } = context.murageRecoveryMessages;
 
 test("backup folder permissions and invalid key locations have plain actionable copy", () => {
   for (const action of [undefined, "backup", "backup-encrypted"]) {
@@ -37,7 +37,8 @@ test("every recovery refusal has its own plain sentence", () => {
 
 test("no sentence shows a code, tool jargon, an em dash or safe", () => {
   assert.equal(typeof undoRetry, "string");
-  for (const text of [...Object.values(messages), ...Object.values(captureMessages), fallback, undoRetry]) {
+  assert.equal(typeof restoreRetry, "string");
+  for (const text of [...Object.values(messages), ...Object.values(captureMessages), fallback, undoRetry, restoreRetry]) {
     assert.doesNotMatch(text, /[A-Z]{2,}_[A-Z_]+|age-keygen|fidelity|—|\bsaf(?:e|ely)\b/i, text);
     assert.match(text, /\.$/, text);
   }
@@ -129,4 +130,31 @@ test("T20 update gate codes use the exact recovery sentences",async()=>{
  const {updateRecoveryCopy}=await import("./update-recovery-copy.mjs");
  const context={};vm.runInNewContext(readFileSync(new URL("./recovery/messages.js",import.meta.url),"utf8"),context);
  for(const code of ["BACKUP_UPGRADE_STAGED","BACKUP_UPGRADE_REVIEW_REQUIRED","BACKUP_UPGRADE_CLEANUP_FAILED","BACKUP_UPGRADE_ACTION_UNAVAILABLE"])assert.equal(context.murageRecoveryMessages.sentence(code),updateRecoveryCopy[code]);
+});
+
+// rv-memgate1o item 4 (cl-restoreforget1): a restore refused because the installation's memory records could not be read for a moment
+// (memory/ledger-read.ts) says nothing changed and to try again; any other preparation failure keeps its own sentence.
+test("a restore refused on a busy memory file says nothing changed and to try again", () => {
+  for (const action of ["restore", "restore-separate", "restore-encrypted-new"]) {
+    const text = sentence("RESTORE_PREPARATION_FAILED", { action, path: "messages.db" });
+    assert.equal(text, restoreRetry);
+    assert.match(text, /nothing was restored/);
+    assert.match(text, /then try again\.$/);
+  }
+  assert.equal(sentence("RESTORE_PREPARATION_FAILED", { action: "restore" }), messages.RESTORE_PREPARATION_FAILED);
+  assert.notEqual(sentence("RESTORE_PREPARATION_FAILED", { action: "rollback", path: "messages.db" }), restoreRetry);
+});
+
+test("core carry refusals give retry guidance for a busy file and support guidance for permanent damage", () => {
+  const retry = sentence("RESTORE_ROLLBACK_FAILED", { action: "rollback", path: "memcore.db" });
+  assert.match(retry, /Nothing was moved.*try again/);
+  for (const action of ["restore", "restore-separate", "restore-encrypted-new", "rollback"]) {
+    const support = sentence("RESTORE_CORE_FORGETS_SUPPORT", { action, path: "messages.db" });
+    assert.match(support, /Contact support/);
+    assert.doesNotMatch(support, /try again/);
+    if (action === "rollback") {
+      assert.match(support, /^This installation's older memory file/);
+      assert.match(support, /Keep using the restored copy/);
+    } else assert.match(support, /^The backup's older memory file/);
+  }
 });

@@ -62,7 +62,9 @@ describe("E1: every drop, fill, list, unlist, C1 and C2 transaction changes exac
     for (const s of complete) expect(s.parts).toBe(-1);
     expect(steps).toHaveLength(300 + 2 * parts);
     expect(n(index, "SELECT count(*) AS n FROM postings")).toBe(0);
-    expect(index.deletionScrubPending()).toBe(false);
+    // The posting debt is paid, but the Forget still owes the word-table scrub (MAIN-RULING :43899; it was never armed before).
+    expect(index.postingDropOwed()).toBe(false);
+    expect(index.deletionScrubPending()).toBe(true);
     index.close();
   });
   it("control: a 1-term part (a record with one long term) takes one posting step, C1, C2", async () => {
