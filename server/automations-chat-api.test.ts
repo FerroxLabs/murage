@@ -19,8 +19,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
-import { freePortBlock } from "./testing/ports.ts";
+import { bootOnOwnPorts } from "./testing/own-ports.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { redactSecretsInText } from "./redact.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureDisplayReply, fixtureMessageEvidence } from "./testing/display-fixture.ts";
 import { readRoutinesWithRuns } from "./routine-runs-journal.ts";
@@ -31,6 +32,25 @@ const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const IDLE_LOAD_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "idle-load-preload.mjs")).href;
 const MOUNT_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href;
 const TELEGRAM_PRELOAD = pathToFileURL(join(SERVER_DIR, "testing", "telegram-fetch-preload.mjs")).href;
+// M301 protects complete UUIDs even when their digits match the financial scan.
+const BOT_ID = "ee1730c4-43a1-4598-ab9c-66518587e23c";
+const THREAD_ID = "937d2e55-22f9-4e8d-be08-3034909abeaf";
+const BOT_IDS_PRELOAD = "data:text/javascript," + encodeURIComponent(`
+  import { readFileSync, unlinkSync } from "node:fs";
+  import { join } from "node:path";
+  const fixture = join(process.env.HOME, "next-bot-ids.json");
+  const randomUUID = crypto.randomUUID.bind(crypto);
+  let ids = [];
+  crypto.randomUUID = () => {
+    if (!new Error().stack?.includes("at Store.createBot ")) return randomUUID();
+    if (!ids.length) {
+      try { ids = JSON.parse(readFileSync(fixture, "utf8")); }
+      catch (error) { if (error.code === "ENOENT") return randomUUID(); throw error; }
+      unlinkSync(fixture);
+    }
+    return ids.shift() ?? randomUUID();
+  };
+`);
 const TELEGRAM_OWNER = 777;
 const TELEGRAM_TOKEN = "123:abcdefghijklmnopqrstuvwxyz123456";
 /** The launch credential shared by the harness and its companion (the paired phone). */
@@ -83,37 +103,32 @@ async function poll<T>(read: () => Promise<T | null | undefined>, ms: number): P
   }
 }
 
+// Every boot (the restart too) takes a fresh pair that is really its own (H88, testing/own-ports.ts).
 async function boot() {
   stderr = "";
-  // Carry the fake-engine test override into this child process (the native cage has its own suite).
-  child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent("process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), "--import", MOUNT_PRELOAD, "--import", TELEGRAM_PRELOAD, "--import", IDLE_LOAD_PRELOAD, join(SERVER_DIR, "index.ts")], {
-    windowsHide: true,
-    cwd: join(SERVER_DIR, ".."),
-    env: {
-      ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-      HOME: home,
-      USERPROFILE: home,
-      MURAGE_PORT: String(port),
-      MURAGE_WEBHOOK_PORT: String(port + 1),
-      MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
-      MURAGE_COMPANION_TOKEN: COMPANION_TOKEN,
-      MURAGE_MODEL_PROVIDER_CONNECTIONS: "",
-      MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "",
-      FAKE_TELEGRAM_DIR: telegramDir,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stderr!.on("data", (c) => (stderr += c));
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      if ((await fetch(`${base}/api/health`)).ok) break;
-    } catch {
-      /* not up yet */
-    }
-    if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
-    await new Promise((r) => setTimeout(r, 150));
-  }
+  port = (await bootOnOwnPorts((port) => {
+    // Carry the fake-engine test override into this child process (the native cage has its own suite).
+    child = spawn(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent("process.env.NODE_ENV='test';globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;"), "--import", MOUNT_PRELOAD, "--import", TELEGRAM_PRELOAD, "--import", IDLE_LOAD_PRELOAD, "--import", BOT_IDS_PRELOAD, join(SERVER_DIR, "index.ts")], {
+      windowsHide: true,
+      cwd: join(SERVER_DIR, ".."),
+      env: {
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+        HOME: home,
+        USERPROFILE: home,
+        MURAGE_PORT: String(port),
+        MURAGE_WEBHOOK_PORT: String(port + 1),
+        MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1",
+        MURAGE_COMPANION_TOKEN: COMPANION_TOKEN,
+        MURAGE_MODEL_PROVIDER_CONNECTIONS: "",
+        MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "",
+        FAKE_TELEGRAM_DIR: telegramDir,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stderr!.on("data", (c) => (stderr += c));
+    return child;
+  }, { from: 18_799, span: 200 }).catch((error) => { throw new Error(`${error.message}. stderr:\n${stderr}`); })).port;
+  base = `http://127.0.0.1:${port}`;
   const proof = await api("GET", "/api/desktop-secret");
   expect(proof.status).toBe(200);
   desktopHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
@@ -123,9 +138,18 @@ async function boot() {
   expect((await desktopApi("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
 }
 
-async function makeBot(name: string) {
+async function makeBot(name: string, ids?: { id?: string; threadId?: string }) {
+  if (ids) writeFileSync(join(home, "next-bot-ids.json"), JSON.stringify([ids.id, ids.threadId]));
   const created = await desktopApi("POST", "/api/bots", { name, modelSelection: { instanceId: "holder", model: "fake-model" } });
   expect(created.status).toBe(201);
+  if (ids) {
+    expect(created.body.bot).toMatchObject(ids);
+    for (const id of Object.values(ids)) {
+      expect(redactSecretsInText(id)).toBe(id);
+      const partial = id.replace("-", "");
+      expect(redactSecretsInText(partial)).not.toBe(partial);
+    }
+  }
   expect((await desktopApi("PATCH", `/api/bots/${created.body.bot.id}`, { computer: "off", browser: false, composio: false, autoReview: "off" })).status).toBe(200);
   return created.body.bot as { id: string; threadId: string };
 }
@@ -219,8 +243,6 @@ async function runThread(runId: string) {
 
 describe.skipIf(process.platform === "win32")("SL-J automations from chat over HTTP", () => {
   beforeAll(async () => {
-    port = await freePortBlock([0, 1], 18_799, 200);
-    base = `http://127.0.0.1:${port}`;
     chmodSync(FAKE_CLAUDE, 0o755);
     home = mkdtempSync(join(tmpdir(), "murage-automations-chat-"));
     expect(home.startsWith(tmpdir())).toBe(true);
@@ -234,7 +256,7 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
       engineDiscovery: "explicit",
       instances: {
         // holds every turn open so the test can call the bot's own tools
-        holder: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: holderDump, FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir }, config: { cli: FAKE_CLAUDE } },
+        holder: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "hang", FAKE_CLAUDE_DUMP: holderDump, FAKE_CLAUDE_DUMP_EACH_TURN: "1", FAKE_CLAUDE_FINISH_GATE_DIR: finishGateDir }, config: { cli: FAKE_CLAUDE } },
       },
     }));
     await boot();
@@ -245,8 +267,31 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     await removeTempDir(home);
   });
 
+  it("a desktop file watch opens a card for the exact bot and thread IDs", async () => {
+    const bot = await makeBot("Watch files", {
+      id: "ee1730c4-43ab-4598-ab9c-66518587e23c",
+      threadId: "a37d2e55-22f9-4e8d-be08-3034909abeaf",
+    });
+    const workspace = join(home, "watch-workspace");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "status.txt"), "ready\n");
+    expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { cwd: workspace })).status).toBe(200);
+
+    const proposed = await desktopApi("POST", `/api/bots/${bot.id}/watch-proposal`, {
+      relativePath: "status.txt", everyMinutes: 5, maxChecks: 2,
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
+    expect(await cardFor(bot.threadId, proposed.body.requestId)).toMatchObject({
+      routineRequest: { botId: bot.id, threadId: bot.threadId, operation: { action: "create" } },
+    });
+    expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, {
+      requestId: proposed.body.requestId, behavior: "deny",
+    })).status).toBe(200);
+  });
+
   it.each(["No limits", "Full access", "Always allow"])("marked routine delete follows owner permission at %s", async (level) => {
-    const bot = await makeBot(`Routine ${level}`);
+    const bot = await makeBot(`Routine ${level}`, level === "Always allow" ? { threadId: THREAD_ID } : undefined);
     if (level !== "Always allow") expect((await raiseLevel(desktopApi, bot.id, level === "No limits"
       ? { noLimits: true, acknowledgeNoLimits: true } : { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
     expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, {
@@ -272,7 +317,7 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     } else {
       expect(proposed.body.autoApproved).not.toBe(true);
       const shown = await cardFor(bot.threadId, proposed.body.requestId);
-      expect(shown.routineRequest).toMatchObject({ outsideRead: true, outsideSource: "outside tool" });
+      expect(shown.routineRequest).toMatchObject({ botId: bot.id, threadId: bot.threadId, outsideRead: true, outsideSource: "outside tool" });
       expect(shown.subtitle).toContain("Earlier, this chat read outside content (outside tool).");
       expect(shown.title).toBe('Delete “Morning pictures”?');
       expect(shown.answered).toBeUndefined();
@@ -300,13 +345,13 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
   }, 60_000);
 
   it("a webhook from chat: one card, Confirm makes it with no usable link, nothing secret reaches the bot or the transcript; Undo from the phone removes it once", async () => {
-    const bot = await makeBot("Hooks");
+    const bot = await makeBot("Hooks", { id: BOT_ID });
     const auth = await heldTurn(bot, bot.threadId);
     const proposed = await proposeWebhook(bot, bot.threadId, auth, "Build alerts", ["build.failed"]);
     expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
     expect(proposed.body.autoApproved).not.toBe(true);
     const shown = await cardFor(bot.threadId, proposed.body.requestId);
-    expect(shown).toMatchObject({ tool: "create_webhook", options: ["Confirm", "Cancel"], routineRequest: { kind: "webhook", operation: { action: "create" } } });
+    expect(shown).toMatchObject({ tool: "create_webhook", options: ["Confirm", "Cancel"], routineRequest: { botId: bot.id, threadId: bot.threadId, kind: "webhook", operation: { action: "create" } } });
     expect(shown.answered).toBeUndefined();
     expect(await listWebhooks()).toHaveLength(0);
     // MAIN RULING INT-CONFLICT-DEFAULT: normal completion preserves queued cards; Stop cancels them.
@@ -346,22 +391,58 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     expect((await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: "not-a-card", behavior: "undo" })).status).toBe(400);
   }, 90_000);
 
-  it("Stop cancels an uncommitted automation card and a later Allow has zero effects", async () => {
+  // MAIN-RULING :33814 (4bead0d584, index.ts closeOpenApprovals keepRoutineOffers): Stop keeps an owner-reviewed automation proposal
+  // open; nothing exists until the owner answers it. Every other decision card is still closed by Stop (the question card below).
+  it("Stop keeps an automation card open with zero effects until the proven owner answers: Allow creates it once with its receipt, Deny leaves nothing, Stop still closes a question card", async () => {
     const bot = await makeBot("Cancelled setup");
-    const auth = await heldTurn(bot, bot.threadId);
+    const before = await listWebhooks();
+    let auth = await heldTurn(bot, bot.threadId);
     const proposed = await proposeWebhook(bot, bot.threadId, auth, "Cancelled hook");
     expect(proposed.status).toBe(201);
+    const asked = await request("POST", "/api/internal/ask-user", { questions: [{ question: "Which channel should the alerts go to?", options: [{ label: "Email" }, { label: "Slack" }], multiSelect: false }] }, auth);
+    expect(asked.status, JSON.stringify(asked.body)).toBe(201);
+    const question = (await threadMessages(bot.threadId)).find((m) => m.id === asked.body.messageId)?.card;
+    expect(question?.requestId).toBeTruthy();
     expect((await cardFor(bot.threadId, proposed.body.requestId)).answered).toBeUndefined();
-    const before = await listWebhooks();
     await stopTurn(bot.id, bot.threadId);
-    const refused = await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" });
-    expect(refused.status, JSON.stringify(refused.body)).toBe(409);
+    // the question card is closed by Stop; the automation card is still shown unanswered and nothing exists yet
+    expect(await poll(async () => { const card = await cardFor(bot.threadId, question.requestId); return card?.expired || card?.cancelled || card?.answered ? card : null; }, 15_000), "Stop left the question card open").not.toBeNull();
+    const kept = await cardFor(bot.threadId, proposed.body.requestId);
+    expect(kept).toMatchObject({ tool: "create_webhook", routineRequest: { kind: "webhook", operation: { action: "create" } } });
+    expect(kept.answered).toBeUndefined();
     expect(await listWebhooks()).toEqual(before);
-    expect(receipts().some(row => row.requestId === proposed.body.requestId)).toBe(false);
+    expect(receipts().some((row) => row.requestId === proposed.body.requestId)).toBe(false);
+    // an Allow that is not the proven owner is refused and changes nothing
+    expect((await request("POST", `/api/bots/${bot.id}/respond`, { threadId: bot.threadId, requestId: proposed.body.requestId, behavior: "allow" }, { "x-murage-companion": "1" })).status).toBe(403);
+    expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" })).status).toBe(403);
+    expect(await listWebhooks()).toEqual(before);
+    // the owner's Allow from the proven desktop creates it exactly once, with its receipt
+    const allowed = await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" });
+    expect(allowed, JSON.stringify(allowed.body)).toMatchObject({ status: 200, body: { outcome: "allowed-once", routineAction: "create" } });
+    const made = (await listWebhooks()).filter((w) => !before.some((b) => b.id === w.id));
+    expect(made).toEqual([expect.objectContaining({ id: allowed.body.resultId, botId: bot.id, name: "Cancelled hook" })]);
+    expect(receipts().filter((row) => row.requestId === proposed.body.requestId)).toEqual([expect.objectContaining({ kind: "webhook", resultId: allowed.body.resultId })]);
+    const again = await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: proposed.body.requestId, behavior: "allow" });
+    expect(again.body.outcome, JSON.stringify(again.body)).not.toBe("allowed-once");
+    expect((await listWebhooks()).length).toBe(before.length + 1);
+    expect(receipts().filter((row) => row.requestId === proposed.body.requestId)).toHaveLength(1);
+    // Deny on a card kept by Stop leaves zero effects
+    const afterAllow = await listWebhooks();
+    auth = await heldTurn(bot, bot.threadId);
+    const denied = await proposeWebhook(bot, bot.threadId, auth, "Denied hook");
+    expect(denied.status).toBe(201);
+    await stopTurn(bot.id, bot.threadId);
+    expect((await cardFor(bot.threadId, denied.body.requestId)).answered).toBeUndefined();
+    const no = await desktopApi("POST", `/api/threads/${bot.threadId}/respond`, { requestId: denied.body.requestId, behavior: "deny" });
+    expect(no.status, JSON.stringify(no.body)).toBe(200);
+    expect(await listWebhooks()).toEqual(afterAllow);
+    expect(receipts().some((row) => row.requestId === denied.body.requestId)).toBe(false);
   }, 90_000);
 
   it("Ask and Auto show the card; Full access applies an owner turn's webhook at clean settle with its receipt; after a minted link Undo answers changed_since", async () => {
     const bot = await makeBot("Levels");
+    // the webhooks earlier tests made (MAIN-RULING :33814): Ask and Auto must add none to them
+    const earlier = await listWebhooks();
     let auth = await heldTurn(bot, bot.threadId);
     const asked = await proposeWebhook(bot, bot.threadId, auth, "Ask hook");
     expect(asked.status).toBe(201);
@@ -376,7 +457,7 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
     expect(onAuto.body.autoApproved).not.toBe(true);
     expect((await cardFor(bot.threadId, onAuto.body.requestId)).answered).toBeUndefined();
     await stopTurn(bot.id, bot.threadId);
-    expect(await listWebhooks()).toEqual([]);
+    expect(await listWebhooks()).toEqual(earlier);
 
     expect((await raiseLevel(desktopApi, bot.id, { fullAccess: true, acknowledgeFullAccess: true, fullAccessSetupRequests: true })).status).toBe(200);
     // the open card above keeps this conversation out of the bulk apply, so it takes the level itself
@@ -391,7 +472,7 @@ describe.skipIf(process.platform === "win32")("SL-J automations from chat over H
       expect(onFull.body.startsWhen).toBe("reply-ends");
       expect(JSON.stringify(onFull.body)).not.toMatch(/whsec_/);
       expect((await cardFor(bot.threadId, onFull.body.requestId)).answered).toBeUndefined();
-      expect(await listWebhooks()).toEqual([]);
+      expect(await listWebhooks()).toEqual(earlier);
       await finishTurn(bot.id, bot.threadId);
       expect((await cardFor(bot.threadId, onFull.body.requestId)).answered).toBe("allow");
       made = (await listWebhooks()).find((w) => w.name === "Full hook");

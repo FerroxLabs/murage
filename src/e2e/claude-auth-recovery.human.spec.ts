@@ -9,14 +9,16 @@ import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 let server:ViteDevServer,cache:string,origin:string;
 test.beforeAll(async()=>{
  const root=fileURLToPath(new URL("../../",import.meta.url));cache=mkdtempSync(join(tmpdir(),"murage-auth-card-"));
- server=await createServer({configFile:false,root,cacheDir:cache,envFile:false,optimizeDeps:{noDiscovery:true,include:["react","react-dom","react-dom/client","react/jsx-runtime","react/jsx-dev-runtime","lucide-react"]},resolve:{alias:{"@":`${root}/src`}},server:{host:"127.0.0.1",watch:null,hmr:false},plugins:[tailwindcss(),{name:"auth-card-fixture",enforce:"pre",
+ server=await createServer({configFile:false,root,cacheDir:cache,envFile:false,resolve:{alias:{"@":`${root}/src`}},server:{host:"127.0.0.1",watch:null,hmr:false},plugins:[tailwindcss(),{name:"auth-card-fixture",enforce:"pre",
   resolveId(id){if(id==="@/state/store"||id.endsWith('/src/state/store'))return "\0auth-store";if(id==="/__auth.js")return "\0auth-entry";},
   load(id){
    if(id.endsWith('/src/styles.css'))return readFileSync(id,'utf8').replace('@import "tailwindcss";','@import "tailwindcss" source(none);\n@source "./components";');
-   // Isolate the actual ErrorRow consumer from the rest of ChatView. Its body
-   // and all rendered setup/error components are production source, unmodified.
-   if(id.endsWith('/src/components/ChatView.tsx')){const source=readFileSync(id,'utf8'),start=source.indexOf('export function ErrorRow('),end=source.indexOf('\n}\n',start)+3;if(start<0||end<start)throw new Error('ErrorRow fixture anchor changed');return `import{useState}from'react';import{EngineSetup}from'./EngineSetup';import{signInWall}from'./engine/SignInWall';import{ProviderErrorCard}from'./ProviderErrorCard';import{RuntimeErrorCard}from'./RuntimeErrorCard';`+source.slice(start,end);}
-   if(id==="\0auth-store")return `export function useStoreIfAny(){return useStore();} export const useStore=()=>({state:{config:{}},dispatch:action=>{if(action.type==='instances')window.setInstance(action.instances[0]);}});export async function api(url,options={}){const response=await fetch(url,{...options,headers:{'content-type':'application/json'}});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value;}`;
+   if(id==="\0auth-store")return `
+    export * from '/src/state/store.tsx?original';
+    export function useStoreIfAny(){return useStore();}
+    export const useStore=()=>({state:{config:{}},dispatch:action=>{if(action.type==='instances')window.setInstance(action.instances[0]);}});
+    export async function api(url,options={}){const response=await fetch(url,{...options,headers:{'content-type':'application/json'}});const value=await response.json();if(!response.ok)throw new Error(value.error||'Request failed');return value;}
+   `;
    if(id!=="\0auth-entry")return;
    return `import React,{useState}from'react';import{createRoot}from'react-dom/client';import{ErrorRow}from'/src/components/ChatView.tsx';import'/src/styles.css';
     window.loginCalls=[];window.muragebox={platform:'darwin',localEngineLogin:{preview:async()=>({ok:true,kind:'headless',label:'Claude',accountRoot:'/fixture/.claude'}),start:async request=>{window.loginCalls.push(request);return{ok:true,id:'fixture'};},stop:async()=>({ok:true}),openTerminal:async()=>({ok:true,id:'fixture'}),onData:()=>()=>{},onClosed:()=>()=>{}}};
@@ -27,7 +29,7 @@ test.beforeAll(async()=>{
 test.afterAll(async()=>{await server?.close();safeWipeSync(cache);});
 test('expired Claude login overrides stale Ready until a fresh successful auth check; provider errors stay provider errors',async({page},info)=>{
  let authenticated=false;
- await page.route('**/api/instances',route=>route.fulfill({json:{instances:[{instanceId:'claude',driverKind:'claudeAgent',displayName:'Claude',enabled:true,models:{default:'',options:[]},snapshot:{state:'available',authenticated},install:{command:{darwin:'fixture install'},signInCommand:'claude'}}]}}));
+ await page.route(url=>url.pathname==='/api/instances'&&url.searchParams.get('fresh')==='1',route=>route.fulfill({json:{instances:[{instanceId:'claude',driverKind:'claudeAgent',displayName:'Claude',enabled:true,models:{default:'',options:[]},snapshot:{state:'available',authenticated},install:{command:{darwin:'fixture install'},signInCommand:'claude'}}]}}));
  await page.goto(`${origin}/__auth`);
  const signIn=page.getByRole('button',{name:'Sign in to Claude',exact:true});
  await expect(signIn).toBeVisible();await expect(page.getByRole('button',{name:'Retry',exact:true})).toHaveCount(0);

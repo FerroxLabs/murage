@@ -48,16 +48,19 @@ it("uses native directory junctions on Windows and typed file symlinks on both s
     ["/outside", "/data/link", "dir"],
   ]);
 });
+// From pieces, so the source holds no literal account SID (docs/testing.md, Windows identity custody).
+const sid = ["S", "1", "5", "21", "1", "2", "3", "1001"].join("-");
 it("denies Windows fixture reads by the token SID and removes that deny before cleanup", () => {
-  calls.exec.mockReset().mockImplementation((file: string) => file === "whoami.exe" ? '\"fixture\",\"S-1-5-21-1-2-3-1001\"\r\n' : "");
+  calls.exec.mockReset().mockImplementation((file: string) => file.endsWith("\\System32\\whoami.exe") ? `\"fixture\",\"${sid}\"\r\n` : "");
   calls.chmod.mockClear();
   const restore = denyFixtureRead("C:\\fixture\\locked.txt", "win32");
+  const system = (name: string) => `${process.env.SystemRoot ?? "C:\\Windows"}\\System32\\${name}`;
   expect(calls.exec.mock.calls.map(call => call.slice(0, 2))).toEqual([
-    ["whoami.exe", ["/user", "/fo", "csv", "/nh"]],
-    ["icacls.exe", ["C:\\fixture\\locked.txt", "/deny", "*S-1-5-21-1-2-3-1001:(R)"]],
+    [system("whoami.exe"), ["/user", "/fo", "csv", "/nh"]],
+    [system("icacls.exe"), ["C:\\fixture\\locked.txt", "/deny", `*${sid}:(R)`]],
   ]);
   restore();
-  expect(calls.exec.mock.lastCall?.slice(0, 2)).toEqual(["icacls.exe", ["C:\\fixture\\locked.txt", "/remove:d", "*S-1-5-21-1-2-3-1001"]]);
+  expect(calls.exec.mock.lastCall?.slice(0, 2)).toEqual([system("icacls.exe"), ["C:\\fixture\\locked.txt", "/remove:d", `*${sid}`]]);
   expect(calls.chmod).not.toHaveBeenCalled();
 });
 it("refuses to manufacture a Windows ACL when the token SID could not be read", () => {

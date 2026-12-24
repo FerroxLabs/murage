@@ -66,7 +66,14 @@ describe.skipIf(!built || !posix)("the real addon, with real second processes", 
   it("loads, and says what it is", () => {
     const addon = loadExclusionAddon()!;
     expect(addon.version()).toBe(11);
-    expect(Object.keys(addon).sort()).toEqual(["bootId", "environment", "fullSync", "lock", "processes", "renameNoReplace", "version", "writers"]);
+    // The meter (269b3ddc47), Sentinel receipts (d10a736b2a), and dump protection (0567676f10) share the addon.
+    expect(Object.keys(addon).sort()).toEqual([
+      "bootId", "disableCoreDumps", ...(process.platform === "darwin" ? ["diskWritten"] : []),
+      "environment", "fullSync", "ioAllBg", "ioFgBegin", "ioFgEnd", "ioGrantBegin", "ioGrantCharge", "ioGrantEnd", "ioGrantSnapshot",
+      "ioMeterAdd", "ioMeterBytes", "ioMeterSnapshot", "ioMeterTotal", "ioMeterUnknown", "lock", "processes", "renameNoReplace",
+      "sentinelIoAwakeMs", "sentinelIoClose", "sentinelIoCreateRoot", "sentinelIoLock", "sentinelIoOpen", "sentinelIoRead",
+      "sentinelIoReplace", "sentinelIoRoot", "sentinelIoWrite", "version", "writers",
+    ]);
   });
 
   it("lock: free file is locked at once; a lock another process keeps is waited for about a second and then refused; released, it is taken", async () => {

@@ -6,7 +6,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
+import { __vitePreload } from "./chat-chunk-preload";
 import { CHUNK_RELOAD_KEY, CHUNK_RELOAD_WINDOW_MS, installChunkReload, shouldReloadForChunk } from "./chunk-reload";
+
+vi.mock("./source-code", () => ({ BUILD_COMMIT: "a".repeat(40) }));
 
 function fixture(initial: Record<string, string> = {}, options: { denied?: boolean } = {}) {
   const values = new Map(Object.entries(initial));
@@ -30,6 +33,21 @@ describe("a missing chunk after an update", () => {
     expect(f.reload).toHaveBeenCalledOnce();
     expect(event.preventDefault).toHaveBeenCalled();
     expect(f.values.get(CHUNK_RELOAD_KEY)).toBe("1000000");
+  });
+
+  it("leaves an offline failure to the card and saves the reload for an online update", () => {
+    const f = fixture();
+    vi.stubGlobal("navigator", { onLine: false });
+    try {
+      expect(f.fail().preventDefault).not.toHaveBeenCalled();
+      expect(f.reload).not.toHaveBeenCalled();
+      expect(f.values.has(CHUNK_RELOAD_KEY)).toBe(false);
+      vi.stubGlobal("navigator", { onLine: true });
+      f.fail();
+      expect(f.reload).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not reload again inside the window, so a broken chunk cannot loop", () => {
@@ -62,5 +80,32 @@ describe("a missing chunk after an update", () => {
     const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
     expect(main.indexOf("installChunkReload(browserChunkReloadDeps());")).toBeGreaterThan(-1);
     expect(main.indexOf("installChunkReload(")).toBeLessThan(main.indexOf("createRoot("));
+  });
+});
+
+describe("the packaged HTML fallback for a missing asset", () => {
+  it.each([
+    ["b".repeat(40), true],
+    ["a".repeat(40), false],
+    [null, false],
+  ])("uses the build response %s as evidence only when it differs", async (commit, missingChatChunk) => {
+    const target = new EventTarget();
+    const error = vi.fn();
+    target.addEventListener("vite:preloadError", error);
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("<html>", { headers: { "content-type": "text/html" } }))
+      .mockResolvedValueOnce(Response.json({ commit }));
+    vi.stubGlobal("window", target);
+    vi.stubGlobal("navigator", { onLine: true });
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const load = vi.fn();
+      await expect(__vitePreload(load, ["/assets/card.js"], "https://example.invalid/")).rejects.toMatchObject({ name: "ChunkLoadError" });
+      expect(fetch).toHaveBeenLastCalledWith("/build-commit.json", expect.objectContaining({ cache: "no-store" }));
+      expect(load).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({ missingChatChunk, retryInChat: !missingChatChunk }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

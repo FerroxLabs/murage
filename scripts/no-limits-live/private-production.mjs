@@ -14,7 +14,8 @@ export async function privateProductionAdapter({home}){
    let source=String(result.source??fs.readFileSync(new URL(url),'utf8'));
    const seam='export function database(): DatabaseSync {';
    if(!source.includes(seam))throw Error('Private memory database seam unavailable');
-   source=source.replace(seam,`let privateReplayDatabase: DatabaseSync | undefined;\n${seam}\n if(!privateReplayDatabase){privateReplayDatabase=new DatabaseSync(':memory:');initializeMessageTables(privateReplayDatabase);}\n return privateReplayDatabase;`);
+   // The product imports DatabaseSync as a type only, so the fixture brings its own constructor.
+   source=source.replace(seam,`import {DatabaseSync as PrivateReplaySqlite} from 'node:sqlite';\nlet privateReplayDatabase: DatabaseSync | undefined;\n${seam}\n if(!privateReplayDatabase){privateReplayDatabase=new PrivateReplaySqlite(':memory:');initializeMessageTables(privateReplayDatabase);}\n return privateReplayDatabase;`);
    return {format:'module',source:stripTypeScriptTypes(source),shortCircuit:true};
   }
   return result;

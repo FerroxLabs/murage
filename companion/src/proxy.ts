@@ -26,7 +26,7 @@ import {
   MAX_COMPANION_ENDPOINTS,
   type CompanionEndpoint,
 } from "./endpoints.ts";
-import { approvalDeviceHeaders, hasLaunchCredential, denyReason, deviceProofHeaders, doorForwardHeaders, isCloudDesktopJoin, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket } from "./routes.ts";
+import { approvalDeviceHeaders, hasLaunchCredential, pairedProfileHeaders, sendDeviceHeaders, denyReason, deviceProofHeaders, doorForwardHeaders, isCloudDesktopJoin, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket } from "./routes.ts";
 import { CALL_CHANNEL_UPGRADE, STREAM_UPGRADE_PATH, forwardStreamUpgrade, rejectUpgrade } from "./stream-upgrade.ts";
 import { createSseScrubber, isJson, scrub } from "./wire.ts";
 
@@ -37,7 +37,7 @@ export interface ProxyOptions {
   /** Private parent-to-harness proof, never a device credential or response field. */
   companionToken?: string;
   /** Does this bearer token belong to a paired device? */
-  authenticate: (token: string | undefined) => { id?: string; cloudDesktopAccess: boolean } | null;
+  authenticate: (token: string | undefined) => { id?: string; cloudDesktopAccess: boolean; demo?: boolean } | null;
   /** SEC-006: the approval identity of a paired device, for the harness. */
   approvalIdentity?: (deviceId: string) => { id: string; cls: "app" | "browser"; key?: string } | null;
   /** Redeem a pairing code. Handled here and never forwarded: the harness
@@ -337,6 +337,7 @@ export function createProxyHandler(options: ProxyOptions) {
       // that disagree about what a credential looks like means the header a
       // phone sends authenticates on one code path and not the other.
       authenticated: Boolean(device),
+      demo: device?.demo,
       // This handler is the device door and only ever that. The browser door
       // is a different function in a different file (`browser.ts`) with its
       // own list — a route added there cannot appear here, which is the
@@ -496,11 +497,14 @@ export function createProxyHandler(options: ProxyOptions) {
             // The owner phone's proof: the shared routes plus the reads that
             // carry a shared bot's rows, which the browser door never sends.
             ...deviceProofHeaders(method, path, options.companionToken),
+            ...(device?.id && device.demo !== true ? pairedProfileHeaders(method, path, options.companionToken) : {}),
             // Not owner proof: tells the harness this came through the door (audit C5).
             ...doorForwardHeaders(options.companionToken),
             ...callSourceHeaders(method, path, req.headers["x-murage-call-id"]),
             // SEC-006: which device is answering, from the registry, beside the launch proof only.
             ...(hasLaunchCredential(options.companionToken) && device?.id && options.approvalIdentity ? approvalDeviceHeaders(method, path, options.approvalIdentity(device.id)) : {}),
+            // q1026-askpush: which phone sent a chat line, so its turn's done push reaches it (beside the launch proof only).
+            ...(hasLaunchCredential(options.companionToken) && device?.id && device.demo !== true ? sendDeviceHeaders(method, path, device.id, options.approvalIdentity?.(device.id)?.cls) : {}),
             // the streaming ticket is bound to this device; forwardHeaders is an
             // allowlist, so a client's own copy of the header never passes
             ...((isStreamTicket(method, path) || isCallSourceRoute(method, path)) && device?.id ? { "x-murage-stream-principal": `companion:${device.id}:bearer` } : {}),
@@ -686,6 +690,9 @@ export function createProxyHandler(options: ProxyOptions) {
           });
           harness.on("error", () => res.destroy());
           harness.on("end", () => {
+            if (method === "GET" && path === "/api/config" && device?.id && options.authenticate(token)?.id !== device.id) {
+              return sendJson(res, 401, { error: "pair this device from Phone settings in Murage on your computer" });
+            }
             const body = Buffer.concat(chunks).toString("utf8");
 
             // Two failures live here and they are not the same failure.
@@ -840,6 +847,7 @@ export function createDeviceStreamUpgrade(options: ProxyOptions) {
       companionToken: options.companionToken,
       principal: `companion:${deviceId}:bearer`,
       callChannel,
+      pairedProfile: device.demo !== true,
       slots: callChannel ? callSlots : slots,
       maxOpen: replace ? 2 : 1,
       onOpen: (disconnect) => options.connected?.(deviceId, disconnect) ?? (() => {}),

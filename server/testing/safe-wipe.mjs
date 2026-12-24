@@ -38,7 +38,7 @@ import fs, { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, r
 import { rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { homedir as osHomedir, hostname, tmpdir as osTmpdir, userInfo } from "node:os";
-import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { dataDirLeasePaths } from "../../electron/data-dir-lease.mjs";
@@ -72,6 +72,8 @@ const caseFold = (path, platform) => (platform === "win32" || platform === "darw
  * to the lexical path. */
 export function canonicalPath(target, depth = 0) {
   const absolute = resolve(target);
+  // What exists, the OS resolves: a link to `/jump/../x` follows /jump first, which joining the text would not.
+  try { return realpathSync.native(absolute); } catch { /* missing or dangling: judged below */ }
   // A symlink leaf is judged by where it points even when the target does
   // not exist yet (realpath fails on a dangling link and would otherwise
   // hand back the link itself, i.e. a scratch-looking name).
@@ -102,7 +104,8 @@ function isRoot(path) {
 /** `child` is strictly inside `parent`. */
 function isInside(child, parent, platform) {
   const rel = relative(caseFold(parent, platform), caseFold(child, platform));
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  // Only a whole ".." segment leaves the parent; a folder may be named "..cache".
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 function isSame(a, b, platform) {
   return caseFold(a, platform) === caseFold(b, platform);
@@ -224,7 +227,11 @@ function context(options) {
   const underTmp = (p) => (!isRoot(tmp) && sameOrInside(p, tmp, platform)) || (systemTmp !== null && isInside(p, systemTmp, platform));
   const strictlyUnderTmp = (p) => !isRoot(tmp) && isInside(p, tmp, platform);
   const scratchMarked = (p) => p.split(/[\\/]+/).some(segment => SCRATCH_SEGMENT.test(segment));
-  return { platform, env, underTmp, scratchMarked, homes: realHomes(options, strictlyUnderTmp), cwd: canonicalPath(options.cwd ?? process.cwd()), selfPid: options.selfPid ?? process.pid, protect: options.protect ?? [] };
+  // server/testing/setup.ts moves TMPDIR into a worker folder and records the real temp folder here: both hold other files.
+  const recorded = globalThis[Symbol.for("murage.test.osTmpdir")];
+  const tempRoots = typeof recorded === "string" && recorded ? [tmp, canonicalPath(recorded)] : [tmp];
+  if (platform === "darwin") tempRoots.push("/private/tmp");
+  return { platform, env, tempRoots, underTmp, scratchMarked, homes: realHomes(options, strictlyUnderTmp), cwd: canonicalPath(options.cwd ?? process.cwd()), selfPid: options.selfPid ?? process.pid, protect: options.protect ?? [] };
 }
 
 /** The rules no allow rule can outrank. Throws on the first hit. */
@@ -276,6 +283,8 @@ export function assertSafeToWipe(target, options = {}) {
   const ctx = context(options);
   const path = canonicalPath(target);
   denyRules(path, ctx);
+  // The temp directory itself holds everybody's files; only something strictly inside it is a throwaway.
+  if (ctx.tempRoots.some(root => sameOrInside(root, path, ctx.platform))) throw new SafeWipeRefused(path, "is or contains the OS temp directory");
 
   let admitted = null;
   if (ctx.underTmp(path)) admitted = "tmpdir";

@@ -69,6 +69,10 @@ export class UserChromeProxy {
   /** Browser-level Target.attachedToTarget events held until the page check's attach answers. */
   private held: Message[] = [];
   private stateValue: UserChromeProxyState = "idle";
+  /** The connection to Chrome this proxy opened last, numbered across every proxy: Chrome asks Allow for each new one, so an Allow
+   *  seen on one says nothing about the next (B11c). */
+  private static dials = 0;
+  private dial = 0;
 
   // Plain fields, not constructor parameter properties: the server runs under node --experimental-strip-types, which rejects non-erasable syntax.
   private readonly server: Server;
@@ -95,6 +99,8 @@ export class UserChromeProxy {
   get state(): UserChromeProxyState { return this.stateValue; }
   /** The Chrome endpoint this proxy was made for: a new one means Chrome restarted. */
   get chromeEndpoint(): string { return this.chromeUrl; }
+  /** The current connection to Chrome (B11c): a new number when Chrome's connection closed and was opened again, or Chrome restarted. */
+  get connection(): number { return this.dial; }
   /** The bot's tabs, for the page check (browser-document-guard.ts `scope`). */
   botTargets(): ReadonlySet<string> { return new Set(this.botTargetIds); }
   /** The page check's view: the bot's tabs, and how many of them have closed so far. */
@@ -125,6 +131,7 @@ export class UserChromeProxy {
     console.log(userChromeAttachLog("chrome-waiting"));
     const attempt = new Promise<void>((resolve, reject) => {
       const upstream = new WebSocket(this.chromeUrl, { handshakeTimeout: this.allowWaitMs, perMessageDeflate: false });
+      this.dial = ++UserChromeProxy.dials;
       this.upstream = upstream;
       const timer = setTimeout(() => fail("timeout"), this.allowWaitMs);
       let settled = false;
@@ -155,6 +162,8 @@ export class UserChromeProxy {
 
   private chromeClosed() {
     this.upstream = undefined; this.allowed = undefined;
+    // The allowed connection is gone: its number is retired now, not at the next dial, so no step reads Chrome as allowed meanwhile.
+    this.dial = ++UserChromeProxy.dials;
     if (this.stateValue !== "closed") this.stateValue = "idle";
     console.log(userChromeAttachLog("chrome-closed"));
     for (const pending of this.pending.values()) pending.reject?.(new Error("Chrome connection closed"));

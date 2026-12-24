@@ -5,7 +5,7 @@
 import { Worker } from "node:worker_threads";
 import { expect, it } from "vitest";
 import { checkpointLedger } from "./admission-shared.ts";
-import { IoBudget } from "./io-budget.ts";
+import { BG_MINUTE_BYTES, IO_BUDGET_IDLE_BYTES_PER_MINUTE, IoBudget } from "./io-budget.ts";
 
 const reading = { cpuMicros: 0, fsWriteBlocks: 0, meterBytes: 0 };
 const fresh = (lines: string[] = []) => {
@@ -46,24 +46,40 @@ it("a poisoned ledger reads as idle even while the owner is active", () => {
   expect(budget.admissionIdle()).toBe(true);
 });
 
-// CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 11:49:12Z rewrite; was: on an idle minute the owed capture alone is
-// admitted, and not while the ledger is poisoned): (a) on the idle minute nothing is admitted, the owed capture included; (b) on the next
-// ACTIVE minute the same owed capture is admitted exactly once, and the poisoned ledger still refuses it (the strict rule).
-it("on an idle minute nothing is admitted, the owed capture lands on the next active minute exactly once, and not while the ledger is poisoned", () => {
-  // A fixed clock early in a minute keeps the closing guard out of this row.
-  let at = 600 * 60_000 + 1000, idle = true;
+// MAIN :19310 and :25459, 918340aea0 and b15fd9d34f: BG no longer has a minute ceiling or closing guard.
+it("background writes are counted in a spent minute and its last five seconds; foreground copy and boot recovery stay bounded", () => {
+  let at = 600 * 60_000 + 1000;
   const budget = new IoBudget({ read: () => ({ ...reading, at }) as never, log: () => {} });
-  budget.setIsIdle(() => idle);
-  const capture = () => budget.withSource("memory-capture", () => budget.admit("BG", 8192, 4096));
-  expect(budget.withSource("memory-worker", () => budget.admit("BG", 8192, 4096)), "unrelated background work stays refused").toBeNull();
-  expect(capture(), "idle DO LESS: the owed capture is refused on the idle minute").toBeNull();
-  expect(budget.admissionState(), "the idle minute reserved and charged nothing").toMatchObject({ bg: 0, debt: 0, reserved: 0 });
-  // the next minute, made active by the owner
-  at += 60_000; idle = false;
-  const ticket = capture();
-  expect(ticket, "the owed capture drains on the next active minute").not.toBeNull();
-  budget.settle(ticket!, 4096, { salt: "fixture", frame: 1 }, 4096);
-  expect(budget.admissionState(), "the capture landed exactly once").toMatchObject({ bg: 4096, debt: 4096, reserved: 0 });
-  checkpointLedger(budget.checkpointAdmissionBuffer()).poison();
-  expect(capture(), "a poisoned ledger applies the strict idle rule to the capture too").toBeNull();
+  budget.setIsIdle(() => true);
+  const worker = (bytes: number) => budget.withSource("memory-worker", () => budget.admit("BG", bytes, 0));
+  const ticket = worker(8192);
+  expect(ticket, "background work is admitted on an idle minute").not.toBeNull();
+  budget.settle(ticket!, 4096, { salt: "fixture", frame: 1 }, 0);
+  expect(budget.admissionState(), "the ticket landed exactly once").toMatchObject({ bg: 4096, reserved: 0 });
+  const over = worker(BG_MINUTE_BYTES);
+  expect(over, "the former idle ceiling no longer refuses a background write").not.toBeNull();
+  budget.settle(over!, BG_MINUTE_BYTES);
+  expect(budget.admissionState()).toMatchObject({ bg: BG_MINUTE_BYTES + 4096, reserved: 0 });
+  const copy = () => budget.admit("FGCOPY", IO_BUDGET_IDLE_BYTES_PER_MINUTE);
+  expect(copy(), "the idle foreground copy ceiling still refuses the whole copy").toBeNull();
+  const ledger = checkpointLedger(budget.checkpointAdmissionBuffer());
+  at += 57_000;
+  const before = [5, 6].map(slot => Atomics.load(ledger.slots, slot));
+  const late = worker(8192);
+  expect(late, "background work is granted late in the spent minute").not.toBeNull();
+  expect([5, 6].map(slot => Atomics.load(ledger.slots, slot))).toEqual(before.map(bytes => bytes + 8192n));
+  budget.settle(late!, 8192);
+  expect(budget.admissionState()).toMatchObject({ bg: BG_MINUTE_BYTES + 12_288, reserved: 0 });
+  budget.setIsIdle(() => false);
+  const active = copy();
+  expect(active, "a healthy active minute still admits the whole copy").not.toBeNull();
+  budget.settle(active!, 0);
+  expect(budget.claimBootRecovery(() => true)).not.toBeNull();
+  const recovery = () => budget.admit("BOOT_RECOVERY", 8192);
+  const healthyRecovery = recovery();
+  expect(healthyRecovery, "boot recovery can acquire a ticket on the healthy ledger").not.toBeNull();
+  budget.settle(healthyRecovery!, 0);
+  ledger.poison();
+  expect(recovery(), "a poisoned ledger still refuses boot recovery").toBeNull();
+  expect(copy(), "a poisoned ledger still applies the strict foreground copy rule").toBeNull();
 });

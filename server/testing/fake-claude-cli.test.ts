@@ -7,15 +7,13 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { removeTempDir } from "./cleanup.ts";
 
-it("reaps the permission MCP child before completing the fake Claude turn", async () => {
+it("reaps the retained permission MCP child before the fake Claude process exits", async () => {
   const dir = mkdtempSync(join(tmpdir(), "murage-fake-claude-reap-"));
   const pidFile = join(dir, "pid");
   const eofFile = join(dir, "eof");
   const releaseFile = join(dir, "release");
   const server = join(dir, "permission.cjs");
-  // Keep the answered server alive after EOF until the test releases it.
-  // Completing the turn meanwhile lets driver disposal kill its parent
-  // before Node reaps this child (a zombie without an adopting init reaper).
+  // Hold the MCP child at EOF so an early parent exit leaves it observable.
   writeFileSync(server, `
     const fs = require("node:fs");
     fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
@@ -44,7 +42,8 @@ it("reaps the permission MCP child before completing the fake Claude turn", asyn
   delete env.CLAUDE_CODE_SHELL_PREFIX;
   const child = spawn(process.execPath, [fileURLToPath(new URL("./fake-claude-cli.ts", import.meta.url)),
     "--mcp-config", config, "--permission-prompt-tool", "mcp__permission__approve"], { env, stdio: ["pipe", "pipe", "pipe"] });
-  const closed = once(child, "close");
+  let exited = false;
+  const closed = once(child, "close").then(() => { exited = true; });
   let output = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", chunk => { output += chunk; });
@@ -56,18 +55,19 @@ it("reaps the permission MCP child before completing the fake Claude turn", asyn
   };
   try {
     child.stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: "__fixture_permission_tool__" } }) + "\n");
-    await expect.poll(() => existsSync(eofFile)).toBe(true);
-    // Let stdout drain while the child is deliberately still held, independent
-    // of how quickly a normal permission proxy happens to exit on this host.
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect(serverGone()).toBe(false);
-    expect(completed(), "turn completed with its permission child still running").toBe(false);
-    writeFileSync(releaseFile, "release");
     await expect.poll(completed).toBe(true);
-    expect(serverGone(), "the permission child must be reaped before result").toBe(true);
+    expect(serverGone(), "the warm session still owns its permission child").toBe(false);
+    child.stdin.end();
+    await expect.poll(() => existsSync(eofFile)).toBe(true);
+    expect(serverGone()).toBe(false);
+    // Let the parent's close event arrive while the child remains gated.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(exited, "parent exited with its permission child still running").toBe(false);
+    writeFileSync(releaseFile, "release");
+    await closed;
+    expect(serverGone(), "the permission child must be reaped before parent exit").toBe(true);
   } finally {
     writeFileSync(releaseFile, "release");
-    await expect.poll(serverGone).toBe(true);
     child.stdin.end();
     await closed;
     await removeTempDir(dir);

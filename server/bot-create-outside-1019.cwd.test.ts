@@ -6,14 +6,15 @@ import { DownloadRegistry } from './download-registry.ts';
 import { cwdOutsideMark } from './outside-wire.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 const dirs: string[] = []; afterEach(() => { for (const dir of dirs.splice(0)) removeTempDirSync(dir); });
-it('Susan cwd: a clone below 500 ordinary folders does not mark until instructions or real reads', () => {
+// MAIN-RULING :35750 (4): since 604fa36919 a folder that only holds a downloaded clone marks (outside-wire.ts:966); pinned to that stricter result.
+it('Susan cwd: a folder holding a downloaded clone below 500 ordinary folders marks, and the clone itself marks', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'botcreate-cwd-')); dirs.push(cwd); const clone = join(cwd, 'repo'); mkdirSync(clone);
   for (let i = 0; i < 500; i++) mkdirSync(join(cwd, 'ordinary-' + i));
   const registry = new DownloadRegistry(); registry.add([{ path: clone, kind: 'repo', since: 1 }, { path: join(cwd, 'generated'), kind: 'window', since: 1, until: 2 }]);
-  expect(cwdOutsideMark(cwd, registry, undefined, 'fuigoAgent')).toBeNull();
+  expect(cwdOutsideMark(cwd, registry, undefined, 'fuigoAgent')).toBe('downloaded file');
   expect(cwdOutsideMark(clone, registry, undefined, 'fuigoAgent')).toBe('cloned folder');
   writeFileSync(join(clone, 'AGENTS.md'), 'instructions');
-  expect(cwdOutsideMark(cwd, registry, undefined, 'fuigoAgent')).toBe('cloned folder');
+  expect(cwdOutsideMark(cwd, registry, undefined, 'fuigoAgent')).toBe('downloaded file');
 });
 it('an outside .mcp.json in the working folder marks at startup', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'botcreate-mcp-')); dirs.push(cwd); const file = join(cwd, '.mcp.json'); writeFileSync(file, '{}');

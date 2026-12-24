@@ -15,6 +15,7 @@ import { fromNativeEffects, fromNativeInput } from './wipe/native.ts';
 import { RootClassifier } from './wipe/roots.ts';
 import { registeredWipeProjects } from './wipe/registry.ts';
 import { decide, faultVerdict } from './wipe/decide.ts';
+import { readScriptBody, writtenScriptRuns, SCRIPT_DEPTH_MAX } from './wipe/script-bodies.ts';
 export type { WipeContext } from './wipe/types.ts';
 export const wipeCheckFault=():AlwaysAskHit=>{const {rule,what}=faultVerdict();return {rule,what};};
 const hit=(verdict:Verdict):AlwaysAskHit|null=>verdict.k==='run'?null:{rule:verdict.rule,what:verdict.what};
@@ -43,9 +44,28 @@ const evaluate=(records:EffectRecord[],ctx:WipeContext):WipeScan=>{
  catch(error){if(error instanceof ProtectedGlobOverflow)return {hit:wipeCheckFault(),records};throw error;}
 };
 const emptyScan=(hit:AlwaysAskHit|null):WipeScan=>({hit,records:[]});
+const faultScan=(hit:AlwaysAskHit|null):WipeScan=>({hit,records:[],fault:true});
 // The recovery scanner neither tracks same-command assignments nor expands cmd variables: a variable the same
 // text assigns, or a cmd variable, is undecided there. A variable the text never sets stays the scanner's own call.
 const unreadVariable=(text:string)=>{for(const m of text.matchAll(/\$\{?([A-Za-z_]\w*)(?!\w)(?!\s*=(?!=))|%[A-Za-z_]\w*%/g))if(m[1]===undefined||new RegExp('(?:^|[\\s;&|({])\\$?'+m[1]+'\\s*=','i').test(text))return true;return false;};
+/** OVERREACH #6: a session-written script this text runs has its body read, for the wipe check only.
+ * MAIN-RULING c27 (S4): a body that cannot be read (depth max, unavailable) is not evidence of a wipe: the calling text's own scan stands.
+ * Past the candidate-folder overflow the session-written bodies of that name are read with an unknown folder: a readable wipe still cards. */
+function scriptBodyScan(scan:WipeScan,text:string,ctx:WipeContext,home:string):WipeScan {
+ const depth=ctx.scriptDepth??0;
+ const runs=writtenScriptRuns(text,ctx,home);
+ if(!runs.length)return scan;
+ if(depth>=SCRIPT_DEPTH_MAX)return scan;
+ for(const run of runs){
+  // bundlereview H1: a heredoc this text writes is read; a session-written file under the same name is read from disk too (Astra d31362c8a9)
+  for(const body of [...(run.body!==undefined?[{text:run.body}]:[]),...(run.body===undefined||run.disk?[(ctx.sessionFile??readScriptBody)(run.path)]:[])]){
+   if(body==='unavailable')continue;
+   const inner=readAs(body.text,{...ctx,scriptDepth:depth+1,lang:run.lang,...(run.cwd?{cwd:run.cwd}:{}),...(run.overflow?{cwdOpaque:true}:{}),...(run.lang==='sh'?{dialect:'sh' as const}:{})});
+   if(inner.hit)return inner.fault?faultScan(inner.hit):emptyScan(inner.hit);
+  }
+ }
+ return scan;
+}
 function readAs(text:string,ctx:WipeContext):WipeScan {
  let state:import('./wipe/types.ts').ShellState|undefined;
  try{
@@ -65,10 +85,11 @@ function readAs(text:string,ctx:WipeContext):WipeScan {
   state={env,home,platform:ctx.platform,proc:{},exported:new Set(env.keys()),exportedFns:new Set(),noEnv:ctx.env===undefined,vars:new Map(),arrays:new Map(),functions:new Map(),links:new Map(),dirStack:[],drive:/^([a-z]:)/i.exec(cwd??'')?.[1],startCwd:cwd,lexicalProtected:protect,cwd:!ctx.cwdOpaque&&cwd?known(cwd):opaque('cwd'),dialect,depth:0};
   if(ctx.lang==='py'||ctx.lang==='js'){const scan=interpreterEffects(text,env.get('HOME')??env.get('USERPROFILE')??home),nested=[...scan.shells.flatMap(body=>peel([known('sh'),known('-c'),known(body)],state!)),...scan.argv.flatMap(argv=>peel(argv,state!))];const origin:Invocation={program:ctx.lang,argv:[],rawArgv:[],redirects:[],...state};const snapshot=invocationSnapshot(origin);return evaluate([...scan.effects.map(effect=>effectRecord(effect,snapshot)),...nested.flatMap(effectRecordsOf)],ctx);}
   const invocations=walk(parse(cleanText(text),dialect),{...state,env:new Map(state.env)});
-  return evaluate(invocations.flatMap(effectRecordsOf),ctx);
+  const scan=evaluate(invocations.flatMap(effectRecordsOf),ctx);
+  return scan.hit||dialect!=='sh'?scan:scriptBodyScan(scan,text,ctx,home);
  }catch{
-  try{const recovery=evaluate(evidenceScan(cleanText(text),state??{home:homedir(),env:new Map(),cwd:opaque('cwd'),dialect:'sh',depth:0}).flatMap(effectRecordsOf),{...ctx,pathPort:{realpath:()=>null,isBlockDevice:()=>null}});return {...recovery,hit:recovery.hit??(unreadVariable(text)&&coarseEvidence(text)?wipeCheckFault():null)};} // recovery tracks no assignments: an unread variable is undecided
-  catch{return emptyScan(coarseEvidence(text)?wipeCheckFault():null);}
+  try{const recovery=evaluate(evidenceScan(cleanText(text),state??{home:homedir(),env:new Map(),cwd:opaque('cwd'),dialect:'sh',depth:0}).flatMap(effectRecordsOf),{...ctx,pathPort:{realpath:()=>null,isBlockDevice:()=>null}});return {...recovery,hit:recovery.hit??(unreadVariable(text)&&coarseEvidence(text)?wipeCheckFault():null),fault:true};} // recovery tracks no assignments: an unread variable is undecided
+  catch{return faultScan(coarseEvidence(text)?wipeCheckFault():null);}
  }
 }
 // MAIN RULING 1114-WIPE-FIXTURE-DIRECTION item 4(a): a caller that names no dialect may be handing over
@@ -81,7 +102,7 @@ const cmdSwitch=/(?:^|\s)\/[a-z?](?=\s|$)/i;
 // A PowerShell host handed backslash-quoted text is the cmd / CreateProcess spelling of an inner quote.
 const hostEscapedQuote=/(?:^|[\s&|(])(?:pwsh|powershell)(?:\.exe)?\s[^\n]*\\"/i;
 export function inspectWipe(text:string,ctx:WipeContext={}):WipeScan {
- if(typeof text!=='string')return emptyScan(wipeCheckFault());
+ if(typeof text!=='string')return faultScan(wipeCheckFault());
  const first=readAs(text,ctx);
  if(first.hit||ctx.dialect||ctx.shell||ctx.lang||text.length>65536)return first;
  for(const dialect of [pwshMarker.test(text)&&!cmdSwitch.test(text)?'pwsh':undefined,cmdMarker.test(text)||hostEscapedQuote.test(text)?'cmd':undefined] as (Dialect|undefined)[]){
@@ -109,5 +130,5 @@ export function inspectNativeWipe(effects:readonly NativeEffect[],tool:string,in
   const values=nativePaths(effects.length?fromNativeEffects(effects,v=>classifier.isDevice(v)):fromNativeInput(tool,input,filePaths,v=>classifier.isDevice(v)),ctx);
   const origin:Invocation={program:tool||'native',argv:effects.flatMap(effect=>[known(effect.path),...(effect.source===undefined?[]:[known(effect.source)])]),rawArgv:[],redirects:[],cwd:ctx.cwd?known(ctx.cwd):opaque('cwd'),dialect:ctx.dialect??'sh',platform:ctx.platform,home:ctx.home,env:new Map(Object.entries(ctx.env??{}))};
   const snapshot=invocationSnapshot(origin);return {hit:hit(decide(values,classifier)),records:values.map(effect=>effectRecord(effect,snapshot))};
- }catch{return emptyScan(wipeCheckFault());}
+ }catch{return faultScan(wipeCheckFault());}
 }

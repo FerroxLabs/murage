@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Probe-side permit answerer owner: intelsmoke (scripts/smoke-memory-packaged.mjs). Real worker/ticket consumer owner: scperf-p1.
-// The packaged memory smoke forks the real worker and is its only parent. Since background byte grants are enforced the worker
-// writes its index only under a parent permit; a parent that never answers leaves MemoryIndex's first schema transaction
-// deferred forever and "initialised" never comes (release rehearsals 44461021954 and 44537735532, macOS Intel, 120 s timeout,
-// no worker output). These run the real worker with the probe's own answerer, and without it.
+// The packaged memory smoke forks the real worker and is its only parent. A parent that never answered the worker left its first
+// schema transaction deferred and "initialised" never came (release rehearsals 44461021954 and 44537735532, macOS Intel, 120 s
+// timeout, no worker output). This runs the real worker with the probe's own answerer: it initialises a fresh index and indexes.
+// MAIN-RULING 2026-12-09T08:01:43Z (1) (board :19285) deleted the background byte grants and the helper's grant handshake: the rows
+// that asserted a permit was asked and settled, and the row "a parent that answers no permit request never sees initialised",
+// checked only that pacing and are gone.
 import { fork, execFileSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,30 +50,18 @@ function helper(name:string,answer:boolean){
  return {child,event,init,stop,seen,settled,stderr:()=>stderr};
 }
 
-it("with the smoke probe's answers a real worker initialises a fresh index, indexes and settles every permit within its grant",async()=>{
+it("with the smoke probe's answers a real worker initialises a fresh index and indexes",async()=>{
  const h=helper("answered",true);
  try{
   expect(await h.event("ready",30000),"worker ready").toBeDefined();
   h.init();
   const initialised=await h.event("initialised",60000);
   expect(initialised,`initialised within 60 s; worker sent ${h.seen.join(",")}; ${h.stderr()}`).toBeDefined();
-  expect(h.seen,"the fresh index asked its parent for a permit (the path the smoke never answered)").toContain("bg-grant-request");
   const records=Array.from({length:3},(_,row)=>({id:`fixture-${row}`,version:1,scopeId:"fixture-scope",text:`fixture alpha ${row}`,deleted:false}));
   h.child.send({type:"index",requestId:"batch",records});
   const result=await h.event("index-result",60000,"batch");
   expect(result,`index-result; worker sent ${h.seen.slice(-20).join(",")}; ${h.stderr()}`).toBeDefined();
   expect((result!.records as unknown[]).length,"every record acknowledged").toBe(3);
-  expect(h.settled.length,"each permit's receipt came back").toBeGreaterThan(0);
-  for(const receipt of h.settled)expect(Number.isFinite(receipt.used)&&receipt.used>=0,"a receipt names its used bytes").toBe(true);
  }finally{await h.stop();}
 },120000);
 
-it("the rehearsal failure: a parent that answers no permit request never sees initialised, and the worker says nothing",async()=>{
- const h=helper("unanswered",false);
- try{
-  expect(await h.event("ready",30000),"worker ready").toBeDefined();
-  h.init();
-  expect(await h.event("initialised",8000),"no initialised without a permit").toBeUndefined();
-  expect(h.seen,"the worker is waiting on its permit").toContain("bg-grant-request");
- }finally{await h.stop();}
-},60000);

@@ -42,7 +42,7 @@
 // the real starter package. tsconfig.server.json resolves NodeNext, which
 // requires the extension. server/index.ts already writes its shared imports
 // this way, and the renderer build does not care either way.
-import type { SetupCardVariant } from "../../shared/setup-card.ts";
+import { hireCopy, type SetupCardVariant } from "../../shared/setup-card.ts";
 import type { FirstRunJobId } from "./first-run-jobs.ts";
 
 export const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
@@ -216,7 +216,7 @@ export const FIRST_RUN_COPY = {
     welcome: {
       // UX-FIRSTRUN-SCALE-1012 §1.3, Card 1, verbatim. The Chief speaks first,
       // then the card's own heading. The setup guide and the news are still
-      // what the email is for (single opt-in, Sean 10-26), said in the helper
+      // what the email is for (the site adds at once today; see server/news-signup.ts), said in the helper
       // under the field rather than in a paragraph above both fields.
       chief: "Hi. I am your Chief of Staff. Tell me what to call you and I will get the rest ready.",
       heading: "Hello",
@@ -1295,7 +1295,7 @@ export const FIRST_RUN_COPY = {
   hire: {
     heading: "Hire your first teammates",
     /** {chief} is the Chief's name. Three sentences, no money, no promise about where anything goes. */
-    lead: "I am {chief}. I run the day and I ask before I send, buy or change anything. These three cover what most people ask for first, and each one starts on Ask.",
+    lead: "I am {chief}. I run the day and I always ask before the few things that need you, like deleting a lot or messaging someone new. These three cover what most people ask for first, and each one starts in Automatic.",
     greatFit: "Great fit",
     later: "Later, maybe",
     pickNone: "Pick at least one",
@@ -1323,6 +1323,8 @@ export const FIRST_RUN_COPY = {
     failure: "That did not work. Try again.",
     settled: "Your Grok Bot data stays where it is. You can move it later.",
     moved: "Your bots are here.",
+    nothingMoved: "No bots were moved. Check that your Grok Bot export is still in Downloads, then try again.",
+    movedSome: "Moved:",
   },
   pastedKey: {
     saved: "I caught that key before it reached our conversation and put it straight into secure storage. You are connected.",
@@ -1424,8 +1426,9 @@ export function hireButtonLabel(ticked: readonly string[], fits: readonly string
 }
 
 /** The hire card's lead with the Chief's name in it. */
-export function hireLead(chief: string): string {
-  return FIRST_RUN_COPY.hire.lead.replace("{chief}", chief.trim() || "your Chief of Staff");
+/** The Automatic clause shows only when the server's hire card kept it (SWEEP-1210 SC04). */
+export function hireLead(chief: string, startsFull: boolean): string {
+  return hireCopy(FIRST_RUN_COPY.hire.lead, startsFull).replace("{chief}", chief.trim() || "your Chief of Staff");
 }
 
 /** "Set up these 3", or the disabled "Tick at least one". */

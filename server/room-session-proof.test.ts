@@ -1,9 +1,36 @@
 // Owners: recall-s1s2g owns proof and room consumers; warm-keep owns retained identity.
-import {expect,it} from 'vitest';
-import {writeFileSync} from 'node:fs';
+import {afterAll,it,type TestContext} from 'vitest';
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {proofWorld} from './session-proof-world.ts';
-for(const engine of ['claude','acp'] as const)for(const change of ['scope','withheld','withheld-generated','missing-receipt','missing-lineage'] as const)it(`T-G room ${engine} ${change}: replay keeps allowed context and refuses the old session`,async()=>{
+// The launcher names logs by millisecond and pid. Only the launches need to be serial.
+let launching=Promise.resolve();
+let compileCache: string | undefined;
+afterAll(()=>{if(compileCache)rmSync(compileCache,{recursive:true,force:true});});
+function roomWorld(engine: 'claude'|'acp', source: string, context: TestContext) {
+ compileCache??=mkdtempSync(join(tmpdir(),'room-proof-compile-'));
+ const cacheSource=`
+  const {enableCompileCache:enableRoomCache,flushCompileCache:flushRoomCache}=await import('node:module');
+  enableRoomCache(${JSON.stringify(compileCache)});
+  const {Server:RoomServer}=await import('node:http');
+  const emitRoom=RoomServer.prototype.emit;
+  RoomServer.prototype.emit=function(event,...args){
+   if(event==='request'&&args[0]?.url==='/api/health'){
+    RoomServer.prototype.emit=emitRoom;
+    flushRoomCache();
+   }
+   return Reflect.apply(emitRoom,this,[event,...args]);
+  };
+ `;
+ const ready=launching.then(()=>proofWorld(engine,'none',cacheSource+source,context));
+ launching=ready.then(()=>{},()=>{});
+ return ready;
+}
+
+function replayCases() {
+for(const engine of ['claude','acp'] as const)for(const change of ['scope','withheld','withheld-generated','missing-receipt','missing-lineage'] as const)it.concurrent(`T-G room ${engine} ${change}: replay keeps allowed context and refuses the old session`,async(context)=>{
+ const {expect}=context;
  const patchHook=`
   process.env.FAKE_CLAUDE_MENTION_MARKER='__fixture_source_reply__';process.env.FAKE_CLAUDE_MENTION_REPLY='The fixture greenhouse marker is violet.';
   process.env.FAKE_ACP_MENTION_MARKER='__fixture_source_reply__';process.env.FAKE_ACP_MENTION_REPLY='The fixture greenhouse marker is violet.';
@@ -24,11 +51,12 @@ for(const engine of ['claude','acp'] as const)for(const change of ['scope','with
      registry.revokeAll();res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({id}));
     }catch(error){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:String(error)}));}})();return;}\`;
     s=s.replace('const server = createServer((req, res) => {','const server = createServer((req, res) => {'+setup);
-    const needle='const access=await admittedRecallAccess(recallReadiness,bot.id,threadId,internalGeneration,memoryRedispatch>0&&memoryCause==="changed");';
+    const needle='const access=await admittedRecallAccess(recallReadiness,bot.id,threadId,internalGeneration,memoryRedispatch>0,roomOwnerAudience);';
+    if(!s.includes(needle))throw new Error('fixture room recall admission was not found');
     s=s.replace(needle,needle+\`const patchFile=join(DATA_DIR,'fixture-withhold');if(existsSync(patchFile)){const patch=JSON.parse(readFileSync(patchFile,'utf8'));store.patchMessage(patch.threadId,patch.id,{withheldFromBots:true});unlinkSync(patchFile);}\`);
    }return {...r,source:s};}});
  `;
- const w=await proofWorld(engine,'none',patchHook);try{
+ const w=await roomWorld(engine,patchHook,context);try{
   const bot=await w.bot();
   const {group:room}=await w.api('POST','/api/groups',{name:'Fixture room',memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}});
   let recordId='fixture-room-record';
@@ -72,16 +100,21 @@ for(const engine of ['claude','acp'] as const)for(const change of ['scope','with
   if(change==='scope'||change==='withheld'||change==='withheld-generated')expect(lastPrompt).not.toContain('greenhouse marker is violet');
  }finally{await w.fixture.close();}
 },180000);
+}
 
-for(const engine of ['claude','acp'] as const)for(const size of [300,3000])it(`T-LONG ${engine} ${size}: fifty captured room turns and every adapter proof stay bounded`,async()=>{
+for(const engine of ['claude','acp'] as const)for(const size of [300,3000])it.concurrent(`T-LONG ${engine} ${size}: fifty captured room turns and every adapter proof stay bounded`,async(context)=>{
+ const {expect}=context;
  const instrumentation=`
+  // The text-only turns do not use the tool relays; the fixture still answers the adapter's MCP catalog checks.
+  process.env.FAKE_CLAUDE_MCP_CATALOG_ONLY='1';
   const {registerHooks:proofHooks}=await import('node:module');
-  proofHooks({load(url,ctx,next){const r=next(url,ctx);let s=String(r.source);
+  proofHooks({load(url,ctx,next){const r=next(url,ctx);
+   if(!url.endsWith('/server/memory/session-proof.ts')&&!url.endsWith('/server/index.ts'))return r;
+   let s=String(r.source);
    if(url.endsWith('/server/memory/session-proof.ts')) {
     s=s.replace('export function proveRetainedSession(', 'function fixtureProof(');
     s+='\\nexport function proveRetainedSession(...args:Parameters<typeof fixtureProof>){const result=fixtureProof(...args);console.warn("fixture proof meter "+JSON.stringify(sessionProofMeter()));if(result.kind==="fresh"&&result.reason==="changed:record"){const k=args[1];console.warn("fixture changed cited records "+JSON.stringify(database().prepare("SELECT DISTINCT r.id,r.kind FROM memory_session_check_cites c JOIN memory_records r ON r.id=c.ref_id JOIN memory_session_change_log l ON l.id=?||r.id JOIN memory_session_checks p ON p.thread_id=c.thread_id AND p.driver_instance=c.driver_instance AND p.native_session=c.native_session WHERE c.thread_id=? AND c.driver_instance=? AND c.native_session=? AND l.seq>p.log_seq").all("record:",k.threadId,k.driverInstance,k.nativeSession)));}return result;}';
    }
-   if(url.endsWith('/server/memory/bundle.ts'))s+="\\nexport function fixtureCloneBundle(bundle){assertMemoryBundle(bundle,bundles.get(bundle).access);const next=Object.freeze({...bundle,bundleId:randomUUID()});bundles.set(next,bundles.get(bundle));bundleCheckedAt.set(next,bundleCheckedAt.get(bundle));return next;}";
    if(url.endsWith('/server/index.ts')) {
     // MAIN RULING 1115-RECALL-S1S2H-ITEMS B: prepare history outside every provider reply deadline.
     const setup=\`if(req.url?.startsWith('/fixture/seed-long?')){void(async()=>{try{
@@ -93,44 +126,44 @@ for(const engine of ['claude','acp'] as const)for(const size of [300,3000])it(`T
      const access=await new RecallReadiness().access(()=>memoryAccess(registry,registry.resolve('Bearer '+token),()=>store),new AbortController().signal);
      const instance={instanceId:'verification'};
      const disclosure=await import('./memory/disclosures.ts');
-     const {captureSource:fixtureCapture}=await import('./memory/capture.ts');
      const {saveMemoryCandidate:fixtureCandidate}=await import('./memory/authority.ts');
      const fixtureRecords=[];
      for(let n=0;n<20;n++){
-      const words='Retained fixture reference '+n;
-      const message=store.appendMessage(threadId,{role:'user',kind:'text',text:words});
+      const words='Retained fixture reference roomproofnote'+n;
+      const message=store.appendMessage(threadId,{role:'user',kind:'text',text:words,origin:'desktop'});
       const source='message:'+threadId+':'+message.id;
-      fixtureCapture(database(),{id:source,threadId,messageId:message.id,kind:'text',speaker:'owner',outcome:'recorded',text:words});
       const revision=Number(database().prepare('SELECT revision FROM memory_sources WHERE id=?').get(source)?.revision);
       if(!revision)throw new Error('fixture capture missing');
       const record=fixtureCandidate(words,[{sourceId:source,revision,startByte:0,endByte:Buffer.byteLength(words)}],'fixture-reference-'+n,access);
       database().prepare("UPDATE memory_records SET state='active' WHERE id=?").run(record);fixtureRecords.push(record);
      }
      const fixtureFrames=[];
-     for(const record of fixtureRecords){
-      const frame=await buildMemoryBundle('Retained fixture reference',access,{async search(){return {hits:[{id:record,version:1,score:1,lexical:true}],vectorRows:0};}},{allowance:LineageAllowance.tool()});
-      if(!frame.recordVersions.some(ref=>ref.id===record))throw new Error('fixture reference was not recalled');fixtureFrames.push(frame);
+     for(const [n,record] of fixtureRecords.entries()){
+      const frame=await buildMemoryBundle('roomproofnote'+n,access,{async search(){return {hits:[],lexicalRanked:[[record,1]],vectorRows:0};}},{allowance:LineageAllowance.tool()});
+      if(!frame.recordVersions.some(ref=>ref.id===record))throw new Error('fixture reference was not recalled: '+JSON.stringify({n,reason:frame.degradedReason,picked:frame.recordVersions.length}));
+      fixtureFrames.push(frame);
      }
-     const {fixtureCloneBundle}=await import('./memory/bundle.ts');
-     // Producer owner: recall-fix-c. Consumer owner: recall-fix-c (bounded room-history witness).
-     // Historical turns publish bounded receipt batches and advance their real
-     // reader checkpoint between batches, before the measured provider turns.
+     for(const frame of fixtureFrames){
+      disclosure.prepareMemoryDisclosure(frame,access,instance.instanceId);disclosure.bindMemoryDisclosureSession(frame.bundleId,session);disclosure.deliverMemoryDisclosure(frame.bundleId,access);
+     }
+     const templates=fixtureFrames.map(frame=>frame.bundleId);
+     // Expand the real output-free receipts to the requested history length; no session checkpoint is planted.
+     const filled=database().prepare("WITH RECURSIVE slots(n) AS (SELECT ? UNION ALL SELECT n+1 FROM slots WHERE n+1<?) "
+      +"INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,output_message_ids,policy_revision,deletion_epoch,token_count,state,created_at) "
+      +"SELECT 'fixture-room-history:'||slots.n,d.thread_id,d.driver_instance,d.native_session,d.record_versions,d.source_versions,d.output_message_ids,d.policy_revision,d.deletion_epoch,d.token_count,d.state,d.created_at "
+      +"FROM slots JOIN json_each(?) j ON j.key=slots.n%? JOIN memory_disclosures d ON d.bundle_id=j.value ORDER BY slots.n")
+      .run(templates.length,${size},JSON.stringify(templates),templates.length);
+     if(Number(filled.changes)!==${size}-templates.length)throw new Error('fixture receipt expansion was incomplete');
      const proof=await import('./memory/session-proof.ts');
-     for(let offset=0;offset<${size};offset+=32){
-      for(let n=offset;n<Math.min(offset+32,${size});n++){
-       const frame=fixtureCloneBundle(fixtureFrames[n%20]);
-       disclosure.prepareMemoryDisclosure(frame,access,instance.instanceId);disclosure.bindMemoryDisclosureSession(frame.bundleId,session);disclosure.deliverMemoryDisclosure(frame.bundleId,access);
-      }
-      proof.seedSessionChecksSlice(access);proof.seedSessionChecksSlice(access);
-      await new Promise(resolve=>setImmediate(resolve));
-     }
+     const slices=Math.ceil(${size}/proof.SESSION_PROOF.COLD_ROWS_MAX);
+     for(let slice=0;slice<=slices;slice++)proof.seedSessionChecksSlice(access);
      registry.revokeAll();res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({ok:true}));
     }catch(error){res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:String(error)}));}})();return;}\`;
     s=s.replace('const server = createServer((req, res) => {','const server = createServer((req, res) => {'+setup);
    }
    return {...r,source:s};}});
  `;
- const w=await proofWorld(engine,'none',instrumentation);try{
+ const w=await roomWorld(engine,instrumentation,context);try{
   const bot=await w.bot();const {group:room}=await w.api('POST','/api/groups',{name:'Fixture long room',memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}});
   const send=async(text:string)=>{const count=async()=>w.read(db=>Number(db.prepare("SELECT count(*) AS n FROM messages WHERE thread_id=? AND role='bot' AND kind='text' AND text!=''").get(room.threadId)!.n));const before=await count();await w.api('POST',`/api/groups/${room.id}/messages`,{text});await expect.poll(count,{timeout:45000}).toBe(before+1);await expect.poll(async()=>(await w.api('GET','/api/bots?messages=0')).bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:15000}).not.toBe(true);};
   await send('Establish the long fixture session.');const old=w.session(room.threadId);
@@ -147,3 +180,5 @@ for(const engine of ['claude','acp'] as const)for(const size of [300,3000])it(`T
   expect(w.log().slice(start)).not.toContain('memory continuation reset');
  }finally{await w.fixture.close();}
 },480000);
+
+replayCases();

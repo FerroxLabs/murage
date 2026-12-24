@@ -3,9 +3,12 @@ import { api } from "@/state/store";
 import { HowThisWorks, InAdvanced, SetInAdvancedButton, SetupArea } from "./SettingsPrimitives";
 import type { SettingsMode } from "@/lib/settings-mode";
 import { copyTextOrThrow } from "@/lib/copy-text";
+import { CHANNEL_CLOUD_COPY, CloudCredentialSaveError, cloudCredentialCopy, credentialDestination, saveCloudCredentials } from "@/lib/channel-credentials";
 
 export interface DiscordStatus {
   state: "idle" | "verifying" | "pairing" | "connected" | "retry" | "blocked";
+  /** Set by a Cloud home's server: the card speaks about the Cloud home, never this computer. */
+  cloud?: boolean;
   configured: boolean; botConfigured: boolean; paired: boolean; enabled: boolean;
   requiresRevoke: boolean; busy: boolean; pending: number; uncertain: number; rejected: number; needsReview: number;
   error: string | null; nextRetryAt: number | null; applicationId?: string; ownerUserId?: string; targetBotId?: string;
@@ -21,6 +24,7 @@ export function discordStatusFrom(value: unknown): DiscordStatus {
   if (v.error !== null && typeof v.error !== "string") throw new Error("Discord status unavailable");
   if (v.nextRetryAt !== null && (typeof v.nextRetryAt !== "number" || !Number.isFinite(v.nextRetryAt))) throw new Error("Discord status unavailable");
   const result: Record<string, unknown> = {};
+  if (v.cloud === true) result.cloud = true;
   for (const key of ["state", "configured", "botConfigured", "paired", "enabled", "requiresRevoke", "busy", "pending", "uncertain", "rejected", "needsReview", "error", "nextRetryAt"]) result[key] = v[key];
   for (const key of ["applicationId", "ownerUserId", "targetBotId"]) {
     if (v[key] !== undefined && (typeof v[key] !== "string" || String(v[key]).length > 180)) throw new Error("Discord status unavailable");
@@ -62,10 +66,10 @@ const inputClass = "mt-1 min-h-11 w-full rounded-lg border border-hairline/40 bg
 const buttonClass = "min-h-11 rounded-lg border border-hairline/40 px-3 py-2 text-[12px] text-ink hover:bg-control disabled:opacity-50";
 interface Pair { code: string; expiresAt: number }
 /** SIMPLE-COPY 1: the sentences Simple moves off the card, word for word (a to d). */
-export function DiscordHowThisWorks() {
+export function DiscordHowThisWorks({ cloud = false }: { cloud?: boolean } = {}) {
   return <>
     <p>Message your Chief from one approved Discord direct message. Keep Murage running to receive messages; messages missed while it is stopped may not be recovered. Long replies are previews with the full result in Murage. Approvals stay in Murage.</p>
-    <p>Stored encrypted on this computer. Saved keys are never shown here; leave a saved key blank to keep it.</p>
+    <p>{cloud ? CHANNEL_CLOUD_COPY.credentialStorage : "Stored encrypted on this computer. Saved keys are never shown here; leave a saved key blank to keep it."}</p>
     <p>Use the application ID from Discord Developer Portal and your own Discord user ID. Only this owner can pair and send messages to Chief.</p>
     <p>Create a code, then send it to your Discord app in a direct message from the owner above. Saving keys does not start pairing.</p>
   </>;
@@ -77,6 +81,11 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   const [pair, setPair] = useState<Pair | null>(null), [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState(false), [notice, setNotice] = useState<string | null>(null);
+  // A Cloud save's outcome, beside Save (DESIGN-CHANTOKEN-1216 2D): one fixed sentence, never the home's words or a token.
+  const [saveNote, setSaveNote] = useState<{ alert: boolean; text: string } | null>(null);
+  // Only while the PATCH is open (the native confirmation is up), apart from the status read after it: a cancelled save never
+  // shows "Confirm this change" next to "Cancelled. Nothing was changed."
+  const [confirming, setConfirming] = useState(false);
   const gate = useRef(false), version = useRef(0), dirty = useRef(false), mounted = useRef(true);
   const apply = (value: unknown, expected: number) => {
     const next = discordStatusFrom(value);
@@ -88,11 +97,12 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   const refresh = async (expected: number) => { apply(await api("/api/discord/status"), expected); };
   const run = async (action: string, work: (expected: number) => Promise<void>) => {
     if (gate.current) return; gate.current = true; const expected = ++version.current;
-    setBusy(action); setError(null); setNotice(null);
+    setBusy(action); setError(null); setNotice(null); setSaveNote(null);
     try { await work(expected); }
-    catch {
+    catch (failure) {
       if (mounted.current && expected === version.current) {
         const errors: Record<string, string> = {
+          clear: "The saved key could not be cleared. Refresh status to check it, then try Clear again.",
           credentials: "Keys could not be saved. Refresh status to check whether the key was saved, then retry in the Murage desktop app.",
           identity: "Application details could not be saved. Check the two IDs and refresh status before retrying.",
           pair: "Pairing could not start. Check that a Chief is selected and the bot key and application details are saved. Revoke any incomplete connection before trying again.",
@@ -101,7 +111,8 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
           resume: "Reconnect could not complete. Check your connection and Discord app access, then refresh status.",
           refresh: "Status could not be refreshed. Check that Murage is running, then use Refresh status again.",
         };
-        setError(errors[action] ?? errors.refresh);
+        if (failure instanceof CloudCredentialSaveError) setSaveNote({ alert: failure.kind !== "cancelled", text: failure.message });
+        else setError(errors[action] ?? errors.refresh);
         if (action !== "refresh" && action !== "copy") try { await refresh(expected); } catch { setRefreshError(true); }
       }
     } finally { gate.current = false; if (mounted.current) setBusy(null); }
@@ -124,16 +135,38 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   }, [status]);
   const locked = Boolean(status?.requiresRevoke || status?.enabled || status?.busy);
   const disabled = Boolean(busy) || locked || !status;
-  const secure = typeof window.muragebox?.setCredential === "function";
+  // Cloud first: the paired window saves to its home even if a bridge is present, and a Cloud failure never falls back to it.
+  const cloud = cloudCredentialCopy(status), destination = credentialDestination(status);
+  const secure = destination !== "none";
   const detailsSaved = Boolean(status?.applicationId && status.ownerUserId && !dirty.current);
   const expired = Boolean(pair && pair.expiresAt <= now);
   const canRetry = status?.state === "retry" || (status?.state === "blocked" && status.error === "retry-limit");
   const saveCredentials = () => run("credentials", async expected => {
-    if (!secure || locked) throw new Error("Secure storage unavailable");
+    if (destination === "cloud") {
+      // One PATCH with only the typed token; the field is cleared as it is sent. The proxy asks the owner and retries it once.
+      // One try (busyTries 1): api() repeats a PATCH after 503 DATABASE_BUSY, and each repeat would ask the owner to confirm again.
+      const sent = await saveCloudCredentials({ botToken }, locked, () => { setBotToken(""); }, async discord => {
+        setConfirming(true);
+        // The prompt ends when the PATCH is answered, not after api()'s follow-up read of /api/config (Astra 1216 M2).
+        const answered = () => { if (mounted.current) setConfirming(false); };
+        try { await api("/api/config", { method: "PATCH", body: JSON.stringify({ discord }), answered }, 1); } finally { answered(); }
+      });
+      if (!sent) return;
+      try { await refresh(expected); } catch { if (mounted.current && version.current === expected) setRefreshError(true); }
+      if (mounted.current) setSaveNote({ alert: false, text: "Keys saved. Pairing has not started." });
+      return;
+    }
+    if (destination !== "desktop" || locked) throw new Error("Secure storage unavailable");
     try {
       if (botToken.trim()) await window.muragebox!.setCredential!("discordBotToken", botToken.trim());
     } finally { setBotToken(""); }
     await refresh(expected); if (mounted.current) setNotice("Keys saved. Pairing has not started.");
+  });
+  // SU09: a saved key can be removed, not only replaced (the desktop credential store deletes on an empty value). Revoke first while connected.
+  const clearCredentials = () => run("clear", async expected => {
+    if (destination !== "desktop" || locked) throw new Error("Secure storage unavailable");
+    await window.muragebox!.setCredential!("discordBotToken", "");
+    await refresh(expected); if (mounted.current) setNotice("Saved key cleared.");
   });
   const saveIdentity = () => run("identity", async expected => {
     if (locked || !Object.values(identity).every(value => identityPattern.test(value))) throw new Error("Invalid identity");
@@ -157,12 +190,15 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
     <SetupArea id="discord-setup-area" mode={mode ?? "advanced"} label={manageLabel} forceOpen={midSetup} controlAnchor="discord-settings-title" arrivalAnchor={arrivalAnchor}>
     {simple && <div className="mt-3 flex flex-wrap items-center gap-x-2 text-[12px] text-ink-secondary"><span>Needs your own Discord app. Set it up in Advanced.</span><SetInAdvancedButton anchor="discord-app-setup-heading" /></div>}
     <h4 className="mt-4 text-[13px] font-medium text-ink">1. Save your app keys</h4>
-    {!piped && <p className="mt-1 text-[12px] text-ink-secondary">Stored encrypted on this computer. Saved keys are never shown here; leave a saved key blank to keep it.</p>}
+    {!piped && <p className="mt-1 text-[12px] text-ink-secondary">{cloud ? CHANNEL_CLOUD_COPY.credentialStorage : "Stored encrypted on this computer. Saved keys are never shown here; leave a saved key blank to keep it."}</p>}
     <label className="mt-3 block text-[12px] text-ink-secondary">Bot token {status?.botConfigured && <span>(saved)</span>}
       <input name="discord-bot-token" data-setting-control="discord-settings-title" type="password" autoComplete="off" spellCheck={false} maxLength={512} value={botToken} disabled={disabled || !secure} onChange={event => setBotToken(event.target.value)} className={inputClass} />
     </label>
     <button type="button" className={`${buttonClass} mt-3 bg-control`} disabled={disabled || !secure || !botToken.trim()} onClick={() => void saveCredentials()}>{busy === "credentials" ? "Saving keys…" : "Save keys"}</button>
-    {!secure && <p role="status" className="mt-2 text-[12px] text-warning">Saving keys needs the Murage desktop app.</p>}
+    {!cloud && status?.botConfigured && <button type="button" data-testid="discord-clear-keys" className={`${buttonClass} mt-3 ml-2 text-danger`} disabled={disabled || destination !== "desktop"} onClick={() => void clearCredentials()}>{busy === "clear" ? "Clearing…" : "Clear saved key"}</button>}
+    {confirming && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{CHANNEL_CLOUD_COPY.confirmationRequired}</p>}
+    {saveNote && <p role={saveNote.alert ? "alert" : "status"} className={`mt-2 text-[12px] ${saveNote.alert ? "text-warning" : "text-ink-secondary"}`}>{saveNote.text}</p>}
+    {!secure && !cloud && <p role="status" className="mt-2 text-[12px] text-warning">Saving keys needs the Murage desktop app.</p>}
     {locked && <p className="mt-2 text-[12px] text-ink-secondary">Revoke this connection before changing its keys or owner.</p>}
     <h4 className="mt-5 text-[13px] font-medium text-ink">2. Choose your application and owner</h4>
     {!piped && <p className="mt-1 text-[12px] text-ink-secondary">Use the application ID from Discord Developer Portal and your own Discord user ID. Only this owner can pair and send messages to Chief.</p>}
@@ -198,10 +234,13 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
     {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply delivery is uncertain. Check Discord before sending the message again.</p>}
     {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A reply was rejected. Review app access and the task in Murage.</p>}
     {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">A saved task record needs review in Murage. The task will not be run again automatically.</p>}
+    {((status?.uncertain ?? 0) + (status?.rejected ?? 0) + (status?.needsReview ?? 0)) > 0 && <button type="button" className={`${buttonClass} mt-2`} disabled={Boolean(busy) || status?.busy} onClick={() => void run("dismiss", async expected => {
+      await api("/api/discord/dismiss-failed", { method: "POST", body: "{}" }); await refresh(expected); setNotice("Warnings dismissed. Those replies will not be sent again.");
+    })}>{busy === "dismiss" ? "Dismissing…" : "Dismiss these warnings"}</button>}
     {status?.error && <p role="alert" className="mt-3 text-[12px] text-warning">{discordHelp(status.error)}</p>}
     {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">Status refresh failed. The last confirmed state is still shown. Check the connection, then use Refresh status.</p>}
     {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
     {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
-    {piped && <HowThisWorks id="discord-how-this-works" mode={mode}><DiscordHowThisWorks /></HowThisWorks>}
+    {piped && <HowThisWorks id="discord-how-this-works" mode={mode}><DiscordHowThisWorks cloud={cloud} /></HowThisWorks>}
   </section>;
 }

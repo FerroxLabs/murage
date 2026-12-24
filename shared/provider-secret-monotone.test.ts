@@ -7,17 +7,12 @@ import * as vendor from './provider-secret-mask.mjs';
 import * as basic from './basic-auth-mask.ts';
 import {maskSecretLabelsToEnd} from './md-secret-label.mjs';
 import {ScanMeter} from '../server/redact-stream-release.ts';
-import {marker,monotone} from './testing/provider-secret-assertions.ts';
+import {marker,monotone,RULED,additionalWork} from './testing/provider-secret-assertions.ts';
 import {redactSecretsForSink} from '../server/redact.ts';
 const hash=(s:string)=>createHash('sha256').update(s).digest('hex').slice(0,16);
 function noMaterial(out:string,material:string) {
   for(let at=0;at+8<=material.length;at++) expect(out).not.toContain(material.slice(at,at+8));
 }
-// MAIN-RULING cause22-no-transport-caps / 17:09:17Z cause22-E (1): a long reply is no longer swapped whole for the marker (user-text
-// scan work is per character, server/redact.ts redactUserLabels). The release golden pins chat and diagnostic to the marker for the
-// 512 KiB 'sink-exhaustion' text; they now give the same output the release preview/relay/owner/learning/gateway callers give for
-// it (golden 86caa5f3110ee72f). Every other row, and the monotone and material checks below, are unchanged.
-const RULED:Record<string,Record<string,string>>={chat:{'sink-exhaustion':'86caa5f3110ee72f'},diagnostic:{'sink-exhaustion':'86caa5f3110ee72f'}};
 for(const c of callers) describe(c.id,()=>{
   it('fail-first Google composite preserves base-hidden prefix',()=>{
     if(!['chat','home','preview','relay','owner','shared','turn','sink','diagnostic','learning'].includes(c.id)) return;
@@ -70,9 +65,16 @@ for(const c of scanners) describe(c.id+' A4 scanner accounting',()=>{
   it('golden work and ScanMeter decisions remain equal',()=>{
     const golden=JSON.parse(readFileSync(new URL('./provider-secret-monotone.golden.json',import.meta.url),'utf8'));
     for(const x of corpus) {
-      expect(c.scan(x.text).workUnits,x.id).toBe(golden.work[c.id][x.id]);
+      const release=golden.work[c.id][x.id];
+      expect(c.scan(x.text).workUnits,x.id).toBe(release+additionalWork(c.id,x));
       const W=c.scan(x.text,{vendor:false} as any).workUnits;
-      for(const allowance of [W-1,W,W+1]) {
+      for(const allowance of new Set([release-1,release,release+1,W-1,W,W+1])) {
+        const base=c.scan(x.text,{budget:allowance,vendor:false}),out=c.scan(x.text,{budget:allowance});
+        expect(out.exhausted,x.id).toBe(base.exhausted);
+        if(base.exhausted) {
+          expect(out,x.id).toEqual(base);
+          expect(out.text,x.id).toBe('«redacted»');
+        } else monotone(base.text,out.text);
         const outcome=(withVendor:boolean)=>{const m=new ScanMeter(allowance,(s,o)=>c.scan(s,{...o,vendor:withVendor} as any));try{const r=m.check(x.text);return [r.exhausted,m.work];}catch(e){return [(e as any).outcome,m.work];}};
         expect(outcome(true)).toEqual(outcome(false));
       }
@@ -204,4 +206,35 @@ it('B1 never absorbs a retained base label or marker, including partial coverage
   expect(basic.maskVendorLast(value,stages,()=> '[secret]')).toBe('base-label=[removed][secret]');
   expect(basic.maskVendorLast(value,[basic.tracked((s,e)=>basic.replaceTracked(s,new RegExp(value),()=> 'base-label=[removed]',e))],()=> '[secret]')).toBe('base-label=[removed]');
   expect(tail.length).toBeGreaterThan(8);
+});
+
+for(const id of ['budget','budget-vendor']) it('keeps the release fixed-budget turn withheld: '+id,()=>{
+  const text=corpus.find(x=>x.id===id)!.text;
+  const turn=scanners.find(c=>c.id==='turn')!;
+  for(const budget of [undefined,1048575,1048576,1048577]) for(const vendor of [true,false]){
+    const result=turn.scan(text,{budget,vendor});
+    expect([result.exhausted,hash(result.text),result.workUnits]).toEqual([true,hash('«redacted»'),Math.min(budget??1048576,1048576)]);
+  }
+  const live=new ScanMeter().check(text);
+  expect(live.exhausted).toBe(false);
+  expect(live.text).toBe('ordinary '.repeat(10000)+'«redacted»'+(id==='budget'?'':' «redacted»'));
+});
+
+it('withholds every fixed turn that exhausted at the release work boundary',()=>{
+  const golden=JSON.parse(readFileSync(new URL('./provider-secret-monotone.golden.json',import.meta.url),'utf8'));
+  const turn=scanners.find(c=>c.id==='turn')!;
+  const exposed:string[]=[];
+  for(const {id,text} of corpus) for(const vendor of [true,false]){
+    const budget=golden.work.turn[id]-1;
+    const out=turn.scan(text,{budget,vendor});
+    if(!out.exhausted||out.text!=='«redacted»'||out.workUnits!==budget) exposed.push(id);
+  }
+  expect(exposed.length).toBe(0);
+});
+
+for(const [id,work] of [['budget',720166],['budget-vendor',720470]] as const) it('keeps live scan work per character: '+id,()=>{
+  const text=corpus.find(x=>x.id===id)!.text;
+  const live=new ScanMeter().check(text);
+  expect([live.exhausted,live.workUnits]).toEqual([false,work]);
+  expect(live.text).toBe('ordinary '.repeat(10000)+'«redacted»'+(id==='budget'?'':' «redacted»'));
 });

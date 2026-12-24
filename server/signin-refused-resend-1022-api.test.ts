@@ -20,7 +20,7 @@ import { RESEND_OFFER_LINE } from "../shared/resend-offer.ts";
 import { turnRefusedLine } from "./memory/dispatch.ts";
 
 const ENGINE = "Fixture engine";
-const SIGN_IN_LINE = `${ENGINE} needs you to sign in again, so Murage did not send your message again. Sign in to ${ENGINE} in Settings, Models & engines, then send it again.`;
+const SIGN_IN_LINE = "This engine needs you to sign in again, so Murage did not send your message again. Sign in to This engine in Settings, Models & engines, then send it again.";
 const VAGUE = /could not send it again because the submission checks failed/;
 let fixture: VerificationServer, headers: Record<string, string>;
 const api = async (method: string, path: string, body?: unknown) => {

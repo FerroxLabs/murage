@@ -48,4 +48,29 @@ entries:
     verified: 1.0.10
     doc: features/memory-and-learning#memory
     internal: KB memory-29; the site-invalidation demonstrator. Pins ride every bundle (bundle.ts pinRows), within PIN_SHARE_DEFAULT.
+
+  - id: memory.unreachable
+    name: A bot cannot reach its memory
+    status: can
+    questions:
+      - What happens if a bot cannot reach its memory?
+      - What if my bot can't reach its memory?
+      - Does my bot still answer when memory is unavailable?
+      - Memory is still catching up
+    answer: >
+      The bot still answers. Murage sends your message without the remembered context and tells you in
+      the chat, with a line such as "Murage prepared this reply from your message, with remembered
+      context left out" or "Memory is still catching up, so this reply did not use recalled memories."
+      Nothing is lost: send the message again in a moment to get a reply that uses memory.
+    limits: >
+      If a pinned memory rests on something deleted or changed, Murage leaves it out and says so; unpin or fix it in Memory.
+    settings_path: Settings → Memory
+    platforms: [mac, windows, linux]
+    engines: [all]
+    anchors:
+      - file:server/memory/fence-recovery.ts#export const MESSAGE_ONLY_NOTE
+    verified: 1.0.24
+    since: 1.0.24
+    doc: features/memory-and-learning#memory
+    internal: Q1024-CONCIERGE row 21. The answer was "documentation does not cover it". Copy is the MESSAGE_ONLY_NOTE and the "still catching up" line in src/lib/recall-copy.ts.
 retired: []

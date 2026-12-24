@@ -60,7 +60,7 @@ it("a main-thread block over the threshold is one stall line at once, naming wha
   restore();
   const stalls = lines.filter(line => line.startsWith("[loop] stall"));
   expect(stalls).toHaveLength(1);
-  expect(stalls[0]).toMatch(/^\[loop\] stall blocked=\d+ms holder=memory\.worker-message\.deferred:390ms active=memory\.publish(?: gc=\d+ms)?$/); // (a collector pause inside the block is named after it)
+  expect(stalls[0]).toMatch(/^\[loop\] stall blocked=\d+ms holder=memory\.worker-message\.deferred:390ms active=memory\.publish cpu=\d+ms(?: gc=\d+ms)?$/); // (a collector pause inside the block is named after it; cpu= is the process CPU spent in the block, 1.0.22 N3)
   expect(Number(/blocked=(\d+)/.exec(stalls[0]!)![1])).toBeGreaterThan(150);
 });
 
@@ -154,7 +154,7 @@ it("a block with forced collections inside it is a stall line that names the col
   expect(garbage).toBeTruthy();
   await new Promise(resolve => setTimeout(resolve, 80));
   const stall = lines.find(line => line.startsWith("[loop] stall"));
-  expect(stall).toMatch(/^\[loop\] stall blocked=\d+ms holder=memory\.pip\.pending:\d+ms gc=\d+ms$/);
+  expect(stall).toMatch(/^\[loop\] stall blocked=\d+ms holder=memory\.pip\.pending:\d+ms cpu=\d+ms gc=\d+ms$/);
 });
 
 it("a block that allocates nothing keeps the holder text as it was (gc, if any, only appended)", async () => {
@@ -163,7 +163,7 @@ it("a block that allocates nothing keeps the holder text as it was (gc, if any, 
   heldStep("memory.publish", () => { const end = performance.now() + 300; while (performance.now() < end) { /* no allocation */ } });
   await new Promise(resolve => setTimeout(resolve, 80));
   const stall = lines.find(line => line.startsWith("[loop] stall"));
-  expect(stall).toMatch(/^\[loop\] stall blocked=\d+ms holder=memory\.publish:\d+ms(?: gc=\d+ms)?$/);
+  expect(stall).toMatch(/^\[loop\] stall blocked=\d+ms holder=memory\.publish:\d+ms cpu=\d+ms(?: gc=\d+ms)?$/);
 });
 
 // 1.0.22 idle burn (q1022-idleburn-opus): the histogram is off while idle and on while a turn runs. The real histogram's first sample after

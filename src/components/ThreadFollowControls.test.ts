@@ -74,3 +74,15 @@ it("renders only the accepted retry choice with its saved flags", () => {
   expect(pending).toContain('checked=""');
   expect(pending).toContain('disabled=""');
 });
+
+it("renders an owner's named option and keeps a projected choice usable without a selection reference", () => {
+  const message = limitCard();
+  const instances = [{ instanceId: "codex", displayName: "Fixture notebook" }];
+  const render = () => renderToStaticMarkup(createElement(LimitOfferCard, { threadId: "thread", message, instances }));
+  expect(render()).toContain("Fixture notebook (your plan)");
+  const choice = message.card!.limitOffer!.choices[0]!;
+  Reflect.deleteProperty(choice, "selection");
+  message.card!.options[0] = "Account 1 (your plan)";
+  expect(() => render()).not.toThrow();
+  expect(render()).toContain("Account 1 (your plan)");
+});

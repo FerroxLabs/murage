@@ -3,7 +3,7 @@
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../scripts/control-murage.ts";
 
-it("makes all 141 shipped topics and all 2,247 shipped skills reachable", async () => {
+it("makes all 141 shipped topics and all 2,236 shipped skills reachable", async () => {
   const fixture = await launchVerificationServer(process.env);
   try {
     const proof = await (await fetch(fixture.info.url + "/api/desktop-secret")).json() as { secret: string };
@@ -15,7 +15,7 @@ it("makes all 141 shipped topics and all 2,247 shipped skills reachable", async 
     };
     const topics = await get("/api/library/topics") as { topics: Array<{ term: string; label: string; count: number }>; totalSkills: number };
     expect(topics.topics).toHaveLength(141);
-    expect(topics.totalSkills).toBe(2247);
+    expect(topics.totalSkills).toBe(2236);
     expect(topics.topics.find((topic) => topic.term === "health-wellness")?.label).toBe("Health & Wellness");
     expect(topics.topics.find((topic) => topic.term === "home-household")?.label).toBe("Home & Household");
     const ids: string[] = [];
@@ -25,8 +25,8 @@ it("makes all 141 shipped topics and all 2,247 shipped skills reachable", async 
       expect(page.offset).toBe(offset);
       ids.push(...page.items.map((item) => item.id));
     }
-    expect(ids).toHaveLength(2247);
-    expect(new Set(ids).size).toBe(2247);
+    expect(ids).toHaveLength(2236);
+    expect(new Set(ids).size).toBe(2236);
     for (const topic of topics.topics) {
       const page = await get(`/api/library/skills?term=${encodeURIComponent(topic.term)}&limit=1`) as { total: number; items: unknown[] };
       expect(page.total, topic.term).toBe(topic.count);

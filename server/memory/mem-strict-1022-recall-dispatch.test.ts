@@ -21,7 +21,7 @@ const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
 const GROK_MCP_READY = { FAKE_ACP_MCP_READY: "1", FAKE_ACP_MCP_READY_METHOD: "_x.ai/mcp_initialized", FAKE_ACP_MCP_LIST: "all:ready" };
 const DESKTOP_SECRET = "c0ffee00c0ffee22".repeat(4);
 const SLOW_MS = 1000;
-const PORT = 28800 + Math.floor(Math.random() * 10_000);
+const PORT = 18800 + Math.floor(Math.random() * 13_000); // under 32768, the kernel ephemeral range (H88)
 
 describe("overlapped recall through the real dispatch step: a 1 s recall is waited for (101x reason=budget wait=300)", () => {
   let child: ChildProcess, home = "", stderr = "";

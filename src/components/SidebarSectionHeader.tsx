@@ -1,4 +1,4 @@
-import { BookOpen, ChevronDown, ChevronRight, GripVertical, Loader2, MoreHorizontal } from "lucide-react";
+import { BookOpen, ChevronDown, GripVertical, Loader2, MoreHorizontal } from "lucide-react";
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/cn";
@@ -20,9 +20,15 @@ export function SidebarSectionHeader({
   onMove,
   onEditInstructions,
   onManage,
+  moveHere,
+  count,
 }: {
   name: string;
   collapsed: boolean;
+  /** How many rows the section holds; drawn as a chip only while it is folded (UI-SIDEBAR-PILLS-1222 §4.1). */
+  count?: number;
+  /** A dragged bot would land in this team: the header says so (UI-SIDEBAR-PILLS-1222 §4.1.5). */
+  moveHere?: boolean;
   attention?: SidebarSectionAttention;
   onToggle?: () => void;
   reorderable: boolean;
@@ -35,7 +41,6 @@ export function SidebarSectionHeader({
   /** Teams only: rename, members and lead, delete (TeamSettingsDialog). */
   onManage?: (focus: TeamSettingsFocus) => void;
 }) {
-  const Chevron = collapsed ? ChevronRight : ChevronDown;
   const attentionLabel = attention ? sidebarAttentionLabel(attention) : "";
   const onHeaderKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!reorderable || !event.altKey) return;
@@ -49,7 +54,8 @@ export function SidebarSectionHeader({
   };
 
   return (
-    <div className="relative flex items-center gap-1 px-2 pb-1" data-section={name}>
+    // UI-SIDEBAR-PILLS-1222 §4.1: one 28px header, no rule; the chevron turns instead of swapping icons.
+    <div className="sb-head" data-section={name}>
       {onToggle ? (
         <button
           type="button"
@@ -62,12 +68,14 @@ export function SidebarSectionHeader({
               ? `${collapsed ? "Expand" : "Collapse"} ${name}. Alt+Up/Down reorders it.`
               : `${collapsed ? "Expand" : "Collapse"} ${name}`
           }
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-raised/50"
+          className="sb-head__toggle text-left"
         >
-          <Chevron size={12} className="shrink-0 text-ink-secondary" />
-          <span className="truncate text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-            {name}
-          </span>
+          <ChevronDown aria-hidden="true" className="sb-head__chev" />
+          <span className="sb-head__label">{name}</span>
+          {/* Folded only: the number of rows it holds. Decoration: the toggle's name stays "Expand <name>". */}
+          {collapsed && count !== undefined && count > 0 && (
+            <span aria-hidden="true" className="sb-count">{count}</span>
+          )}
           {/* A closed section follows the same rule its rows do: a count, in
               colour, for the one thing waiting on you. Unread loses its badge
               and working turns a ring instead of holding a coloured dot —
@@ -75,7 +83,7 @@ export function SidebarSectionHeader({
           {attention && attention.waiting > 0 && (
             <span
               aria-hidden="true"
-              className="min-w-4 rounded-full bg-warning/15 px-1 text-center text-[9px] font-semibold leading-4 text-warning"
+              className="sb-waiting bg-warning/15 text-warning"
             >
               {attention.waiting}
             </span>
@@ -87,24 +95,21 @@ export function SidebarSectionHeader({
               className="shrink-0 animate-spin text-accent"
             />
           )}
-          <span className="h-px flex-1 bg-hairline/40" />
           {attentionLabel && <span className="sr-only">{attentionLabel}</span>}
         </button>
       ) : (
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1 py-0.5">
-          <span className="truncate text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-            {name}
-          </span>
-          <span className="h-px flex-1 bg-hairline/40" />
+        <div className="sb-head__toggle cursor-default">
+          <span className="sb-head__label">{name}</span>
         </div>
       )}
+      {moveHere && <span className="sb-movehere">Move here</span>}
       {onEditInstructions && (
         <button
           type="button"
           onClick={onEditInstructions}
           aria-label={`Edit ${name} team instructions`}
           title="Team instructions"
-          className="flex size-6 shrink-0 items-center justify-center rounded text-ink-secondary hover:bg-raised hover:text-ink"
+          className="sb-head__act"
         >
           <BookOpen size={12} />
         </button>
@@ -117,10 +122,7 @@ export function SidebarSectionHeader({
           title="Drag to reorder"
           onDragStart={onDragStart}
           onDragEnd={onDragEnd}
-          className={cn(
-            "flex size-6 shrink-0 cursor-grab items-center justify-center rounded text-ink-secondary hover:bg-raised hover:text-ink",
-            dragging && "opacity-40",
-          )}
+          className={cn("sb-grip", dragging && "cursor-grabbing")}
         >
           <GripVertical size={13} />
         </span>
@@ -190,7 +192,7 @@ function TeamSectionMenu({ name, onManage }: { name: string; onManage: (focus: T
             setOpen(true);
           }
         }}
-        className="relative flex size-6 shrink-0 items-center justify-center rounded text-ink-secondary after:absolute after:-inset-2.5 after:content-[''] hover:bg-raised hover:text-ink focus-visible:outline-2 focus-visible:outline-focus"
+        className="sb-head__act after:absolute after:-inset-2.5 after:content-[''] focus-visible:outline-2 focus-visible:outline-focus"
       >
         <MoreHorizontal size={13} />
       </button>

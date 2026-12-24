@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -340,6 +341,40 @@ def shutil_rmtree(path):
     shutil.rmtree(path, ignore_errors=True)
 
 
+class PrepareExportTest(unittest.TestCase):
+    def test_prepare_from_export_binds_launcher_bytes_without_signing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = pathlib.Path(work)
+            export = root / "export"
+            source = export / "deploy" / "cloud-home"
+            source.mkdir(parents=True)
+            manifest = (CLOUD_HOME / "launchers.txt").read_text()
+            (source / "launchers.txt").write_text(manifest)
+            launchers = [line.split()[0] for line in manifest.splitlines() if line and not line.startswith(("#", "abi "))]
+            for name in ["launcher-abi", "install-launchers.py", "murage-home-launch.py", *launchers]:
+                (source / name).write_text("fixture\n")
+            tree = root / "tree"
+            shutil.copytree(export, tree)
+            (tree / "bin").mkdir()
+            (tree / "bin" / "fuigo").write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\x3e\x00")
+            (tree / "dist-server").mkdir()
+            for name in ("cloud-home-supervisor.js", "index.js"):
+                (tree / "dist-server" / name).write_text("fixture\n")
+            out = root / "out"
+            revision = "a" * 40
+            args = ["bash", str(REPO / "scripts" / "cloud-home-release.sh"), "prepare", "x86_64", revision, str(export),
+                    str(tree), "1", str(out), "1000000000"]
+            prepared = subprocess.run(args, capture_output=True, text=True)
+            self.assertEqual(prepared.returncode, 0, prepared.stdout + prepared.stderr)
+            receipt = json.loads((out / "x86_64" / "manifest.json").read_text())
+            self.assertEqual(receipt["revision"], revision)
+            self.assertFalse((out / "x86_64" / "manifest.json.sig").exists())
+            (tree / "deploy" / "cloud-home" / launchers[0]).write_text("changed\n")
+            refused = subprocess.run(args, capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("is not the one in", refused.stdout)
+
+
 class FinalizeRepublishTest(unittest.TestCase):
     """cloud-home-release.sh finalize re-hashes the published archive after the copy; needs OpenSSL 3 (Ed25519 raw sign)."""
 
@@ -431,6 +466,38 @@ class BytecodeTest(unittest.TestCase):
                 run = subprocess.run(args + [action, str(CLOUD_HOME / "murage-commands"), str(tree), rev, str(marker), str(hostid)], capture_output=True, text=True, env=env)
                 self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(pycaches(), before)
+
+
+class CloudInitTest(unittest.TestCase):
+    def test_build_requires_both_metadata_reads_to_succeed(self):
+        config = (CLOUD_HOME / "cloud-init.yaml").read_text()
+        command = re.search(r"^  - \[bash, -ec, '(.*)'\]$", config, re.M)[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            reader = root / "cat"
+            reader.write_text('''#!/bin/bash
+case ${1##*/} in
+  murage-source-sha256) printf '%064d' 0 ;;
+  murage-revision) printf '%040d' 1 ;;
+  *) exit 2 ;;
+esac
+if [[ ${1##*/} == "$FAIL_READ" ]]; then exit 19; fi
+''')
+            stub = root / "murage/deploy/cloud-home/build-image.sh"
+            stub.parent.mkdir(parents=True)
+            stub.write_text(r'''#!/bin/bash
+printf '%s\n' "$MURAGE_IMAGE_SOURCE_SHA256" "$MURAGE_IMAGE_STAGE" "$@"
+''')
+            for path in (reader, stub):
+                path.chmod(0o755)
+            for failure in ("", "murage-source-sha256", "murage-revision"):
+                with self.subTest(failure=failure):
+                    result = subprocess.run(["bash", "-ec", command.replace("/build/", f"{tmp}/")],
+                                            env=dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", FAIL_READ=failure),
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 19 if failure else 0, result.stderr)
+                    expected = [] if failure else ["0" * 64, "tree", "0" * 39 + "1", f"{tmp}/murage"]
+                    self.assertEqual(result.stdout.splitlines(), expected)
 
 
 class GuardTest(unittest.TestCase):
@@ -667,7 +734,7 @@ class PackageManagerWaitTest(unittest.TestCase):
         text = (CLOUD_HOME / "build-image.sh").read_text()
         wait = text.index("\nwait_for_package_manager\n")
         self.assertLess(wait, text.index("/etc/apt/apt.conf.d/99murage-build-retries"))
-        self.assertLess(wait, text.index("apt-get -S 20260930T000000Z update"))
+        self.assertLess(wait, text.index("apt-get -S 20261129T000000Z update"))
         self.assertLess(wait, text.index("mv \"$f\" /etc/apt/murage-provider-sources/"))
 
 
@@ -690,7 +757,7 @@ class AptUpdateRetryTest(unittest.TestCase):
         for f in self.bin.iterdir():
             f.chmod(0o755)
         text = (CLOUD_HOME / "build-image.sh").read_text()
-        self.segment = text[text.index("apt_update_ok=0"):text.index("apt-get -S 20260930T000000Z install -y ca-certificates")]
+        self.segment = text[text.index("apt_update_ok=0"):text.index("apt-get -S 20261129T000000Z install -y ca-certificates")]
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -807,9 +874,10 @@ class NodeTarOwnerTest(unittest.TestCase):
         self.assertIn("find /usr/local -xdev", assertion)
         self.assertIn("exit 1", assertion)
         self.assertLess(text.index(extract), text.index(assertion))
-        archive = [l for l in text.splitlines() if 'archive "$revision"' in l]
-        self.assertEqual(len(archive), 1)
-        self.assertIn("--no-same-owner", archive[0])
+        qualifier = (HERE / "hz-live.py").read_text()
+        unpack = [line for line in qualifier.splitlines() if "tar -xzf /build/source.tar.gz " in line]
+        self.assertEqual(len(unpack), 1)
+        self.assertIn("tar -xzf /build/source.tar.gz --no-same-owner -C /build/murage", unpack[0])
 
     @unittest.skipUnless(os.geteuid() == 0, "needs root: a non-root extract never keeps archive owners")
     def test_extract_under_root_leaves_everything_root_owned(self):

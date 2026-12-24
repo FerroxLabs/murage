@@ -76,7 +76,8 @@ function cloudTurnEnvironmentOf(engine: string, source: NodeJS.ProcessEnv, crede
 }
 
 export type CloudMcpProxyKind = "relay" | "permission" | "agents" | "memory" | "phone" | "browser" | "computer" | "hostComputer" | "dweb" | "connectors" | "remote" | "vpsRelay" | "url";
-export interface CloudMcpStanza { proxy: CloudMcpProxyKind; socket?: string; server?: string; url?: string; env?: Record<string, string>; ask?: boolean }
+export interface CloudMcpStanza { proxy: CloudMcpProxyKind; socket?: string; server?: string; url?: string; env?: Record<string, string>; ask?: boolean;
+  /** Tools of a pre-approved server that still ask: the launcher renders each as Codex `tools.<name>.approval_mode = "prompt"` (H126). */ askTools?: string[] }
 export interface CloudTurnRoute { provider: string; baseUrl: string; model: string; apiKey: string; protocol?: "openai" | "anthropic" | "responses"; contextSize?: number; label?: string; models?: string[];
   /** Flux Memory headers the launcher renders as the Codex provider table's http_headers. */ headers?: Record<string, string> }
 /** `resume`: the Codex thread id a fresh process will `thread/resume`, so the launcher stages that one

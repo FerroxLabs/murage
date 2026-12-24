@@ -4,7 +4,7 @@
 // holds a PowerShell program name as a code string. Each such line must be on server/no-powershell-spawn.allowlist.json by its
 // fingerprint (sha256 of the trimmed line), with a written reason for its file: a new line, even inside a file already listed,
 // fails until it is reviewed, and a listed line that is gone fails too, so the list cannot go stale (Astra nops #8).
-// MAIN's POWERSHELL GUARD RULING r2 (2026-11-11) also permits three reviewed security reads. Their exact call and source digests
+// MAIN's POWERSHELL GUARD RULING r2 and r3 also permit six reviewed security calls. Their exact call and source digests
 // pin the script, arguments and validation; they are never recognizer exemptions. All other executable launch sites still fail.
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -20,7 +20,7 @@ const SHIPPED_FILES = ["scripts/browser-extension-host-registration.mjs"];
 const PROGRAM = /(["'`])(?:[^"'`\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?\1/i;
 const FOLDER = /WindowsPowerShell[\\/]+v1/;
 // a call that starts a program (its opening parenthesis is matched), and a shell option naming PowerShell
-const LAUNCH = /(?:(?<![.\w$])(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|fork|execa|execaSync|run|runTool|defaultSecurityRunner)|\b(?:child_process\w*|childProcess|cp)\.(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\)?|\bShellExecute\w*)\s*\(/g;
+const LAUNCH = /(?:(?<![.\w$])(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|execCli|execCliSync|fork|execa|execaSync|run|runTool|defaultSecurityRunner)|\b(?:child_process\w*|childProcess|cp)\.(?:spawn|spawnSync|execFile|execFileSync|exec|execSync|fork)\)?|\bShellExecute\w*)\s*\(/g;
 const SHELL_OPTION = /\bshell\s*:\s*([^,}\n]*)/g;
 // a launch descriptor: [executable, [arguments...]] (the shape electron/terminal-launch.mjs hands to its launcher)
 const DESCRIPTOR = /\[\s*([^\[\],]+?)\s*,\s*\[/g;
@@ -129,7 +129,7 @@ function bracketed(text: string, open: number) {
 /** The guard over a set of files ({ "server/x.ts": text }): what holds a PowerShell name, what launches PowerShell, and how that
  *  compares with the allowlist. Every array empty: clean. A launch is anything that starts PowerShell directly, through a constant
  *  that names it, or through cmd / start / conhost / wt arguments; the one user_terminal launch is allowed by its exact text. */
-export function scanForPowerShell(files: Record<string, string>, list: Allowlist) {
+export function scanForPowerShell(files: Record<string, string>, list: Allowlist, pin = signalPin) {
   const holders: Finding[] = [], launches: Finding[] = [], userTerminalLaunches: Finding[] = [];
   const callPrints = new Map<string, string>();
   const dialectCounts = new Map<string, number>();
@@ -185,9 +185,9 @@ export function scanForPowerShell(files: Record<string, string>, list: Allowlist
   const unlisted = holders.filter(finding => !listed(list.names_only, finding) && !listed(list.user_terminal, finding) && !listed(list.reviewed_security, finding));
   // The user_terminal launch is the exact site above, once, and its fingerprint is on the list; every other launch is forbidden.
   const permitted = userTerminalLaunches.slice(0, 1).filter(finding => Object.hasOwn(list.user_terminal[finding.file]?.launches ?? {}, finding.fingerprint));
-  // A source digest pins the complete fixed script and its failure handling as well as the invocation. A new launch, altered
-  // argument, altered script or copied call in one of these files invalidates the exception, even if its first line is unchanged.
+  // The source digest also pins the script and failure handling. The park review expires when Signal can ship (H55).
   const securityPermitted = launches.filter(finding => {
+    if (finding.file === "server/channels/signal/park-windows-protect.ts" && pin.g0 !== null) return false;
     const entry = list.reviewed_security[finding.file];
     const call = callPrints.get(`${finding.file}:${finding.line}`);
     return entry && call && Object.hasOwn(entry.launches, call)
@@ -209,8 +209,8 @@ const relativeName = (file: string) => relative(root, file).split("\\").join("/"
 const shipped = Object.fromEntries([...SHIPPED_ROOTS.flatMap(dir => shippedFiles(join(root, dir))), ...SHIPPED_FILES.map(file => join(root, file)).filter(existsSync)]
   .map(file => [relativeName(file), readFileSync(file, "utf8")]));
 const list = JSON.parse(readFileSync(join(root, "server", "no-powershell-spawn.allowlist.json"), "utf8")) as Allowlist;
+const signalPin = JSON.parse(readFileSync(join(root, "server/channels/signal/runtime-pin.json"), "utf8")) as { g0?: unknown };
 const result = scanForPowerShell(shipped, list);
-
 describe("no app-spawned PowerShell", () => {
   it("reads the shipped vendored bundles too (electron/vendor)", () => {
     expect(Object.keys(shipped).filter(file => file.startsWith("electron/vendor/")).sort()).toEqual(["electron/vendor/dbus-next.cjs", "electron/vendor/electron-updater.cjs", "electron/vendor/ws.cjs"]);
@@ -312,19 +312,27 @@ describe("no app-spawned PowerShell", () => {
       expect(found.forbiddenLaunches.some(finding => finding.file === "server/forbidden.ts")).toBe(true);
     });
 
-    it("only the three security reads authorized by MAIN r2 have exact source and call pins", () => {
+    it("only the five security calls authorized by MAIN r2 and r3 have exact source and call pins (H236 removed the wipe-guard pipe call)", () => {
       expect(Object.keys(list.reviewed_security).sort()).toEqual([
-        "server/browser-window-chrome.ts", "server/channels/signal/service.ts", "server/channels/signal/storage.ts",
+        "server/browser-window-chrome.ts", "server/channels/signal/park-windows-protect.ts", "server/channels/signal/service.ts",
+        "server/channels/signal/storage.ts", "server/engine-reply-check.ts",
+      ]);
+      const r3 = new Map([
+        ["server/channels/signal/park-windows-protect.ts", ["25861", "MURAGE_SIGNAL_NEW"]],
+        ["server/engine-reply-check.ts", ["25847", "MURAGE_CHECK_PATH"]],
       ]);
       for (const [file, entry] of Object.entries(list.reviewed_security)) {
-        expect(entry.citation, file).toContain("POWERSHELL GUARD RULING r2");
+        const [ruling, scriptField = "$ErrorActionPreference"] = r3.get(file) ?? [];
+        expect(entry.citation, file).toContain(ruling ? `POWERSHELL GUARD RULING r3 :${ruling}` : "POWERSHELL GUARD RULING r2");
         expect(entry.callsite, file).toContain(file + ":");
         expect(entry.source_sha256, file).toMatch(/^[a-f0-9]{64}$/);
         expect(Object.keys(entry.launches), file).toHaveLength(1);
         expect(file in list.names_only, file).toBe(false);
+        expect(result.launches.filter(finding => finding.file === file), file).toHaveLength(1);
+        expect(result.forbiddenLaunches.filter(finding => finding.file === file), file).toEqual([]);
         const source = shipped[file]!;
         // Pin the payload and refuse even an unchanged approved launch copied into its own file.
-        for (const changed of [source.replace("$ErrorActionPreference", "$DifferentActionPreference"), source + "\n" + source]) {
+        for (const changed of [source.replace(scriptField, `${scriptField}Changed`), source + "\n" + source]) {
           expect(changed, file).not.toBe(source);
           expect(scanForPowerShell({ [file]: changed }, list).forbiddenLaunches.length, file).toBeGreaterThan(0);
         }
@@ -354,6 +362,29 @@ describe("no app-spawned PowerShell", () => {
         "electron/terminal-launch.mjs": 'export function other() { spawn("powershell.exe", []); }',
       }, list);
       expect(found.forbiddenLaunches.map(finding => finding.file).sort()).toEqual(["electron/terminal-launch.mjs", "electron/vendor/x.cjs", "server/a.ts", "server/b.ts"]);
+    });
+
+    it("both execCli wrappers flag a PowerShell launch in an unlisted file", () => {
+      const executable = JSON.stringify("C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+      const found = scanForPowerShell({
+        "server/async-fixture.ts": `execCli(${executable}, ["-NoProfile", "-Command", "exit"], { timeout: 1000 }, () => {});`,
+        "server/sync-fixture.ts": `execCliSync(${executable}, ["-NoProfile", "-Command", "exit"], { timeout: 1000, maxBuffer: 1024 });`,
+      }, list);
+      expect(found.forbiddenLaunches.map(finding => finding.file)).toEqual(["server/async-fixture.ts", "server/sync-fixture.ts"]);
+    });
+
+    it("the Signal park exception requires the Signal runtime to remain disabled", () => {
+      const file = "server/channels/signal/park-windows-protect.ts";
+      if (Object.hasOwn(list.reviewed_security, file)) {
+        expect(signalPin.g0).toBeNull();
+      }
+    });
+
+    it.each([{ g0: { review: "fixture" } }, {}, { g0: false }])("the scanner rejects the reviewed Signal park call with pin %j", pin => {
+      const file = "server/channels/signal/park-windows-protect.ts";
+      const files = { [file]: shipped[file]! };
+      expect(scanForPowerShell(files, list, { g0: null }).forbiddenLaunches).toEqual([]);
+      expect(scanForPowerShell(files, list, pin).forbiddenLaunches.map(finding => finding.file)).toEqual([file]);
     });
 
     it("reviewed parser metadata allows only the recorded occurrences in its file", () => {

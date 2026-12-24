@@ -48,7 +48,11 @@ for (const skin of ["light", "dark"]) test(`separate views and informative previ
     if (path === "/api/team-library/catalog") return route.fulfill({ json: { repositoryUrl: "", teams } });
     if (path === "/api/library/browse") return route.fulfill({ json: { facets: [{ term: "research", count: 1 }], totalSkills: 1 } });
     if (path === "/api/library/topics") return route.fulfill({ json: { topics: [{ term: "research", label: "Research", count: 1 }], totalSkills: 1 } });
-    if (path === "/api/library/skills") return route.fulfill({ json: { items: [{ id: "notes", name: "Notes skill", description: "Summarize supplied notes.", topics: ["research"], bots: [], mine: false }], total: 1, offset: 0 } });
+    if (path === "/api/library/skills") return route.fulfill({ json: { items: [{ id: "library:notes", name: "Notes skill", description: "Summarize supplied notes.", topics: ["research"], bots: [], mine: false }], total: 1, offset: 0 } });
+    if (decodeURIComponent(path) === "/api/skills/library:notes") return route.fulfill({ json: {
+      id: "library:notes", ref: "library:notes", name: "Notes skill", description: "Summarize supplied notes.", kind: "library",
+      text: "Summarize supplied notes.", files: ["SKILL.md"], bots: [], skipped: [], scan: { verdict: "clean", findings: [] },
+    } });
     if (path === "/api/library/search") return route.fulfill({ json: { pagination: { offset: 0, limit: 60, total: 1 }, teams: teams.map(({ slug }) => ({ slug })), skills: [{ id: "notes", name: "Notes skill", description: "Summarize supplied notes.", terms: ["research"] }] } });
     if (path === "/api/team-library/teams/crew") return route.fulfill({ json: { format: "murage.package", version: 1, package: {
       name: "Research crew", summary: "Turn supplied interviews into a reviewable brief.", outcomes: ["A brief with evidence from your interviews"],
@@ -69,6 +73,7 @@ for (const skin of ["light", "dark"]) test(`separate views and informative previ
   await expect(page.getByRole("heading", { name: "Solo researcher" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Research crew", exact: true })).toHaveCount(0);
   await tabs.getByRole("tab", { name: "Skills", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Skill results" }).getByRole("button", { name: /^Notes skill/ })).toHaveAttribute("aria-current", "true");
   await expect(page.getByRole("heading", { name: "Notes skill" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
   await tabs.getByRole("tab", { name: "Teams", exact: true }).click();
@@ -83,7 +88,7 @@ for (const skin of ["light", "dark"]) test(`separate views and informative previ
   expect(mutations).toEqual([]);
 });
 
-for (const picker of [false, true]) for (const skin of ["light", "dark"]) test("FB2/FB3 browser: " + (picker ? "bot picker" : "templates") + " pages 600 skills and searches within a topic in " + skin, async ({ page }, info) => {
+for (const picker of [false, true]) for (const skin of ["light", "dark"]) test("FB2/FB3 browser: " + (picker ? "bot picker" : "templates") + " pages 600 skills and searches in " + skin, async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const topics = Array.from({ length: 141 }, (_, i) => ({ term: i ? "topic-" + i : "planning", count: i ? 12 : 600 }));
   const skills = Array.from({ length: 600 }, (_, i) => ({ id: "planning-" + String(i).padStart(3, "0"), name: "Skill " + String(i).padStart(3, "0"), description: i === 599 ? "Unique tail marker" : "Plan supplied tasks", terms: ["planning"] }));
@@ -98,44 +103,77 @@ for (const picker of [false, true]) for (const skin of ["light", "dark"]) test("
     if (path === "/api/library/browse") return route.fulfill({ json: { facets: topics, totalSkills: 2247 } });
     if (path === "/api/library/topics") return route.fulfill({ json: { topics: topics.map(t => ({ term: t.term, label: t.term === "planning" ? "Planning" : t.term.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase()), count: t.count })), totalSkills: 2247 } });
     const summary = (s: typeof skills[number]) => ({ ...s, ref: "library:" + s.id, kind: "library", verdict: "clean", usedBy: [], source: "Library" });
-    if (path.startsWith("/api/skills/library:") || path.startsWith("/api/skills/library%3A")) return route.fulfill({ json: { ...summary(skills[599]!), text: "Read these instructions before adding this skill.", files: ["SKILL.md"], skipped: [], scan: { verdict: "clean", findings: [], contentHash: "fixture" }, bots: [{ botId: "fixture-bot", botName: "Sable", canUseSkills: true, enabled: false }] } });
+    if (decodeURIComponent(path).startsWith("/api/skills/library:")) {
+      const row = skills.find(s => decodeURIComponent(path) === "/api/skills/library:" + s.id);
+      if (!row) return route.fulfill({ status: 404, json: { error: "Unknown fixture skill" } });
+      return route.fulfill({ json: { ...summary(row), id: "library:" + row.id, mine: false,
+        text: "Read these instructions before adding this skill.", files: ["SKILL.md"], skipped: [],
+        scan: { verdict: "clean", findings: [], contentHash: "fixture" },
+        bots: picker ? [{ botId: "fixture-bot", botName: "Sable", canUseSkills: true, enabled: false }] : [],
+      } });
+    }
     const q = (url.searchParams.get("q") ?? "").toLowerCase();
     const term = url.searchParams.get("term") ?? url.searchParams.get("category");
     const hits = term === "planning" ? skills.filter(s => !q || (s.name + " " + s.description).toLowerCase().includes(q)) : [];
     const offset = Number(url.searchParams.get("offset") ?? 0), limit = Number(url.searchParams.get("limit") ?? 60);
     const pagination = { offset, limit, total: hits.length };
-    if (path === "/api/library/search") return route.fulfill({ json: { teams: [], skills: hits.slice(offset, offset + limit), pagination } });
+    if (path === "/api/library/skills") {
+      const libraryHits = url.searchParams.get("filter") !== "all" ? [] : skills.filter(s =>
+        (!term || s.terms.includes(term)) && (!q || (s.name + " " + s.description).toLowerCase().includes(q)));
+      return route.fulfill({
+        json: { items: libraryHits.slice(offset, offset + limit).map(s => ({ ...s, id: "library:" + s.id, topics: s.terms, bots: [], mine: false })),
+          total: libraryHits.length, offset },
+      });
+    }
     if (path === "/api/skills") return route.fulfill({ json: { yours: [], library: hits.slice(offset, offset + limit).map(summary), categories: topics.map(t => ({ name: t.term, count: t.count })), libraryReady: true, pagination } });
     return route.fulfill({ json: {} });
   });
   await page.goto(origin + "/__library?skin=" + skin + (picker ? "&picker=1" : ""));
   const counter = page.getByRole("navigation", { name: "Skill pages" }).getByRole("status");
-  if (picker) {
-    await expect(page.getByLabel("Topic").locator("option")).toHaveCount(142);
-    await page.getByLabel("Topic").selectOption("planning");
-  } else {
+  if (!picker) {
+    // The reviewed Skills browser (28d8a6e757e, integrated by MAIN at 74e59d22a06) appends pages and searches all topics.
     await page.getByRole("tablist", { name: "Library view" }).getByRole("tab", { name: "Skills", exact: true }).click();
-    await page.getByRole("button", { name: "Show all 141 topics" }).click();
-    await expect(page.getByRole("button", { name: "Topic 140 (12 skills)", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Planning (600 skills)", exact: true }).click();
-    await page.getByRole("button", { name: "Show fewer", exact: true }).click();
+    await page.getByRole("button", { name: /Topic.*Change/ }).click();
+    const topicsPanel = page.getByRole("dialog", { name: "Topics", exact: true });
+    await expect(topicsPanel.getByRole("heading", { name: "All 141 topics, A to Z" })).toBeVisible();
+    await topicsPanel.getByRole("textbox", { name: "Find a topic" }).fill("Topic 140");
+    await expect(topicsPanel.getByRole("button", { name: "Topic 140 12", exact: true })).toBeVisible();
+    await topicsPanel.getByRole("textbox", { name: "Find a topic" }).fill("Planning");
+    await topicsPanel.getByRole("button", { name: "Planning 600", exact: true }).click();
+    const list = page.getByRole("list", { name: "Skill results" });
+    const results = list.locator("[data-skill-index]");
+    await expect(results).toHaveCount(100);
+    for (let count = 200; count <= 600; count += 100) {
+      await list.getByRole("button", { name: "Show more", exact: true }).click();
+      await expect(results).toHaveCount(count);
+    }
+    await expect(list.getByRole("button", { name: "Show more", exact: true })).toHaveCount(0);
+    await expect(results.last()).toContainText("Skill 599");
+    await page.getByRole("textbox", { name: "Search all 2,247 skills" }).fill("Unique");
+    await expect(results).toHaveCount(1);
+    await expect(results.first()).toContainText("Skill 599");
+    await expect(page.getByRole("region", { name: "Skills", exact: true }).getByRole("status")).toHaveText("1 skill, all topics");
+    await page.screenshot({ path: info.outputPath("topic-search-" + skin + ".png") });
+    expect(mutations).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    return;
   }
+  await expect(page.getByLabel("Topic").locator("option")).toHaveCount(142);
+  await page.getByLabel("Topic").selectOption("planning");
   await expect(counter).toHaveText("1–60 of 600 skills");
-  const rows = picker ? page.locator("li button") : page.locator("article");
+  const rows = page.locator("li button");
   await expect(rows).toHaveCount(60);
   for (let i = 0; i < 9; i++) await page.getByRole("button", { name: "Next page", exact: true }).click();
   await expect(counter).toHaveText("541–600 of 600 skills");
   await expect(rows).toHaveCount(60);
   await expect(page.getByRole("button", { name: "Next page", exact: true })).toBeDisabled();
-  await page.getByRole("textbox", { name: picker ? "Search skills to add" : "Search skills", exact: true }).fill("Unique");
+  await page.getByRole("textbox", { name: "Search skills to add", exact: true }).fill("Unique");
   await expect(rows).toHaveCount(1);
   await expect(counter).toHaveText("1–1 of 1 skill");
   await page.screenshot({ path: info.outputPath("topic-search-" + skin + ".png") });
-  if (picker) {
-    await rows.first().click();
-    await expect(page.getByText("Read these instructions before adding this skill.", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
-  }
+  await rows.first().click();
+  await expect(page.getByText("Read these instructions before adding this skill.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Add", exact: true })).toBeVisible();
   expect(mutations).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

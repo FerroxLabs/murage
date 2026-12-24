@@ -2,6 +2,7 @@
 // Copyright 2026 Ferrox Labs
 import { existsSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
 import { withTurnSecrets } from "../testing/fixture-dump.ts";
@@ -47,7 +48,7 @@ beforeAll(async () => {
     db.exec("BEGIN");
     for (let i = 1; i <= 10000; i++) put.run("past-" + i, JSON.stringify({ id: "past-" + i, vendorId: "", status: "ended" }));
     const revisions = Array.from({length: 10000}, (_, i) => ({
-      number: i + 1, settings, assistantId: "assistant-1", state: i === 9999 ? "active" : "superseded",
+      number: i + 1, settings, assistantId: "assistant-1", template: 1, state: i === 9999 ? "active" : "superseded",
     }));
     db.prepare("INSERT INTO phone_call_settings VALUES (1, ?)").run(JSON.stringify({ next: 10001, active: 10000, revisions }));
     db.exec("COMMIT");
@@ -56,10 +57,8 @@ beforeAll(async () => {
       while (!existsSync(dataDir + "/release-phone-start")) await pause(10);
     };
     globalThis.recordPhoneStoreOpen = () => appendFileSync(dataDir + "/phone-store-open", "open\\n");
-    const { DatabaseSync: LivePhoneDatabase } = await import(${JSON.stringify(new URL("../sqlite-open.ts", import.meta.url).href)});
-    globalThis.PhoneFixtureDatabase = class extends LivePhoneDatabase {
-      constructor(...args) { globalThis.recordPhoneStoreOpen(); super(...args); }
-    };
+    const { openSqlite: livePhoneOpen } = await import(${JSON.stringify(new URL("../sqlite-open.ts", import.meta.url).href)});
+    globalThis.openPhoneFixture = (...args) => { globalThis.recordPhoneStoreOpen(); return livePhoneOpen(...args); };
     const { SqliteCallStore } = await import(${JSON.stringify(new URL("./store.ts", import.meta.url).href)});
     const loadRevisions = SqliteCallStore.prototype.loadRevisions;
     SqliteCallStore.prototype.loadRevisions = function() {
@@ -85,10 +84,10 @@ beforeAll(async () => {
       const dispatch = "      // @mentions in the user's message";
       const room = "    integrations.agents = agentsIntegration(bot.id, threadId, hop";
       if (![witness, dispatch, room].every(anchor => source.includes(anchor))) throw Error("Phone fixture anchors moved");
-      const newOpen = "    const phoneDb = new PhoneCallsDatabase(";
+      const newOpen = "    const phoneDb = openSqlite(phoneDbPath";
       if (source.includes(newOpen)) source = source.replace(newOpen, "    await (globalThis as any).waitForPhoneStore();\\n" + newOpen);
-      if (!source.includes("new PhoneCallsDatabase(")) throw Error("Phone database constructor anchor moved");
-      source = source.replaceAll("new PhoneCallsDatabase(", "new (globalThis as any).PhoneFixtureDatabase(");
+      if (!source.includes("openSqlite(phoneDbPath")) throw Error("Phone database open anchor moved");
+      source = source.replaceAll("openSqlite(phoneDbPath", "(globalThis as any).openPhoneFixture(phoneDbPath");
       source = source.replace(witness, \`
         if (text.startsWith("fixture-other")) opts = { ...opts, notOwnerAudience: true,
           ...(text.startsWith("fixture-other-chain") ? { chainNotOwner: true, chainRootThreadId: opts?.threadId } : {}) };
@@ -223,9 +222,51 @@ it("P3 No limits stays off for the phone on an owner project card", async () => 
   const { card } = (await api("POST", `/api/groups/${group.id}/board/cards`, {
     clientId: marker, title: marker + " __fixture_hold_authority__", assigneeBotId: bot.id, writes: false,
   })).body;
-  expect((await api("PATCH", `/api/groups/${group.id}/board/cards/${card.id}`, { expectedRevision: card.revision, action: "start" })).status).toBe(200);
-  try { expect((await direct(marker)).noLimits).toBe(true); }
-  finally { await api("POST", `/api/groups/${group.id}/project/control/stop`, {}); }
+  // Projects 1.0.26 retired card runs (project-routes.ts: start is refused with the Boards line and starts nothing); the owner's project
+  // work is now the owner's own turn in the project room, which still gets no phone at No limits
+  const start = await api("PATCH", `/api/groups/${group.id}/board/cards/${card.id}`, { expectedRevision: card.revision, action: "start" });
+  expect(start).toMatchObject({ status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } });
+  expect((await api("POST", `/api/groups/${group.id}/messages`, { text: marker + " __fixture_hold_authority__" })).status).toBeLessThan(300);
+  const dump = await dumpFor(marker);
+  try {
+    const env = dump.mcpConfig.mcpServers.agents.env;
+    const before = vendor.requests.length;
+    const answer = await api("POST", "/api/internal/phone/phone_call_place", args, { authorization: "Bearer " + env.MURAGE_COMMS_TOKEN });
+    expect(env.MURAGE_PHONE_CALLS).toBeUndefined();
+    expect(answer.status, typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body)).toBe(200);
+    expect(answer.body).toMatchObject({ error: "not_set_up" });
+    expect(vendor.requests).toHaveLength(before);
+  } finally { finish(dump); await api("POST", `/api/groups/${group.id}/project/control/stop`, {}); }
+}, 75_000);
+
+// MAIN-RULING :33811 (3), SAFETY: legacy queued card work is KEPT across the update (P04d) and still enters its own authorization path, so a
+// No limits card run queued by a 1.0.25 store gets no phone authority and makes no vendor call (base 8a2a1c3b98 :162-175, :224-225; the
+// refused owner Start is replaced by the 1.0.25-shaped queued 'assign' row of room-owner-slot-api.test.ts queueCardRun).
+it("P3k No limits stays off for the phone on a kept legacy queued card run", async () => {
+  await permission(true);
+  const marker = "fixture-project-legacy"; // the dispatch hook observes fixture-project[-a-z]*
+  const { group } = (await api("POST", "/api/groups", { name: "Fixture legacy project", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body;
+  expect((await api("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Fixture legacy task" } })).status).toBe(200);
+  const goalId = `goal-${group.id}`, db = new DatabaseSync(join(app.info.dataDir, "messages.db"));
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    db.prepare("INSERT INTO project_goals (id, group_id, title, criteria, state, created_at, started_at, review) VALUES (?, ?, 'Call', ?, 'working', 1, 1, 0)")
+      .run(goalId, group.id, JSON.stringify([{ id: "k1", text: "It is called", setBy: "owner", proposed: false, met: false }]));
+    const created = await api("POST", `/api/groups/${group.id}/board/cards`, { clientId: marker, goalId, title: marker + " __fixture_hold_authority__", assigneeBotId: bot.id, writes: false });
+    expect(created.status).toBe(200);
+    const id = `legacy-run-${created.body.card.id}`;
+    db.prepare(`INSERT INTO room_requests(id,root_id,group_id,work_item_id,project_goal_id,verb,from_kind,to_bot_id,origin,root_thread_id,audience_fingerprint,not_owner_audience,unattended,
+      admission_key,state,created_at,card_generation,attempt) VALUES(?,?,?,?,?,'assign','owner',?,'desktop',?,'owner',0,0,?,'queued',?,1,?)`)
+      .run(id, id, group.id, created.body.card.id, goalId, bot.id, group.threadId, id, Date.now(), created.body.card.attempt);
+  } finally { db.close(); }
+  expect((await api("POST", `/api/groups/${group.id}/board/cards`, { clientId: marker + "-pump", title: "Wake the card executor" })).status).toBe(200);
+  try {
+    expect((await direct(marker)).noLimits).toBe(true);
+    // the turn was the card run on its desk, not a room turn
+    const desk = (await api("GET", `/api/groups/${group.id}/board`)).body.cards.find((card: any) => card.title.startsWith(marker))?.deskThreadId;
+    expect(desk).toBeTruthy();
+    expect((await dumpFor(marker)).mcpConfig.mcpServers.agents.env.MURAGE_THREAD_ID).toBe(desk);
+  } finally { await api("POST", `/api/groups/${group.id}/project/control/stop`, {}); }
 }, 75_000);
 
 it.each([false, true])("P2c an owner room turn cannot call (No limits %s)", async noLimits => {

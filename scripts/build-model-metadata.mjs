@@ -265,6 +265,22 @@ export function renderVisionTable(table) {
   return `${JSON.stringify(table)}\n`;
 }
 
+/** H109 (MC63 ruling 2026-12-12): the app's own model list. A model label is
+ *  shown only for an id on this list; anything else (a custom Connection's
+ *  model, a name the owner typed, an id nobody publishes) reads "Custom model"
+ *  (shared/catalog-model-label.ts). Keyed like the vision table. */
+export const KNOWN_MODELS_FILE = "shared/known-models.json";
+
+export function buildKnownModels(snapshot) {
+  const ids = new Set();
+  for (const provider of Object.values(snapshot.providers)) for (const id of Object.keys(provider.models)) ids.add(visionKey(id));
+  return { source: snapshot.digest, ids: [...ids].sort() };
+}
+
+export function renderKnownModels(table) {
+  return `${JSON.stringify(table)}\n`;
+}
+
 export function snapshotStats(snapshot) {
   const providers = Object.entries(snapshot.providers);
   const models = providers.flatMap(([, provider]) => Object.values(provider.models));
@@ -312,6 +328,12 @@ if (invokedDirectly) {
       process.exit(1);
     }
     console.log(`${VISION_TABLE_FILE} is up to date`);
+    const knownFile = join(REPO_ROOT, KNOWN_MODELS_FILE);
+    if (!existsSync(knownFile) || readFileSync(knownFile, "utf8") !== renderKnownModels(buildKnownModels(JSON.parse(current)))) {
+      console.error(`${KNOWN_MODELS_FILE} does not match ${SNAPSHOT_FILE} — run pnpm models:build`);
+      process.exit(1);
+    }
+    console.log(`${KNOWN_MODELS_FILE} is up to date`);
   } else {
     const response = await fetch(SOURCE_URL, { redirect: "error" });
     if (!response.ok) throw new Error(`${SOURCE_URL} -> HTTP ${response.status}`);
@@ -339,5 +361,7 @@ if (invokedDirectly) {
     }
     writeFileSync(join(REPO_ROOT, VISION_TABLE_FILE), renderVisionTable(buildVisionTable(snapshot)));
     console.log(`${VISION_TABLE_FILE} written`);
+    writeFileSync(join(REPO_ROOT, KNOWN_MODELS_FILE), renderKnownModels(buildKnownModels(snapshot)));
+    console.log(`${KNOWN_MODELS_FILE} written`);
   }
 }

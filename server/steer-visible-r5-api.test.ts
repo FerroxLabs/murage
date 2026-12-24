@@ -37,9 +37,10 @@ const ledger = <T,>(read: (db: DatabaseSync) => T): T => {
   const db = new DatabaseSync(dbFile(), { readOnly: true });
   try { return read(db); } finally { db.close(); }
 };
+// the origin every desktop send records: a row without one is unproven, and its recovered line is not the owner's (send-store.ts rowOrigin)
 const insert = (db: DatabaseSync, row: { kind: "bot" | "group"; owner: string; thread: string; sendId: string; text: string; status: string; fingerprint: string; messageId?: string }) =>
-  db.prepare(`INSERT INTO owner_sends (kind, owner_id, thread_id, send_id, queue_id, fingerprint, text, status, dispatched, message_id, created_at, updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(row.kind, row.owner, row.thread, row.sendId, `q-${row.sendId}`, row.fingerprint, row.text, row.status, row.status === "dispatched" ? 1 : 0, row.messageId ?? null, Date.now(), Date.now());
+  db.prepare(`INSERT INTO owner_sends (kind, owner_id, thread_id, send_id, queue_id, fingerprint, text, status, dispatched, message_id, created_at, updated_at, origin)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'desktop')`).run(row.kind, row.owner, row.thread, row.sendId, `q-${row.sendId}`, row.fingerprint, row.text, row.status, row.status === "dispatched" ? 1 : 0, row.messageId ?? null, Date.now(), Date.now());
 
 describe.skipIf(process.platform === "win32")("steer visibility round 5", () => {
   beforeAll(async () => {
@@ -96,13 +97,27 @@ describe.skipIf(process.platform === "win32")("steer visibility round 5", () => 
     await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy, { timeout: 60000 }).toBe(false);
     const before = (await messages(bot.threadId)).filter((m) => m.role === "user" && m.text === "R5_RETRY words");
     expect(before).toHaveLength(1);
-    // its late refusal leaves the row failed, with the old line still in the transcript
-    await withLedger((db) => { db.prepare("UPDATE owner_sends SET status='failed' WHERE send_id=?").run(sendId); });
-    const again = await api("POST", `/api/bots/${bot.id}/messages`, { text: "R5_RETRY words", sendId, threadId: bot.threadId });
-    expect(again.status).toBe(202);
+    // its refusal leaves the row and its receipt failed, no words delivered, with the old line still in the transcript
+    await withLedger((db) => {
+      db.prepare("UPDATE owner_sends SET status='failed' WHERE send_id=?").run(sendId);
+      expect(db.prepare("UPDATE send_attempts SET terminal_outcome='failed', delivery='not_submitted' WHERE send_id=? AND phase='terminal'").run(sendId).changes).toBe(1);
+    });
+    const lines = async (threadId: string, text: string) => (await messages(threadId)).filter((m) => m.role === "user" && m.text === text);
+    // L8 receipts (send-store.ts accept): a bare repeat of the id is answered with its receipt and never runs; the owner's Send again
+    // (resend + its own action id, what the app posts) is the new attempt, and a repeat of that press starts nothing more
+    const bare = await api("POST", `/api/bots/${bot.id}/messages`, { text: "R5_RETRY words", sendId, threadId: bot.threadId });
+    expect(bare.body).toMatchObject({ ok: false, existing: true, receipt: { state: "failed" } });
+    expect(await lines(bot.threadId, "R5_RETRY words")).toHaveLength(1);
+    const press = { text: "R5_RETRY words", sendId, threadId: bot.threadId, resend: true, actionId: "press-r5-bot-01" };
+    const again = await api("POST", `/api/bots/${bot.id}/messages`, press);
+    expect(again.status, JSON.stringify(again.body)).toBe(202);
     expect(again.body.message?.id).toBeDefined();
     expect(again.body.message.id).not.toBe(before[0].id);
-    await expect.poll(async () => (await messages(bot.threadId)).filter((m) => m.role === "user" && m.text === "R5_RETRY words").length, { timeout: 30000 }).toBe(2);
+    await expect.poll(async () => (await lines(bot.threadId, "R5_RETRY words")).length, { timeout: 30000 }).toBe(2);
+    expect((await lines(bot.threadId, "R5_RETRY words")).filter((m) => m.id !== before[0].id)).toHaveLength(1);
+    expect((await api("POST", `/api/bots/${bot.id}/messages`, press)).status).toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await lines(bot.threadId, "R5_RETRY words")).toHaveLength(2);
 
     const member = (await api("POST", "/api/bots", { name: "Retry room member" })).body.bot;
     const room = (await api("POST", "/api/groups", { name: "Retry room", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } } })).body.group;
