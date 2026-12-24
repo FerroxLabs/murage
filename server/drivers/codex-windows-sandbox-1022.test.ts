@@ -98,16 +98,22 @@ describe("q1022-winterry: a bot's Codex never inherits the owner's elevated Wind
 });
 
 describe("q1022-winterry: a Windows sandbox setup failure is named once, never left silent", () => {
-  it("a command that failed on the setup helper gives the owner one line naming the code", async () => {
+  // H28 (MAIN-RULING BLOCKED VERDICTS 2026-12-11): the setup code stays in the log; the owner's line names no code, so a code holding
+  // the word "sandbox" (helper_sandbox_lock_failed) never reaches the owner.
+  it.each(["orchestrator_helper_exit_nonzero", "helper_sandbox_lock_failed"])("a command that failed on the setup helper (%s) gives the owner one line and the log the code", async (code) => {
     process.env.FAKE_CODEX_TOOLS = JSON.stringify([
-      { kind: "shell", id: "read-1", command: "Get-Content report.md", hook: false, failOutput: "orchestrator_helper_exit_nonzero: setup helper exited with status Some(1)" },
-      { kind: "shell", id: "read-2", command: "Get-Content notes.md", hook: false, failOutput: "orchestrator_helper_exit_nonzero: setup helper exited with status Some(1)" },
+      { kind: "shell", id: "read-1", command: "Get-Content report.md", hook: false, failOutput: `${code}: setup helper exited with status Some(1)` },
+      { kind: "shell", id: "read-2", command: "Get-Content notes.md", hook: false, failOutput: `${code}: setup helper exited with status Some(1)` },
     ]);
+    const warn = vi.spyOn(console, "warn");
     try { await botTurn(); } finally { delete process.env.FAKE_CODEX_TOOLS; }
-    const named = recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("Windows sandbox"));
-    expect(named.map((event: any) => event.message)).toEqual([
-      "Codex could not set up its Windows sandbox on this PC (orchestrator_helper_exit_nonzero), so the command did not run. Murage never runs it outside the sandbox on its own; restart Murage, and if it keeps happening, update Codex.",
+    const owner = recorder!.events.filter((event: any) => event.type === "runtime.error").map((event: any) => String(event.message));
+    expect(owner).toEqual([
+      "Codex could not set up its Windows protections on this PC, so the command did not run. Murage never runs it without them on its own; restart Murage, and if it keeps happening, update Codex.",
     ]);
+    const logged = warn.mock.calls.map((args) => args.join(" ")).filter((line) => line.startsWith("codex windows setup failed"));
+    warn.mockRestore();
+    expect(logged).toEqual([expect.stringMatching(new RegExp(`^codex windows setup failed thread=\\S+ code=${code}$`))]);
   });
 
   it("a command that failed for any other reason is not named a sandbox failure", async () => {
@@ -117,6 +123,6 @@ describe("q1022-winterry: a Windows sandbox setup failure is named once, never l
     ]);
     try { await botTurn(); } finally { delete process.env.FAKE_CODEX_TOOLS; }
     expect(recorder!.events.filter((event: any) => event.type === "item.completed" && event.ok === false)).toHaveLength(2);
-    expect(recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("Windows sandbox"))).toEqual([]);
+    expect(recorder!.events.filter((event: any) => event.type === "runtime.error" && String(event.message).includes("could not set up its Windows"))).toEqual([]);
   });
 });

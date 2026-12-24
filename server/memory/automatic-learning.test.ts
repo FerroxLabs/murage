@@ -25,8 +25,7 @@ beforeEach(()=>{
   reconcileMemoryRoster({bots:[{id:"bot",threadId:"thread"}],groups:[]});
 });
 function capture(text:string,speaker="owner",outcome="recorded",id="source"){
-  captureSource(database(),{id,threadId:"thread",origin:{kind:"attended"},kind:"text",speaker,outcome,text,
-    ...(speaker==="tool"?{action:{label:"fixture",reportedOutcome:outcome as "completed"|"failed",verification:"tool-reported" as const}}:{})});
+  captureSource(database(),{id,threadId:"thread",origin:{kind:"attended"},kind:"text",speaker,outcome,text});
   const work=claimMemoryJob("fixture")!;expect(work).toBeTruthy();
   publishMemoryWork(work,"fixture",captureWork(work));return work.id;
 }
@@ -47,14 +46,17 @@ it("does not elevate a paraphrase or a model's own claimed authority",async()=>{
   await consolidateMemorySource(job,extract(text,"owner-statement","Deployment succeeded."),signal());
   expect(record()).toBeUndefined();
 });
-it("defers failed tool actions to the nightly path",async()=>{
-  const text="deployment failed",job=capture(text,"tool","failed");
-  await consolidateMemorySource(job,extract(text,"observation"),signal());
-  expect(record()).toBeUndefined();
-});
-it("defers completed tool observations to the nightly path",async()=>{
-  const text="saved fixture file",job=capture(text,"tool","completed");
-  await consolidateMemorySource(job,extract(text,"observation"),signal());
+it.each([["failed","deployment failed"],["completed","saved fixture file"]] as const)("defers %s tool results to the nightly path",async(outcome,text)=>{
+  const db=database();
+  captureSource(db,{id:"tool-source",threadId:"thread",origin:{kind:"attended"},kind:"text",speaker:"tool",outcome,text,
+    action:{label:"fixture",reportedOutcome:outcome,verification:"tool-reported"}});
+  // dbb1c1ef56 completes tool capture inline, with no job for the helper to claim.
+  const job=db.prepare("SELECT id,status,cursor FROM memory_jobs WHERE source_id=?").get("tool-source");
+  expect(job).toMatchObject({status:"complete",cursor:Buffer.byteLength(text)});
+  expect(claimMemoryJob("fixture")).toBeNull();
+  const extractor=vi.fn(extract(text,"observation"));
+  expect(await consolidateMemorySource(String(job!.id),extractor,signal())).toMatchObject({status:"deferred",reason:"tool-results-nightly-only"});
+  expect(extractor).not.toHaveBeenCalled();
   expect(record()).toBeUndefined();
 });
 it("uses review and procedure switches at activation",async()=>{

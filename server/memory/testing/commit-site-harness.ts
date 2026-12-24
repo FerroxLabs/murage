@@ -16,6 +16,9 @@
 // A site on a connection other than the main handle (a worker thread, an attached snapshot, an index file) is driven too, with `conn:
 // "own"`: its proof is that it ran through its real entry and reported nothing to the main observer; the wake it would owe is classified by
 // W-WRITERS (wake-writers.test.ts: no worker write set holds a wake table).
+// A site that runs inside the open itself (database(), before it installs the wake bus) is driven through a fresh open with `conn: "boot"`:
+// its proof is the state its commit leaves on the file, read on a second handle once the open returned (the observer is not installed yet
+// when such a site commits, so its "no end from the site" is true by construction and proves nothing; the evidence is the whole proof).
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -49,6 +52,8 @@ export interface MainDriver {
   noMark?: string;
   /** The rollback drive (default: commit() again with every write refused), or the reason it has none. */
   rollback?: ((db: Db) => unknown | Promise<unknown>) | string;
+  /** The rollback drive's own setup, when its entry needs another state than `setup` leaves (default: `setup`). */
+  rollbackSetup?: (db: Db) => unknown | Promise<unknown>;
   /** The site id of the ROLLBACK that undoes this transaction when it is not in the same file (a shared helper's, io-budget's own). */
   rollbackSite?: string;
   /** Leave the timers real (the entry awaits a real timer); the bus's own timer count is still asserted. */
@@ -71,7 +76,18 @@ export interface NestedDriver {
   commit: (db: Db) => unknown;
   outer?: boolean;
 }
-export type SiteDriver = MainDriver | OwnDriver | NestedDriver;
+export interface BootDriver {
+  conn: "boot";
+  /** Where the open runs the site, before the wake bus is installed. */
+  why: string;
+  setup?: (db: Db) => unknown | Promise<unknown>;
+  /** Close the handle, open a fresh one (database()) on the leftover state; return the evidence read after the open, asserted truthy. */
+  run: (db: Db) => unknown | Promise<unknown>;
+}
+export type SiteDriver = (MainDriver | OwnDriver | NestedDriver | BootDriver) & {
+  /** A caller migrated to write-tx retains its specific end/rollback witness through this shared SQL site. */
+  sharedEnd?: string;
+};
 
 /** The committing stack, deep enough to reach the site under any wrapper. */
 const stackNow = () => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 64; try { return new Error().stack ?? ""; } finally { Error.stackTraceLimit = limit; } };
@@ -118,14 +134,14 @@ export function siteSuite(title: string, drivers: Record<string, SiteDriver>): v
     afterEach(() => { setWakeCommitTapForTest(null); vi.useRealTimers(); closeDatabase(); resetWakeForTest(); });
     for (const [id, driver] of Object.entries(drivers)) {
       it(id, async () => {
-        const site = locate(id);
-        const label = `${site.file}:${site.line}:${site.col} ${site.fn}#${site.k}`;
+        const site = locate(driver.sharedEnd ?? id);
+        const label = `${id} via ${site.file}:${site.line}:${site.col}`;
         const db = database();
         expect(wakeInstalled(db)).toBe(true);
         await driver.setup?.(db);
         await turns();
         const stacks: string[] = [];
-        if (driver.conn === "own") {
+        if (driver.conn === "own" || driver.conn === "boot") {
           setWakeCommitTapForTest(() => { stacks.push(stackNow()); });
           const evidence = await driver.run(db);
           await turns();
@@ -182,7 +198,7 @@ export function siteSuite(title: string, drivers: Record<string, SiteDriver>): v
         closeDatabase(); resetWakeForTest(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
         const again = database();
         expect(wakeInstalled(again)).toBe(true);
-        await driver.setup?.(again);
+        await (driver.rollbackSetup ?? driver.setup)?.(again);
         await turns();
         // each write marks the wake (the bus's mark flag set, the wake row written) and is then refused in the same trigger body, so the
         // statement is undone after the wake was really marked: the transaction rolls back with a marked wake that must deliver nothing

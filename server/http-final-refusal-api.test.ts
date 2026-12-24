@@ -55,9 +55,11 @@ it('the process survives a checking/not-built refusal from the final error reply
         if (url !== ${moduleUrl('./index.ts')}) return result;
         let source = String(result.source);
         const admission = 'const requestBinding = requestClaim ?';
-        const route = 'await gateWriteRequest(method);';
-        const handler = 'withClientCapabilities(req.headers, () => ioBudget.withSource(source, () => heldStep(source, () => handleRequest(req, res))))';
-        if (!source.includes(admission) || !source.includes(route) || !source.includes(handler)) throw new Error('final refusal seam missing');
+        // The route failure lands inside handleRequest's try (the write gate also runs once before it since 574446f46a).
+        const route = 'try {\\n    await gateWriteRequest(method, path);';
+        // The release of the request's Forget counts chains on the handler since ee060df654.
+        const handler = 'withClientCapabilities(req.headers, () => ioBudget.withSource(source, () => heldStep(source, () => handleRequest(req, res))).finally(() => releaseForgetStampCounts(req)))';
+        if (!source.includes(admission) || source.split(route).length !== 2 || source.split(handler).length !== 2) throw new Error('final refusal seam missing');
         source = source.replace(admission, "const requestBinding = path === '/api/internal/fixture-final-refusal' ? globalThis[Symbol.for('fixture.final-refusal')] : requestClaim ?");
         source = source.replace(route, route + " if (path === '/api/internal/fixture-final-refusal') throw new Error('fixture route failure');");
         source = source.replace(handler, "globalThis[Symbol.for('fixture.observe')](req.url, " + handler + ")");

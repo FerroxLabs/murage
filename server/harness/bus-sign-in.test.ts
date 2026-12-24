@@ -42,14 +42,14 @@ describe("a failed turn marks the engine signed out; a good one clears it (item 
 
   it("Claude and Codex are marked from their own sign-in failures and cleared by a good turn", () => {
     const bus = new EventBus(() => {});
-    const claude = fakeInstance("claude-1", { driverKind: "claude" });
+    const claude = fakeInstance("claude-1", { driverKind: "claudeAgent" });
     const codex = fakeInstance("codex-1", { driverKind: "codex" });
     bus.attach([claude.instance, codex.instance]);
-    claude.emit({ provider: "claude", type: "runtime.error", message: "Not logged in · Please run /login" });
+    claude.emit({ provider: "claudeAgent", type: "runtime.error", message: "Not logged in · Please run /login" });
     codex.emit({ provider: "codex", type: "runtime.error", message: "unexpected status 401 Unauthorized: Your access token could not be refreshed; please sign in again" });
     expect(instanceAuthFailed("claude-1")).toBe(true);
     expect(instanceAuthFailed("codex-1")).toBe(true);
-    claude.emit({ provider: "claude", type: "turn.completed", ok: true, stopReason: null, cost: null });
+    claude.emit({ provider: "claudeAgent", type: "turn.completed", ok: true, stopReason: null, cost: null });
     expect(instanceAuthFailed("claude-1")).toBe(false);
     expect(instanceAuthFailed("codex-1")).toBe(true);
   });
@@ -63,10 +63,10 @@ describe("a failed turn marks the engine signed out; a good one clears it (item 
   });
   it("L2: an MCP tool error that mentions 401 does not sign Claude or Codex out, and their mark says sign-in", () => {
     const bus = new EventBus(() => {});
-    const claude = fakeInstance("claude-2", { driverKind: "claude" });
+    const claude = fakeInstance("claude-2", { driverKind: "claudeAgent" });
     const codex = fakeInstance("codex-2", { driverKind: "codex" });
     bus.attach([claude.instance, codex.instance]);
-    claude.emit({ provider: "claude", type: "runtime.error", message: "MCP tool github failed: HTTP 401 Unauthorized" });
+    claude.emit({ provider: "claudeAgent", type: "runtime.error", message: "MCP tool github failed: HTTP 401 Unauthorized" });
     codex.emit({ provider: "codex", type: "runtime.error", message: "tool call returned 401" });
     expect(instanceAuthFailed("claude-2")).toBe(false);
     expect(instanceAuthFailed("codex-2")).toBe(false);
@@ -80,5 +80,16 @@ it.each(['keyRefused', 'keyAccess', 'keyNotFound', 'accessUnknown', 'keyBudget',
   bus.attach([instance]);
   emit({ provider: 'claudeAgent', type: 'runtime.error', message: 'API Error: 401 Unauthorized', providerError: { kind: 'authentication', httpStatus: 401 }, fluxDecision: { reason, action: 'STOP', wait: '-' } });
   expect(instanceAuthFailed('flux-key')).toBe(reason === 'keyRevoked');
+  bus.detachAll();
+});
+
+// SC08 (SWEEP-1210 configs): every engine that signs in with an account, under the driver kind production attaches.
+it.each(["claudeAgent", "antigravityAgent", "grokAgent", "kimiAgent", "opencodeGo", "codex"])("SC08 %s: a tool's 401 leaves the engine signed in; its own sign-in failure reads as a sign-in", (kind) => {
+  const bus = new EventBus(() => {}), { instance, emit } = fakeInstance(`signin-${kind}`, { driverKind: kind });
+  bus.attach([instance]);
+  emit({ provider: kind, type: "runtime.error", message: "MCP tool github failed: HTTP 401 Unauthorized" });
+  expect(instanceAuthFailed(`signin-${kind}`)).toBe(false);
+  emit({ provider: kind, type: "runtime.error", message: "Not logged in · Please run /login" });
+  expect(withInstanceMark(`signin-${kind}`, { state: "available", authenticated: true, version: null } as never).reason).toBe(SIGN_IN_REJECTED_REASON);
   bus.detachAll();
 });

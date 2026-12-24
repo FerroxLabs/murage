@@ -9,7 +9,7 @@
 //    other threads stay judged for the room's audience.
 import { afterEach, describe, expect, it } from "vitest";
 import { denyGeneration, denyLookup, fenceVerdict } from "./deny-read.ts";
-import { addTurnParents, closeTurnLineage, currentLsn, openTurnLineage, writeSessionLineage } from "./lineage-write.ts";
+import { addTurnParents, closeTurnLineage, currentLsn, openTurnLineage, turnOwnGenerations, writeSessionLineage } from "./lineage-write.ts";
 import { commitRevoke } from "./revoke-commit.ts";
 import { buildPrompt, lineRefs, noneRef, ownReplayRefs, promptPart } from "./prompt-parts.ts";
 import type { LineageRef } from "./lineage-types.ts";
@@ -26,7 +26,8 @@ describe("the send fence: a turn's own generation bumps (Astra 1.0.3 rollback Hi
   // control: intentional owner-content replay, now explicitly tagged.
   it("a committed own bump passes; a rolled-back own bump followed by a real revoke on the same value is caught", () => {
     const f = make().reply("T", "q", 5).meta("deny_generation", 3);
-    // a parent under a revoke: carrying it onto the turn's session row bumps deny_generation (revoke-commit.ts inheritMarks)
+    // a parent under a revoke: carrying it onto the turn's session row bumps deny_generation once (revoke-commit.ts inheritMarks); the
+    // inline inherit close that moved it a second time is gone (DESIGN-REVOKE-SIMPLE-1026, l5revokewalk 6fe110ce68)
     f.denyMemory("lesson", "l1", 0, 1);
 
     const kept = openTurnLineage(f.db, { threadId: "T", turnId: "kept" });
@@ -34,6 +35,7 @@ describe("the send fence: a turn's own generation bumps (Astra 1.0.3 rollback Hi
     const keptPrompt = buildPrompt(kept, [promptPart("quote", [{ kind: "line", threadId: "T", messageId: "q" }])]);
     writeSessionLineage(f.db, { threadId: "T", driverInstance: "d", nativeSession: "kept" }, kept);
     expect(denyGeneration(f.db), "the turn's own session row bumped the generation").toBe(4);
+    expect(turnOwnGenerations(f.db, kept, 3, 4)).toBe(1);
     expect(fenceVerdict(f.db, keptPrompt, MEMBER), "the turn's own committed bump is not a revoke").toEqual(SHOWN);
     closeTurnLineage(kept);
 
@@ -44,9 +46,11 @@ describe("the send fence: a turn's own generation bumps (Astra 1.0.3 rollback Hi
     f.db.exec("BEGIN");
     writeSessionLineage(f.db, { threadId: "T", driverInstance: "d", nativeSession: "rolled" }, turn);
     expect(denyGeneration(f.db)).toBe(5);
+    expect(turnOwnGenerations(f.db, turn, 4, 5)).toBe(1);
     expect(fenceVerdict(f.db, built, MEMBER), "inside its transaction the bump is the turn's own").toEqual(SHOWN);
     f.db.exec("ROLLBACK");
     expect(denyGeneration(f.db), "the rollback restored the generation").toBe(4);
+    expect(turnOwnGenerations(f.db, turn, 4, 5)).toBe(0);
     expect(fenceVerdict(f.db, built, MEMBER)).toEqual(SHOWN);
 
     // a real revoke now marks the quoted line and moves the generation to the value the rolled-back bump had held
@@ -120,33 +124,28 @@ describe("a room turn after a revoke's commit keeps its post-commit history (1.0
     closeTurnLineage(turn);
   });
   // control: intentional owner-content replay, now explicitly tagged.
-  it("the replay of lines whose turns began after the commit passes the fence while the install-wide window is open; a line of an earlier turn is held", () => {
+  it("the replay of lines whose turns began after the commit passes the fence after a content revoke in another chat", () => {
     // the room R: an owner line and a reply written before anything; another thread U holds the line the owner regenerates
     const f = make().owner("R", "o1", 1).reply("R", "g0", 2).reply("U", "x", 3).meta("deny_generation", 3);
     const early = openTurnLineage(f.db, { threadId: "R", turnId: "member\u0000early" });
     // the owner's action: a content revoke (not audience-only) with an install-wide window, its marker not yet walked
     const R = commitRevoke(f.db, { kind: "line", threadId: "U", messageIds: ["x"], cause: "regenerate" }, { inline: false });
     expect(R).toBeGreaterThan(0);
-    expect(f.db.prepare("SELECT count(*) AS n FROM memory_deny_pending WHERE thread_id='*' AND revoke_id=?").get(R)).toEqual({ n: 1 });
-    const cap = Number(f.db.prepare("SELECT started_lsn FROM memory_revoke_jobs WHERE revoke_id=?").get(R)!.started_lsn);
     // a reply of the turn begun before the commit, then the room's turns after it, each prompt built at the head of its time
     const lsn = () => currentLsn(f.db);
     f.reply("R", "pre", lsn(), { turnLsn: early.turnLsn });
     closeTurnLineage(early);
-    for (const id of ["p1", "p2", "p3"]) { const head = lsn() - 1; expect(head).toBeGreaterThanOrEqual(cap); f.reply("R", id, lsn(), { turnLsn: head }); }
-    const judged = Object.fromEntries(denyLookup(f.db, { threadId: "R", lines: ["g0", "pre", "p1", "p2", "p3"].map(messageId => ({ messageId, author: "generated" as const })) }, CONTENT));
-    expect(judged).toEqual({ g0: SHOWN, pre: { state: "checking", reason: "pending" }, p1: SHOWN, p2: SHOWN, p3: SHOWN });
+    for (const id of ["p1", "p2", "p3"]) { const head = lsn() - 1; f.reply("R", id, lsn(), { turnLsn: head }); }
+    const judged = Object.fromEntries(denyLookup(f.db, { threadId: "R", lines: ["g0", "p1", "p2", "p3"].map(messageId => ({ messageId, author: "generated" as const })) }, CONTENT));
+    expect(judged).toEqual({ g0: SHOWN, p1: SHOWN, p2: SHOWN, p3: SHOWN });
 
     // the next room turn replays its shown history; another revoke moves the generation before submission
     const turn = openTurnLineage(f.db, { threadId: "R", turnId: "member\u0000next" });
-    const shownIds = ["o1", ...Object.entries(judged).filter(([, verdict]) => verdict.state === "shown").map(([id]) => id)];
+    const shownIds = ["o1", "g0", "p1", "p2", "p3"];
     const replay = buildPrompt(turn, [promptPart("room replay", [...ownReplayRefs("R", shownIds, "content"), noneRef("murage")])]);
     f.meta("deny_generation", denyGeneration(f.db) + 1);
     expect(fenceVerdict(f.db, replay, OWNER), "no send fence refused (checking:pending) on post-commit history").toEqual(SHOWN);
     expect(fenceVerdict(f.db, replay, MEMBER)).toEqual(SHOWN);
-    // the line of the turn begun before the commit still holds the send
-    const withPre = buildPrompt(turn, [promptPart("room replay", [...ownReplayRefs("R", [...shownIds, "pre"], "content"), noneRef("murage")])]);
-    expect(fenceVerdict(f.db, withPre, OWNER)).toEqual({ state: "checking", reason: "pending" });
     closeTurnLineage(turn);
   });
 });

@@ -119,11 +119,17 @@ describe("J4d boot recovery holds the lock", () => {
   });
   it("a blocking nightly started while recovery prepares runs only after recovery is done", async () => {
     const f = swappedJob();
-    const marker = join(root, "nightly"); let n: ChildProcess | undefined;
-    f.setOnPrepare(() => { n = nightly(marker); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700); });
-    const s = make({ dataOpsLock: lockHook(), effects: f.effects });
+    const marker = join(root, "nightly"); let n: ChildProcess | undefined; let ranDuringPrepare: boolean | undefined;
+    // read at the end of the prepare, while recovery still holds the lock: read after recover() returns, the released
+    // nightly could already have written its marker (a race, not a lock failure)
+    f.setOnPrepare(() => { n = nightly(marker); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 700); ranDuringPrepare = existsSync(marker); });
+    // and again at the release itself, after the rest of recovery: the nightly waited for as long as recovery held the lock
+    const hook = lockHook(), release = hook.release; let ranBeforeRelease: boolean | undefined;
+    hook.release = () => { ranBeforeRelease ??= existsSync(marker); release(); };
+    const s = make({ dataOpsLock: hook, effects: f.effects });
     s.recover();
-    expect(existsSync(marker)).toBe(false); // it was waiting through the whole prepare
+    expect(ranDuringPrepare).toBe(false); // it was waiting through the whole prepare
+    expect(ranBeforeRelease).toBe(false);
     await exited(n!);
     expect(readFileSync(marker, "utf8")).toBe("ran");
   });

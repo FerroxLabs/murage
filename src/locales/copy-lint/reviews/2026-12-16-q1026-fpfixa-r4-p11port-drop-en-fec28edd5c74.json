@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-fpfixA-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them"
+  },
+  "author": "q1026-p11port",
+  "date": "2026-12-16",
+  "base": "e7fd53a63d5528221579e02fad0188bcf11aef24",
+  "scope": "the English Drop pair (Sean's words :32870)",
+  "strings": {
+    "en:memoryNeeds.drop": {
+      "text": "Drop",
+      "en": "Drop",
+      "verdict": "pass",
+      "note": "Plain, opposite of Keep, distinct from Forget/Delete."
+    },
+    "en:memoryNeeds.dropped": {
+      "text": "Dropped. It won't be remembered.",
+      "en": "Dropped. It won't be remembered.",
+      "verdict": "pass",
+      "note": "Accurate: review-drop closes the proposal only, nothing kept is touched; no undo offered, and the toast does not promise one."
+    }
+  },
+  "files": {}
+}

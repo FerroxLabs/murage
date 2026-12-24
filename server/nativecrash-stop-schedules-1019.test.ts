@@ -3,6 +3,8 @@
 // Every schedule is forced by gates (deferred promises the test resolves), never by timing. The production admitLedgerLease,
 // interruptDirectThread, stopDirectThreadForOwner and refusedTurnOf are evaluated from index.ts (decision-wiring fixture); the bus is the
 // real EventBus, the lease the real createLedgerLease, the refusal registry the real one. Only process-wide stores are stubbed.
+import { createOwnerStopTerminals } from "./owner-stop-terminal.ts";
+import { trustCaptureStop } from "./decision/trust-capture.ts";
 import { describe, expect, it, vi } from "vitest";
 import { wiring } from "./decision-wiring/fixture.ts";
 import { EventBus } from "./harness/bus.ts";
@@ -70,9 +72,15 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     releasingEngineInput: () => true,
     turnRefusalNotes: new Map(opts.engineInput === "deferred" ? [[providerTurnId, refusalNote]] : []),
   } : {};
-  const g = wiring(["admitLedgerLease", "interruptDirectThread", "stopDirectThreadForOwner", "refusedTurnOf", "joinRefusedStop"], {
+  // fpfixA r8 (b726e01f0e, 5eb090256c): the Stop joins only an owned refusal (ownedRefusalOf); after its interrupt answers it closes a refusal its
+  // own interrupt raised (closeStopRaisedRefusal, a0643e9823). Both are production functions the Stop calls; unextracted, every Stop threw.
+  const g = wiring(["admitLedgerLease", "interruptDirectThread", "stopDirectThreadForOwner", "refusedTurnOf", "ownedRefusalOf", "closeStopRaisedRefusal", "joinRefusedStop", "keptCloseConfirmed", "endKeptPasses"], {
+    // Sean 12-12 (gateway-busy-resend.ts): Stop first cancels a pending busy resend; these Stop schedules have none
+    cancelBusyResend: noop,
     recordStopForThread, dropAskerWakes: noop, markSendsStopped: noop, botCalls: { cancel: noop }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: noop, routines: { activeBotRunForThread: () => undefined },
+    // index.ts:81 imports trustCaptureStop (q1025-trustemit 21dc547dbc); the real one, off while trust capture is not installed
+    trustCaptureStop,
     bus, broadcast, windowRuntimeEvent: (e: unknown) => e, createLedgerLease, LEDGER_REFUSAL_LINE, stopCloseConfirmed,
     database: () => ({}), persistLedgerRefusal: (_db: unknown, work: () => void) => { work(); return Promise.resolve(); },
     transaction: (fn: (db: unknown) => void) => fn({}), captureSource: noop, memoryDispatches: new Map(),
@@ -82,6 +90,12 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     dispatchedEngineCommands: new WeakMap(),
     ledgerProviderInstances: new WeakMap(), internalTurnOwners: new Map(), revokeInternalGeneration: noop, retireProviderTurn: noop,
     sendNoticeLine: (notice: string) => ({ notice }), murageLine: (m: unknown) => m, randomUUID: () => "uuid", Error,
+    // chief triage (e090f11a08): a confirmed Stop drops the generation's triage proposals (index.ts:5813); none are open here
+    triageProposals: { stopGeneration: noop },
+    // a released thread drains its parked connector/secret resumes (as room-dispatch-guards binds them); none are parked here
+    drainConnectorResumes: noop, drainSecretResumes: noop,
+    // STOP-CHIP (2b9c9831d5): the real owner-stop terminal tracker (index.ts:1916); its one line goes through this harness's store
+    stopWithoutEngineTurn: createOwnerStopTerminals({ hostStopNoted: () => false, writeLine: threadId => { appendMessage(threadId, { text: "stopped" }); }, warn: noop }),
     projectTurnLeases: { abandon: noop, markStopAsked: noop, releaseClosed: noop, markStopRequested: noop }, trackStopAskedInterrupt: noop, closeTurnLineage: noop, directRuns,
     replySpeakerTurns: { ended: noop }, retryDelegationsWaitingOn: noop, drainQueuedSends: noop,
     botForDirectThread: () => ({ modelSelection: { instanceId: "inst-1" } }), ownerLimitContinuations: { cancel: noop },
@@ -95,7 +109,15 @@ async function setup(opts: { holdBrowser?: boolean; holdLease?: boolean; holdSto
     stopInterrupts: new Map(), fencedRefusalRegistry, releasingEngineInput: () => false, noteRefusedLeaseTerminal: noop,
     // present() reads hidden chief proposals (a32f9b9fe8) and the seal reads the confirmed owner Stops (fable-attnisoh4): unbound, both threw
     // inside the lease's own try and quarantined the refusal before it was told (every memoryRefused here read 0)
+    // b169f6ee9cb (realred4): the seal reads the engine-shutdown stop the server noted for this thread; no engine stopped here
+    engineStopNoted: new Map<string, string>(),
     chiefProposals: { ignores: () => false }, confirmedStopGenerations: new PendingTurnKeys(), takeReleasedStoppedTurn: () => false,
+    // a confirmed owner Stop also notes its provider turn for the hand-off chip (deleg-pack ec0c573231 F2 S4); unbound, the Stop threw after its close
+    noteOwnerStopConfirmed: noop,
+    // H87 (FABLE :21594): a Stop also ends the thread's browser cards (index.ts interruptDirectThread); unbound, every Stop threw
+    browserExtension: { cancelThread: noop, approvals: { drain: async () => {} } },
+    // SR09 (c08943c7a9): the refusal close keeps an owed write per lease; unbound, the confirmed close threw unhandled
+    owedRefusalWrites: new WeakMap(), keptUnconfirmed: new Map(),
     ledgerRefusalAwaitingHandback: new Set(), roomLedgerRefusalNotes: new Map(), turnRefusalNotes: new Map(),
     deferredRefusalNotes, refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: new PendingTurnKeys(), refusedTerminalDecisions: new Set(), lateMemoryRedispatches: new Map(),
     ...engineInput,
@@ -135,6 +157,8 @@ describe("STOP-ORD: the owner Stop route after a claimed refusal joins it", () =
     t.leaseGate.open();
     expect(await settled(stopping)).toBe("resolved");
     t.providerCancelled();
+    await flush();
+    expect(t.refusedLeases.has(t.generation), "confirmed teardown retires the refusal lease").toBe(false);
     const end = t.counts();
     expect(end, JSON.stringify(end)).toMatchObject({ cancelTurn: 0, recordStop: 0, stopNote: 0, stopInterrupts: 0, leaseInterrupts: 1,
       memoryRefused: 1, otherTerminals: 0, unconfirmed: 0, dupTerminalRejected: 1 });
@@ -161,7 +185,7 @@ describe("STOP-RACE: the refusal lands while Stop is parked before its interrupt
     const t = await setup({ holdBrowser: true, holdLease: true });
     const stopping = t.ownerStop();
     await t.browserReached.closed;
-    expect(t.counts(), "reached: Stop ran its cancel and note before parking").toMatchObject({ cancelTurn: 1, recordStop: 1, stopNote: 1, stopInterrupts: 0 });
+    expect(t.counts(), "reached: Stop recorded the request and kept the bus source open").toMatchObject({ cancelTurn: 0, recordStop: 1, stopNote: 1, stopInterrupts: 0 });
     t.lease.onLedgerRefused(verdict);
     await flush();
     expect(t.counts().leaseInterrupts, "reached: the lease's close is in flight and held").toBe(1);
@@ -173,17 +197,17 @@ describe("STOP-RACE: the refusal lands while Stop is parked before its interrupt
     expect(await settled(stopping)).toBe("resolved");
     t.providerCancelled();
     const end = t.counts();
-    expect(end, JSON.stringify(end)).toMatchObject({ cancelTurn: 1, stopInterrupts: 0, leaseInterrupts: 1, memoryRefused: 1, otherTerminals: 0,
+    expect(end, JSON.stringify(end)).toMatchObject({ cancelTurn: 0, stopInterrupts: 0, leaseInterrupts: 1, memoryRefused: 1, otherTerminals: 0,
       unconfirmed: 0, dupTerminalRejected: 1 });
   });
 });
 
-describe("STOP-AFTER-CANCEL: Stop is past its cancel and inside its interrupt when the refusal fires", () => {
+describe("STOP-INTERRUPT: the refusal fires during the held Stop interrupt", () => {
   it("the lease adopts the Stop's interrupt (one interruptTurn for g); one memory_refused; the provider's cancelled completion is dropped", async () => {
     const t = await setup({ holdStop: true });
     const stopping = t.ownerStop();
     await t.stopReached.closed;
-    expect(t.counts(), "reached: cancelTurn ran and the Stop interrupt is in flight").toMatchObject({ cancelTurn: 1, stopInterrupts: 1, leaseInterrupts: 0 });
+    expect(t.counts(), "reached: the Stop interrupt is in flight with the bus source open").toMatchObject({ cancelTurn: 0, stopInterrupts: 1, leaseInterrupts: 0 });
     t.lease.onLedgerRefused(verdict);
     await flush();
     const held = t.counts();
@@ -193,7 +217,7 @@ describe("STOP-AFTER-CANCEL: Stop is past its cancel and inside its interrupt wh
     t.stopGate.open({ closeConfirmed: true });
     expect(await settled(stopping)).toBe("resolved");
     const end = t.counts();
-    expect(end, JSON.stringify(end)).toMatchObject({ cancelTurn: 1, stopInterrupts: 1, leaseInterrupts: 0, memoryRefused: 1, otherTerminals: 0,
+    expect(end, JSON.stringify(end)).toMatchObject({ cancelTurn: 0, stopInterrupts: 1, leaseInterrupts: 0, memoryRefused: 1, otherTerminals: 0,
       unconfirmed: 0, dupTerminalRejected: 1 });
     expect(t.lease.fencedRefusal?.closer).toBe("lease");
     expect(await t.lease.fencedRefusal!.teardown).toEqual({ confirmed: true });

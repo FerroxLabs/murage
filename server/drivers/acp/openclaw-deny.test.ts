@@ -1,4 +1,5 @@
 // control: retain the isolated turn and mount admission used by server dispatch.
+import { fileURLToPath } from "node:url";
 import { bindFixtureAdapter } from "../../testing/mcp-admission-fixture.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { Socket } from "node:net";
@@ -152,7 +153,7 @@ describe("OpenClaw deny set", () => {
         transformEnv: env => { env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permission: { "*": "ask" } }); } });
     // The fake engine consumes the handed relay, and those real mounted
     // peers own the catalog publication; it never fabricates their markers.
-    const peer = (tools: string[]) => ({ command: process.execPath, args: [new URL("../../testing/fake-c11-mcp.mjs", import.meta.url).pathname], env: { FIXTURE_TOOLS: JSON.stringify(tools) } });
+    const peer = (tools: string[]) => ({ command: process.execPath, args: [fileURLToPath(new URL("../../testing/fake-c11-mcp.mjs", import.meta.url))], env: { FIXTURE_TOOLS: JSON.stringify(tools) } });
     // MAIN RULING 2026-11-14 RULINGS-1114A §6 C: real consuming mount fixtures retain the retry, guard and disclosure assertions.
     expect(await send({ integrations: { agents: peer(catalogs.agents), composio: peer(catalogs.murage_connectors) } })).toMatchObject({ ok: true });
     const rows = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));

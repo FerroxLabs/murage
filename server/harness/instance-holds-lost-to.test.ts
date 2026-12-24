@@ -3,7 +3,7 @@
 //
 // IDX4-ENGINE-RETIRE-1018 P1: a hold that already lost to a turn that is STILL running reports that instance busy at once. It raises no
 // gate and waits for nothing, so new turns are never blocked by a wait that cannot succeed. The deletion is still skipped (busy), never
-// forced, and it is retried only when every turn on the instance has ended (`whenFree`).
+// forced, and it is tried again at the next start (delsimple).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InstanceHolds } from "./instance-holds.ts";
 
@@ -53,17 +53,12 @@ describe("a hold that already lost to a running turn", () => {
     expect(holds.runningTurns(X)).toBe(2); // A and B
   });
 
-  it("(c) deletion stays deferred while ANY turn runs, and is woken only when every turn has ended: none is lost", async () => {
+  it("(c) deletion stays deferred while ANY turn runs; once every turn has ended the next hold gets the engine", async () => {
     const holds = await lostToA();
-    const since = Date.now();
-    const woke = vi.fn();
-    holds.whenFree([X], since, woke);
     await settled(holds.hold([X], 4000, idleOf), 20); // busy at once
     await holds.admit(X, "B"); // a new turn started while the deletion was owed
     holds.noteEnded(X, "A");
-    expect(woke).not.toHaveBeenCalled(); // B still runs: not free
     holds.noteEnded(X, "B");
-    expect(woke).toHaveBeenCalledTimes(1);
     const third = await settled(holds.hold([X], 4000, idleOf), 0);
     expect(third.done).toBe(true);
     expect(third.value?.busy).toEqual([]); // the retry now gets the engine

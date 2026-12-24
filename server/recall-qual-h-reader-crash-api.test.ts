@@ -2,18 +2,21 @@
 // Producer owner: recall-qual-h. Reader-proof consumer owner: recall-prod-y; recovery consumer owner: recall-prod-x; MAIN integrates.
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { proofWorld } from './session-proof-world.ts';
 
 for (const withdraw of [false, true]) it(`reader SIGKILL with owed capture: ${withdraw ? 'real withdrawal resets' : 'healthy native cursor survives'}`, async () => {
-  const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
   const w = await proofWorld('claude', 'none', `
     const readerFs=await import('node:fs'),readerPath=await import('node:path');
-    const {IoBudget:ReaderIoBudget}=await import(${url('server/io-budget.ts')});
-    const readerAdmit=ReaderIoBudget.prototype.admit;
-    ReaderIoBudget.prototype.admit=function(...args){if(args[0]==='BG'&&readerFs.existsSync(readerPath.join(process.env.MURAGE_DATA_DIR,'qualification-hold-bg')))return null;return readerAdmit.apply(this,args);};
+    // The hold keeps the turn's capture owed at the crash: while 'qualification-hold-bg' exists no memory job is claimed
+    // (jobs.ts claimMemoryJob). 1.0.25 deleted the io-budget write gate (q1025-nopace 918340aea0), so the old hold on
+    // IoBudget.admit('BG') no longer held anything and :50 was left to timing (q1026-basemerge r10).
+    const readerHold=readerPath.join(process.env.MURAGE_DATA_DIR,'qualification-hold-bg'),readerClaimNeedle='    if (branchChangesMayBePending(database())) return null;';
     const {registerHooks:readerHooks}=await import('node:module');
+    readerHooks({load(url,context,next){const result=next(url,context);if(!url.endsWith('/server/memory/jobs.ts'))return result;
+      const source=String(result.source);if(!source.includes(readerClaimNeedle))throw new Error('fixture needle missing: '+readerClaimNeedle);
+      return {...result,source:source.replace(readerClaimNeedle,readerClaimNeedle+'if(process.getBuiltinModule("node:fs").existsSync('+JSON.stringify(readerHold)+'))return null;')};
+    }});
     readerHooks({load(url,context,next){const result=next(url,context);if(!url.endsWith('/server/memory/session-proof.ts'))return result;
       return {...result,source:String(result.source)+${JSON.stringify(`
         import {existsSync as qualificationExists,unlinkSync as qualificationUnlink,writeFileSync as qualificationWrite} from 'node:fs';

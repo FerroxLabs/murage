@@ -1,6 +1,6 @@
 import { evidencePath, assertExternalEvidencePath } from '../evidence-path.mjs';
 // Offline qualification of the gate itself. This is never a release PASS.
-import {spawnSync} from 'node:child_process';
+import {runChild} from './run-child.mjs';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -14,8 +14,10 @@ const stages=[
  ['candidate-mutant',['scripts/no-limits-live/qualify-product-mutant.mjs',join(out,'candidate-mutant')]],
 ];
 const report={mode:'fake-only gate qualification',releaseGate:false,stages:[],verdict:'FAIL'};
-for(const [name,args]of stages){
- const result=spawnSync(process.execPath,args,{cwd:root,encoding:'utf8',timeout:180000});
+// No stage reads another's output and none rewrites the tree, so they run side by side; the report keeps their order.
+const results=await Promise.all(stages.map(([,args])=>runChild(args,{cwd:root,timeout:180000})));
+for(const [index,[name]]of stages.entries()){
+ const result=results[index];
  writeFileSync(join(out,name+'.log'),(result.stdout??'')+(result.stderr??''));
  report.stages.push({name,exit:result.status,verdict:result.status===0?'PASS':'FAIL'});
 }

@@ -23,6 +23,8 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
 import { commitRevoke } from "./revoke-commit.ts";
 import { drainRevokeMarker } from "./memory-revocation.ts";
+import { memoryLookup } from "./deny-read.ts";
+import { memoryRefKey } from "./lineage-types.ts";
 
 const threadId="7f00a32e-17a4-426b-bdc6-910220ba66c9";
 const roster={bots:[{id:"bot",threadId}],groups:[]};
@@ -182,6 +184,33 @@ it.each(hideCases)("keeps words out of a skill review once the owner chose to %s
   expect(JSON.stringify(after??null)).not.toContain("SKILL_HIDE_WORDS");
   expect(listSkills("bot")).toHaveLength(0);
   expect(JSON.stringify(listSkills("bot"))).not.toContain("SKILL_HIDE_WORDS");
+});
+
+// UNPLACED (1.0.26 q1026-l5revokewalk, FABLE H4): the fixture's line has no lineage row (an older line the upgrade has not reached), so the
+// hide's commit writes a range of its thread from the first position (revoke-commit.ts `-unplaced`) and no walk marks the source. The
+// recall bundle and memory search read the source and the memories resting on it as withheld (deny-rule.ts UNPLACED_RANGE).
+it("keeps a hidden line with no lineage row, and every memory resting on it, out of the memory bundle and memory search",async()=>{
+  const source=complete("UNPLACED_WORDS: the spare key is under the blue mat."),checkpoint=refreshMemoryCheckpoint(source.jobId);
+  const record=database().prepare("SELECT id,version FROM memory_records WHERE kind='source'").get()!;
+  const bridge={search:async()=>({hits:[{id:String(record.id),version:Number(record.version),score:1}],vectorRows:0})};
+  const read=()=>buildMemoryBundle("spare key",access(),bridge,{allowance:LineageAllowance.tool()});
+  expect(database().prepare("SELECT count(*) AS n FROM memory_line_lineage").get()?.n).toBe(0); // the line is unplaced
+  const before=await read();
+  expect(before.evidence.map(row=>row.id)).toContain(record.id);
+  expect(before.checkpoint.map(row=>row.id)).toContain(checkpoint.checkpointId);
+  expect(before.sourceVersions).toContainEqual({id:source.id,revision:source.revision});
+  await hideCases[0][1](source);
+  const after=await read();
+  expect(after.evidence.map(row=>row.id)).not.toContain(record.id);
+  expect(after.checkpoint.map(row=>row.id)).not.toContain(checkpoint.checkpointId);
+  expect(after.sourceVersions).not.toContainEqual({id:source.id,revision:source.revision});
+  expect(JSON.stringify(after)).not.toContain("UNPLACED_WORDS");
+  expect((await searchMemory("spare key",access(),bridge,{allowance:LineageAllowance.tool(1_000_000_000)})).hits).toEqual([]);
+  // each rule read on its own (memoryLookup, the reader door of working-context.ts, lessons.ts, learning-send.ts): the source (anchorRevokesSql)
+  // and the record resting on it (evidenceRevokesSql), for the owner's own reader and an audience reader
+  const srcRef={kind:"source",id:String(source.id),version:Number(source.revision)} as const,recRef={kind:"record",id:String(record.id),version:Number(record.version)} as const;
+  for(const reader of [{audience:null},{audience:{owner:true,scopeIds:["s-room"]}}] as const) expect(memoryLookup(database(),[srcRef],reader).get(memoryRefKey(srcRef))?.state,"the hidden source read on its own").toBe("withheld");
+  for(const reader of [{audience:null},{audience:{owner:true,scopeIds:["s-room"]}}] as const) expect(memoryLookup(database(),[recRef],reader).get(memoryRefKey(recRef))?.state,"the record resting on it read on its own").toBe("withheld");
 });
 
 it("refuses procedural disclosure to another bot and never activates a skill when the learn handoff fails",async()=>{

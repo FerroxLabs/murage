@@ -60,6 +60,14 @@ export interface OutboxWorld {
  *  429, 5xx): try again, backing off, until the event expires. "rejected": a
  *  final answer for this event (any other 4xx): it is never retried. */
 export type SendResult = "accepted" | "gone" | "retry" | "rejected";
+/** q1026-askpush: the gate that left a done with no row, in enqueue's own order (presence, visibility, then the bindings). */
+export type DoneDropGate = "present" | "visible" | "askOnly-mismatch" | "no-binding";
+export function doneDropGate(f: { present: boolean; visible: boolean; askDeviceId?: string; keyedDevices: readonly string[] }): DoneDropGate {
+  if (f.present && !f.askDeviceId) return "present";
+  if (!f.visible) return "visible";
+  if (f.present && f.askDeviceId && f.keyedDevices.length > 0 && !f.keyedDevices.includes(f.askDeviceId)) return "askOnly-mismatch";
+  return "no-binding";
+}
 export interface PushSender { publish(binding: PushBinding, event: RelayEvent, signal: AbortSignal): Promise<SendResult> }
 
 /** Written with explicit field assignment, not a TS constructor parameter

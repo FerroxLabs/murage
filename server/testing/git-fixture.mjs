@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { safeWipeSync } from './safe-wipe.mjs';
 
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
-const generated = new Set(['.git', '.v101-ref', '.v102-ref', '.vrel-ref', 'node_modules', 'dist', 'dist-server', 'dist-native', 'dist-companion', '.test-tmp', 'test-results', 'playwright-report', '.vite', '.cache']);
+const generated = new Set(['.git', '.v101-ref', '.v102-ref', '.vrel-ref', '.v120-ref', '.v125-ref', 'node_modules', 'dist', 'dist-server', 'dist-native', 'dist-companion', '.test-tmp', 'test-results', 'playwright-report', '.vite', '.cache']);
 
 export function gitFixture(files, { sourceRoot: source = sourceRoot } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'murage-git-fixture-'));

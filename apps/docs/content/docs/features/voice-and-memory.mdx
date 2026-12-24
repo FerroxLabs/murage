@@ -30,15 +30,25 @@ Switch on Read replies aloud to have the bot speak its answers as they arrive.
 
 A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.
 
-You can talk over the bot on macOS, Windows and Linux; a spoken "stop" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say yes, no, or "yes for the rest of the call", which covers ordinary requests until you hang up. Routines, skills and using the computer are still asked each time. A note of the call is left in the chat.
+You can talk over the bot on macOS, Windows and Linux; a spoken "stop" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say yes, no, or "yes for the rest of the call", which covers ordinary requests until you hang up. Routines, skills and using the computer are still asked each time, unless the bot is at No limits. A note of the call is left in the chat.
 
 ## Voice notes
 
 A bot can send an answer as a voice note in its own voice, in the chat and on Telegram, Slack and Discord. Ask it for a voice note or to hear something. If the turn ends while a voice note is being made, the voice note is dropped cleanly.
 
+### Send a voice note to a bot
+
+On WhatsApp, send your bot a voice note. Murage turns it into text with its transcription (the same one as push-to-talk, with the same hourly limit) and the bot answers as if you had typed it. The recording is deleted afterwards. A clip can be up to 4 MB. If transcription is not turned on, the bot says so (once an hour per chat) and nothing starts; the Voice notes status in Settings shows what is set up. See [messaging apps](/docs/features/messaging-apps) for the other details.
+
+In the app's own chat, hold the talk button to dictate (a clip stops itself at two minutes) into the message box, or attach an audio file and choose Transcribe with Flux (it uses credits). In both cases you review the text before anything is sent.
+
 ## Notification sounds
 
-To turn off notification sounds on this computer, open **Settings → General → Notifications and sounds** and switch off Play a sound. It applies to this computer only and changes right away, so you keep the banners without the sound, for example on a call. The same card chooses which notifications you get (Needs your attention, Task completed, Task failed) and quiet hours.
+To turn off notification sounds on this computer, open **Settings → General**, find the **Notifications** card and switch off Play a sound. In Settings search the card is called Notifications and sounds. The switch applies to this computer only and changes right away, so you keep the banners without the sound, for example on a call. The same card chooses which notifications you get (Needs your attention, Task completed, Task failed, Memories waiting for you), whether they show previews, and quiet hours. Press Save notifications after you change those.
+
+## Where Murage reaches you
+
+The **Notify me** card, right below Notifications in **Settings → General**, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.
 
 Each bot also has Notifications under **Bot settings → Voice & alerts**.
 

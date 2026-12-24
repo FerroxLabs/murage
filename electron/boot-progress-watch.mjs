@@ -31,10 +31,10 @@ export function readBootProgress(dataDir, { pid } = {}) {
 
 /** Looks at the note every `intervalMs` while the child boots. `fresh()` is true while the current child's note keeps moving (alive) and
  * its step advanced within `stepStallMs` (getting somewhere), both measured on THIS clock (a child with a wrong clock still counts); the
- * first sight of a child's note counts as its step starting. `stop()` ends it. `onReading(status, { sinceMs })` gets every look (null when
+ * first sight of a child's note counts as its step starting. `onStatus` sees each read of this child's note. `stop()` ends it. `onReading(status, { sinceMs })` gets every look (null when
  * there is no note of this child's) and the time since the watch began: the start screen names the step from it (1.0.21 N2 bootprog,
  * boot-step-words.mjs); it never changes what `fresh()` says. */
-export function watchBootProgress({ dataDir, pid, intervalMs = 400, read = readBootProgress, setTimer = setInterval, clearTimer = clearInterval, now = Date.now, freshMs = BOOT_PROGRESS_FRESH_MS, stepStallMs = BOOT_STEP_STALL_MS, onReading = () => {} }) {
+export function watchBootProgress({ dataDir, pid, intervalMs = 400, read = readBootProgress, setTimer = setInterval, clearTimer = clearInterval, now = Date.now, freshMs = BOOT_PROGRESS_FRESH_MS, stepStallMs = BOOT_STEP_STALL_MS, onReading = () => {}, onStatus }) {
   let seen = "", movedAt = null, stepSeen = "", steppedAt = null, current = null;
   const startedAt = now();
   const tick = () => {
@@ -47,6 +47,9 @@ export function watchBootProgress({ dataDir, pid, intervalMs = 400, read = readB
     // not updatedAt: the heartbeat moves that every 2 s on its own
     const stepKey = JSON.stringify([status.pid, status.seq, status.step]);
     if (stepKey !== stepSeen) { stepSeen = stepKey; steppedAt = now(); }
+    // what the start is doing, for the start-up window (main.mjs: the rescue copy's percent, startup-splash.mjs bootStep); a window glitch
+    // never stops the watch
+    try { onStatus?.(status); } catch { /* cosmetic */ }
   };
   const timer = setTimer(tick, intervalMs);
   timer?.unref?.();

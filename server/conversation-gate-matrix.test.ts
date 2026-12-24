@@ -128,6 +128,16 @@ const ROUTES: Array<[string, string, () => string, unknown?]> = [
 describe("conversation routes by caller", () => {
   describe.each(ROUTES)("%s %s", (method, _label, path, body) => {
     const pathOnly = () => path().split("?")[0]!;
+    const expectAdmitted = (result: Awaited<ReturnType<typeof call>>) => {
+      expect(result.body).not.toEqual(NO_ROUTE);
+      if (pathOnly().endsWith("/respond")) {
+        // The nonexistent card must reach the responder and confirm nothing.
+        expect(result).toMatchObject({ status: 503, body: { ok: false, code: "delivery_retry", outcome: "unavailable" } });
+      } else {
+        expect([200, 201, 202, 400, 404, 409]).toContain(result.status);
+      }
+      if (method === "GET") expect(result.status).toBe(200);
+    };
     it.each(UNPROVEN)("answers a caller with %s as an unknown route", async (who) => {
       const result = await call(method, path(), callers()[who], body);
       expect(result.status).toBe(404);
@@ -135,9 +145,7 @@ describe("conversation routes by caller", () => {
     });
     it("lets the desktop through", async () => {
       const result = await call(method, path(), callers().desktop, body);
-      expect(result.body).not.toEqual(NO_ROUTE);
-      expect([200, 201, 202, 400, 404, 409]).toContain(result.status);
-      if (method === "GET") expect(result.status).toBe(200);
+      expectAdmitted(result);
     });
     it.each(["companion", "door"] as const)("lets the %s through where the phone may act, and nowhere else", async (who) => {
       const result = await call(method, path(), callers()[who], body);
@@ -149,9 +157,7 @@ describe("conversation routes by caller", () => {
         expect([result.status, result.body]).toEqual(who === "companion" ? [403, DESKTOP_ONLY] : [404, NO_ROUTE]);
         return;
       }
-      expect(result.body).not.toEqual(NO_ROUTE);
-      expect([200, 201, 202, 400, 404, 409]).toContain(result.status);
-      if (method === "GET") expect(result.status).toBe(200);
+      expectAdmitted(result);
     });
   });
 

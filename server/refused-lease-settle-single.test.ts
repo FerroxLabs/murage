@@ -48,11 +48,11 @@ it("SETTLE-1 exactly one settle runs per ticket in every meeting order, a re-not
       traceRefusedSettle: (step: string, turnId: string) => { if (step === "arm" || step === "decide") trace.push(`${step}:${turnId}`); },
       settledRefusedLeases: new WeakSet(), refusedLeaseTerminals: new Map(), refusedTerminalDecisions: new Set(), lateMemoryRedispatches,
       registry: { get: () => undefined }, ledgerProviderInstances: new WeakMap(), takeReleasedStoppedTurn: () => false, toolStartedTurns: new Set(),
-      refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: new PendingTurnKeys(), deferredRefusalNotes: new Map(), store: { botByThread: () => undefined }, directRuns: { get: () => undefined },
+      refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: new PendingTurnKeys(), deferredRefusalNotes: new Map(), browserExtension: undefined, store: { botByThread: () => undefined }, directRuns: { get: () => undefined },
     });
     let closed!: () => void;
     const lease = { providerTurnId: "turn-1", verdict: { state: "checking" }, identity: { threadId: "thread-1", dispatchGeneration: "gen-1" },
-      teardownConfirmed: new Promise<void>(resolve => { closed = resolve; }) };
+      ...((teardownConfirmed: Promise<void>) => ({ teardownConfirmed, teardownEnded: teardownConfirmed.then(() => true) }))(new Promise<void>(resolve => { closed = resolve; })) };
     const takes: string[] = [];
     const ticket = () => ({ owed: true, redispatch: false, afterSubmission: true, take: (how: string) => { takes.push(how); } });
     for (const step of order) step === "note" ? g.noteRefusedLeaseTerminal(lease) : g.registerLateTicket("turn-1", ticket());
@@ -67,6 +67,10 @@ it("SETTLE-1 exactly one settle runs per ticket in every meeting order, a re-not
   }
 });
 
+// The acceptance-scope bindings lastTicket closes over (deleg-pack ec0c573231): whether an owner Stop was confirmed when the refusal froze, and the
+// moved-on check. Here the thread never moved on, so a ticket decided "none" is silent only for a confirmed Stop.
+const ticketClosure = (stopConfirmedAtFreeze: boolean) => ({ stopConfirmedAtFreeze, ownershipLost: () => false, settleLost: () => {}, endRefusedWatch: () => {} });
+
 // Final-attempt tickets have neither redispatch nor afterSubmission: the production lastTicket must still end with one card.
 it.each(["note-first", "ticket-first"].flatMap(order => [false, true].map(stopped => ({ order, stopped }))))("SETTLE-1 final-attempt ticket settles once: $order stopped=$stopped", async ({ order, stopped }) => {
   const { wiring } = await import("./decision-wiring/fixture.ts");
@@ -79,12 +83,12 @@ it.each(["note-first", "ticket-first"].flatMap(order => [false, true].map(stoppe
     traceRefusedSettle: (step: string) => { if (step === "arm" || step === "decide") trace.push(step); },
     settledRefusedLeases: new WeakSet(), refusedLeaseTerminals: new Map(), refusedTerminalDecisions: new Set(), lateMemoryRedispatches: new Map(),
     registry: { get: () => undefined }, ledgerProviderInstances: new WeakMap(), takeReleasedStoppedTurn: () => false, toolStartedTurns: new Set(),
-    refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: stopGenerations, deferredRefusalNotes: new Map(),
+    refusalStopJoins: new PendingTurnKeys(), refusalStopGenerations: stopGenerations, deferredRefusalNotes: new Map(), browserExtension: undefined,
     store: { botByThread: () => ({ id: "bot-1" }), taskByThread: () => undefined, setTaskActivity: () => {} },
     directRuns: { get: () => undefined }, retryDelegationsWaitingOn: () => {}, drainQueuedSends: () => {},
   });
   const lease = { providerTurnId: "final-turn", verdict: { state: "checking" }, identity: { threadId: "thread-1", dispatchGeneration: "gen-1" },
-    teardownConfirmed: new Promise<void>(resolve => { closed = resolve; }) };
+    ...((teardownConfirmed: Promise<void>) => ({ teardownConfirmed, teardownEnded: teardownConfirmed.then(() => true) }))(new Promise<void>(resolve => { closed = resolve; })) };
   // Evaluate the production final-attempt ticket too, so its owed guard and owner card are part of the witness.
   const ts = await import("typescript"), vm = await import("node:vm");
   const start = source.indexOf("const lastTicket: LateMemoryTicket =");
@@ -92,6 +96,7 @@ it.each(["note-first", "ticket-first"].flatMap(order => [false, true].map(stoppe
   expect(start).toBeGreaterThan(0);
   const ticket = vm.runInNewContext(ts.transpileModule(declaration + "\nlastTicket;", { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText, {
     routineToken: undefined, memoryRefusalCauses: new Map(), userMessage: { id: "message-1" }, settleWithCard: () => { cards++; },
+    ...ticketClosure(stopped),
   });
   if (order === "note-first") g.noteRefusedLeaseTerminal(lease);
   g.registerLateTicket("final-turn", ticket);
@@ -108,7 +113,9 @@ it.each(["note-first", "ticket-first"].flatMap(order => [false, true].map(stoppe
 
 // L1: the fold path agrees with the lease path. A Stop that won over a final-attempt ticket (no redispatch, no afterSubmission, no routine)
 // decides it "none" before the fold's card line, so the production lastTicket gives no card on either path.
-it.each([false, true])("SETTLE-1 fold path: a stopped final-attempt ticket gives no card, stopped=%s", async stopped => {
+// JOINT RULING STOP-VS-REFUSAL (deleg-pack ec0c573231): "none" is silent only for a Stop confirmed before the refusal froze; a Stop still
+// HELD then shows the refusal row. held=true is that HELD Stop: it won the fold but was not confirmed at the freeze, so the card is told.
+it.each([{ stopped: false, held: false }, { stopped: true, held: false }, { stopped: true, held: true }])("SETTLE-1 fold path: a stopped final-attempt ticket gives no card, stopped=$stopped held=$held", async ({ stopped, held }) => {
   const ts = await import("typescript"), vm = await import("node:vm");
   let cards = 0;
   const run = (text: string, context: Record<string, unknown>) =>
@@ -117,6 +124,7 @@ it.each([false, true])("SETTLE-1 fold path: a stopped final-attempt ticket gives
   expect(start).toBeGreaterThan(0);
   const lastTicket = run(source.slice(start, source.indexOf("registerLateTicket(accepted.turnId, lastTicket);", start)) + "\nlastTicket;", {
     routineToken: undefined, memoryRefusalCauses: new Map(), userMessage: { id: "message-1" }, settleWithCard: () => { cards++; },
+    ...ticketClosure(stopped && !held),
   });
   const foldStart = source.indexOf("const stoppedTurn=releasedStop||");
   const foldEnd = source.indexOf(`if(lateRedispatch)lateRedispatch.take("card");`, foldStart);
@@ -127,5 +135,5 @@ it.each([false, true])("SETTLE-1 fold path: a stopped final-attempt ticket gives
     store: { taskByThread: () => undefined, setTaskActivity: () => {} }, bot: { id: "bot-1" }, event: { threadId: "thread-1" },
   });
   expect(lastTicket.owed).toBe(false);
-  expect(cards).toBe(stopped ? 0 : 1);
+  expect(cards).toBe(stopped && !held ? 0 : 1);
 });

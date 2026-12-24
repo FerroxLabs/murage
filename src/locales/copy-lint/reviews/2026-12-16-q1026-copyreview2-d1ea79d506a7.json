@@ -1,0 +1,248 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-copyreview2-rev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)"
+  },
+  "author": "q1026-lanes",
+  "date": "2026-12-16",
+  "base": "983896654f43e3d6b11dab8d005f3fc5c9251c9e",
+  "scope": "q1026-copyreview2: every string and lint file the copy lint lists as open on fix/1026-b6core1 983896654f (Batches 4+5+6 without Projects), and the reviewers list with the fresh reviewer added",
+  "strings": {
+    "en:fileDisplay.card": {
+      "text": "Card: file details",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and en.json:2-11. Radio label 'Card: file details' matches the 'Summary: ...'/'Full: ...' sibling pattern and its description 'One row: name, type, size, Open.'"
+    },
+    "en:memoryNotes.rescueFile": {
+      "text": "This file may be the only copy of some notes: {place}.",
+      "en": "This file may be the only copy of some notes: {place}.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751); used for quarantined memcore/messages/index files (forget-one.ts:107-112) with no date. Plain and correctly hedged with 'may'; {place} kept."
+    },
+    "en:browser.connectSteps.paste": {
+      "text": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and en.json:4749-4752. Shown only when the open failed and the chrome:// address was copied; tells the user exactly what to do, above 'Turn on the switch.' and 'Click Allow in Chrome'."
+    },
+    "de:fileDisplay.card": {
+      "text": "Karte: Dateidetails",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and de.json:2-11. 'Karte: Dateidetails' matches siblings 'Zusammenfassung: ...', 'Vollständig: ...' and the card description."
+    },
+    "de:memoryNotes.rescueFolder": {
+      "text": "Eine Sicherung deiner Chats vom {date} enthält diesen Text noch. Du findest sie hier: {place}. Lösche den Ordner selbst, wenn du ihn nicht mehr brauchst.",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and de.json:1431. Correct, natural, du register as in de (e.g. 'Lege den Schalter um'); 'vom {date}' works with the ISO date; {date} and {place} kept. Mirrors the English claim; update if en adopts 'may'."
+    },
+    "de:memoryNotes.rescueFile": {
+      "text": "Diese Datei enthält möglicherweise die einzige Kopie einiger Notizen: {place}.",
+      "en": "This file may be the only copy of some notes: {place}.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751). Accurate ('möglicherweise' = may), 'Notizen' matches memoryNotes.title 'Gespeicherte Notizen'; {place} kept."
+    },
+    "de:browser.connectSteps.paste": {
+      "text": "Murage hat einen Link kopiert. Füge ihn in die Adressleiste von Chrome ein und drücke Enter.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and de.json:5590-5593. Correct, du imperatives consistent with 'Lege den Schalter um.' and 'Klicke in Chrome auf Zulassen'."
+    },
+    "es:fileDisplay.card": {
+      "text": "Tarjeta: detalles del archivo",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and es.json:2-11. 'Tarjeta: detalles del archivo' matches 'Resumen: ...', 'Completo: ...'."
+    },
+    "es:memoryNotes.rescueFolder": {
+      "text": "Una copia de respaldo de tus chats del {date} todavía contiene estas palabras. Está en {place}. Elimina tú esa carpeta cuando ya no la necesites.",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and es.json:1400. Correct and natural, tú register as in es ('Activa el interruptor'); 'tus chats' is the locale's usual term; placeholders kept. Mirrors the en claim."
+    },
+    "es:memoryNotes.rescueFile": {
+      "text": "Este archivo podría contener la única copia de algunas notas: {place}.",
+      "en": "This file may be the only copy of some notes: {place}.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751). 'podría contener' keeps the hedge; 'notas' matches memoryNotes.title 'Notas guardadas'; {place} kept."
+    },
+    "es:browser.connectSteps.paste": {
+      "text": "Murage ha copiado un enlace. Pégalo en la barra de direcciones de Chrome y pulsa Intro.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and es.json:5590-5593. Correct; tú imperatives and 'pulsa Intro' consistent with es siblings ('Activa el interruptor.', 'Haz clic en Permitir')."
+    },
+    "fr:fileDisplay.card": {
+      "text": "Carte : détails du fichier",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and fr.json:2-11. 'Carte : détails du fichier' matches 'Résumé : ...', 'Complet : ...' with French spacing before the colon."
+    },
+    "fr:memoryNotes.rescueFolder": {
+      "text": "Une copie de secours de tes discussions du {date} contient encore ces mots. Elle se trouve ici : {place}. Supprime toi-même ce dossier quand tu n’en as plus besoin.",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and fr.json:1400. Correct and natural, tu register as in fr; 'Elle se trouve ici : {place}' fine; placeholders kept. Mirrors the en claim."
+    },
+    "fr:memoryNotes.rescueFile": {
+      "text": "Ce fichier pourrait contenir la seule copie de certaines notes : {place}.",
+      "en": "This file may be the only copy of some notes: {place}.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751). 'pourrait contenir' keeps the hedge; 'notes' matches 'Notes enregistrées'; {place} kept."
+    },
+    "fr:browser.connectSteps.paste": {
+      "text": "Murage a copié un lien. Colle-le dans la barre d’adresse de Chrome et appuie sur Entrée.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and fr.json:5590-5593. Correct, tu imperative consistent with 'Active l’interrupteur.' (note: the sibling allow step fr 'Cliquer sur Autoriser dans Chrome' is an infinitive, out of scope here)."
+    },
+    "fr:composer.olderDrafts": {
+      "text": "Les anciens brouillons restent sur cet appareil. Nous ne savons pas qui les a écrits. Si ton brouillon est toujours ouvert, copie ton texte avant de fermer l’ancien onglet. Vérifie la conversation avant de renvoyer le message.",
+      "en": "Older drafts stay on this device. We can’t tell who wrote them. If your draft is still open, copy your words before closing the old tab. Check the chat before sending again.",
+      "verdict": "pass",
+      "note": "Read src/components/Composer.tsx:1559, UpdateBanner.tsx:280 and fr.json:6176-6179. Faithful, natural, tu register; 'ton texte' matches draftUnsaved."
+    },
+    "fr:composer.draftWaiting": {
+      "text": "En attente de ton compte et de ton brouillon enregistré. Si l’attente continue, reconnecte-toi ou vérifie l’accès au stockage de l’appareil.",
+      "en": "Waiting for your account and saved draft. If this continues, reconnect or check access to device storage.",
+      "verdict": "pass",
+      "note": "Read src/components/Composer.tsx:1560 and fr.json:6176-6179. Faithful and natural; 'reconnecte-toi' matches the other locales' reading of 'reconnect' (de 'verbinde dich erneut', es 'vuelve a conectarte')."
+    },
+    "fr:composer.draftUnsaved": {
+      "text": "Brouillon non enregistré. Copie ton texte avant de quitter cette conversation.",
+      "en": "Draft not saved. Copy your words before leaving this chat.",
+      "verdict": "pass",
+      "note": "Read src/components/Composer.tsx:1561 (role=alert). Short, faithful, tu imperative; 'conversation' matches the fr chat term used in fileDisplay.fullDescription."
+    },
+    "fr:ux.callscards.emergency.help": {
+      "text": "Une règle d’urgence peut faire sonner un appel pendant la plage de silence ou lorsque tu es occupé.",
+      "en": "An Emergency rule can ring during quiet hours and busy time.",
+      "verdict": "pass",
+      "note": "Read src/components/BotCallsSettings.tsx:92-93 and fr.json:6181-6188. Faithful; 'plage de silence' and 'quand/lorsque tu es occupé' match notificationSettings.quietLabel and calls.botSettings.tierBHelp (fr.json:4242)."
+    },
+    "fr:ux.callscards.emergency.switch": {
+      "text": "Urgence : {rule} peut faire sonner un appel pendant la plage de silence ou lorsque tu es occupé",
+      "en": "Emergency: {rule} can ring during quiet hours and busy time",
+      "verdict": "pass",
+      "note": "Read src/components/BotCallsSettings.tsx:96-99 (aria-label, {rule}=ruleName). Same wording as the help line, {rule} kept, 'Urgence :' matches the heading."
+    },
+    "fr:ux.callscards.kind.timed": {
+      "text": "Un appel à l’heure que tu as choisie",
+      "en": "A call at a time you set",
+      "verdict": "pass",
+      "note": "Read src/lib/bot-calls.ts:158-160 (rule name fallback, shown at BotCallsSettings.tsx:96 and inside the switch label). Faithful, tu register."
+    },
+    "fr:ux.callscards.kind.watch": {
+      "text": "Une surveillance que tu as configurée",
+      "en": "A watch you set",
+      "verdict": "pass",
+      "note": "Read src/lib/bot-calls.ts:158-160. 'Une surveillance que tu as configurée' is a natural rendering of 'A watch you set'."
+    },
+    "fr:ux.callscards.kind.webhook": {
+      "text": "Un webhook que tu as configuré",
+      "en": "A webhook you set",
+      "verdict": "pass",
+      "note": "Read src/lib/bot-calls.ts:158-160. Faithful; agreement 'configuré' correct for webhook (m)."
+    },
+    "fr:ux.callscards.kind.sender": {
+      "text": "Un message d’une personne que tu as choisie",
+      "en": "A message from someone you chose",
+      "verdict": "pass",
+      "note": "Read src/lib/bot-calls.ts:158-160. Faithful and gender-neutral ('une personne ... choisie')."
+    },
+    "hi:fileDisplay.card": {
+      "text": "कार्ड: फ़ाइल की जानकारी",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and hi.json:2-11. 'कार्ड: फ़ाइल की जानकारी' matches 'सार: ...', 'पूरा: ...'."
+    },
+    "hi:memoryNotes.rescueFolder": {
+      "text": "{date} की आपकी चैट की बैकअप कॉपी में ये शब्द अब भी हैं। वह {place} में है। जब उस फ़ोल्डर की ज़रूरत न हो, उसे खुद मिटाएँ।",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and hi.json:1383. Correct, आप register as in hi; placeholders kept. Mirrors the en claim."
+    },
+    "hi:browser.connectSteps.paste": {
+      "text": "Murage ने एक लिंक कॉपी किया है। इसे Chrome के एड्रेस बार में पेस्ट करें और Enter दबाएँ।",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and hi.json:5522-5525. Correct, आप imperatives consistent with 'स्विच चालू करें।'."
+    },
+    "ja:fileDisplay.card": {
+      "text": "カード：ファイルの詳細",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and ja.json:2-11. 'カード：ファイルの詳細' matches '概要：最初の数行' with full-width colon."
+    },
+    "ja:memoryNotes.rescueFolder": {
+      "text": "{date}のチャットのバックアップには、この言葉がまだ残っています。場所は{place}です。不要になったら、そのフォルダーを自分で削除してください。",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and ja.json:1400. Natural polite ます/ください register as in ja; placeholders kept. Mirrors the en claim."
+    },
+    "ja:browser.connectSteps.paste": {
+      "text": "Murage がリンクをコピーしました。Chrome のアドレスバーに貼り付けて Enter キーを押してください。",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and ja.json:5592-5595. Correct, polite ください matches 'スイッチをオンにしてください。'."
+    },
+    "pt-br:fileDisplay.card": {
+      "text": "Cartão: detalhes do arquivo",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and pt-br.json:2-11. 'Cartão: detalhes do arquivo' matches 'Resumo: ...', 'Completo: ...'."
+    },
+    "pt-br:memoryNotes.rescueFolder": {
+      "text": "Uma cópia de segurança das suas conversas de {date} ainda contém essas palavras. Ela está em {place}. Exclua você mesmo essa pasta quando não precisar mais dela.",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and pt-br.json:1400. Correct, você register; 'você mesmo' used the same way elsewhere in pt-br (e.g. browserExt.yourTurn.*); placeholders kept. Mirrors the en claim."
+    },
+    "pt-br:memoryNotes.rescueFile": {
+      "text": "Este arquivo pode conter a única cópia de algumas notas: {place}.",
+      "en": "This file may be the only copy of some notes: {place}.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751). 'pode conter' keeps the hedge; 'notas' matches 'Notas salvas'; {place} kept."
+    },
+    "pt-br:browser.connectSteps.paste": {
+      "text": "O Murage copiou um link. Cole-o na barra de endereços do Chrome e pressione Enter.",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and pt-br.json:5590-5593. Correct; 'O Murage', 'Cole-o', 'pressione Enter' consistent with 'Ative o botão.' / 'Clique em Permitir no Chrome'."
+    },
+    "zh:fileDisplay.card": {
+      "text": "卡片：文件详情",
+      "en": "Card: file details",
+      "verdict": "pass",
+      "note": "Read src/components/FileDisplayChoices.tsx:14-52 and zh.json:2-11. '卡片：文件详情' matches '摘要：...', '完整：...'."
+    },
+    "zh:memoryNotes.rescueFolder": {
+      "text": "你在 {date} 的聊天备份仍包含这些内容。位置是 {place}。不再需要时，请自行删除该文件夹。",
+      "en": "A backup copy of your chats from {date} still has these words. It is in {place}. Delete that folder yourself when you no longer need it.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751) and zh.json:1400. Natural, 你 register as in zh; placeholders kept. Mirrors the en claim."
+    },
+    "zh:memoryNotes.rescueFile": {
+      "text": "此文件可能是某些笔记的唯一副本：{place}。",
+      "en": "This file may be the only copy of some notes: {place}.",
+      "verdict": "pass",
+      "note": "Read src/lib/memory-notes.ts:19 (date is ISO YYYY-MM-DD from server/memory/forget-one.ts:103; shown after memorySettings.forgetHeld.title via MemoryNotesCard.tsx:67/74, LearnAboutMe.tsx:117, ChannelDetailsPanel.tsx:751). Accurate, '笔记' matches memoryNotes.title '已保存的笔记'; {place} kept."
+    },
+    "zh:browser.connectSteps.paste": {
+      "text": "Murage 已复制一个链接。请将其粘贴到 Chrome 的地址栏，然后按 Enter 键。",
+      "en": "Murage copied a link. Paste it into Chrome's address bar and press Enter.",
+      "verdict": "pass",
+      "note": "Read src/components/ConnectChromeSteps.tsx:58 and zh.json:5592-5595. Correct and natural, consistent with '打开开关。' and '在 Chrome 中点击“允许”'."
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

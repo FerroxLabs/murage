@@ -26,6 +26,7 @@ const REASONS: Record<string, [number, string]> = {
   profile_busy: [409, "The owner's browser is busy with another bot. Try again in a moment."],
   bootstrap_only: [409, "This is a blank tab. Open a page in it first."],
   host_offline: [409, "The owner's browser is not connected right now."],
+  binding_capacity: [409, "Murage for Chrome is holding as many browser tasks as it can. The owner can stop one in the extension side panel."],
   incompatible_capabilities: [409, "Update Murage for Chrome in the owner's browser to use it with this version of Murage. Ask the owner to update the extension."],
   update_murage: [409, "Update Murage on this computer to use this version of Murage for Chrome. Ask the owner to update the app."],
   binding_unauthorized: [409, "This turn can no longer use the owner's browser."],

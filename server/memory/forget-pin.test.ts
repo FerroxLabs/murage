@@ -29,7 +29,6 @@ import { LineageAllowance } from "./lineage-allowance.ts";
 import { drainRevokeMarker, INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
 import type { MemorySearchBridge } from "./search.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { prepareRecallContextSync } from "./recall-view.ts";
 
 // 1.0.2: a receipt binds its session through the legacy session-root row here (as dispatch-preparation.test.ts does).
 thawBeforeEach(() => thawRootSetWritesForTest(true));
@@ -48,7 +47,6 @@ afterEach(() => { stopMemoryRevocation(); Object.assign(INLINE_REVOCATION, inlin
 function access() {
   const registry = new InternalCapabilities(), generation = registry.begin("bot", THREAD);
   const token = registry.mint({ botId: "bot", threadId: THREAD, generation, depth: 0, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync("bot", THREAD, roster);
   return memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
 }
 const scope = () => ensureScope("bot", "bot");
@@ -84,9 +82,9 @@ describe("a forgotten pin never stops a turn (2.3)", () => {
     const before = await build();
     expect(carries(before, id)).toBe(true);
     const result = forgetMemory(ticket, { kind: "record", id });
-    // the job's affect step (state deleted) has not run: only the forget's own commit has, and it took the pin
+    // the job is still pending, but the forget's own commit already ended the record (forget.ts, MAIN-RULING :18229 (2)): deleted, unpinned, no words
     expect(result.derivedCleanup).toBe("pending");
-    expect(row(id)).toMatchObject({ state: "active", owner_pinned: 0, text: "" });
+    expect(row(id)).toMatchObject({ state: "deleted", owner_pinned: 0, text: "" });
     const after = await build();
     expect(carries(after, id)).toBe(false);
     expect(after.withheldPins ?? []).toEqual([]);
@@ -97,7 +95,7 @@ describe("a forgotten pin never stops a turn (2.3)", () => {
     // recall runs after pin selection and before the final recheck: the forget lands in between
     const forgetting: MemorySearchBridge = { search: async () => { forgetMemory(ticket, { kind: "record", id }); return { hits: [], vectorRows: 0 }; } };
     await expect(build(forgetting)).rejects.toThrow("MEMORY_CONTEXT_REVOKED");
-    expect(row(id).state).toBe("active");
+    expect(row(id).state).toBe("deleted");
     // dispatch rebuilds a revoked build with fresh access (server/index.ts isMemoryContextRevoked)
     const rebuilt = await build();
     expect(carries(rebuilt, id)).toBe(false);
@@ -156,19 +154,30 @@ describe("Forget from the screen (2.1, 2.5)", () => {
     await act({ action: "archive", id: archived, version: 1 });
     await act({ action: "forget", kind: "record", id });
     await act({ action: "forget", kind: "record", id: archived });
-    expect(row(id).state).toBe("active");
+    expect(row(id).state).toBe("deleted");
     await expect(act({ action: "correct", id, version: 1, text: "Reports go out Friday." })).rejects.toThrow("MEMORY_NOT_FOUND");
     await expect(act({ action: "pin", id, version: 1, pinned: true })).rejects.toThrow("MEMORY_NOT_FOUND");
     await expect(act({ action: "restore-archive", id: archived, version: 1 })).rejects.toThrow("MEMORY_NOT_FOUND");
     await expect(act({ action: "promote", id, version: 1, scopeId: ensureScope("room", "room") })).rejects.toThrow("MEMORY_NOT_FOUND");
     expect(row(id)).toMatchObject({ owner_pinned: 0, text: "" });
     expect(database().prepare("SELECT count(*) AS n FROM memory_records WHERE id=?").get(id)!.n).toBe(1);
-    expect(row(archived).state).toBe("archived");
-    // unpinning stays open
-    await expect(act({ action: "pin", id, version: 1, pinned: false })).resolves.toBeTruthy();
     // after the job ends (archived row deleted) restore still says it was forgotten
     database().prepare("UPDATE memory_records SET state='deleted' WHERE id=?").run(archived);
     await expect(act({ action: "restore-archive", id: archived, version: 1 })).rejects.toThrow("MEMORY_NOT_FOUND");
+  });
+
+  it("the forget's own commit ends an archived record before its job runs", async () => {
+    const archived = fact("Old phone number is on file.");
+    await act({ action: "archive", id: archived, version: 1 });
+    await act({ action: "forget", kind: "record", id: archived });
+    expect(row(archived).state).toBe("deleted");
+  });
+
+  it("a stale unpin of a just-forgotten record answers MEMORY_VERSION_CONFLICT", async () => {
+    const id = fact("Invoices go out Thursday.", { pinned: true });
+    await act({ action: "forget", kind: "record", id });
+    // the commit already took the pin and ended the record: a stale unpin answers as it does once the job has ended (authority.ts pinMemory)
+    await expect(act({ action: "pin", id, version: 1, pinned: false })).rejects.toThrow("MEMORY_VERSION_CONFLICT");
   });
 
   it("a waiting memory forgotten from another window is never kept, edited or approved", async () => {

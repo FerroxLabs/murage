@@ -1,5 +1,5 @@
 // Checkpoint publication producer/consumer: recall-s1s2k; memory integration: MurageMain.
-import { DatabaseSync } from '../sqlite-open.ts';
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 
 const SQL = `
 CREATE TABLE IF NOT EXISTS memory_checkpoint_heads (
@@ -26,16 +26,20 @@ CREATE TABLE IF NOT EXISTS memory_checkpoint_exclusions (
 `;
 let objects:Map<string,{type:string;tbl_name:string;sql:string|null}>|undefined;
 export function checkpointSchemaObjects() {
- if(!objects){const db=new DatabaseSync(':memory:');try{db.exec(SQL);objects=new Map((db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name LIKE 'memory_checkpoint_%'").all() as Array<{name:string;type:string;tbl_name:string;sql:string|null}>).map(row=>[row.name,row]));}finally{db.close();}}
+ if(!objects){const db=openSqlite(':memory:');try{db.exec(SQL);objects=new Map((db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name LIKE 'memory_checkpoint_%'").all() as Array<{name:string;type:string;tbl_name:string;sql:string|null}>).map(row=>[row.name,row]));}finally{db.close();}}
  return objects;
 }
+export const DOWNGRADE_MEMORY_CHECKPOINTS = "DOWNGRADE_MEMORY_CHECKPOINTS";
+// the way out (MAIN r8): 1.0.24 reads this memory, and its step back leaves a home without the memory core as it is (memcore/step-back.ts)
+export const MEMORY_CHECKPOINTS_LINE = "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.";
 /** Downgrade consumer: MurageMain; checkpoint metadata producer: recall-s1s2k.
  * Family membership and exclusions cannot be reconstructed by an older binary.
- * Only an entirely unused extension may leave without discarding owner state. */
+ * Only an entirely unused extension may leave without discarding owner state. The refusal is coded with its owner line
+ * (scripts/installation-recovery.ts, electron/main.mjs) and the step back's read-only preflight runs it before any write. */
 export function assertCheckpointDowngradeSafe(db:DatabaseSync) {
  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_checkpoint_heads'").get())return;
  for(const table of ['memory_checkpoint_heads','memory_checkpoint_members','memory_checkpoint_publications','memory_checkpoint_exclusions'])
-  if(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get())throw new Error('MEMORY_SCHEMA_UNSUPPORTED');
+  if(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get())throw Object.assign(new Error(MEMORY_CHECKPOINTS_LINE),{code:DOWNGRADE_MEMORY_CHECKPOINTS});
 }
 export function dropEmptyCheckpointSchema(db:DatabaseSync) {
  assertCheckpointDowngradeSafe(db);

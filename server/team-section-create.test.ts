@@ -14,11 +14,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
@@ -42,7 +43,7 @@ const request = async (method: string, path: string, body?: unknown, headers: Re
 };
 const api = (method: string, path: string, body?: unknown) => request(method, path, body);
 const desktopApi = (method: string, path: string, body?: unknown) => request(method, path, body, desktopHeaders);
-const allBots = async () => (await api("GET", "/api/bots?messages=0")).body.bots as Array<{ id: string; name: string; section?: string; chiefOfStaff?: boolean }>;
+const allBots = async () => (await api("GET", "/api/bots?messages=0")).body.bots as Array<{ id: string; name: string; section?: string; chiefOfStaff?: boolean; staged?: unknown }>;
 
 async function makeBot(name: string, section: string, lead: boolean) {
   const bot = (await api("POST", "/api/bots", { modelSelection: MODEL })).body.bot;
@@ -63,7 +64,8 @@ posixOnly("a team lead starts a client team, and only its own", () => {
       engineDiscovery: "explicit",
       instances: { claude: { driver: "claudeAgent", displayName: "Fixture Claude", config: { cli: FAKE_CLAUDE } } },
     }));
-    child = spawn(process.execPath, [...fakeEngineImportArgs(), join(SERVER_DIR, "index.ts")], {
+    const mountEvidence = pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href;
+    child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", mountEvidence, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: { ...powerBlockTestEnv(),
@@ -102,6 +104,7 @@ posixOnly("a team lead starts a client team, and only its own", () => {
 
   it("creates the client team with its lead in a new team, refuses a foreign team, and never scatters", async () => {
     const director = await makeBot("Demo Director", "Demo Machine", true);
+    expect((await raiseLevel(desktopApi, director.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
     await makeBot("Sales Lead", "Sales", true);
     await makeBot("Closer", "Sales", false);
 
@@ -123,20 +126,18 @@ posixOnly("a team lead starts a client team, and only its own", () => {
     };
 
     // 1. the client team: its lead first, then specialists into the team the lead just started
-    const team = "Berwald Roofing AI Team";
-    const lead = await create({ name: "Berwald Lead", section: team, lead: true });
+    const team = "Client Project Team";
+    const lead = await create({ name: "Client Lead", section: team, lead: true });
     expect(lead.status, JSON.stringify(lead.body)).toBe(201);
-    expect(lead.body).toMatchObject({ section: team, lead: true });
+    expect(lead.body).toEqual({ id: expect.any(String), staged: true, startsWhen: "reply-ends" });
+    const created = new Map<string, string>([["Client Lead", lead.body.id]]);
     for (const name of ["Estimator", "Scheduler", "Follow-up"]) {
       const made = await create({ name, section: team });
       expect(made.status, JSON.stringify(made.body)).toBe(201);
-      expect(made.body).toMatchObject({ section: team, lead: false });
+      expect(made.body).toEqual({ id: expect.any(String), staged: true, startsWhen: "reply-ends" });
+      created.set(name, made.body.id);
     }
-    const after = await allBots();
-    expect(after.filter((bot) => bot.section === team).map((bot) => bot.name).sort()).toEqual(["Berwald Lead", "Estimator", "Follow-up", "Scheduler"]);
-    expect(after.find((bot) => bot.name === "Berwald Lead")?.chiefOfStaff).toBe(true);
-    expect(after.filter((bot) => bot.section === "Demo Machine").map((bot) => bot.name)).toEqual(["Demo Director"]);
-    expect(after.find((bot) => bot.id === director.id)?.chiefOfStaff).toBe(true);
+    expect(new Set(created.values()).size).toBe(4);
 
     // 2. a team the lead did not start stays closed to it, in any spelling
     for (const section of ["Sales", "sales "]) {
@@ -151,11 +152,18 @@ posixOnly("a team lead starts a client team, and only its own", () => {
     const scatter = await create({ name: "Intruder" });
     expect(scatter.status).toBe(409);
     expect(scatter.body.error).toMatch(/refused the team Sales earlier in this turn/);
+    writeFileSync(join(home, "finish-fake", String(turn!.pid)), "finish");
+    await expect.poll(async () => (await allBots()).filter(bot => bot.section === team && !bot.staged).length, { timeout: 15_000 }).toBe(4);
     const final = await allBots();
+    expect(final.filter(bot => bot.section === team).map(bot => bot.name).sort()).toEqual([...created.keys()].sort());
+    for (const [name, id] of created) {
+      const bot = final.find(bot => bot.id === id);
+      expect(bot).toMatchObject({ name, section: team });
+      expect(bot?.chiefOfStaff === true).toBe(name === "Client Lead");
+    }
+    expect(final.find(bot => bot.id === director.id)).toMatchObject({ name: "Demo Director", chiefOfStaff: true });
     expect(final.filter((bot) => bot.section === "Sales").map((bot) => bot.name).sort()).toEqual(["Closer", "Sales Lead"]);
     expect(final.some((bot) => ["Intruder", "Usurper"].includes(bot.name))).toBe(false);
-    expect(final.filter((bot) => bot.section === "Demo Machine")).toHaveLength(1);
-
-    writeFileSync(join(home, "finish-fake", String(turn!.pid)), "finish");
+    expect(final.filter((bot) => bot.section === "Demo Machine").map(bot => bot.id)).toEqual([director.id]);
   }, 150_000);
 });

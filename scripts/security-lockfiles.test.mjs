@@ -44,14 +44,14 @@ it.each(['apps/mobile', 'cloudflare/push-relay'])('patches the complete standalo
 it('patches the standalone Capacitor → rimraf → glob → minimatch path', () => {
   const data = lock('apps/mobile/pnpm-lock.yaml');
   expect(data.overrides).toEqual(json('apps/mobile/package.json').pnpm.overrides);
-  expect(data.overrides['minimatch@>=7 <11.0.1']).toBe('11.0.1');
-  expect(Object.keys(data.packages).filter(key => key.startsWith('minimatch@'))).toEqual(['minimatch@11.0.1']);
-  expect(data.packages['minimatch@11.0.1']).toEqual(root.packages['minimatch@11.0.1']);
-  expect(data.snapshots['minimatch@11.0.1']).toEqual(root.snapshots['minimatch@11.0.1']);
+  expect(data.overrides['minimatch@>=7 <11.0.8']).toBe('11.0.10');
+  expect(Object.keys(data.packages).filter(key => key.startsWith('minimatch@'))).toEqual(['minimatch@11.0.10']);
+  expect(data.packages['minimatch@11.0.10']).toEqual(root.packages['minimatch@11.0.10']);
+  expect(data.snapshots['minimatch@11.0.10']).toEqual(root.snapshots['minimatch@11.0.10']);
   const cap = data.snapshots['@capacitor/cli@8.5.2'];
   const rimraf = data.snapshots[`rimraf@${cap.dependencies.rimraf}`];
   const glob = data.snapshots[`glob@${rimraf.dependencies.glob}`];
-  expect(glob.dependencies.minimatch).toBe('11.0.1');
+  expect(glob.dependencies.minimatch).toBe('11.0.10');
 });
 
 it('accounts for all eight incidental workspace resolutions and their consumers', () => {

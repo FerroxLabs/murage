@@ -127,10 +127,10 @@ If the step stops before it finishes, run the same command again (`memory-downgr
 
 ### Going back to 1.0.1 or older from a later version
 
-A step to 1.0.1's memory format or older belongs to 1.0.2's own command, so a later version's `memory-downgrade` takes `--to 7` to `--to 13` and always needs a target. Asked for anything older, or for no target, it changes nothing and names the route:
+A step to 1.0.1's memory format or older belongs to 1.0.2's own command, so a later version's `memory-downgrade` takes `--to 7` to `--to 14` (`--to 14` is the step back from 1.0.25 to 1.0.24: its notes go to the bots' notebooks and its core file leaves) and always needs a target. Asked for anything older, or for no target, it changes nothing and names the route:
 
 1. **Create a backup in the version you are on, before the first step.** Murage 1.0.1's backup and restore tools can't read your data after these steps. Your backup from this version restores in this version.
-2. Quit Murage and run this version's `memory-downgrade --data-dir <data dir> --to 10`.
+2. Quit Murage and run this version's `memory-downgrade --data-dir <data dir> --to 10`. From 1.0.25, if the data folder has a `memcore` folder, run `--to 14` first: until then every older target stops with `MEMORY_STEP_BACK_TO_1024_FIRST` and changes nothing.
 3. Install 1.0.2.
 4. In 1.0.2, decide any hand-off that is waiting for you (Send again or Dismiss), then choose **Help > Prepare to reinstall Murage 1.0.1…**, or run its `memory-downgrade --to 6` with Murage fully quit.
 5. Install 1.0.1.

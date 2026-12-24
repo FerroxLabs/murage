@@ -290,7 +290,11 @@ describe("remembered digests", () => {
     __setVolumeClockForTests(true);
     const f = fixture();
     const path = f.put("e.md", "settled!");
-    const key = inode(lstatSync(path)), old = Date.now() - 10 * WORKSPACE_REVISION_SETTLE_MS;
+    const wholeSecond = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(wholeSecond);
+    // Equal stamps must be subsecond to be remembered, even on a probed volume.
+    const key = inode(lstatSync(path)), old = Math.floor((Date.now() - 10 * WORKSPACE_REVISION_SETTLE_MS) / 1000) * 1000 + 1;
+    clock.mockRestore();
     held.set(key, { mtimeMs: old, ctimeMs: old });
     const opens = () => opened.filter(item => item === path).length;
     const first = workspaceRevisionOf(f.taskRoot, "e.md", lstatSync(path));
@@ -322,7 +326,11 @@ describe("remembered digests", () => {
 
   it("hashes each plain-written file of a settled listing on every page on an untrusted volume, once on a trusted one", () => {
     const f = fixture();
-    const old = Date.now() - 10 * WORKSPACE_REVISION_SETTLE_MS;
+    const wholeSecond = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(wholeSecond);
+    // Equal stamps must be subsecond to be remembered, even on a probed volume.
+    const old = Math.floor((Date.now() - 10 * WORKSPACE_REVISION_SETTLE_MS) / 1000) * 1000 + 1;
+    clock.mockRestore();
     for (let index = 0; index < 20; index++) {
       const path = f.put(`plain/f${String(index).padStart(2, "0")}.md`, `file ${index}\n`);
       held.set(inode(lstatSync(path)), { mtimeMs: old, ctimeMs: old });
@@ -392,7 +400,8 @@ describe("remembered digests", () => {
 describe("the volume clock probe", () => {
   const settledPlain = (f: ReturnType<typeof fixture>, name: string) => {
     const path = f.put(name, `plain ${name}`);
-    const old = Date.now() - 10 * WORKSPACE_REVISION_SETTLE_MS;
+    // Equal stamps must be subsecond to reach the volume probe.
+    const old = Math.floor((Date.now() - 10 * WORKSPACE_REVISION_SETTLE_MS) / 1000) * 1000 + 1;
     held.set(inode(lstatSync(path)), { mtimeMs: old, ctimeMs: old });
     return path;
   };
@@ -468,7 +477,10 @@ describe("the volume clock probe", () => {
     // volume's device number, which nobody probed; there ctime may mirror
     // mtime, and a rewrite that restores mtime keeps every field.
     const f = fixture();
+    const wholeSecond = Math.floor(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(wholeSecond);
     const own = settledPlain(f, "own.md");
+    clock.mockRestore();
     const first = workspaceRevisionOf(f.taskRoot, "own.md", lstatSync(own));
     expect(probes).toHaveLength(1);
     expect(workspaceRevisionOf(f.taskRoot, "own.md", lstatSync(own))).toEqual(first);

@@ -238,13 +238,13 @@ posixOnly("a hand-off cut short by a quit or a restart", () => {
     expect(launches(await messages(helper.threadId)), await dump(helper.threadId)).toBe(1);
   }, 180_000);
 
-  // CLOSE-STOP-1014: a Codex teammate's accepted hand-off that only the quit cut reads as not finished (never as the owner's Stop): the asker
+  // CLOSE-STOP-1014: a Codex teammate's accepted hand-off that only the quit cut reads as interrupted by a restart (never as the owner's Stop; 274fc00f8f: the closing server leaves it for the next start): the asker
   // is woken once on the new server and the teammate's work is not run again. Stop first, and it stays the owner's Stop: no wake.
   const acceptedOn = (helperId: string) => rows("SELECT accepted_turn_id FROM pending_delegations WHERE to_bot_id=?", helperId).filter(row => row.accepted_turn_id).length;
   /** Each wake turn of the lead fixture says LEAD RESUMED once, so this counts wake submissions (the prompt file only proves one happened). */
   const resumed = async (threadId: string) => (await messages(threadId)).filter(message => message.kind === "text" && /LEAD RESUMED/.test(line(message))).length;
   for (const stopFirst of [false, true]) {
-    it(`CLOSE-STOP: ${stopFirst ? "Stop then quit on a Codex teammate's hand-off: the owner's Stop, no wake" : "a quit cuts a Codex teammate's accepted hand-off: did not finish, the asker woken once, the work not re-run"}`, async () => {
+    it(`CLOSE-STOP: ${stopFirst ? "Stop then quit on a Codex teammate's hand-off: the owner's Stop, no wake" : "a quit cuts a Codex teammate's accepted hand-off: interrupted by a restart, the asker woken once, the work not re-run"}`, async () => {
       const lead = await createBot(stopFirst ? "CsStopLead" : "CsLead", "lead"), helper = await createBot(stopFirst ? "CsStopHelper" : "CsHelper", "codexHold");
       await onlyThese(lead.id, helper.id);
       expect((await api("POST", `/api/bots/${lead.id}/messages`, { text: "please pick this up" })).status).toBe(202);
@@ -264,7 +264,7 @@ posixOnly("a hand-off cut short by a quit or a restart", () => {
         await new Promise(resolve => setTimeout(resolve, 5_000));
         expect(await resumed(lead.threadId), await detail()).toBe(0);
       } else {
-        await expect.poll(async () => (await messages(lead.threadId)).some(message => /Delegation to @CsHelper did not finish/.test(line(message))), { timeout: 60_000 }).toBe(true)
+        await expect.poll(async () => (await messages(lead.threadId)).some(message => line(message) === "Delegation to @CsHelper failed: interrupted by a restart"), { timeout: 60_000 }).toBe(true)
           .catch(async error => { throw new Error(`${error}\n${await detail()}`); });
         await expect.poll(() => resumed(lead.threadId), { timeout: 60_000 }).toBe(1).catch(async error => { throw new Error(`${error}\n${await detail()}`); });
         await new Promise(resolve => setTimeout(resolve, 3_000));

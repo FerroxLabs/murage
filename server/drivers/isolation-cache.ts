@@ -58,7 +58,7 @@ export function pathExists(path: string, mode?: DependencyMode): boolean {
 /** Record a dependency the enumerator reads some other way. */
 export const trackPath = note;
 
-interface Entry { value: unknown; deps: Array<[string, string, DependencyMode]> }
+interface Entry { variant?: boolean; value: unknown; deps: Array<[string, string, DependencyMode]> }
 const caches = new Map<string, Map<string, Entry>>();
 const stats = new Map<string, { builds: number; hits: number }>();
 const MAX_ENTRIES = 64;
@@ -73,13 +73,13 @@ export function resetIsolationCache(): void {
 }
 
 /** Result of `build` for (name, key), reused while every path it read keeps its signature. */
-export function memoDeps<T>(name: string, key: string, build: () => T, options?: { sourceSignatures: true }): T {
+export function memoDeps<T>(name: string, key: string, build: () => T, options?: { sourceSignatures?: true; variant?: boolean }): T {
   let cache = caches.get(name);
   if (!cache) caches.set(name, (cache = new Map()));
   const counter = stats.get(name) ?? { builds: 0, hits: 0 };
   stats.set(name, counter);
   const found = cache.get(key);
-  if (found && found.deps.every(([path, sig, mode]) => dependencySig(path, mode) === sig)) {
+  if (found && found.variant === options?.variant && found.deps.every(([path, sig, mode]) => dependencySig(path, mode) === sig)) {
     counter.hits++;
     return found.value as T;
   }
@@ -106,7 +106,7 @@ export function memoDeps<T>(name: string, key: string, build: () => T, options?:
     return [path, after, mode];
   });
   if (cache.size >= MAX_ENTRIES) cache.delete(cache.keys().next().value as string);
-  cache.set(key, { value, deps });
+  cache.set(key, { value, deps, variant: options?.variant });
   return value;
 }
 

@@ -2,6 +2,9 @@ import { Suspense } from "react";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 const ChatPickerSearch = retryableLazy(() => import("./ChatPickerSearch").then(module => ({ default: module.ChatPickerSearch })));
 import { useChatPreviews } from "@/lib/chat-previews";
+import { createPortal } from "react-dom";
+import { canHandleLayerEscape } from "@/lib/focus-trap";
+import { chooseChatListMode, setChatListDocked, useChatListDock, wideFits, WIDE_COLUMN_PX } from "@/lib/chat-list-mode";
 import type { SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { t } from "@/lib/i18n";
@@ -15,8 +18,8 @@ import { unreadTaskLabel } from "@/lib/project-presentation";
 // long job and a quick question can sit side by side under one agent.
 import { allHeldTasks, taskCount } from "@/lib/task-window";
 import { useOlderTasks } from "@/lib/use-ensure-task";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { BellOff, Check, ChevronDown, ChevronRight, Clock, Download, Link2Off, Loader2, Maximize2, Pencil, Pin, Plus, Search, Trash2 } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { BellOff, Check, ChevronDown, ChevronRight, Clock, CornerDownRight, Download, Link2Off, Loader2, Maximize2, PanelRight, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import { api, useStore, type Bot, type Group, type Task } from "@/state/store";
 import { deletionConsequenceLines } from "@/lib/deletion-notes";
 import { useDeletionCounts } from "./ConfirmDelete";
@@ -58,6 +61,7 @@ import { chatSnippet, chatTitle } from "@/lib/all-chats";
  * row before a double-click (or right-click) could start a rename. Linger
  * just long enough for the second click to land; rename cancels the close. */
 export const TASK_PICKER_DISMISS_MS = 500;
+const HEADER_BUTTON = "flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 
 export const TASK_RENAME_HINT = "Click to switch · double-click or right-click to rename";
 
@@ -228,6 +232,7 @@ export function ConversationTaskPicker({
   threadId,
   tasks,
   busy,
+  newHeld = busy,
   onNew,
   onNewInFolder,
   onSwitch,
@@ -235,6 +240,7 @@ export function ConversationTaskPicker({
   onDelete,
   onTogglePin,
   onRemoveLink,
+  onContinue,
   routineOf = NO_ROUTINES,
   initialOpen = false,
   now,
@@ -253,7 +259,10 @@ export function ConversationTaskPicker({
   onOpenHit,
   archived = false,
   shortcuts = false,
+  dockable = false,
 }: {
+  /** May dock as the Wide column beside the chat (H45 item 7; src/lib/chat-list-mode.tsx). */
+  dockable?: boolean;
   /** The list's title ("Chats with Ember"). */
   heading?: string;
   onOpenHit?: (hit: SearchHit) => void;
@@ -269,6 +278,8 @@ export function ConversationTaskPicker({
   /** Tasks past the ones held: shows the "Show older chats" row. */
   older?: { hasMore: boolean; loading: boolean; failed: boolean; onLoadMore: () => void };
   busy: boolean;
+  /** Whether New waits too; defaults to busy. A channel never holds New (1.0.26 P01bs), only the open row's delete. */
+  newHeld?: boolean;
   onNew: () => void;
   /** Start a task in a folder the person picks. Desktop bots only; absent elsewhere. */
   onNewInFolder?: () => void;
@@ -279,6 +290,8 @@ export function ConversationTaskPicker({
   onTogglePin?: (threadId: string, pinned: boolean) => void;
   /** Take the link off a conversation; absent where links are not offered. */
   onRemoveLink?: (threadId: string) => void;
+  /** F2 S1: the owner's "Continue in a new chat"; absent off the owner's desktop and in channels. */
+  onContinue?: (threadId: string) => void;
   /** which routine a task thread is a run of, if any */
   routineOf?: (threadId: string) => RoutineRef | undefined;
   /** Render with the menu open (static-markup tests). */
@@ -302,8 +315,13 @@ export function ConversationTaskPicker({
   onPrefetch?: (threadId: string) => () => void;
 }) {
   const [open, setOpen] = useState(initialOpen);
+  // Wide (H45 item 7): the column is open while the session says docked, this copy may dock, the slot is drawn and the
+  // transcript keeps its room. Only X, Escape inside, the chip, Mod+J, All chats and losing room close it.
+  const dockState = useChatListDock();
+  const [room, setRoom] = useState(false);
+  const wide = dockable && dockState.docked && room && dockState.slot !== null;
   const previewScope = { ...deleteScope, archived };
-  const { rows: summaries, eligible: previewsEligible, partial: previewsPartial } = useChatPreviews(open, previewScope,
+  const { rows: summaries, eligible: previewsEligible, partial: previewsPartial } = useChatPreviews(open || wide, previewScope,
     tasks.slice(0, 200).map(task => task.threadId).join(","),
     tasks.slice(0, 200).map(task => `${task.threadId}:${task.lastActivityAt ?? task.createdAt}`).join(","));
   const [snoozing, setSnoozing] = useState<string | null>(null);
@@ -363,12 +381,64 @@ export function ConversationTaskPicker({
   const closeMenu = () => {
     clearDismiss();
     setRenaming(null);
+    // In Wide a pick, a hit or a new chat keeps the column; only closeWide closes it.
+    if (wide) return;
     setQuery("");
     setOpen(false);
     trigger.current?.focus();
   };
 
+  /** The transcript's own column (ChatView's chat-column, not its <main>, which also holds the workspace pane); a channel's
+   * <main> is its transcript column. */
+  const chatPane = () => ref.current?.closest<HTMLElement>('[data-testid="chat-column"]') ?? ref.current?.closest("main") ?? null;
+  /** The chat pane's width with the column in it: the room rule's input (CHAT_LIST_MODE wideFits). */
+  const paneFits = () => {
+    const pane = chatPane();
+    const column = dockState.slot?.querySelector("[data-chat-list-column]");
+    const docked = column ? column.getBoundingClientRect().width : 0;
+    const main = pane?.closest("main");
+    const workspace = main?.querySelector('[data-testid="workspace-pane"]') ? main : undefined;
+    return pane ? wideFits(pane.getBoundingClientRect().width + docked, workspace && workspace.getBoundingClientRect().width + docked) : false;
+  };
+  const closeWide = (mode?: "popup") => {
+    if (mode) chooseChatListMode(mode);
+    setChatListDocked(false);
+    setRenaming(null);
+    setQuery("");
+    trigger.current?.focus();
+  };
+  const dock = () => {
+    clearDismiss();
+    setRenaming(null);
+    setOpen(false);
+    chooseChatListMode("wide");
+    setRoom(true);
+    setChatListDocked(true);
+  };
+
+  // The room rule follows the pane: a window resize, a sidebar drag or a density change. No room closes the column and
+  // keeps the mode, so it comes back with the next chip or Mod+J once there is room. A compact workspace pane draws over
+  // the transcript without changing its width; ChatView then marks the transcript aria-hidden, which re-checks too.
+  useEffect(() => {
+    if (!dockable) return;
+    const check = () => {
+      const fits = paneFits();
+      setRoom(fits);
+      if (!fits) setChatListDocked(false);
+    };
+    if (dockState.docked) check();
+    const pane = chatPane();
+    const watch = typeof ResizeObserver === "function" && pane ? new ResizeObserver(check) : null;
+    if (pane) watch?.observe(pane);
+    const covered = typeof MutationObserver === "function" && pane ? new MutationObserver(check) : null;
+    if (pane) covered?.observe(pane, { attributes: true, attributeFilter: ["aria-hidden"] });
+    window.addEventListener("resize", check);
+    return () => { watch?.disconnect(); covered?.disconnect(); window.removeEventListener("resize", check); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dockable, dockState.docked, dockState.slot]);
+
   const openMenu = () => {
+    if (dockable && dockState.mode === "wide" && dockState.slot && paneFits()) { dock(); return; }
     const right = ref.current?.getBoundingClientRect().right ?? CHAT_LIST_WIDTH;
     const width = Math.min(CHAT_LIST_WIDTH, window.innerWidth - 16);
     setMenuOffset(Math.max(8, Math.min(right - width, window.innerWidth - width - 8)) - (right - width));
@@ -412,8 +482,8 @@ export function ConversationTaskPicker({
 
   // Mod+J opens or closes this list (focus lands in its search box); Mod+Shift+N starts a new chat here. Checked against every
   // app shortcut (App.tsx, CommandPalette, keyboard-shortcuts.ts): Mod+N stays "new bot", Mod+K the palette.
-  const shortcutState = useRef({ open, busy, onNew, openMenu, closeMenu });
-  shortcutState.current = { open, busy, onNew, openMenu, closeMenu };
+  const shortcutState = useRef({ open, wide, newHeld, onNew, openMenu, closeMenu, closeWide });
+  shortcutState.current = { open, wide, newHeld, onNew, openMenu, closeMenu, closeWide };
   useEffect(() => {
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
@@ -422,9 +492,10 @@ export function ConversationTaskPicker({
       const current = shortcutState.current;
       event.preventDefault();
       if (action === "toggle") {
-        if (current.open) current.closeMenu();
+        if (current.wide) current.closeWide();
+        else if (current.open) current.closeMenu();
         else current.openMenu();
-      } else if (!current.busy) {
+      } else if (!current.newHeld) {
         current.onNew();
         if (current.open) current.closeMenu();
       }
@@ -454,6 +525,8 @@ export function ConversationTaskPicker({
   }, []);
 
   useEffect(() => {
+    // The docked column keeps its rename and query; closeWide resets them.
+    if (!open && wide) return;
     if (!open) {
       if (dismissTimer.current) {
         clearTimeout(dismissTimer.current);
@@ -490,7 +563,7 @@ export function ConversationTaskPicker({
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, renaming]);
+  }, [open, renaming, wide]);
 
   const exportCurrent = async () => {
     if (exportPending.current) return;
@@ -734,6 +807,17 @@ export function ConversationTaskPicker({
             <Pencil size={13} />
           </button>
         )}
+        {onContinue && renaming !== task.threadId && (
+          <button
+            type="button"
+            onClick={() => { clearDismiss(); onContinue(task.threadId); }}
+            aria-label={`Continue ${name} in a new chat`}
+            title="Continue in a new chat"
+            className="rounded p-1 text-ink-secondary opacity-0 hover:bg-raised hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+          >
+            <CornerDownRight size={13} />
+          </button>
+        )}
         {onTogglePin && renaming !== task.threadId && (
           <button
             type="button"
@@ -816,6 +900,16 @@ export function ConversationTaskPicker({
     );
   };
 
+  const placePanel = (panel: ReactNode) => (wide ? createPortal(panel, dockState.slot!) : panel);
+  /** Escape inside the column closes it (mode stays wide); inner owners (rename, a search query) take it first, and a
+   * layer or modal on top keeps it (Wide is not a layer). */
+  const onWideKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || renaming) return;
+    if (!canHandleLayerEscape(null, event.nativeEvent)) return;
+    event.preventDefault();
+    closeWide();
+  };
+
   return (
     <div className="relative" ref={ref}>
       <button
@@ -823,7 +917,8 @@ export function ConversationTaskPicker({
         type="button"
         aria-label="Chat list"
         onClick={() => {
-          if (open) closeMenu();
+          if (wide) closeWide();
+          else if (open) closeMenu();
           else openMenu();
         }}
         title={switchTitle}
@@ -841,21 +936,42 @@ export function ConversationTaskPicker({
         <ChevronDown size={12} className="shrink-0 chip-fold:hidden" />
       </button>
 
-      {open && (
-        <div ref={menu} data-chat-list-menu style={{ transform: `translateX(${menuOffset}px)`, maxHeight: menuMaxHeight }} className={cn("absolute right-0 top-full z-40 mt-1 flex w-[440px] max-w-[calc(100vw-16px)] flex-col rounded-xl", menuTight ? "overflow-y-auto overflow-x-hidden overscroll-contain" : "overflow-hidden", "border border-hairline/50 bg-card py-1 shadow-2xl shadow-black/50")}>
-          {(heading || onExpand) && (
+      {(open || wide) && placePanel(
+        <div ref={menu} data-chat-list-menu={wide ? undefined : ""} data-chat-list-column={wide ? "" : undefined}
+          role={wide ? "complementary" : undefined} aria-label={wide ? (heading ?? "Chats") : undefined}
+          onKeyDown={wide ? onWideKey : undefined}
+          style={wide ? { width: WIDE_COLUMN_PX } : { transform: `translateX(${menuOffset}px)`, maxHeight: menuMaxHeight }}
+          className={wide ? "flex h-full shrink-0 flex-col overflow-y-auto overflow-x-hidden border-l border-hairline/40 bg-card py-1"
+            : cn("absolute right-0 top-full z-40 mt-1 flex w-[440px] max-w-[calc(100vw-16px)] flex-col rounded-xl", menuTight ? "overflow-y-auto overflow-x-hidden overscroll-contain" : "overflow-hidden", "border border-hairline/50 bg-card py-1 shadow-2xl shadow-black/50")}>
+          {(heading || onExpand || wide) && (
             <div className="flex shrink-0 items-center gap-2 px-3 pb-0.5 pt-1.5">
               <div className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
                 {heading ?? "Chats"}
                 <span className="ml-1.5 font-normal tabular-nums text-ink-secondary">{total ?? tasks.length}</span>
               </div>
-              {onExpand && (
+              {wide ? (
+                <>
+                  {onExpand && (
+                    <button type="button" onClick={() => { closeWide(); onExpand(); }} aria-label="Expand to All chats"
+                      title={`All chats, filtered here (${modShortcut("K", { shift: true })} for every chat)`} className={HEADER_BUTTON}>
+                      <Maximize2 size={13} aria-hidden="true" /> All chats
+                    </button>
+                  )}
+                  <button type="button" onClick={() => closeWide("popup")} aria-label="Close the docked list (back to the pop-up)" title="Close the docked list (back to the pop-up)" className={HEADER_BUTTON}>
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </>
+              ) : dockable && dockState.slot && open && paneFits() ? (
+                <button type="button" onClick={dock} aria-label="Dock the chat list beside the chat" title="Dock: keep this list open beside the chat" className={HEADER_BUTTON}>
+                  <PanelRight size={13} aria-hidden="true" /> Dock
+                </button>
+              ) : onExpand && (
                 <button
                   type="button"
                   onClick={() => { closeMenu(); onExpand(); }}
                   aria-label="Expand to All chats"
                   title={`Expand: All chats, filtered here (${modShortcut("K", { shift: true })} for every chat)`}
-                  className="flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
+                  className={HEADER_BUTTON}
                 >
                   <Maximize2 size={13} aria-hidden="true" /> Expand
                 </button>
@@ -877,6 +993,7 @@ export function ConversationTaskPicker({
                     e.preventDefault();
                     e.stopPropagation();
                     if (looking) setQuery("");
+                    else if (wide) closeWide();
                     else closeMenu();
                     return;
                   }
@@ -1041,7 +1158,7 @@ export function ConversationTaskPicker({
               onNew();
               closeMenu();
             }}
-            disabled={busy}
+            disabled={newHeld}
             className="mt-1 flex w-full shrink-0 items-center gap-2 border-t border-hairline/40 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50 disabled:opacity-40"
           >
             <Plus size={13} className="text-ink-secondary" /> New chat
@@ -1054,7 +1171,7 @@ export function ConversationTaskPicker({
                 onNewInFolder();
                 closeMenu();
               }}
-              disabled={busy}
+              disabled={newHeld}
               className="flex w-full shrink-0 items-center gap-2 px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/50 disabled:opacity-40"
             >
               <Plus size={13} className="text-ink-secondary" /> New chat in a folder...
@@ -1079,7 +1196,26 @@ async function newTaskInFolder(bot: Bot, dispatch: (action: { type: "newTask"; b
   dispatch({ type: "newTask", botId: bot.id, cwd: chosen });
 }
 
-export function TaskPicker({ bot }: { bot: Bot }) {
+/** F2 S1: POST /api/threads/:id/continue (owner only, server/continuation.ts) with one nonce per source chat and target bot, kept across retries
+ *  until a valid answer, so a retry after a lost response lands on the same new chat instead of making another; a second click while one is
+ *  in flight sends nothing. Then opens it. A refusal reads as the server's own copy. */
+const continueNonces = new Map<string, string>();
+const continueInFlight = new Set<string>();
+export async function continueInNewChat(bot: Bot, threadId: string, dispatch: ReturnType<typeof useStore>["dispatch"]): Promise<void> {
+  const key = `${bot.id}\0${threadId}`;
+  if (continueInFlight.has(key)) return;
+  let nonce = continueNonces.get(key);
+  if (!nonce) { nonce = (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}${Math.random()}`).replace(/[^A-Za-z0-9]/g, "").slice(0, 64); continueNonces.set(key, nonce); }
+  continueInFlight.add(key);
+  try {
+    const answer = await api(`/api/threads/${encodeURIComponent(threadId)}/continue`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nonce, targetBotId: bot.id }) });
+    if (typeof answer?.threadId === "string") { continueNonces.delete(key); dispatch({ type: "switchTask", botId: bot.id, threadId: answer.threadId }); }
+  } catch (error) { dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) }); }
+  finally { continueInFlight.delete(key); }
+}
+
+/** `dock`: the header copy, the one that may draw the Wide column (H45 item 7). */
+export function TaskPicker({ bot, dock = false }: { bot: Bot; dock?: boolean }) {
   const { state, dispatch } = useStore();
   const older = useOlderTasks("bot", bot.id);
   // A detached run's own task; a channel-triggered run shares the channel's
@@ -1110,12 +1246,14 @@ export function TaskPicker({ bot }: { bot: Bot }) {
       onDelete={(threadId, nextThreadId) => dispatch({ type: "deleteTask", botId: bot.id, threadId, nextThreadId })}
       deleteScope={{ botId: bot.id }}
       archived={bot.hidden}
-      onOpenHit={hit => { void landOnSearchHit(hit, state, dispatch).catch(error => dispatch({ type: "error", message: String(error) })); }}
+      onOpenHit={hit => { void landOnSearchHit(hit, state, dispatch).catch(error => dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) })); }}
       onPrefetch={(threadId) => startConversationPrefetch(api, { ownerId: bot.id, threadId, pageSize: MESSAGE_PAGE_SIZE })}
       onTogglePin={(threadId, pinned) => dispatch({ type: "pinTask", botId: bot.id, threadId, pinned })}
       onRemoveLink={(threadId) => dispatch({ type: "updateTask", botId: bot.id, threadId, patch: { link: null } })}
+      onContinue={desktop ? (threadId) => void continueInNewChat(bot, threadId, dispatch) : undefined}
       heading={`Chats with ${bot.name}`}
       onExpand={() => dispatch({ type: "showAllChats", botId: bot.id })}
+      dockable={dock}
       shortcuts
     />
   );
@@ -1123,7 +1261,7 @@ export function TaskPicker({ bot }: { bot: Bot }) {
 
 /** The same task affordance in a channel. DMs never render it because their
  * transcript is the private bot-to-bot exchange rather than user work. */
-export function GroupTaskPicker({ group }: { group: Group }) {
+export function GroupTaskPicker({ group, dock = false }: { group: Group; dock?: boolean }) {
   const { state, dispatch } = useStore();
   const older = useOlderTasks("group", group.id);
   const routines = useMemo(
@@ -1148,16 +1286,20 @@ export function GroupTaskPicker({ group }: { group: Group }) {
       tasks={allHeldTasks(group)}
       total={taskCount(group)}
       older={{ hasMore: older.hasMore, loading: older.loading, failed: older.failed, onLoadMore: older.loadMore }}
+      // 1.0.26 P01bs (Sean :33223): a new thread never waits for the room (POST /api/groups/:id/tasks). The open row's delete
+      // keeps the room's hold: a plain channel's rows carry no busy of their own, and the server refuses a working thread's delete.
       busy={Boolean(group.working || group.busyBotId)}
+      newHeld={false}
       onNew={() => dispatch({ type: "newGroupTask", groupId: group.id })}
       onSwitch={(threadId) => dispatch({ type: "switchGroupTask", groupId: group.id, threadId })}
       onRename={(threadId, title) => dispatch({ type: "renameGroupTask", groupId: group.id, threadId, title })}
       onDelete={(threadId) => dispatch({ type: "deleteGroupTask", groupId: group.id, threadId })}
       deleteScope={{ groupId: group.id }}
       archived={group.hidden}
-      onOpenHit={hit => { void landOnSearchHit(hit, state, dispatch).catch(error => dispatch({ type: "error", message: String(error) })); }}
+      onOpenHit={hit => { void landOnSearchHit(hit, state, dispatch).catch(error => dispatch({ type: "error", message: error instanceof Error ? error.message : String(error) })); }}
       heading={`Chats in ${group.name}`}
       onExpand={() => dispatch({ type: "showAllChats", groupId: group.id })}
+      dockable={dock}
       shortcuts
     />
   );

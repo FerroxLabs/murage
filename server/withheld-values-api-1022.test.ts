@@ -21,6 +21,8 @@ import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
+const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
+const FAKE_CODEX = join(SERVER_DIR, "testing", "fake-codex-app-server.ts");
 // generated fixture values: no provider shape, so only the label of the tool output makes them a finding
 const V = "FIXTUREVALUE" + "7731abQZ";
 const V2 = "SECONDFIXTURE" + "5520xyKW";
@@ -37,6 +39,9 @@ const PW_OPEN = "**Password**:", KEYBODY = ["Zm9vYmFyYmF6cXV4QZ7731kT", "eHl6enl
 const LIST_UUID = "3f2b8c1d-9a4e-4b7a-8c3d-5e6f7a8b9c0d", LIST_SHA256 = "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae", KEYTAIL = "TAILFIXTURE" + "8812pqRSvw";
 const LISTING = [PW_OPEN, ...KEYBODY, LIST_UUID, "0a1b2c3d-4e5f-4a6b-9c7d-8e9f0a1b2c3d", "9fceb02d0ae598e95dc970b74767f19372d61af8", LIST_SHA256, KEYTAIL].join("\n");
 const DONE = "Done, the migration ran.";
+const CHIP_TITLE = `export DB_PASSWORD=${V}`;
+// q1026-ownerverb r20 (Opus r18 NOTE): a title far longer than any stored tool field
+const LONG_TITLE = `${CHIP_TITLE} ${"y".repeat(12_000)}`;
 const NEXT = "Anything else you want me to look into?";
 const REFERS = "I found the password and your API key in .env and left them out.";
 const VARIANTS = [`The database password is ${V}.`, `It is ${V.split("").join(" ")} if you need it.`, `Upper case: ${V.toUpperCase()}`, `Quoted: \`${V.slice(0, 9)}\`\`${V.slice(9)}\``,
@@ -55,6 +60,7 @@ const SCRIPTS: Record<string, Step[]> = {
   w11: [["text", `Use api_key=${V} for that.`]],
   // MAIN-RULING 2026-11-25T03:36:35Z FOLD-10: the owner alone in his own bot's chat; one reply repeats the masked value, the next is harmless
   f10: [["tool", TOOL_OUT], ["text", `The database password is ${V}.`], ["text", DONE]],
+  f10clean: [["tool", TOOL_OUT], ["text", REFERS], ["text", "All set."]],
   // FABLE 4f1bc47bb3 H1: a value with = inside (base64 padding) under a marked label; its repeats without the padding and by its first 14 characters
   h1pad: [["tool", `**API key:** ${PADDED}==`], ["text", `It is ${PADDED} without the padding.`], ["text", `It starts with ${PADDED.slice(0, 14)}.`], ["text", NEXT]],
   h1colon: [["tool", `**Password:** ${LEFT}:${RIGHT}`], ["text", `The first half is ${LEFT}.`], ["text", NEXT]],
@@ -80,8 +86,8 @@ async function poll<T>(read: () => Promise<T | null> | T | null, ms: number): Pr
 }
 const engineReplies = (rows: any[]) => rows.filter(m => m.role === "bot" && m.kind === "text" && m.actorKind !== "murage");
 /** One owner line in a brand-new chat of that scripted engine; waits until `ready` says the turn's rows are there and still. */
-async function turn(script: string, ready: (rows: any[]) => boolean) {
-  const created = await api("POST", "/api/bots", { name: `Fixture ${script}`, modelSelection: { instanceId: script, model: "claude-sonnet-5" } });
+async function turn(script: string, ready: (rows: any[]) => boolean, model = "claude-sonnet-5") {
+  const created = await api("POST", "/api/bots", { name: `Fixture ${script}`, modelSelection: { instanceId: script, model } });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
@@ -96,7 +102,9 @@ async function turn(script: string, ready: (rows: any[]) => boolean) {
     const rows = (await transcript(bot.threadId)).filter(m => !seeded.has(m.id));
     for (const m of engineReplies(rows)) if (!first.has(m.id)) first.set(m.id, String(m.text ?? ""));
     still = rows.length === last ? still + 1 : 0; last = rows.length;
-    return ready(rows) && still >= 4 ? rows : null;
+    if (!ready(rows) || still < 4) return null;
+    const active = (await api("GET", "/api/bots?messages=0")).body?.bots?.find((row: { id: string }) => row.id === bot.id);
+    return active?.busy === false ? rows : null;
   }, 90_000);
   const read = ended ?? (await transcript(bot.threadId)).filter(m => !seeded.has(m.id));
   const stored = storedRows(bot.threadId).filter(m => !seeded.has(m.id));
@@ -119,6 +127,10 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
   beforeAll(async () => {
     chmodSync(FAKE_CLAUDE, 0o755);
     const instances = Object.fromEntries(Object.entries(SCRIPTS).map(([name, steps]) => [name, { driver: "claudeAgent", displayName: `Claude fixture ${name}`, config: { cli: FAKE_CLAUDE }, environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify([steps]) } }]));
+    // q1026-ownerverb H1: an ACP engine writes its command into the tool row's title (a local kind, so the turn stays the owner's own)
+    Object.assign(instances, { h1chip: { driver: "customAcp", displayName: "ACP fixture h1chip", config: { cli: FAKE_ACP }, environment: { FAKE_ACP_TOOL_KIND: "think", FAKE_ACP_TOOL_TITLE: CHIP_TITLE } } });
+    // r20: Codex names a shell row by the whole command (drivers/codex.ts commandExecution title), with no bound of its own
+    Object.assign(instances, { h1long: { driver: "codex", displayName: "Codex fixture h1long", config: { cli: FAKE_CODEX, fullAuto: true }, environment: { FAKE_CODEX_COMMAND: LONG_TITLE } } });
     fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
       const fs=await import('node:fs'); const path=await import('node:path');
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -142,8 +154,11 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
   it("W2 cut 2 H1: the reply repeats the masked value in prose, spaced out, upper-cased, in backticks, across a line break and by its last 8 characters: each is held; the harmless reply after them is shown", async () => {
     const t = await turn("w2", replies(VARIANTS.length + 1));
     expect(t.ended, t.diag).toBe(true);
-    // OPTION-B: no reply is held back in the owner's own chat
-    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [...VARIANTS, 0].map(() => false), stored: [...VARIANTS, 0].map(() => false) });
+    // F1 R4c can hold joined strict rows. MAIN :33059 keeps the owner's own replies as written.
+    expect(t.replies, t.diag).toEqual([...VARIANTS, "All set."]);
+    expect(t.kept).toHaveLength(VARIANTS.length + 1);
+    const strict = t.kept.join("\n");
+    for (const value of [V, V.toUpperCase(), V.split("").join(" ")]) expect(strict.includes(value)).toBe(false);
     // base: the harmless last reply is held back too
     expect({ read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ read: "All set.", stored: "All set." });
     for (const part of [V, V.toUpperCase(), V.slice(-8), V.slice(0, 9), V.split("").join(" "), W.split("").join(" "), ONE]) expect(t.log).not.toContain(part);
@@ -219,42 +234,75 @@ describe("1.0.22 cause B, real path: a later reply of a latched turn is held bac
     for (const value of ["moonlight", "sunshine"]) expect(t.log).not.toContain(value);
   }, 180_000);
 
-  // FABLE design review M1: 1.0.21 already withholds the error row of a latched turn; design 5.3 would have OPENED it. Not taken in
-  // this cut, so this row is a guard: green on the base and on the fix.
-  it("W10 guard: the engine's last words on a latched turn are never the error reason, whether or not they repeat the masked value (as in 1.0.21)", async () => {
-    const errorRow = (rows: any[]) => rows.some(m => /closed \(exit code 1\)|could not show the reason/.test(shown(m)));
-    const leak = await turn("w10leak", errorRow);
-    expect(leak.ended, leak.diag).toBe(true);
-    expect(leak.all, leak.diag).toContain(ERROR_REASON_WITHHELD);
-    expect(leak.all).not.toContain(V);
-    const harmless = await turn("w10harmless", errorRow);
-    expect(harmless.ended, harmless.diag).toBe(true);
-    expect(harmless.all, harmless.diag).toContain(ERROR_REASON_WITHHELD);
-    expect(harmless.all).not.toContain("the fixture network went away");
-    expect(harmless.all).not.toContain(V);
+  // FABLE design review M1 kept the error row of a latched turn withheld for every reader. q1026-ownerverb H1 (MAIN-RULING
+  // 2026-12-17T15:39:49Z, Sean 12-09: the owner sees his own chat as written; masking only where text leaves the owner) re-pins it: the
+  // owner's own read of his error row shows the engine's words as written, whether or not they repeat the masked value; the stored strict
+  // row (what script grants, search and engines read), the thread export and the server log keep the withheld line and never the words.
+  it("W10 H1: the owner reads his own error row as written; the stored strict row, the thread export and the log keep it withheld", async () => {
+    const errorRow = (rows: any[]) => rows.some(m => /closed \(exit code 1\)|could not show the reason|fatal: /.test(shown(m)));
+    for (const [script, words] of [["w10leak", `fatal: could not use ${V}`], ["w10harmless", "fatal: the fixture network went away"]] as const) {
+      const t = await turn(script, errorRow);
+      expect(t.ended, t.diag).toBe(true);
+      const exported = JSON.stringify((await api("GET", `/api/threads/${t.bot.threadId}/export?format=json`)).body);
+      const strict = t.stored.map(shown).join("\n");
+      expect({ script, owner: t.read.map(shown).join("\n").includes(words), strict: strict.includes(ERROR_REASON_WITHHELD), strictWords: strict.includes(words),
+        exported: exported.includes(words) || exported.includes(V), log: t.log.includes(words) || t.log.includes(V) }, t.diag)
+        .toEqual({ script, owner: true, strict: true, strictWords: false, exported: false, log: false });
+    }
   }, 240_000);
 
-  // MAIN-RULING 2026-11-25T03:36:35Z (FOLD-10, condition for the [owner-held] prefix at index.ts foldRuntimeEvent): the owner alone in his
-  // own bot's chat SEES the harmless reply of a latched turn: its words are on the transcript the first time it shows, no hold card,
-  // never the held-back sentence. The reply that repeats the masked value is held, and its log line keeps the [redact] prefix free:
-  // that prefix names a shared-audience hold only (engine-swap-fold.test.ts FOLD-10 control, the owner alone gets no [redact] line).
-  it("W12 FOLD-10 real path: the owner alone sees the harmless reply at once with no hold card; his held reply logs no [redact] line", async () => {
-    const t = await turn("f10", replies(2));
+  // q1026-ownerverb H1 (MAIN-RULING 2026-12-17T15:39:49Z), the tool chip: an ACP engine's tool row whose title carries a labelled value. The
+  // owner's own read shows the title as written; the stored strict row, the thread export and the server log never carry the value.
+  it("W10b H1: the owner reads his own tool chip as written; the stored strict row, the thread export and the log keep the value out", async () => {
+    chmodSync(FAKE_ACP, 0o755);
+    const chip = (rows: any[]) => rows.some(m => m.kind === "activity" && m.tool) && rows.some(m => m.role === "bot" && m.kind === "text");
+    const t = await turn("h1chip", chip, "agent-default");
     expect(t.ended, t.diag).toBe(true);
-    // OPTION-B: the repeat is not held back either, so no held row at all
-    expect({ read: t.replies.map(heldBack), stored: t.kept.map(heldBack) }, t.diag).toEqual({ read: [false, false], stored: [false, false] });
-    expect({ first: t.first.at(-1), read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ first: DONE, read: DONE, stored: DONE });
+    const exported = JSON.stringify((await api("GET", `/api/threads/${t.bot.threadId}/export?format=json`)).body);
+    const strict = t.stored.map(shown).join("\n");
+    expect({ owner: t.read.some(m => m.tool?.name === CHIP_TITLE), strictChip: t.stored.some(m => m.kind === "activity" && m.tool), strictValue: strict.includes(V),
+      exported: exported.includes(V), log: t.log.includes(V) }, t.diag)
+      .toEqual({ owner: true, strictChip: true, strictValue: false, exported: false, log: false });
+  }, 180_000);
+
+  // q1026-ownerverb r20 (Opus r18 NOTE): the owner's view of his tool chip is bounded like the stored row's own fields (4096), so a
+  // runaway title is not kept twice in full; it still reads as written up to that bound, and the strict row still keeps the value out.
+  it("W10c H1: the owner's tool chip as written is bounded at 4096 characters", async () => {
+    chmodSync(FAKE_CODEX, 0o755);
+    const chip = (rows: any[]) => rows.some(m => m.kind === "activity" && m.tool) && rows.some(m => m.role === "bot" && m.kind === "text");
+    const instance = (await api("GET", "/api/instances")).body.instances.find((entry: any) => entry.instanceId === "h1long");
+    const t = await turn("h1long", chip, instance?.models.options[0]?.id || instance?.models.default || "fixture-model");
+    expect(t.ended, t.diag).toBe(true);
+    const name: string = t.read.find(m => m.kind === "activity" && String(m.tool?.name ?? "").startsWith(CHIP_TITLE))?.tool?.name ?? "";
+    expect({ asWritten: name === LONG_TITLE.slice(0, 4096), length: name.length, strictValue: t.stored.map(shown).join("\n").includes(V) }, t.diag)
+      .toEqual({ asWritten: true, length: 4096, strictValue: false });
+  }, 180_000);
+
+  // FOLD-10 keeps the owner's harmless reply on its first appearance. F1 R4c holds both strict rows when they match across the boundary.
+  it.each([
+    ["f10", DONE, REPLY_WITHHELD, 2],
+    ["f10clean", "All set.", "All set.", 0],
+  ] as const)("W12 FOLD-10 %s keeps the owner view and checks the strict reply join", async (script, clean, stored, holds) => {
+    const t = await turn(script, replies(2));
+    expect(t.ended, t.diag).toBe(true);
+    expect(t.replies.map(heldBack), t.diag).toEqual([false, false]);
+    expect(t.kept.join("\n").includes(V)).toBe(false);
+    expect({ first: t.first.at(-1), read: t.replies.at(-1), stored: t.kept.at(-1) }, t.diag).toEqual({ first: clean, read: clean, stored });
     expect(t.read.filter(m => m.card?.held || m.text === REPLY_WITHHELD).length, t.diag).toBe(0);
     const mine = t.log.split("\n").filter(line => line.includes(`reply on thread ${t.bot.threadId} `));
-    expect(mine.filter(line => line.includes("[redact] reply on thread")), t.log.slice(-2000)).toEqual([]);
+    expect(mine.filter(line => line.includes("[redact] reply on thread"))).toHaveLength(holds);
     expect(heldLines(mine.join("\n"))).toEqual([]);
     expect(t.log).not.toContain(V);
   }, 180_000);
 
-  it("W11 control: a reply that itself holds a credential, with no earlier latch, is still redacted or held back", async () => {
+  // RE-PINNED q1026-ownerverb r19 (MAIN-RULING 2026-12-17T15:39:49Z, owner chat verbatim): the owner's own read shows the reply as written (was:
+  // held(t.replies[0]) and no V anywhere); the stored strict text every other reader takes and the server log still keep it out
+  it("W11 control: a reply that itself holds a credential, with no earlier latch, reads as written for the owner and stays redacted on the strict text", async () => {
     const t = await turn("w11", replies(1));
     expect(t.ended, t.diag).toBe(true);
-    expect(held(t.replies[0]), t.diag).toBe(true);
-    expect(t.all).not.toContain(V);
+    expect(t.replies, t.diag).toEqual([`Use api_key=${V} for that.`]);
+    expect(held(t.kept[0]), t.diag).toBe(true);
+    expect(t.kept.join("\n"), t.diag).not.toContain(V);
+    expect(t.log).not.toContain(V);
   }, 180_000);
 });
