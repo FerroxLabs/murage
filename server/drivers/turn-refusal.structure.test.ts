@@ -55,14 +55,23 @@ describe("turn-refusal structure", () => {
     };
     expect(firstLines("const onPreTool = async (delivery: HookDelivery): Promise<HookAnswer> => {", 1)).toMatch(/refusal\./);
     // MAIN RULING INT-CONFLICT-DEFAULT 628bc2fabe / 3c16dea6070 / eb01447e7d: async posture wait retains refusal before normal request handling; only fixed cancellation precedes it.
-    const handler = codex.slice(codex.indexOf("const handleServerRequest = async (msg: any) => {"));
-    const refused = handler.indexOf("if (refusal.refused || stopRequested) return cancelNativeRequest();");
+    // G1a CX1 (df1617dc60b, 7e0be9c93b4): the body sits behind one wrapper that hands it the fixed cancellation and ends its refusals at the turn.
+    const at = codex.indexOf("const handleServerRequestBody = async (msg: any, cancelNativeRequest: () => Promise<boolean>) => {");
+    expect(at).toBeGreaterThan(0);
+    const handler = codex.slice(at);
+    const refused = handler.indexOf("if (refusal.refused || stopRequested) { void cancelNativeRequest(); return; }");
     expect(refused).toBeGreaterThan(0);
     expect(refused).toBeLessThan(handler.indexOf("const method = msg.method as string;"));
-    expect(handler.slice(0, refused)).toContain("...idleRefusal(String(msg.method))");
+    // the body is reached through the wrapper only, and the cancellation it is handed is the fixed negative reply
+    expect(codex.match(/handleServerRequestBody\(/g)).toHaveLength(1);
+    expect(firstLines('const handleServerRequest = async (msg: any, site = "codex.dispatch.direct"): Promise<unknown> => {', 3))
+      .toMatch(/^\s*const cancel = nativeRequestCanceller\(msg\);\s*try \{ await handleServerRequestBody\(msg, cancel\); \}\s*catch \(error\) \{ return onDispatchError\(error, site, msg, cancel\); \}$/);
+    const canceller = codex.slice(codex.indexOf("const nativeRequestCanceller = (msg: any): (() => Promise<boolean>) => {"));
+    expect(canceller.slice(0, canceller.indexOf("\n      };"))).toContain("...idleRefusal(String(msg.method))");
     // CLOSE-STOP-1014 puts the stop-end line first; stopWins is false on a refused turn, so the refusal still settles before a clean end
     // MAIN RULING INT-CONFLICT-DEFAULT 628bc2fabe / 95013190afb: retain the optional terminal provenance argument while checking refusal in the first four statements.
-    expect(firstLines('const settle = async (ok: boolean, stopReason: string | null, terminalSite?: "turn_completed" | "held_done"): Promise<void> => {', 4)).toMatch(/refusal\.refused/);
+    expect(firstLines('const settle = async (ok: boolean, stopReason: string | null, terminalSite?: "turn_completed" | "held_done"): Promise<void> => {', 5)).toMatch(/if \(turnOwner\.fenced\) \{ ok = false; stopReason = "memory-refused"; \}[\s\S]*refusal\.refused/);
+    // (G1a P1: a claimed refusal's own line, which can only end the turn refused, is the one statement added before it)
     expect(firstLines('case "item/started": {', 2)).toMatch(/refusal\.noteStarted\(\)/);
     // every card's finish turns a late allow into a deny before anything else
     const finishes = [...codex.matchAll(/const finish: AskFinish = \([^)]*\) => \{\n(.*)\n/g)];
@@ -96,9 +105,9 @@ describe("turn-refusal structure", () => {
   // Rule 68c: until the proof, an approval request is held and a clean end waits; neither is answered or accepted unproven
   it("holds approval requests and a clean end on a gated turn until the SessionStart proof", () => {
     const code = linesOf(read("codex.ts")).map(({ code }) => code).join("\n");
-    expect(code).toMatch(/if \(hookGate && !refusal\.hookLive\) void proveLiveness\(\)\.then\(\(\) => \{ if \(!abandoned\) handleServerRequest\(msg\); \}\);\s*else handleServerRequest\(msg\);/);
+    expect(code).toMatch(/if \(hookGate && !refusal\.hookLive\) void proveLiveness\(\)\.then\(\(\) => \{ if \(!abandoned\) return handleServerRequest\(msg, "codex\.dispatch\.gated"\); \}\);\s*else void handleServerRequest\(msg\);/);
     // every clean end waits for the proof; only the user's Stop (the process is killed: not a clean end of engine work) does not (F4 design 2a).
     // A Stop that comes in while the clean end waits wins (STOP1); otherwise an unproven hook ends it as the refusal, never clean.
-    expect(code).toMatch(/if \(ok && hookGate && !refusal\.hookLive && !\(stopRequested && stopReason === "cancelled"\)\) \{\s*const live = await gate\.cleanupStep\(entry, proveLiveness\(\)\);\s*if \(state\.settled\) return;\s*if \(stopWins\(stopReason\)\) \[ok, stopReason\] = stopEnd\(\);\s*else if \(!live\) return;\s*\}/);
+    expect(code).toMatch(/if \(ok && hookGate && !refusal\.hookLive && !\(stopRequested && stopReason === "cancelled"\)\) \{\s*const live = await gate\.cleanupStep\(entry, proveLiveness\(\)\);\s*if \(state\.settled\) return;\s*if \(turnOwner\.fenced\) return settle\(false, "memory-refused"\);\s*if \(stopWins\(stopReason\)\) \[ok, stopReason\] = stopEnd\(\);\s*else if \(!live\) return;\s*\}/);
   });
 });

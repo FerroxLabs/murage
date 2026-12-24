@@ -4,15 +4,15 @@
 // The Cloud home door. Wraps the app on a Cloud home (the server tells the page it is one with a murage-home-id meta tag):
 // a browser that holds this home's device key signs in with it; "/enter#t=" spends a one-time link made for that key; a browser
 // with no sign-in goes back to murage.ai, which mints a link for its key. No sign-in form exists, so there is nothing here to type a password into.
-import { useEffect, useState, type ReactNode } from "react";
-import { StorageBlocked, StorageRefused, bindOf, bounceUrl, doorCopy, enterWithTicket, ensureDevice, homeMeta, refreshSession, reportDoorProblem, ticketFromHash, type EnterResult, type StoredDevice } from "@/lib/cloud-door";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { StorageBlocked, StorageRefused, bindOf, bounceUrl, doorCopy, enterWithTicket, ensureDevice, homeMeta, onBackRestore, refreshRefusedIdle, refreshSession, reportDoorProblem, ticketFromHash, type EnterResult, type StoredDevice } from "@/lib/cloud-door";
 
 export type DoorState = { kind: "working"; text: string } | { kind: "app" } | { kind: "message"; text: string } | { kind: "openFromSite"; button: boolean }
   /** Another tab of this home holds the key store; "Try again" runs the door once more. */
   | { kind: "blocked" };
 
-const ENTER_TEXT: Record<Exclude<EnterResult, "signed-in">, string> = {
-  expired: doorCopy.expired, "too-many": doorCopy.tooManyBrowsers, "too-many-tries": doorCopy.tooManyTries, hold: doorCopy.computerConnected, failed: doorCopy.badLink,
+const ENTER_TEXT: Record<Exclude<EnterResult, "signed-in" | { readOnly: string }>, string> = {
+  expired: doorCopy.expired, "too-many": doorCopy.tooManyBrowsers, "too-many-tries": doorCopy.tooManyTries, hold: doorCopy.computerConnected, idle: doorCopy.idle, failed: doorCopy.badLink,
 };
 // A site origin the bounce would accept, judged without a key (the key's hash is only known after ensureDevice).
 const PLACEHOLDER_BIND = "0".repeat(64);
@@ -28,7 +28,9 @@ export interface DoorEnv {
   enterWithTicket(ticket: string): Promise<EnterResult>;
   ensureDevice(): Promise<Pick<StoredDevice, "deviceId" | "publicKey">>;
   bindOf(device: Pick<StoredDevice, "publicKey">): Promise<string>;
-  refreshSession(): Promise<boolean>;
+  refreshSession(): Promise<boolean | { readOnly: string }>;
+  /** True when the last refreshSession was refused as idle: the bounce then asks the site for the emailed code step. */
+  refreshRefusedIdle?(): boolean;
   report: typeof reportDoorProblem;
 }
 
@@ -65,7 +67,7 @@ async function runDoorSteps(env: DoorEnv): Promise<DoorState | null> {
         env.report("unexpected", error); result = "failed";
       }
       if (result === "signed-in") { env.replaceHistory("/"); return { kind: "app" }; }
-      return { kind: "message", text: ENTER_TEXT[result] };
+      return { kind: "message", text: typeof result === "object" ? result.readOnly : ENTER_TEXT[result] };
     }
     if (hadFragment) { env.report("no_ticket"); return { kind: "message", text: doorCopy.badLink }; }
     let device;
@@ -74,25 +76,37 @@ async function runDoorSteps(env: DoorEnv): Promise<DoorState | null> {
       if (storage) return storage;
       env.report("unexpected", error); return { kind: "message", text: doorCopy.badLink };
     }
-    if (device.deviceId && await refreshed()) return { kind: "app" };
+    if (device.deviceId) {
+      const signedIn = await refreshed();
+      if (signedIn === true) return { kind: "app" };
+      // A read-only home refuses every sign-in write in its own words; a link from the site would be refused the same way.
+      if (signedIn) return { kind: "message", text: signedIn.readOnly };
+    }
+    // Canonical (d) D1: an idle device never leaves on its own, even on /enter (a tab the browser restores on day 31): it shows
+    // the one button back, and the emailed-code page opens only from that press.
+    if (device.deviceId && env.refreshRefusedIdle?.() === true) return { kind: "openFromSite", button: bounceUrl(env.meta.siteOrigin, env.meta.homeId, PLACEHOLDER_BIND) !== null };
     const target = bounceUrl(env.meta.siteOrigin, env.meta.homeId, await env.bindOf(device));
     if (!target) { env.report("bounce"); return { kind: "openFromSite", button: false }; }
     env.bounce(target);
     return null;
   }
   // Any other path: never leave the origin on our own; a browser without a sign-in is offered the way back.
-  if (await refreshed()) return { kind: "app" };
+  const signedIn = await refreshed();
+  if (signedIn === true) return { kind: "app" };
+  if (signedIn) return { kind: "message", text: signedIn.readOnly };
   return { kind: "openFromSite", button: bounceUrl(env.meta.siteOrigin, env.meta.homeId, PLACEHOLDER_BIND) !== null };
 }
 
 /** The door's own screen (everything but the app). */
-export function CloudDoorView({ state, onGo, onRetry, slow = false }: { state: Exclude<DoorState, { kind: "app" }>; onGo(): void; onRetry?(): void; slow?: boolean }) {
+/** `going`: the Go press is being handled (the button is off, aria-busy, and says so); `goFailed`: it failed, one plain line under it. */
+export function CloudDoorView({ state, onGo, onRetry, slow = false, going = false, goFailed = false }: { state: Exclude<DoorState, { kind: "app" }>; onGo(): void; onRetry?(): void; slow?: boolean; going?: boolean; goFailed?: boolean }) {
   const text = state.kind === "openFromSite" ? doorCopy.openFromSite : state.kind === "blocked" ? doorCopy.tabOpen : state.text;
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col items-center justify-center gap-4 p-6 text-center text-ink" aria-live="polite" data-murage-door={state.kind === "openFromSite" ? "continue" : state.kind}>
       <p className="text-[15px]">{text}</p>
       {state.kind === "working" && slow ? <p className="text-[13px] text-ink-secondary">{doorCopy.stillOpening}</p> : null}
-      {state.kind === "openFromSite" && state.button ? <button type="button" className="rounded-md bg-control px-4 py-2 text-[14px] font-medium hover:bg-inset" onClick={onGo}>{doorCopy.goButton}</button> : null}
+      {state.kind === "openFromSite" && state.button ? <button type="button" className="rounded-md bg-control px-4 py-2 text-[14px] font-medium hover:bg-inset disabled:opacity-60" disabled={going} aria-busy={going || undefined} onClick={onGo}>{going ? doorCopy.goBusy : doorCopy.goButton}</button> : null}
+      {state.kind === "openFromSite" && state.button && goFailed && !going ? <p role="alert" className="text-[14px]">{doorCopy.goFailed}</p> : null}
       {state.kind === "blocked" ? <button type="button" className="rounded-md bg-control px-4 py-2 text-[14px] font-medium hover:bg-inset" onClick={onRetry}>{doorCopy.tryAgain}</button> : null}
     </main>
   );
@@ -113,11 +127,17 @@ export function useStillOpening(working: boolean, attempt: number): boolean {
   return slow;
 }
 
+/** After a Go press left for the site, how long the button stays at Opening... while this page is still here. A navigation the browser
+ *  cancelled (Stop, Esc, a 204 answer) leaves the page as it was; the button then comes back (homedoor1r Medium 1). */
+export const GO_REARM_MS = 10_000;
+
 export function CloudDoor({ children }: { children: ReactNode }) {
   const meta = homeMeta(document);
   const [state, setState] = useState<DoorState>({ kind: "working", text: doorCopy.opening });
   // Bumped by "Try again": the door runs once more from the start.
   const [attempt, setAttempt] = useState(0);
+  const pressing = useRef(false);
+  const [go, setGo] = useState<"idle" | "going" | "failed">("idle");
   useEffect(() => {
     // A stable mark that the bundle loaded and React mounted; the home's own render check keys on it.
     document.documentElement.dataset.murageMounted = "1";
@@ -127,7 +147,7 @@ export function CloudDoor({ children }: { children: ReactNode }) {
       meta, pathname: location.pathname, hash: location.hash,
       replaceHistory: (path) => history.replaceState(null, "", path),
       bounce: (url) => location.replace(url),
-      enterWithTicket, ensureDevice, bindOf, refreshSession, report: reportDoorProblem,
+      enterWithTicket, ensureDevice, bindOf, refreshSession, refreshRefusedIdle, report: reportDoorProblem,
     }).then(set, (error: unknown) => { reportDoorProblem("unexpected", error); set({ kind: "message", text: doorCopy.badLink }); });
     return () => { alive = false; };
   }, [attempt]);
@@ -138,17 +158,51 @@ export function CloudDoor({ children }: { children: ReactNode }) {
     return () => { clearInterval(timer); };
   }, []);
   const slow = useStillOpening(state.kind === "working", attempt);
+  // Set once location.assign ran for a Go press: the page is leaving for the site, or the browser cancelled that.
+  const leaving = useRef(false);
+  const rearm = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const release = () => {
+    if (rearm.current) clearTimeout(rearm.current);
+    rearm.current = null;
+    leaving.current = false;
+    pressing.current = false;
+    setGo("idle");
+  };
+  // Back from the site after a Go press restores this page from the back/forward cache as it was left ("Opening..."): the button is on again.
+  useEffect(() => onBackRestore(window, release), []);
+  // homedoor1r Medium 1: the owner comes back to this tab and the page is still here after the press left: the button is on again.
+  useEffect(() => {
+    const back = () => { if (leaving.current && document.visibilityState === "visible") release(); };
+    document.addEventListener("visibilitychange", back);
+    return () => { document.removeEventListener("visibilitychange", back); if (rearm.current) clearTimeout(rearm.current); };
+  }, []);
   if (state.kind === "app") return <>{children}</>;
+  // One Go press at a time, decided before React renders (a second press while the first works does nothing). It stays off once the
+  // page is leaving for the site (until Back restores the page, the tab is shown again, or GO_REARM_MS passes with the page still
+  // here); a failure turns it on again with one line.
   const goToSite = async () => {
+    if (pressing.current) return;
+    pressing.current = true;
+    setGo("going");
+    const failed = () => { release(); setGo("failed"); };
     try {
-      const target = bounceUrl(meta.siteOrigin, meta.homeId, await bindOf(await ensureDevice()));
-      if (target) location.assign(target); else reportDoorProblem("bounce");
+      const target = bounceUrl(meta.siteOrigin, meta.homeId, await bindOf(await ensureDevice()), refreshRefusedIdle() === true);
+      if (!target) { reportDoorProblem("bounce"); failed(); return; }
+      leaving.current = true;
+      rearm.current = setTimeout(release, GO_REARM_MS);
+      location.assign(target);
     } catch (error) {
+      failed();
       const storage = storageState(error);
       if (storage) return setState(storage);
       reportDoorProblem("unexpected", error);
     }
   };
-  const retry = () => { setState({ kind: "working", text: doorCopy.opening }); setAttempt(n => n + 1); };
-  return <CloudDoorView state={state} slow={slow} onGo={() => { void goToSite(); }} onRetry={retry} />;
+  const retry = () => {
+    if (pressing.current) return;
+    // homedoor1r Medium 2: a new pass of the door starts with no failed line from the press before it.
+    setGo("idle");
+    setState({ kind: "working", text: doorCopy.opening }); setAttempt(n => n + 1);
+  };
+  return <CloudDoorView state={state} slow={slow} onGo={() => { void goToSite(); }} onRetry={retry} going={go === "going"} goFailed={go === "failed"} />;
 }

@@ -6,9 +6,10 @@ import { localEngineSupport, localPickerModel } from "../../shared/local-models.
 import { PRICE_BANDS, modelPriceTier } from "../../shared/model-order.ts";
 export { PRICE_BANDS } from "../../shared/model-order.ts";
 import { resolveModelLabel } from "../../shared/model-label.ts";
+import { FLUX_SHIPPED_MODELS, FLUX_TIER_IDS, isRetiredFluxModel } from "../../shared/flux-models.ts";
 import { fillModelMetadata, fluxRoutePriceLabel, modelMetadataReady, modelMetadataUpdatedAt, providerHint } from "./model-metadata.ts";
 export interface PickerSelection { instanceId: string; model: string; connectionId?: string }
-export interface PickerEngine { instanceId: string; driverKind: string; displayName: string; enabled?: boolean; snapshot: {state: "available"|"unavailable"; authenticated?: boolean}; models: {default:string;options:Array<{id:string;label:string;custom?:boolean;provider?:string;pricing?:ProviderModel["pricing"];localServer?:string;localTools?:"pass"|"partial"|"failed"}>} }
+export interface PickerEngine { instanceId: string; driverKind: string; displayName: string; enabled?: boolean; snapshot: {state: "available"|"unavailable"; authenticated?: boolean}; models: {default:string;options:Array<{id:string;label:string;custom?:boolean;provider?:string;contextWindow?:number;pricing?:ProviderModel["pricing"];localServer?:string;localTools?:"pass"|"partial"|"failed"}>} }
 export interface PickerModel { older?: boolean; key: string; selection: PickerSelection; label: string; group: string; provider: string; contextWindow?: number; pricing?: ProviderModel["pricing"]; stale?: boolean;
   /** What this model can do, from the provider's own catalog where it says,
    *  and otherwise from the bundled models.dev snapshot (src/lib/model-metadata.ts).
@@ -130,8 +131,7 @@ export function pickerModels(instance: PickerEngine, connections: readonly Publi
       if(/(?:^|[\/_-])(image|video|audio|embedding|whisper|tts)(?:$|[\/_-])|dall-e|veo-/i.test(option.id))continue;
       if(instance.snapshot.authenticated===false&&!option.custom)continue;
       const selection={instanceId:instance.instanceId,model:option.id};
-      const metadata=option as typeof option&{contextWindow?:number};
-      const row:PickerModel={key:pickerKey(selection),selection,...(option.id===instance.models.default?{recommended:true}:{}),label:resolveModelLabel(option.id,{catalogLabel:option.label}),group:option.localServer?LOCAL_MODELS_GROUP:option.custom?CUSTOM_MODELS_GROUP:"Engine models",provider:option.provider??option.localServer??instance.displayName,contextWindow:metadata.contextWindow,...(!option.localServer&&option.pricing?{pricing:option.pricing}:{}),...(option.localServer?{localServer:option.localServer}:{}),...(option.localTools?{localTools:option.localTools}:{}),...(option.localServer&&localEngineSupport(instance.driverKind)==="any-model"?{anyModel:true as const}:{})};
+      const row:PickerModel={key:pickerKey(selection),selection,...(option.id===instance.models.default?{recommended:true}:{}),label:resolveModelLabel(option.id,{catalogLabel:option.label}),group:option.localServer?LOCAL_MODELS_GROUP:option.custom?CUSTOM_MODELS_GROUP:"Engine models",provider:option.provider??option.localServer??instance.displayName,contextWindow:option.contextWindow,...(!option.localServer&&option.pricing?{pricing:option.pricing}:{}),...(option.localServer?{localServer:option.localServer}:{}),...(option.localTools?{localTools:option.localTools}:{}),...(option.localServer&&localEngineSupport(instance.driverKind)==="any-model"?{anyModel:true as const}:{})};
       // A local model runs on this computer and costs nothing per token, so a
       // cloud price would be a lie about the user's own hardware — local rows
       // are left exactly as their server described them.
@@ -140,12 +140,24 @@ export function pickerModels(instance: PickerEngine, connections: readonly Publi
   }
   if(installed||["grok","openai-compat"].includes(instance.driverKind))for(const connection of connections){
     if(!connection.enabled||!connection.configured||!providerEngineProtocol(instance.driverKind,connection.preset,connection.protocol))continue;
+    // H145: a Flux connection always offers every tier and every pin Murage ships (shared/flux-models.ts), in that order, whatever
+    // its fetched list says (failed, partial, stale or a free plan's two). Flux judges a pick itself; its list only adds rows,
+    // and never a pin Flux is retiring.
+    const shipped=connection.preset==="flux"?FLUX_SHIPPED_MODELS:[];
+    const listed=new Map(connection.catalog.models.map(model=>[model.id,model]));
+    const models=shipped.map(id=>({id,model:listed.get(id),fallback:FLUX_TIER_IDS.includes(id)?instance.models.options.find(option=>option.id===id&&!option.localServer&&!option.custom):undefined}));
     for(const model of connection.catalog.models){
+      if(shipped.includes(model.id)||isRetiredFluxModel(model.id))continue;
       if(!model.enabled||!model.chatEligible||model.capabilities.chat!==true||!model.outputModalities.some(m=>m==="text"||m==="chat"))continue;
-      const selection={instanceId:instance.instanceId,connectionId:connection.id,model:model.id};
-      const row:PickerModel={key:pickerKey(selection),selection,label:resolveModelLabel(model.id,{catalogLabel:model.label}),group:connection.label,provider:connection.preset,contextWindow:model.contextWindow,...(model.pricing?{pricing:model.pricing}:{}),stale:connection.catalog.stale,
-        ...(model.capabilities.vision===undefined&&model.capabilities.tools===undefined&&model.capabilities.reasoning===undefined?{}:{capabilities:{...(model.capabilities.vision===undefined?{}:{vision:model.capabilities.vision}),...(model.capabilities.tools===undefined?{}:{tools:model.capabilities.tools}),...(model.capabilities.reasoning===undefined?{}:{reasoning:model.capabilities.reasoning})}})};
-      rows.push(fillModelMetadata(row,model.id,providerHint(connection.preset,undefined)));
+      models.push({id:model.id,model,fallback:undefined});
+    }
+    for(const {id,model,fallback} of models){
+      const selection={instanceId:instance.instanceId,connectionId:connection.id,model:id};
+      const {vision,tools,reasoning}=model?.capabilities??{};
+      const row:PickerModel={key:pickerKey(selection),selection,label:resolveModelLabel(id,{catalogLabel:model?.label??fallback?.label??id}),group:connection.label,provider:connection.preset,
+        contextWindow:model?.contextWindow??fallback?.contextWindow,...(model?.pricing?{pricing:model.pricing}:{}),...(model?{stale:connection.catalog.stale}:{}),
+        ...(vision===undefined&&tools===undefined&&reasoning===undefined?{}:{capabilities:{...(vision===undefined?{}:{vision}),...(tools===undefined?{}:{tools}),...(reasoning===undefined?{}:{reasoning})}})};
+      rows.push(fillModelMetadata(row,id,providerHint(connection.preset,undefined)));
     }
   }
   return rows;
@@ -161,6 +173,8 @@ export function unavailableSelectionLabel(model: string): string {
   // which rendered as "Unavailable engine · " — a dangling separator that told
   // a brand-new user nothing except that something was broken.
   if (!model.trim()) return NO_MODEL_CHOSEN;
+  // A saved pin Flux is retiring is no longer a row, but it keeps the name its row had.
+  if (isRetiredFluxModel(model)) return fillModelMetadata({ label: resolveModelLabel(model) }, model, "flux").label;
   const local = localPickerModel(model);
   return local ? `${local.model} · local server unavailable` : model;
 }

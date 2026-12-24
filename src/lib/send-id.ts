@@ -15,3 +15,13 @@ export function newSendId(): string {
   const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
+
+/**
+ * One send id per failed room row, for good: every press posts the same id, and the server's send key
+ * (server/send-idempotency.ts: 16 to 80 of A-Z a-z 0-9 _ -) drops a second one. Once the room shows that retry the row offers
+ * no button any more, so a used id is never pressed again.
+ * shortcut: an id longer than 80 once prefixed is cut, so two such rows would share a key; message ids are far shorter.
+ */
+export function roomRetrySendId(failedMessageId: string): string {
+  return `retry-${failedMessageId}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80).padEnd(16, "_");
+}

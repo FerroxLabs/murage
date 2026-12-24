@@ -30,9 +30,11 @@ export function McpEnableCard({ botId, threadId, message }: { botId: string; thr
   const [localError, setLocalError] = useState<string | null>(null);
   if (!card) return null;
   const closed = Boolean(message.card?.dismissed);
-  if (closed && !card.error) return null;
+  // a Turn on card an edit closed keeps why in held (its approval record settled it), an older one in error
+  const reason = card.error ?? message.card?.held;
+  if (closed && !reason) return null;
   const enabled = card.enabled === true;
-  const error = localError ?? card.error;
+  const error = localError ?? reason;
   const detail = card.kind === "remote" ? `${card.url ?? ""} (${card.transport ?? "http"})` : [card.command ?? "", ...(card.args ?? [])].join(" ");
 
   const run = async (action: "enable" | "dismiss") => {

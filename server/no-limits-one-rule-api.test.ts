@@ -91,7 +91,7 @@ it.each(['claude','codex','fuigo','flux','gemini'])('%s live field-report comman
   await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
   await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
   for(const variant of ['ssh','cd','compound','tainted-compound','wipe']) {
-    const stream=await openSse(fixture.info.url+'/api/events');
+    const stream=await openSse(fixture.info.url+'/api/events', headers);
     try {
       await stream.until(frame=>frame.kind==='hello');
       await api('POST',`/api/bots/${bot.id}/messages`,{text:engine+' '+variant+'-fixture',threadId:bot.threadId});
@@ -112,7 +112,7 @@ it.each(['claude','codex','fuigo','flux','gemini'])('%s live field-report comman
 it.each(['claude','codex','fuigo','flux','gemini'])('%s level change applies to the next call of the same live turn',async engine=>{
  const {bot}=await api('POST','/api/bots',{name:'Live '+engine,modelSelection:{instanceId:'r13',model:'late-1'}});
  await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
- const stream=await openSse(fixture.info.url+'/api/events');
+ const stream=await openSse(fixture.info.url+'/api/events', headers);
  try {
   await stream.until(frame=>frame.kind==='hello');
   await api('POST',`/api/bots/${bot.id}/messages`,{text:engine+' switch-live',threadId:bot.threadId});

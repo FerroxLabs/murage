@@ -19,9 +19,14 @@ describe("a share card whose row is gone", () => {
   beforeEach(() => { api.mockReset(); });
 
   it("a 404 marks the card gone, and a gone card shows the existing closed line", async () => {
-    api.mockImplementation(async () => { throw Object.assign(new Error("no such share request"), { status: 404 }); });
+    api.mockImplementation(async () => { throw Object.assign(new Error("no such share request"), { status: 404, body: { error: "no such share request" } }); });
     expect(await loadRoomShare("s1")).toEqual({ share: null, gone: true });
     expect(html(null, true)).toContain(t("roomShare.closed"));
+  });
+
+  it("SWEEP-1210 SC01: a door's 404 for a route it does not forward is not a closed request", async () => {
+    api.mockImplementation(async () => { throw Object.assign(new Error("no route: GET /api/room-shares/s1"), { status: 404, body: { error: "no route: GET /api/room-shares/s1" } }); });
+    expect(await loadRoomShare("s1")).toEqual({ share: null, gone: false });
   });
 
   it("any other failure keeps today's behaviour: no card, no closed line", async () => {

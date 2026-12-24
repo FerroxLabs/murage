@@ -7,7 +7,7 @@ import type { MemoryBundle } from "../../shared/memory.ts";
 import { accessIncludesRoom, assertMemoryAccess, inMemoryAccessPass, lineageReaderAudience, revalidateMemoryAccess, memoryAccessIsOwnerAudience, memoryAccessNotOwnerAudience, type MemoryAccess } from "./policy.ts";
 import { assertMemoryBundle, hydrateDisclosedMemoryRecord } from "./bundle.ts";
 import { authorityStamp } from "./authority-epoch.ts";
-import { integrityUntrusted, isLineageLimit, LineageAllowance, contentRevoked, messageCopy, forgottenMessageSources, recordSessionRoots, replayExclusions, type Disclosure, type ReplayAudience, type ReplayMessage } from "./replay-lineage.ts";
+import { integrityUntrusted, isLineageLimit, LineageAllowance, contentRevoked, messageCopy, messageOwnerMasked, storedReplaySource, forgottenMessageSources, recordSessionRoots, replayExclusions, type Disclosure, type ReplayAudience, type ReplayMessage } from "./replay-lineage.ts";
 import { isWorkspaceOwner, threadHumanPrincipal } from "../human-principals.ts";
 import { denyGeneration, denyLookup, carriedRevision, denyReadMeter, lineageLive, reimportCarry, reimportCarryKey, reimportedReceiptVerdict, sessionLookup, type ReimportCarry } from "./deny-read.ts";
 import { totalChanges } from "./revoke-marker.ts";
@@ -79,7 +79,9 @@ export type Seen = { records: Set<string>; sources: Set<string>; added?: string[
 
 /** Why a receipt no longer holds, as ids and states only (no content), or
  * null when it still holds. Each branch is the same test revoked() made. */
-export function revokedReason(allowance: LineageAllowance, row: Disclosure, access: MemoryAccess, seen?: Seen): string | null {
+/** ownerTurn: the owner's own direct turn (session-proof.ts reader OWNER_TURN_READER) re-reads each cited record by the view its recall used,
+ * the durable deny rows; every other caller reads strict, with the pending windows. */
+export function revokedReason(allowance: LineageAllowance, row: Disclosure, access: MemoryAccess, seen?: Seen, ownerTurn = false): string | null {
   if (row.state === "revoked") return "receipt-already-revoked";
   if (row.policy_revision !== access.policyRevision) return "policy-revision";
   if (row.deletion_epoch !== access.deletionEpoch) return "deletion-epoch";
@@ -124,14 +126,15 @@ export function revokedReason(allowance: LineageAllowance, row: Disclosure, acce
       // a carried chunk is read as its newest version (the active replacement with the same words): access, marks and tombstones of now
       step = `record ${key}`; allowance.spendNodes(String(row.thread_id), 1);
       const version = carry?.records.get(reimportCarryKey(record.id,record.version))??record.version;
-      try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance}); seen?.records.add(key); seen?.added?.push(key); }
+      try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,ownerTurn}); seen?.records.add(key); seen?.added?.push(key); }
       catch (error) {
         // 1.0.23 fencebundle: a checkpoint the whole read refuses is read by lines, as the bundle read it: a receipt that never showed a
         // line left out since still stands; one that showed it keeps the whole read's refusal (that session saw the words). Not cached in
         // `seen`: the next receipt citing the record is judged against its own sources.
         if (isLineageLimit(error)) throw error;
         const lines: CheckpointLines = { disclosed: new Set(sources.map(source => String(source.id))) };
-        try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,checkpointLines:lines}); } catch { throw error; }
+        try { hydrateDisclosedMemoryRecord(record.id,version,access,{allowance,checkpointLines:lines,ownerTurn}); }
+        catch (inner) { throw isLineageLimit(inner) ? inner : error; }
         if (!lines.omitted) throw error;
       }
     }
@@ -493,12 +496,15 @@ export function readerWithheldMessage(access: MemoryAccess): ((threadId: string,
     const now = readerRuleStamp();
     if (now === undefined || now !== stamp) { access = revalidateMemoryAccess(access); verdicts.clear(); stamp = now; reader = undefined; }
     const key = `${threadId}\u0000${messageId}`;
+    // q1026-ownerholdfix (MAIN 2026-12-16 19:22Z, :33390): an owner-masked reply keeps the owner's words; no record resting on it (a thread
+    // checkpoint's working notes quote it, consolidate.ts) reaches a reader whose audience is not the owner, in any thread
+    if (messageOwnerMasked(threadId, messageId)) return true;
     if (threadId === access.threadId) {
       let known = verdicts.get(key);
       if (known === undefined) {
-        const copy = messageCopy(threadId, messageId);
+        const { role, copy } = storedReplaySource(threadId, messageId);
         const checking = new Set<string>();
-        known = filterMemoryReplay(allowance, threadId, [{ id: messageId, ...(copy ? { copyOf: copy } : {}) }], access, { persist: false, failClosed: true, checking }).length === 0;
+        known = filterMemoryReplay(allowance, threadId, [{ id: messageId, role, ...(copy ? { copyOf: copy } : {}) }], access, { persist: false, failClosed: true, checking }).length === 0;
         // a reply left out only because the allowance ran out is not remembered as withheld: the next check, with room, may prove it
         if (checking.has(messageId)) { if (verdict) verdict.checking = true; }
         else if (now !== undefined) verdicts.set(key, known);

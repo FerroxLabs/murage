@@ -89,6 +89,12 @@ function failed(isolated = false) {
   const replace = (old: typeof receipt, sendId: string) => f.attempts.create({ ownerId: old.ownerId, botId: old.botId, threadId: old.threadId, fingerprint: old.fingerprint, isolated: old.isolated, queueOnly: old.queueOnly, sendId, queueId: "new-queue" });
   return { ...f, receipt, request, replace };
 }
+function failedAdmitted() {
+  const f = durable(); const row = f.sends.accept(input).row;
+  const [binding] = f.sends.bindBatch([row.seq], "generation", "provider");
+  f.sends.settle(row.seq, "failed", "line");
+  return { ...f, receipt: f.attempts.byId(binding!.attemptId)!, generation: binding!.generation };
+}
 it("F7-ACTION / F7-ML1-GROUP-RESEND: one press returns exactly one replacement", () => {
   const f = failed(true);
   const first = resendAttempt(f.attempts, f.receipt, f.request, f.replace);
@@ -152,22 +158,26 @@ it("F7-REBUILD / F7-STOP-GAP: sealed old callbacks never settle or write the rep
   expect(() => f.attempts.releaseWrite(stopped, f.attempts.byId(first.attemptId)!.revision, 1)).toThrow("stale_action");
 });
 it.each(["F7-ML2-GIVEBACK-LINE", "F7-ML2-LINE-THROWS", "F7-ML2-NO-DUPLICATE"])("%s: owed explanation is committed once before release", name => {
-  const f = failed(); const key = f.sends.bindingFor(f.sends.bySendId("thread", "send")!)!;
+  const f = failedAdmitted();
   f.db.exec("CREATE TABLE explanations(attempt_id TEXT PRIMARY KEY, revision INTEGER)");
   if (name === "F7-ML2-NO-DUPLICATE") f.db.prepare("INSERT INTO explanations VALUES (?,?)").run(f.receipt.attemptId, f.receipt.revision);
-  let throws = name === "F7-ML2-LINE-THROWS"; let releases = 0;
+  const explanationCount = f.db.prepare("SELECT count(*) AS n FROM explanations");
+  let throws = name === "F7-ML2-LINE-THROWS";
+  const atRelease: unknown[] = [];
   const run = (effect: { kind: string }) => {
     if (effect.kind === "publication") {
       if (throws) { throws = false; throw new Error("disk full"); }
       f.db.prepare("INSERT OR IGNORE INTO explanations VALUES (?,?)").run(f.receipt.attemptId, f.receipt.revision);
     }
-    if (effect.kind === "release") releases++;
+    if (effect.kind === "release") atRelease.push(explanationCount.get());
   };
-  f.attempts.flushEffects("thread", key.generation, run);
+  f.attempts.flushEffects("thread", f.generation, run);
   expect(f.attempts.byId(f.receipt.attemptId)?.phase).toBe("terminal");
-  f.attempts.flushEffects("thread", key.generation, run);
-  f.attempts.flushEffects("thread", key.generation, run);
-  expect(f.db.prepare("SELECT count(*) AS n FROM explanations").get()).toEqual({ n: 1 }); expect(releases).toBe(1);
+  if (name === "F7-ML2-LINE-THROWS") expect(atRelease).toEqual([]);
+  f.attempts.flushEffects("thread", f.generation, run);
+  f.attempts.flushEffects("thread", f.generation, run);
+  expect(explanationCount.get()).toEqual({ n: 1 });
+  expect(atRelease).toEqual([{ n: 1 }]);
 });
 
 import { createAttemptTerminalizer, startAdmittedTurn } from "./admitted-turn.ts";
@@ -223,10 +233,9 @@ it("F7-ACTION: uncertain sends need closure and confirmation; dismissed targets 
 });
 
 it("F7-STOP-GAP: sibling queue stays held until committed release effects finish", () => {
-  const f = failed(); const sibling = f.sends.accept({ ...input, sendId: "sibling", status: "queued" }).row;
+  const f = failedAdmitted(); const sibling = f.sends.accept({ ...input, sendId: "sibling", status: "queued" }).row;
   expect(f.sends.drainable("thread", "bot")).toEqual([]);
-  const binding = f.sends.bindingFor(f.sends.bySendId("thread", "send")!)!;
-  f.attempts.flushEffects("thread", binding.generation, () => {});
+  f.attempts.flushEffects("thread", f.generation, () => {});
   expect(f.sends.drainable("thread", "bot").map(row => row.seq)).toEqual([sibling.seq]);
 });
 

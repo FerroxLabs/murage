@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createBotPatchQueue, type BotUpdatePatch } from "./bot-patch-queue";
 import type { Bot, BotAnnouncement } from "./store";
+import { fileDisplayOf } from "../../shared/file-display";
 
 const bot = (overrides: Partial<Bot> = {}): Bot => ({
   id: "bot-1",
@@ -43,7 +44,7 @@ describe("bot patch queue", () => {
     const queue = createBotPatchQueue({
       send: async (_botId, patch) => {
         sent.push(patch);
-        return bot({ ...patch, computer: patch.computer ?? undefined });
+        return bot({ ...patch, computer: patch.computer ?? undefined, fileDisplay: fileDisplayOf(patch.fileDisplay) });
       },
       reconcile: async () => bot(),
       onAuthoritative: authoritative,
@@ -367,7 +368,7 @@ describe("bot patch queue", () => {
       const gate = deferredBot();
       const queue = createBotPatchQueue({
         failFast: true,
-        send: async (_botId, patch) => { sent.push(patch); if (!homeUp) return gate.promise; return bot({ ...patch, computer: patch.computer ?? undefined }); },
+        send: async (_botId, patch) => { sent.push(patch); if (!homeUp) return gate.promise; return bot({ ...patch, computer: patch.computer ?? undefined, fileDisplay: fileDisplayOf(patch.fileDisplay) }); },
         reconcile: async () => bot(),
         onAuthoritative: vi.fn(),
         onError: (_error, rejected) => errors.push(rejected),
@@ -386,7 +387,7 @@ describe("bot patch queue", () => {
     });
 
     it("off (the desktop default) keeps the debounce", async () => {
-      const send = vi.fn(async (_id: string, patch: BotUpdatePatch) => bot({ ...patch, computer: patch.computer ?? undefined }));
+      const send = vi.fn(async (_id: string, patch: BotUpdatePatch) => bot({ ...patch, computer: patch.computer ?? undefined, fileDisplay: fileDisplayOf(patch.fileDisplay) }));
       const queue = createBotPatchQueue({ send, reconcile: async () => bot(), onAuthoritative: vi.fn(), onError: vi.fn() });
       queue.enqueue("bot-1", { name: "A" }, bot());
       await vi.advanceTimersByTimeAsync(100);

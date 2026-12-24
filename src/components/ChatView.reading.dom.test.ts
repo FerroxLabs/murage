@@ -4,23 +4,36 @@
 import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
-import { initialState, type AppState, type Bot } from "../state/store";
+import { api, initialState, reducer, type AppState, type Bot, type Group, type Message } from "../state/store";
 import { redactSecretsInText } from "../../server/redact";
 import { ChatView } from "./ChatView";
+import { GroupView } from "./GroupView";
+import { SearchResults } from "./SearchResults";
+import { searchRowRendered } from "../../server/search-rendered";
+import { chatsGenHello, chatsGenUnproven } from "../lib/chats-gen";
+import { sidebarBotPreview, sidebarGroupPreview } from "./Sidebar";
+import { timelineEvents } from "../lib/taskTimeline";
+import { loadKnownModels } from "../../shared/catalog-model-label";
+import { FOLDER_TRUST_STORED_NO_NAME, folderTrustChosenName, folderTrustDisplayName, folderTrustLateName, folderTrustLevelHeldName, folderTrustPassedName, folderTrustProcessName, folderTrustWithheldName } from "../../shared/folder-trust";
+import { sidebarLineOf } from "../../shared/sidebar-line";
 
-const fixture = vi.hoisted(() => ({ state: {} as AppState, dispatch: vi.fn() }));
+const fixture = vi.hoisted(() => ({
+  state: {} as AppState, dispatch: vi.fn(),
+  api: vi.fn(async (_path: string, _init?: RequestInit) => ({ connections: [], outcomes: [], items: [] })),
+}));
 vi.mock("@/state/store", async original => ({
   ...await original<typeof import("../state/store")>(),
   useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }),
   useStoreActions: () => ({ dispatch: fixture.dispatch }),
   useStoreSelector: (select: (state: AppState) => unknown) => select(fixture.state),
   useStoreSnapshot: () => () => fixture.state,
-  api: vi.fn(async () => ({ connections: [], outcomes: [], items: [] })),
+  api: fixture.api,
 }));
+vi.mock("@/lib/use-surface", async original => ({ ...await original<typeof import("../lib/use-surface")>(), useDesktopSurface: () => true }));
 vi.mock("./Composer", () => ({ Composer: () => null }));
 vi.mock("./ChatHeader", () => ({ ChatHeader: () => null }));
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities: {}, ready: true }) }));
-vi.mock("./CallControls", () => ({ CallBarStrip: () => null, CallOverlaySlot: () => null, CallOverlay: () => null, CallButton: () => null, CallStatus: () => null }));
+vi.mock("./CallControls", () => ({ CallBarStrip: () => null, CallOverlaySlot: () => null, CallOverlay: () => null, CallButton: () => null, CallStatus: () => null, GroupCallButton: () => null }));
 let restore: () => void;
 beforeAll(() => {
   restore = installDOMHarness();
@@ -35,52 +48,230 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { headers: { "Content-Type": "application/json" } })));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
-it.each([false, true])("opens masked source in the real chat at phone width %s", async narrow => {
-  window.matchMedia = vi.fn().mockImplementation((media: string) => ({ matches: narrow, media, addEventListener() {}, removeEventListener() {} }));
-  const hidden = ["neutral", "fixture", "private", "value"].join("_");
-  const text = redactSecretsInText(`| Name | Count |\n| Apples | 2 |\n\napi_key=${hidden}`);
-  expect(text).not.toContain(hidden);
-  const bot: Bot = {
-    id: "reading-bot", name: "Fixture", threadId: "reading-thread", color: "blue",
-    title: "Fixture", description: "", notifications: false, unread: false, activity: "idle", busy: false, tasks: [],
-    modelSelection: { instanceId: "fixture", model: "fixture" },
-    messages: [{ id: "answer", at: 1, role: "bot", kind: "text", text }],
-  };
-  fixture.state = { ...initialState, bots: [bot] };
-  const { container } = mount(h(ChatView, { bot }));
-  await settle();
-  expect(container.querySelector("table")).not.toBeNull();
-  expect(container.textContent).not.toContain(hidden);
-  const toggle = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Markdown text");
-  expect(toggle).toBeDefined();
-  act(() => toggle!.click());
-  expect(container.querySelector("pre")?.textContent).toBe(text);
-  expect(container.textContent).not.toContain(hidden);
-  act(() => toggle!.click());
-  expect(container.querySelector("table")).not.toBeNull();
-  expect(bot.messages[0]!.text).toBe(text);
-  expect(fixture.dispatch).not.toHaveBeenCalled();
+const botWith = (text: string): Bot => ({
+  id: "reading-bot", name: "Fixture", threadId: "reading-thread", color: "blue",
+  title: "Fixture", description: "", notifications: false, unread: false, activity: "idle", busy: false, tasks: [],
+  modelSelection: { instanceId: "fixture", model: "fixture" },
+  messages: [{ id: "answer", at: 1, role: "bot", kind: "text", text }],
 });
-it("toggles masked prose independently of table repair", async () => {
+
+it("hides only the process folder notice across two turns in a picked folder, including timelines and previews", async () => {
+  const bot = botWith("An answer");
+  bot.cwd = "/fixture";
+  const names = [
+    folderTrustWithheldName(["AGENTS.md"]), folderTrustLevelHeldName(["AGENTS.md"]),
+    folderTrustLateName(["AGENTS.md"]), folderTrustChosenName(["AGENTS.md"]),
+    folderTrustPassedName("/fixture"), FOLDER_TRUST_STORED_NO_NAME, folderTrustProcessName(),
+  ];
+  const notices = names.map((name, i): Message => ({
+    id: `notice-${i}`, at: 2 + i, role: "bot", kind: "activity", tool: { name, ok: true },
+    from: { botId: bot.id, name: bot.name, color: bot.color },
+  }));
+  const firstProcess = notices.at(-1)!;
+  const secondProcess = { ...firstProcess, id: "second-process", at: firstProcess.at + 2, turnId: "second-turn" };
+  const rows: Message[] = [
+    { id: "first-request", at: 1, role: "user", kind: "text", text: "Read the folder", turnId: "first-turn" },
+    ...notices.map(notice => ({ ...notice, turnId: "first-turn" })),
+    { id: "second-request", at: firstProcess.at + 1, role: "user", kind: "text", text: "Read it again", turnId: "second-turn" },
+    secondProcess,
+  ];
+  const messages = rows.map((row, i) => ({ ...row, parentId: rows[i - 1]?.id ?? null }));
+  bot.messages = messages.slice(0, -1);
+  bot.sidebarLine = sidebarLineOf(messages.at(-2)!);
+  bot.activeLeafId = messages.at(-2)!.id;
+  const group: Group = {
+    id: "fixture-room", threadId: "fixture-room-thread", name: "Fixture Room", memberIds: [bot.id],
+    defaultResponder: { kind: "mentions" },
+    bulletin: "", unread: false, createdAt: 1, cwd: bot.cwd, messages: bot.messages, sidebarLine: bot.sidebarLine,
+  };
+  const action = { type: "messageAdded" as const, threadId: bot.threadId, message: messages.at(-1)! };
+  fixture.state = reducer(
+    reducer({ ...initialState, bots: [bot], groups: [group] }, action),
+    { ...action, threadId: group.threadId },
+  );
+  const chat = mount(h(ChatView, { bot: fixture.state.bots[0]! }));
+  const room = mount(h(GroupView, { group: fixture.state.groups[0]! }));
+  await settle();
+  for (const { container } of [chat, room]) {
+    expect(container.textContent).toContain("Read the folder");
+    expect(container.textContent).toContain("Read it again");
+    expect.soft([...container.querySelectorAll("[data-folder-trust]")].map(node => node.getAttribute("data-folder-trust")))
+      .toEqual(["withheld", "level", "late", "chosen", "passed", "storedNo"]);
+    expect.soft(container.textContent).not.toContain("Folder settings allowed for this turn");
+    expect.soft(container.textContent).not.toContain(folderTrustProcessName());
+  }
+  expect.soft(timelineEvents(messages).map(event => event.id)).toEqual(["first-request", ...notices.slice(0, -1).map(notice => notice.id), "second-request"]);
+  expect.soft(sidebarBotPreview(fixture.state.bots[0]!)).toBe("Read it again");
+  expect.soft(sidebarGroupPreview(fixture.state.groups[0]!, [bot])).toBe("You: Read it again");
+  expect(folderTrustDisplayName(folderTrustProcessName())).toBe("Folder settings allowed for this turn. This does not save a trust decision.");
+});
+
+it("H109 / MC63 allowlist: a hover drawn before the model list arrives says Custom model, and names the listed model once it does", async () => {
+  const bot = botWith("Answer");
+  bot.messages[0]!.engine = { instanceId: "fuigo", driverKind: "fuigoAgent", model: "murage_selected", connectionId: "shared", capabilityHash: "h", asked: { model: "claude-opus-5" } };
+  fixture.state = { ...initialState, bots: [bot] };
+  const { container } = mount(h(ChatView, { bot }));
+  const title = () => container.querySelector("[data-mid=answer] .contents[title]")?.getAttribute("title");
+  expect.soft(title()).toBe("fuigo, asked for Custom model");
+  await act(async () => { await loadKnownModels(); });
+  await settle();
+  expect(title()).toBe("fuigo, asked for Claude Opus 5");
+});
+
+it.each([
+  ["table", "| Name | Count |\n| Apples | 2 |\n", "table"],
+  ["emphasis", "**Safe** reply with `code`\n", "strong"],
+])("renders a %s reply formatted with no stray Markdown text label", async (_name, text, selector) => {
   const hidden = ["neutral", "fixture", "private", "value"].join("_");
-  const text = redactSecretsInText(`**Safe**\r\napi_key=${hidden}\n`);
-  const bot: Bot = {
-    id: "reading-bot", name: "Fixture", threadId: "reading-thread", color: "blue",
-    title: "Fixture", description: "", notifications: false, unread: false, activity: "idle", busy: false, tasks: [],
-    modelSelection: { instanceId: "fixture", model: "fixture" },
-    messages: [{ id: "answer", at: 1, role: "bot", kind: "text", text }],
+  const bot = botWith(redactSecretsInText(`${text}\napi_key=${hidden}`));
+  fixture.state = { ...initialState, bots: [bot] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  expect(container.querySelector(selector)).not.toBeNull();
+  expect(container.textContent).not.toContain(hidden);
+  expect(container.textContent).not.toContain("Markdown text");
+  expect(Array.from(container.querySelectorAll("button")).filter(button => button.textContent === "Markdown text")).toHaveLength(0);
+  expect(container.querySelector("pre")).toBeNull();
+});
+
+it.each([["Turn on", "turn-on"], ["Not now", "not-now"]] as const)("H68d %s on the Chief offer sends only that action", async (label, choice) => {
+  const bot = botWith("Keep an eye on my day");
+  bot.messages[0].id = "day-watch-upgrade-offer";
+  bot.messages[0].card = {
+    title: "Keep an eye on my day", options: ["Turn on", "Not now"], subtitle: "",
   };
   fixture.state = { ...initialState, bots: [bot] };
   const { container } = mount(h(ChatView, { bot }));
   await settle();
-  expect(container.querySelector("strong")?.textContent).toBe("Safe");
-  const toggle = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Markdown text");
-  expect(toggle).toBeDefined();
-  act(() => toggle!.click());
-  expect(container.querySelector("pre")?.textContent).toBe(text);
-  expect(container.textContent).not.toContain(hidden);
-  act(() => toggle!.click());
-  expect(container.querySelector("strong")?.textContent).toBe("Safe");
-  expect(bot.messages[0]!.text).toBe(text);
-  expect(fixture.dispatch).not.toHaveBeenCalled();
+  const button = [...container.querySelectorAll("button")].find(candidate => candidate.textContent === label);
+  await act(async () => { button?.click(); });
+  const calls = fixture.api.mock.calls.filter(([path]) => path === "/api/routines/day-watch");
+  expect(calls.map(([_path, init]) => ({ method: init?.method, body: JSON.parse(String(init?.body)) }))).toEqual([
+    { method: "POST", body: { threadId: bot.threadId, choice } },
+  ]);
+  expect([...container.querySelectorAll("button")].filter(candidate => ["Turn on", "Not now"].includes(candidate.textContent ?? ""))).toHaveLength(0);
+});
+
+it("H109 / MC63 allowlist: the hover names only a listed model, never a Connection, and asks the server for no Connection name", async () => {
+  const hidden = ["neutral", "fixture", "private", "value"].join("_");
+  const bot = botWith("Answer");
+  bot.messages = [
+    { id: "listed", at: 1, role: "bot", kind: "text", text: "one", engine: { instanceId: "fuigo", driverKind: "fuigoAgent", model: "murage_selected", connectionId: "shared", capabilityHash: "h", asked: { model: "claude-opus-5" } } },
+    { id: "private", at: 2, role: "bot", kind: "text", text: "two", engine: { instanceId: "fuigo", driverKind: "fuigoAgent", model: "murage_selected", connectionId: "shared", capabilityHash: "h", asked: { model: `claude-${hidden}` } } },
+    { id: "custom", at: 3, role: "bot", kind: "text", text: "three", engine: { instanceId: "fuigo", driverKind: "openaiChat", model: `Team ${hidden}`, capabilityHash: "h" } },
+    { id: "older", at: 4, role: "bot", kind: "text", text: "four", engine: { instanceId: "fuigo", driverKind: "fuigoAgent", model: "murage_selected", connectionId: "shared", capabilityHash: "h" } },
+  ];
+  fixture.state = { ...initialState, bots: [bot] };
+  const lookup = vi.mocked(api);
+  lookup.mockResolvedValue({ labels: { shared: `Archive ${hidden}` }, connections: [], outcomes: [], items: [] });
+  const { container } = mount(h(ChatView, { bot }));
+  await act(async () => { window.dispatchEvent(new Event("murage:provider-connections-changed")); });
+  await settle();
+  const title = (id: string) => container.querySelector(`[data-mid=${id}] .contents[title]`)?.getAttribute("title");
+  expect.soft(title("listed")).toBe("fuigo, asked for Claude Opus 5");
+  expect.soft(title("private")).toBe("fuigo, asked for Custom model");
+  expect.soft(title("custom")).toBe("fuigo, Custom model");
+  expect.soft(title("older")).toBe("fuigo");
+  expect.soft(container.innerHTML.toLowerCase()).not.toContain(hidden);
+  expect(lookup.mock.calls.filter(([url]) => String(url).includes("/api/provider-connections/labels"))).toHaveLength(0);
+});
+
+it("names the model that answered in both the Flux note and the hover, leaving the requested stamp intact", async () => {
+  const bot = botWith("Answer");
+  const reply = bot.messages[0]!;
+  reply.engine = { instanceId: "Flux", driverKind: "openaiChat", model: "deepseek-v4-pro", capabilityHash: "h" };
+  reply.servedModel = { routed: "claude-sonnet-5", requested: "deepseek-v4-pro" };
+  fixture.state = { ...initialState, bots: [bot] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  expect(container.querySelector("[data-testid=served-model-note]")?.textContent).toBe("Answered by Claude Sonnet 5 (you picked DeepSeek V4 Pro)");
+  expect(container.querySelector("[data-mid=answer] .contents[title]")?.getAttribute("title")).toBe("Flux, Claude Sonnet 5");
+  expect(reply.engine.model).toBe("deepseek-v4-pro");
+});
+
+it("H109 / MC63 allowlist: a Flux answer by a model off the list reads Custom model in the note and the hover", async () => {
+  const hidden = ["neutral", "fixture", "private", "value"].join("_");
+  const bot = botWith("Answer");
+  const reply = bot.messages[0]!;
+  reply.engine = { instanceId: "Flux", driverKind: "openaiChat", model: "flux-auto", capabilityHash: "h" };
+  reply.servedModel = { routed: `claude-${hidden}`, requested: "flux-auto" };
+  fixture.state = { ...initialState, bots: [bot] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  expect.soft(container.querySelector("[data-testid=served-model-note]")?.textContent).toBe("Answered by Custom model (you picked Flux Auto)");
+  expect.soft(container.querySelector("[data-mid=answer] .contents[title]")?.getAttribute("title")).toBe("Flux, Custom model");
+  expect(container.innerHTML.toLowerCase()).not.toContain(hidden);
+});
+
+it.each(["desktop", "paired phone", "shared bot", "shared work"])("H169 renders the current account for a private reader only (%s)", async surface => {
+  const bot = botWith("Answer");
+  Object.assign(bot, { shared: surface === "shared bot", accountThreadId: bot.threadId });
+  bot.tasks = [{ threadId: bot.threadId, ...(surface === "shared work" ? { sharedWork: { teamId: "team" } } : {}) }] as Bot["tasks"];
+  const engine = { instanceId: "second", driverKind: "claudeAgent", model: "", capabilityHash: "h" };
+  bot.messages[0]!.engine = engine;
+  bot.messages.unshift({ ...bot.messages[0]!, id: "prior", text: "Earlier", engine: { ...engine, instanceId: "first" } });
+  const displayName = "Fixture notebook";
+  fixture.state = { ...initialState, bots: [bot], scopedClient: surface === "paired phone",
+    instances: [{ ...engine, displayName }] as unknown as AppState["instances"] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  const expected = surface.startsWith("shared") ? "Claude" : displayName;
+  expect.soft(container.querySelector("[data-mid=answer] .contents[title]")?.getAttribute("title")).toBe(expected);
+  expect(container.querySelector("[data-testid=engine-divider]")?.textContent).toContain(`Engine changed: ${expected}.`);
+  if (expected !== displayName) expect(container.innerHTML).not.toContain(displayName);
+});
+
+it("keeps the hidden folder process out of search candidates and results", async () => {
+  const bot = botWith("Answer");
+  const notices = [
+    folderTrustWithheldName(["AGENTS.md"]), folderTrustLevelHeldName(["AGENTS.md"]),
+    folderTrustLateName(["AGENTS.md"]), folderTrustChosenName(["AGENTS.md"]),
+    folderTrustPassedName("/fixture"), FOLDER_TRUST_STORED_NO_NAME, folderTrustProcessName(), folderTrustProcessName(),
+  ].map((name, i): Message => ({ id: `notice-${i}`, at: i + 1, role: "bot", kind: "activity", tool: { name, ok: true } }));
+  for (const showTools of [false, true]) {
+    expect.soft(notices.map(row => searchRowRendered(row, showTools))).toEqual([
+      true, true, true, true, true, true, false, false,
+    ]);
+  }
+
+  const gen = { epoch: "fixture", rev: 1 };
+  chatsGenHello(gen);
+  fixture.state = { ...initialState, bots: [bot] };
+  fixture.api.mockImplementationOnce(async () => ({
+    connections: [], outcomes: [], items: [], gen,
+    hits: [notices[0]!, ...notices.slice(-2)].map(row => ({
+      threadId: bot.threadId, botId: bot.id, messageId: row.id, role: row.role, kind: row.kind,
+      at: row.at, snippet: row.tool!.name, matchStart: 0, matchLength: 6, onActivePath: true,
+    })),
+  }));
+  vi.useFakeTimers();
+  try {
+    const { container } = mount(h(SearchResults, { query: "folder", onLanded() {} }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+    expect.soft(container.textContent).toContain("Messages · 1");
+    expect.soft(container.textContent).toContain(notices[0]!.tool!.name);
+    expect(container.textContent).not.toContain(folderTrustProcessName());
+  } finally {
+    await act(async () => { chatsGenUnproven(); });
+    vi.useRealTimers();
+  }
+});
+
+it("draws the engine divider on the first drawn row after a hidden folder process", async () => {
+  const bot = botWith("Answer from Fuigo");
+  const engine = { instanceId: "Fuigo", driverKind: "fuigoAgent", model: "fixture", capabilityHash: "fixture" };
+  const process: Message = { id: "process", at: 2, role: "bot", kind: "activity", tool: { name: folderTrustProcessName(), ok: true }, engine };
+  bot.messages = [
+    { ...bot.messages[0]!, id: "prior", text: "Earlier answer", engine: { ...engine, instanceId: "Earlier" } },
+    process,
+    { ...bot.messages[0]!, at: 3, engine },
+    { ...process, id: "process-only", at: 4, engine: { ...engine, instanceId: "Hidden" } },
+  ];
+  fixture.state = { ...initialState, bots: [bot] };
+  const { container } = mount(h(ChatView, { bot }));
+  await settle();
+  const dividers = [...container.querySelectorAll("[data-testid=engine-divider]")];
+  expect.soft(dividers.map(divider => divider.closest("[data-mid]")?.getAttribute("data-mid"))).toEqual(["answer"]);
+  expect.soft(dividers[0]?.textContent ?? "").toContain("Engine changed: Fuigo.");
+  expect(container.querySelector("[data-mid=process], [data-mid=process-only]")).toBeNull();
 });

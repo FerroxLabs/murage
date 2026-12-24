@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { launchVerificationServer } from "../../scripts/control-murage.ts";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { DatabaseSync } from "../testing/sqlite-metered.ts";
 import { PHONE_KEY_ORIGIN, PHONE_SECRETS_ENV } from "./phone-secrets.ts";
 
 // P8b on the production path: the server's own startup loop (index.ts startPhoneCalls) must pick up a migration

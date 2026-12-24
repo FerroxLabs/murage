@@ -40,7 +40,8 @@ describe("a steer carries the time it was sent", () => {
 
   it("the desk steer passes a fresh now line", () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
-    const call = source.indexOf("steerWithQuoteLineage(instance?.adapter");
+    // the desk call takes the S2 input or the instance adapter as steerAdapter (5be0eafbea); the now line is scoped to Fuigo/Grok (28d153b194)
+    const call = source.indexOf("steerWithQuoteLineage(steerAdapter");
     expect(call).toBeGreaterThan(0);
     const end = source.indexOf("});", source.indexOf("onFence: steerReceiver.atFence", call));
     expect(source.slice(call, end)).toMatch(/now: nowPrompt\(new Date\(\), routineTimeZone\(\)\)/);

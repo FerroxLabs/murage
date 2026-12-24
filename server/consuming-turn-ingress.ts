@@ -10,7 +10,7 @@ import { assertRetainedFence, deferringPendingFence, isPendingFenceDeferral } fr
 import { awaitExactPendingCheck, PENDING_FENCE_WAIT_MS } from "./memory/fence-pending.ts";
 import { logSwallowedConsumingError } from "./consuming-error-log.ts";
 import { TURN_RELEASE_WAIT_MS } from "./turn-release-wait.ts";
-import { assertConsumingBinding, assertConsumingDescriptor, emitConsumingTurnResponse, type ConsumingDescriptor, type ConsumingTurnBinding } from "./consuming-turn-response.ts";
+import { assertConsumingBinding, assertConsumingDescriptor, emitConsumingTurnResponse, isReportedConsumingRefusal, type ConsumingDescriptor, type ConsumingTurnBinding } from "./consuming-turn-response.ts";
 
 export type ProtocolId = string | number;
 export const frameDigest = (frame: string) => createHash("sha256").update(frame, "utf8").digest("hex");
@@ -293,7 +293,7 @@ export function createConsumingIngress(binding: ConsumingTurnBinding, instanceId
         if (sealed || retired) return;
         // A displaced generation is still a real refusal. A valid generation's
         // native transport loss only invalidates this channel's pending authority.
-        try { assertConsumingBinding(binding); } catch (error) { logSwallowedConsumingError("ingress.supervise", error); seal(false); return; }
+        try { assertConsumingBinding(binding); } catch (error) { if (!isReportedConsumingRefusal(error)) logSwallowedConsumingError("ingress.supervise", error); seal(false); return; }
         seal(false);
       });
     },

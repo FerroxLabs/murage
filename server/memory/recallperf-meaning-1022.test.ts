@@ -18,7 +18,7 @@ import { InternalCapabilities } from "../internal-capabilities.ts";
 import { MemoryEligibility } from "./eligibility.ts";
 import * as indexModule from "./index.ts";
 import type { MemoryIndex } from "./index.ts";
-import { closeMemoryIndexReader } from "./index-reader.ts";
+import { blockMemoryIndexReader, closeMemoryIndexReader, unblockMemoryIndexReader } from "./index-reader.ts";
 import { ensureScope, reconcileMemoryRoster, type MemoryAccess, type MemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -47,7 +47,7 @@ function setup() {
   removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   reconcileMemoryRoster(ROSTER); setMemoryMode("active");
 }
-afterEach(() => { index?.close(); index = undefined; closeMemoryIndexReader(); residentVectorLimits.bytes = DEFAULT_RESIDENT; vi.restoreAllMocks(); });
+afterEach(() => { index?.close(); index = undefined; unblockMemoryIndexReader(); closeMemoryIndexReader(); residentVectorLimits.bytes = DEFAULT_RESIDENT; vi.restoreAllMocks(); });
 
 function accessOf(): MemoryAccess {
   const registry = new InternalCapabilities(), generation = registry.begin("a", "thread-a");
@@ -115,13 +115,19 @@ it("W4c: a vector deleted after the set went resident is never scored again (thi
   expect({ rows: other.vectorRows, ranked: other.vectorRanked }).toEqual({ rows: 0, ranked: [] });
 }, 120_000);
 
-it("W4d: a meaning search cut off at SEMANTIC_CUTOFF_MS is not reported as complete", async () => {
+// q1024-memrecall-fable (changed expectation, MAIN DESIGN RULING 2026-11-28T11:20Z ("BM25 over FTS5 is the PRIMARY path ... vector/meaning search is an ADD-ON ... when it is not ready it can only fail to add hits, never remove BM25 hits or mark the answer failed ... delete the checks that cut a finished BM25 answer")): with the word index
+// answering, a cut-off meaning search no longer marks the answer incomplete; the old check is kept on the path it still guards, the word
+// index NOT answering (reader blocked), where what meaning alone would find was read by nobody.
+it("W4d: a meaning search cut off at SEMANTIC_CUTOFF_MS does not mark the word index's answer incomplete; without the word index it is not reported as complete", async () => {
   freshDataDir("active");
   captureAndPublish("The quarterly launch review is on Friday at ten.");
   await indexPendingRecords();
   const result = await searchMemory("launch review Friday", accessFor().access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000) });
   expect(result.hits[0]?.text).toContain("launch review");
-  expect(result.coverageComplete).toBe(false);
+  expect(result.coverageComplete).toBe(true);
+  blockMemoryIndexReader(); clearMemorySearchCache();
+  const fallback = await searchMemory("launch review Friday", accessFor().access, hangingBridge, { allowance: LineageAllowance.tool(1_000_000_000) });
+  expect(fallback.coverageComplete).toBe(false);
 });
 beforeEach(() => { clearMemorySearchCache(); });
 

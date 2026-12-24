@@ -48,10 +48,13 @@ export function buildPresenceGuard({
 
   const source = path.join(root, "native/presence-guard", platform === "darwin" ? "presence-mac.mm" : "presence-win.cc");
   const lifetime = path.join(root, "native/presence-guard/lifetime.h");
+  // The import library names node.exe; inside the packaged app N-API lives in Murage.exe. Without this hook the first napi_* call
+  // looks for node.exe on disk and the app dies at start (0xC06D007E, 0xFFFF7003 under Crashpad). Same hook as anchored-read.
+  const hostHook = path.join(root, "native/anchored-read/host-hook.c");
   const sourceText = io.readFileSync(source, "utf8"), lifetimeText = io.readFileSync(lifetime, "utf8");
   const table = platform === "darwin" ? io.readFileSync(path.join(root, "native/presence-guard/share-windows.def"), "utf8") : "";
   const generated = platform === "darwin" ? shareWindowHeader(table) : null;
-  const sourceSha256 = digest(sourceText + lifetimeText + table);
+  const sourceSha256 = digest(sourceText + lifetimeText + table + (platform === "win32" ? io.readFileSync(hostHook, "utf8") : ""));
   const targets = platform === "darwin" ? [["arm64", "arm64"], ["x64", "x86_64"]] : [["x64", "x64"]];
   const outputs = [];
   for (const [targetArch, compilerArch] of targets) {
@@ -75,11 +78,11 @@ export function buildPresenceGuard({
       io.writeFileSync(def, "LIBRARY node.exe\nEXPORTS\n" + names.map(name => "  " + name).join("\n") + "\n");
       const run = (tool, args, timeout) => {
         const command = msvcCommand(tool, args, { env, environmentFile });
-        exec(command.command, command.args, { timeout, stdio: "inherit", ...(command.verbatim ? { windowsVerbatimArguments: true } : {}) });
+        exec(command.command, command.args, { timeout: timeout + command.setupMs, stdio: "inherit", ...(command.verbatim ? { windowsVerbatimArguments: true } : {}) });
       };
       run("lib.exe", ["/nologo", "/def:" + def, "/machine:x64", "/out:" + lib], 60000);
       run("cl.exe", ["/nologo", "/std:c++17", "/EHsc", "/O2", "/W3", "/MT", "/LD", "/DNAPI_VERSION=9",
-        "/I" + headerDirectory, source, "/Fo" + directory.replace(/\\/g, "/") + "/", "/Fe" + output,
+        "/I" + headerDirectory, source, hostHook, "/Fo" + directory.replace(/\\/g, "/") + "/", "/Fe" + output,
         "/link", "/DELAYLOAD:node.exe", "delayimp.lib", "Shell32.lib", "User32.lib", lib], 120000);
     }
     const receipt = { version: 1, target: platform + "-" + targetArch, napiVersion: 9, nodeHeadersVersion,

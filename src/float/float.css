@@ -1,11 +1,110 @@
 /* Copyright 2026 Ferrox Labs
  * SPDX-License-Identifier: AGPL-3.0-or-later */
 html[data-float-kind], html[data-float-kind] body, html[data-float-kind] #root { background: transparent; height: 100%; }
-.float-panel { padding: 8px; border-radius: 24px; background: var(--color-card); }
-.float-strip { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.float-panel .float-bot { position: relative; width: 48px; height: 48px; min-height: 48px; padding: 0; border-radius: 50%; flex-shrink: 0; }
-.float-avatar { display: grid; place-items: center; width: 100%; height: 100%; font-weight: 650; }
-.float-dot { position: absolute; bottom: 0; right: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--color-accent); border: 2px solid var(--color-card); }
-.float-expanded { padding: 16px; border-radius: 16px; }
-.float-expanded .float-strip { flex-direction: row; flex-wrap: wrap; margin-bottom: 12px; }
+.float-strip { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.float-panel .float-bot {
+  --face-size: 44px;
+  position: relative; width: var(--face-size); height: var(--face-size); min-height: var(--face-size);
+  padding: 0; border: 0; border-radius: 50%; flex-shrink: 0; background: transparent;
+}
+.float-bubble .float-bot { --face-size: 48px; }
+.float-avatar {
+  display: grid; place-items: center; width: 100%; height: 100%; overflow: hidden;
+  border-radius: 50%; background: var(--color-raised); box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+.float-bubble .float-avatar { box-shadow: inset 0 0 0 1px var(--color-hairline), 0 3px 8px #0004; }
+.float-avatar > img { width: 62%; height: 62%; }
+.float-bot[data-state="working"] { --state-color: var(--color-ink-secondary); }
+.float-bot[data-state="needs-you"] { --state-color: var(--color-accent); }
+.float-bot[data-state="problem"] { --state-color: var(--color-danger); }
+.float-bot:not([data-state="idle"])::before, .float-arrival {
+  position: absolute; inset: -6px; border: 2px solid var(--state-color); border-radius: 50%; pointer-events: none;
+}
+.float-bot:not([data-state="idle"])::before { content: ""; }
+/* Working is a still dashed ring plus the "···" glyph: float windows keep no recurring work (float-contract). */
+.float-bot[data-state="working"]::before { border-style: dashed; }
+.float-arrival { animation: float-arrival 400ms ease-out both; }
+.float-chip, .float-glyph {
+  position: absolute; display: grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px;
+  pointer-events: none; padding-inline: 3px; white-space: nowrap; font-size: 11px; font-weight: 700;
+}
+.float-chip { top: -8px; right: -7px; background: var(--color-accent); color: var(--color-accent-ink); }
+.float-glyph {
+  bottom: -7px; right: -7px; background: var(--color-raised); color: var(--color-ink);
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+.float-bot[data-state="problem"] .float-glyph { top: -8px; bottom: auto; background: var(--color-danger); color: var(--color-danger-ink); }
+.float-bot[data-state="problem"] .float-chip + .float-glyph { top: auto; bottom: -7px; }
+@keyframes float-arrival { from { opacity: .8; } to { opacity: 0; transform: scale(1.13); } }
+@media (prefers-reduced-motion: reduce) {
+  .float-arrival { display: none; }
+}
 .float-panel [role="menu"] { margin-block: 12px; }
+/* N14: the panel itself is the drag handle (the OS moves the window, main snaps it to an edge); every control still clicks. */
+.float-panel { -webkit-app-region: drag; cursor: grab; }
+.float-panel button, .float-panel input, .float-panel textarea, .float-panel label, .float-panel a, .float-panel [role="menu"] { -webkit-app-region: no-drag; cursor: default; }
+.float-voice { display: flex; flex-wrap: wrap; }
+
+.float-panel {
+  --float-rail: 72px;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  border-radius: 0;
+}
+.float-panel[data-edge="right"] { flex-direction: row-reverse; }
+.float-panel:is([data-edge="top"], [data-edge="bottom"]) { flex-direction: column; }
+.float-panel[data-edge="bottom"] { flex-direction: column-reverse; }
+.float-panel.float-dock { --float-rail: 64px; }
+.float-panel .float-strip {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--float-rail);
+  max-width: 100%;
+  max-height: 100%;
+  padding: 12px;
+  gap: 14px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.float-dock .float-strip {
+  padding: 9px;
+  border: 1px solid var(--color-hairline);
+  border-radius: 32px;
+  background: var(--color-card);
+}
+.float-dock .float-strip .float-bot { width: 44px; height: 44px; min-height: 44px; }
+.float-panel:is([data-edge="top"], [data-edge="bottom"]) .float-strip {
+  flex-direction: row;
+  width: max-content;
+  height: var(--float-rail);
+}
+.float-card {
+  flex: 1 1 320px;
+  width: min(320px, 100%);
+  min-width: 0;
+  min-height: 0;
+  max-height: min(560px, 100%);
+  border-radius: 14px;
+  background: var(--color-app);
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-app-region: no-drag;
+  cursor: default;
+  animation: float-card-appear 160ms ease-out;
+}
+.float-panel:is([data-edge="top"], [data-edge="bottom"]) .float-card { align-self: center; }
+.float-card-content { display: flow-root; padding: 12px; border: 1px solid var(--color-hairline); border-radius: 14px; }
+.float-card form, .float-card footer { margin-block: 0; }
+.float-compose { display: flex; align-items: center; gap: 8px; }
+.float-compose input { flex: 1; min-width: 0; margin: 0; }
+.float-compose button { flex: none; white-space: nowrap; }
+.float-compose button:not(:disabled) { background: var(--color-accent); border-color: var(--color-accent-border); color: var(--color-accent-ink); }
+.float-card .float-voice { margin-top: 8px; gap: 0 8px; }
+.float-voice button { padding: 0; color: var(--color-ink-secondary); background: transparent; border: 0; }
+.float-panel:not(.float-expanded) > [role="alert"] { position: absolute; inset: auto 4px 4px; background: var(--color-card); }
+@keyframes float-card-appear { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .float-card { animation: none; } }

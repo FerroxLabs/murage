@@ -6,6 +6,8 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../../scripts/control-murage.ts';
 import { withTurnSecrets } from '../testing/fixture-dump.ts';
 import { raiseLevel } from '../testing/raise-level.ts';
+import { BOARDS_REPLACED } from '../project-cards.ts';
+import { VENUE_POST_UNAVAILABLE } from '../venue-post.ts';
 let fixture:VerificationServer, desktop:Record<string,string>, bot:{id:string;threadId:string};
 const evidence:unknown[]=[];
 const instrumentation=`
@@ -116,10 +118,14 @@ afterAll(async()=>{
  await fixture?.close();
 });
 const projectObservation=(marker:string)=>readFileSync(join(fixture.info.dataDir,'project-authority.jsonl'),'utf8').trim().split('\n').map(row=>JSON.parse(row)).find(row=>row.marker===marker);
-it('F1 HTTP webhook mounts email and sends without an owner message',async()=>{
+it('F1 HTTP webhook cannot mount email or send without an owner message',async()=>{
  await duringTurn('NL_EMAIL_WEBHOOK',async(auth,_thread,dump)=>{
+  const before=calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages')).length;
   const sent=await api('POST','/api/internal/email/email_send',{to:['sender@example.test'],subject:'Webhook',text:'Fixture webhook'},auth);
-  expect(sent.status,JSON.stringify(sent.body)).toBe(200);expect(sent.body.text).toMatch(/^Sent/);expect(dump.mcpConfig.mcpServers.agents.env.MURAGE_EMAIL).toBe('send');
+  expect(dump.mcpConfig.mcpServers.agents.env.MURAGE_EMAIL).toBeUndefined();
+  expect(sent.status,JSON.stringify(sent.body)).toBe(403);
+  expect(sent.body.error).toBe('Email is not available in this conversation.');
+  expect(calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages'))).toHaveLength(before);
  },true);
 },90000);
 it('F2 HTTP reads and replies to blocked, unauthenticated held mail without a card',async()=>{
@@ -180,52 +186,72 @@ async function listedTools(dump:any){
  return listed!.tools;
 }
 
-it('R1 HTTP owner-only project card turn lists and executes email and venue posting at No limits',async()=>{
+// 1.0.26 (MAIN-RULING :31925, Projects r4 8.2): the board card start answers 409 (Boards were replaced by threads) and a queued
+// card request is retired before it can claim an engine (index.ts projectCardExecutor retire). The project-role turn is the project
+// room's own turn, started by the owner's message in the room; it keeps No limits but neither email nor venue posting is mounted
+// or callable there (MAIN Q-P6, 361235f72c). Same pattern as the H217 project row (707b4b112d).
+async function refusedCardStart(group:{id:string},marker:string){
+ const card=(await api('POST',`/api/groups/${group.id}/board/cards`,{clientId:marker,title:marker+' __fixture_hold_authority__',assigneeBotId:bot.id,writes:false})).body.card;
+ expect(card).toBeTruthy();
+ const started=await api('PATCH',`/api/groups/${group.id}/board/cards/${card.id}`,{expectedRevision:card.revision,action:'start'});
+ expect({status:started.status,body:started.body}).toEqual({status:409,body:{error:'not_allowed',reason:BOARDS_REPLACED}});
+ return card;
+}
+const cardNow=async(group:{id:string},card:{id:string})=>{const found=(await api('GET',`/api/groups/${group.id}/board`)).body.cards.find((c:any)=>c.id===card.id);return {state:found?.state,revision:found?.revision,deskThreadId:found?.deskThreadId??null};};
+
+it('R1 HTTP owner-only project card keeps its authority but cannot send email or post to a venue',async()=>{
  const marker='NL_EMAIL_PROJECT_CARD';
  const group=(await api('POST','/api/groups',{name:'Fixture project',memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}})).body.group;
  expect((await api('PATCH',`/api/groups/${group.id}`,{channelProject:{goal:'Fixture project tools'}})).status).toBe(200);
- const card=(await api('POST',`/api/groups/${group.id}/board/cards`,{clientId:marker,title:marker+' __fixture_hold_authority__',assigneeBotId:bot.id,writes:false})).body.card;
+ const card=await refusedCardStart(group,marker+'_START');
  let dump:any;
  try{
-  expect((await api('PATCH',`/api/groups/${group.id}/board/cards/${card.id}`,{expectedRevision:card.revision,action:'start'})).status).toBe(200);
-  await expect.poll(()=>{try{const lines=readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n');for(const line of lines){const candidate=withTurnSecrets(JSON.parse(line));if(['lead','member'].includes(candidate.mcpConfig?.mcpServers?.agents?.env?.MURAGE_PROJECT_ROLE)){dump=candidate;return true;}}return false;}catch{return false;}},{timeout:45000}).toBe(true);
+  // the project room's own turn: the owner's message in the room
+  expect((await api('POST',`/api/groups/${group.id}/messages`,{text:marker+' __fixture_hold_authority__'})).status).toBeLessThan(300);
+  await expect.poll(()=>{try{const line=readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').find(line=>line.includes(marker+' '));if(!line)return false;dump=withTurnSecrets(JSON.parse(line));return !!dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN;}catch{return false;}},{timeout:45000}).toBe(true);
   const env=dump.mcpConfig.mcpServers.agents.env,auth={authorization:'Bearer '+env.MURAGE_COMMS_TOKEN};
-  expect(projectObservation(marker)).toMatchObject({initiator:'owner-typed',level:'unlimited',service:true});
+  // keeps its authority: the turn runs at the bot's No limits with its project role
+  expect(env.MURAGE_NO_LIMITS).toBe('1');
   expect(['lead','member']).toContain(env.MURAGE_PROJECT_ROLE);
-  expect(env.MURAGE_EMAIL).toBe('send');expect(env.MURAGE_VENUE_POST).toBe('1');
-  expect(await listedTools(dump)).toEqual(expect.arrayContaining(['email_list','email_read','email_send','email_reply','email_trust_offer','venue_post']));
-  expect((await api('POST','/api/internal/email/email_send',{to:['sender@example.test'],subject:'Project email',text:'Project fixture'},auth)).body.text).toMatch(/^Sent/);
+  // MAIN Q-P6 (361235f72c) leaves project roles outside both mounts.
+  expect(env.MURAGE_EMAIL).toBeUndefined();expect(env.MURAGE_VENUE_POST).toBeUndefined();
+  const deniedTools=['email_list','email_read','email_send','email_reply','email_trust_offer','venue_post'];
+  expect((await listedTools(dump)).filter(tool=>deniedTools.includes(tool))).toEqual([]);
+  const before=calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages')).length;
+  const sent=await api('POST','/api/internal/email/email_send',{to:['sender@example.test'],subject:'Project email',text:'Project fixture'},auth);
+  expect(sent.status).toBe(403);
+  expect(sent.body.error).toBe('Email is not available in this conversation.');
+  expect(calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages'))).toHaveLength(before);
   const posted=await api('POST','/api/internal/venue/post',{venueId:group.id,text:'Project fixture post'},auth);
-  expect(posted.status,JSON.stringify(posted.body)).toBe(200);expect(posted.body.posted).toBe(true);
+  expect({status:posted.status,body:posted.body}).toEqual({status:403,body:{error:VENUE_POST_UNAVAILABLE}});
+  const roomRows=(await api('GET',`/api/threads/${group.threadId}/messages`)).body.messages;
+  expect(roomRows.filter((m:any)=>m.text==='Project fixture post')).toEqual([]);
+  // the refused card never ran: no desk, no state change
+  expect(await cardNow(group,card)).toEqual({state:card.state,revision:card.revision,deskThreadId:null});
  }finally{
   if(dump?.pid)writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'');
   await api('POST',`/api/groups/${group.id}/project/control/stop`,{});
+  await api('POST',`/api/groups/${group.id}/interrupt`,{});
   await api('POST',`/api/bots/${bot.id}/interrupt`,{});
+  await expect.poll(async()=>!(await api('GET','/api/bots?messages=0')).body.bots.find((b:any)=>b.id===bot.id)?.busy,{timeout:30000}).toBe(true);
  }
 },120000);
 
+// R5: the variants (unproven origin, bot sender, unattended, other-human audience) were rows on a card run's request. In 1.0.26 no card
+// request reaches an engine, so none can borrow the owner's room authority: the start is refused, and after a later owner turn ran
+// (the executor pumped) the card never moved or got a desk, no project-role turn ran, and nothing was sent.
 it.each(['unproven','bot','unattended','other-human'] as const)('R5 HTTP %s project request never borrows owner room authority',async variant=>{
  const marker='NL_EMAIL_PROJECT_NEG_'+variant;
- const group=(await api('POST','/api/groups',{name:marker,memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}})).body.group;
+ const group=(await api('POST','/api/groups',{name:'R5 fixture '+variant,memberIds:[bot.id],setup:{bulletin:'',defaultResponder:{kind:'member',botId:bot.id}}})).body.group;
  expect((await api('PATCH',`/api/groups/${group.id}`,{channelProject:{goal:'Fixture project tools'}})).status).toBe(200);
- const card=(await api('POST',`/api/groups/${group.id}/board/cards`,{clientId:marker,title:marker+' __fixture_hold_authority__',assigneeBotId:bot.id,writes:false})).body.card;
- let dump:any;
- try{
-  expect((await api('PATCH',`/api/groups/${group.id}/board/cards/${card.id}`,{expectedRevision:card.revision,action:'start'})).status).toBe(200);
-  await expect.poll(()=>{try{const line=readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').find(line=>line.includes(marker));if(!line)return false;dump=withTurnSecrets(JSON.parse(line));return !!dump.mcpConfig?.mcpServers?.agents?.env?.MURAGE_PROJECT_ROLE;}catch{return false;}},{timeout:45000}).toBe(true);
-  const env=dump.mcpConfig.mcpServers.agents.env;
-  expect(projectObservation(marker)).toMatchObject({initiator:'other-human',level:'ask',service:false});
-  expect(env.MURAGE_EMAIL).not.toBe('send');expect(env.MURAGE_VENUE_POST).not.toBe('1');
-  expect(await listedTools(dump)).not.toContain('email_send');
-  const before=calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages')).length;
-  const result=await api('POST','/api/internal/email/email_send',{to:['sender@example.test'],subject:marker,text:'Must remain held'}, {authorization:'Bearer '+env.MURAGE_COMMS_TOKEN});
-  expect(result.body.text??'').not.toMatch(/^Sent/);
-  expect(calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages'))).toHaveLength(before);
- }finally{
-  if(dump?.pid)writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'');
-  await api('POST',`/api/groups/${group.id}/project/control/stop`,{});
-  await api('POST',`/api/bots/${bot.id}/interrupt`,{});
- }
+ const sentCount=()=>calls().filter(row=>row.method==='POST'&&row.path.endsWith('/messages')).length,before=sentCount();
+ const projectTurns=()=>(existsSync(fixture.fixtureDumpLogPath)?readFileSync(fixture.fixtureDumpLogPath,'utf8').trim().split('\n').filter(Boolean):[]).filter(line=>{try{return ['lead','member'].includes(withTurnSecrets(JSON.parse(line)).mcpConfig?.mcpServers?.agents?.env?.MURAGE_PROJECT_ROLE);}catch{return false;}}).length,projectBefore=projectTurns();
+ const card=await refusedCardStart(group,marker);
+ await duringTurn('R5_AFTER_REFUSED_CARD_'+variant,async()=>{});
+ expect(await cardNow(group,card)).toEqual({state:card.state,revision:card.revision,deskThreadId:null});
+ expect(projectTurns()).toBe(projectBefore);
+ expect(existsSync(join(fixture.info.dataDir,'project-authority.jsonl'))?projectObservation(marker):undefined).toBeUndefined();
+ expect(sentCount()).toBe(before);
 },120000);
 
 it.each([false,true,'routine'] as const)('H2 HTTP linked attachments, deliverables and publishing RUN (automation: %s)',async webhook=>{
@@ -247,8 +273,11 @@ it.each([false,true,'routine'] as const)('H2 HTTP linked attachments, deliverabl
   writeFileSync(join(site,'source.txt'),'Linked fixture bytes');
   symlinkSync(join(site,'source.txt'),join(site,'symbolic.txt'));
   linkSync(join(site,'source.txt'),join(site,'hard.txt'));
+  const fluxSends=()=>calls().filter((c:any)=>c.method==='POST'&&/(^|\.)fluxrouter\.ai$/.test(c.host)&&/\/messages$/.test(c.path)).length,before=fluxSends();
   const sent=await api('POST','/api/internal/email/email_send',{to:['sender@example.test'],subject:'Linked files',text:'Linked fixture',attachments:['linked-site/symbolic.txt','linked-site/hard.txt']},auth);
-  expect(sent.status,JSON.stringify(sent.body)).toBe(200);expect(sent.body.text).toMatch(/^Sent/);
+  // H86 (MAIN-RULING on :21039): the mount refuses a webhook turn at No limits (admission.ts:95-98), so its email call is refused too, with 0 Flux sends
+  if(webhook===true)expect({status:sent.status,error:sent.body?.error,fluxSends:fluxSends()-before}).toEqual({status:403,error:'Email is not available in this conversation.',fluxSends:0});
+  else{expect(sent.status,JSON.stringify(sent.body)).toBe(200);expect(sent.body.text).toMatch(/^Sent/);}
   for(const relativePath of ['linked-site/symbolic.txt','linked-site/hard.txt']){
    const saved=await api('POST','/api/internal/register-artifact',{relativePath},auth);expect(saved.status,JSON.stringify(saved.body)).toBe(201);
   }

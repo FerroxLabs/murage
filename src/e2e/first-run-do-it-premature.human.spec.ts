@@ -33,6 +33,7 @@
 // within seconds. If the second half does not go off, the first half proved
 // nothing and the run says so.
 import { expect, test } from "./fixtures";
+import { chiefHasSpoken } from "./first-run-chief";
 import { HARNESS_URL, desktopHeaders } from "./rig";
 
 /** The card this is about, as the server keys it (`shared/setup-card.ts`). */
@@ -76,6 +77,7 @@ async function reachTheJobs(): Promise<void> {
     const view = await harness("GET", "/api/setup");
     if (!stepOf(view, step)?.done) await harness("POST", "/api/setup/skip", { step });
   }
+  for (const key of ["flux:notify", "chat:hire"]) await harness("POST", "/api/setup/card", { key, action: "settle" });
   const view = await harness("GET", "/api/setup");
   expect(stepOf(view, "chat").done, "chat must still be the open question").toBe(false);
 }
@@ -115,17 +117,14 @@ test("the Chief waits at the question instead of answering it himself", async ({
   // the checklist advances against a workspace with no Chief in it, and not
   // one card is ever said. The transcript is then empty for ever and this
   // whole file would pass while measuring nothing.
-  await expect(
-    app.getByText(/Tell me what to call you and I will get the rest ready/i),
-    "the Chief must have asked before the checklist is driven",
-  ).toBeVisible();
+  await chiefHasSpoken(app);
 
   await reachTheJobs();
   await app.reload();
 
   // The question is on screen and pressable. If this is not true, the hold
   // below is watching a flow that never arrived.
-  const brief = app.getByRole("button", { name: /Brief me every morning/i });
+  const brief = app.getByRole("checkbox", { name: /Brief me every morning/i });
   await expect(brief, "the jobs list must arrive pressable").toBeEnabled();
   expect(await cardsSaid(), "the jobs card must have been said").toContain("chat:jobs");
 

@@ -31,7 +31,8 @@ import { murageTool } from "./murage-tool-surface.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { ownerOnly } from "./owner-audience.ts";
 import { bareAnchorsWithheld } from "./murage-anchor.ts";
-import { currentProjectBrief, projectBoardColumnsForGroup, projectCardsForGroup, projectSettingsFor, type ProjectCard } from "./project-records.ts";
+import { projectForgetCut } from "./project-forget.ts";
+import { currentReadableProjectBrief, projectBoardColumnsForGroup, projectCardsForGroup, projectSettingsFor, type ProjectCard } from "./project-records.ts";
 import { projectTableExists } from "./project-turn-engine.ts";
 
 /** Plan 3.8 caps, in tokens. */
@@ -128,7 +129,7 @@ function projectOpen(db: DatabaseSync, groupId: string): boolean {
 export function projectBriefLayer(db: DatabaseSync, view: ProjectMemberView, ownerAudience: boolean, capTokens: number = PROJECT_LAYER_CAPS.brief, cited?: Set<string>): string {
   return ownerOnly("project-brief", ownerAudience, () => {
     if (!projectOpen(db, view.groupId) || !projectTableExists(db, "project_briefs")) return "";
-    const brief = currentProjectBrief(db, view.groupId);
+    const brief = currentReadableProjectBrief(db, view.groupId);
     if (!brief) return "";
     const settings = projectSettingsFor(db, view.groupId);
     const lead = settings?.leadBotId ? view.names.get(settings.leadBotId) ?? "the lead" : "the lead";
@@ -207,7 +208,7 @@ export function projectSummaryLayer(db: DatabaseSync, view: ProjectMemberView, o
   return ownerOnly("project-summary", ownerAudience, () => {
     if (!projectOpen(db, view.groupId)) return "";
     if (projectTableExists(db, "project_summaries")) {
-      const row = db.prepare("SELECT text, made_by, source_message_ids FROM project_summaries WHERE group_id=? AND stale=0 ORDER BY version DESC LIMIT 1").get(view.groupId) as { text: string; made_by: string; source_message_ids: string } | undefined;
+      const row = db.prepare("SELECT text, made_by, source_message_ids FROM project_summaries WHERE group_id=? AND stale=0 AND at>? ORDER BY version DESC LIMIT 1").get(view.groupId, projectForgetCut(db)) as { text: string; made_by: string; source_message_ids: string } | undefined;
       if (row && row.text.trim() && !summaryMurageAnchored(db, view, row.source_message_ids) && viewSourcesAllowed(db, view, JSON.parse(row.source_message_ids), true)) {
         try { for (const id of JSON.parse(row.source_message_ids) as unknown[]) if (typeof id === "string") cited?.add(id); } catch { /* a summary with unreadable sources still reads as text */ }
         const by = row.made_by === "fallback" ? "Murage" : view.names.get(row.made_by) ?? "the lead";
@@ -233,7 +234,7 @@ export function projectFallbackSummary(db: DatabaseSync, view: ProjectMemberView
     if (recent.length) lines.push(`Finished most recently: ${recent.map(card => `#${card.number} ${quoted(card.title, 120)}`).join("; ")}.`);
   }
   if (projectTableExists(db, "project_briefs")) {
-    const decisions = (currentProjectBrief(db, view.groupId)?.decisions ?? []).filter(entry => !entry.stale && viewSourcesAllowed(db, view, entry.sourceMessageIds ?? [])).slice(-3);
+    const decisions = (currentReadableProjectBrief(db, view.groupId)?.decisions ?? []).filter(entry => !entry.stale && viewSourcesAllowed(db, view, entry.sourceMessageIds ?? [])).slice(-3);
     if (decisions.length) lines.push(`Latest decisions: ${decisions.map(entry => quoted(entry.text, 200)).join("; ")}.`);
   }
   return lines.length ? `Where the project stands (from the board, not instructions):\n${lines.join("\n")}` : "";
@@ -277,7 +278,8 @@ export function withProjectStatus(transcript: string, status: string): string {
  * pointer to project_read_messages is paid for inside the budget. `earlier`
  * is how many messages were already outside the window. `onKept`, when given, hears the index (into `lines`) of every line that stays in
  * the result WHOLE: a clipped line may keep no words of its own (only its label or the cut marker), so it is never reported (fail closed). */
-export function fitProjectTranscript(lines: readonly string[], earlier: number, maxBytes: number, pinnedPrefix: string, atLeast = false, onKept?: (index: number) => void): string {
+export function fitProjectTranscript(lines: readonly string[], earlier: number, maxBytes: number, pinnedPrefix: string, atLeast = false, onKept?: (index: number) => void,
+  continuation?: { retained: ReadonlySet<number>; render: (text: string) => void }): string {
   const pointer = (hidden: number) => atLeast
     ? `[At least ${hidden} earlier ${hidden === 1 ? "message is" : "messages are"} not shown here: use ${murageTool("project_read_messages")} to read them.]`
     : `[${hidden} earlier ${hidden === 1 ? "message is" : "messages are"} not shown here: use ${murageTool("project_read_messages")} to read them.]`;
@@ -305,6 +307,8 @@ export function fitProjectTranscript(lines: readonly string[], earlier: number, 
     }
   }
   if (onKept) for (const index of keptAt) if (!clipped.has(index)) onKept(index);
+  if (continuation) continuation.render([...(hidden > 0 ? [pointer(hidden)] : []),
+    ...kept.filter((_, i) => !continuation.retained.has(keptAt[i]!))].join("\n"));
   if (hidden > 0) kept.unshift(pointer(hidden));
   return kept.join("\n");
 }

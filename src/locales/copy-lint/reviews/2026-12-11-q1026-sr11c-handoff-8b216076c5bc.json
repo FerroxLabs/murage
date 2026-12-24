@@ -1,0 +1,255 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "sr11c-copyrev",
+    "account": "Independent Opus read-only SR11c copy review"
+  },
+  "author": "q1026-fix-unstick3",
+  "date": "2026-12-11",
+  "base": "08bb4039dc381107bfaf50d62f065be6e11b454b",
+  "scope": "SR11c board :25875 approved translation handoff and existing unreadable-lock copy",
+  "strings": {
+    "en:engineClose.engine": {
+      "text": "The engine",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "en:engineClose.stopUnconfirmed": {
+      "text": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "en:engineClose.named": {
+      "text": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "en:engineClose.sendRefused": {
+      "text": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "en:engineClose.restoreBlocked": {
+      "text": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "en:updateRecovery.lease-invalid": {
+      "text": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "de:engineClose.engine": {
+      "text": "Die Engine",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "de:engineClose.stopUnconfirmed": {
+      "text": "Die Engine hat ihren Stopp noch nicht bestätigt. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "de:engineClose.named": {
+      "text": "{engine} wird noch geschlossen. Dieser Chat bleibt bis dahin belegt. Du kannst in einem neuen Chat weitermachen. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "de:engineClose.sendRefused": {
+      "text": "{engine} wird in diesem Chat noch geschlossen. Die Nachricht wurde nicht gesendet. Versuch es gleich noch einmal oder mach in einem neuen Chat weiter. Wenn etwas anderes auf diesen Chat warten muss, starte Murage neu.",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "de:engineClose.restoreBlocked": {
+      "text": "Eine Engine, die diesen Projektordner verwendet hat, wird noch geschlossen. Die Dateien wurden nicht wiederhergestellt. Starte Murage neu und stell die Dateien dann wieder her.",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "de:updateRecovery.lease-invalid": {
+      "text": "Murage kann die Sperre seines Datenordners nicht lesen und kann daher nicht erkennen, ob eine andere Kopie von Murage deine Daten verwendet, deshalb startet es nicht. Deine Daten bleiben unverändert. Erneut versuchen oder ein Backup wiederherstellen ändert daran nichts. Die Details stehen in {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "es:engineClose.engine": {
+      "text": "El motor",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "es:engineClose.stopUnconfirmed": {
+      "text": "El motor no confirmó que se detuvo. Este chat sigue ocupado hasta que lo confirme. Puedes continuar en un chat nuevo. Si algo más depende de este chat, reinicia Murage.",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "es:engineClose.named": {
+      "text": "{engine} aún no ha terminado de cerrarse. Este chat sigue ocupado hasta entonces. Puedes continuar en un chat nuevo. Si algo más depende de este chat, reinicia Murage.",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "es:engineClose.sendRefused": {
+      "text": "{engine} aún no se ha cerrado en este chat. No se envió el mensaje. Inténtalo en un momento o continúa en un chat nuevo. Si algo más depende de este chat, reinicia Murage.",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "es:engineClose.restoreBlocked": {
+      "text": "Un motor que usó esta carpeta del proyecto aún no se ha cerrado. No se restauraron los archivos. Reinicia Murage y vuelve a restaurarlos.",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "es:updateRecovery.lease-invalid": {
+      "text": "Murage no puede leer el bloqueo de su carpeta de datos, así que no puede saber si otra copia de Murage está usando tus datos, y no se iniciará. Tus datos se conservan tal como están. Reintentar o restaurar una copia de seguridad no cambiará esto. Los detalles están en {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "fr:engineClose.engine": {
+      "text": "Le moteur",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "fr:engineClose.stopUnconfirmed": {
+      "text": "Le moteur n’a pas confirmé son arrêt. Cette discussion reste occupée jusqu’à sa confirmation. Tu peux continuer dans une nouvelle discussion. Si autre chose dépend de cette discussion, redémarre Murage.",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "fr:engineClose.named": {
+      "text": "{engine} n’a pas fini de se fermer. Cette discussion reste occupée jusque-là. Tu peux continuer dans une nouvelle discussion. Si autre chose dépend de cette discussion, redémarre Murage.",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "fr:engineClose.sendRefused": {
+      "text": "{engine} n’a pas fini de se fermer dans cette discussion. Le message n’a pas été envoyé. Réessaie dans un instant ou continue dans une nouvelle discussion. Si autre chose dépend de cette discussion, redémarre Murage.",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "fr:engineClose.restoreBlocked": {
+      "text": "Un moteur qui a utilisé ce dossier du projet n’a pas fini de se fermer. Les fichiers n’ont pas été restaurés. Redémarre Murage, puis restaure-les.",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "fr:updateRecovery.lease-invalid": {
+      "text": "Murage ne peut pas lire le verrou de son dossier de données, il ne peut donc pas savoir si une autre copie de Murage utilise tes données, et il ne démarrera pas. Tes données sont conservées telles quelles. Réessayer ou restaurer une sauvegarde n’y changera rien. Les détails se trouvent dans {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "hi:engineClose.engine": {
+      "text": "इंजन",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "hi:engineClose.stopUnconfirmed": {
+      "text": "इंजन ने रुकने की पुष्टि नहीं की, इसलिए यह चैट तब तक व्यस्त रहेगी। आप नई चैट में जारी रख सकते हैं। अगर किसी और काम को इस चैट का इंतज़ार है, तो Murage फिर शुरू करें।",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "hi:engineClose.named": {
+      "text": "{engine} अभी बंद नहीं हुआ है, इसलिए यह चैट तब तक व्यस्त रहेगी। आप नई चैट में जारी रख सकते हैं। अगर किसी और काम को इस चैट का इंतज़ार है, तो Murage फिर शुरू करें।",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "hi:engineClose.sendRefused": {
+      "text": "इस चैट में {engine} अभी बंद नहीं हुआ है, इसलिए यह संदेश नहीं भेजा गया। थोड़ी देर में फिर कोशिश करें या नई चैट में जारी रखें। अगर किसी और काम को इस चैट का इंतज़ार है, तो Murage फिर शुरू करें।",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "hi:engineClose.restoreBlocked": {
+      "text": "इस प्रोजेक्ट फ़ोल्डर का इस्तेमाल करने वाला एक इंजन अभी बंद नहीं हुआ है, इसलिए फ़ाइलें बहाल नहीं हुईं। Murage फिर शुरू करें, फिर फ़ाइलें बहाल करें।",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "hi:updateRecovery.lease-invalid": {
+      "text": "Murage अपने डेटा फ़ोल्डर का लॉक नहीं पढ़ पा रहा है, इसलिए यह नहीं बता सकता कि Murage की कोई दूसरी कॉपी आपका डेटा इस्तेमाल कर रही है या नहीं, और यह शुरू नहीं होगा। आपका डेटा जैसा है वैसा ही रखा गया है। फिर से कोशिश करने या बैकअप बहाल करने से यह नहीं बदलेगा। विवरण {log file} में हैं।",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "ja:engineClose.engine": {
+      "text": "エンジン",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "ja:engineClose.stopUnconfirmed": {
+      "text": "エンジンが停止を確認していないため、確認されるまでこのチャットは使用中のままです。新しいチャットで続けられます。このチャットを待っている作業がある場合は、Murageを再起動してください。",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "ja:engineClose.named": {
+      "text": "{engine}がまだ終了していないため、このチャットは終了するまで使用中のままです。新しいチャットで続けられます。このチャットを待っている作業がある場合は、Murageを再起動してください。",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "ja:engineClose.sendRefused": {
+      "text": "このチャットで{engine}がまだ終了していないため、メッセージは送信されませんでした。少し待って再試行するか、新しいチャットで続けてください。このチャットを待っている作業がある場合は、Murageを再起動してください。",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "ja:engineClose.restoreBlocked": {
+      "text": "このプロジェクトフォルダーを使ったエンジンがまだ終了していないため、ファイルは復元されませんでした。Murageを再起動してから復元してください。",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "ja:updateRecovery.lease-invalid": {
+      "text": "Murage はデータフォルダーのロックを読み取れないため、Murage の別のコピーがデータを使用しているかどうかを判断できず、起動しません。データはそのまま保持されます。再試行やバックアップの復元では解決しません。詳細は {log file} にあります。",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "pt-br:engineClose.engine": {
+      "text": "mecanismo",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "pt-br:engineClose.stopUnconfirmed": {
+      "text": "O mecanismo não confirmou que parou. Esta conversa fica ocupada até ele confirmar. Você pode continuar em uma nova conversa. Se algo mais depender desta conversa, reinicie o Murage.",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:engineClose.named": {
+      "text": "O {engine} ainda não terminou de encerrar. Esta conversa fica ocupada até ele encerrar. Você pode continuar em uma nova conversa. Se algo mais depender desta conversa, reinicie o Murage.",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:engineClose.sendRefused": {
+      "text": "O {engine} ainda não terminou de encerrar nesta conversa. A mensagem não foi enviada. Tente de novo em instantes ou continue em uma nova conversa. Se algo mais depender desta conversa, reinicie o Murage.",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "pt-br:engineClose.restoreBlocked": {
+      "text": "Um mecanismo que usou a pasta deste projeto ainda não terminou de encerrar. Os arquivos não foram restaurados. Reinicie o Murage e restaure os arquivos.",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "pt-br:updateRecovery.lease-invalid": {
+      "text": "O Murage não consegue ler o bloqueio da sua pasta de dados, então não consegue saber se outra cópia do Murage está usando seus dados, e não vai iniciar. Seus dados são mantidos como estão. Tentar novamente ou restaurar um backup não vai mudar isso. Os detalhes estão em {log file}.",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    },
+    "zh:engineClose.engine": {
+      "text": "引擎",
+      "en": "The engine",
+      "verdict": "pass"
+    },
+    "zh:engineClose.stopUnconfirmed": {
+      "text": "引擎尚未确认已停止，此聊天在收到确认前会一直处于忙碌状态。你可以新建聊天继续。如果其他工作需要等待此聊天，请重启 Murage。",
+      "en": "The engine did not confirm it stopped, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "zh:engineClose.named": {
+      "text": "{engine} 尚未关闭，此聊天会一直忙碌，直到引擎关闭。你可以新建聊天继续。如果其他工作需要等待此聊天，请重启 Murage。",
+      "en": "{engine} has not finished closing, so this chat stays busy until it does. You can continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "zh:engineClose.sendRefused": {
+      "text": "此聊天中的 {engine} 尚未关闭，消息未发送。请稍后重试，或新建聊天继续。如果其他工作需要等待此聊天，请重启 Murage。",
+      "en": "{engine} has not finished closing in this chat, so this message was not sent. Try again in a moment, or continue in a new chat. If anything else has to wait for this chat, restart Murage.",
+      "verdict": "pass"
+    },
+    "zh:engineClose.restoreBlocked": {
+      "text": "曾使用此项目文件夹的引擎尚未关闭，文件未恢复。请重启 Murage，然后再恢复文件。",
+      "en": "An engine that used this project folder has not finished closing, so the files were not restored. Restart Murage, then restore them.",
+      "verdict": "pass"
+    },
+    "zh:updateRecovery.lease-invalid": {
+      "text": "Murage 无法读取其数据文件夹上的锁，因此无法判断是否有另一个 Murage 副本正在使用你的数据，所以不会启动。你的数据保持原样。重试或恢复备份都无法改变这一点。详细信息在 {log file} 中。",
+      "en": "Murage can't read the lock on its data folder, so it can't tell whether another copy of Murage is using your data, and it won't start. Your data is kept as it is. Retrying or restoring a backup won't change this. The details are in {log file}.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

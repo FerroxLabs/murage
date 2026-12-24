@@ -152,3 +152,210 @@ describe("C8 a hold alert has an owner (MurageMain r7 ruling 8)", () => {
     }
   });
 });
+
+describe("Home event admission rollback controls", () => {
+  const home = "home-event-fence";
+  const at = NOW + 1000;
+  const kinds = ["restore.aborted", "restore.stuck", "home.event_spool_failed", "restore.finished", "restore.failed"] as const;
+  const sql = (statement: string, ...args: unknown[]) => env.DB.prepare(statement).bind(...args).run();
+  const table = async () => await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE name='home_event_replay_keys'").first() ? "home_event_replay_keys" : "home_event_keys";
+  const alerts = () => env.DB.prepare("SELECT id,kind,detail,resolved_at,resolve_notice_due FROM cloud_alerts WHERE home_id=? ORDER BY id").bind(home).all().then(r => r.results);
+  const keys = async () => env.DB.prepare(`SELECT kind,at FROM ${await table()} WHERE home_id=? ORDER BY kind,at`).bind(home).all().then(r => r.results);
+  const send = (DB: D1Database, kind: (typeof kinds)[number], time = at) => recordHealth({ ...env, DB } as Env, home, { events: [{ type: kind, at: time }] }, NOW);
+
+  it.each(kinds)("F12/F18. rollback with a failed key insert and replay once for %s", async kind => {
+    await sql("INSERT INTO cloud_alerts(id,home_id,kind,severity,detail,raised_at) VALUES ('fence-stuck',?,'restore.stuck','high','fixture',?)", home, NOW);
+    const active = await table();
+    const broken = new Proxy(env.DB, { get(target, key) {
+      if (key === "prepare") return (statement: string) => target.prepare(statement.replace(`INSERT INTO ${active}`, "INSERT INTO missing_key_insert"));
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    for (const existing of [false, true]) {
+      if (existing && kind !== "restore.stuck" && kind !== "restore.finished") {
+        await sql("INSERT INTO cloud_alerts(id,home_id,kind,severity,detail,raised_at) VALUES ('fence-open',?,?,'high','reported by the home, event time 1',?)", home, kind, NOW);
+      }
+      const before = await alerts();
+      await expect(send(broken, kind)).rejects.toThrow(/missing_key_insert/);
+      expect(await alerts()).toEqual(before);
+      expect(await keys()).toEqual([]);
+    }
+    await send(env.DB, kind);
+    expect(await keys()).toEqual([{ kind, at }]);
+    const committed = await alerts();
+    if (kind === "restore.finished" || kind === "restore.failed" || kind === "restore.aborted") {
+      expect(committed).toContainEqual(expect.objectContaining({ id: "fence-stuck", resolved_at: NOW, resolve_notice_due: 1 }));
+      if (kind === "restore.finished") expect(committed).toHaveLength(1);
+      else expect(committed).toContainEqual(expect.objectContaining({ kind, resolved_at: null }));
+    }
+    await send(env.DB, kind);
+    expect(await alerts()).toEqual(committed);
+  });
+
+  it("resolves the stuck page on completion and leaves a later incident open on replay", async () => {
+    await send(env.DB, "restore.stuck", 100);
+    const [page] = await alerts();
+    expect(page).toMatchObject({ kind: "restore.stuck", resolved_at: null });
+    await send(env.DB, "restore.finished", 200);
+    expect(await alerts()).toEqual([{ ...page, resolved_at: NOW, resolve_notice_due: 1 }]);
+    await send(env.DB, "restore.stuck", 300);
+    const later = await alerts();
+    expect(later).toHaveLength(2);
+    expect(later).toContainEqual(expect.objectContaining({ kind: "restore.stuck", resolved_at: null, detail: expect.stringContaining("event time 300") }));
+    await send(env.DB, "restore.finished", 200);
+    expect(await alerts()).toEqual(later);
+  });
+
+  it.each(kinds)("F20. missing admission metadata refuses %s and prune without side effects", async kind => {
+    await sql("INSERT INTO cloud_alerts(id,home_id,kind,severity,detail,raised_at) VALUES ('fence-stuck',?,'restore.stuck','high','fixture',?)", home, NOW);
+    const active = await table();
+    // In a replay-schema Worker the key table stays present while the singleton mark is unavailable.
+    const missing = active === "home_event_replay_keys" ? "home_event_prune_mark" : active;
+    const before = await alerts();
+    await sql(`ALTER TABLE ${missing} RENAME TO fixture_withheld`);
+    try {
+      const error = `no such table: ${missing}`;
+      await expect(send(env.DB, kind)).rejects.toThrow(error);
+      await expect(sweepMonitoring(env as Env, NOW)).rejects.toThrow(error);
+      expect(await alerts()).toEqual(before);
+      const retained = missing === active ? "fixture_withheld" : active;
+      expect(await env.DB.prepare(`SELECT at FROM ${retained} WHERE home_id=?`).bind(home).all().then(r => r.results)).toEqual([]);
+    } finally {
+      await sql(`ALTER TABLE fixture_withheld RENAME TO ${missing}`);
+    }
+  });
+});
+
+// MC63 Cloud Identity owns the grant continuation. MC63 Cloud CP owns admission and the replay schema.
+// This case belongs to the CSIM schema. Older Workers run the legacy fence and rollback cases above.
+// @ts-expect-error import.meta.glob is transformed by the CP Vitest runner.
+const desktopGrantModule = import.meta.glob("../src/desktop-grant.ts") as Record<string, () => Promise<{
+  reverifyHome(env: Env, home: string, deps: { now: () => number; pairing: { homeFetch: typeof fetch; keyWrapper: () => { wrap: () => Promise<string>; unwrap: () => Promise<Uint8Array<ArrayBuffer>> } } }): Promise<string>;
+}>>;
+const loadDesktopGrant = desktopGrantModule["../src/desktop-grant.ts"];
+if (loadDesktopGrant) describe("Home event CSIM receipt continuation", () => {
+  const home = "home-csim-fence";
+  const device = "device-fixture";
+  const bind = "a".repeat(64);
+  const at = NOW + 1000;
+  const db = env.DB;
+  const sql = (statement: string, ...args: unknown[]) => db.prepare(statement).bind(...args).run();
+  const grant = () => db.prepare("SELECT device_verified_at FROM desktop_grants WHERE id='fixture-grant'").first<{ device_verified_at: number }>();
+  const epoch = () => db.prepare("SELECT epoch FROM desktop_verify_epochs WHERE home_id=?").bind(home).first();
+  const keys = () => db.prepare("SELECT at FROM home_event_replay_keys WHERE home_id=?").bind(home).all().then(r => r.results);
+  async function seed() {
+    await db.batch([
+      db.prepare(`INSERT INTO cloud_homes (id,installation_id,owner_id,desired_state,observed_state,image_digest,home_key,generation,created_at,updated_at,heartbeat_at)
+        VALUES (?,'fixture-install','fixture-owner','ready','ready','fixture-image','fixture',1,?,?,?)`).bind(home, NOW, NOW, NOW),
+      db.prepare(`INSERT INTO cloud_machines (id,home_id,generation,state,created_at,public_origin,admin_url)
+        VALUES (?,?,1,'active',?,'https://home.example.test','https://control.example.test')`).bind(home, home, NOW),
+      db.prepare("INSERT INTO cloud_home_keys VALUES (?, 'fixture','fixture','fixture','v1')").bind(home),
+      db.prepare("INSERT INTO machine_endpoints (machine_id,hostname,tunnel_name,status,created_at,updated_at) VALUES (?,'home.example.test','fixture','ready',?,?)").bind(home, NOW, NOW),
+      db.prepare("INSERT INTO desktop_device_epochs (home_id,device_id) VALUES (?,?)").bind(home, device),
+      db.prepare(`INSERT INTO desktop_grants (id,account,home_id,device_id,bind,public_key_spki,env,home_generation,device_epoch,device_verified_at,deadline,created_at,bind_epoch,confirm_by,confirmed_at)
+        VALUES ('fixture-grant','fixture-owner',?,?,?,'fixture','staging',1,0,?,?,?,0,?,?)`).bind(home, device, bind, NOW, at + DAY, NOW, at + 300_000, NOW),
+    ]);
+  }
+  const receipt = (DB: D1Database, hook: () => void) => Reflect.apply(recordHealth, undefined, [
+    { ...env, DB }, home, { events: [{ type: "device.revoked", at }] }, NOW, undefined, 1, 1, hook,
+  ]);
+
+  it("F12/F18/F20. a device receipt and its hook follow the same admission boundary as the grant and epoch", async () => {
+    await seed();
+    let hooks = 0;
+    const hook = () => { hooks++; };
+    const broken = new Proxy(db, { get(target, property) {
+      if (property === "prepare") return (statement: string) => target.prepare(statement.replace("INSERT INTO home_event_replay_keys", "INSERT INTO missing_key_insert"));
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    await expect(receipt(broken, hook)).rejects.toThrow(/missing_key_insert/);
+    expect(await grant()).toEqual({ device_verified_at: NOW });
+    expect(await epoch()).toBeNull();
+    expect(await keys()).toEqual([]);
+    expect(hooks).toBe(0);
+    await sql("ALTER TABLE home_event_prune_mark RENAME TO fixture_withheld");
+    try {
+      await expect(receipt(db, hook)).rejects.toThrow(/no such table: home_event_prune_mark/);
+      await expect(sweepMonitoring(env as Env, NOW)).rejects.toThrow(/no such table: home_event_prune_mark/);
+      expect(await grant()).toEqual({ device_verified_at: NOW });
+      expect(await epoch()).toBeNull();
+      expect(await keys()).toEqual([]);
+      expect(hooks).toBe(0);
+    } finally {
+      await sql("ALTER TABLE fixture_withheld RENAME TO home_event_prune_mark");
+    }
+    await receipt(db, hook);
+    await receipt(db, hook);
+    expect(await grant()).toEqual({ device_verified_at: 0 });
+    expect(await epoch()).toEqual({ epoch: 1 });
+    expect(await keys()).toEqual([{ at }]);
+    expect(hooks).toBe(1);
+  });
+
+  it("F19. a failed admission rolls back both the stale and clock-skew day alerts", async () => {
+    await seed();
+    const broken = new Proxy(db, { get(target, property) {
+      if (property === "prepare") return (statement: string) => target.prepare(statement.replace("INSERT INTO home_event_replay_keys", "INSERT INTO missing_key_insert"));
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    } });
+    const send = (DB: D1Database, time: number) => recordHealth({ ...env, DB } as Env, home, { events: [{ type: "restore.aborted", at: time }] }, NOW);
+    const results = () => db.prepare("SELECT kind FROM cloud_alerts WHERE home_id=? AND kind IN ('home.event_stale','home.clock_skew') ORDER BY kind").bind(home).all().then(r => r.results);
+    for (const time of [NOW - 31 * DAY, NOW + 2 * DAY]) {
+      await expect(send(broken, time)).rejects.toThrow(/missing_key_insert/);
+      expect(await results()).toEqual([]);
+      expect(await keys()).toEqual([]);
+    }
+    await send(db, NOW - 31 * DAY);
+    await send(db, NOW + 2 * DAY);
+    expect(await results()).toEqual([{ kind: "home.clock_skew" }, { kind: "home.event_stale" }]);
+    expect(await keys()).toEqual([{ at: NOW + 2 * DAY }]);
+  });
+
+  it("F15. a real device reverify already in flight can finish after the replay fence commits", async () => {
+    const { reverifyHome } = await loadDesktopGrant();
+    await seed();
+    const fence = env.TEST_MIGRATIONS.find(migration => /_home_event_replay_fence\.sql$/.test(migration.name));
+    expect(fence).toBeDefined();
+    const migrate = () => db.batch(fence!.queries.map(query => db.prepare(query)));
+    await sql("DROP TABLE home_event_prune_mark");
+    await sql("ALTER TABLE home_event_replay_keys RENAME TO home_event_keys");
+    const entered = Promise.withResolvers<void>();
+    const released = Promise.withResolvers<void>();
+    let continuation: Promise<string> | undefined;
+    let fenced = false;
+    try {
+      // The audited old receipt transaction fences the grant and writes the old-name key before starting the follow-up.
+      await db.batch([
+        db.prepare("INSERT INTO desktop_verify_epochs (home_id,epoch) VALUES (?,1)").bind(home),
+        db.prepare("UPDATE desktop_grants SET device_verified_at=0 WHERE home_id=? AND revoked_at IS NULL").bind(home),
+        db.prepare("INSERT INTO home_event_keys (home_id,kind,at,seq,first_seen) VALUES (?,'device.revoked',?,1,?)").bind(home, at, at),
+      ]);
+      continuation = reverifyHome(env as Env, home, { now: () => at, pairing: {
+        keyWrapper: () => ({ wrap: async () => "fixture", unwrap: async () => new Uint8Array(32) }),
+        homeFetch: async input => {
+          expect(new URL(String(input)).pathname).toBe("/api/cloud/devices/list");
+          entered.resolve();
+          await released.promise;
+          return Response.json({ accountActive: true, devices: [{ id: device, scope: "owner-desktop", addedAt: NOW, bind }] });
+        },
+      } });
+      const first = await Promise.race([entered.promise.then(() => "held"), continuation]);
+      expect(first).toBe("held");
+      expect(await grant()).toEqual({ device_verified_at: 0 });
+      await migrate();
+      fenced = true;
+      released.resolve();
+      await expect(continuation).resolves.toBe("verified");
+      expect(await grant()).toEqual({ device_verified_at: at });
+      expect(await epoch()).toEqual({ epoch: 1 });
+      expect(await keys()).toEqual([{ at }]);
+      expect(await db.prepare("SELECT owner FROM desktop_verify_flight WHERE home_id=?").bind(home).first()).toBeNull();
+    } finally {
+      released.resolve();
+      await continuation;
+      if (!fenced) await migrate();
+    }
+  });
+});

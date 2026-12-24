@@ -21,6 +21,10 @@ const transcript = sourced([
   { role: "user" as const, text: "my dog is named Biscuit" },
   { role: "assistant" as const, text: "Noted — Biscuit." },
 ]);
+const priorEngine = transcript.map(row => row.role === "assistant"
+  ? { ...row, engine: { instanceId: "previous-engine", label: "Previous engine" } }
+  : row);
+
 
 describe("buildTurnContext", () => {
   it("words a session Murage restarted on the same engine as a restart, not a switch", () => {
@@ -31,7 +35,7 @@ describe("buildTurnContext", () => {
     expect(restarted.turnText.split("\n")[0]).not.toContain("\u2014");
     expect(restarted.turnText).toContain("User: my dog is named Biscuit");
     // a real engine switch keeps its own wording
-    expect(buildTurnContext({ text: "next", transcript, rewound: false, fresh: true, externallyUpdated: false, replaysNatively: false }).turnText).toContain("switched over to you");
+    expect(buildTurnContext({ text: "next", transcript: priorEngine, rewound: false, fresh: true, externallyUpdated: false, replaysNatively: false, currentInstanceId: "other-engine" }).turnText).toContain("switched over to you");
     // a rewind wins over a restart
     expect(buildTurnContext({ text: "next", transcript, rewound: true, fresh: true, sessionRestarted: true, externallyUpdated: false, replaysNatively: false }).turnText).toContain("rewound");
   });
@@ -50,7 +54,7 @@ describe("buildTurnContext", () => {
   });
 
   it("replays inline for a fresh engine with prior history — the model-switch fix", () => {
-    const out = buildTurnContext({ text: "hi", transcript, rewound: false, fresh: true, externallyUpdated: false, replaysNatively: false });
+    const out = buildTurnContext({ text: "hi", transcript: priorEngine, rewound: false, fresh: true, externallyUpdated: false, replaysNatively: false, currentInstanceId: "other-engine" });
     expect(out.resume).toBe(false);
     expect(out.turnText).toContain("joining this conversation");
     expect(out.turnText).not.toContain("rewound"); // distinct marker, distinct preamble

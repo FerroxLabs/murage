@@ -152,11 +152,12 @@ describe("home boot and supervision", () => {
       const owners = new Map<string, [number, number]>();
       prepareBrokerDir(identity, broker, (path, uid, gid) => { owners.set(path, [uid, gid]); });
       expect(owners.get(broker)).toEqual([0, identity.turnGid]); expect(lstatSync(broker).mode & 0o7777).toBe(0o3770);
-      // The order of a home start is the launcher's now (LANE-G r3 sec. 1.4): bind, prepare, gate, drop, exec through the descriptor.
+      // The order of a home start is the launcher's now (LANE-G r3 sec. 1.4), with the gate first (PINPRE2, Astra 3: a refused start
+      // never makes a volume folder in the middle of a reset swap): gate, bind, prepare, drop, exec through the descriptor.
       const source = readFileSync(launcher, "utf8");
       const main = source.slice(source.indexOf("def main():"));
       const bind = main.indexOf("bind_home_volume(DATA"), prepare = main.indexOf("prepare_broker_dir(identity)"), gate = main.indexOf("start_gate()"), drop = main.indexOf("drop_privileges(identity)"), exec = main.indexOf("exec_supervisor(dirfd, env)");
-      expect(bind).toBeGreaterThan(-1); expect(prepare).toBeGreaterThan(bind); expect(gate).toBeGreaterThan(prepare); expect(drop).toBeGreaterThan(gate); expect(exec).toBeGreaterThan(drop);
+      expect(gate).toBeGreaterThan(-1); expect(bind).toBeGreaterThan(gate); expect(prepare).toBeGreaterThan(bind); expect(drop).toBeGreaterThan(prepare); expect(exec).toBeGreaterThan(drop);
     });
     it("creates the approval broker directory with the sticky bit (3770) so a group member cannot unlink a socket it does not own", () => {
       const dir = mkdtempSync(join(tmpdir(), "broker-")); dirs.push(dir);
@@ -195,6 +196,7 @@ L.prepare_broker_dir(ids, base + "/data/broker")`;
       const listing = (base: string) => execFileSync("find", [join(base, "data"), "-printf", "%P %m %u %g %y\n"], { encoding: "utf8" }).split("\n").filter(Boolean).sort();
       expect(listing(py)).toEqual(listing(ts));
       expect(listing(ts)).toContain(" 1771 root 60001 d");
+      expect(listing(ts)).toContain(".murage-reset 700 root root d");
       expect(readFileSync(join(py, "data", ".murage-home-machine"), "utf8")).toBe("fixture-home\n");
     });
   });

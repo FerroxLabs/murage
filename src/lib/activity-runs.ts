@@ -8,7 +8,7 @@
 import type { Message } from "@/state/store";
 import { formatElapsed } from "@/lib/working-time";
 import { hostStoppedReason, isStoppedMidDesktopAction } from "../../shared/host-stop";
-import { folderTrustNotice } from "../../shared/folder-trust";
+import { FOLDER_TRUST_PROCESS_NAME, folderTrustNotice } from "../../shared/folder-trust";
 import { browserUnavailableReason } from "../../shared/browser-unavailable";
 import { imagesLeftOutCount } from "../../shared/images-left-out";
 import { imagesNotSent } from "../../shared/turn-image-note";
@@ -140,6 +140,7 @@ function group(messages: Message[], foldAssistantTurns: boolean): TranscriptItem
     run = [];
   };
   for (const message of messages) {
+    if (message.kind === "activity" && message.tool?.name === FOLDER_TRUST_PROCESS_NAME) continue;
     const turn = folds.byAnchorId.get(message.id);
     if (turn) {
       flush();
@@ -195,6 +196,7 @@ export function interimSteps(messages: Message[], toolCallsShown: boolean): Map<
   let said: Message | undefined;
   let steps: Message[] = [];
   for (const message of messages) {
+    if (message.kind === "activity" && message.tool?.name === FOLDER_TRUST_PROCESS_NAME) continue;
     if (message.role === "bot" && message.kind === "text" && message.turnId) {
       if (
         said && steps.length && said.turnId === message.turnId && said.from?.botId === message.from?.botId &&

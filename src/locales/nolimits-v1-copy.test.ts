@@ -8,7 +8,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { OUTSIDE_SOURCE_KEYS, localizeCallCardText, localizeOutsideNote } from "@/lib/outside-note";
+import { OUTSIDE_SOURCE_KEYS, localizeCallCardText, localizeOutsideNote, localizePaymentRefusal } from "@/lib/outside-note";
 import { outsideTurnNote } from "../../server/auto-approve.ts";
 import { callCardText } from "../../server/bot-calls-card.ts";
 import type { CallIntent } from "../../server/bot-calls-machine.ts";
@@ -157,6 +157,15 @@ describe("N on the card: the server's English note, shown in the owner's languag
       expect(load(code)["noLimits.v1.callOutsideUnnamed"], code).not.toContain("{source}");
     }
   });
+  it("renders the owner's new-chat advice in all eight packs", () => {
+    const refusal = "I couldn't verify owner authority for this payment. Nothing was paid.";
+    const hinted = `${refusal} Ask again in a new chat.`;
+    for (const code of codes) {
+      expect(load(code)["noLimits.v1.payNewChat"], code).toBeTruthy();
+      expect(localizePaymentRefusal(hinted, packT(code)), code).toBe(load(code)["noLimits.v1.payNewChat"]);
+      expect(localizePaymentRefusal(refusal, packT(code)), code).toBe(refusal);
+    }
+  });
   it("a note that is not N is shown as it came", () => {
     expect(localizeOutsideNote("Murage could not read this action whole. Review it before allowing it.", packT("ja"))).toBe("Murage could not read this action whole. Review it before allowing it.");
     // an unknown source name keeps the sentence, with the name as the server wrote it
@@ -172,7 +181,6 @@ describe("NOLIMITS v1 copy in every pack",()=>{
   // MAIN RULING: wipe-only at No limits; saved permission denies cannot add a hold.
   const en=load('en');
   expect(en['noLimits.v1.warning']).toContain('Only a likely wipe or catastrophe asks first.');
-  for(const action of ['change protected files','read or send keys and passwords','outside content','Trigger links from other apps and routines','explicitly set that bot','Channel messages off stays off','Saved permission rules do not block actions.','Features you switched off entirely stay off until you turn them on.'])expect(en['noLimits.v1.warning']).toContain(action);
   for(const action of ['change protected files','read or send keys and passwords','outside content','Trigger links from other apps and routines',"Other people's chats stay at Ask.",'Channel messages off stays off','Saved permission rules do not block actions.','Features you switched off entirely stay off'])expect(en['noLimits.v1.warning']).toContain(action);
   expect(en['noLimits.v1.outsideNote']).toContain('only a likely wipe or catastrophe asks first');
   expect(en['noLimits.v1.openclaw']).toContain('only when OpenClaw sends it a request');
@@ -184,7 +192,6 @@ describe("NOLIMITS v1 copy in every pack",()=>{
   // MAIN RULING: assert the same wipe-only and unconditional guest-Ask wording at every entry point.
   for(const key of ['ux.l1.level.unlimitedDetail','ux.l1.confirm.unlimitedBody','ux.lcopyb.level.unlimitedHere','ux.lcopyb.level.unlimited'] as const){
    const text=allEnglish[key];
-   for(const clause of ['Only a likely wipe or catastrophe asks first.','Features you switched off entirely stay off until you turn them on.','Saved permission rules do not block actions.','without a card','explicitly set that bot','1.0.18 does not count'])expect(text,key).toContain(clause);
    for(const clause of ['Only a likely wipe or catastrophe asks first.','Saved permission rules do not block actions.','Features you switched off entirely stay off','without a card',"Other people's chats stay at Ask.",'1.0.18 does not count'])expect(text,key).toContain(clause);
    expect(text,key).not.toMatch(/still asks before|keep their own approvals|keeps its cards/);
    for(const code of codes.filter(code=>code!=='en')){

@@ -14,7 +14,6 @@ import { thawRootSetWritesForTest } from "./replay-lineage.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, DEFAULT_BUSY_MS, finishBackgroundUpgradeWorkNow } from "../database.ts";
 import { walMaintenanceReady } from "../wal-maintenance.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetMemory } from "./forget.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
@@ -272,7 +271,6 @@ it("background maintenance only takes short steps: unused sets in small batches,
   // This oracle measures the reader below, after the independent search
   // reader has left and the off-thread checkpointer is ready (as in the
   // dedicated WAL fixture). Startup timing is covered separately below.
-  await stopSearchIndex();
   await vi.waitFor(() => expect(walMaintenanceReady()).toBe(true), { timeout: 10_000 });
   // a reader holds a snapshot: the sweep neither waits for it nor stalls the app
   const reader = new DatabaseSync(live());
@@ -292,7 +290,8 @@ it("background maintenance only takes short steps: unused sets in small batches,
 
 it("the app's connection keeps its write-ahead log short", async () => {
   const db = database();
-  expect(Number((db.prepare("PRAGMA journal_size_limit").get() as Record<string, number>).journal_size_limit)).toBe(0);
+  // 4f2e60e54b: the connection keeps a 16 MiB log (cut back to that size inside an ordinary write); the deletion scrub's nudge commits at 0
+  expect(Number((db.prepare("PRAGMA journal_size_limit").get() as Record<string, number>).journal_size_limit)).toBe(16 * 1024 * 1024);
   // 5d5a791f19 keeps checkpoints off the serving thread even during worker
   // startup/failure. Prove readiness separately so the wait is not vacuous.
   expect(Number((db.prepare("PRAGMA wal_autocheckpoint").get() as Record<string, number>).wal_autocheckpoint)).toBe(0);

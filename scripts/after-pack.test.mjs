@@ -2,9 +2,10 @@ import fs from "node:fs";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import afterPack, { validatePackagedCage } from "./after-pack.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
+import { prepareFuigo, stagedDirectory } from "./prepare-fuigo.mjs";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 
 const temporaryDirectories = [];
@@ -155,8 +156,8 @@ describe.skipIf(process.platform === "win32")("packaged fuigo resource", () => {
 
   // Same resources path afterPack derives without an electron-builder packager.
   function withFuigo(platform, contents, entries = {}) {
-    const appOutDir = fs.mkdtempSync(path.join(os.tmpdir(), "murage-after-pack-fuigo-"));
-    temporaryDirectories.push(appOutDir);
+    const appOutDir = platform === "linux" ? fixture().appOutDir : fs.mkdtempSync(path.join(os.tmpdir(), "murage-after-pack-fuigo-"));
+    if (platform !== "linux") temporaryDirectories.push(appOutDir);
     const resources = platform === "darwin"
       ? path.join(appOutDir, "Murage.app", "Contents", "Resources")
       : path.join(appOutDir, "resources");
@@ -175,6 +176,29 @@ describe.skipIf(process.platform === "win32")("packaged fuigo resource", () => {
     }
     return { appOutDir, resources, root, executable };
   }
+
+  const published = process.env.FUIGO_GATE_PUBLISHED;
+  const archives = process.env.FUIGO_GATE_ARCHIVES;
+  const linuxX64 = process.platform === "linux" && process.arch === "x64";
+
+  it.skipIf(!linuxX64 || !published || !archives)("stages the published Fuigo release bytes", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "murage-fuigo-release-"));
+    temporaryDirectories.push(root);
+    vi.stubEnv("MURAGE_FUIGO_ARCHIVE_DIR", archives);
+    try {
+      await prepareFuigo({ root, targets: ["linux-x64"] });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const staged = path.join(stagedDirectory(root, "linux-x64"), "fuigo");
+    const digest = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    expect(fs.existsSync(staged) && digest(staged)).toBe(digest(published));
+  }, 300_000);
+
+  it.skipIf(!linuxX64 || !published)("accepts the published Fuigo through afterPack", async () => {
+    const { appOutDir } = withFuigo("linux", fs.readFileSync(published));
+    await expect(afterPack({ electronPlatformName: "linux", appOutDir })).resolves.toBeUndefined();
+  }, 300_000);
 
   it("refuses a macOS engine in a Linux package", async () => {
     const { appOutDir } = withFuigo("linux", machO("arm64"));

@@ -6,11 +6,11 @@
 // the design's read predicate (section 1) over the tables S3 writes: S4's deny-read.ts is the production reader of the same rows.
 // The revbound r3 cases closed in the write-time slices (REPORT.md A1-A6, FABLE-REPORT.md P1-1/P1-2 as F1/F2) have their commit side
 // here; S4 owns their reader side (lessons.ts, readable.ts, deny-read.ts) and references these tests. Every test runs on Hetzner.
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { ownerMemoryTicket } from "./authority.ts";
@@ -27,7 +27,7 @@ import { setMemoryMode } from "./repository.ts";
 import { commitRevoke, inheritMarks, undoRevoke } from "./revoke-commit.ts";
 import { markerSlice } from "./revoke-marker.ts";
 import { FIRST_LSN, lineChildRef } from "./lineage-types.ts";
-import { testThreadNo } from "./testing/writetime-fixture.ts";
+import { MESSAGES_SQL, testThreadNo } from "./testing/writetime-fixture.ts";
 import { noteReceiptOutput } from "./receipt-outputs.ts";
 import { migrateMemorySchema } from "./schema.ts";
 import { memoryLookup, sessionLookup } from "./deny-read.ts";
@@ -50,6 +50,9 @@ const stopJobs = () => { INLINE_REVOCATION.rows = 1; INLINE_REVOCATION.ms = 0; s
 function fresh(): DatabaseSync {
   const dir = mkdtempSync(join(tmpdir(), "murage-marker-")); dirs.push(dir);
   const db = new DatabaseSync(join(dir, "messages.db")); dbs.push(db);
+  // the chat lines table every real file has before its memory schema: the commit reads a carried line's message to tell a mirrored copy
+  // (revoke-commit.ts writeCopies)
+  db.exec(MESSAGES_SQL);
   migrateMemorySchema(db, "active");
   return db;
 }
@@ -153,7 +156,7 @@ const count = (db: DatabaseSync, sql: string, ...args: unknown[]) => Number(db.p
 
 // ---- the commit and the window
 
-it("forgetting an early line in a 200k-line thread: the commit is flat, every descendant is withheld from it, copies read checking until marked, and every slice stays inside its budget", { tags: ["nightly"], timeout: 240_000 }, () => {
+it("forgetting an early line in a 200k-line thread: the commit is flat, every later line of the thread is withheld from it, copies in other chats are NOT PROMISED (shown, never checking), and nothing is left for a runner", { tags: ["nightly"], timeout: 240_000 }, () => {
   const db = fresh();
   const ids = thread(db, "T", 200_000);
   // 60 replies elsewhere carried a late line of T (copies, quotes, hand-off results)
@@ -178,24 +181,14 @@ it("forgetting an early line in a 200k-line thread: the commit is flat, every de
   expect(commit.statements).toBeLessThan(200);
   db.exec("COMMIT");
   expect(R).toBeGreaterThan(0);
-  // from the commit: every generated line after the forgotten one in T is withheld, every line written since reads checking at least
+  // from the commit (P1): every generated line after the forgotten one in T is withheld, the lines before it shown
   for (let i = 11; i < ids.length; i += 2) expect(verdict(db, "T", ids[i]!)).toBe("withheld");
   for (let i = 1; i < 10; i += 2) expect(verdict(db, "T", ids[i]!)).toBe("shown");
-  for (const id of copies) expect(verdict(db, "U", id)).toBe("checking");
-  // turns during the window: after every slice, no copy is shown
-  const run = drain(db, () => { for (const id of copies) expect(verdict(db, "U", id)).not.toBe("shown"); });
-  // a slice's work stays inside its row budget (256), whatever the machine's load. The rows counted here are every row a statement reads
-  // plus every row it writes, while the budget is spent on the rows read, so one slice can count up to about twice its budget. With the
-  // commit measured without the inline marker, drain() now also runs the job's first slice (it used to run inside markInline, unmeasured):
-  // that slice walks the range's 60 carried copies and two capture pages, 394 rows and 224 statements on every run (runner 4, 3 runs);
-  // later slices are about 210 statements and 250 rows. 512 is twice the row budget: it holds the first slice and still fails on any slice
-  // whose work grows with the thread's 200k lines.
-  expect(run.maxRows).toBeLessThanOrEqual(512);
-  expect(run.maxStatements).toBeLessThanOrEqual(400);
-  expect(run.slices).toBeGreaterThan(1);
-  // each capture after the forgotten line was reached as a source (one deny_memory row each); the ones before were not
-  expect(count(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source'")).toBe(count(db, "SELECT count(*) AS n FROM memory_line_capture WHERE lsn>?", a));
-  for (const id of copies) expect(verdict(db, "U", id)).toBe("withheld");
+  // P2 + NOT PROMISED (S1, DESIGN-REVOKE-SIMPLE-1026 :30-32, :273; MAIN-RULING :18060 (3)): a copy in another chat that carried a later line of T is not chased and never reads checking
+  for (const id of copies) expect(verdict(db, "U", id), "NOT PROMISED (S1): a copy in another chat").toBe("shown");
+  // 1.0.26 has no walk (D-1/D-2): a runner finds nothing to do and nothing changes
+  drain(db);
+  for (const id of copies) expect(verdict(db, "U", id)).toBe("shown");
   expect(verdict(db, "V", "v-0")).toBe("shown"); // its parent came before the forgotten line
   for (let i = 11; i < ids.length; i += 2) expect(verdict(db, "T", ids[i]!)).toBe("withheld");
   // the job is done: no pending row, no queue, no visited row is left; one range row in T (never one row per line)
@@ -266,7 +259,7 @@ it("the revoke commit and inheritance at write cost the same statements and rows
   expect(large).toEqual(small);
 }, 120_000);
 
-it("undo by revoke id restores what that revoke alone withheld, and keeps another revoke's marks", () => {
+it("undo by revoke id restores what that revoke alone withheld, and keeps another revoke's rows; the copy in another chat is NOT PROMISED either way", () => {
   const db = fresh();
   const ids = thread(db, "T", 1_000);
   copyInto(db, ["T", ids[301]!], "U", "u-1");
@@ -276,7 +269,7 @@ it("undo by revoke id restores what that revoke alone withheld, and keeps anothe
   db.exec("COMMIT");
   drain(db);
   expect(verdict(db, "T", ids[201]!)).toBe("withheld");
-  expect(verdict(db, "U", "u-1")).toBe("withheld");
+  expect(verdict(db, "U", "u-1"), "NOT PROMISED (S1, DESIGN-REVOKE-SIMPLE-1026 :30-32, :273; MAIN-RULING :18060 (3))").toBe("shown");
   db.exec("BEGIN"); undoRevoke(db, hide); db.exec("COMMIT");
   drain(db);
   expect(verdict(db, "T", ids[201]!)).toBe("shown");
@@ -287,31 +280,30 @@ it("undo by revoke id restores what that revoke alone withheld, and keeps anothe
   expect(count(db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=?", forget)).toBe(1);
 });
 
-it("inheritance at write: a child of a marked line enters the revoke's frontier (a finished revoke reopens); a child of a pending line reads checking", () => {
-  // the window is what this test looks at: no inline marking at commit (revoke-commit.ts markInline), as when the commit's budget runs out
-  const inline = INLINE_REVOCATION.ms; INLINE_REVOCATION.ms = 0;
-  onTestFinished(() => { INLINE_REVOCATION.ms = inline; });
+// DESIGN-REVOKE-SIMPLE-1026 INHERITANCE AT WRITE: a child written under a parent a revoke denies writes no mark, job or pending row, and
+// nothing reads checking (P2). A child in another chat is NOT PROMISED (S1, DESIGN-REVOKE-SIMPLE-1026 :30-32, :273; MAIN-RULING :18060 (3)).
+it("inheritance at write: a child in another chat of a line before or after a forgotten one writes no mark and reopens no job; neither reads checking", () => {
   const db = fresh();
   const ids = thread(db, "T", 100);
   db.exec("BEGIN");
   const R = commitRevoke(db, { kind: "line", threadId: "T", messageIds: [ids[10]!], cause: "forget" });
   db.exec("COMMIT");
-  // inside the window: a reply quoting a line of T written after the root is pending, not yet marked
+  expect(count(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='done' AND revoke_id=?", R), "the forget ends at its commit").toBe(1);
+  expect(verdict(db, "T", ids[51]!), "P1: the forgotten line's own chat after it").toBe("withheld");
   const early = addLine(db, "X", "x-1", true);
   const at5 = lsnOf(db, "T", ids[5]!);
   db.exec("BEGIN"); inheritMarks(db, { kind: "line", threadId: "X", lsn: early }, [], [{ threadId: "T", from: at5, to: at5 }]); db.exec("COMMIT");
-  expect(verdict(db, "X", "x-1")).toBe("checking");
-  drain(db);
-  expect(count(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='done' AND revoke_id=?", R)).toBe(1);
   expect(verdict(db, "X", "x-1")).toBe("shown"); // its parent (line 5) came before the forgotten line
-  // after the job: a reply quoting a withheld line is marked by the reopened revoke
   const late = addLine(db, "Y", "y-1", true);
   const at51 = lsnOf(db, "T", ids[51]!);
   db.exec("BEGIN"); inheritMarks(db, { kind: "line", threadId: "Y", lsn: late }, [], [{ threadId: "T", from: at51, to: at51 }]); db.exec("COMMIT");
-  expect(verdict(db, "Y", "y-1")).toBe("withheld"); // its own deny row at its write (DELETION-DRAIN-V2 2.3), not only held until the pop
+  expect(verdict(db, "Y", "y-1"), "NOT PROMISED (S1, DESIGN-REVOKE-SIMPLE-1026 :30-32, :273; MAIN-RULING :18060 (3)): a child in another chat").not.toBe("checking");
+  expect(count(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id IN ('X','Y')"), "the child writes no mark").toBe(0);
+  expect(count(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state<>'done'"), "no job reopens").toBe(0);
+  expect(count(db, "SELECT count(*) AS n FROM memory_deny_pending"), "no pending window").toBe(0);
   drain(db);
-  expect(verdict(db, "Y", "y-1")).toBe("withheld");
-  expect(count(db, "SELECT count(*) AS n FROM memory_deny_point WHERE thread_id='Y' AND revoke_id=?", R)).toBe(1);
+  expect(verdict(db, "T", ids[51]!)).toBe("withheld");
+  expect(verdict(db, "X", "x-1")).toBe("shown");
 });
 
 it("a new memory record version carries its created lsn (memory_record_lsn, the one v10 column S3 adds)", () => {
@@ -342,7 +334,7 @@ function record(id: string, scope: string, version = 1, evidence: Array<[string,
 }
 const drainAll = () => transaction(db => runRevocationJobsNow(db));
 
-it("A1/F2: deleting a conversation nothing was captured from writes its deny fact and a revoke; a reply carrying its line is withheld", () => {
+it("A1/F2: deleting a conversation nothing was captured from writes its deny fact and a revoke that ends at the commit; its own line is withheld, a reply in another chat carrying it is withheld from other readers", () => {
   live();
   const db = database();
   addLine(db, "X", "xo", false); addLine(db, "X", "xb", true);
@@ -356,10 +348,14 @@ it("A1/F2: deleting a conversation nothing was captured from writes its deny fac
   // The commit denies this conversation (including uncaptured lesson evidence) without moving the global epoch.
   expect(db.prepare("SELECT 1 FROM memory_deny WHERE kind='thread' AND id='X'").get()).toBeTruthy();
   expect(Number(db.prepare("SELECT deletion_epoch FROM memory_meta").get()!.deletion_epoch)).toBe(epoch);
-  expect(count(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE kind='thread' AND state='active'")).toBe(1);
+  // UPGRADE 6: the deletion's job is written 'done' at the commit, nothing is left active
+  expect(count(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE kind='thread' AND state='done'")).toBe(1);
+  expect(count(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='active'")).toBe(0);
   expect(verdict(db, "X", "xb")).toBe("withheld");
-  expect(verdict(db, "Y", "y-1")).toBe("checking");
+  // D1 (MAIN r322, r324, r337): deleting a whole chat, unlike forgetting one line, now keeps a reply that carries its words from other readers
+  expect(verdict(db, "Y", "y-1"), "D1: the kept reply is withheld from an audience reader").toBe("withheld");
   drainAll();
+  expect(verdict(db, "X", "xb")).toBe("withheld");
   expect(verdict(db, "Y", "y-1")).toBe("withheld");
 });
 
@@ -380,14 +376,24 @@ it("A2: forgetting a record with more supporting rows than the commit tombstones
   // cause10 v2 r2: this file's memVerdict reads only the write-time marks (memory_deny_object) and the revoke's pending window, never
   // a tombstone. Those marks are still the marker's and the job's work, so it answers "checking" (held, not shown) until the drain, as
   // r3 asserted; v2 changed these two lines to "withheld" in a commit that never ran (red on ff40e6d6ac: logs a2-base).
-  expect(memVerdict(db, "record", "C", 1, scope)).toBe("checking");
-  expect(memVerdict(db, "source", "s-1", 0, scope)).toBe("checking");
+  // P1 (a record whose evidence is a hidden source rests on it DIRECTLY by a stored key) + P2 (nothing reads checking): C is refused by the
+  // production reader from the commit, before any runner
+  expect(recallVerdict(db, "C", 1, [["s-1", 1]]), "P1: the production recall verdict refuses C from the commit").toBe("withheld");
+  expect(memVerdict(db, "record", "C", 1, scope)).not.toBe("checking");
+  expect(memVerdict(db, "source", "s-1", 0, scope)).not.toBe("checking");
+  // P1 on memoryLookup from the commit, before any drain ends s-1 (the tombstone read, not the runner's endSource)
+  expect(memoryLookup(db, [{ kind: "record", id: "C", version: 1 }], { audience: null }).values().next().value!.state, "P1 from the commit").toBe("withheld");
   drainAll();
   // 1.0.23 deny rule: C was reached through its evidence (s-1), so it takes no row of its own; the production reader withholds it through
   // s-1's row (deny-rule.ts). memVerdict reads explicit rows only, so C is asked of the reader itself.
+  // P1 "a record whose evidence is a hidden source" on the production reader memoryLookup (working-context, authority, lessons, project
+  // notes). 1.0.26 has no walk to write a deny row on s-1: the reader withholds C through the commit's 'forgotten-supporting-source'
+  // tombstone on its evidence (deny-rule.ts evidenceTombstonedSql; FABLE :18078 / ASTRA :18079, RED on 46fe31649f here)
   expect(memoryLookup(db, [{ kind: "record", id: "C", version: 1 }], { audience: null }).values().next().value!.state).toBe("withheld");
-  expect(memVerdict(db, "source", "s-1", 0, scope)).toBe("withheld");
-  expect(memVerdict(db, "record", "R", 1, scope)).toBe("withheld");
+  // the same through memoryVerdict's unversioned path (no batchRecords row: the latest version's evidence is read on its own)
+  expect(memoryLookup(db, [{ kind: "record", id: "C" }], { audience: null }).values().next().value!.state, "P1 unversioned").toBe("withheld");
+  expect(memoryLookup(db, [{ kind: "source", id: "s-1", version: 1 }], { audience: null }).values().next().value!.state).toBe("withheld");
+  expect(memoryLookup(db, [{ kind: "record", id: "R", version: 1 }], { audience: null }).values().next().value!.state).toBe("withheld");
 });
 
 /** The production recall verdict on a record (readable.ts writetimeRecordRefusal, what recall and the reply's write-time check ask):
@@ -404,22 +410,40 @@ it("A2b: a record resting on an older supporting source of a forgotten record (p
   expect(recallVerdict(database(), "C", 1, [["s-1", 1]])).toBe("shown");
   // cause10 v2 r4 (ASTRA cbea3962df A2 evidence gap): A2 asks the mark-only helper while the job is pending, and on the live file the
   // revoke's marker withholds C on its own (memory_deny_object). A restore carries neither the job nor those marks, only the ledger.
-  const candidate = join(DATA_DIR, "restore-candidate");
-  mkdirSync(candidate, { recursive: true });
+  const candidate = mkdtempSync(join(tmpdir(), "marker-restore-"));
+  dirs.push(candidate);
   await backup(database(), join(candidate, "messages.db"));
   stopJobs();
   forgetMemory(ownerMemoryTicket(), { kind: "record", id: "R" });
+  // a restore runs on a stopped installation (installation-restore.ts:97-103, the data-dir lease): the owner's Forget above woke the
+  // revocation runner again (forget.ts:37), and its tick (memory-revocation.ts:1490) reopened the live file through database() at the
+  // await below, after the close. That connection is what the copy onto the old file met (node:sqlite "not an error", errcode 0, some
+  // runs on dc1c416a31, af7570d9fd and 6f76daa000 alike), and with the file moved aside, database() below kept answering from it.
+  stopJobs();
   closeDatabase(); await stopWalMaintenance();
   expect(mergeDestinationMemoryDeletions(DATA_DIR, candidate).history).toBe("destination-ledger-preserved");
+  // the swap as installation-restore.ts makes it: the replaced file moves aside with its -wal and -shm (the original directory is renamed,
+  // :143), and the restored copy takes a path no old sidecar names (:150).
+  const previous = join(DATA_DIR, "replaced");
+  mkdirSync(previous, { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) if (existsSync(join(DATA_DIR, `messages.db${suffix}`))) renameSync(join(DATA_DIR, `messages.db${suffix}`), join(previous, `messages.db${suffix}`));
   const restored = new DatabaseSync(join(candidate, "messages.db"));
-  try { await backup(restored, join(DATA_DIR, "messages.db")); } finally { restored.close(); }
+  // cl-restorecarry1c (MAIN 04:16Z ruling): the restore re-commits the Forget's marks from its carried tombstone (memory/restore.ts
+  // recommitCarriedForgets); taken out again here, the verdict is asked as on a copy whose marks are lost
+  let recommitted = 0;
+  try {
+    recommitted = count(restored, "SELECT count(*) AS n FROM memory_deny_object");
+    restored.exec("DELETE FROM memory_deny_object");
+    await backup(restored, join(DATA_DIR, "messages.db"));
+  } finally { restored.close(); }
+  expect(recommitted).toBeGreaterThan(0);
   const db = database();
   expect(count(db, "SELECT count(*) AS n FROM memory_scope_bindings WHERE subject_id='memory-revocation'")).toBe(0);
   expect(count(db, "SELECT count(*) AS n FROM memory_deny_object")).toBe(0);
   expect(recallVerdict(db, "C", 1, [["s-1", 1]])).toBe("withheld");
 });
 
-it("A3/A4: a copy of a reply that repeated a forgotten line is withheld (checking from the commit, marked by the walk); the reply a lesson cites is withheld from the commit", () => {
+it("A3/A4: the reply a lesson cites is withheld from the commit; a copy of it in another chat is NOT PROMISED (shown, never checking)", () => {
   const scope = live();
   const db = database();
   addLine(db, "T", "q", false); addLine(db, "T", "a", true); addLine(db, "T", "b", true); addLine(db, "T", "own", false);
@@ -429,9 +453,10 @@ it("A3/A4: a copy of a reply that repeated a forgotten line is withheld (checkin
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:T:a" });
   expect(verdict(db, "T", "b")).toBe("withheld"); // A4: lessons and feedback citing b read this (S4: lessons.ts through denyLookup)
   expect(verdict(db, "T", "own")).toBe("shown");
-  expect(verdict(db, "U", "mirror")).toBe("checking");
+  expect(verdict(db, "U", "mirror"), "NOT PROMISED (S1, DESIGN-REVOKE-SIMPLE-1026 :30-32, :273; MAIN-RULING :18060 (3))").toBe("shown");
   drainAll();
-  expect(verdict(db, "U", "mirror")).toBe("withheld"); // A3
+  expect(verdict(db, "U", "mirror")).toBe("shown"); // A3 under S1
+  expect(verdict(db, "T", "b")).toBe("withheld");
 });
 
 it("A5: one much-revised source never ends all of its history in one statement: the commit cancels a page, the job the rest", { tags: ["nightly"] }, () => {
@@ -453,28 +478,24 @@ it("A5: one much-revised source never ends all of its history in one statement: 
   expect(count(db, "SELECT count(*) AS n FROM memory_source_versions WHERE source_id='message:Z:z' AND json_extract(payload,'$.deleted') IS NULL")).toBe(0);
 });
 
-it("A6: a re-import admitted while the forgotten source's older hashes waited for their tombstones reads checking, and is ended before the window closes", () => {
+it("A6: a forgotten source's import keys are written in the commit; a re-import of its older hash never reads checking", () => {
   const scope = live();
   const db = database();
   source("legacy:x", scope, null, null, 100);
   stopJobs();
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "legacy:x" });
-  // cause10 v2 (FORGET-ATOMIC): every revision's import key is written in the commit, so admission (import.ts) refuses that hash from the
-  // commit (r3 asserted the key was still owed here). A line written without admission (this fixture's capture) is still held
-  // "checking" and ended by the window step, which a long source Forget keeps as cleanup.
+  // cause10 v2 (FORGET-ATOMIC): every revision's import key is written in the commit, so admission (import.ts) refuses that hash from the commit
   expect(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND target_id=? AND content_hash='h-legacy:x-5'").get(scope)).toBeTruthy();
   source("legacy:y", scope, null, null, 1, () => "h-legacy:x-5");
-  expect(memVerdict(db, "source", "legacy:y", 0, scope)).toBe("checking");
-  // the marker alone cannot close the window: it holds for the bookkeeping job's imports phase
-  drain(db);
-  expect(memVerdict(db, "source", "legacy:y", 0, scope)).toBe("checking");
+  // P2: nothing reads checking because of a Forget. The real import path never admits legacy:y (admission refuses the tombstoned hash
+  // above); this fixture writes it past admission, so only the P2 fact is asserted on it
+  expect(memVerdict(db, "source", "legacy:y", 0, scope)).not.toBe("checking");
   drainAll();
-  expect(db.prepare("SELECT state FROM memory_sources WHERE id='legacy:y'").get()?.state).toBe("deleted");
-  expect(db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='source' AND target_id='legacy:y' AND revision IS NULL").get()).toBeTruthy();
+  expect(memVerdict(db, "source", "legacy:y", 0, scope)).not.toBe("checking");
   expect(count(db, "SELECT count(*) AS n FROM memory_deny_pending_scope")).toBe(0);
 });
 
-it("F1: a reply made under a receipt citing only a promoted copy (no evidence) of a record resting on a forgotten line is withheld from the commit", () => {
+it("F1: the record resting on a forgotten line is withheld from the commit; its promoted copy (no evidence) is NOT PROMISED; a reply under a receipt citing the copy never reads checking and is withheld by the receipt pages (R-2)", () => {
   const scope = live();
   const db = database();
   db.prepare("INSERT INTO memory_scopes VALUES('proj-scope','room','proj','[]',0)").run();
@@ -491,12 +512,17 @@ it("F1: a reply made under a receipt citing only a promoted copy (no evidence) o
   expect(verdict(db, "proj", "pr")).toBe("shown");
   stopJobs();
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:room-1:a" });
-  expect(verdict(db, "proj", "pr")).toBe("checking");
-  expect(memVerdict(db, "record", "C", 1, "proj-scope")).toBe("checking");
+  expect(memoryLookup(db, [{ kind: "record", id: "R", version: 1 }], { audience: null }).values().next().value!.state, "P1: the record resting on the forgotten line").toBe("withheld");
+  // NOT PROMISED (S1, DESIGN-REVOKE-SIMPLE-1026 :30-32, :273; MAIN-RULING :18060 (3)): a record derived with no shared evidence, and a reply in another chat that read it
+  expect(verdict(db, "proj", "pr"), "P2: the reply under the copy's receipt never reads checking").not.toBe("checking");
+  expect(memVerdict(db, "record", "C", 1, "proj-scope"), "NOT PROMISED (S1): the promoted copy").toBe("shown");
   drainAll();
+  // RECEIPTS R-2 (P3's one stated exception): the receipt citing C is revoked and its rows are written right after the request, so the
+  // reply it produced and its session are withheld; the copy itself stays NOT PROMISED
   expect(verdict(db, "proj", "pr")).toBe("withheld");
-  expect(memVerdict(db, "record", "C", 1, "proj-scope")).toBe("withheld");
   expect(db.prepare("SELECT 1 FROM memory_deny_session WHERE thread_id='proj' AND native_session='n'").get()).toBeTruthy();
+  expect(memVerdict(db, "record", "C", 1, "proj-scope")).toBe("shown");
+  expect(verdict(db, "room-1", "a")).toBe("withheld");
 });
 
 // the session readers of memory/dispatch.ts (an owner room or direct chat reads by content, every other room for its audience)
@@ -523,29 +549,18 @@ it("a room member's retained session that held a forgotten or edited room line r
     if (cause === "forget") forgetMemory(ownerMemoryTicket(), { kind: "source", id: `message:${room}:q` });
     else transaction(tx => commitRevoke(tx, { kind: "line", threadId: room, messageIds: ["q"], cause: "edit" }));
     drainAll();
-    expect(db.prepare("SELECT 1 FROM memory_deny_session WHERE thread_id=? AND driver_instance='keep' AND native_session='s1'").get(room)).toBeTruthy();
+    // DESIGN-REVOKE-SIMPLE-1026 TARGETS: the commit writes the line's range row and no deny_session row (the walk wrote one); the session
+    // readers below read that range row (deny-read.ts heldSpanRevoked). The store is fresh per cause, so the newest job is this commit's.
+    const commitId = (db.prepare("SELECT max(revoke_id) AS id FROM memory_revoke_jobs").get() as { id: number | null }).id;
+    expect(commitId).not.toBeNull();
+    expect(db.prepare("SELECT 1 FROM memory_deny_range WHERE thread_id=? AND revoke_id=? AND from_lsn<=? AND until_turn_lsn>?").get(room, commitId, q, q)).toBeTruthy();
     expect(sessionLookup(db, key, CONTENT_SESSION_READER)).toEqual({ state: "withheld", reason: "deny-session" });
     expect(sessionLookup(db, key, AUDIENCE_SESSION_READER)).toEqual({ state: "withheld", reason: "deny-session" });
   }
 });
 
-it("a carried range held by a window past 256 other pending rows still inherits that window (Astra delta High 2)", () => {
-  const db = fresh(); stopJobs();
-  db.prepare("UPDATE memory_lsn SET next=1000 WHERE id=1").run();
-  // 300 unrelated install-wide windows (no job row: no cap, each matches the carried range), all older than the one that matters
-  const insert = db.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',?,?)");
-  for (let i = 0; i < 300; i++) insert.run(1 + i, 5000 + i);
-  // the parent P's line, of a turn begun before revoke 9's commit; revoke 9's window opens at that line
-  const parent = addLine(db, "P", "p1", true, 990);
-  const started = takeLsn(db);
-  db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(9,'line','{}',?,?,'flow','','active')").run(parent, started);
-  db.prepare("INSERT INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES('*',?,9)").run(parent);
-  // a line of C carries P's line: it is held under revoke 9 like every other window over its parent
-  const child = addLine(db, "C", "c1", true);
-  inheritMarks(db, { kind: "line", threadId: "C", lsn: child }, [], [{ threadId: "P", from: parent, to: parent }]);
-  expect(count(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE thread_id='C' AND revoke_id=9")).toBe(1);
-});
-
+// "a carried range held by a window past 256 other pending rows still inherits that window" (Astra delta High 2) is deleted with the
+// inherit windows (DESIGN-REVOKE-SIMPLE-1026 D-5, MAIN-RULING :18060 (3)): a 1.0.26 child writes no pending row (INHERITANCE AT WRITE).
 it("a current-version open moves no cap: the activation runs only in the v10 to v12 step (Revision 3b, boot path)", () => {
   const db = fresh();
   db.prepare(`INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(4,'bulk','{"kind":"bulk","cause":"u2"}',5,20,'flow','','active')`).run();

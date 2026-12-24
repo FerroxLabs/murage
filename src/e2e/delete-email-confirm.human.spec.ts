@@ -78,6 +78,7 @@ for (const [label, size] of [["desktop", { width: 1280, height: 900 }], ["phone"
       return route.fulfill(json({}));
     });
     await page.goto(`${origin}/__del?mode=sidebar`);
+    await page.locator('[data-sidebar-bot-row="b1"]').hover(); // the row shows its actions on hover; hidden ones take no pointer
     await page.getByRole("button", { name: "More actions for Ada" }).click();
     await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
     await expect(page.getByText("This also removes ada+<tag>@example.com.", { exact: true })).toBeVisible();

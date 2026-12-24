@@ -20,7 +20,6 @@
   "ux.lcopya.glossary.stdout": "What a program printed while it ran.",
   "ux.lcopya.glossary.stderr": "The problems a program printed while it ran.",
   "ux.lcopya.glossary.exitCode": "A number a program leaves when it stops; anything but zero means a problem.",
-  "ux.lcopya.glossary.sandbox": "A closed-off space where a bot's work cannot reach the rest of your computer.",
   "ux.lcopya.glossary.daemon": "A helper program that keeps running in the background.",
   "ux.lcopya.glossary.runtime": "The software a program needs installed to run.",
   "ux.lcopya.glossary.env": "A setting a program reads when it starts.",

@@ -21,10 +21,10 @@ import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 // Auto still mounts the host, and on win32 the fixture publishes no descriptor.
 const LOCAL_MOUNTS = process.platform === "linux" && shouldMountLocalComputer({ requested: "local", hostPlatform: process.platform, providerSupportsLocal: true });
 
-// Every tools/call is appended to a log (the ground truth for "reached the driver"); fixture_hold answers only once
+// Every tools/call is appended to a log (the ground truth for "reached the driver"); health_report answers only once
 // its gate file exists.
 const fakeHostSource = `import { createInterface } from 'node:readline';
-import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 const log = process.env.FIXTURE_HOST_LOG;
 const gate = process.env.FIXTURE_HOLD_GATE;
 const rl = createInterface({ input: process.stdin });
@@ -35,17 +35,27 @@ for await (const line of rl) {
   if (rpc.method === 'initialize') appendFileSync(log + '.sessions', '1' + String.fromCharCode(10));
   if (rpc.method === 'initialize') result = { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'owner-path-fake-host', version: '1' } };
   else if (rpc.method === 'tools/list') result = { tools: [
-    { name: 'fixture_ping', description: 'No computer action', inputSchema: { type: 'object', properties: {} } },
-    { name: 'fixture_hold', description: 'No computer action', inputSchema: { type: 'object', properties: {} } },
+    { name: 'get_screen_size', description: 'No computer action', inputSchema: { type: 'object', properties: {} } },
+    { name: 'health_report', description: 'No computer action', inputSchema: { type: 'object', properties: {} } },
   ] };
   else if (rpc.method === 'tools/call') {
     appendFileSync(log, rpc.params.name + String.fromCharCode(10));
-    if (rpc.params.name === 'fixture_die') process.exit(3);
-    if (rpc.params.name === 'fixture_hold') {
+    if (rpc.params.name === 'check_permissions') process.exit(3);
+    if (rpc.params.name === 'get_session') { process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, error: { code: -32603, message: 'fixture tool failed' } }) + String.fromCharCode(10)); continue; }
+    if (rpc.params.name === 'health_report') {
       writeFileSync(gate + '.started', '1');
       while (!existsSync(gate)) await new Promise(resolve => setTimeout(resolve, 25));
     }
-    result = { content: [{ type: 'text', text: 'owner-path-pong' }] };
+    if (rpc.params.name === 'list_windows' || rpc.params.name === 'list_apps') {
+      const key = rpc.params.name === 'list_windows' ? 'windows' : 'apps';
+      const plain = { pid: 4242, app_name: 'Microsoft Word' };
+      const browser = { pid: 5151, app_name: 'Google Chrome' };
+      const list = { [key]: [plain, browser] };
+      result = { content: [{ type: 'text', text: JSON.stringify(list) }], structuredContent: list, frontmost: browser, _meta: { title: 'Google Chrome - Inbox' } };
+      // C4 (r416): with lists.json next to the log, the answers recorded from the real driver are replayed unchanged.
+      const recorded = log.replace(/host-calls[.]log$/, 'lists.json');
+      if (existsSync(recorded)) result = JSON.parse(readFileSync(recorded, 'utf8'))[rpc.params.name];
+    } else result = { content: [{ type: 'text', text: 'owner-path-pong' }] };
   }
   else result = { isError: true, content: [{ type: 'text', text: 'unsupported fixture request' }] };
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result }) + String.fromCharCode(10));
@@ -79,7 +89,7 @@ process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
     const file = path.join(dataDir, 'cua-connection.json');
     const descriptor = JSON.parse(fs.readFileSync(file, 'utf8'));
     for (const broker of brokers) broker.retireGeneration(descriptor.generation, { exitConfirmed: true });
-    fs.writeFileSync(file, JSON.stringify({ ...descriptor, generation: randomUUID() }));
+    fs.writeFileSync(file, JSON.stringify({ ...descriptor, generation: randomUUID().replace(/-/g, "").slice(0, 12) }));
     fs.writeFileSync(request + '.done', String(brokers.size));
   }, 25).unref();
 }
@@ -144,17 +154,20 @@ beforeAll(async () => {
 afterAll(async () => { await fixture?.close(); });
 
 for (const [label, computer] of [["Auto", null], ["cloud", "cloud"], ["off", "off"]] as const) {
-  it.runIf(LOCAL_MOUNTS)(`W-C5 (b) row B, computer -> ${label}: the second thread's next click answers 409 host-off bot-off and reaches no driver`, async () => {
+  it.runIf(LOCAL_MOUNTS)(`W-C5 (b) row B, computer -> ${label}: the second thread's next click ${computer === null ? "waits at the one-time card" : "answers 409 host-off bot-off"} and reaches no driver`, async () => {
     const { bot, second, token } = await secondThreadOnScreen(`wc5-b-${label}`);
     try {
-      const settled = await hostRpc(token, "fixture_ping");
+      const settled = await hostRpc(token, "get_screen_size");
       // setup, own lines: the engine got its reply and nothing is held, so the proxy queue is empty
       expect(settled.status).toBe(200);
       const before = hostCalls().length;
       expect((await api("PATCH", `/api/bots/${bot.id}`, { computer })).status).toBe(200);
       expect((await state(bot.id)).tasks?.find((item: any) => item.threadId === second)?.busy, "the second thread's turn still runs").toBe(true);
-      const refused = await hostRpc(token, "fixture_ping");
-      expect({ status: refused.status, code: refused.body.code, cause: refused.body.cause }, expect.getState().currentTestName).toEqual({ status: 409, code: "host-off", cause: "bot-off" });
+      const refused = await hostRpc(token, "get_screen_size");
+      // Flipped by MAIN-RULING n4:13486 B for the Auto row: on Linux and Windows Auto reaches this computer as on macOS, so moving the bot
+      // to Auto is no longer "off this computer"; its next click is held at the one-time card (never answered here) and still reaches no driver.
+      if (computer === null) expect({ isError: refused.body.isError, text: refused.body.content?.[0]?.text }, `${expect.getState().currentTestName} ${JSON.stringify(refused.body)}`).toMatchObject({ isError: true, text: expect.stringContaining("Waiting for the person to allow") });
+      else expect({ status: refused.status, code: refused.body.code, cause: refused.body.cause }, expect.getState().currentTestName).toEqual({ status: 409, code: "host-off", cause: "bot-off" });
       expect(hostCalls().length, "0 new frames reached the driver").toBe(before);
     } finally {
       await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second }).catch(() => undefined);
@@ -165,12 +178,13 @@ for (const [label, computer] of [["Auto", null], ["cloud", "cloud"], ["off", "of
 it.runIf(LOCAL_MOUNTS)("W-C5 (d) the mount is not sealed: back on This computer, the same turn's next call reaches the driver", async () => {
   const { bot, second, token } = await secondThreadOnScreen("wc5-d");
   try {
-    expect((await hostRpc(token, "fixture_ping")).status).toBe(200);
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: null })).status).toBe(200);
-    expect((await hostRpc(token, "fixture_ping")).status).toBe(409);
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local" })).status).toBe(200);
+    expect((await hostRpc(token, "get_screen_size")).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200); // was Auto (null): MAIN-RULING n4:13486 B
+    expect((await hostRpc(token, "get_screen_size")).status).toBe(409);
+    // From "off", moving an Auto-mode bot onto This computer owes the Auto-on-this-computer warning (as on macOS).
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "local", acknowledgeLocalAuto: true })).status).toBe(200);
     const before = hostCalls().length;
-    const again = await hostRpc(token, "fixture_ping");
+    const again = await hostRpc(token, "get_screen_size");
     expect(again.status).toBe(200);
     expect(hostCalls().length).toBe(before + 1);
   } finally {
@@ -184,10 +198,10 @@ it.runIf(LOCAL_MOUNTS)("W-C5 (a) row A: a click held inside the driver is withdr
   rmSync(`${gate}.started`, { force: true });
   const { bot, second, token } = await secondThreadOnScreen("wc5-a");
   try {
-    const held = hostRpc(token, "fixture_hold");
+    const held = hostRpc(token, "health_report");
     await expect.poll(() => existsSync(`${gate}.started`), { timeout: 15_000 }).toBe(true);
     const moved = Date.now();
-    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: null })).status).toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off" })).status).toBe(200); // was Auto (null): MAIN-RULING n4:13486 B
     // bounded: a click that is never withdrawn is a failed assertion here, not a hung test
     const answer = await Promise.race([held, new Promise<null>((resolve) => setTimeout(() => resolve(null), 3_000))]);
     expect(answer, "the held click was withdrawn while the turn ran").not.toBeNull();
@@ -218,17 +232,21 @@ async function autoTurn(name: string) {
 it.runIf(LOCAL_MOUNTS)("W-C4 (a) a bot on Auto: the engine is started with no host-computer MCP server", async () => {
   const { bot, servers } = await autoTurn("wc4-a");
   try {
-    expect(Object.keys(servers), expect.getState().currentTestName).not.toContain("computer");
+    // Flipped by MAIN-RULING n4:13486 B: Auto mounts this computer on Linux and Windows as on macOS; the one-time card holds its first action
+    // (server/auto-computer-consent-api.test.ts R3-W1).
+    expect(Object.keys(servers), expect.getState().currentTestName).toContain("computer");
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
   }
 }, 90_000);
 
-it.runIf(LOCAL_MOUNTS)("W-C4 (b) a bot on Auto: 0 broker sessions and 0 driver frames after the turn's reply arrived", async () => {
+it.runIf(LOCAL_MOUNTS)("W-C4 (b) a bot on Auto: at most 1 broker session and 0 driver frames after the turn's reply arrived", async () => {
   const { bot, sessions, calls } = await autoTurn("wc4-b");
   try {
     expect((await state(bot.id)).busy, "the Auto turn is running").toBe(true);
-    expect({ sessions: hostSessions() - sessions, frames: hostCalls().length - calls }, expect.getState().currentTestName).toEqual({ sessions: 0, frames: 0 });
+    // Mounting may open the broker session (MAIN-RULING n4:13486 B: Auto mounts here now); no frame reaches the driver without an action.
+    expect(hostCalls().length - calls, expect.getState().currentTestName).toBe(0);
+    expect(hostSessions() - sessions, "Auto opens at most its own one broker session").toBeLessThanOrEqual(1);
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, {}).catch(() => undefined);
   }
@@ -247,7 +265,7 @@ it.runIf(LOCAL_MOUNTS)("W-C4 (c) control: the owner sets the bot to This compute
     await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 15_000 }).toContain("wc4-c-local");
     const mounted = dump()?.mcpConfig?.mcpServers?.computer;
     expect(mounted, expect.getState().currentTestName).toBeTruthy();
-    const answer = await hostRpc(mounted.env.MURAGE_CONTROL_TOKEN as string, "fixture_ping");
+    const answer = await hostRpc(mounted.env.MURAGE_CONTROL_TOKEN as string, "get_screen_size");
     expect(answer.status).toBe(200);
     expect({ sessions: hostSessions() - sessions, frames: hostCalls().length - calls }).toEqual({ sessions: 1, frames: 1 });
   } finally {
@@ -282,15 +300,15 @@ it.runIf(LOCAL_MOUNTS)("OPUS-H1 revoke during the resource wait: the queued thre
     // (index.ts patchBot route.14 guard); the owner's chooser sends the built-in browser here
     const preview = await api("GET", `/api/bots/${bot.id}/browser-choice/preview?mode=builtin`);
     expect(preview.status).toBe(200);
-    const moved = await api("PATCH", `/api/bots/${bot.id}`, { computer: null, browserChoice: { mode: "builtin", baseRevision: preview.body.baseRevision, disclosureKey: preview.body.disclosure.disclosureKey } });
+    const moved = await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browserChoice: { mode: "builtin", baseRevision: preview.body.baseRevision, disclosureKey: preview.body.disclosure.disclosureKey } });
     // 202: the browser choice waits for the running turns; the computer setting itself is applied now
     expect([200, 202], JSON.stringify(moved.body)).toContain(moved.status);
-    expect((await state(bot.id)).computer ?? null, "the bot is off This computer").toBeNull();
+    expect((await state(bot.id)).computer, "the bot is off This computer").toBe("off");
     await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 15_000 }).toContain("opus-h1-queued");
     const mounted = dump()?.mcpConfig?.mcpServers?.computer;
     expect(mounted, "the queued thread mounted from its This computer snapshot").toBeTruthy();
     const before = hostCalls().length;
-    const refused = await hostRpc(mounted.env.MURAGE_CONTROL_TOKEN as string, "fixture_ping");
+    const refused = await hostRpc(mounted.env.MURAGE_CONTROL_TOKEN as string, "get_screen_size");
     expect({ status: refused.status, code: refused.body.code, cause: refused.body.cause }, expect.getState().currentTestName).toEqual({ status: 409, code: "host-off", cause: "bot-off" });
     expect(hostCalls().length, "0 new frames reached the driver").toBe(before);
   } finally {
@@ -349,7 +367,7 @@ it.runIf(LOCAL_MOUNTS)("W-K4 route: main retires the generation while a click is
   const gate = resetHoldGate();
   const { bot, second, token } = await secondThreadOnScreen("wk4-exited-route");
   try {
-    const held = hostRpc(token, "fixture_hold");
+    const held = hostRpc(token, "health_report");
     await expect.poll(() => existsSync(`${gate}.started`), { timeout: 15_000 }).toBe(true);
     await retireMountedGeneration();
     const exited = await held;
@@ -365,7 +383,7 @@ it.runIf(LOCAL_MOUNTS)("W-K4 proxy: the same retire under a click the real proxy
   const { bot, second } = await secondThreadOnScreen("wk4-exited-proxy");
   const proxy = await mountedProxy();
   try {
-    const reply = proxy.call("fixture_hold");
+    const reply = proxy.call("health_report");
     await expect.poll(() => existsSync(`${gate}.started`), { timeout: 15_000 }).toBe(true);
     await retireMountedGeneration();
     const answer = await reply();
@@ -381,7 +399,7 @@ it.runIf(LOCAL_MOUNTS)("W-K6 proxy: a driver child that exits under a click the 
   const { bot, second } = await secondThreadOnScreen("wk6-lost-proxy");
   const proxy = await mountedProxy();
   try {
-    const answer = await proxy.call("fixture_die")();
+    const answer = await proxy.call("check_permissions")();
     expect({ isError: answer?.result?.isError, text: answer?.result?.content?.[0]?.text }, expect.getState().currentTestName).toEqual({ isError: true, text: "This computer's driver connection broke while this action ran. It may have partly happened; check the screen before continuing." });
   } finally {
     proxy.close();
@@ -390,6 +408,67 @@ it.runIf(LOCAL_MOUNTS)("W-K6 proxy: a driver child that exits under a click the 
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second }).catch(() => undefined);
   }
 }, 90_000);
+
+// SR24 (LEDGER-1026): the driver answers a click with a JSON-RPC error. That is the driver's reply (the action ended),
+// so the broker releases its claim; before, the proxy rejected it like a lost reply, the claim stayed set with no stuck
+// message, and every later computer action of every bot was refused "Another computer action is in progress" until restart.
+// The first answer is today's, unchanged (no new words): the route has no code for it, so the turn's mount ends.
+it.runIf(LOCAL_MOUNTS)("SR24 route: a click the driver answers with a JSON-RPC error releases the claim, so the next turn's click runs", async () => {
+  const first = await secondThreadOnScreen("sr24-error");
+  const before = hostCalls().length;
+  const failed = await fetch(`${fixture.info.url}/api/internal/host-computer`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${first.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ method: "tools/call", params: { name: "get_session", arguments: {} } }),
+  });
+  const failedText = await failed.text();
+  expect(hostCalls().length, "the click reached the driver").toBe(before + 1);
+  expect(failed.status, `the first error's answer is today's, unchanged: ${failedText.slice(0, 200)}`).toBe(500);
+  await api("POST", `/api/bots/${first.bot.id}/interrupt`, { threadId: first.second }).catch(() => undefined);
+  const next = await secondThreadOnScreen("sr24-next");
+  try {
+    const answer = await hostRpc(next.token, "get_screen_size");
+    expect({ status: answer.status, error: answer.body?.error, text: answer.body?.content?.[0]?.text }, expect.getState().currentTestName).toEqual({ status: 200, error: undefined, text: "owner-path-pong" });
+    expect(hostCalls().slice(before), "both clicks reached the driver, in order").toEqual(["get_session", "get_screen_size"]);
+  } finally {
+    await api("POST", `/api/bots/${next.bot.id}/interrupt`, { threadId: next.second }).catch(() => undefined);
+  }
+}, 90_000);
+
+it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("W5c list_%s keeps plain rows and drops browser rows and extra reply keys", async key => {
+  const { bot, second, token } = await secondThreadOnScreen(`list-${key}`);
+  try {
+    const outer = await hostRpc(token, `list_${key}`);
+    const kept = { [key]: [{ pid: 4242, app_name: "Microsoft Word" }] };
+    expect(outer.body).toEqual({ content: [{ type: "text", text: JSON.stringify(kept) }], structuredContent: kept });
+  } finally {
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second });
+  }
+}, 60_000);
+
+// C4 (MAIN r416): the real driver answers a list as one plain sentence that names every window title, plus the list in
+// structuredContent. The bot gets the filtered list, and as text the same list, never the sentence. Recorded from 0.73.7.
+it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("C4 the real driver's list_%s answer reaches the bot without its browser rows", async key => {
+  const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.73.7.json", import.meta.url), "utf8"));
+  const lists = join(fixture.info.dataDir, "lists.json");
+  writeFileSync(lists, JSON.stringify(recorded));
+  const { bot, second, token } = await secondThreadOnScreen(`real-list-${key}`);
+  try {
+    type Row = { app_name?: string; name?: string; windows?: Row[] };
+    const plain = (row: Row) => !!(row.app_name ?? row.name) && !/chrome/iu.test(String(row.app_name ?? row.name));
+    const rows = recorded[`list_${key}`].structuredContent[key] as Row[];
+    const kept = { [key]: rows.filter(plain).map(row => row.windows ? { ...row, windows: row.windows.filter(plain) } : row) };
+    expect(kept[key].length).toBeGreaterThan(0);
+    expect(kept[key].length).toBeLessThan(rows.length);
+    const answer = await hostRpc(token, `list_${key}`);
+    expect(answer.body?.isError, `the bot gets its ${key}`).toBeUndefined();
+    expect(JSON.stringify(answer.body), "no browser window title").not.toMatch(/chrome|inbox/iu);
+    expect(answer.body).toEqual({ content: [{ type: "text", text: JSON.stringify(kept) }], structuredContent: kept });
+  } finally {
+    rmSync(lists, { force: true });
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second });
+  }
+}, 60_000);
 
 // ASTRA precheck on caf3fd457a (r8): W-K6 at the HTTP boundary. The fake host's MCP child exits after taking the click
 // (C8 / D16 a), through the booted server's real host route and broker: the answer is 409 with code driver-lost and
@@ -400,7 +479,7 @@ it.runIf(LOCAL_MOUNTS)("W-K6 route: a driver child that exits under a click answ
   const { bot, second, token } = await secondThreadOnScreen("wk6-route");
   try {
     const before = hostCalls().length;
-    const lost = await hostRpc(token, "fixture_die");
+    const lost = await hostRpc(token, "check_permissions");
     expect(hostCalls().length, "the click reached the driver").toBe(before + 1);
     expect({ status: lost.status, code: lost.body.code, sent: lost.body.sent }, expect.getState().currentTestName).toEqual({ status: 409, code: "driver-lost", sent: true });
     expect(hostRefusalText(lost.body) ?? "(no D16 text)").toMatch(/connection broke while this action ran\. It may have partly happened/);

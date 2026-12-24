@@ -69,7 +69,7 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: electron-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: electron-toolchain-${{ runner.os }}-${{ runner.arch }}-
-      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: ./.github/actions/setup-pnpm
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
@@ -93,7 +93,7 @@ jobs:
       - name: Stage the pinned CUA runtime
         run: pnpm build:cua:linux
       - name: Prove overlay-free X11 input routing
-        # cua-driver 0.55.0 sends foreground input only after a window manager
+        # cua-driver (0.55.0 and later) sends foreground input only after a window manager
         # has made the target window active (_NET_ACTIVE_WINDOW).
         run: dbus-run-session -- xvfb-run -a sh -c 'xfwm4 --compositor=off & sleep 2; exec pnpm smoke:cua-x11-input'
       - name: Build and verify pinned GEPA runtime
@@ -318,7 +318,7 @@ jobs:
           run-id: ${{ inputs.source_run_id }}
           github-token: ${{ github.token }}
           path: artifact-input
-      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: ./.github/actions/setup-pnpm
       - run: pnpm install --frozen-lockfile
       - name: Download back and verify all public feed assets
         env:
