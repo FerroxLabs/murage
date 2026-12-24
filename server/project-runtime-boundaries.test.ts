@@ -8,6 +8,7 @@ import { ProjectLateWrites } from "./project-run-events.ts";
 import { accountPresentedProjectEvent } from "./project-usage-dispatch.ts";
 import { noteStartupFileEvent } from "./engine-env.ts";
 import { Ledger } from "./turn-settle.ts";
+import { requestHoldsHumanWait } from "./request-wait.ts";
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
 function nodes(test: (node: ts.Node) => boolean) {
@@ -45,7 +46,12 @@ it("the watchdog waits only after folder-held approval presentation, including r
   const calls = nodes(n => ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "subscribeExecution"
     && (n.arguments[0]?.getText(ast).includes("watchdog.setWaitingOnHuman") || n.arguments[0]?.getText(ast).includes("deadline.setWaitingOnHuman")));
   expect(calls).toHaveLength(1);
-  const deps = { bus, presentedRequests, watchdog, setWaitingOnHuman, browserExecutions, admittedLedgerLeases: new Map(), directRuns, terminalDispatchFor: () => undefined, terminalPreparations: new WeakMap(), shouldIgnoreProviderEvent: () => false, memoryDispatches: new Map(), lateProjectWrites: { complete: vi.fn() }, threadId: "room", providerTurnId: "turn" };
+  // No admitted internal turn: the real eventAttentionScope finds no scope, so the wait is the thread's own (unscopedRequestWaits)
+  const scopeOf = nodes(n => ts.isFunctionDeclaration(n) && n.name?.text === "eventAttentionScope")[0];
+  expect(scopeOf).toBeDefined();
+  const approvalAttention = { scopeOf: () => undefined, scopeFor: () => undefined, acquireWait: vi.fn(), settleRequest: vi.fn() };
+  const eventAttentionScope = evaluate(`${scopeOf.getText(ast)}; return eventAttentionScope;`, { internalCapabilities: { dispatchingGeneration: () => undefined }, approvalAttention, internalTurnOwners: new Map() });
+  const deps = { requestHoldsHumanWait, eventAttentionScope, approvalAttention, unscopedRequestWaits: new Set<string>(), bus, presentedRequests, watchdog, setWaitingOnHuman, browserExecutions, admittedLedgerLeases: new Map(), directRuns, terminalDispatchFor: () => undefined, terminalPreparations: new WeakMap(), shouldIgnoreProviderEvent: () => false, memoryDispatches: new Map(), lateProjectWrites: { complete: vi.fn() }, threadId: "room", providerTurnId: "turn" };
   calls.forEach(call => evaluate(call.getText(ast), deps));
   const begin = source.indexOf("const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {");
   const end = source.indexOf("  const localVmTarget", begin);
@@ -61,10 +67,11 @@ it("the watchdog waits only after folder-held approval presentation, including r
   expect(watchdog.setWaitingOnHuman).not.toHaveBeenCalled();
   expect(account).not.toHaveBeenCalled();
   held = false; fold(approval);
-  expect(watchdog.setWaitingOnHuman).toHaveBeenCalledExactlyOnceWith("room", true, "approval");
+  expect(watchdog.setWaitingOnHuman).toHaveBeenCalledExactlyOnceWith("room", true, "approval", undefined); // no scope, so no generation either
   const resolved = { ...approval, type: "request.resolved" };
   raw.forEach(fn => fn(resolved)); fold(resolved);
   expect(watchdog.setWaitingOnHuman).toHaveBeenLastCalledWith("room", false, "approval");
+  expect(approvalAttention.acquireWait).not.toHaveBeenCalled();
 });
 
 it("retired provider output still releases only its matching late-write resources", () => {
@@ -81,7 +88,7 @@ it("retired provider output still releases only its matching late-write resource
     const completionSource = { admission: {}, attachment: {} };
     const lease = { identity: { threadId: "room", dispatchGeneration: identity.generation }, providerTurnId: identity.turnId };
     const dispatch = nodes(n => ts.isFunctionDeclaration(n) && n.name?.text === "terminalDispatchFor")[0]!;
-    const endHeldWriteWaits = vi.fn();
+    const endHeldWriteWaits = vi.fn(), retireAttention = vi.fn();
     const ledger = new Ledger();
     evaluate(`${dispatch.getText(ast)}; const receive = ${callback.arguments[0].getText(ast)}; receive(event); receive(event);`, {
       observeOwnerLimitProvider: () => {}, isLedgerEventRefused: () => false,
@@ -89,7 +96,7 @@ it("retired provider output still releases only its matching late-write resource
       ledgerCompletionSources: new WeakMap([[lease, completionSource]]), ledgerProviderInstances: new WeakMap([[lease, "fixture-instance"]]),
       registry: { get: () => undefined }, terminalPreparations: new WeakMap(),
       event, lateProjectWrites, endHeldWriteWaits, botOutsideWrites: { ledger }, memoryDispatches: new Map(), shouldIgnoreProviderEvent: () => true,
-      pendingRoomStops: new Map(), projectTurnLeases: { bind: vi.fn(), heldByStop: () => false, complete: vi.fn() }, internalCapabilities: { activeGeneration: () => "new-generation", completeProviderTurn: vi.fn() }, internalTurnOwners: new Map(),
+      pendingRoomStops: new Map(), projectTurnLeases: { bind: vi.fn(), heldByStop: () => false, complete: vi.fn() }, internalCapabilities: { activeGeneration: () => "new-generation", completeProviderTurn: vi.fn(), dispatchingGeneration: (_thread: string, turnId: string) => turnId === identity.turnId ? identity.generation : undefined }, retireAttention, internalTurnOwners: new Map(),
     });
     vi.advanceTimersByTime(250);
     expect(release).toHaveBeenCalledTimes(1);
@@ -97,5 +104,8 @@ it("retired provider output still releases only its matching late-write resource
     expect(retry).not.toHaveBeenCalled();
     // a held write approval's watchdog wait ends with its turn
     expect(endHeldWriteWaits).toHaveBeenCalledWith("room");
+    // only the retired turn's own attention ends, never the newer generation's
+    expect(retireAttention).toHaveBeenCalledWith("room", identity.generation);
+    expect(retireAttention).not.toHaveBeenCalledWith("room", "new-generation");
   } finally { vi.useRealTimers(); }
 });

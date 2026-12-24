@@ -24,6 +24,7 @@
  * @typedef {object} CloudHome
  * @property {string} homeId   Lowercase DNS label, /^[a-z0-9][a-z0-9-]{0,62}$/. The scheme host and partition suffix.
  * @property {string} origin   The pinned https origin of the home, e.g. "https://h-abc.murage.ai" (no path).
+ * @property {symbol} [sessionId]  The main-process client session that owns this provider.
  * @property {() => (string | null | undefined | Promise<string | null | undefined>)} getAccessToken
  *   The current access token, or null when unpaired. Called once per proxied
  *   request; it must return from memory (refresh is the client's job).
@@ -241,14 +242,15 @@ function text(status, message) {
  * @param {() => (CloudHome | null | undefined)} deps.home   current pinned home (re-read per request)
  * @param {(input: string, init?: object) => Promise<Response>} deps.netFetch  electron `net.fetch`
  * @param {(rel: string) => Promise<Buffer | Uint8Array | null>} deps.readAsset  dist/ file reader, null when absent
- * @param {(homeId: string) => Promise<boolean>} [deps.onAuthFailure]  client.onAuthFailure: refresh once; true means retry once
- * @param {(homeId: string, req: { method: string, path: string, headers: Record<string, string>, body: Uint8Array | null }) => Promise<Response>} [deps.onStepUp]
+ * @param {(homeId: string, sessionId?: symbol) => Promise<boolean>} [deps.onAuthFailure]  client.onAuthFailure: refresh once; true means retry once
+ * @param {(homeId: string, req: { method: string, path: string, headers: Record<string, string>, body: Uint8Array | null }, sessionId?: symbol) => Promise<Response>} [deps.onStepUp]
  *   client.stepUpRetry shape: confirm + sign + ONE retry; throws on a "no". Without it a step-up 403 goes to the renderer as the home sent it.
  * @param {(message: string) => void} [deps.warn]
  * @returns {(req: Request) => Promise<Response>}
  *
- * Auth handling on /api: a 401, or a 403 whose error is in SESSION_INVALID_ERRORS, calls onAuthFailure(homeId) and,
- * when it returns true, retries ONCE with the refreshed token and the same buffered body. A 403 "step-up required" on a
+ * Auth handling on /api: a 401, or a 403 whose error is in SESSION_INVALID_ERRORS, calls onAuthFailure for the initiating session and,
+ * when it returns true, retries ONCE with the refreshed token and the same buffered body (a write only when it carries ?autoRetry, H211;
+ * any other write gets a 503 and the page's stamped retry decides). A 403 "step-up required" on a
  * write calls onStepUp (WP4): a native confirm that names the action, a signature over the bytes main already holds, one
  * retry. Deny, or no onStepUp, and the renderer gets the home's original 403. Step-up is never bypassed.
  */
@@ -263,6 +265,10 @@ export function createCloudHomeHandler({ homeId, home, netFetch, readAsset, onAu
     if (isApiPath(url.pathname)) {
       const current = home();
       if (!current || current.homeId !== homeId) return text(503, "cloud home not available");
+      const isCurrent = () => {
+        const latest = home();
+        return latest?.homeId === homeId && latest.sessionId === current.sessionId;
+      };
       const readToken = async (c) => { try { return (await c.getAccessToken()) ?? null; } catch { return null; } };
       const key = url.pathname + url.search;
       let body;
@@ -270,26 +276,38 @@ export function createCloudHomeHandler({ homeId, home, netFetch, readAsset, onAu
         body = await readBounded(req.body, MAX_BUFFERED_BODY_BYTES);
         if (body === null) return text(413, "request body too large");
       }
-      const send = async (c) => {
-        const built = buildProxyRequest(req, { origin: c.origin, token: await readToken(c), lastEventId: tracker.get(key), body });
+      const send = async () => {
+        const token = await readToken(current);
+        if (!isCurrent()) return text(503, "cloud home not available");
+        const built = buildProxyRequest(req, { origin: current.origin, token, lastEventId: tracker.get(key), body });
         if (!built) return text(400, "bad path");
-        try { return await netFetch(built.url, built.init); } catch (error) {
-          warn(`proxy fetch failed: ${error?.message ?? error}`);
+        // A fixed category only: a transport exception can quote the request, so its message never reaches the log.
+        try { return await netFetch(built.url, built.init); } catch {
+          warn("proxy fetch failed: unreachable");
           return text(502, "cloud home unreachable");
         }
       };
-      let upstream = await send(current);
+      let upstream = await send();
+      const unavailable = () => {
+        void upstream.body?.cancel().catch(() => {});
+        return text(503, "cloud home not available");
+      };
       const authFailed = async (r) => r.status === 401 || (r.status === 403 && SESSION_INVALID_ERRORS.includes(await errorOf(r)));
       if (typeof onAuthFailure === "function" && await authFailed(upstream)) {
+        if (!isCurrent()) return unavailable();
         let refreshed = false;
-        try { refreshed = (await onAuthFailure(homeId)) === true; } catch { refreshed = false; }
-        const again = refreshed ? home() : null;
-        if (again && again.homeId === homeId) {
+        try { refreshed = (await onAuthFailure(homeId, current.sessionId)) === true; } catch { refreshed = false; }
+        // H211 (b2): the refused write was never accepted, and a Forget may land during the refresh. A write is replayed only when it carries
+        // ?autoRetry=<the Forget stamp> (the server admits it only while the stamp is unchanged); any other write gets a 503 and the page's own
+        // stamped retry decides (src/state/send-delivery.ts). Reads replay as before.
+        if (refreshed && req.method !== "GET" && req.method !== "HEAD" && !url.searchParams.has("autoRetry")) return unavailable();
+        if (refreshed) {
           void upstream.body?.cancel().catch(() => {});
-          upstream = await send(again); // the one retry; whatever comes back is returned
+          upstream = await send();
         }
       }
       if (upstream.status === 403 && req.method !== "GET" && req.method !== "HEAD" && typeof onStepUp === "function" && await errorOf(upstream) === STEP_UP_REQUIRED_ERROR) {
+        if (!isCurrent()) return unavailable();
         // Main-driven step-up (WP4). The renderer never sees a challenge and never chooses what is signed: main holds the
         // buffered bytes, shows a native confirm that names the action, signs stepPurpose over THOSE bytes and retries ONCE.
         // A "no" (or any failure) returns the home's own 403 untouched; nothing is sent and nothing is queued.
@@ -299,8 +317,9 @@ export function createCloudHomeHandler({ homeId, home, netFetch, readAsset, onAu
           const target = new URL(built.url);
           const headers = Object.fromEntries(built.init.headers);
           for (const name of ["authorization", "origin", "last-event-id", "x-murage-step-up"]) delete headers[name];
-          try { stepped = await onStepUp(homeId, { method: req.method, path: target.pathname + target.search, headers, body: body ?? null }); }
+          try { stepped = await onStepUp(homeId, { method: req.method, path: target.pathname + target.search, headers, body: body ?? null }, current.sessionId); }
           catch (error) {
+            if (!isCurrent()) return unavailable();
             warn(`step-up not completed: ${error?.code ?? "error"}`);
             if (error?.code === "unreachable") { void upstream.body?.cancel().catch(() => {}); return text(502, "cloud home unreachable"); }
             // Refused by main, not by the person: the page shows why, in place of the home's "step-up required".
@@ -312,6 +331,7 @@ export function createCloudHomeHandler({ homeId, home, netFetch, readAsset, onAu
         }
         if (stepped) { void upstream.body?.cancel().catch(() => {}); upstream = stepped; }
       }
+      if (!isCurrent()) return unavailable();
       if (upstream.status >= 300 && upstream.status < 400) return text(502, "redirect refused");
       const headers = sanitizeResponseHeaders(upstream.headers);
       let stream = upstream.body;

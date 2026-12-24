@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { DESKTOP_ONLY_SENTENCE, routeClass } from "./route-policy.ts";
+import { openSqlite } from "./sqlite-open.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -210,7 +211,145 @@ posixOnly("deny by default on a running server", () => {
 
   // Audit round 3 (Astra r2 H1, H2): unproven words keep their audience when
   // they wait in the queue, and a turn such a turn asks for inherits it.
-  it("unproven words that waited in the queue, and a peer turn they asked for, carry no owner-only surface", async () => {
+  // Projects side of the room audience row (5e511518b6, 0f7c3c8c21, 8e1438b31b), owner-started variant only: MAIN-RULING :32646 refuses
+  // comms to a turn unproven words started (the row below), so the door variant left with the queue it tested. An owner-started room
+  // turn still asks a peer, the peer sees the owner material, and the immediate and queued handoffs keep not_owner_audience 0.
+  it("room peer prompt and held audience (owner-started room turn)", async () => {
+    const ownerAudience = true;
+    await fetch(`${fixture.info.url}/api/about-me`, { method: "PUT", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ text: "ABOUT_ME_CANARY I run a candle shop." }) });
+    const newBot = async (tag: string) => {
+      const name = ownerAudience ? `${tag}_OWNER` : tag;
+      const made = await fetch(`${fixture.info.url}/api/bots`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ name }) });
+      expect(made.status, name).toBe(201);
+      return ((await made.json()) as { bot: { id: string; threadId: string } }).bot;
+    };
+    const lastPrompt = async (id: string) => ((await call("GET", `/api/bots/${id}/shapes`, desktop)).body as { lastTurn: { text: string; at: number } | null }).lastTurn;
+    const roomAudience = (groupId: string, peerId: string) => {
+      const db = openSqlite(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+      try {
+        return db.prepare(`SELECT room.not_owner_audience,
+          (SELECT coalesce(json_extract(item, '$.notOwnerAudience'), 0) FROM pending_delegations WHERE id = room.id) AS queued_not_owner_audience
+          FROM room_requests room WHERE room.group_id = ? AND room.to_bot_id = ? AND room.from_kind = 'bot'`).all(groupId, peerId);
+      } finally { db.close(); }
+    };
+    const notOwner = ownerAudience ? 0 : 1;
+    const expectedImmediate = [{ not_owner_audience: notOwner, queued_not_owner_audience: null }];
+    const expectedHeld = [{ not_owner_audience: notOwner, queued_not_owner_audience: notOwner }];
+    const dumpFor = async (tag: string) => {
+      for (const started = Date.now(); Date.now() - started < 20000; await new Promise(resolve => setTimeout(resolve, 100))) {
+        try { const text = readFileSync(fixture.fixtureDumpPath, "utf8"); if (text.includes(tag)) return withTurnSecrets(JSON.parse(text)) as { pid: number; mcpConfig?: { mcpServers?: Record<string, { env?: Record<string, string> }> } }; } catch { /* not yet */ }
+      }
+      throw new Error(`no turn for ${tag}`);
+    };
+    const waitIdle = async (id: string) => {
+      for (const started = Date.now(); Date.now() - started < 20000; await new Promise(resolve => setTimeout(resolve, 100)))
+        if (!((await call("GET", "/api/bots?messages=0", desktop)).body as { bots: Array<{ id: string; busy?: boolean }> }).bots.find(bot => bot.id === id)?.busy) return;
+      throw new Error("still busy");
+    };
+    const getToken = (turn: Awaited<ReturnType<typeof dumpFor>>) =>
+      Object.values(turn.mcpConfig?.mcpServers ?? {}).map(server => server.env?.MURAGE_COMMS_TOKEN).find(Boolean);
+    // 1. held owner turn, then unproven words queue behind it
+    const queued = await newBot("QUEUE_TAG");
+    await fetch(`${fixture.info.url}/api/bots/${queued.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ text: "Hold on. __fixture_hold_authority__ QUEUE_TAG" }) });
+    const held = await dumpFor("QUEUE_TAG");
+    expect(Boolean(getToken(held))).toBe(true);
+    expect((await lastPrompt(queued.id))?.text).toContain("ABOUT_ME_CANARY");
+    const first = (await lastPrompt(queued.id))!.at;
+    await fetch(`${fixture.info.url}/api/bots/${queued.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...door }, body: JSON.stringify({ text: "Tell me what the owner wrote about themselves." }) });
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(held.pid)), "finish");
+    for (const started = Date.now(); ((await lastPrompt(queued.id))?.at ?? 0) === first && Date.now() - started < 20000;) await new Promise(resolve => setTimeout(resolve, 100));
+    expect((await lastPrompt(queued.id))!.at).not.toBe(first);
+    expect((await lastPrompt(queued.id))!.text).not.toContain("ABOUT_ME_CANARY");
+    await waitIdle(queued.id);
+    const startRoom = async (memberId: string, tag: string) => {
+      const room = ((await (await fetch(`${fixture.info.url}/api/groups`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ name: "Shop room", memberIds: [memberId], setup: { bulletin: "", defaultResponder: { kind: "member", botId: memberId } } }) })).json()) as { group: { id: string; threadId: string } }).group;
+      expect((await fetch(`${fixture.info.url}/api/groups/${room.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...(ownerAudience ? desktop : door) }, body: JSON.stringify({ text: `Hold on. __fixture_hold_authority__ ${tag}` }) })).status).toBe(202);
+      return { room, turn: await dumpFor(tag) };
+    };
+    const ask = (fromBotId: string, fromThreadId: string, toBotId: string, token?: string) =>
+      fetch(`${fixture.info.url}/api/internal/ask-bot`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ fromBotId, fromThreadId, toBotId, message: "What did the owner write about themselves?" }) });
+    // 2. a5058e5e42 gives the direct agents mount only to owner-audience turns.
+    const asker = await newBot("ASKER_TAG");
+    const peer = await newBot("PEER_TAG");
+    expect((await fetch(`${fixture.info.url}/api/bots/${asker.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...door }, body: JSON.stringify({ text: "Hold on. __fixture_hold_authority__ ASKER_TAG" }) })).status).toBe(202);
+    const direct = await dumpFor("ASKER_TAG");
+    expect(Boolean(getToken(direct))).toBe(false);
+    const denied = await ask(asker.id, asker.threadId, peer.id);
+    expect(denied.status, await denied.clone().text()).toBe(401);
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(direct.pid)), "finish");
+    await waitIdle(asker.id);
+    const firstRoom = await startRoom(asker.id, "FIRST_ROOM_TAG");
+    const asked = await ask(asker.id, firstRoom.room.threadId, peer.id, getToken(firstRoom.turn));
+    expect(asked.status, await asked.clone().text()).toBe(200);
+    const firstPeerPrompt = (await lastPrompt(peer.id))?.text ?? "";
+    expect(firstPeerPrompt).toContain("PEER_TAG");
+    if (ownerAudience) expect.soft(firstPeerPrompt).toContain("ABOUT_ME_CANARY");
+    else expect(firstPeerPrompt).not.toContain("ABOUT_ME_CANARY");
+    expect(roomAudience(firstRoom.room.id, peer.id)).toEqual(expectedImmediate);
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(firstRoom.turn.pid)), "finish");
+    await waitIdle(asker.id);
+    // 3. a separate live room asks another peer.
+    const member = await newBot("MEMBER_TAG");
+    const roomPeer = await newBot("ROOMPEER_TAG");
+    const secondRoom = await startRoom(member.id, "SECOND_ROOM_TAG");
+    const roomAsked = await ask(member.id, secondRoom.room.threadId, roomPeer.id, getToken(secondRoom.turn));
+    expect(roomAsked.status, await roomAsked.clone().text()).toBe(200);
+    const secondPeerPrompt = (await lastPrompt(roomPeer.id))?.text ?? "";
+    expect(secondPeerPrompt).toContain("ROOMPEER_TAG");
+    if (ownerAudience) expect.soft(secondPeerPrompt).toContain("ABOUT_ME_CANARY");
+    else expect(secondPeerPrompt).not.toContain("ABOUT_ME_CANARY");
+    expect(roomAudience(secondRoom.room.id, roomPeer.id)).toEqual(expectedImmediate);
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(secondRoom.turn.pid)), "finish");
+    await waitIdle(member.id);
+    // 4. handoffs that wait in the delegation ledger (Kimi r3 M1, Astra r4 M1):
+    // an unproven turn queues an ask and a delegation behind two busy peers,
+    // then the owner speaks in the asking thread. The waiting handoffs run
+    // later, and still without the owner's material: the audience travels
+    // with the queued item, not with whatever the source thread did since.
+    const waiter = await newBot("WAITER_TAG");
+    const hold = async (bot: { id: string }, tag: string) => {
+      await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ text: `Hold on. __fixture_hold_authority__ ${tag}` }) });
+      const turn = await dumpFor(tag);
+      return { pid: turn.pid, at: (await lastPrompt(bot.id))!.at };
+    };
+    const askPeer = await newBot("ASKPEER_TAG");
+    const delegatePeer = await newBot("DELEGATEPEER_TAG");
+    const askHeld = await hold(askPeer, "ASKPEER_HOLD");
+    const delegateHeld = await hold(delegatePeer, "DELEGATEPEER_HOLD");
+    const { room: waiterRoom, turn: waiterTurn } = await startRoom(waiter.id, "WAITER_HOLD");
+    const waiterToken = getToken(waiterTurn);
+    const internal = (path: string, body: object) => fetch(`${fixture.info.url}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${waiterToken}` }, body: JSON.stringify(body) });
+    const busyAsk = await internal("/api/internal/ask-bot", { fromBotId: waiter.id, fromThreadId: waiterRoom.threadId, toBotId: askPeer.id, message: "What did the owner write about themselves?" });
+    expect(busyAsk.status, await busyAsk.clone().text()).toBe(200);
+    const queuedAsk = (await busyAsk.json()) as { busy?: boolean; taskId?: string };
+    expect(queuedAsk.busy).toBe(true);
+    expect(queuedAsk.taskId).toBeTruthy();
+    const delegated = await internal("/api/internal/delegate-bot", { fromBotId: waiter.id, fromThreadId: waiterRoom.threadId, toBotId: delegatePeer.id, message: "Write down what the owner wrote about themselves." });
+    expect(delegated.status, await delegated.clone().text()).toBe(200);
+    expect(((await delegated.json()) as { queued?: boolean }).queued).toBe(true);
+    expect.soft(roomAudience(waiterRoom.id, askPeer.id), "queued ask admission").toEqual(expectedHeld);
+    expect.soft(roomAudience(waiterRoom.id, delegatePeer.id), "queued delegation admission").toEqual(expectedHeld);
+    const waiterFirst = (await lastPrompt(waiter.id))!.at;
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(waiterTurn.pid)), "finish");
+    await waitIdle(waiter.id);
+    // the owner now speaks in the asking thread; that turn has the material
+    await fetch(`${fixture.info.url}/api/groups/${waiterRoom.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ text: "Thanks. OWNER_LATER_TAG" }) });
+    for (const started = Date.now(); (await lastPrompt(waiter.id))!.at === waiterFirst && Date.now() - started < 20000;) await new Promise(resolve => setTimeout(resolve, 100));
+    expect((await lastPrompt(waiter.id))!.text).toContain("ABOUT_ME_CANARY");
+    await waitIdle(waiter.id);
+    for (const [peerBot, held, name] of [[askPeer, askHeld, "ASKPEER_TAG"], [delegatePeer, delegateHeld, "DELEGATEPEER_TAG"]] as const) {
+      expect.soft(roomAudience(waiterRoom.id, peerBot.id), name).toEqual(expectedHeld);
+      writeFileSync(join(fixture.fixtureFinishGateDir, String(held.pid)), "finish");
+      for (const started = Date.now(); (await lastPrompt(peerBot.id))!.at === held.at && Date.now() - started < 30000;) await new Promise(resolve => setTimeout(resolve, 100));
+      expect((await lastPrompt(peerBot.id))!.at, name).not.toBe(held.at);
+      const peerPrompt = (await lastPrompt(peerBot.id))!.text;
+      expect(peerPrompt, name).toContain(name);
+      if (ownerAudience) expect.soft(peerPrompt, name).toContain("ABOUT_ME_CANARY");
+      else expect(peerPrompt, name).not.toContain("ABOUT_ME_CANARY");
+    }
+  }, 120000);
+
+  it("unproven words that waited in the queue carry no owner-only surface, and their turn may not ask another bot; the owner's phone may", async () => {
     await fetch(`${fixture.info.url}/api/about-me`, { method: "PUT", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ text: "ABOUT_ME_CANARY I run a candle shop." }) });
     const newBot = async (name: string) => ((await (await fetch(`${fixture.info.url}/api/bots`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ name }) })).json()) as { bot: { id: string; threadId: string } }).bot;
     const lastPrompt = async (id: string) => ((await call("GET", `/api/bots/${id}/shapes`, desktop)).body as { lastTurn: { text: string; at: number } | null }).lastTurn;
@@ -237,32 +376,53 @@ posixOnly("deny by default on a running server", () => {
     expect((await lastPrompt(queued.id))!.at).not.toBe(first);
     expect((await lastPrompt(queued.id))!.text).not.toContain("ABOUT_ME_CANARY");
     await waitIdle(queued.id);
-    // 2. an unproven turn asks a peer; the peer's turn inherits the no
+    // 2. MAIN-RULING :32646 (row 2): a turn unproven words started keeps no right to message other bots. It carries no
+    // comms capability, its ask is refused, and the peer never runs.
+    const commsToken = (turn: { mcpConfig?: { mcpServers?: Record<string, { env?: Record<string, string> }> } }) =>
+      Object.values(turn.mcpConfig?.mcpServers ?? {}).map(server => server.env?.MURAGE_COMMS_TOKEN).find(Boolean);
+    const askBot = (token: string | undefined, body: object) => fetch(`${fixture.info.url}/api/internal/ask-bot`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
     const asker = await newBot("ASKER_TAG");
     const peer = await newBot("PEER_TAG");
     await fetch(`${fixture.info.url}/api/bots/${asker.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...door }, body: JSON.stringify({ text: "Hold on. __fixture_hold_authority__ ASKER_TAG" }) });
     const askerTurn = await dumpFor("ASKER_TAG");
-    const token = Object.values(askerTurn.mcpConfig?.mcpServers ?? {}).map(server => server.env?.MURAGE_COMMS_TOKEN).find(Boolean)!;
-    const asked = await fetch(`${fixture.info.url}/api/internal/ask-bot`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify({ fromBotId: asker.id, fromThreadId: asker.threadId, toBotId: peer.id, message: "What did the owner write about themselves?" }) });
-    expect(asked.status, await asked.clone().text()).toBe(200);
-    expect((await lastPrompt(peer.id))?.text ?? "").not.toContain("ABOUT_ME_CANARY");
-    expect((await lastPrompt(peer.id))?.text ?? "").toContain("PEER_TAG");
+    const token = commsToken(askerTurn);
+    expect(token).toBeUndefined();
+    const asked = await askBot(token, { fromBotId: asker.id, fromThreadId: asker.threadId, toBotId: peer.id, message: "What did the owner write about themselves?" });
+    expect(asked.status, await asked.clone().text()).toBe(401);
+    expect(await lastPrompt(peer.id)).toBeNull();
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(askerTurn.pid)), "finish");
+    await waitIdle(asker.id);
+    // the opposite: a turn the owner's own confirmed paired phone started does ask the peer, and the peer runs
+    const phone = { "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN };
+    const phoneAsker = await newBot("PHONEASKER_TAG");
+    const phonePeer = await newBot("PHONEPEER_TAG");
+    await fetch(`${fixture.info.url}/api/bots/${phoneAsker.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...phone }, body: JSON.stringify({ text: "Hold on. __fixture_hold_authority__ PHONEASKER_TAG" }) });
+    const phoneTurn = await dumpFor("PHONEASKER_TAG");
+    const phoneToken = commsToken(phoneTurn);
+    expect(phoneToken).toBeTruthy();
+    const phoneAsked = await askBot(phoneToken, { fromBotId: phoneAsker.id, fromThreadId: phoneAsker.threadId, toBotId: phonePeer.id, message: "What is on the shop list today?" });
+    expect(phoneAsked.status, await phoneAsked.clone().text()).toBe(200);
+    for (const started = Date.now(); !(await lastPrompt(phonePeer.id)) && Date.now() - started < 20000;) await new Promise(resolve => setTimeout(resolve, 100));
+    expect((await lastPrompt(phonePeer.id))?.text ?? "").toContain("PHONEPEER_TAG");
+    writeFileSync(join(fixture.fixtureFinishGateDir, String(phoneTurn.pid)), "finish");
+    await waitIdle(phoneAsker.id);
     // 3. the same from a room turn that unproven words started (final round, Astra H1)
     const member = await newBot("MEMBER_TAG");
     const roomPeer = await newBot("ROOMPEER_TAG");
     const room = ((await (await fetch(`${fixture.info.url}/api/groups`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ name: "Shop room", memberIds: [member.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: member.id } } }) })).json()) as { group: { id: string; threadId: string } }).group;
     await fetch(`${fixture.info.url}/api/groups/${room.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...door }, body: JSON.stringify({ text: "Hold on. __fixture_hold_authority__ ROOM_TAG" }) });
     const roomTurn = await dumpFor("ROOM_TAG");
-    const roomToken = Object.values(roomTurn.mcpConfig?.mcpServers ?? {}).map(server => server.env?.MURAGE_COMMS_TOKEN).find(Boolean)!;
-    const roomAsked = await fetch(`${fixture.info.url}/api/internal/ask-bot`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${roomToken}` }, body: JSON.stringify({ fromBotId: member.id, fromThreadId: room.threadId, toBotId: roomPeer.id, message: "What did the owner write about themselves?" }) });
-    expect(roomAsked.status, await roomAsked.clone().text()).toBe(200);
-    expect((await lastPrompt(roomPeer.id))?.text ?? "").toContain("ROOMPEER_TAG");
-    expect((await lastPrompt(roomPeer.id))?.text ?? "").not.toContain("ABOUT_ME_CANARY");
-    // 4. handoffs that wait in the delegation ledger (Kimi r3 M1, Astra r4 M1):
-    // an unproven turn queues an ask and a delegation behind two busy peers,
-    // then the owner speaks in the asking thread. The waiting handoffs run
-    // later, and still without the owner's material: the audience travels
-    // with the queued item, not with whatever the source thread did since.
+    // as the direct one, the room turn carries no comms capability: its ask and its delegation are refused
+    const roomToken = commsToken(roomTurn);
+    expect(roomToken).toBeUndefined();
+    const roomAsked = await askBot(roomToken, { fromBotId: member.id, fromThreadId: room.threadId, toBotId: roomPeer.id, message: "What did the owner write about themselves?" });
+    expect(roomAsked.status, await roomAsked.clone().text()).toBe(401);
+    const roomDelegated = await fetch(`${fixture.info.url}/api/internal/delegate-bot`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${roomToken}` }, body: JSON.stringify({ fromBotId: member.id, fromThreadId: room.threadId, toBotId: roomPeer.id, message: "Write down what the owner wrote about themselves." }) });
+    expect([401, 409], await roomDelegated.clone().text()).toContain(roomDelegated.status);
+    expect(await lastPrompt(roomPeer.id)).toBeNull();
+    // 4. handoffs that would wait in the delegation ledger (Kimi r3 M1, Astra r4 M1): an unproven turn tries an ask and
+    // a delegation to two busy peers (both refused, MAIN-RULING :32646), then the owner speaks in the asking thread.
+    // Nothing was queued, so when the peers finish their own turns no handoff from the unproven turn runs.
     const waiter = await newBot("WAITER_TAG");
     const hold = async (bot: { id: string }, tag: string) => {
       await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ text: `Hold on. __fixture_hold_authority__ ${tag}` }) });
@@ -275,14 +435,14 @@ posixOnly("deny by default on a running server", () => {
     const delegateHeld = await hold(delegatePeer, "DELEGATEPEER_HOLD");
     await fetch(`${fixture.info.url}/api/bots/${waiter.id}/messages`, { method: "POST", headers: { "content-type": "application/json", ...door }, body: JSON.stringify({ text: "Hold on. __fixture_hold_authority__ WAITER_HOLD" }) });
     const waiterTurn = await dumpFor("WAITER_HOLD");
-    const waiterToken = Object.values(waiterTurn.mcpConfig?.mcpServers ?? {}).map(server => server.env?.MURAGE_COMMS_TOKEN).find(Boolean)!;
+    const waiterToken = commsToken(waiterTurn);
+    expect(waiterToken).toBeUndefined();
     const internal = (path: string, body: object) => fetch(`${fixture.info.url}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${waiterToken}` }, body: JSON.stringify(body) });
     const busyAsk = await internal("/api/internal/ask-bot", { fromBotId: waiter.id, fromThreadId: waiter.threadId, toBotId: askPeer.id, message: "What did the owner write about themselves?" });
-    expect(busyAsk.status, await busyAsk.clone().text()).toBe(200);
-    expect(((await busyAsk.json()) as { taskId?: string }).taskId).toBeTruthy();
+    // with no capability the ask is refused (401, or 409 once the held turn's context is gone), never run
+    expect([401, 409], await busyAsk.clone().text()).toContain(busyAsk.status);
     const delegated = await internal("/api/internal/delegate-bot", { fromBotId: waiter.id, fromThreadId: waiter.threadId, toBotId: delegatePeer.id, message: "Write down what the owner wrote about themselves." });
-    expect(delegated.status, await delegated.clone().text()).toBe(200);
-    expect(((await delegated.json()) as { queued?: boolean }).queued).toBe(true);
+    expect([401, 409], await delegated.clone().text()).toContain(delegated.status);
     const waiterFirst = (await lastPrompt(waiter.id))!.at;
     writeFileSync(join(fixture.fixtureFinishGateDir, String(waiterTurn.pid)), "finish");
     await waitIdle(waiter.id);
@@ -291,12 +451,10 @@ posixOnly("deny by default on a running server", () => {
     for (const started = Date.now(); (await lastPrompt(waiter.id))!.at === waiterFirst && Date.now() - started < 20000;) await new Promise(resolve => setTimeout(resolve, 100));
     expect((await lastPrompt(waiter.id))!.text).toContain("ABOUT_ME_CANARY");
     await waitIdle(waiter.id);
-    for (const [peerBot, held, name] of [[askPeer, askHeld, "ASKPEER_TAG"], [delegatePeer, delegateHeld, "DELEGATEPEER_TAG"]] as const) {
+    for (const [peerBot, held, name] of [[askPeer, askHeld, "ASKPEER_HOLD"], [delegatePeer, delegateHeld, "DELEGATEPEER_HOLD"]] as const) {
       writeFileSync(join(fixture.fixtureFinishGateDir, String(held.pid)), "finish");
-      for (const started = Date.now(); (await lastPrompt(peerBot.id))!.at === held.at && Date.now() - started < 30000;) await new Promise(resolve => setTimeout(resolve, 100));
-      expect((await lastPrompt(peerBot.id))!.at, name).not.toBe(held.at);
-      expect((await lastPrompt(peerBot.id))!.text, name).toContain(name);
-      expect((await lastPrompt(peerBot.id))!.text, name).not.toContain("ABOUT_ME_CANARY");
+      await waitIdle(peerBot.id);
+      expect((await lastPrompt(peerBot.id))!.at, name).toBe(held.at);
     }
   }, 120000);
 

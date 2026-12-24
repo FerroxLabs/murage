@@ -44,7 +44,9 @@ export function DataFolderSettings() {
   const [busy, setBusy] = useState<DataRootName | undefined>(undefined);
   const [message, setMessage] = useState<string | undefined>(undefined);
   const load = useCallback(() => {
-    (api("/api/data-dir/roots") as Promise<DataRootRow[]>).then((next) => setRows(Array.isArray(next) ? next : [])).catch(() => setRows([]));
+    // A failed read is said, not hidden: the turn card sends the owner here, and an empty page would be a dead end.
+    (api("/api/data-dir/roots") as Promise<DataRootRow[]>).then((next) => setRows(Array.isArray(next) ? next : []))
+      .catch(() => { setRows([]); setMessage(t("settings.dataFolder.error")); });
   }, []);
   useEffect(load, [load]);
   const use = useCallback((name: DataRootName) => {

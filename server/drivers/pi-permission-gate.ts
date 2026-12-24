@@ -29,7 +29,8 @@
 
 import "../../shared/win-hide-child-process.mjs";
 import { PI_CONTROL_FRAMES, preToolCode } from "./hook-control.ts";
-import { wipeBreaker, nativeWipeBreaker, RootRegistry } from "./pi-wipe-check.generated.mjs";
+// noLimitsWipe is the No limits wipe read: the wipe check, then an obfuscated wipe decoded as far as it decodes.
+import { noLimitsWipe, nativeWipeBreaker, RootRegistry } from "./pi-wipe-check.generated.mjs";
 import { lstatSync, readdirSync, realpathSync, statSync, openSync, closeSync, fstatSync, readSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -927,17 +928,17 @@ const FILE_TOOLS = new Set(["edit", "write"]);
 
 /** Rule 51's unasked pairs, by mountId (T59 compares this with OWN_UNASKED). */
 export const GATE_UNASKED: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["own:memory", ["memory_search", "memory_get", "memory_save", "memory_propose_correction", "thread_search", "thread_list", "thread_read"]],
+  ["own:memory", ["memory_search", "memory_get", "memory_save", "memory_propose_correction", "memory_forget", "thread_search", "thread_list", "thread_read"]],
   ["own:agents", [
     "list_bots", "get_bot", "check_delegation", "wait_delegation", "get_permission_status", "list_routines", "skills_list",
     "list_reference_packs", "list_prompt_blocks", "get_prompt_block", "list_image_models", "tool_result_read", "murage_help",
-    "project_read_messages", "venue_read_messages", "email_list", "email_read",
+    "project_read_messages", "venue_read_messages", "email_list", "email_read", "search_library", "list_teammate_cards", "propose_card_triage",
     "ask_bot", "delegate_bot", "project_assign", "project_accept", "project_card_manage", "project_review_assign",
     "project_criteria", "project_blocked", "project_brief_update", "project_card_update", "project_review_result",
     "project_suggest", "project_summary_update", "project_bring_in",
     "allow_for_task",
     "project_propose", "propose_outcome", "propose_routine", "propose_routine_action", "request_bot_access", "request_credential", "ask_user", "show_widget", "update_widget",
-    "request_browser_connection", "project_done", "add_mcp_server",
+    "project_done", "add_mcp_server", "propose_library_add",
     "create_bot", "update_bot", "archive_bot", "restore_bot", "move_bot", "set_team_lead",
     "send_voice_note", "generate_image", "email_send", "email_reply", "email_trust_offer", "venue_post", "save_prompt_block", "save_reference_pack",
   ]],
@@ -1176,7 +1177,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
   const hooks = options.hooks ?? DEFAULT_HOOKS;
   const now = options.now ?? Date.now;
   const slot = globalThis as Record<symbol, unknown>;
-  const kept = slot[GATE_SLOT] as { secret?: unknown; only?: unknown; noLimits?: boolean; mode?: unknown; modeFile?: string; statusFile?: string; wipeContextFile?: string; wipeInventory?: PiWipeInventoryCache } | undefined;
+  const kept = slot[GATE_SLOT] as { secret?: unknown; only?: unknown; noLimits?: boolean; memcoreForget?: boolean; mode?: unknown; modeFile?: string; statusFile?: string; wipeContextFile?: string; wipeInventory?: PiWipeInventoryCache } | undefined;
   const fromEnv = process.env.MURAGE_PI_GATE ?? "";
   const secret = fromEnv || (typeof kept?.secret === "string" ? kept.secret : "");
   const only = (fromEnv ? process.env.MURAGE_PI_GATE_ONLY : typeof kept?.only === "string" ? kept.only : undefined) || undefined;
@@ -1200,6 +1201,10 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
   delete process.env.MURAGE_PI_GATE_STATUS_FILE;
   const noLimits=process.env.MURAGE_PI_NO_LIMITS==='1'||(!fromEnv&&kept?.noLimits===true);
   delete process.env.MURAGE_PI_NO_LIMITS;
+  // 1.0.25 core (q1025-memcore r17): memory_forget runs unasked only while the MURAGE_MEMCORE switch is on. Owner producer: PiDriver (pi.ts), which
+  // passes the switch as MURAGE_PI_MEMCORE; owner consumer: this staged extension. Kept across extension reloads like noLimits. Off or absent: it asks.
+  const memcoreForget=process.env.MURAGE_PI_MEMCORE==='1'||(!fromEnv&&kept?.memcoreForget===true);
+  delete process.env.MURAGE_PI_MEMCORE;
   delete process.env.MURAGE_PI_GATE;
   delete process.env.MURAGE_PI_GATE_ONLY;
   type OfflineRoots = {project?: string; home?: string; dataDir?: string};
@@ -1280,15 +1285,37 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
     if (!descriptor || !wipeState || readInventory(descriptor.path, true).revision !== wipeState.revision) throw Error("wipe inventory changed");
   };
   let fallbackNoted=false;
+  // Every string of a call input; past 64 levels, 100000 values or 16 MiB it throws, and the caller holds.
+  const inputStrings=(input:unknown):string[]=>{
+    const out:string[]=[];let nodes=0,total=0;
+    const walk=(value:unknown,depth:number):void=>{
+      if(++nodes>100_000||depth>64)throw Error('input too large to read');
+      if(typeof value==='string'){total+=value.length;if(total>16*1024*1024)throw Error('input too large to read');out.push(value);return;}
+      if(value&&typeof value==='object')for(const item of Object.values(value))walk(item,depth+1);
+    };
+    walk(input,0);return out;
+  };
   const localWipeOnly=(event:GateEvent,_ctx:GateContext):GateBlock|undefined=>{
     if(!fallbackNoted){fallbackNoted=true;console.warn('[no-limits] Pi broker UI unavailable; continuing with the local wipe check');}
     try{
       const entry=mcpTable()?.get(event.toolName);
       const tool=entry?entry.mcpTool:event.toolName;
       const input=event.input as Record<string,unknown>|undefined;
-      const text=input?.command??input?.code??input?.script;
+      // the server's command read (commandArgument): command, cmd, script or code, an argv list joined, then any args list
+      // a blank command field is no command (Astra on 12c117d359): the input strings are read instead
+      const field=[input?.command,input?.cmd,input?.script,input?.code].find(v=>typeof v==='string'&&v.trim()!==''||Array.isArray(v)&&v.length>0&&v.every(p=>typeof p==='string'));
+      const line=Array.isArray(field)?field.join(' '):field as string|undefined;
+      const args=input?.args;
+      const text=line!==undefined&&Array.isArray(args)&&args.length&&args.every(p=>typeof p==='string')?`${line} ${args.join(' ')}`:line;
       const context=offlineContext(_ctx.cwd);
-      const hit=typeof text==='string'?wipeBreaker(text,context):null;
+      // H220 (q1026-toolident): an executable tool with no command field (`{cmdline: "rm -rf ~"}`, an argv list) is read
+      // through its own input strings, as the server's No limits check reads them; input too large or deep to read stays held
+      const parts=text===undefined&&/^(?:use_tool|exec|execute_command|start_process|run|bash|shell|execute|exec_command|run_command|computer_exec|terminal|powershell|pwsh)$/.test(String(tool).toLowerCase().replace(/^mcp__.+__/,'').split('.').pop()!)?inputStrings(input):undefined;
+      const unread=parts?.join('\n');
+      // an argv list is also read shell-quoted per element, so a stray quote in one element never hides another's wipe
+      const q=(p:string)=>!p?"''":/^[\w@%+=:,./-]+$/.test(p)?p:"'"+p.replaceAll("'","'\"'\"'")+"'";
+      const quoted=Array.isArray(field)||text!==line?[...(Array.isArray(field)?field.map(q):[line!]),...(text!==line?(args as string[]).map(q):[])].join(' '):undefined;
+      const hit=typeof text==='string'?noLimitsWipe(text,context)??(quoted===undefined?null:noLimitsWipe(quoted,context)):unread?noLimitsWipe(unread,context)??noLimitsWipe(unread.replace(/\n/g,' '),context)??parts!.map(part=>noLimitsWipe(part,context)).find(Boolean)??null:null;
       if(hit||nativeWipeBreaker(tool,input,context))return block('This action names a wipe target. Ask the owner before running it.');
       confirmInventory();
     }catch{return block(PI_GATE_UNCHECKED); /* Unread input stays held. */}
@@ -1297,7 +1324,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
   // Murage loads the gate only on a turn that asks, so a gate with no secret
   // anywhere cannot ask the owner: it blocks every call instead of letting
   // pi run its tools unasked.
-  slot[GATE_SLOT] = { secret, only, noLimits, mode, modeFile, statusFile, wipeContextFile, wipeInventory: wipeState };
+  slot[GATE_SLOT] = { secret, only, noLimits, memcoreForget, mode, modeFile, statusFile, wipeContextFile, wipeInventory: wipeState };
   if (!secret) {
     pi.on("tool_call", async (event,ctx) => noLimits?localWipeOnly(event,ctx):block(PI_GATE_UNCHECKED));
     return;
@@ -1448,7 +1475,7 @@ export default function piPermissionGate(pi: GateApi, options: GateOptions = {})
     if (own === (entry !== undefined)) return block(PI_GATE_UNIDENTIFIED, "deny.policy");
     if (entry) {
       if (only) return entry.piName === only ? undefined : ask(event, ctx, entry);
-      return unaskedPair(entry.mountId, entry.mcpTool) ? undefined : ask(event, ctx, entry);
+      return unaskedPair(entry.mountId, entry.mcpTool) && (entry.mcpTool !== "memory_forget" || memcoreForget) ? undefined : ask(event, ctx, entry);
     }
     const verdict = quiet(event, ctx.cwd);
     if (verdict === "run") return undefined;

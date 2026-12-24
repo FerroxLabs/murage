@@ -48,6 +48,8 @@ export function stepUpPack(code, read = readPack) {
  */
 export const STEP_UP_BASELINE = Object.freeze({
   "label.fallback": "Make a change on your Cloud home",
+  "label.projectDuplicate": "Duplicate a project as a template",
+  "label.projectExport": "Export a project's chats and memory to a folder",
   "flag.fullAccess": "Full access",
   "flag.noLimits": "No limits",
   "flag.fullAccessChannelMessages": "Full access for channel messages",

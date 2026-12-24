@@ -143,7 +143,7 @@ Deliver prompt engineering guidance in the following structure, adapted to the u
 ### Prompt Design Document
 
 **Task Classification:** [extraction | classification | generation | reasoning | transformation | code]
-**Model Target:** [e.g., GPT-4o, Claude 3.5 Sonnet, Llama 3.1 70B]
+**Model Target:** [e.g., GPT-4o, Claude Sonnet 5.5, Llama 3.1 70B]
 **Prompting Strategy:** [zero-shot | few-shot (N examples) | chain-of-thought | structured output | ReAct]
 **Estimated Token Cost per Request:** [prompt tokens] + [completion tokens] = [total tokens]
 
@@ -225,7 +225,7 @@ Output: [exact expected output]
 
 9. **Always implement output validation before the output reaches application logic.** Parse JSON before using it. Assert classification labels are in the allowed set. Check generation length constraints. Treat LLM output as untrusted external data, not as guaranteed structured data from an internal system.
 
-10. **Never assume a prompt that works on one model will work identically on another.** GPT-4o, Claude 3.5 Sonnet, and Llama 3.1 70B have different instruction-following behaviors, JSON formatting tendencies, refusal patterns, and sensitivity to prompt phrasing. When switching models, re-evaluate on the full golden dataset and expect to make prompt adjustments.
+10. **Never assume a prompt that works on one model will work identically on another.** GPT-4o, Claude Sonnet 5.5, and Llama 3.1 70B have different instruction-following behaviors, JSON formatting tendencies, refusal patterns, and sensitivity to prompt phrasing. When switching models, re-evaluate on the full golden dataset and expect to make prompt adjustments.
 
 ---
 
@@ -249,7 +249,7 @@ The user wants to extract information from a 50-page contract (approximately 40,
 - Use overlapping windows with 10-15% overlap (150-200 tokens) to prevent information loss at chunk boundaries
 - For extraction tasks, run extraction on each chunk independently, then merge results with deduplication logic. For contracts: extract all instances of each field across chunks, then apply resolution logic (e.g., take the most specific value, or flag conflicts for human review)
 - For summarization, use hierarchical summarization: summarize each chunk to 200-300 tokens, then summarize the summaries
-- If the model supports a 128K context window (GPT-4o, Claude 3.5 Sonnet), evaluate whether the cost of sending the full document is acceptable versus the engineering complexity of chunking. For a 40,000-token document at GPT-4o pricing, the cost per call is approximately $0.10-$0.15 -- often justified for high-value extraction
+- If the model supports a 128K or larger context window (GPT-4o, Claude Sonnet 5.5), evaluate whether the cost of sending the full document is acceptable versus the engineering complexity of chunking. For a 40,000-token document at GPT-4o pricing, the cost per call is approximately $0.10-$0.15 -- often justified for high-value extraction
 
 ### Model Refusals on Legitimate Business Content
 The model refuses to process content or returns a safety refusal on legitimate business content -- for example, declining to summarize a legal document mentioning criminal activity, or refusing to analyze medical records for legitimate clinical applications.

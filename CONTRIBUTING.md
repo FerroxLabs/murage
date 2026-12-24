@@ -131,7 +131,9 @@ The GATE rule: a new GATE test must name the **user failure it prevents** (what 
 wrong, not what the code does) and the **OSes where that behaviour exists**: `all`, or `linux`, `mac`,
 `windows` joined by `+`. Cloud home and anything that spawns Linux-only binaries is `linux`; a test whose
 behaviour exists on every desktop is `all`. When unsure, use `all`. If you cannot name a user failure, the
-test is EXTENDED.
+test is EXTENDED. On macOS, per-change CI runs only the Mac-specific GATE files in
+[`ci/mac-tests.txt`](ci/mac-tests.txt); the full Mac Vitest gate runs once per release candidate
+([`docs/testing.md`](docs/testing.md)).
 
 Tests over 60 s on a hosted runner, or with a wall-clock budget, also carry the `nightly` or `perf-budget`
 tag (`vite.config.ts`): CI's shards leave them out and [`nightly.yml`](.github/workflows/nightly.yml) runs

@@ -76,12 +76,23 @@ describe("D15 / D20 generation fence (R17d v)", () => {
 });
 
 describe("D17 selection (all platforms)", () => {
-  for (const computer of [undefined, "cloud", "off"] as const) {
+  // MAIN-RULING n4:13486 (B): "Auto reaches local control as rung 3 there exactly as on macOS" (098c6fecba, local-routing.ts:13):
+  // an Auto bot (computer undefined) is on this computer on Windows and Linux too, so only cloud and off are a bot-off revocation
+  it("bot now on undefined (Auto) -> no refusal on win32 and linux", () => {
+    expect(refusal(ready(), { botComputer: () => undefined })).toBeNull();
+    expect(refusal(createHostGateState(), { connection: linux, hostPlatform: "linux", botComputer: () => undefined })).toBeNull();
+  });
+  for (const computer of ["cloud", "off"] as const) {
     it(`bot now on ${String(computer)} -> host-off bot-off on win32 and linux`, () => {
       expect(refusal(ready(), { botComputer: () => computer }), expect.getState().currentTestName).toEqual({ code: "host-off", cause: "bot-off" });
       expect(refusal(createHostGateState(), { connection: linux, hostPlatform: "linux", botComputer: () => computer })).toEqual({ code: "host-off", cause: "bot-off" });
     });
   }
+  it("Auto keeps the host grant on win32 and linux", () => {
+    // f447c166da routes Auto to the host on both platforms (local-routing.ts:28–40).
+    expect(refusal(ready(), { botComputer: () => undefined })).toBeNull();
+    expect(refusal(createHostGateState(), { connection: linux, hostPlatform: "linux", botComputer: () => undefined })).toBeNull();
+  });
   it("a grant made while the bot was not on this computer is not a revocation (only a change since the grant is)", () => {
     expect(refusal(createHostGateState(), { connection: linux, hostPlatform: "linux", botComputer: () => undefined, boundComputer: undefined })).toBeNull();
   });
@@ -257,7 +268,10 @@ describe("W-K2 main's withdrawn / retired reach the broker fence", () => {
     const routed = lines.findIndex(line => /if \(handleHostMessage\(message, hostComputer\)\) return;/.test(line));
     // r8: the broker comes from createHostComputerBroker (its cua-stuck / cua-integrity hooks are witnessed through that
     // factory in W-K6/W-K3), posting to the utility parent port
-    const broker = lines.findIndex(line => /^const hostComputer = createHostComputerBroker\(message => utilityParentPort\?\.postMessage\(message\)\);/.test(line));
+    const broker = lines.findIndex((line, index) =>
+      line === "const hostComputer = createHostComputerBroker(message => utilityParentPort?.postMessage(message));" ||
+      (line === "const hostComputer = createHostComputerBroker(message => {" &&
+        lines[index + 1] === "  if (utilityParentPort) utilityParentPort.postMessage(message);"));
     const replay = lines.findIndex(line => /replayEarlyParentMessages\(onUtilityParentMessage/.test(line));
     expect(handler).toBeGreaterThan(0);
     expect(routed, "handleHostMessage(message, hostComputer) in the handler").toBeGreaterThan(handler);

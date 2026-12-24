@@ -96,6 +96,16 @@ export function classifyFuigoFrame(msg: any, sessionId: string | null): FuigoFra
   }
 }
 
+/** q1024-memtruth row 4: Fuigo finished an automatic compaction of this session (a live frame of this session, not a replay). Only a
+ *  completed one counts: a failed or cancelled compaction left the context whole. */
+export function fuigoCompactionCompleted(msg: any, sessionId: string | null): boolean {
+  if (!msg || typeof msg !== "object" || msg.method !== "_fuigo/session_notification" || msg.id !== undefined) return false;
+  const params = msg.params ?? {};
+  if (typeof params.sessionId === "string" && sessionId && params.sessionId !== sessionId) return false;
+  if (params._meta?.isReplay === true) return false;
+  return params.update?.sessionUpdate === "auto_compact_completed";
+}
+
 export class FuigoSilenceWatch {
   lastProgress: number;
   compactSince: number | null = null;

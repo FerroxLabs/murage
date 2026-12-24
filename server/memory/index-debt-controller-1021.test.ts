@@ -1,8 +1,8 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// 1.0.21 MEMORY-V2 W5 transport witness (owner of this witness and of io-budget admitIndexDebt: memv2-D; owner of the transport under test,
-// worker-controller.ts bg-grant-request: lane E, commit "W5 transport (E-owned)", MAIN-RULING 2026-11-21T20:15:47Z). The harness is the one of
+// 1.0.21 MEMORY-V2 W5 witness, re-pinned to MAIN-RULING :19285 (owner of this witness: memv2-D; owner of the handler under test,
+// worker-controller.ts receiveWorkerMessage/onWorkerMessage: lane E; ruling: MAIN). The harness is the one of
 // controller-admission.test.ts (lane E / scperf-p1), copied so lane E's test file is not edited: the real controller handler, a stand-in child.
 import { EventEmitter } from "node:events";
 import { execFileSync, fork } from "node:child_process";
@@ -15,7 +15,6 @@ import { closeDatabase } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { resetIoMeterForTest } from "../io-meter.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
@@ -40,7 +39,7 @@ beforeEach(async()=>{
  closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});setMemoryMode("capture");
  // The ledger clock below is controlled. Real-clock worker threads must
  // finish before it replaces the process reader; native VFS grants stay real.
- await stopWalMaintenance();await stopSearchIndex();
+ await stopWalMaintenance();
  // The train separates pacing samples from admission's native clock. Both
  // readers must use the fixture minute; advancing only pacing cannot rotate grants.
  at=0;const read=()=>({at,fsWriteBlocks:0,cpuMicros:0});
@@ -51,26 +50,19 @@ beforeEach(async()=>{
 });
 afterEach(async()=>{await controller.stop();ioBudget.stop();vi.useRealTimers();closeDatabase();Reflect.set(ioBudget,"read",realRead);Reflect.set(ioBudget,"admissionRead",realAdmissionRead);ioBudget.setIsIdle(()=>false);ioBudget.resetAdmissionForFixture();});
 afterAll(()=>{if(prior===undefined)delete process.env.MURAGE_ENGINE_EXCLUSION_PATH;else process.env.MURAGE_ENGINE_EXCLUSION_PATH=prior;forgetExclusionAddon();resetIoMeterForTest();rmSync(root,{recursive:true,force:true});});
-it("W5 an index-debt ask over the background minute gets the one index-debt grant, charged to the background bucket at settle",()=>{
- const MiB=1024*1024,K=copyCeiling(INDEX_LOG_MAX_FRAMES,indexDebtPage()),i=controller as unknown as Internals,child=i.child!,last=()=>(child.send.mock.calls.at(-1)![0] as {ticket:{id:string;bytes:number;purpose:string}|null}).ticket;
+// MAIN-RULING :19285 (1) DELETE PACING: "Index helper: no grant/ack handshake - it runs." The grant this witness used to check is gone
+// (q1026-green5 e5cca00840 removed the helper's last bg-grant-request sender); what W5 now holds is that the handshake stays gone: an
+// index-debt ask arriving through the controller's IPC handler (worker-controller.ts receiveWorkerMessage, the fork listener) is
+// answered with nothing, reserves nothing and puts nothing on the background bucket.
+it("W5 an index-debt ask through the helper's message handler gets no ticket and no refusal, and charges nothing to the background bucket (MAIN-RULING :19285)",()=>{
+ const MiB=1024*1024,K=copyCeiling(INDEX_LOG_MAX_FRAMES,indexDebtPage()),i=controller as unknown as Internals,child=i.child!;
  expect(ioBudget.backgroundBucketWait(),"the bucket starts level").toBe(0);
- i.onWorkerMessage(child,{type:"bg-grant-request",ceiling:20*MiB});
- expect(last(),"a background ticket never covers 20 MiB").toBeNull();
- i.onWorkerMessage(child,{type:"bg-grant-request",ceiling:K,purpose:"index-debt"});
- const offer=last();
- expect(offer,"the index-debt grant").not.toBeNull();
- expect(offer!.purpose).toBe("index-debt");expect(offer!.bytes).toBe(K);
- i.onWorkerMessage(child,{type:"bg-grant-request",ceiling:K,purpose:"index-debt"});
- expect(last(),"one at a time").toBeNull();
- i.receiveWorkerMessage(child,{type:"bg-grant-settle",id:offer!.id,used:K});
- expect(ioBudget.admissionState().reserved).toBe(0);
- // a whole-C log (7,126 x 4,096 = 27.8 MiB) at 8 MiB a minute: 209 s of bucket debt, longer than the next minute + the 120 s init watch
- expect(ioBudget.backgroundBucketWait()).toBeGreaterThan(200_000);
- i.ready=false; // the helper is still opening: its init watch is armed on the refusal
- i.onWorkerMessage(child,{type:"bg-grant-request",ceiling:K,purpose:"index-debt"});
- expect(last(),"refused while the bucket is behind").toBeNull();
- const reply=child.send.mock.calls.at(-1)![0] as {retryInMs:number};
- expect(reply.retryInMs,"retried at the bucket door's time, not the next minute").toBeGreaterThan(200_000);
- // Opus r4 review M1: the init watch must not kill a helper that waits on that refusal before its retry
- expect(i.initDeadline-Date.now(),"the init watch outlasts the door's retry").toBeGreaterThan(reply.retryInMs);
+ const handled=vi.spyOn(controller as unknown as {onWorkerMessage:(child:unknown,message:unknown)=>void},"onWorkerMessage");
+ for(const ceiling of [20*MiB,K,K])i.receiveWorkerMessage(child,{type:"bg-grant-request",ceiling,purpose:"index-debt"});
+ i.receiveWorkerMessage(child,{type:"bg-grant-request",ceiling:K});
+ expect(handled,"every ask reached the controller's message handler").toHaveBeenCalledTimes(4);
+ expect(child.send.mock.calls.map(call=>call[0]),"no grant handshake: no ticket and no refusal goes back to the helper").toEqual([]);
+ expect(i.helperGrants.size,"no grant is held for the helper").toBe(0);
+ expect(ioBudget.admissionState().reserved,"nothing is reserved for index debt").toBe(0);
+ expect(ioBudget.backgroundBucketWait(),"index debt puts no debt on the background bucket").toBe(0);
 });

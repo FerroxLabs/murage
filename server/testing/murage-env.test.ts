@@ -23,7 +23,7 @@ describe("ambient Murage environment", () => {
   it("runtime keys are ambient; keys that steer the test run are not", () => {
     for (const key of ["MURAGE_DATA_DIR", "MURAGE_HARNESS_URL", "MURAGE_COMMS_TOKEN", "MURAGE_PORT", "MURAGE_BOT_ID", "MURAGE_DEV_DESKTOP_SECRET", "MURAGE_ACP_POOL", "MURAGE_SKIP_PROVIDER_KEY"])
       expect(isAmbientMurageKey(key), key).toBe(true);
-    for (const key of ["MURAGE_GATE_CLAUDE_BIN", "MURAGE_X3_REPLAY_EVENTS", "MURAGE_OPENCODE_PINNED_BIN", "MURAGE_CORPUS_OUT", "MURAGE_BACKUP_TEST_AGE_DIR", "MURAGE_E2E_DATA_DIR", "MURAGE_SMOKE_DIST", "MURAGE_KEEP_SMOKE_DIR", "MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE", "MURAGE_B33_NATIVE_DIR", "MURAGE_QUAL_EVIDENCE_DIR", "MURAGE_GEPA_TEST_PYTHON", "PATH", "HOME"])
+    for (const key of ["MURAGE_GATE_CLAUDE_BIN", "MURAGE_CFT_CHROME", "MURAGE_X3_REPLAY_EVENTS", "MURAGE_OPENCODE_PINNED_BIN", "MURAGE_CORPUS_OUT", "MURAGE_BACKUP_TEST_AGE_DIR", "MURAGE_E2E_DATA_DIR", "MURAGE_SMOKE_DIST", "MURAGE_KEEP_SMOKE_DIR", "MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE", "MURAGE_B33_NATIVE_DIR", "MURAGE_QUAL_EVIDENCE_DIR", "MURAGE_GEPA_TEST_PYTHON", "PATH", "HOME"])
       expect(isAmbientMurageKey(key), key).toBe(false);
   });
 
@@ -53,6 +53,21 @@ describe("ambient Murage environment", () => {
     });
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual({ keys: ["MURAGE_BACKUP_TEST_AGE_DIR", "MURAGE_TEST_ENV_SCRUBBED"], refused: true });
+  });
+
+  // CI's Chromium prep step exports the Chrome for Testing path for the
+  // browser floor-facts, c3 and corefix gates (ci.yml "Prepare script-test
+  // archives and Chromium"); scrubbing it made all four fail on Linux
+  // (ci.yml 50941902963, "no Chrome binary at .../chromium-1243/...").
+  it("node --test files keep the Chrome for Testing path the CI prep step exported", () => {
+    const result = spawnSync(process.execPath, ["--import", PRELOAD, "--input-type=module", "-e", "process.stdout.write(process.env.MURAGE_CFT_CHROME ?? '<scrubbed>')"], {
+      windowsHide: true,
+      cwd: ROOT,
+      encoding: "utf8",
+      env: { ...WIN_BASE, PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", MURAGE_CFT_CHROME: "/fixture/chrome-linux64/chrome" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("/fixture/chrome-linux64/chrome");
   });
 
   // A child a test spawns inherits the preload through execArgv; the keys

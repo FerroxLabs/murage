@@ -208,13 +208,13 @@ test("will-navigate refuses and opens web links externally; will-redirect only r
 
 const preloadSource = fs.readFileSync(path.join(electronDir, "preload.cjs"), "utf8");
 
-function runPreload({ argv, origin }) {
+function runPreload({ argv, origin, launch = false }) {
   const calls = { sendSync: [], on: [], invoke: [] };
   let exposed = null;
   const electron = {
     contextBridge: { exposeInMainWorld: (key, value) => { exposed = { key, value }; } },
     ipcRenderer: {
-      sendSync: (channel) => { calls.sendSync.push(channel); return channel === "desktop:surface-secret" ? "fixture-secret" : false; },
+      sendSync: (channel) => { calls.sendSync.push(channel); return channel === "desktop:surface-secret" ? "fixture-secret" : launch; },
       on: (channel) => calls.on.push(channel),
       removeListener() {},
       invoke: (channel, ...args) => { calls.invoke.push(channel); return Promise.resolve([channel, ...args]); },
@@ -231,6 +231,14 @@ function runPreload({ argv, origin }) {
   });
   return { exposed, calls };
 }
+
+test("the question bridge uses the page launch and only development omits it", async () => {
+  const page = launch => runPreload({ argv: rendererOriginArguments(ORIGIN), origin: ORIGIN, launch }).exposed.value;
+  const path = "/api/threads/t1/respond";
+  assert.deepEqual(await page("current").postQuestion(path, "{}"), ["desktop:post-question", "current", path, "{}"]);
+  assert.equal(page("").serverLaunch, "");
+  assert.equal(page({ development: true }).postQuestion, undefined);
+});
 
 test("the preload exposes the bridge and asks for the secret only on the named origin", async () => {
   const owned = runPreload({ argv: ["electron", ...rendererOriginArguments(`${ORIGIN}/ignored/path`)], origin: ORIGIN });
@@ -436,7 +444,7 @@ const preloadChannels = [...preloadSource.matchAll(/ipcRenderer\.(invoke|sendSyn
 // Registered after app readiness by these modules, through the gate (checked below).
 const REGISTRAR_CHANNELS = {
   cua: ["cua:connection", "cua:permissions", "cua:linux-status", "cua:linux-enable", "cua:linux-disable", "cua:linux-retry"],
-  updater: ["update:get-state", "update:check", "update:download", "update:install", "update:retry"],
+  updater: ["update:get-state", "update:get-early", "update:set-early", "update:check", "update:download", "update:install", "update:retry"],
   android: ["android-device:status", "android-device:frame", "android-device:input"],
 };
 
@@ -512,7 +520,7 @@ test("main.mjs routes its registrars and the main window through the B6 policy",
 
   const start = source.indexOf("function createWindow(");
   const createWindow = source.slice(start, source.indexOf("\n}\n", start));
-  assert.match(createWindow, /preload: path\.join\(__dirname, "preload\.cjs"\),\s*\/\/[^\n]*\n\s*additionalArguments: \[\.\.\.rendererOriginArguments\(trustedRendererOrigin\(\)\), \.\.\.\(cloudHome \? \["--murage-cloud=1"\] : \[\]\), \.\.\.\(process\.mas \|\| process\.windowsStore \? \["--murage-store=1"\] : \[\]\)\],/);
+  assert.match(createWindow, /preload: path\.join\(__dirname, "preload\.cjs"\),\s*\/\/[^\n]*\n\s*additionalArguments: \[\.\.\.rendererOriginArguments\(trustedRendererOrigin\(\)\), \.\.\.\(cloudHome \? \["--murage-cloud=1"\] : \[\]\), \.\.\.\(cloudHome && cloudDesktopGrants \? \["--murage-desktop-grants=1"\] : \[\]\), \.\.\.\(process\.mas \|\| process\.windowsStore \? \["--murage-store=1"\] : \[\]\)\],/);
   assert.match(createWindow, /win\.webContents\.on\("will-navigate", navigationGuard\.willNavigate\);/);
   assert.match(createWindow, /win\.webContents\.on\("will-redirect", navigationGuard\.willRedirect\);/);
   assert.match(createWindow, /createMainNavigationGuard\(\{\s*origin: trustedRendererOrigin,/);

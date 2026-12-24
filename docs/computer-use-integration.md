@@ -24,7 +24,7 @@ Electron main process
   servers get injected into each bot's `--mcp-config`. Same pattern as Claude
   Desktop / Cherry Studio / LibreChat.
 - **Local desktop use = `cua-driver`**. macOS packages the Rust Mach-O in app
-  Resources; Ubuntu x64 packages the certified 0.55.0 ELF plus its cursor-theme
+  Resources; Ubuntu x64 packages the certified 0.73.7 ELF plus its cursor-theme
   sidecar outside ASAR. Both remain paired with the application release. This
   applies to the Ubuntu 24.04 GNOME/Xorg beta and guarded GNOME/Wayland beta;
   remote/cloud boxes and the isolated Local VM remain separate providers.
@@ -131,7 +131,8 @@ Driver tool surface (per `cua-driver list-tools`): start_session, click,
 double_click, right_click, drag, scroll, type_text, press_key, hotkey,
 move_cursor, get_window_state, get_desktop_state, get_accessibility_tree,
 list_windows, list_apps, launch_app, bring_to_front, check_permissions,
-get_screen_size, zoom, screenshot. AX element paths are preferred over pixel
+get_screen_size, zoom. There is no screenshot tool: get_desktop_state
+returns the screenshot. AX element paths are preferred over pixel
 coordinates and work on backgrounded/hidden windows.
 
 ### Policy: CUA is the only computer-use path
@@ -166,23 +167,18 @@ behavior contract.
 Skip browser-use (Python; wants to own the agent loop; even their own desktop
 app doesn't embed it).
 
-## Browser to computer handover (1.0.22)
+## Screen use during browser turns
 
-The computer is the safety net, never the first route. When the browser
-routes cannot serve a turn and the bot's computer mount is granted
-(`computerKind !== null`), the bot is told in its system prompt (the
-"browser" layer, `server/computer-handover.ts`) to continue with the computer
-tools and to say one labelled line first: "Switching to the computer: <why>,
-so I'll use the screen instead." The trigger list is closed: extension setup
-required or not connected, `tab_gone`, a site that blocks automation (bot
-check, captcha, 403, CDP refused), and a browser mount that was refused or
-retired. Waiting states (paused, handed off, allow not given) never hand
-over. Order inside the turn: browser first, then the accessibility tree
-(`get_window_state`), then screenshot plus coordinates. Every computer action
-still goes through the local-computer approval card, a captcha or password
-step is left to the owner, and with local control off the existing enable
-notice is the only message and nothing is mounted. The setting is never
-changed silently.
+The selected browser handles web pages. When a site blocks automation or a
+browser tool reports a missing tab twice, the bot stops and asks the owner to
+complete the step in that browser. The Browser panel uses Take control. The
+Murage for Chrome extension uses Pause in its side panel. A disconnected
+owner browser shows its Connect or Authorize card on the first browser call.
+A failed built-in browser check offers the existing browser retry.
+
+The screen is reserved for steps outside the browser, such as a native app or
+file dialog. On Auto, Murage asks for consent before the first screen action
+when the bot needs that consent. The stored answer applies to later actions.
 
 ## Rollout order
 

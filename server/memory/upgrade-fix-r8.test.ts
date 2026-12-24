@@ -21,7 +21,7 @@ beforeEach(() => { thawRootSetWritesForTest(true); forceReadTimeJudgeForTest(tru
 afterEach(() => { thawRootSetWritesForTest(false); forceReadTimeJudgeForTest(false); });
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
-import { cardSweepThrough, deleteThread, insertMessage, keepCardSweepThrough, markDirectTurnsWalked, messagesHighWater, openCardPageRowsRead, openQuestionCardMessages, readMessage, setActiveLeaf, updateMessage } from "../message-db.ts";
+import { appendMessage, cardSweepThrough, deleteThread, insertMessage, keepCardSweepThrough, markDirectTurnsWalked, messagesHighWater, openCardPageRowsRead, openQuestionCardMessages, readMessage, setActiveLeaf, updateMessage } from "../message-db.ts";
 import { dismissStalePeerCards, settleStaleCardPage, settleStaleCardsFromList, stalePeerCardKind, type ApprovalBus } from "../peer-approval.ts";
 import { staleHostConsentCardKind } from "../host-computer-consent.ts";
 import { Store, type Message } from "../store.ts";
@@ -41,7 +41,7 @@ import { beginIntegrityPass, integrityHoldOf, readIntegrityPass } from "./integr
 import { forceReadTimeJudgeForTest } from "./read-time-retired.ts";
 import { LineageAllowance, ROWS_PER_NODE, TURN_LINEAGE_NODES } from "./lineage-allowance.ts";
 import { windowsPerfBudget } from "../testing/windows-hosted.ts";
-import { fastestRunOf } from "../testing/timing.ts";
+import { enforceBudget, fastestRunOf } from "../testing/timing.ts";
 
 const fresh = () => { closeDatabase(); forgetKeptLineageForTest(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); };
 beforeEach(fresh);
@@ -308,8 +308,7 @@ it("r8 #7: marking an interrupted direct turn reads the branch head and appends 
     const bot = store.createBot();
     const thread = store.createTask(bot.id, "Background", false)!.threadId;
     db.prepare("WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM k WHERE i<?2) INSERT INTO messages(thread_id,id,at,role,kind,text,json) SELECT ?1,'h'||i,i,'bot','text','x',json_object('id','h'||i,'at',i,'role','bot','kind','text','text','x','parentId',CASE WHEN i>1 THEN 'h'||(i-1) END) FROM k").run(thread, n);
-    insertMessage(thread, { id: "ask", at: n + 1, role: "user", kind: "text", text: "still there?", parentId: `h${n}` } as Message);
-    setActiveLeaf(thread, "ask"); // the turn was admitted: the thread's head is the person's message, kept as in flight
+    appendMessage(thread, { id: "ask", at: n + 1, role: "user", kind: "text", text: "still there?", parentId: `h${n}` });
     markDirectTurnsWalked();
     const loaded = (store as unknown as { threads: Map<string, unknown> }).threads;
     loaded.delete(thread);
@@ -368,7 +367,9 @@ const R8_SLICE_LIMIT_MS = process.platform === "darwin" ? 150 : process.platform
 it("r8 (rig rank 3, budget): no slice of the output-index proof blocks over the per-OS limit (50 ms; windows 100; macOS 150) on a 200,000-output fixture", { timeout: 300_000, tags: ["nightly"] }, async () => {
   const { best, runs } = await fastestRunOf(() => { fresh(); return runOutputIndexProof(); }, run => run.max, R8_SLICE_LIMIT_MS);
   console.log(`R8-INTEGRITY ${runs.map(run => `slices=${run.durations.length} max_ms=${run.max.toFixed(1)} total_ms=${run.durations.reduce((a, b) => a + b, 0).toFixed(0)}`).join("; ")}`);
-  expect(best.max, `${best.durations.length} slices, ${runs.length} runs`).toBeLessThanOrEqual(R8_SLICE_LIMIT_MS);
+  enforceBudget(`r8 slice max ${best.max.toFixed(1)} ms (limit ${R8_SLICE_LIMIT_MS})`, () => {
+    expect(best.max, `${best.durations.length} slices, ${runs.length} runs`).toBeLessThanOrEqual(R8_SLICE_LIMIT_MS);
+  });
 });
 
 // ── the owner's preview (lanes/int102-gate/preview-live): background upgrade work never starts a slice in front of an owner turn, and pauses as long as it worked
@@ -424,7 +425,9 @@ const R8_COLLECT_LIMIT_MS = process.platform === "darwin" ? 200 : process.platfo
 it("r8 (preview-live, budget): every collector slice is under the per-OS limit (150 ms; macOS 200; windows 300), at 10,000 and 300,000 unused sets", { timeout: 300_000, tags: ["nightly"] }, async () => {
   const { best, runs } = await fastestRunOf(() => runCollectSlices([10_000, 300_000]), seen => Math.max(...seen.map(run => run.maxMs)), R8_COLLECT_LIMIT_MS);
   console.log(`R8-COLLECT ${runs.map(seen => JSON.stringify(seen)).join("; ")}`);
-  for (const run of best) expect(run.maxMs, `${run.sets} sets, ${runs.length} runs`).toBeLessThanOrEqual(R8_COLLECT_LIMIT_MS);
+  enforceBudget(`r8 collector slice max ${Math.max(...best.map(run => run.maxMs)).toFixed(1)} ms (limit ${R8_COLLECT_LIMIT_MS})`, () => {
+    for (const run of best) expect(run.maxMs, `${run.sets} sets, ${runs.length} runs`).toBeLessThanOrEqual(R8_COLLECT_LIMIT_MS);
+  });
 });
 
 it("1.0.3 rw delta M6: a copy whose original rests on a set whose proof is still being built reads unproven (checking), never a mark", () => {

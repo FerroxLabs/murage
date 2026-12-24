@@ -9,7 +9,7 @@ it.each(['current', 'relinked', 'missing-source', 'automatic-generation'])('re-e
   const proof = { kind: 'background-job', id: mode === 'automatic-generation' ? 'service:turn' : 'routine-offer:fixture', botId: 'bot', threadId: 'thread' };
   const saved = { principal: 'owner', actor: 'owner', roomOwnerOnly: true, level: 'ask', initiator: { k: 'owner-typed' } };
   const makeDecisionProvenance = vi.fn((_bot, _thread, generation, initiator, roomOwnerOnly) => ({ generation, initiator, roomOwnerOnly }));
-  const { withRoutineAnswerAuthority } = wiring(['withRoutineAnswerAuthority'], {
+  const { withRoutineAnswerAuthority } = wiring(['withRoutineAnswerAuthority', 'withAskAnswerAuthority'], {
     decisionServiceContext: context, routineApprovalCurrent: () => mode !== 'relinked' && mode !== 'missing-source',
     routineRequests: { pendingApprovals: () => [{ ref: 'request', proof }] }, readContinuation: () => mode === 'missing-source' ? undefined : saved,
     makeDecisionProvenance,

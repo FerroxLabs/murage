@@ -20,49 +20,65 @@ test('Chrome for Testing is present: the C3 dialog gate cannot be skipped', () =
 async function launch() {
   const profile = mkdtempSync(join(tmpdir(), 'mbe-c3-'));
   const child = spawn(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
-  let wsUrl;
-  for (let i = 0; i < 200 && !wsUrl; i++) {
-    await new Promise(r => setTimeout(r, 100));
-    try { const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); wsUrl = `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
-  }
-  assert.ok(wsUrl, 'Chrome did not publish its debugging port');
-  const ws = new WebSocket(wsUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  let id = 0; const pending = new Map(); const listeners = [];
-  ws.onmessage = event => {
-    const message = JSON.parse(String(event.data));
-    if (message.id && pending.has(message.id)) { const { resolve, reject } = pending.get(message.id); pending.delete(message.id); if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code })); else resolve(message.result); }
-    else if (message.method) for (const l of [...listeners]) l(message);
-  };
-  const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => { const n = ++id; pending.set(n, { resolve, reject }); ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) })); });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  for (const domain of ['Page', 'DOM', 'Runtime', 'Accessibility']) await send(`${domain}.enable`, {}, sessionId);
-  const page = {
-    url: 'about:blank',
-    send: (method, params) => send(method, params, sessionId),
-    on(fn) { const l = m => { if (m.sessionId === sessionId) fn(m); }; listeners.push(l); return () => listeners.splice(listeners.indexOf(l), 1); },
-    async goto(url) {
-      const loaded = new Promise(resolve => { const l = m => { if (m.method === 'Page.loadEventFired' && m.sessionId === sessionId) { listeners.splice(listeners.indexOf(l), 1); resolve(); } }; listeners.push(l); });
-      await send('Page.navigate', { url }, sessionId); await loaded; page.url = url;
-    },
-    async evaluate(expression) { const r = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId); return r.result?.value; },
-  };
+  // A Chrome that cannot start (missing, not executable) fails the launch at once instead of as a stray error event.
+  let spawnError;
+  child.once('error', error => { spawnError = error; });
+  let ws;
   const close = async () => {
-    try { ws.close(); } catch { /* closing */ }
-    const exited = new Promise(resolve => child.once('exit', resolve));
-    child.kill('SIGKILL'); await exited;
+    try { ws?.close(); } catch { /* closing */ }
+    if (!spawnError && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise(resolve => child.once('exit', resolve));
+      child.kill('SIGKILL'); await exited;
+    }
     try { safeWipeSync(profile); } catch { /* the temp profile is disposable */ }
   };
-  return { page, close };
+  try {
+    return { page: await connect(), close };
+  } catch (error) { await close(); throw error; }
+
+  async function connect() {
+    let wsUrl;
+    for (let i = 0; i < 200 && !wsUrl && !spawnError; i++) {
+      await new Promise(r => setTimeout(r, 100));
+      try { const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); wsUrl = `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
+    }
+    if (spawnError) throw spawnError;
+    assert.ok(wsUrl, 'Chrome did not publish its debugging port');
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+    let id = 0; const pending = new Map(); const listeners = [];
+    ws.onmessage = event => {
+      const message = JSON.parse(String(event.data));
+      if (message.id && pending.has(message.id)) { const { resolve, reject } = pending.get(message.id); pending.delete(message.id); if (message.error) reject(Object.assign(new Error(message.error.message), { code: message.error.code })); else resolve(message.result); }
+      else if (message.method) for (const l of [...listeners]) l(message);
+    };
+    const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => { const n = ++id; pending.set(n, { resolve, reject }); ws.send(JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) })); });
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    for (const domain of ['Page', 'DOM', 'Runtime', 'Accessibility']) await send(`${domain}.enable`, {}, sessionId);
+    const page = {
+      url: 'about:blank',
+      send: (method, params) => send(method, params, sessionId),
+      on(fn) { const l = m => { if (m.sessionId === sessionId) fn(m); }; listeners.push(l); return () => listeners.splice(listeners.indexOf(l), 1); },
+      async goto(url) {
+        const loaded = new Promise(resolve => { const l = m => { if (m.method === 'Page.loadEventFired' && m.sessionId === sessionId) { listeners.splice(listeners.indexOf(l), 1); resolve(); } }; listeners.push(l); });
+        await send('Page.navigate', { url }, sessionId); await loaded; page.url = url;
+      },
+      async evaluate(expression) { const r = await send('Runtime.evaluate', { expression, returnByValue: true }, sessionId); return r.result?.value; },
+    };
+    return page;
+  }
 }
 
 const within = (promise, ms, what) => (Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`${what} did not finish in ${ms} ms`)), ms))]));
 
 test('T43: alert, confirm, prompt and beforeunload on the T15 dialog page follow the modal rules', { timeout: 120_000 }, async () => {
   const site = await startFixtureSite();
-  const { page, close } = await launch();
+  // The fixture site is closed even when Chrome fails to launch: an open site keeps this file (and test:scripts) running forever.
+  let browser;
   try {
+    browser = await launch();
+    const { page } = browser;
     await within(page.goto(`${site.origin}/t8-dialogs`), 15_000, 'page load');
     const decisions = [], phases = [];
     const doc = () => ({ profileId: 'p', tabId: 1, frameId: 'main', navigationEpoch: 1, origin: site.origin, url: page.url });
@@ -116,5 +132,5 @@ test('T43: alert, confirm, prompt and beforeunload on the T15 dialog page follow
     await assert.rejects(executor.answerDialog(doc(), { accept: true }), /needs the owner/);
     assert.equal(decisions.length, before);
     await page.send('Page.handleJavaScriptDialog', { accept: true });
-  } finally { await close(); await site.close(); }
+  } finally { await browser?.close(); await site.close(); }
 });

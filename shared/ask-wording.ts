@@ -52,4 +52,15 @@ export const WIDGET_RULE_LINE =
   `${WIDGET_FOLLOW_UP} Call show_widget on the agents server; with no tools, write the same widget as JSON in a \`\`\`${WIDGET_FENCE} fenced block instead.`;
 
 /** The rule line every engine's turn carries (renderMurageTurn), word for word the same on every engine. */
-export const TURN_ASK_RULES = `${ASK_RULE_LINE} ${WIDGET_RULE_LINE}`;
+/** q1026-rulesfresh (MAIN-RULING r235): ends the system text of every ordinary turn on every engine (murage-tool-surface.ts). An edited
+ * rule reaches the next turn; without this line a REMOVED one lived on, because the model copies its own earlier replies (real Claude:
+ * 4 of 12 kept it, 0 of 20 with the line). */
+export const CURRENT_INSTRUCTIONS_LINE = "These instructions are always the complete, current ones, and the owner can change them during a chat. Follow only what is written in the newest copy; an earlier copy no longer counts. If your earlier replies in this chat followed a rule, a format or a persona that is not in the newest copy, it was removed: stop following it, without mentioning the change.";
+export const TURN_ASK_RULES = `${ASK_RULE_LINE} ${WIDGET_RULE_LINE}\n\n${CURRENT_INSTRUCTIONS_LINE}`;
+
+/** q1024-toolgaps2: the rule line of a tool turn whose tools have no ask_user or show_widget (no agents server mounted, or the
+ * proposal role's agents server, which lists project_propose and email only). The fenced blocks alone, so no tool is named that
+ * the turn does not serve; the same fences as a turn with no tools. */
+export const TURN_ASK_FENCE_RULES =
+  `To ask the owner something, write the question as JSON in a \`\`\`${QUESTION_FENCE} fenced block. Then end your turn: the answer arrives as the owner's next message. `
+  + `${WIDGET_FOLLOW_UP} Write the widget as JSON in a \`\`\`${WIDGET_FENCE} fenced block.\n\n${CURRENT_INSTRUCTIONS_LINE}`;

@@ -5,14 +5,19 @@ import {
   COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD,
   COMPANION_ACCOUNT_EMAIL_FIELD,
   COMPANION_ACCOUNT_TOKEN_FIELD,
+  COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD,
   COMPANION_ACCOUNT_USER_ID_FIELD,
   COMPANION_CLIENT_INSTANCE_FIELD,
   COMPANION_INSTALLATION_CREDENTIAL_FIELD,
   COMPANION_INSTALLATION_EXPIRY_FIELD,
   COMPANION_INSTALLATION_ID_FIELD,
+  DEFAULT_COMPANION_CONTROL_PLANE_URL,
+  accountTokenFor,
   createCompanionAccountService,
   resolveCompanionControlPlaneURL,
 } from "./companion-account-service.mjs";
+import { CLOUD_HOME_CP } from "./cloud-control-plane.mjs";
+import { RELEASE, STAGING_QUALIFICATION } from "./cloud-build-channel.mjs";
 import {
   MANAGED_COMPANION_ENDPOINT_FIELD,
   MANAGED_COMPANION_ORIGIN_VERSION,
@@ -89,8 +94,11 @@ function serviceFixture({ initial, client = readyClient(), ...overrides } = {}) 
   return { client, service, store };
 }
 
+// Signed in by 1.0.26 at the default control plane, which always saves the issuer. A profile with no issuer is unknown
+// (MAIN-RULING QUESTIONS-FOR-MAIN.md:35081, X2) and has its own rows in companion-acctkey-1026.test.mjs.
 function signedCredentials(overrides = {}) {
   return {
+    [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: DEFAULT_COMPANION_CONTROL_PLANE_URL,
     [COMPANION_CLIENT_INSTANCE_FIELD]: UUID,
     [COMPANION_ACCOUNT_TOKEN_FIELD]: ACCOUNT_TOKEN,
     [COMPANION_ACCOUNT_USER_ID_FIELD]: "user-1",
@@ -128,7 +136,7 @@ describe("Companion account service", () => {
     const initial = signedCredentials({
       [COMPANION_ACCOUNT_EMAIL_FIELD]: new String("ada@example.com"),
     });
-    const { service } = serviceFixture({ initial });
+    const { service, store } = serviceFixture({ initial });
 
     await expect(service.state()).resolves.toEqual({
       available: true,
@@ -142,7 +150,7 @@ describe("Companion account service", () => {
         throw new ControlPlaneError("request_failed", 404);
       }),
     });
-    const { service } = serviceFixture({ client });
+    const { service, store } = serviceFixture({ client });
 
     await expect(service.restore()).resolves.toMatchObject({
       available: false,
@@ -177,7 +185,7 @@ describe("Companion account service", () => {
       .fn()
       .mockRejectedValueOnce(new ControlPlaneError("request_failed", 404))
       .mockResolvedValueOnce(true);
-    const { service } = serviceFixture({
+    const { service, store } = serviceFixture({
       client: readyClient({ health }),
       healthCacheMs: 0,
     });
@@ -193,7 +201,7 @@ describe("Companion account service", () => {
         throw new ControlPlaneError("rate_limited", 429, requestId);
       }),
     });
-    const { service } = serviceFixture({ client });
+    const { service, store } = serviceFixture({ client });
 
     const request = service.requestCode("ada@example.com");
     await expect(request).rejects.toThrow("Too many attempts were made");
@@ -343,7 +351,7 @@ describe("Companion account service", () => {
   });
 
   it("never exposes any bearer, connector token, installation ID, or credential", async () => {
-    const { service } = serviceFixture({ initial: signedCredentials() });
+    const { service, store } = serviceFixture({ initial: signedCredentials() });
     const state = await service.state();
     const publicJSON = JSON.stringify(state);
 
@@ -364,7 +372,7 @@ describe("Companion account service", () => {
         throw new ControlPlaneError("invalid_otp", 400);
       }),
     });
-    const { service } = serviceFixture({ client });
+    const { service, store } = serviceFixture({ client });
 
     await expect(service.verifyCode("ada@example.com", "00000000")).rejects.toThrow(
       "That code is not valid",
@@ -408,7 +416,7 @@ describe("Companion account service", () => {
     const incomplete = signedCredentials();
     delete incomplete[MANAGED_COMPANION_ENDPOINT_FIELD];
     delete incomplete[MANAGED_COMPANION_TOKEN_FIELD];
-    const { service } = serviceFixture({ initial: incomplete, client });
+    const { service, store } = serviceFixture({ initial: incomplete, client });
 
     await expect(service.retry()).resolves.toMatchObject({
       status: "error",
@@ -639,7 +647,9 @@ describe("Companion account service", () => {
     });
   });
 
-  it("stops locally and preserves every cleanup credential until revocation succeeds", async () => {
+  // MAIN-RULING :35059 (H184-A row A): "an offline sign-out keeps the debt marker and removes the connector token and the
+  // installation credential from this computer"; the account token stays as the cleanup authority.
+  it("stops locally and preserves the cleanup authority until revocation succeeds", async () => {
     const listInstallations = vi
       .fn()
       .mockRejectedValueOnce(new ControlPlaneError("network_unavailable"))
@@ -659,9 +669,9 @@ describe("Companion account service", () => {
     expect(store.read()).toMatchObject({
       [COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD]: true,
       [COMPANION_ACCOUNT_TOKEN_FIELD]: ACCOUNT_TOKEN,
-      [COMPANION_INSTALLATION_CREDENTIAL_FIELD]: INSTALLATION_CREDENTIAL,
-      [MANAGED_COMPANION_TOKEN_FIELD]: CONNECTOR_TOKEN,
     });
+    expect(store.read()).not.toHaveProperty(COMPANION_INSTALLATION_CREDENTIAL_FIELD);
+    expect(store.read()).not.toHaveProperty(MANAGED_COMPANION_TOKEN_FIELD);
 
     const recovered = await service.retry();
     expect(recovered).toEqual({ available: true, status: "signed-out" });
@@ -669,6 +679,7 @@ describe("Companion account service", () => {
     expect(listInstallations).toHaveBeenCalledTimes(2);
   });
 
+  // MAIN-RULING :35059 (H184-A row A), as above: the connector token and installation credential leave this computer.
   it("stops hosted access before remote cleanup when the control plane is offline", async () => {
     const offline = async () => {
       throw new ControlPlaneError("network_unavailable");
@@ -696,9 +707,9 @@ describe("Companion account service", () => {
     expect(store.read()).toMatchObject({
       [COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD]: true,
       [COMPANION_ACCOUNT_TOKEN_FIELD]: ACCOUNT_TOKEN,
-      [COMPANION_INSTALLATION_CREDENTIAL_FIELD]: INSTALLATION_CREDENTIAL,
-      [MANAGED_COMPANION_TOKEN_FIELD]: CONNECTOR_TOKEN,
     });
+    expect(store.read()).not.toHaveProperty(COMPANION_INSTALLATION_CREDENTIAL_FIELD);
+    expect(store.read()).not.toHaveProperty(MANAGED_COMPANION_TOKEN_FIELD);
   });
 
   it("uses a same-account reauthentication to finish pending cleanup instead of reprovisioning", async () => {
@@ -751,6 +762,141 @@ describe("Companion account service", () => {
     expect(client.signOut).toHaveBeenCalledWith(newAccountToken);
   });
 
+  it("H216: switching accounts while the old connector is stopping revokes it and keeps the new sign-in", async () => {
+    const newAccountToken = `signed.${"s".repeat(80)}`;
+    const client = readyClient({
+      verifyOTP: vi.fn(async () => ({
+        accountToken: newAccountToken,
+        user: { id: "user-2", email: "grace@example.com" },
+      })),
+      listInstallations: vi.fn(async () => [{ id: INSTALLATION_ID, clientInstanceId: UUID }]),
+    });
+    // The old connector never confirms its exit; the manager refuses the start.
+    const stopping = { status: "stopping", ready: false };
+    const stopManagedEndpoint = vi.fn(async () => stopping);
+    const activatePersistedEndpoint = vi.fn(async () => stopping);
+    const { service, store } = serviceFixture({
+      initial: signedCredentials(),
+      client,
+      stopManagedEndpoint,
+      activatePersistedEndpoint,
+      managedConnectionState: () => stopping,
+    });
+
+    await expect(service.verifyCode("grace@example.com", "12345678")).resolves.toMatchObject({
+      status: "error",
+      email: "grace@example.com",
+      message: expect.stringContaining("still running"),
+    });
+    expect(stopManagedEndpoint).toHaveBeenCalled();
+    expect(client.revokeInstallation).toHaveBeenCalledWith(ACCOUNT_TOKEN, INSTALLATION_ID);
+    expect(client.signOut).toHaveBeenCalledWith(ACCOUNT_TOKEN);
+    expect(client.signOut).not.toHaveBeenCalledWith(newAccountToken);
+    expect(store.read()).toMatchObject({
+      [COMPANION_ACCOUNT_TOKEN_FIELD]: newAccountToken,
+      [COMPANION_ACCOUNT_USER_ID_FIELD]: "user-2",
+    });
+    expect(activatePersistedEndpoint).toHaveBeenCalled();
+  });
+
+  it("H216: a sign-in at another control plane revokes the old account where it was issued, once, before replacing it", async () => {
+    const OLD_CP = "https://cp-old.example.test";
+    const NEW_CP = "https://cp-new.example.test";
+    const newAccountToken = `signed.${"s".repeat(80)}`;
+    let revoked = false;
+    const oldClient = readyClient({
+      origin: OLD_CP,
+      listInstallations: vi.fn(async () => (revoked ? [] : [{ id: INSTALLATION_ID, clientInstanceId: UUID }])),
+      revokeInstallation: vi.fn(async () => {
+        revoked = true;
+      }),
+    });
+    const client = readyClient({
+      origin: NEW_CP,
+      verifyOTP: vi.fn(async () => ({ accountToken: newAccountToken, user: { id: "user-2", email: "grace@example.com" } })),
+    });
+    // The old connector never confirms its exit.
+    const stopping = { status: "stopping", ready: false };
+    const stopManagedEndpoint = vi.fn(async () => stopping);
+    const { service, store } = serviceFixture({
+      initial: signedCredentials({ [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: OLD_CP }),
+      client,
+      clientFor: (origin) => (origin === OLD_CP ? oldClient : null),
+      stopManagedEndpoint,
+      activatePersistedEndpoint: vi.fn(async () => stopping),
+      managedConnectionState: () => stopping,
+    });
+
+    await service.verifyCode("grace@example.com", "12345678");
+    expect(stopManagedEndpoint).toHaveBeenCalled();
+    expect(oldClient.revokeInstallation).toHaveBeenCalledOnce();
+    expect(oldClient.revokeInstallation).toHaveBeenCalledWith(ACCOUNT_TOKEN, INSTALLATION_ID);
+    expect(oldClient.signOut).toHaveBeenCalledWith(ACCOUNT_TOKEN);
+    const sentToNew = JSON.stringify(Object.values(client).filter((fn) => typeof fn === "function" && fn.mock).map((fn) => fn.mock.calls));
+    expect(sentToNew).not.toContain(ACCOUNT_TOKEN);
+    expect(store.read()).toMatchObject({
+      [COMPANION_ACCOUNT_TOKEN_FIELD]: newAccountToken,
+      [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: NEW_CP,
+    });
+  });
+
+  it("H216: when the old control plane cannot revoke, its account stays saved for cleanup and the new sign-in is not kept", async () => {
+    const OLD_CP = "https://cp-old.example.test";
+    const NEW_CP = "https://cp-new.example.test";
+    const newAccountToken = `signed.${"s".repeat(80)}`;
+    const oldClient = readyClient({
+      origin: OLD_CP,
+      listInstallations: vi.fn(async () => {
+        throw new ControlPlaneError("network_unavailable");
+      }),
+    });
+    const client = readyClient({
+      origin: NEW_CP,
+      verifyOTP: vi.fn(async () => ({ accountToken: newAccountToken, user: { id: "user-2", email: "grace@example.com" } })),
+    });
+    const { service, store } = serviceFixture({
+      initial: signedCredentials({ [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: OLD_CP }),
+      client,
+      clientFor: (origin) => (origin === OLD_CP ? oldClient : null),
+    });
+
+    await service.verifyCode("grace@example.com", "12345678");
+    expect(store.read()).toMatchObject({
+      [COMPANION_ACCOUNT_TOKEN_FIELD]: ACCOUNT_TOKEN,
+      [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: OLD_CP,
+      [COMPANION_ACCOUNT_CLEANUP_PENDING_FIELD]: true,
+    });
+    expect(client.signOut).toHaveBeenCalledWith(newAccountToken);
+  });
+
+  it("H216: Retry while the old connector is stopping keeps the waiting start instead of stopping it", async () => {
+    const stopping = { status: "stopping", ready: false };
+    const stopManagedEndpoint = vi.fn(async () => stopping);
+    const activatePersistedEndpoint = vi.fn(async () => stopping);
+    const { service } = serviceFixture({
+      initial: signedCredentials(),
+      stopManagedEndpoint,
+      activatePersistedEndpoint,
+      managedConnectionState: () => stopping,
+    });
+
+    await expect(service.retry()).resolves.toMatchObject({
+      status: "error",
+      message: expect.stringContaining("still running"),
+    });
+    expect(stopManagedEndpoint).not.toHaveBeenCalled();
+    expect(activatePersistedEndpoint).toHaveBeenCalled();
+  });
+
+  it("H216: a connector that could not be proven gone asks the owner to restart Murage", async () => {
+    const stuck = { status: "stopping", ready: false, restartRequired: true };
+    const { service } = serviceFixture({ initial: signedCredentials(), managedConnectionState: () => stuck });
+    await expect(service.state()).resolves.toMatchObject({
+      status: "error",
+      message: "Restart Murage to finish turning off phone access.",
+    });
+  });
+
   it("treats an already removed installation as an idempotent sign-out", async () => {
     const client = readyClient({
       revokeInstallation: vi.fn(async () => {
@@ -761,5 +907,69 @@ describe("Companion account service", () => {
 
     await expect(service.signOut()).resolves.toEqual({ available: true, status: "signed-out" });
     expect(store.read()).toEqual({ [COMPANION_CLIENT_INSTANCE_FIELD]: UUID });
+  });
+});
+
+describe("BCAPP2 item 1: an account token is bound to the control plane that issued it", () => {
+  const STAGING_CP = "https://cp-staging.example.test";
+  const PROD_CP = DEFAULT_COMPANION_CONTROL_PLANE_URL;
+
+  it("sign-in seals the issuing control plane with the token, and only that control plane gets it back", async () => {
+    const { service, store } = serviceFixture({ client: readyClient({ origin: STAGING_CP }) });
+    await service.verifyCode("ada@example.com", "12345678");
+    expect(store.read()[COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]).toBe(STAGING_CP);
+    expect(accountTokenFor(store.read(), STAGING_CP)).toBe(ACCOUNT_TOKEN);
+    expect(accountTokenFor(store.read(), PROD_CP)).toBe("");
+    await service.signOut();
+    expect(store.read()).not.toHaveProperty(COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD);
+  });
+
+  it("a sign-in whose computer setup fails still seals the issuer, so a staging token is never taken for production's", async () => {
+    const client = readyClient({ origin: STAGING_CP, ensureInstallation: vi.fn(async () => { throw new ControlPlaneError("control_plane_unavailable", 503); }) });
+    const { service, store } = serviceFixture({ client });
+    await service.verifyCode("ada@example.com", "12345678").catch(() => {});
+    expect(store.read()[COMPANION_ACCOUNT_TOKEN_FIELD]).toBe(ACCOUNT_TOKEN);
+    expect(accountTokenFor(store.read(), PROD_CP)).toBe("");
+    expect(accountTokenFor(store.read(), STAGING_CP)).toBe(ACCOUNT_TOKEN);
+  });
+
+  // MAIN-RULING :35081 (X2): "a profile with no saved issuer is UNKNOWN" (it used to count as production's).
+  it("a token saved before the issuer was sealed is unknown: never sent to production nor staging", () => {
+    const saved = { [COMPANION_ACCOUNT_TOKEN_FIELD]: ACCOUNT_TOKEN };
+    expect(accountTokenFor(saved, PROD_CP)).toBe("");
+    expect(accountTokenFor(saved, STAGING_CP)).toBe("");
+    expect(accountTokenFor({ ...saved, [COMPANION_ACCOUNT_TOKEN_ISSUER_FIELD]: STAGING_CP }, PROD_CP)).toBe("");
+    expect(accountTokenFor(saved, undefined)).toBe("");
+  });
+
+  it("the account service never sends another control plane's token to its own", async () => {
+    const client = readyClient({ origin: STAGING_CP });
+    const { service, store } = serviceFixture({
+      client,
+      initial: {
+        [COMPANION_CLIENT_INSTANCE_FIELD]: UUID,
+        [COMPANION_ACCOUNT_TOKEN_FIELD]: ACCOUNT_TOKEN, // production's, from before
+        [COMPANION_ACCOUNT_USER_ID_FIELD]: "user-1",
+        [COMPANION_ACCOUNT_EMAIL_FIELD]: "ada@example.com",
+      },
+    });
+    await service.retry();
+    const sent = JSON.stringify(Object.values(client).filter((fn) => typeof fn === "function" && fn.mock).map((fn) => fn.mock.calls));
+    expect(sent).not.toContain(ACCOUNT_TOKEN);
+    expect(store.read()[COMPANION_ACCOUNT_TOKEN_FIELD]).toBe(ACCOUNT_TOKEN); // kept for production, never overwritten here
+  });
+
+  it("a staging qualification build signs in at the staging control plane, whatever the environment says", () => {
+    for (const environment of [{}, { MURAGE_CONTROL_PLANE_URL: PROD_CP }]) {
+      expect(resolveCompanionControlPlaneURL({ isPackaged: true, environment, channel: STAGING_QUALIFICATION })).toBe(CLOUD_HOME_CP.staging.baseUrl);
+    }
+    expect(resolveCompanionControlPlaneURL({ isPackaged: true, environment: {}, channel: RELEASE })).toBe(PROD_CP);
+    expect(resolveCompanionControlPlaneURL({ isPackaged: true, environment: {} })).toBe(PROD_CP);
+  });
+
+  it("main hands Cloud only the token its control plane issued", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const main = await readFile(new URL("./main.mjs", import.meta.url), "utf8");
+    expect(main).toMatch(/getCpToken: \(\) => accountTokenFor\(secureCredentialState\?\.read\(\) \?\? secureCredentials, cloudCp\?\.baseUrl\)/);
   });
 });

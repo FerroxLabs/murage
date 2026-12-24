@@ -141,6 +141,8 @@ describe("tunnel units", () => {
     expect(unit).not.toMatch(/TUNNEL_TOKEN|--token\b(?!-file)|EnvironmentFile/);
     for (const line of ["User=murage-tunnel", "NoNewPrivileges=yes", "ProtectSystem=strict", "PrivateTmp=yes", "ProtectHome=yes", "Restart=always", "CapabilityBoundingSet=", "AmbientCapabilities=",
       "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK", "After=network-online.target murage-egress.service murage-proxy.service", "ConditionPathExists=/run/murage-tunnel/token"]) expect(unit).toContain(line);
+    expect(unit).toContain("ConditionPathExists=|!/var/lib/murage-home/door-closed");
+    expect(unit).toContain("ConditionPathExists=|/var/lib/murage-home/door-closed.opening");
     expect(unit).toMatch(/^MemoryMax=\d+M$/m);
     expect(unit).not.toMatch(/^\[Install\]/m);
   });

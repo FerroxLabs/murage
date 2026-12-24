@@ -179,7 +179,8 @@ describe("QueuedComposerMessages: attachments in a queued line", () => {
     expect(composerSource).toMatch(/type: "send", botId: bot\.id, text: again\.text/);
     expect(composerSource).toMatch(/type: "sendGroup", groupId: group\.id, text: again\.text/);
     // Inject now names queue ids; the server keeps the words it was sent
-    expect(composerSource).toContain("queueIds: queuedMessages.map((entry) => entry.queueId)");
+    expect(composerSource).toContain("const queueIds = queuedMessages.map((entry) => entry.queueId);");
+    expect(composerSource).toContain('dispatch({ type: "interrupt", botId: bot.id, threadId, queueIds });');
   });
 });
 

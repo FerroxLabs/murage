@@ -105,6 +105,18 @@ EVIDENCE_HEADER = ("X-Murage-Evidence", "epoch")
 # one the health block has the oldest shape every control plane in the field accepts (56a15e901: appResponding, bootId, diskUsedPercent,
 # lastBackupAt, events).
 EPOCH_ONLY_FIELDS = ("checks", "clock")
+# R36 (arev32 8, fr32 2): the backup evidence fields ride on the control plane's own capability, the backup_evidence token in the
+# X-Murage-Event-Types header of the last heartbeat answer, not on the evidence epoch: the CP0 door advertises the token and
+# answers {"wire", "accepted"} with no epoch, and gating on the epoch stripped every verified snapshot id sent there.
+BACKUP_EVIDENCE_FIELDS = ("lastBackupSnapshot", "backupReadBack", "backupPartial", "backupUnverified", "backupRawFallback")
+BACKUP_EVIDENCE_TOKEN = "backup_evidence"
+# R42 (A-H6, MC63 ruling): backupReadBack rides only when the last accepted answer advertised backup_readback. A control plane whose strict
+# schema predates it (a rollback) never advertises the token, so it never receives the field and never answers 400.
+BACKUP_READBACK_TOKEN = "backup_readback"
+# ROUND 8 (MAIN condition b): backupRawFallback (the databases a nightly stored raw) rides only when the last accepted answer advertised
+# backup_raw_fallback, so a control plane whose strict schema predates it never receives it and never answers 400.
+BACKUP_RAW_FALLBACK_TOKEN = "backup_raw_fallback"
+EVENT_TYPES_HEADER = "X-Murage-Event-Types"
 # A heartbeat answered 5xx (the control plane could not record it, Astra AUTOCANARY-11 P1-1) is resent soon, timed from the answer: after
 # its Retry-After (default and floor HEARTBEAT_RETRY_S, at most 30), doubling per consecutive 5xx, plus jitter of up to half the base; past
 # POLL_INTERVAL_S, POLL_INTERVAL_S +/- 25% (Astra AUTOCANARY-12 P2-1).
@@ -277,6 +289,66 @@ DOOR_HEADER = ("X-Murage-Door", "v2")
 # The owner-factor capability header (CLOUD-DOOR-OWNER-FACTOR-DESIGN-r3 4.1): sent on a heartbeat only when the last probe read
 # exactly ownerFactor 1. An old app server never emits the health field, so this header is never sent and the CP stays door_proof 0.
 OWNER_FACTOR_HEADER = ("X-Murage-Owner-Factor", "1")
+# The command kinds this home runs beyond the base set, comma list, on every heartbeat (HOME-CONTRACT s1): the Cloud turns the staff
+# "back up now" button on only for a home that reports backup_now. The runner (murage-commands) always runs it.
+CAPABILITIES_HEADER = "X-Murage-Capabilities"
+RESET_PIN_CAPABILITY = "reset_snapshot_pin"
+BACKUP_CONFIG = CONFIG + "/backup.json"
+
+def complete_nightly(backup_last=None):
+    """restorehome2 (6): murage-backup read a complete nightly back (backup-last-verified holds its stamp and id, not marked gone): the
+    same record collect_health counts as lastBackupSnapshot. A new home before its first nightly has none, so a reset could not run."""
+    try:
+        with open((backup_last or BACKUP_LAST) + "-verified", "r") as handle:
+            verified = json.loads(handle.read(256))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(verified, dict):
+        return False
+    at, snapshot = verified.get("at"), verified.get("snapshot")
+    return (type(at) is int and 0 <= at <= MAX_SAFE and isinstance(snapshot, str) and 8 <= len(snapshot) <= 64
+            and all(c in "0123456789abcdef" for c in snapshot) and verified.get("gone") is not True)
+
+RESETS = STATE + "/resets"
+
+def undo_held():
+    """Only a successful Reset starts the Undo window. Retention alone outlasts it."""
+    now = int(time.time() * 1000)
+    try:
+        names = os.listdir(RESETS)
+    except OSError:
+        return False
+    for name in names:
+        if not name.endswith(".json") or name.startswith("."):
+            continue
+        # A healthy Undo may still be retrying the durable close of this window.
+        try:
+            with open(os.path.join(os.path.dirname(RESETS), "swaps", "undo-" + name)) as handle:
+                swap = json.load(handle)
+            if not isinstance(swap, dict) or swap.get("phase") != "rolled_back":
+                continue
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError):
+            continue
+        try:
+            with open(os.path.join(RESETS, name)) as handle:
+                record = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        undo, keep = record.get("undoUntil"), record.get("keepUntil")
+        if (type(undo) is int and type(keep) is int and now < undo <= keep <= MAX_SAFE
+                and record.get("snapshotTag") == "murage-pre-reset-" + name[:-5]
+                and isinstance(record.get("snapshotId"), str) and re.fullmatch("[0-9a-f]{64}", record["snapshotId"])):
+            return True
+    return False
+
+def capabilities(backup_last=None):
+    if (os.path.isfile(BACKUP_CONFIG) and complete_nightly(backup_last)) or undo_held():
+        return "backup_now," + RESET_PIN_CAPABILITY
+    return "backup_now"
 
 def machine_request(binding, operation, body=None, door=False, owner_factor=False):
     if operation not in ("lease", "heartbeat", "desired", "flux/subkey", "flux/renewal-due", "flux/subkey/ack"):
@@ -287,6 +359,7 @@ def machine_request(binding, operation, body=None, door=False, owner_factor=Fals
     headers = {"Authorization": "Bearer " + binding["credential"], "Content-Type": "application/json", "User-Agent": "murage-home/1"}
     if operation == "heartbeat":
         headers[EVIDENCE_HEADER[0]] = EVIDENCE_HEADER[1]
+        headers[CAPABILITIES_HEADER] = capabilities()
         if door:
             headers[DOOR_HEADER[0]] = DOOR_HEADER[1]
         if owner_factor:
@@ -294,15 +367,21 @@ def machine_request(binding, operation, body=None, door=False, owner_factor=Fals
     request = urllib.request.Request(url, headers=headers, method="GET" if body is None else "POST",
                                      data=None if body is None else json.dumps(body).encode())
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    if operation == "heartbeat":
+        machine_request.advertised = None
     with opener.open(request, timeout=15) as response:
         raw = response.read(65537)
         if response.status != 200 or len(raw) > 65536:
             raise ValueError("Control response refused")
-        advertised = response.headers.get(EVENT_TYPES_HEADER) if operation == "heartbeat" and getattr(response, "headers", None) is not None else None
+        seen = getattr(response, "headers", None)
+        header = seen.get(EVENT_TYPES_HEADER) if operation == "heartbeat" and seen is not None else None
     value = strict_json(raw.decode("utf-8"))
-    if operation == "heartbeat" and isinstance(value, dict):
-        value = Reply(value)
-        value.event_types = advertised
+    if operation == "heartbeat":
+        # What this answer advertised (per response, never sticky): _poll_once reads the backup tokens once the answer is accepted.
+        machine_request.advertised = frozenset(token.strip() for token in (header or "")[:4096].split(",") if token.strip())
+        if isinstance(value, dict):
+            value = Reply(value)
+            value.event_types = header
     return value
 
 class Reply(dict):
@@ -316,6 +395,8 @@ def advertised_event_types(heartbeat):
     if not isinstance(raw, str) or len(raw) > 512:
         return frozenset()
     return frozenset(name.strip() for name in raw.split(",") if name.strip() in EXTENDED_EVENT_TYPES)
+
+machine_request.advertised = None
 
 def strict_fields(value, fields):
     if not isinstance(value, dict) or set(value) != set(fields):
@@ -1100,6 +1181,62 @@ def collect_health(data_mount=None, backup_last=None, events=None, app=None, boo
             health["lastBackupAt"] = value
     except (OSError, ValueError):
         pass
+    # R30 1, 2: murage-backup writes backup-last-verified (stamp and snapshot id) only after reading the complete tag back. The control
+    # plane counts a backup only with its id, so that record wins; a bare backup-last alone (an older writer) is sent as it is and pages.
+    counted_raw = None
+    try:
+        with open((backup_last or BACKUP_LAST) + "-verified", "r") as handle:
+            verified = json.loads(handle.read(256))
+        at, snapshot = verified.get("at"), verified.get("snapshot")
+        if (type(at) is int and 0 <= at <= MAX_SAFE and isinstance(snapshot, str) and 8 <= len(snapshot) <= 64
+                and all(c in "0123456789abcdef" for c in snapshot)):
+            health["lastBackupAt"] = at
+            # R34 (Grok High): murage-backup reads the counted snapshot again on every run; one the repository no longer lists as
+            # complete is marked gone and reported as an unverified stamp, never by its id.
+            if verified.get("gone") is True:
+                health["backupUnverified"] = True
+            else:
+                health["lastBackupSnapshot"] = snapshot
+                # r38 (fr32 5): the id above was read back under the complete tag by murage-backup; the control plane counts it only with this.
+                health["backupReadBack"] = True
+                # ROUND 11 N3-home: how many databases this counted complete stored raw (0: none), from its own record.
+                count = verified.get("rawCount")
+                if type(count) is int and 0 <= count <= MAX_SAFE:
+                    # Fable 5: with the names it stored raw (an older record has none), kept until a later counted night replaces it.
+                    named = verified.get("raw")
+                    if not (isinstance(named, list) and all(isinstance(rel, str) and 0 < len(rel) <= 200 for rel in named)):
+                        named = []
+                    counted_raw = (at, count, named[:16])
+    except (OSError, ValueError, AttributeError):
+        pass
+    # R34 (MC63 ruling on fr32 1): a nightly run that left a partial snapshot (restic exit 3, or exit 0 with no file read) is
+    # reported on the next heartbeat as backupPartial {at, snapshotId}; a complete run removes the record.
+    try:
+        with open((backup_last or BACKUP_LAST) + "-attempt", "r") as handle:
+            attempt = json.loads(handle.read(256))
+        at, partial = attempt.get("at"), attempt.get("partial")
+        # r40 (arev38 5): any exit is reported (1: repository unreachable or locked, 3: partial, 0: no file read), not only 0 and 3.
+        # An exit-0 attempt can also be a successful raw warning. Only a failed run marks it partial.
+        if type(at) is int and 0 <= at <= MAX_SAFE and type(attempt.get("exit")) is int and (attempt["exit"] != 0 or attempt.get("failed") is True):
+            health["backupPartial"] = {"at": at}
+            if isinstance(partial, str) and 8 <= len(partial) <= 64 and all(c in "0123456789abcdef" for c in partial):
+                health["backupPartial"]["snapshotId"] = partial
+        # ROUND 8: a run that stored a database raw (F5) names it, and the control plane pages per database until a nightly stages it.
+        raw, count = attempt.get("raw"), attempt.get("rawCount")
+        if (type(at) is int and 0 <= at <= MAX_SAFE and attempt.get("warn") == "raw_fallback" and type(count) is int and 0 < count <= MAX_SAFE
+                and isinstance(raw, list) and all(isinstance(rel, str) and 0 < len(rel) <= 200 for rel in raw)):
+            health["backupRawFallback"] = {"at": at, "dbs": raw[:16], "count": max(count, len(raw))}
+    except (OSError, ValueError, AttributeError):
+        pass
+    # ROUND 11 N3-home (contract: CP side = fix/bkcp-rawfb-r1 cl-bkcpraw2, home side = fix/bkimg-r1): the counted complete always says
+    # what it stored raw, a clean night too ({at: its lastBackupAt, dbs: [], count: 0}), so the control plane can close rows. A raw
+    # report of a later night (one that did not count) keeps riding instead; the names come from the attempt of that same night, else
+    # (Fable 5: a later failed night replaced the attempt) from the counted record itself.
+    if counted_raw is not None:
+        later = health.get("backupRawFallback")
+        if later is None or later["at"] <= counted_raw[0]:
+            names = later["dbs"] if later is not None and later["at"] == counted_raw[0] else counted_raw[2]
+            health["backupRawFallback"] = {"at": counted_raw[0], "dbs": names[:counted_raw[1]], "count": max(counted_raw[1], len(names[:counted_raw[1]]))}
     candidates = []
     try:
         directories = [events] if events else [EVENTS, SERVER_EVENTS]
@@ -1744,20 +1881,47 @@ def _poll_once(binding, context=None, request=machine_request, clock=read_clock,
     # not a rejection of this home: the same poll resends at once the oldest shape (no evidenceEpoch, no EPOCH_ONLY_FIELDS; the header
     # still rides), at most once per poll, and the full report comes back only when an ack carries an epoch again. A 400 to the oldest
     # shape is a real rejection (poll_once fences).
+    # R36 (arev32 8): the three backup evidence fields follow the backup_evidence token of the last accepted answer, with or without an
+    # epoch (CP0 answers none). The same rules hold: per response, never sticky; a 400 resends the oldest shape once. A daemon that has
+    # heartbeated once holds the token, so a failed run (backupPartial) rides on the first heartbeat after it.
     epoch = context.pop("evidenceEpoch", None)
+    # r41 (Grok BKPAGE38 High): the fields ride unless the last accepted answer lacked the token, so the first heartbeat after a start or
+    # after a failed answer carries them too (a partial pages on the first heartbeat); a control plane without them answers 400 and the
+    # same poll resends the oldest shape.
+    evidence = context.pop("backupEvidence", None) is not False
+    readback = context.pop("backupReadBack", None) is True
+    rawtoken = context.pop("backupRawToken", None) is True
+    # R43 (arev42 1): without backup_readback the verified complete is not sent at all (no id, no stamp, no read-back). A control plane
+    # that cannot take the read-back (a rollback) then keeps the id it already counted, never marks it unverified, and a new id is first
+    # seen only by a control plane that verifies it. A gone report (backupUnverified, no id) and a partial still ride. The oldest shape
+    # (a control plane with no evidence at all, which trusts the bare stamp) keeps lastBackupAt.
     body = {"generation": binding["generation"]}
     oldest = None
+    withheld = False
     if health:
-        oldest = {name: value for name, value in health.items() if name not in EPOCH_ONLY_FIELDS}
+        oldest = {name: value for name, value in health.items() if name not in EPOCH_ONLY_FIELDS and name not in BACKUP_EVIDENCE_FIELDS}
+        if evidence and not readback:
+            withheld = "lastBackupSnapshot" in health
+            health = {name: value for name, value in health.items() if name not in ("backupReadBack", "lastBackupSnapshot")
+                      and not (name == "lastBackupAt" and health.get("backupUnverified") is not True)}
+        if not evidence:
+            health = {name: value for name, value in health.items() if name not in BACKUP_EVIDENCE_FIELDS}
+        if not rawtoken:
+            health = {name: value for name, value in health.items() if name != "backupRawFallback"}
         if type(epoch) is int and 0 <= epoch <= MAX_SAFE:
             health["evidenceEpoch"] = epoch
             body["health"] = health
+            oldest = strip_extended(oldest)
+        elif evidence and (withheld or any(name in health for name in BACKUP_EVIDENCE_FIELDS)):
+            body["health"] = {name: value for name, value in health.items() if name not in EPOCH_ONLY_FIELDS}
             oldest = strip_extended(oldest)
         else:
             if oldest:
                 body["health"] = oldest
             # already the oldest shape, unless it carries advertised event types: those are the one thing an older control plane refuses
             oldest = strip_extended(oldest) if oldest != strip_extended(oldest) else None
+    if hasattr(request, "advertised"):
+        request.advertised = None
     try:
         try:
             heartbeat = request(binding, "heartbeat", body, door=True, **owner_extra) if door else request(binding, "heartbeat", body, **owner_extra)
@@ -1790,6 +1954,10 @@ def _poll_once(binding, context=None, request=machine_request, clock=read_clock,
     if epoch_ack is not None:
         context["evidenceEpoch"] = epoch_ack
     context["eventTypes"] = advertised_event_types(heartbeat)
+    tokens = getattr(request, "advertised", None)
+    context["backupEvidence"] = isinstance(tokens, (set, frozenset)) and BACKUP_EVIDENCE_TOKEN in tokens
+    context["backupReadBack"] = isinstance(tokens, (set, frozenset)) and BACKUP_READBACK_TOKEN in tokens
+    context["backupRawToken"] = isinstance(tokens, (set, frozenset)) and BACKUP_RAW_FALLBACK_TOKEN in tokens
     if channel is not None:
         accepted_keys = {(event.get("type"), event.get("at")) for event in (body.get("health") or {}).get("events", [])}
         channel.accept(accepted_keys)

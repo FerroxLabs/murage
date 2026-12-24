@@ -9,8 +9,12 @@
 // superseded by D2): the settle at open, its retry, its owed row, its boot-step beat and its report are deleted, so those rows have
 // nothing left to assert. Their fixture is kept.
 // Entry point: the store's own open (database.ts database()), on a schema 13 file with unfinished revoke jobs and their pending windows
-// (written by commitRevoke and deleteThread with the walk stopped, then stepped back with schema.ts downgradeMemorySchema).
+// (written by commitRevoke and deleteThread, stepped back with schema.ts downgradeMemorySchema, then the jobs, windows and queue rows put
+// back with raw SQL as 1.0.22's commit left them).
 // RED on d2c1083fbc at W-D2's first assertion after the reopen: that build walked every job inside the open.
+// DESIGN-REVOKE-SIMPLE-1026 P2 / D-3 (MAIN-RULING :18060 (3)): the open now SETTLES those jobs (database.ts settleOlderBuildRevokes, UPGRADE
+// 1-3: 'done', no window) and still walks nothing (the queued rows stay, read by nothing). RED on 6d307b368d at the first unfinished-count
+// assertion after the reopen: that build left every job unfinished and every window open.
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -18,8 +22,8 @@ import { closeDatabase, database, transaction } from "../database.ts";
 import * as messages from "../message-db.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { memoryLookup } from "./deny-read.ts";
-import { memoryRefKey, type LineageReader, type MemoryRef } from "./lineage-types.ts";
-import { drainRevokeMarker, INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
+import { FIRST_LSN, memoryRefKey, type LineageReader, type MemoryRef } from "./lineage-types.ts";
+import { INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
 import { setMemoryMode } from "./repository.ts";
 import { commitRevoke } from "./revoke-commit.ts";
@@ -91,11 +95,34 @@ function verdicts(ids: string[], reader: LineageReader = { audience: null }): st
 describe("W-D2 a 1.0.22 store with unfinished revoke jobs: the open migrates it and walks NOTHING; the walk is background work", () => {
   for (const [n, threads] of [[10, 3], [1000, 12]] as const) it(`${n} dependent objects, ${threads + 1} unfinished jobs`, { timeout: 240_000 }, () => {
     const f = build(n, threads);
-    // the walk is stopped: each revoke commits its root rows and its pending windows and leaves the rest to the paced runner
-    INLINE_REVOCATION.rows = 1; INLINE_REVOCATION.ms = 0; stopMemoryRevocation();
+    // DESIGN-REVOKE-SIMPLE-1026 P2 / D-3 (MAIN-RULING :18060 (3)): this build's commit writes each revoke's root rows and ends its job 'done'
+    // inside the request (no window, no queue row), so each job row is read back here and the 1.0.22 rest is written below with raw SQL
+    const latest = () => database().prepare("SELECT revoke_id,kind,root,root_lsn,started_lsn FROM memory_revoke_jobs ORDER BY revoke_id DESC LIMIT 1").get()!;
+    const jobs: Array<{ row: Record<string, unknown>; thread: string; node: object }> = [];
     transaction(tx => commitRevoke(tx, { kind: "line", threadId: "T", messageIds: ["root"], cause: "forget" }));
-    for (let k = 0; k < threads; k++) messages.deleteThread(`K${k}`);
+    { const row = latest(); jobs.push({ row, thread: "T", node: { kind: "line", threadId: "T", lsn: Number(row.root_lsn) } }); }
+    for (let k = 0; k < threads; k++) {
+      messages.deleteThread(`K${k}`);
+      jobs.push({ row: latest(), thread: `K${k}`, node: { kind: "range", threadId: `K${k}`, fromLsn: FIRST_LSN } });
+    }
+    expect(new Set(jobs.map(job => Number(job.row.revoke_id))).size).toBe(threads + 1);
     if (version() > 13) downgradeMemorySchema(database(), 13);
+    // the 1.0.22 state of each job, as 1.0.22's commit left it with the walk stopped (revoke-commit.ts at 6d307b368d :225 and its tail): the
+    // job 'active' in phase 'flow'; the `*` thread and scope windows and the root thread's own window from the root lsn; the root node at
+    // seq 0 and the root thread's flow seed at seq -1. OR IGNORE / OR REPLACE: a build whose commit wrote them already keeps one row each.
+    const db = database();
+    db.exec("BEGIN IMMEDIATE");
+    const job = db.prepare("INSERT OR REPLACE INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,?,?,?,?,'flow','','active')");
+    const window = db.prepare("INSERT OR IGNORE INTO memory_deny_pending(thread_id,since_lsn,revoke_id) VALUES(?,?,?)");
+    const scopeWindow = db.prepare("INSERT OR IGNORE INTO memory_deny_pending_scope(scope_id,since_lsn,revoke_id) VALUES('*',?,?)");
+    const queued = db.prepare("INSERT OR IGNORE INTO memory_revoke_frontier(revoke_id,seq,node) VALUES(?,?,?)");
+    for (const { row, thread, node } of jobs) {
+      const R = Number(row.revoke_id), since = Number(row.root_lsn);
+      job.run(R, String(row.kind), String(row.root), since, Number(row.started_lsn));
+      window.run("*", since, R); window.run(thread, since, R); scopeWindow.run(since, R);
+      queued.run(R, 0, JSON.stringify(node)); queued.run(R, -1, JSON.stringify({ node: thread, since }));
+    }
+    db.exec("COMMIT");
     // the fixture is the shape of the real store: schema 13, unfinished jobs, open pending windows, a queued walk
     expect(version()).toBe(13);
     expect(count(UNFINISHED)).toBe(threads + 1);
@@ -104,27 +131,30 @@ describe("W-D2 a 1.0.22 store with unfinished revoke jobs: the open migrates it 
     expect(queue).toBeGreaterThan(0);
     closeDatabase();
     database();
-    // the open migrated the file and returned: not one job was walked, not one window closed, nothing queued was consumed
-    expect(version()).toBe(14);
-    expect(count(UNFINISHED)).toBe(threads + 1);
-    expect(count(WINDOWS)).toBe(windows);
+    // DESIGN-REVOKE-SIMPLE-1026 P2 / D-3 (MAIN-RULING :18060 (3)): the open migrated the file and settled the older build's jobs in one
+    // transaction (database.ts settleOlderBuildRevokes, UPGRADE 1-3): every job ended 'done' and every window went, and still not one job
+    // was walked: nothing queued was consumed (the queued rows stay, dead, read by nothing)
+    expect(version()).toBe(16);
+    expect(count(UNFINISHED)).toBe(0);
+    expect(count(WINDOWS)).toBe(0);
     expect(count(QUEUE)).toBe(queue);
     // and the step left no bookkeeping of its own behind (no "settle owed" row)
     expect(count(RESERVED)).toBe(0);
-    // the owner's own turn meanwhile reads the durable rows the revokes COMMITTED (the deny rule, read at read): what was revoked is
-    // withheld, what was not is shown, with every walk still unfinished
+    // the owner's own turn reads the durable rows the revokes COMMITTED (the deny rule, read at read): what was revoked is withheld, what
+    // was not is shown
     expect(new Set(verdicts(f.root, OWNER_TURN_READER))).toEqual(new Set(["withheld"]));
     expect(new Set(verdicts(f.other, OWNER_TURN_READER))).toEqual(new Set(["withheld"]));
     expect(verdicts(f.pre, OWNER_TURN_READER)).toEqual(["shown", "shown"]);
-    // the background work is the marker's own slices (here run to their end at once; the paced runner runs the same slices in bounded
-    // batches): every job ends, every window closes, and every reader gets the same verdicts
-    expect(drainRevokeMarker(database()).pending).toBe(false);
-    expect(count(UNFINISHED)).toBe(0);
-    expect(count(WINDOWS)).toBe(0);
-    expect(count(QUEUE)).toBe(0);
+    // with no walk and no window left, every reader gets the same verdicts (P1), and none reads "checking" (P2)
     expect(new Set(verdicts(f.root))).toEqual(new Set(["withheld"]));
     expect(new Set(verdicts(f.other))).toEqual(new Set(["withheld"]));
     expect(verdicts(f.pre)).toEqual(["shown", "shown"]);
+    // a second open finds nothing owed and changes nothing
+    closeDatabase();
+    database();
+    expect(count(UNFINISHED)).toBe(0);
+    expect(count(WINDOWS)).toBe(0);
+    expect(count(QUEUE)).toBe(queue);
   });
   it("a store whose jobs had all ended: the open leaves nothing behind either", { timeout: 120_000 }, () => {
     build(10, 1);
@@ -132,7 +162,7 @@ describe("W-D2 a 1.0.22 store with unfinished revoke jobs: the open migrates it 
     expect(count(UNFINISHED)).toBe(0);
     closeDatabase();
     database();
-    expect(version()).toBe(14);
+    expect(version()).toBe(16);
     expect(count(RESERVED)).toBe(0);
     expect(count(UNFINISHED)).toBe(0);
   });

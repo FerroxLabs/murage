@@ -1,8 +1,13 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+
+import { loadKnownModels } from "./catalog-model-label";
 
 import { unmatchedClaims, claimExcerpts, ENGINE_LABEL_NOTICE, engineChangedLine, engineDividers, engineHoverLabel } from "./chat-engine-notes";
+
+// H109 / MC63: the app's model list, as a view loads it on first use
+beforeAll(() => loadKnownModels());
 
 const bot = (id: string, instanceId?: string) => ({ id, role: "bot" as const, ...(instanceId ? { engine: { instanceId } } : {}) });
 
@@ -10,13 +15,18 @@ describe("engine notes", () => {
   it("copy is exact", () => {
     expect(engineChangedLine("Engine B")).toBe("Engine changed: Engine B. The record carries over. Engines differ in tools, context size and what they will do, so the voice and the answers may differ.");
     expect(ENGINE_LABEL_NOTICE).toBe("Replies will be labelled with the engine that wrote them.");
-    expect(engineHoverLabel({ instanceId: "a", model: "m1" }, () => "Engine A")).toBe("Engine A, m1");
+    // MC63 allowlist: the model is named only from the app's own list
+    expect(engineHoverLabel({ instanceId: "a", model: "claude-opus-5" }, () => "Engine A")).toBe("Engine A, Claude Opus 5");
+    expect(engineHoverLabel({ instanceId: "a", model: "m1" }, () => "Engine A")).toBe("Engine A, Custom model");
   });
-  it("divides where the engine changes and before the first labelled row after unlabelled ones", () => {
+  it("divides only where the engine changes between two labelled rows", () => {
     const rows = [bot("0"), bot("1", "a"), bot("2", "a"), { id: "u", role: "user" as const }, bot("3", "b"), bot("4", "a")];
     const out = engineDividers(rows, (e) => e.instanceId.toUpperCase());
-    expect([...out.keys()]).toEqual(["1", "3", "4"]);
+    expect([...out.keys()]).toEqual(["3", "4"]);
     expect(out.get("3")).toContain("Engine changed: B.");
+  });
+  it("no divider on the first labelled reply after an unlabelled greeting", () => {
+    expect(engineDividers([bot("0"), bot("1", "a"), { id: "u", role: "user" as const }, bot("2", "a")], () => "A").size).toBe(0);
   });
   it("no divider when nothing is labelled, or for the very first labelled row of a new thread", () => {
     expect(engineDividers([bot("1"), bot("2")], () => "x").size).toBe(0);

@@ -1,7 +1,7 @@
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 import { redactSecretsInText } from "./redact.ts";
 import { probeFolder } from "./probe-folder.ts";
-import { botFolderOrThrow } from "./bot-folder.ts";
+import { botFolderOrThrow, programFolderOrThrow } from "./bot-folder.ts";
 import { launcherEnvironment } from "./launcher-environment.ts";
 import { cloudTurnLaunch } from "./cloud-home/turn-process.ts";
 import { enginePathFromEnv, noteEngineEnv, noteEnginePath } from "./outside-scan.ts";
@@ -39,13 +39,13 @@ import { SPAWNED_PROXIES } from "./proxy-paths.ts";
 import { assignPipJob, closePipJob, createPipJob, PipJobRefusedError, stopWindowsJob } from "./memory/pip-job.ts";
 import { exclusionAddonBlockedByWindows, loadExclusionAddon, type NativeHandle } from "./engine-exclusion.ts";
 import {
-  closePowerFilter, HOST_POWER_CODE, HOST_POWER_MESSAGE, HOST_POWER_MESSAGE_WINDOWS_BLOCKED, HOST_POWER_PROBE_RUN, hostPowerPlatform, hostPowerProbeDeps, hostPowerStubMessage, hostPowerTestUnwrapped, openPowerFilter, planHostPower, recordSeatbeltLaunchRefusal,
+  closePowerFilter, HOST_POWER_CODE, HOST_POWER_MESSAGE, HOST_POWER_MESSAGE_WINDOWS_BLOCKED, HOST_POWER_PROBE_RUN, hostPowerDeps, hostPowerPlatform, hostPowerProbeDeps, hostPowerStubMessage, hostPowerTestUnwrapped, posixExtraProtection, openPowerFilter, planHostPower, recordSeatbeltLaunchRefusal,
   reprobeHostPowerEnvironment, type ProbeResult, usernsDenied, wrapperRefusalText, wrapperEngineMissingText, bwrapEngineStarted, bwrapEarlyExitMessage, BWRAP_ARGS_FD, BWRAP_SECCOMP_FD, BWRAP_STATUS_FD,
 } from "./host-power.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { findCliCandidates, resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
 import { platformConfirmStopped, recordProcessHandle } from "./platform-process-hooks.ts";
-import { hostProcessExited, hostProcessGone, hostProcessIdentity, hostProcessIsChild, resolveBwrapProcesses, type HostProcessIdentity } from "./bwrap-process.ts";
+import { groupMembers, hostGroupOwned, hostProcessExited, hostProcessGone, hostProcessIdentity, hostProcessIsChild, resolveBwrapProcesses, trackCliGroups, type HostProcessIdentity } from "./bwrap-process.ts";
 
 export { launcherEnvironment };
 
@@ -152,6 +152,10 @@ export const CLI_FORCE_WAIT_MS = 1_000;
 export const CLI_CONFIRM_CAP_MS = 2_500;
 /** The deadline a reset or dispatch caller passes for the default SIGTERM grace. */
 export const CLI_CALLER_DEADLINE_MS = CLI_TERM_GRACE_MS + CLI_CONFIRM_CAP_MS;
+/** q1024-relayquar: whether a pid still names a live process (signal 0; EPERM is alive under another uid). */
+export function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException | null)?.code === "EPERM"; }
+}
 /** How long a pending confirmation stays cached as THE pending stop; past it a
  * retry starts a fresh attempt (the old one may still succeed and is honoured). */
 export const CLI_LIFECYCLE_CAP_MS = 20_000;
@@ -160,12 +164,14 @@ interface CliOwnership {
   pid: number | undefined;
   platform: NodeJS.Platform;
   jobName?: string;
+  jobHandle?: NativeHandle;
   closed: boolean;
   stopped: boolean;
   /** POSIX: the root closed and its process group was seen gone. Permanent: the
    * saved numeric group id may belong to an unrelated group from now on, so it is
    * never signalled again; a retry only re-runs the platform confirmation. */
   treeGone?: boolean;
+  groupsLeft?: Map<number, HostProcessIdentity[]>;
   /** Durable success notification (outlives any attempt or caller deadline). */
   stoppedSignal?: Promise<true>;
   resolveStopped?: (value: true) => void;
@@ -216,8 +222,9 @@ export interface CliJob { name: string; hostPower?: true; noLimitsSession?: obje
 export interface HostPowerMark { name?: undefined; hostPower: true; noLimitsSession?: object; powerSession?: object }
 export type EngineSpawnJob = CliJob | HostPowerMark;
 
-/** The one sentence an engine gets when its launch could not be contained (the turn was not started). */
-export const ENGINE_CONTAINMENT_MESSAGE = "Murage could not keep this engine's processes under its control, so the turn was not started. Restart Murage and try again; if it keeps happening, reinstall Murage.";
+/** The one sentence an engine gets when its launch could not be contained (the turn was not started). It is the whole failure row, so it
+ *  stays inside ERROR_MESSAGE_MAX with its remedy (SE10: the old sentence plus "spawn failed: " lost "reinstall Murage" to the cut). */
+export const ENGINE_CONTAINMENT_MESSAGE = "Murage could not keep this engine under its control, so the turn did not start. Restart Murage; if it happens again, reinstall Murage.";
 export const ENGINE_CONTAINMENT_CODE = "ECONTAIN";
 
 let containmentWarned = false;
@@ -227,24 +234,26 @@ let containmentWarned = false;
  *  because the block does not nest with their own sandboxes there (section 2, revision 4.1). A Windows build that cannot contain
  *  engines (no usable addon, no launcher file) says so once in the app log; its launches are refused by spawnCli, never run
  *  uncontained. */
-export function engineJob(options: { posixHostPower?: boolean; noLimits?: boolean; powerSession?: object } = {}): EngineSpawnJob | undefined {
+export function engineJob(options: { posixHostPower?: boolean; noLimits?: boolean; powerSession?: object; ownerTurn?: boolean } = {}): EngineSpawnJob | undefined {
   if (process.platform !== "win32") return engineWrapsHostPower(options) ? { hostPower: true, ...(options.powerSession ? { powerSession: options.powerSession } : {}), ...(options.noLimits && options.powerSession ? { noLimitsSession: options.powerSession } : {}) } : undefined;
   if (!containmentWarned && !containmentAvailable()) {
     containmentWarned = true;
     console.warn("[procs] engine turns on this Windows build cannot be contained (no usable engine-exclusion addon or job launcher) and will be refused");
   }
-  return { name: `Local\\murage-pip-eng-${randomUUID()}`, hostPower: true };
+  // The owner's own turn keeps the containment job but not the privilege removal (OVERREACH #5): no refusal can come from it.
+  return options.ownerTurn === true ? { name: `Local\\murage-pip-eng-${randomUUID()}` } : { name: `Local\\murage-pip-eng-${randomUUID()}`, hostPower: true };
 }
 
 /** Whether an engine spawn with these options is under the power block on this system (Windows: always; Mac and Linux: unless
  *  `posixHostPower` is false; elsewhere: no). A warm key whose spawn is under the block carries `hostPower: 1` (section 7). */
-export function engineWrapsHostPower(options: { posixHostPower?: boolean } = {}): boolean {
+export function engineWrapsHostPower(options: { posixHostPower?: boolean; ownerTurn?: boolean } = {}): boolean {
+  if (options.ownerTurn === true) return false; // OVERREACH #5: only guest and unattended turns are wrapped; the owner's own turn runs as the owner
   if (process.platform === "win32") return true;
   if (process.platform !== "linux" && process.platform !== "darwin") return false;
   return options.posixHostPower !== false;
 }
 /** Section 7: the constant warm-key field for a spawn under the block, nothing for one that is not. */
-export function hostPowerKeyField(options: { posixHostPower?: boolean } = {}): { hostPower?: 1 } {
+export function hostPowerKeyField(options: { posixHostPower?: boolean; ownerTurn?: boolean } = {}): { hostPower?: 1 } {
   return engineWrapsHostPower(options) ? { hostPower: 1 } : {};
 }
 
@@ -277,6 +286,12 @@ export function resetShutdownDropForTests(): void {
   shutdownDrop = undefined;
 }
 if (process.platform === "win32") dropServerShutdownPrivileges();
+
+/** H71: what Diagnostics says about extra protection on this computer. Windows: the engine containment this build can apply. */
+export function extraProtection(): "on" | "not-available" | "checking" {
+  if (hostPowerDeps.platform() === "win32") return containmentAvailable() ? "on" : "not-available";
+  return posixExtraProtection();
+}
 
 function containmentAvailable(): boolean {
   let addon: ReturnType<typeof loadExclusionAddon> = null;
@@ -341,6 +356,16 @@ export function cliContainment(child: ChildProcess): "job" | "none" {
   return owned?.jobName && !owned.jobRefused ? "job" : "none";
 }
 
+/** Windows job route: the job's members other than the launcher and engine, null when the job cannot be read or lacks either. */
+export function cliJobExtraPids(child: ChildProcess): number[] | null {
+  const owned = cliOwnership.get(child);
+  if (!owned?.jobHandle || !owned.pid || !owned.cliPid || owned.exited || owned.stopRequested) return null;
+  let pids: number[] | null | undefined;
+  try { pids = loadExclusionAddon()?.jobPids?.(owned.jobHandle); } catch { return null; }
+  if (!Array.isArray(pids) || !pids.includes(owned.pid) || !pids.includes(owned.cliPid)) return null;
+  return pids.filter((pid) => pid !== owned.pid && pid !== owned.cliPid);
+}
+
 const engineContainmentError = (reason: string): NodeJS.ErrnoException =>
   Object.assign(new Error(`${ENGINE_CONTAINMENT_MESSAGE} (${reason})`), { code: ENGINE_CONTAINMENT_CODE, syscall: "spawn" });
 /** S4 power: the block could not be applied, so the turn was not started (design section 2). The message is the section 8 sentence. */
@@ -382,6 +407,12 @@ function unstartedLaunch(command: string, args: string[], reason: string | NodeJ
   return child;
 }
 
+/** A start that failed can leave its output pipes unconnected (Windows: `read ENOTCONN`), and an error on a stream nobody listens to ends
+ *  the server with every bot's turn. The child's own `error` and `close` settle the turn; this one is logged, whatever it is. */
+function logPipeErrors(cli: string, pipes: ReadonlyArray<unknown>): void {
+  for (const pipe of pipes) (pipe as Readable | null | undefined)?.on("error", (error: Error) => console.warn(`[procs] an output pipe of ${cli} failed: ${error.message}`));
+}
+
 export function spawnCli(
   cli: string,
   args: string[],
@@ -396,7 +427,7 @@ export function spawnCli(
    *  noted for it (noteEnginePath), and the shell scan looks that thread's bare program names up on it. */
   engineThread?: string,
 ): ChildProcessByStdio<Writable, Readable, Readable> {
-  opts = { ...opts, cwd: botFolderOrThrow({ cwd: opts.cwd }) };
+  opts = { ...opts, cwd: programFolderOrThrow({ cwd: opts.cwd }) };
   // NOLIMITS 1.0.18 (GrokBuild #16 close): the env every engine is spawned with is noted here, whichever driver built it and
   // whether or not it went through cloudTurnEnvironment (the owner's captured map handedEngineEnv hands, a driver's own map).
   // Only a code-loading value turns the relief off (engineEnvLoadsCode); the Cloud docker server tool is not an engine.
@@ -517,6 +548,7 @@ export function spawnCli(
     } finally { closePowerFilter(fd); }
   };
   const child = pipJob ? startLauncher() : posixPower ? startWrapped() : start();
+  logPipeErrors(cli, [child.stdout, child.stderr, pipJob ? (child.stdio as Array<unknown> | undefined)?.[3] : null]); // 3: the launcher's report
   // The assignment is the next synchronous call after spawn() and completes before spawnCli returns. The launcher is blocked on
   // its stdin until the frame, so a refused assignment (the addon could not open or assign it; it has then ended it with
   // PIP_JOB_REFUSAL where it could) ends a process that started nothing: it is ended here too through Node's own handle, its
@@ -587,7 +619,7 @@ export function spawnCli(
   // The job name stays with a refused launch too (its refusal and its confirmation read it: a refused launcher was never a
   // member, so its own exit is what confirms it).
   const jobName = job?.name;
-  const ownership: CliOwnership = { pid: child.pid, platform: process.platform, jobName, closed: false, stopped: false, observations: [], observers: new Set(), ...(jobRefused ? { jobRefused } : {}) };
+  const ownership: CliOwnership = { pid: child.pid, platform: process.platform, jobName, jobHandle: pipJob, closed: false, stopped: false, observations: [], observers: new Set(), ...(jobRefused ? { jobRefused } : {}) };
   if (posixPower?.kind === "bwrap") ownership.bwrap = { root: child.pid ? hostProcessIdentity(child.pid) : undefined };
   cliOwnership.set(child, ownership);
   // Linux: the bwrap stage is judged by a positive sign, never by its stderr. bwrap writes `{ "exit-code": N }` to its status fd
@@ -662,6 +694,16 @@ export function spawnCli(
   // ends it, and waiting for `close` would wait for that descendant forever.
   child.once("exit", () => {
     ownership.exited = true;
+    // :25508. A detached helper can hold the pipes long after the reap, and the group's number can be reused once its members are
+    // gone. At reap: retire the number on a reused pid or ESRCH (as rootGroup does); otherwise it is still ours, so record its
+    // members, and every later Stop signals it only while one of them lives (rootGroup, delayedRetry). Nothing is signalled or
+    // reported here: the driver's own stop stays the one owner-visible attempt.
+    const pid = ownership.pid;
+    if (ownership.platform === "linux" && pid !== undefined && !ownership.treeGone && (child.exitCode !== null || child.signalCode !== null)) {
+      if (!hostProcessExited(pid)) ownership.treeGone = true;
+      else try { process.kill(-pid, 0); (ownership.groupsLeft ??= new Map()).set(pid, groupMembers(pid)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") ownership.treeGone = true; }
+    }
     if (pipJob) closePipJob(pipJob);
   });
   child.once("close", () => {
@@ -785,6 +827,7 @@ export function execCli(
     return;
   }
   child.stdin?.on("error", () => {});
+  logPipeErrors(cli, [child.stdout, child.stderr]);
   child.stdin?.end();
   const out: Buffer[] = [], err: Buffer[] = [];
   // `killed` records our timeout/overflow stop only, never an outside signal.
@@ -936,6 +979,8 @@ type SpawnFailure = { message: string; setup: boolean };
 
 export function describeSpawnFailure(err: NodeJS.ErrnoException, cli: string): SpawnFailure {
   if (err.code === HOST_POWER_CODE) return { message: err.message || HOST_POWER_MESSAGE, setup: false };
+  // the bare sentence: its reason in brackets ("job assign failed") is for the app log, and a prefix would push the remedy past the cut
+  if (err.code === ENGINE_CONTAINMENT_CODE) return { message: ENGINE_CONTAINMENT_MESSAGE, setup: false };
   if (err.code === "ENOENT")
     return { message: `\`${cli}\` isn't installed, or isn't on this app's PATH`, setup: true };
   if (err.code === "EACCES" || err.code === "EPERM")
@@ -1225,21 +1270,52 @@ function stopOwnedCli(child: ChildProcess, owned: CliOwnership, observer?: StopR
       });
     }
     bwrapProcesses(owned);
-    const settled = () => {
-      const namespaceGone = () => bwrapNamespaceGone(owned);
-      if (owned.treeGone) return namespaceGone();
-      if (!owned.closed) return false;
-      try { process.kill(-pid, 0); return false; }
+    const reaped = () => child.exitCode !== null || child.signalCode !== null;
+    // :24055. Never start following a session after reap, even if a helper still holds the pipes.
+    let session = !reaped();
+    const delayedRetry = owned.platform === "linux" && reaped() && !!owned.groupsLeft;
+    const groupsLeft = owned.groupsLeft ??= new Map<number, HostProcessIdentity[]>();
+    const checkGroups = (value: NodeJS.Signals | 0 = 0) => {
+      if (owned.platform !== "linux") return true;
+      if (!reaped() || session) session = trackCliGroups(pid, reaped(), session, groupsLeft);
+      for (const [pgid, members] of groupsLeft) {
+        if (pgid === pid) continue; // rootGroup handles this number, including the first ESRCH
+        try {
+          // A lost identity permits only a disappearance probe, never a signal or a successful Stop.
+          process.kill(-pgid, value && hostGroupOwned(pgid, members) ? value : 0);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ESRCH") groupsLeft.delete(pgid);
+        }
+      }
+      return groupsLeft.size === (groupsLeft.has(pid) ? 1 : 0);
+    };
+    // ACCEPTED RESIDUAL (MAIN-RULING :25284 on :25267, :25309): every signal to the engine's own group number goes through
+    // rootGroup, which is checked directly before it. The number is not signalled again after the first ESRCH on it (from any
+    // signal, the probe included), nor once Node reaped the engine and its pid names a live process again (a group of ours keeps
+    // its number from being handed out). So a foreign group is reached only if its last member exits, pids wrap to it and the new
+    // process leads a group, all between two looks. Linux does not hand out a number still in use as a group.
+    const rootGroup = (value: NodeJS.Signals | 0) => {
+      if (!owned.treeGone && reaped() && !hostProcessExited(pid)) owned.treeGone = true;
+      if (owned.treeGone) throw Object.assign(new Error("the engine's group number is not ours any more"), { code: "ESRCH" });
+      // A retry after a failed wait has no continuous group probes. Require a surviving member.
+      if (value && delayedRetry && !hostGroupOwned(pid, groupsLeft.get(pid) ?? [])) throw new Error("unconfirmed engine group");
+      try { process.kill(-pid, value); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false;
-        owned.treeGone = true; // permanent: the number may be reused by an unrelated group
-        return namespaceGone();
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") owned.treeGone = true; // permanent: the number may be reused
+        throw error;
       }
     };
+    const settled = () => {
+      if ((owned.exited || owned.closed) && !owned.treeGone) {
+        try { rootGroup(0); } catch { /* only ESRCH retires the group */ }
+      }
+      const workersGone = checkGroups();
+      return owned.closed && owned.treeGone === true && workersGone && bwrapNamespaceGone(owned);
+    };
     const signal = (value: NodeJS.Signals) => {
-      if (owned.treeGone) return;
-      try { process.kill(-pid, value); }
-      catch { if (!owned.closed) { try { child.kill(value); } catch { /* retain uncertainty */ } } }
+      checkGroups(value);
+      try { rootGroup(value); }
+      catch { if (!reaped() && !owned.closed) { try { child.kill(value); } catch { /* retain uncertainty */ } } }
     };
     owned.escalate = () => { if (!settled()) signal("SIGKILL"); };
     const wait = async (ms: number) => {
@@ -1278,7 +1354,8 @@ function stopOwnedCli(child: ChildProcess, owned: CliOwnership, observer?: StopR
     if (engineTermSent && await wait(termGraceMs)) return true;
     // Preserve existing diagnostic route/fallback observations, including
     // after root close (the retained group is still ours).
-    if (!owned.treeGone) killCliTreeWith({ pid, exitCode: null, signalCode: null, kill: (value) => owned.closed ? false : child.kill(value) }, observe, REAL_KILL_DEPS);
+    if (!owned.treeGone) killCliTreeWith({ pid, exitCode: null, signalCode: null, kill: (value) => reaped() || owned.closed ? false : child.kill(value) }, observe, { ...REAL_KILL_DEPS, killProcess: (target, value) => { if (target === -pid) rootGroup(value); else REAL_KILL_DEPS.killProcess(target, value); } });
+    checkGroups("SIGTERM");
     if (!engineTermSent && await wait(termGraceMs)) return true;
     signal("SIGKILL");
     return wait(CLI_FORCE_WAIT_MS);

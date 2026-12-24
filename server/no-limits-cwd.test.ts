@@ -1,11 +1,13 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { boundedCwds, initialCwds, parseCdOptions, transitionCwd, unknownCwdSuffixDecisions } from './no-limits-cwd.ts';
 import { inspectNativeEffects, type CwdCandidate, type NativeEffect } from './no-limits-fs.ts';
+// macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const effect = (path: string): NativeEffect => ({ op: 'write', path, followFinal: true });
@@ -28,28 +30,28 @@ describe('C2a C33 cwd pairs and suffix boundaries',()=>{
   for(const safe of [false,true]){
    const ctx=fixture(safe),initial=initialCwds(ctx);
    const physical=transitionCwd(initial,'cd',['-P','e'],ctx).success;
-   expect(physical[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:'/etc/ssl',physical:safe?`${ctx.cwd}/safe/deep`:'/etc/ssl'});
+   expect(physical[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`,physical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`});
    const after=transitionCwd(physical,'cd',['..'],ctx).success;
    expect(holds('hosts',after,ctx)).toBe(!safe);
    const logical=transitionCwd(initial,'cd',['-L','e'],ctx).success;
-   expect(logical[0]).toMatchObject({logical:`${ctx.cwd}/e`,physical:safe?`${ctx.cwd}/safe/deep`:'/etc/ssl'});
+   expect(logical[0]).toMatchObject({logical:`${ctx.cwd}/e`,physical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`});
    expect(holds('hosts',transitionCwd(logical,'cd',['..'],ctx).success,ctx)).toBe(false);
   }
  });
  it('resolves e/.. physically and retains weak failure branches across ;',()=>{
   const ctx=fixture(),initial=initialCwds(ctx);
   const physical=transitionCwd(initial,'cd',['-P','e/..'],ctx);
-  expect(physical.success[0]).toMatchObject({logical:'/etc',physical:'/etc'});
+  expect(physical.success[0]).toMatchObject({logical:etc,physical:etc});
   expect(physical.all).toContainEqual(expect.objectContaining({logical:ctx.cwd}));
   const logical=transitionCwd(initial,'cd',['-L','e'],ctx);
   const after=transitionCwd(logical.all,'cd',['..'],ctx);
-  expect(after.all.some(candidate=>candidate.physical==='/etc/ssl')).toBe(true);
+  expect(after.all.some(candidate=>candidate.physical===`${etc}/ssl`)).toBe(true);
  });
  it('C33b/c known expanded directory values and options retain physical resolution',()=>{
   const ctx=fixture(),initial=initialCwds(ctx);
   for(const flags of [['-P'],['-Pe'],['-P','-e'],['-e','-P']]){
    const next=transitionCwd(initial,'cd',[...flags,'$d'],ctx,[{value:'./e'}]).success;
-   expect(next[0]).toMatchObject({logical:'/etc/ssl',physical:'/etc/ssl'});
+   expect(next[0]).toMatchObject({logical:`${etc}/ssl`,physical:`${etc}/ssl`});
    expect(holds('hosts',transitionCwd(next,'cd',['..'],ctx).success,ctx)).toBe(true);
   }
  });
@@ -63,7 +65,7 @@ describe('C2a C33 cwd pairs and suffix boundaries',()=>{
    expect(holds('hosts',transitionCwd(again,'cd',['..'],ctx).success,ctx)).toBe(!safe);
    const pushed=transitionCwd(moved,'pushd',[ctx.cwd],ctx).success;
    const popped=transitionCwd(pushed,'popd',[],ctx).success;
-   expect(popped[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:'/etc/ssl',physical:safe?`${ctx.cwd}/safe/deep`:'/etc/ssl'});
+   expect(popped[0]).toMatchObject({logical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`,physical:safe?`${ctx.cwd}/safe/deep`:`${etc}/ssl`});
    expect(holds('hosts',transitionCwd(popped,'cd',['..'],ctx).success,ctx)).toBe(!safe);
   }
  });
@@ -135,27 +137,27 @@ describe('C2a real C1 collection hook annotations',()=>{
  it('real once-only hooks preserve physical HOLD, logical && RUN, and expanded cwd values',async()=>{
   const ctx=fixture();
   for(const command of ['cd -P e; cd ..; printf x > hosts','d=./e; cd -Pe -- "$d" && cd .. && printf x > hosts']){
-   const result=await evidence(command,ctx);expect(result.judgments.some(decision=>decision.physical==='/etc/hosts')).toBe(true);
+   const result=await evidence(command,ctx);expect(result.judgments.some(decision=>decision.physical===`${etc}/hosts`)).toBe(true);
   }
   expect((await evidence('cd -L e && cd .. && printf x > hosts',ctx)).judgments).toEqual([]);
  });
  it('retains literal quoted tilde directory operands through the real hook',async()=>{
   const ctx=fixture();mkdirSync(join(ctx.cwd,'~/e'),{recursive:true});
   expect((await evidence("cd -P '~/e' && cd .. && printf x > hosts",ctx)).judgments).toEqual([]);
-  expect((await evidence('cd -P ~/e && cd .. && printf x > hosts',ctx)).judgments.some(decision=>decision.physical==='/etc/hosts')).toBe(true);
+  expect((await evidence('cd -P ~/e && cd .. && printf x > hosts',ctx)).judgments.some(decision=>decision.physical===`${etc}/hosts`)).toBe(true);
  });
  it('expands called-function directory operands from the call scope',async()=>{
   for(const safe of [false,true]){
    const ctx=fixture(safe);
    const result=await evidence('f(){ cd -P "$dir"; }; dir=./e; f; printf x > notes',ctx);
    if(safe)expect(result.judgments).toEqual([]);
-   else expect(result.judgments.some(decision=>decision.physical==='/etc/ssl/notes')).toBe(true);
+   else expect(result.judgments.some(decision=>decision.physical===`${etc}/ssl/notes`)).toBe(true);
   }
  });
  it('restores failure alternatives at a ; boundary following an && list',async()=>{
   const ctx=fixture();
   const result=await evidence(`cd '${ctx.cwd}' && true; printf x > hosts`,{...ctx,cwd:'/etc'});
-  expect(result.judgments.some(decision=>decision.physical==='/etc/hosts')).toBe(true);
+  expect(result.judgments.some(decision=>decision.physical===`${etc}/hosts`)).toBe(true);
   expect((await evidence('cd safe && true; printf x > notes',ctx)).judgments).toEqual([]);
  });
  it('subshell and substitution cwd are isolated, called functions can change caller cwd',async()=>{
@@ -163,7 +165,7 @@ describe('C2a real C1 collection hook annotations',()=>{
   expect((await evidence('(cd -P e); printf x > notes',ctx)).judgments).toEqual([]);
   expect((await evidence('printf "%s" "$(cd -P e)" > notes',ctx)).judgments).toEqual([]);
   const changed=await evidence('f(){ cd -P e; }; f; cd ..; printf x > hosts',ctx);
-  expect(changed.judgments.some(decision=>decision.physical==='/etc/hosts')).toBe(true);
+  expect(changed.judgments.some(decision=>decision.physical===`${etc}/hosts`)).toBe(true);
   expect((await evidence('f(){ cd -L e && cd .. && printf x > hosts; }; f',ctx)).judgments).toEqual([]);
  });
  it('unknown cwd preserves suffix evidence while ordinary names RUN through collection',async()=>{

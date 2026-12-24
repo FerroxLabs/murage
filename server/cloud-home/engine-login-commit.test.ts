@@ -8,12 +8,13 @@ import { Duplex, PassThrough } from "node:stream";
 import WebSocket from "ws";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setCloudIdentity } from "../cloud-request-identity.ts";
-import { createEngineLoginRelay, type EngineLoginWho } from "./engine-login.ts";
+import { createEngineLoginRelay, type EngineLoginOptions, type EngineLoginWho } from "./engine-login.ts";
+import { useEngineAfterSignIn } from "./engine-signins.ts";
 
 let server: Server, port: number;
 afterEach(async () => { await new Promise(resolve => server.close(resolve)); server.closeAllConnections(); });
 
-interface Fake { child: EventEmitter; ready: () => void; sent: string[]; ended: () => boolean }
+interface Fake { child: EventEmitter; ready: () => void; exit: (code: number) => void; sent: string[]; ended: () => boolean }
 function fakeLauncher(): Fake {
   const sent: string[] = []; let ended = false;
   const channel = new Duplex({ read() {}, write(chunk, _e, cb) { sent.push(String(chunk)); cb(); }, final(cb) { ended = true; cb(); } });
@@ -22,10 +23,10 @@ function fakeLauncher(): Fake {
     kill() { child.exitCode = 0; queueMicrotask(() => child.emit("close", 0)); return true; },
   });
   (child as unknown as Record<string, unknown>).stdio = [child.stdin, child.stdout, child.stderr, null, channel];
-  return { child, ready: () => { channel.push("ready\n"); }, sent, ended: () => ended };
+  return { child, ready: () => { channel.push("ready\n"); }, exit: code => { child.exitCode = code; child.emit("close", code); }, sent, ended: () => ended };
 }
-async function start(revalidate: ((who: EngineLoginWho) => boolean) | undefined, fake: Fake, logs: string[]) {
-  const relay = createEngineLoginRelay({ log: line => logs.push(line), killGraceMs: 100, ...(revalidate ? { revalidate } : {}), spawnLauncher: () => fake.child as never });
+async function start(revalidate: ((who: EngineLoginWho) => boolean) | undefined, fake: Fake, logs: string[], onEnded?: EngineLoginOptions["onEnded"]) {
+  const relay = createEngineLoginRelay({ log: line => logs.push(line), killGraceMs: 100, ...(revalidate ? { revalidate } : {}), spawnLauncher: () => fake.child as never, onEnded });
   server = createServer((_req, res) => { res.writeHead(404); res.end(); });
   server.on("upgrade", (req, socket, head) => {
     setCloudIdentity(req.headers, { id: "dev1", account: "a", scope: "owner-desktop", publicKey: "", assertionKey: "", revoked: 0, factor: false, accessHash: "a".repeat(64) });
@@ -35,8 +36,8 @@ async function start(revalidate: ((who: EngineLoginWho) => boolean) | undefined,
   port = (server.address() as AddressInfo).port;
   return relay;
 }
-const open = () => new Promise<WebSocket>((resolve, reject) => {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/engine-login/antigravityAgent?action=login&bot=atlas`);
+const open = (engine = "antigravityAgent") => new Promise<WebSocket>((resolve, reject) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/api/engine-login/${engine}?action=login&bot=atlas`);
   ws.once("open", () => resolve(ws)); ws.once("error", reject); ws.once("unexpected-response", (_r, res) => reject(new Error(`refused ${res.statusCode}`)));
 });
 const closedWith = (ws: WebSocket) => new Promise<number>(resolve => ws.once("close", code => resolve(code)));
@@ -97,5 +98,51 @@ describe("commit gate: the relay decides once, at the last step", () => {
     await start(undefined, fake, logs);
     const ws = await open(); fake.ready(); await tick();
     expect(fake.sent).toEqual([]); ws.close();
+  });
+
+  it.each([
+    ["cancelled before ready", null, false],
+    ["committed, launcher exit 1", 1, false],
+    ["committed, launcher exit 0", 0, true],
+  ] as const)("appfix11 R3: a Codex login %s reports its own outcome", async (_label, exitCode, completed) => {
+    const fake = fakeLauncher(), ended = vi.fn();
+    await start(() => true, fake, [], ended);
+    const ws = await open("codex");
+    const closed = new Promise<string>(resolve => ws.once("close", (_code, reason) => resolve(reason.toString())));
+    if (exitCode === null) {
+      ws.close();
+    } else {
+      fake.ready();
+      await vi.waitFor(() => expect(fake.sent).toEqual(["commit\n"]));
+      fake.exit(exitCode);
+    }
+    const reason = await closed;
+    await vi.waitFor(() => expect(ended).toHaveBeenCalledTimes(1));
+    expect(ended).toHaveBeenCalledWith("codex", "login", { bot: "atlas", completed });
+    if (exitCode !== null) expect(reason).toBe(completed ? "done" : "ended");
+  });
+
+  it("launcher exit 0 without a commit leaves an already signed-in bot on Fuigo", async () => {
+    const fake = fakeLauncher(), ended = vi.fn(), move = vi.fn(() => true);
+    const source = { signIn: async () => ({ signedIn: true, source: "bot" as const }) };
+    const moves: Promise<string | null>[] = [];
+    await start(() => true, fake, [], (engine, action, extra: { bot?: string; completed?: boolean }) => {
+      ended(engine, action, extra);
+      if (action === "login" && extra.bot) {
+        const bot = { id: extra.bot, driverKind: "fuigoAgent", completed: extra.completed === true };
+        moves.push(useEngineAfterSignIn(engine, bot, move, source));
+      }
+    });
+    const ws = await open("codex");
+    const closed = new Promise<string>(resolve => ws.once("close", (_code, reason) => resolve(reason.toString())));
+    fake.exit(0);
+    const reason = await closed;
+    expect(fake.sent).toEqual([]);
+    expect({ reason, ended: ended.mock.calls, results: await Promise.all(moves), moves: move.mock.calls }).toEqual({
+      reason: "ended",
+      ended: [["codex", "login", { bot: "atlas", completed: false }]],
+      results: [null],
+      moves: [],
+    });
   });
 });

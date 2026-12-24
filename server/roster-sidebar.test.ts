@@ -5,6 +5,7 @@
 // roster shaped like the owner's data (43 bots, 52 rooms, a 428-task bot, long rows, 25 KB tool rows, long descriptions) stays under 300 KB and
 // does not grow with history. Every other listing (`?messages=N`, no parameter) answers whole rows, never cut. Design:
 // ROSTER-SIDEBARLINE-DESIGN.md section 8, tests 1 to 6 and 16.
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -34,6 +35,29 @@ const authHeaders = async () => { headers = { "x-murage-surface": "desktop", "x-
 const modelOf = async () => (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
 const beside = { [CARDS_BESIDE_HEADER]: CARDS_BESIDE_VALUE };
 const rowId = (threadId: string, v: number) => `${threadId.slice(0, 8)}-${v}`;
+
+it("H145 F5: nine consecutive plan refusals never supply the sidebar line", async () => {
+  fixture = await launchVerificationServer(process.env);
+  await authHeaders();
+  const bot = (await api("POST", "/api/bots", { name: "Refused", modelSelection: { instanceId: "verification", model: await modelOf() } })).body.bot;
+  const greeting = await runControlMurage(["wait", "--bot", bot.id, "--timeout", "30", "--url", fixture.info.url]) as { status: string };
+  expect(greeting.status).toBe("settled");
+  await fixture.stop();
+  const rows: Row[] = [{ id: rowId(bot.threadId, 0), at: AT, role: "user", kind: "text", text: "Keep the owner line" }];
+  for (let i = 1; i <= 65; i++) rows.push({ id: rowId(bot.threadId, i), at: AT + i, role: "bot", kind: "activity", parentId: rows.at(-1)!.id,
+    tool: { name: "error: That model isn't on your plan", ok: false } });
+  const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+  try { insertRows(db, bot.threadId, rows, rows[9]!.id); } finally { db.close(); }
+  await fixture.restart();
+  await authHeaders();
+  const row = (await api("GET", "/api/bots?view=sidebar")).body.bots.find((item: any) => item.id === bot.id);
+  expect(row.activeLeafId).toBe(rows[9]!.id);
+  expect(row.sidebarLine).toMatchObject({ messageId: rows[0]!.id, text: "Keep the owner line" });
+  expect((await api("POST", `/api/bots/${bot.id}/active-branch`, { messageId: rows[65]!.id, threadId: bot.threadId })).status).toBe(200);
+  const bounded = (await api("GET", "/api/bots?view=sidebar")).body.bots.find((item: any) => item.id === bot.id);
+  expect(bounded.activeLeafId).toBe(rows[65]!.id);
+  expect(bounded.sidebarLine).toBeUndefined();
+}, 120_000);
 
 type Row = Record<string, unknown> & { id: string; at: number; role: string; kind: string; text?: string };
 function insertRows(db: DatabaseSync, threadId: string, rows: Row[], leaf: string) {
@@ -145,8 +169,32 @@ it("test 1 / 16: view=sidebar on the owner-shaped fixture carries no rows, one s
   expect(Math.abs(large.roster.text.length - smallBytes)).toBeLessThan(2_000);
 }, 900_000);
 
-it("test 2: a bot's line is its selected branch head, not its newest stored row; a room's line is its newest row", async () => {
-  fixture = await launchVerificationServer(process.env);
+it.each([
+  ["test 2: a bot's line is its selected branch head, not its newest stored row; a room's line is its newest row", false],
+  ["test 2: the selected branch survives a restart before the legacy recovery walk", true],
+] as const)("%s", async (_title, legacyWalk) => {
+  fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    const { existsSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { pathToFileURL } = await import('node:url');
+    if (existsSync(join(process.env.MURAGE_DATA_DIR, 'hold-direct-recovery'))) {
+      const { Store } = await import(pathToFileURL(join(process.cwd(), 'server', 'store.ts')).href);
+      const release = new Promise(resolve => {
+        process.on('message', function receive(message) {
+          if (message !== 'release-direct-recovery') return;
+          process.off('message', receive);
+          resolve();
+        });
+      });
+      const recover = Store.prototype.reconcileInterruptedDirectTurnsInBackground;
+      Store.prototype.reconcileInterruptedDirectTurnsInBackground = async function (...args) {
+        await release;
+        const count = await recover.apply(this, args);
+        process.send('direct-recovery-finished');
+        return count;
+      };
+    }
+  ` });
   await authHeaders();
   const model = await modelOf();
   const bot = (await api("POST", "/api/bots", { name: "Forked", modelSelection: { instanceId: "verification", model } })).body.bot;
@@ -163,7 +211,9 @@ it("test 2: a bot's line is its selected branch head, not its newest stored row;
     rows.push(...[11, 12, 13].map((v) => ({ id: rowId(bot.threadId, v), at: AT + v, role: v % 2 ? "user" : "bot", kind: "text", text: `fork ${v}`, parentId: v === 11 ? rowId(bot.threadId, 5) : rowId(bot.threadId, v - 1) })));
     insertRows(db, bot.threadId, rows, rowId(bot.threadId, 10));
     seed(db, room.threadId, 7, false);
+    if (legacyWalk) db.exec("DELETE FROM transcript_index_state WHERE name = 'direct_turns_walk'");
   } finally { db.close(); }
+  writeFileSync(join(fixture.info.dataDir, "hold-direct-recovery"), "");
   await fixture.restart();
   await authHeaders();
   const body = (await api("GET", "/api/bots?view=sidebar", undefined, beside)).body;
@@ -184,6 +234,15 @@ it("test 2: a bot's line is its selected branch head, not its newest stored row;
     expect(frame.activeLeafId).toBe(rowId(bot.threadId, 13));
     expect(frame.sidebarLine).toMatchObject({ messageId: rowId(bot.threadId, 13), text: "fork 13", role: "user" });
   } finally { await stream.close(); }
+  if (legacyWalk) {
+    await fixture.restart();
+    await authHeaders();
+  }
+  // Run the real boot recovery between the accepted branch switch and the listing.
+  const recovered = once(fixture.child, "message");
+  fixture.child.send("release-direct-recovery");
+  const [receipt] = await recovered;
+  expect(receipt).toBe("direct-recovery-finished");
   const listed = (await api("GET", "/api/bots?view=sidebar")).body.bots.find((candidate: any) => candidate.id === bot.id);
   expect(listed.sidebarLine.messageId, JSON.stringify({ sidebarLine: listed.sidebarLine, activeLeafId: listed.activeLeafId })).toBe(rowId(bot.threadId, 13));
   // test 5: messagesTotal is the stored count

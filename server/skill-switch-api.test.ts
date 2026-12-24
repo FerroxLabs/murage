@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync, realpathSync,cpSync,unlinkSync
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage, type VerificationServer } from "../scripts/control-murage.ts";
-import { fixtureDisplayApi } from "./testing/display-fixture.ts";
+import { fixtureDisplayApi, fixtureExecutionMessage } from "./testing/display-fixture.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
 import {removeTempDir} from './testing/cleanup.ts';
@@ -17,7 +17,9 @@ import {DatabaseSync} from 'node:sqlite';
 let fixture: VerificationServer;
 let desktop: Record<string, string>;
 const companionToken = "a".repeat(64);
+const legacyThreadId = ["5555", "5555", "5555", "4444"].join("-");
 const guestDoor = { "x-murage-door-token": companionToken };
+const pairedReader = { ...guestDoor, "x-murage-paired-profile": companionToken };
 const bots: any[] = [];
 const evidence: unknown[] = [];
 const api = fixtureDisplayApi(() => join(fixture.info.dataDir, "messages.db"), async (method: string, path: string, body?: any, headers = desktop) => {
@@ -35,6 +37,12 @@ const manifest = (bot: any) => readFileSync(manifestPath(bot), "utf8");
 const skills = async (bot: any) => (await api("GET", `/api/bots/${bot.id}/skills`)).body.skills;
 const messages = async (bot: any) => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
 const switchCards = async (bot: any) => (await messages(bot)).filter(message => message.card?.skillRequest?.action === "turn_off" || message.card?.skillRequest?.action === "turn_on" || message.card?.skillRequest?.action === "delete");
+async function pairedSkillTranscript(bot: any, cardId: string) {
+  const read = await api("GET", `/api/threads/${bot.threadId}/messages`, undefined, pairedReader);
+  expect(read.status).toBe(200);
+  expect(read.body.messages).toContainEqual(expect.objectContaining({ id: cardId }));
+  return JSON.stringify(read.body);
+}
 async function startSkillFixture(){
   fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_COMPANION_TOKEN: companionToken }, instrumentationSource: `
     process.env.FAKE_CLAUDE_MODE='hang';
@@ -57,9 +65,16 @@ async function startSkillFixture(){
         if(source.includes(boundedAnchor))source=source.replace(boundedAnchor,boundedAnchor+"\\n  recordSwitchEffect(join(DATA_DIR,'fixture-switch-effects.jsonl'),JSON.stringify({botId,name,enabled:action==='turn_on',acknowledged:options.acknowledged})+String.fromCharCode(10));");
         return {format:'module-typescript',shortCircuit:true,source:fixtureCountSource(url,source)};
       }
+      if(url.endsWith('/server/store.ts')) {
+        const source=fs.readFileSync(new URL(url),'utf8');
+        const anchor='threadId: newId(),\\n      name,';
+        if(!source.includes(anchor))throw Error('legacy thread fixture anchor missing');
+        return {format:'module-typescript',shortCircuit:true,source:source.replace(anchor,
+          'threadId: name === "Legacy review fixture" ? '+JSON.stringify(${JSON.stringify(legacyThreadId)})+' : newId(),\\n      name,')};
+      }
       if(!url.endsWith('/server/index.ts'))return next(url,context);
       let source="import {appendLegacyFixtureMessage} from './testing/approval-card.ts';\\n"+fixtureSource(url,fs.readFileSync(new URL(url),'utf8'));
-      const anchor='const bot = store.createBot({ ...profile.patch, section: proven ? section : undefined, ...(selection ? { modelSelection: selection } : {}) }, { noAccess: !proven, ...(proven && startComputer.computer ? { computer: startComputer.computer } : {}) });';
+      const anchor='const bot = store.createBot({ ...profile.patch, section: proven ? section : undefined, ...(selection ? { modelSelection: selection } : {}) }, { noAccess: !proven, ...(proven ? { ownerCreated: true as const } : {}), ...(proven && startComputer.computer ? { computer: startComputer.computer } : {}) });';
       if(!source.includes(anchor))throw Error('legacy fixture seed anchor missing');
       source=source.replace(anchor,anchor+\`
         if(bot.name==='Legacy fixture') {
@@ -121,6 +136,19 @@ async function heldTurn(bot: any) {
   const env = await turnEnvironment(bot);
   return { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}` };
 }
+async function makeRoom(bot: any, name: string) {
+  const made = await api("POST", "/api/groups", { name, memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+  expect(made.status).toBe(201);
+  const origin = { ...bot, threadId: made.body.group.threadId };
+  bots.push(origin);
+  return { origin, roomId: made.body.group.id };
+}
+async function heldRoomTurn(bot: any, text: string) {
+  const { origin, roomId } = await makeRoom(bot, "Review fixture");
+  expect((await api("POST", `/api/groups/${roomId}/messages`, { text })).status).toBe(202);
+  const env = await turnEnvironment(origin);
+  return { origin, auth: { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}` } };
+}
 const requestSwitch = (bot: any, auth: Record<string, string>, action = "turn_off", name = "sample-skill") => api("POST", "/api/internal/skills/switch", { fromBotId: bot.id, fromThreadId: bot.threadId, action, skill_name: name }, auth);
 const answer = async (bot: any, card: any, behavior: string, hash = card.skillRequest.sha256) => {
   const result=await api("POST", `/api/threads/${bot.threadId}/respond`, { requestId: card.requestId, behavior, reviewedSha256: hash, reviewedVerdictHash:card.skillRequest.verdictHash });
@@ -145,6 +173,24 @@ it("nothing changes without an approved card; deny preserves the manifest bytes 
   const decisions = readFileSync(join(fixture.info.dataDir, "decisions.ndjson"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
   expect(decisions).toContainEqual(expect.objectContaining({ requestId: card.requestId, decision: "user-denied", tool: "skill_switch" }));
 });
+it("reviews and approves a live skill switch from its displayed legacy thread link", async () => {
+  const bot = await makeBot(false, "Legacy review fixture");
+  expect(bot.threadId === legacyThreadId).toBe(true);
+  const auth = await heldTurn(bot);
+  const proposal = await requestSwitch(bot, auth);
+  expect(proposal.status).toBe(201);
+  const message = (await messages(bot)).find(row => row.card?.skillRequest);
+  expect(typeof message?.card?.skillRequest?.threadId).toBe("string");
+  const link = encodeURIComponent(message.card.skillRequest.threadId);
+  const review = await api("GET", `/api/threads/${link}/skill-switch-review/${message.id}`);
+  expect(review.status).toBe(200);
+  expect((await api("POST", `/api/threads/${link}/respond`, {
+    requestHandle: message.card.requestHandle, action: "allow",
+    reviewedSha256: review.body.request.sha256, reviewedVerdictHash: review.body.request.verdictHash,
+  })).status).toBe(200);
+  expect((await skills(bot))[0].enabled).toBe(false);
+});
+
 it("wrong reviewed hash refuses; approval turns it off and a repeat has no card", async () => {
   const bot = await makeBot(), auth = await heldTurn(bot), before = manifest(bot), card = await proposed(bot, auth);
   expect((await answer(bot, card, "allow", "0".repeat(64))).status).toBe(409);
@@ -280,27 +326,39 @@ it("routine origin keeps a card under Full access setup approvals", async () => 
 
 it("legacy switch cards are deny-only without a live queue registration", async () => {
   const bot = await makeBot(false, "Legacy fixture"), before = manifest(bot);
-  const card = (await switchCards(bot)).at(-1)!.card;
+  const { card, id } = (await switchCards(bot)).at(-1)!;
+  const pairedTranscript = await pairedSkillTranscript(bot, id);
+  expect(pairedTranscript.includes("Sample instructions")).toBe(false);
   expect(await answer(bot, card, "allow")).toMatchObject({ status: 409, body: { error: "This card is from before a restart: ask the bot again." } });
   expect(manifest(bot)).toBe(before);
   expect((await answer(bot, card, "deny")).status).toBe(200);
   expect((await switchCards(bot)).at(-1)!.card.answered).toBe("deny");
   expect(manifest(bot)).toBe(before);
 });
-it("a guest turn on a No limits bot still gets an owner card", async () => {
+it("a door-only room send reaches the engine without an agents mount", async () => {
   const bot = await makeBot();
   expect((await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
-  const room = (await api("POST", "/api/groups", { name: "Guest fixture", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
-  const previous = existsSync(fixture.fixtureDumpPath) ? readFileSync(fixture.fixtureDumpPath, "utf8") : "";
-  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Turn off the sample skill." }, guestDoor)).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8") !== previous, { timeout: 30_000 }).toBe(true);
-  const origin = { ...bot, threadId: room.threadId }; bots.push(origin);
-  const env = await turnEnvironment(origin);
+  const { origin, roomId } = await makeRoom(bot, "Door-only fixture");
   const before = manifest(bot);
-  expect((await requestSwitch(origin, { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}` })).status).toBe(201);
-  expect((await switchCards(origin)).at(-1)!.card.answered).toBeUndefined();
+  const text = "Turn off the sample skill from the door-only room.";
+  const previous = existsSync(fixture.fixtureDumpPath) ? readFileSync(fixture.fixtureDumpPath, "utf8") : "";
+  expect((await api("POST", `/api/groups/${roomId}/messages`, { text }, guestDoor)).status).toBe(202);
+  let dump: { prompt?: unknown; mcpConfig?: { mcpServers?: { agents?: unknown } } } | undefined;
+  await expect.poll(() => {
+    try {
+      const observed = readFileSync(fixture.fixtureDumpPath, "utf8");
+      if (observed === previous) return false;
+      dump = JSON.parse(observed);
+      return true;
+    } catch { return false; }
+  }, { timeout: 30_000 }).toBe(true);
+  expect(JSON.stringify(dump?.prompt)?.includes(text)).toBe(true);
+  expect(dump?.mcpConfig?.mcpServers?.agents === undefined).toBe(true);
+  const guestList = await api("GET", `/api/internal/skills?fromBotId=${bot.id}&fromThreadId=${origin.threadId}`, undefined, guestDoor);
+  expect(guestList.status).toBe(409);
+  expect(guestList.body).toEqual({ error: "I stopped this turn because some of its context is no longer available." });
+  expect(await switchCards(origin)).toHaveLength(0);
   expect(manifest(bot)).toBe(before);
-  expect((await answer(origin, (await switchCards(origin)).at(-1)!.card, "deny")).status).toBe(200);
 });
 it("turn-on approval acknowledges exactly the review findings shown on its card", async () => {
   const bot = await makeBot();
@@ -311,6 +369,8 @@ it("turn-on approval acknowledges exactly the review findings shown on its card"
   const auth = await heldTurn(bot), card = await proposed(bot, auth, "turn_on");
   expect(card.options).toEqual(["Turn on", "Deny"]);
   expect(card.subtitle).toContain("Review this instruction");
+  const pairedTranscript = await pairedSkillTranscript(bot, (await switchCards(bot)).at(-1)!.id);
+  expect(pairedTranscript.includes("Review this instruction")).toBe(false);
   expect((await skills(bot))[0].enabled).toBe(false);
   expect((await answer(bot, card, "allow")).status).toBe(200);
   expect((await skills(bot))[0].enabled).toBe(true);
@@ -329,22 +389,19 @@ it("blocked turn-on in Ask refuses before a card", async () => {
 
 it("Grok H2: a guest transcript has no skill body or metadata, and only the owner can review and allow", async () => {
   const bot = await makeBot();
-  const room = (await api("POST", "/api/groups", { name: "Private review fixture", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
-  const previous = existsSync(fixture.fixtureDumpPath) ? readFileSync(fixture.fixtureDumpPath, "utf8") : "";
-  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Delete the sample skill." }, guestDoor)).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8") !== previous, { timeout: 30_000 }).toBe(true);
-  const origin = { ...bot, threadId: room.threadId }; bots.push(origin);
-  const env = await turnEnvironment(origin);
-  const guestAuth = { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}` };
-  // MAIN RULING 1115-SKILLS-GROK b: a non-owner model cannot read the list.
-  const guestList = await api("GET", `/api/internal/skills?fromBotId=${bot.id}&fromThreadId=${origin.threadId}`, undefined, guestAuth);
-  expect(guestList).toEqual({ status: 403, body: { error: "Only the owner can list skills." } });
-  const card = await proposed(origin, guestAuth, "delete");
+  const { origin, auth } = await heldRoomTurn(bot, "Delete the sample skill.");
+  const card = await proposed(origin, auth, "delete");
   expect(card.skillRequest.preview).toBeUndefined();
   expect(card.skillRequest.gist).toBeUndefined(); expect(card.skillRequest.warnings).toBeUndefined(); expect(card.skillRequest.source).toBeUndefined();
   expect(JSON.stringify(card)).not.toContain("Read supplied notes.");
   expect(card.subtitle).toBe("This is the only copy. It can't be undone.");
-  const path = `/api/threads/${origin.threadId}/skill-switch-review/${(await switchCards(origin)).at(-1)!.id}`;
+  const cardMessage = (await switchCards(origin)).at(-1)!;
+  const guestTranscript = await api("GET", `/api/threads/${origin.threadId}/messages`, undefined, guestDoor);
+  expect(guestTranscript.status).toBe(200);
+  expect(guestTranscript.body.messages).not.toContainEqual(expect.objectContaining({ id: cardMessage.id }));
+  expect(JSON.stringify(guestTranscript.body)).not.toContain("Read supplied notes.");
+  expect(await pairedSkillTranscript(origin, cardMessage.id)).not.toContain("Read supplied notes.");
+  const path = `/api/threads/${origin.threadId}/skill-switch-review/${cardMessage.id}`;
   const anonymousReview = await api("GET", path, undefined, {});
   const spoofedReview = await api("GET", path, undefined, { "x-murage-surface": "desktop" });
   expect(JSON.stringify([anonymousReview.body, spoofedReview.body])).not.toContain("Read supplied notes.");
@@ -352,7 +409,7 @@ it("Grok H2: a guest transcript has no skill body or metadata, and only the owne
   expect(review.status).toBe(200); expect(review.body.request.preview).toContain("Read supplied notes.");
   expect(review.body.request.sha256).toBe(card.skillRequest.sha256);
   const before = manifest(bot);
-  const guestAnswer = await api("POST", `/api/threads/${origin.threadId}/respond`, { requestId: card.requestId, behavior: "allow", reviewedSha256: review.body.request.sha256 }, guestDoor);
+  const guestAnswer = await api("POST", `/api/threads/${origin.threadId}/respond`, { requestId: card.requestId, behavior: "allow", reviewedSha256: review.body.request.sha256, reviewedVerdictHash: review.body.request.verdictHash }, guestDoor);
   expect(manifest(bot)).toBe(before);
   expect((await answer(origin, card, "allow", "")).status).toBe(409); expect(manifest(bot)).toBe(before);
   expect((await answer(origin, card, "allow", review.body.request.sha256)).status).toBe(200);
@@ -381,7 +438,7 @@ it("RED_no_limits_review_is_status_not_card turn_on (Grok H1)", async () => {
   expect(manifest(bot)).toBe(before); expect(await switchCards(bot)).toHaveLength(0);
   expect((await skills(bot))[0].enabled).toBe(false);
 });
-it("Grok H1: an owner-routine at No limits files a card and changes nothing until owner allow", async () => {
+it.each(["allow", "deny"])("Grok H1: an owner-routine at No limits files a card and waits for owner %s", async behavior => {
   const bot = await makeBot();
   expect((await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
   const made = await api("POST", "/api/routines", { name: "Approval fixture", prompt: "Turn off the sample skill.", botId: bot.id, enabled: true, schedule: { type: "interval", everyMinutes: 1440, anchorAt: Date.now() + 86400000 } });
@@ -395,7 +452,9 @@ it("Grok H1: an owner-routine at No limits files a card and changes nothing unti
   expect(result.status, JSON.stringify(result.body)).toBe(201); expect(result.body.autoApproved).toBeUndefined(); expect(result.body.startsWhen).toBeUndefined();
   expect(manifest(bot)).toBe(before);
   const card = (await switchCards(origin)).at(-1)!.card; expect(card.answered).toBeUndefined();
-  expect((await answer(origin, card, "allow")).status).toBe(200); expect((await skills(bot))[0].enabled).toBe(false);
+  expect((await answer(origin, card, behavior)).status).toBe(200);
+  expect((await skills(bot))[0].enabled).toBe(behavior === "deny");
+  if (behavior === "deny") expect(manifest(bot)).toBe(before);
 });
 
 it("Grok H1: a real webhook on a No limits bot files a card instead of executing", async () => {
@@ -433,19 +492,19 @@ it("Grok H2: a private turn-on review shows findings only on the owner review su
   const state = JSON.parse(manifest(bot)), entry = state["sample-skill"];
   entry.enabled = false; entry.scan = { ...entry.scan, verdict: "review", findings: [{ rule: "fixture-review", category: "instruction", severity: "medium", confidence: 1, message: "Private review finding", evidence: "Sample", file: "SKILL.md", source: "murage" }] };
   writeFileSync(manifestPath(bot), JSON.stringify(state));
-  const room = (await api("POST", "/api/groups", { name: "Private findings fixture", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group;
-  const previous = existsSync(fixture.fixtureDumpPath) ? readFileSync(fixture.fixtureDumpPath, "utf8") : "";
-  expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Turn on the sample skill." }, guestDoor)).status).toBe(202);
-  await expect.poll(() => existsSync(fixture.fixtureDumpPath) && readFileSync(fixture.fixtureDumpPath, "utf8") !== previous, { timeout: 30_000 }).toBe(true);
-  const origin = { ...bot, threadId: room.threadId }; bots.push(origin);
-  const env = await turnEnvironment(origin), card = await proposed(origin, { authorization: `Bearer ${env.MURAGE_COMMS_TOKEN}` }, "turn_on");
-  expect(JSON.stringify(await messages(origin))).not.toContain("Private review finding");
+  const { origin, auth } = await heldRoomTurn(bot, "Turn on the sample skill.");
+  const card = await proposed(origin, auth, "turn_on");
+  const cardMessage = (await switchCards(origin)).at(-1)!;
+  expect((await pairedSkillTranscript(origin, cardMessage.id)).includes("Private review finding")).toBe(false);
+  expect(JSON.stringify(fixtureExecutionMessage(cardMessage).card).includes("Private review finding")).toBe(false);
+  expect(JSON.stringify(await messages(origin)).includes("Private review finding")).toBe(false);
   expect(JSON.stringify(card)).not.toContain("Read supplied notes."); expect(card.skillRequest.gist).toBeUndefined();
-  const review = await api("GET", `/api/threads/${room.threadId}/skill-switch-review/${(await switchCards(origin)).at(-1)!.id}`);
+  const review = await api("GET", `/api/threads/${origin.threadId}/skill-switch-review/${cardMessage.id}`);
   expect(review.status).toBe(200); expect(review.body.request.gist).toContain("Private review finding");
   expect(review.body.request.preview).toContain("Read supplied notes.");
   expect((await answer(origin, card, "allow", review.body.request.sha256)).status).toBe(200);
   expect((await skills(bot))[0].enabled).toBe(true);
+  expect(await pairedSkillTranscript(origin, cardMessage.id)).not.toContain("Private review finding");
   expect(JSON.stringify(await messages(origin))).not.toContain("Private review finding");
 });
 
@@ -577,12 +636,12 @@ it('B04 real HTTP upgrade selects indexed candidates and releases proofs without
   for(let i=0;i<40;i++){
     const bot=await makeBot(),auth=await heldTurn(bot);await proposed(bot,auth,'turn_off');pending.push(bot);
     const dump=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));if(i===39)break;
-    writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'1');
+    writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'finish-and-exit');
     await expect.poll(()=>{try{process.kill(dump.pid,0);return false;}catch{return true;}},{timeout:20_000}).toBe(true);
     await expect.poll(()=>countEvents().some(row=>row.kind==='retirement'&&row.botId===bot.id),{timeout:20_000}).toBe(true);
   }
   const bot=pending[0],offset=countEvents().length;
-  const last=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));writeFileSync(join(fixture.fixtureFinishGateDir,String(last.pid)),'1');
+  const last=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));writeFileSync(join(fixture.fixtureFinishGateDir,String(last.pid)),'finish-and-exit');
   await expect.poll(()=>countEvents().slice(offset).some(row=>row.kind==='retirement'&&row.botId===pending[39].id),{timeout:20_000}).toBe(true);
   expect((await raiseLevel(api,bot.id,{noLimits:true,acknowledgeNoLimits:true})).status).toBe(200);
   await expect.poll(()=>countEvents().slice(offset).filter(row=>row.kind==='selection').length,{timeout:20_000}).toBeGreaterThan(0);
@@ -594,15 +653,6 @@ it('B04 real HTTP upgrade selects indexed candidates and releases proofs without
   expect(candidates.length).toBeGreaterThan(0);expect(candidates.every(count=>count<=17)).toBe(true);expect(populations).toHaveLength(0);
   expect(JSON.parse(manifest(bot))['sample-skill'].enabled).toBe(false);
 },120_000);
-it('B05 real HTTP accepted receipt survives near-capacity compaction and restored skill state',async()=>{
-  const bot=await makeBot(),auth=await heldTurn(bot),before=manifest(bot),card=await proposed(bot,auth,'turn_off'),message=(await switchCards(bot)).at(-1)!;
-  effectBaselines.set(bot.id,switchEffects(bot).length);expect((await answer(bot,card,'allow')).status).toBe(200);
-  expect(switchEffects(bot)).toHaveLength(1);await fixture.stop();writeFileSync(manifestPath(bot),before);seedQueueHistory();await fixture.restart();
-  const proof=await (await fetch(fixture.info.url+'/api/desktop-secret')).json() as {secret:string};desktop={'x-murage-surface':'desktop','x-murage-surface-secret':proof.secret};
-  const offset=countEvents().length,response=await api('GET',`/api/threads/${bot.threadId}/skill-switch-review/${message.id}?fixtureReplay=1&fixtureCompact=1`);
-  console.log('HTTP_RECEIPT_CAP '+JSON.stringify({state:response.body.state,effects:switchEffects(bot).length,enabled:JSON.parse(manifest(bot))['sample-skill'].enabled}));
-  expect(response).toMatchObject({status:200,body:{state:'already'}});expect(manifest(bot)).toBe(before);expect(switchEffects(bot)).toHaveLength(1);expect(countEvents().slice(offset).filter(row=>row.kind==='phase')).toHaveLength(0);
-},90_000);
 it.each(['C01','C02','C03','C04','C05'])('%s real server restart retains the original attempt fence',async point=>{
   const bot=await makeBot();expect((await api('PATCH',`/api/bots/${bot.id}/skills/sample-skill`,{enabled:false})).status).toBe(200);
   const auth=await heldTurn(bot);await proposed(bot,auth,'turn_on');
@@ -811,3 +861,13 @@ it.each(["MCP summary", "skill review"])("paired device proxy admits the private
     })));
   }
 }, 90_000);
+// Last on purpose: it leaves the shared server with a near-capacity queue, and every other case needs a clean one.
+it('B05 real HTTP accepted receipt survives near-capacity compaction and restored skill state',async()=>{
+  const bot=await makeBot(),auth=await heldTurn(bot),before=manifest(bot),card=await proposed(bot,auth,'turn_off'),message=(await switchCards(bot)).at(-1)!;
+  effectBaselines.set(bot.id,switchEffects(bot).length);expect((await answer(bot,card,'allow')).status).toBe(200);
+  expect(switchEffects(bot)).toHaveLength(1);await fixture.stop();writeFileSync(manifestPath(bot),before);seedQueueHistory();await fixture.restart();
+  const proof=await (await fetch(fixture.info.url+'/api/desktop-secret')).json() as {secret:string};desktop={'x-murage-surface':'desktop','x-murage-surface-secret':proof.secret};
+  const offset=countEvents().length,response=await api('GET',`/api/threads/${bot.threadId}/skill-switch-review/${message.id}?fixtureReplay=1&fixtureCompact=1`);
+  console.log('HTTP_RECEIPT_CAP '+JSON.stringify({state:response.body.state,effects:switchEffects(bot).length,enabled:JSON.parse(manifest(bot))['sample-skill'].enabled}));
+  expect(response).toMatchObject({status:200,body:{state:'already'}});expect(manifest(bot)).toBe(before);expect(switchEffects(bot)).toHaveLength(1);expect(countEvents().slice(offset).filter(row=>row.kind==='phase')).toHaveLength(0);
+},90_000);

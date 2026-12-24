@@ -11,10 +11,11 @@ import { onRollback } from "./tx-scope.ts";
 import type { Message } from "./store.ts";
 import type { SteerDelivery } from "./contracts.ts";
 import { LineageAllowance, mergeOutputRoots, outputRootsBad, outputRootsFor, outputRootsShallow, recordSessionRoots, type OutputRoots } from "./memory/replay-lineage.ts";
-import { steerBusyDesk } from "./project-card-executor.ts";
+import { ACP_STEER_READY_WAIT_MS, STEER_READY_WAIT_MS, steerBusyDesk } from "./project-card-executor.ts";
 import { collectRendered, type EgressOrigin, type SourceRange } from "./released-text.ts";
 import { storedPosition, threadRangeNow, turnSourceCopiesBackfilled, type HeldRange } from "./turn-source-holds.ts";
 import { database } from "./database.ts";
+import { forgottenForEngine } from "./forget-refs.ts";
 import { proposeTurnParents, commitTurnParents } from "./memory/lineage-write.ts";
 import { refsLookup } from "./memory/deny-read.ts";
 import { verdictShows, type LineageReader, type LineageRef, type LineageVerdict, type TurnLineage } from "./memory/lineage-types.ts";
@@ -42,7 +43,15 @@ export interface RunningTurnLineage { roots: OutputRoots; instanceId: string; se
   ranges?: HeldRange[];
   /** cause23: an owner turn that keeps its session under exactly checking:pending (index.ts ownerMayKeepPending); its steer door keeps the
    * owner's own words the same way (memory/steer-door.ts). */
-  ownerKeepsPending?: boolean }
+  ownerKeepsPending?: boolean;
+  /** MEMSWEEP-1024 (MAIN-RULING memory G/H): the turn is the owner's own typed line in the owner's direct chat (index.ts directHumanInput).
+   * Narrower than ownerKeepsPending: a routine, a delegation run and a card continuation are not it. Read only by the memory tool route. */
+  ownerDirectLine?: boolean;
+  /** E11 (2)/M09: the turn was started by a canary test row; the internal route refuses its memory save and correction. */
+  test?: boolean;
+  /** Set once with ownerDirectLine, never changed: the ids of the owner lines this turn was started with (its own line and the waiting lines
+   * drained into the same start). A save of this turn keeps them as the note's source lines (DESIGN-CAPTURE-FORGETID-1026 rev4 A1, S1). */
+  ownerLineIds?: readonly string[] }
 /** A line a turn's context showed. `quoted`: shown in full by a renderer that judged it on its own (the working context's
  * quotes), so a replay that withheld the same id does not take its roots away. */
 export type ShownLine = { threadId: string; id: string; role?: string; copyOf?: Message["copyOf"]; quoted?: boolean };
@@ -271,7 +280,8 @@ function rollbackRunningAttribution(lineage: RunningTurnLineage): void {
   });
 }
 
-type SteerAdapter = Parameters<typeof steerBusyDesk>[0];
+/** The busy desk's adapter, plus the provider id `steerReadyWaitMs` reads (every real adapter carries it). */
+type SteerAdapter = (NonNullable<Parameters<typeof steerBusyDesk>[0]> & { provider?: string; steerReadyWaitMs?: number }) | undefined;
 
 /** The write-time refs of a steer's quote (DESIGN-WRITETIME 2.2): the quoted line, and the originals of a quoted copy. A same-thread line is
  * positional (writeLineage carries nothing for it) but is listed, so the fence asks about it. */
@@ -280,6 +290,14 @@ export function quoteLineageRefs(quote: ShownLine | undefined): LineageRef[] {
   const refs: LineageRef[] = [{ kind: "line", threadId: quote.threadId, messageId: quote.id }];
   if (quote.copyOf) for (const id of quote.copyOf.messageIds) refs.push({ kind: "line", threadId: quote.copyOf.threadId, messageId: id });
   return refs;
+}
+
+/** Whether a steer's quote (or a line its quoted copy rests on) is a line a word Forget recorded (forget-refs.ts, the one engine-input filter). */
+export function quoteForgotten(quote: ShownLine | undefined): boolean {
+  if (!quote) return false;
+  const db = database();
+  if (forgottenForEngine(db, quote.threadId).message(quote.id)) return true;
+  return Boolean(quote.copyOf && quote.copyOf.messageIds.some(id => forgottenForEngine(db, quote.copyOf!.threadId).message(id)));
 }
 
 /** Whether the write-time verdict refuses a steer's quote: everything but a proven allow. Withheld refuses, and so does every "checking"
@@ -305,6 +323,13 @@ export function freshClockSteer(adapter: { provider?: string } | undefined): boo
   return adapter?.provider === "fuigoAgent" || adapter?.provider === "grokAgent";
 }
 
+/** How long the desk waits for an engine to be ready for a steer: longer for the engines whose adapters wait for their own prompt.
+ * An adapter may name its own wait (`steerReadyWaitMs`): no real driver sets it; steer-e2e's held-acknowledgement fixture does, because its
+ * acknowledgement is held while the test deletes the bot, and the 4 s bound elapsing first under load answered "uncertain" (202) instead. */
+export const steerReadyWaitMs = (adapter: { provider?: string; steerReadyWaitMs?: number } | undefined): number =>
+  typeof adapter?.steerReadyWaitMs === "number" && adapter.steerReadyWaitMs > 0 ? adapter.steerReadyWaitMs
+    : freshClockSteer(adapter) ? ACP_STEER_READY_WAIT_MS : STEER_READY_WAIT_MS;
+
 export function steerWithQuoteLineage(adapter: SteerAdapter, threadId: string, text: string, allowed: boolean, opts: {
   holds: () => boolean;
   steerId?: string;
@@ -326,6 +351,8 @@ export function steerWithQuoteLineage(adapter: SteerAdapter, threadId: string, t
   // delegated reply opens): nothing is written to the engine, and the line waits in the durable queue as its own turn.
   // It used to reject here with no status, which the send route reported as "could not record that message" (503).
   if (!opts.turn) return Promise.resolve("queue");
+  // a quote of a line a word Forget recorded never rides a steer: the line waits as its own turn, whose replay leaves the line out (forget-refs.ts)
+  if (quoteForgotten(opts.quote)) return Promise.resolve("queue");
   // the steer's own allowance: its quote is checked when it is rendered and again at the write boundary
   const allowance = LineageAllowance.steer();
   const quoted = opts.quote ? shownLinesRoots(allowance, [opts.quote]) : undefined;
@@ -342,6 +369,8 @@ export function steerWithQuoteLineage(adapter: SteerAdapter, threadId: string, t
   ]);
   return steerBusyDesk(adapter, threadId, prompt, allowed, () => {
     if (!opts.holds()) throw new Error("MEMORY_CONTEXT_REVOKED");
+    // a Forget that committed while the steer waited for its desk: asked again at the write
+    if (quoteForgotten(opts.quote)) throw new Error("MEMORY_CONTEXT_REVOKED");
     if (quoted && outputRootsBad(allowance, quoted)) throw new Error("MEMORY_CONTEXT_REVOKED");
     if (refs.length) {
       // write-time: a quote with no running turn to carry it could never be revoked from what the turn writes next: refused
@@ -361,5 +390,5 @@ export function steerWithQuoteLineage(adapter: SteerAdapter, threadId: string, t
     if (opts.quote) addSourcesToRunningTurn(opts.lineage, [opts.quote]);
     // a steer adds parents to the running turn (every later reply and its session carry them); it never moves the turn's turnLsn
     opts.onFence?.();
-  }, opts.steerId, undefined, opts.onLate, { reader, retained: opts.turn }).finally(() => allowance.close());
+  }, opts.steerId, steerReadyWaitMs(adapter), opts.onLate, { reader, retained: opts.turn }).finally(() => allowance.close());
 }

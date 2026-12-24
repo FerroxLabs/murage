@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 
 afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
-const load = async () => { vi.resetModules(); return import("./drafts"); };
+const load = async () => { vi.resetModules(); const mod = await import("./drafts"); mod.setDraftSubject("owner"); return mod; };
 const flush = async () => { for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 const build = (sendId: string, content: { text: string }) => ({ sendId, kind: "bot" as const, botId: "b1", threadId: "t1", text: content.text, at: 1, attempts: 0 });
 const dir = dirname(fileURLToPath(import.meta.url));
@@ -31,14 +31,14 @@ it("a draft is cleared only by the acknowledgement of the send that owns it, and
   expect(drafts.readComposerDraft(id).text).toBe("");
 });
 
-it("with no localStorage at all, a send still works for this page (records in memory)", async () => {
+it("without localStorage the editor stays held until the fence and record can be read", async () => {
   vi.stubGlobal("localStorage", undefined);
   const drafts = await load();
-  drafts.setComposerDraftText("d", "words");
+  expect(drafts.setComposerDraftText("bot:b1:t1", "words")).toBe(false);
   await flush();
-  const begun = await drafts.beginDraftSend("d", { text: "words", att: [], mode: "chat" }, build);
-  expect(begun.ok).toBe(true);
-  expect(drafts.isDraftHeld("d")).toBe(true);
+  const begun = await drafts.beginDraftSend("bot:b1:t1", { text: "words", att: [], mode: "chat" }, build);
+  expect(begun).toEqual({ ok: false, reason: "gone" });
+  expect(drafts.isDraftHeld("bot:b1:t1")).toBe(true);
 });
 
 it("the composer never empties the box itself: it writes the journal first and waits for the acknowledgement", () => {

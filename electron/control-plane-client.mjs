@@ -212,11 +212,15 @@ export function createControlPlaneClient({
       const code = rawCode !== null && /^[a-z0-9_]{1,64}$/.test(rawCode)
         ? rawCode
         : null;
-      throw new ControlPlaneError(
+      const error = new ControlPlaneError(
         code ?? statusErrorCode(response.status),
         response.status,
         response.headers.get("x-request-id") ?? "",
       );
+      // H90: a busy endpoint says when to ask again (seconds).
+      const retryAfter = Number(response.headers.get("retry-after"));
+      if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = retryAfter * 1000;
+      throw error;
     }
     if (!allowEmpty && !plainObject(payload)) {
       throw new ControlPlaneError("invalid_response", response.status);
@@ -300,13 +304,17 @@ export function createControlPlaneClient({
       return accountInstallations(accountToken);
     },
 
-    async ensureInstallation({ accountToken, currentCredential, clientInstanceId, name, platform, appVersion }) {
+    async ensureInstallation({
+      accountToken, currentCredential, clientInstanceId, name, platform, appVersion,
+      existingOnly = false, expectedInstallationId = "",
+    }) {
       if (
         !validClientInstance(clientInstanceId)
       ) {
         throw new ControlPlaneError("invalid_client_identity");
       }
 
+      let refused = false;
       if (
         typeof currentCredential === "string" &&
         INSTALLATION_CREDENTIAL.test(currentCredential)
@@ -314,7 +322,8 @@ export function createControlPlaneClient({
         try {
           const { payload } = await request("/v1/installations/self", { token: currentCredential });
           const installation = validatedInstallation(payload.installation);
-          if (installation?.clientInstanceId === clientInstanceId) {
+          if (installation?.clientInstanceId === clientInstanceId &&
+              (!expectedInstallationId || installation.id === expectedInstallationId)) {
             return {
               installation,
               credential: currentCredential,
@@ -326,35 +335,58 @@ export function createControlPlaneClient({
           // A transient outage must not rotate a perfectly usable identity.
           // Only a definitive 401 falls through to account recovery.
           if (!(error instanceof ControlPlaneError) || error.status !== 401) throw error;
+          refused = true;
         }
       }
-
-      if (!boundedSecret(accountToken)) throw new ControlPlaneError("signed_out", 401);
-      const installations = await accountInstallations(accountToken);
-      const existing = installations.find((item) => item.clientInstanceId === clientInstanceId);
-      const result = existing
-        ? await request(`/v1/installations/${encodeURIComponent(existing.id)}/credentials/rotate`, {
-            method: "POST",
-            token: accountToken,
-          })
-        : await request("/v1/installations", {
-            method: "POST",
-            token: accountToken,
-            body: { clientInstanceId, name, platform, appVersion },
-          });
-      const installation = existing ?? validatedInstallation(result.payload.installation);
-      const credential = stringValue(result.payload.credential);
-      if (!installation || credential === null || !INSTALLATION_CREDENTIAL.test(credential)) {
-        throw new ControlPlaneError("invalid_response");
+      try {
+        return await recoverInstallation();
+      } catch (error) {
+        // MAIN-RULING :39464: the credential's 401 is a fact even when the recovery after it fails; the error carries it
+        // (message and retry class unchanged).
+        if (refused && error && typeof error === "object") error.installationRefused = true;
+        throw error;
       }
-      return {
-        installation,
-        credential,
-        credentialExpiresAt:
-          Number.isSafeInteger(result.payload.credentialExpiresAt)
-            ? result.payload.credentialExpiresAt
-            : null,
-      };
+
+      async function recoverInstallation() {
+        if (!boundedSecret(accountToken)) throw new ControlPlaneError("signed_out", 401);
+        const installations = await accountInstallations(accountToken);
+        const existing = installations.find((item) => item.clientInstanceId === clientInstanceId &&
+          (!expectedInstallationId || item.id === expectedInstallationId));
+        // Automatic recovery only renews a computer the account still lists: a removed one needs a new sign-in.
+        if (existingOnly && !existing) throw new ControlPlaneError("signed_out", 401);
+        let result;
+        try {
+          result = existing
+            ? await request(`/v1/installations/${encodeURIComponent(existing.id)}/credentials/rotate`, {
+                method: "POST",
+                token: accountToken,
+              })
+            : await request("/v1/installations", {
+                method: "POST",
+                token: accountToken,
+                body: { clientInstanceId, name, platform, appVersion },
+              });
+        } catch (error) {
+          // Removed between the list and the rotate.
+          if (existingOnly && error instanceof ControlPlaneError && error.status === 404) {
+            throw new ControlPlaneError("signed_out", 401);
+          }
+          throw error;
+        }
+        const installation = existing ?? validatedInstallation(result.payload.installation);
+        const credential = stringValue(result.payload.credential);
+        if (!installation || credential === null || !INSTALLATION_CREDENTIAL.test(credential)) {
+          throw new ControlPlaneError("invalid_response");
+        }
+        return {
+          installation,
+          credential,
+          credentialExpiresAt:
+            Number.isSafeInteger(result.payload.credentialExpiresAt)
+              ? result.payload.credentialExpiresAt
+              : null,
+        };
+      }
     },
 
     async ensureEndpoint(installationCredential) {
@@ -372,6 +404,39 @@ export function createControlPlaneClient({
       const connectorToken = boundedSecret(payload.connectorToken, 16_384);
       if (!endpoint || !connectorToken) throw new ControlPlaneError("invalid_response");
       return { endpoint, connectorToken };
+    },
+
+    // H90 (P18-H89-IDLE-CONTRACT-v4): the usage snapshot this installation's report must echo. A read only.
+    async endpointUsage(installationCredential) {
+      if (
+        typeof installationCredential !== "string" ||
+        !INSTALLATION_CREDENTIAL.test(installationCredential)
+      ) {
+        throw new ControlPlaneError("signed_out", 401);
+      }
+      const { payload } = await request("/v1/installations/self/endpoint/usage", { token: installationCredential });
+      const opaque = (value) =>
+        (typeof value === "string" && value.length <= 256) || Number.isSafeInteger(value) ? value : null;
+      return {
+        endpointStatus: stringValue(payload.endpointStatus),
+        endpointGeneration: opaque(payload.endpointGeneration),
+        revision: opaque(payload.revision),
+      };
+    },
+
+    async reportEndpointUsage(installationCredential, { state, observedAt, endpointGeneration, revision }) {
+      if (
+        typeof installationCredential !== "string" ||
+        !INSTALLATION_CREDENTIAL.test(installationCredential)
+      ) {
+        throw new ControlPlaneError("signed_out", 401);
+      }
+      const { payload } = await request("/v1/installations/self/endpoint/usage", {
+        method: "POST",
+        token: installationCredential,
+        body: { state, observedAt, endpointGeneration, revision },
+      });
+      return { endpointRecovering: payload.endpointRecovering !== false };
     },
 
     async deleteEndpoint(installationCredential) {

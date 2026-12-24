@@ -20,7 +20,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { beginBackground } from "../db-busy.ts";
 import { scrubWalAfterDelete } from "../wal-maintenance.ts";
-import { FINANCIAL_RULE_VERSION, maskFinancialIdentifiers, passesFinancialFastPath } from "../../shared/financial-ids.ts";
+import { FINANCIAL_RULE_VERSION, passesFinancialFastPath } from "../../shared/financial-ids.ts";
+import { maskFinancialIdentifiers } from "../../shared/redact.ts";
 import { integrityHoldOf, integrityRunning, readIntegrityPass } from "./integrity-state.ts";
 import { SCRUB_PASS_TABLE, SCRUB_PHASES, ensureScrubPassTable, readScrubPass, type ScrubPassRow, type ScrubPhase } from "./scrub-state.ts";
 
@@ -93,6 +94,15 @@ function scrubVersion(db: DatabaseSync, row: Record<string, unknown>, tally: Tal
     holder[key] = cell.masked; touched = true;
   }
   if (!touched) return;
+  writeVersionPayload(db, row, payload);
+  tally.changed++;
+}
+
+/** A version row (rid, source_id, revision, content_hash, payload as stored) written back with `payload`, its strings rewritten to the
+ *  same byte length so every evidence span stays valid; its hash recomputed in the form that made it, on the version and on its source.
+ *  The number scrub here and the word Forget (memory/forget-one.ts forgetInSourcePayloads) share it. */
+export function writeVersionPayload(db: DatabaseSync, row: Record<string, unknown>, payload: Record<string, unknown>): void {
+  const raw = String(row.payload);
   const sourceId = String(row.source_id), revision = Number(row.revision), stored = String(row.content_hash);
   // the hash is worked out on the original before the payload is rewritten (the original stays only in this function's memory)
   const original = JSON.parse(raw) as Record<string, unknown>;
@@ -116,7 +126,6 @@ function scrubVersion(db: DatabaseSync, row: Record<string, unknown>, tally: Tal
       db.prepare("INSERT INTO memory_tombstones VALUES(?,'import',?,NULL,?,?,'forgotten-original',?)").run(randomUUID(), scope, fresh, epoch, Date.now());
     }
   }
-  tally.changed++;
 }
 
 function scrubRecord(db: DatabaseSync, row: Record<string, unknown>, tally: Tally): void {

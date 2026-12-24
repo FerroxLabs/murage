@@ -17,6 +17,7 @@ import { Store } from "../store.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { INLINE_REVOCATION, runRevocationJobsNow, stopMemoryRevocation } from "./memory-revocation.ts";
 import { setMemoryMode } from "./repository.ts";
+import { revokeAllDisclosures } from "./revocation.ts";
 
 const SECRET = "vault code 6614";
 const inline = { ...INLINE_REVOCATION };
@@ -65,7 +66,7 @@ describe("one conversation deletion commits exactly one thread revoke", () => {
     const before = allThreadJobs();
     messages.deleteThread("gone");
     expect(allThreadJobs() - before).toBe(1);
-    expect(threadJobs("gone").map(job => job.state)).toEqual(["active"]);
+    expect(threadJobs("gone").map(job => job.state)).toEqual(["done"]); // DESIGN-REVOKE-SIMPLE-1026:93: the job row is written 'done' at the commit
     gone("gone");
     expect(payloads("kept").join("")).toContain("another conversation");
   });
@@ -166,11 +167,11 @@ describe("restart mid-deletion still resumes", () => {
     stopJobs();
     messages.appendMessage("gone", message("m1", `my ${SECRET}`));
     messages.deleteThread("gone");
-    expect(threadJobs("gone").map(job => job.state)).toEqual(["active"]);
+    expect(threadJobs("gone").map(job => job.state)).toEqual(["done"]); // DESIGN-REVOKE-SIMPLE-1026:93: the job row is written 'done' at the commit
     // the process dies with the job open
     closeDatabase();
     stopJobs();
-    expect(threadJobs("gone").map(job => job.state)).toEqual(["active"]);
+    expect(threadJobs("gone").map(job => job.state)).toEqual(["done"]); // DESIGN-REVOKE-SIMPLE-1026:93: the job row is written 'done' at the commit
     gone("gone");
   });
 
@@ -198,9 +199,11 @@ describe("restart mid-deletion still resumes", () => {
     messages.deleteThread("gone");
     oneRevoke("gone");
     drain();
-    // a later deletion finishes after it: the marker keeps only the newest finished job row (revoke-marker.ts pruneFinished)
     messages.deleteThread("other");
     drain();
+    // SIMPLE keeps a 'done' row (design :93); the pruner left is a policy root's commit (revoke-commit.ts commitRevoke: done rows below it go)
+    expect(threadJobs("gone")).toHaveLength(1);
+    transaction(db => { revokeAllDisclosures(db, "test-prune"); });
     expect(threadJobs("gone")).toEqual([]);
     const before = allThreadJobs();
     closeDatabase();
@@ -220,8 +223,9 @@ describe("restart mid-deletion still resumes", () => {
     new ConversationDeletions({ dataDir: DATA_DIR, database }).begin({ threadIds: ["gone"] });
     messages.deleteThread("gone");
     const first = oneRevoke("gone");
-    expect(database().prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='gone'").get()!.n).toBe(1);
-    expect(database().prepare("SELECT reason FROM memory_deny_range WHERE thread_id='gone'").get()!.reason).toBe("coalesced");
+    // DESIGN-S2REST-1026 FWD: the 64th range write merges no content-class row, so all 64 stay as written
+    expect(database().prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='gone'").get()!.n).toBe(64);
+    expect(database().prepare("SELECT count(*) AS n FROM memory_deny_range WHERE thread_id='gone' AND revoke_id=-1").get()!.n).toBe(0);
     closeDatabase();
     stopJobs();
     const restarted = new ConversationDeletions({ dataDir: DATA_DIR, database });
