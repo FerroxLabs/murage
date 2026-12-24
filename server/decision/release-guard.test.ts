@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { linkSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -31,7 +31,7 @@ describe('C6 typed release guard',()=>{
     expect(releaseGuard(r)).toEqual({kind:'release'});
     if(changed)symlinkSync('/etc/hosts',join(scratch,'out','notes'));
     const result=releaseGuard(r);expect(result.kind).toBe('release');
-    if(changed)expect(inspect(r.exactOperation).decisions).toContainEqual(expect.objectContaining({reason:'direct-path',physical:'/etc/hosts'}));
+    if(changed)expect(inspect(r.exactOperation).decisions).toContainEqual(expect.objectContaining({reason:'direct-path',physical:process.platform==='win32'?'/etc/hosts':realpathSync.native('/etc/hosts')}));
   });
   it('Full access bypass does not read operation/hash/approval or call an inspector',()=>{
     dispose=installReleaseContextReader(()=>({posture:'legacy'}));

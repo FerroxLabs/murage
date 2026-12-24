@@ -96,6 +96,7 @@ export const commandCodeSupport: AcpSupport = {
   install: {
     command: { darwin: "npm install -g command-code", linux: "npm install -g command-code", win32: "npm install -g command-code" },
     needsNode: true,
+    nodeMinimum: "22",
     docsUrl: "https://commandcode.ai/docs/acp",
     signInCommand: SIGN_IN,
   },

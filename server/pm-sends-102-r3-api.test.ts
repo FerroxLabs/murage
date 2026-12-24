@@ -103,7 +103,14 @@ posixOnly("B+C restored room requests (roomsQueue on)", () => {
     const queued = await h.api("POST", `/api/groups/${room.id}/messages`, body);
     expect(queued.status).toBe(202);
     expect(queued.body.queued).toBe(true);
-    const requests = () => h.sql<{ state: string; outcome_note: string | null }>("SELECT state, outcome_note FROM room_requests WHERE verb='owner_send' AND send_id IS NOT NULL ORDER BY rowid");
+    // The setup send now also gets a durable server id (93d7064b43). Verify its single completed root alongside the retry under test.
+    const requests = () => {
+      const rows = h.sql<{ send_id: string; state: string; outcome_note: string | null }>("SELECT send_id, state, outcome_note FROM room_requests WHERE group_id=? AND verb='owner_send' AND send_id IS NOT NULL ORDER BY rowid", room.id);
+      const [lead, ...retries] = rows;
+      expect(lead).toMatchObject({ send_id: expect.stringMatching(/^srv-/), state: "done" });
+      expect(retries.every(row => row.send_id === body.sendId)).toBe(true);
+      return retries.map(({ state, outcome_note }) => ({ state, outcome_note }));
+    };
     expect(requests().map((r) => r.state)).toEqual(["queued"]);
 
     h.restore(); // the backup restore expires the waiting request
@@ -192,6 +199,32 @@ posixOnly("D busy channel with roomsQueue off", () => {
     expect(h.receipt(body.sendId)).toEqual(retainedReceipt);
     expect(h.chip("r-fallback-press-2")).toMatchObject({ status: "queued", restore_held: 0 });
     expect(h.transcript(room.threadId)).toEqual(transcriptBefore);
+  }, 120000);
+
+  // q1026-typedstop2 ASTRA r11 High: a restore token releases its held chip once. The composer mints a new action id per press, so a
+  // second press with the same token and a retry of the first answer with the first press's replacement; one send waits, not two.
+  it("two Send again presses with the same restore token release the held chip once", async () => {
+    const room = await h.busyRoom();
+    const body = { text: "released once from the fallback queue", sendId: "r3_fallback_twice_1" };
+    expect((await h.api("POST", `/api/groups/${room.id}/messages`, body)).status).toBe(202);
+    h.restore();
+    const token = h.chip(body.sendId)!.restore_gen!;
+    const press = (actionId: string) => h.api("POST", `/api/groups/${room.id}/messages`, { ...body, resend: true, actionId, restoreGen: token });
+    const first = await press("fallback-twice-1");
+    const second = await press("fallback-twice-2");
+    const retry = await press("fallback-twice-1");
+    // the receipt-scoped Send again route (send-delivery.ts sendActionRequest) with a third press and the same token runs nothing either
+    const held = h.sql<{ attempt_id: string; revision: number; binding_epoch: number }>("SELECT attempt_id,revision,binding_epoch FROM send_attempts WHERE send_id=?", body.sendId)[0]!;
+    const viaActions = await h.api("POST", `/api/groups/${room.id}/send-actions`, { contract: 1, kind: "resend", actionId: "fallback-twice-3", threadId: room.threadId,
+      sendId: body.sendId, attemptId: held.attempt_id, receiptRevision: held.revision, bindingEpoch: held.binding_epoch, replacementSendId: "r-fallback-twice-3", restoreGen: token, confirmDuplicate: false });
+    const waiting = h.sql("SELECT send_id FROM owner_sends WHERE thread_id=? AND status='queued' AND send_id LIKE 'r-fallback-twice-%'", room.threadId);
+    expect({
+      statuses: [first.status, second.status, retry.status], queued: [first.body.queued, second.body.queued, retry.body.queued],
+      oneSend: new Set([first.body.queueId, second.body.queueId, retry.body.queueId]).size, waiting: waiting.length,
+      viaActions: [viaActions.status, viaActions.body.code],
+    }, JSON.stringify(waiting)).toEqual({ statuses: [202, 202, 202], queued: [true, true, true], oneSend: 1, waiting: 1, viaActions: [409, "stale_action"] });
+    // MAIN RULING 1115-PMSENDS-R2 item 2: the refused original is still kept beside its one replacement
+    expect(h.chip(body.sendId)).toMatchObject({ status: "refused", restore_held: 1 });
   }, 120000);
 });
 

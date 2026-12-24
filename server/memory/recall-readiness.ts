@@ -86,7 +86,7 @@ export class RecallReadiness {
   }
   async access<T>(read: () => T, signal: AbortSignal, wait: RecallWait = this.wait, options: RecallAccessOptions = {}): Promise<T> {
     signal.throwIfAborted();
-    if (options.rebuild) return this.rebuildAccess(read, signal, options.publications ?? (() => () => {}));
+    if (options.rebuild) return this.rebuildAccess(read, signal, options.publications ?? (() => () => {}), options.owner);
     const empty = noPins();
     if (!empty) wait.waitMs = 2000;
     else wait.waitMs ??= 300;
@@ -97,7 +97,7 @@ export class RecallReadiness {
       signal.throwIfAborted();
       try { return read(); }
       catch (error) {
-        const failure = recallPreparationFailure(error);
+        const failure = recallPreparationFailure(error, options.owner);
         if (!(failure instanceof RecallPreparationPending)) throw error;
         this.capacity = failure instanceof RecallCapacityPending;
         // q1023-upcatch (MAIN-RULING local-memory-budget): the view waits only on the build pace, so waiting the probes out would delay the
@@ -123,7 +123,7 @@ export class RecallReadiness {
     throw new MemoryPinProjectionPending();
   }
   /** A publication only wakes the wait. Authority is a fresh read for this database generation. */
-  private async rebuildAccess<T>(read: () => T, signal: AbortSignal, publications: RecallPublications): Promise<T> {
+  private async rebuildAccess<T>(read: () => T, signal: AbortSignal, publications: RecallPublications, owner?: boolean): Promise<T> {
     const generation = databaseGeneration(), startedAt = performance.now(), deadline = startedAt + REBUILD_VIEW_WAIT_MS;
     let wake: (() => void) | undefined;
     const unsubscribe = publications(event => { if (event.databaseGeneration === generation) wake?.(); });
@@ -132,7 +132,7 @@ export class RecallReadiness {
         signal.throwIfAborted();
         try { return read(); }
         catch (error) {
-          const failure = recallPreparationFailure(error);
+          const failure = recallPreparationFailure(error, owner);
           if (!(failure instanceof RecallPreparationPending)) throw error;
           // q1023-upcatch (MAIN-RULING local-memory-budget): a rebuild that waits only on the build pace ends now, as it would at the deadline
           if (failure instanceof RecallPacePending) throw new RecallViewNotReady(Math.round(performance.now() - startedAt));
@@ -169,6 +169,16 @@ export interface RecallPrepared {
   /** SABLE-IDENTITY-1020: the system a memory-free request must carry, exactly: the bot's instructions with every stored-memory layer
    * left out. Absent (a room member's): the empty system, as before. */
   readonly memoryFreeSystem?: string;
+}
+/** q1024-memsearch J: what the dispatch log line says recall did. A turn whose bundle was built (RecallMode "full") but whose recall was
+ * cut (a limit, an unavailable source) is "partial" (some records attached) or "empty" (none), with the bundle's own reason code, so a
+ * turn whose recall answered nothing is never logged recall=full. Codes and counts only, never memory text. */
+export function recallLogLabel(recall: RecallMode | undefined, bundle?: { degradedReason?: string; recallPartial?: true; recordVersions: readonly unknown[] }): string {
+  // H131: 'withheld' is the memory-free rebuild after the send fence refused (selective drop, last resort), never an ordinary turn; the log
+  // names what happened, so the line is not read as memory kept from the owner.
+  if (recall === 'withheld') return 'rebuilt-no-memory';
+  if (recall !== 'full' || !bundle || (!bundle.degradedReason && !bundle.recallPartial)) return String(recall);
+  return `${bundle.recordVersions.length ? 'partial' : 'empty'} reason=${bundle.degradedReason ?? 'MEMORY_RECALL_PARTIAL'}`;
 }
 export function assertRecallDispatch(input: { recall?: RecallMode; recallPrepared?: RecallPrepared; system?: string; integrations?: object; transcript?: readonly unknown[]; prompt?: { readonly parts: readonly { readonly text: string }[] } }): void {
   const prepared = input.recallPrepared;

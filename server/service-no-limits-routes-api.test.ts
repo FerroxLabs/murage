@@ -32,7 +32,7 @@ const {registerHooks}=await import('node:module');
 registerHooks({load(url,context,next){
  if(url.endsWith('/server/index.ts')){
   let source=fs.readFileSync(new URL(url),'utf8');
-  const admission='function makeDecisionProvenance(botId: string, threadId: string, generation: string, initiator: Initiator, ownerAudience: boolean): TurnProvenance {';
+  const admission='function makeDecisionProvenance(botId: string, threadId: string, generation: string, initiator: Initiator, ownerAudience: boolean, principal = threadHumanPrincipal(threadId)): TurnProvenance {';
   const own='function ownPermissionFacts(botId: string, threadId: string, generation: string) {';
   if(!source.includes(admission)||!source.includes(own))throw Error('content-origin fixture anchor moved');
   source=source.replace(admission,admission+"if(store.bot(botId)?.name==='H5 content recovery'){initiator={k:'other-human'};ownerAudience=false;}");
@@ -97,12 +97,12 @@ it('S1 a No limits routine proposes another routine with no card',async()=>{
   expect((await messages(t.threadId)).filter(m=>m.card?.routineRequest)).toHaveLength(0);
  }finally{await api('POST',`/api/bots/${t.bot.id}/interrupt`,{threadId:t.threadId});}
 },60000);
-it('S2 a No limits webhook requests browser setup with a notice and no hold',async()=>{
+// S2 FLIPPED by W3 (DESIGN-JOURNEY-1024 section 6): no bot raises browser setup, at No limits either; was 201 + a notice.
+it('S2 a No limits webhook cannot request browser setup: the retired route answers 410 and holds nothing',async()=>{
  const t=await webhookTurn('S2 service browser');
  try{
   const result=await api('POST','/api/internal/request-browser-connection',{reason:'Fixture browser'},t.auth);
-  expect(result.status,JSON.stringify(result.body)).toBe(201);
-  expect(result.body.pending).toBe(false);
+  expect(result.status,JSON.stringify(result.body)).toBe(410);
   expect((await messages(t.threadId)).filter(m=>m.card?.browserSetup)).toHaveLength(0);
  }finally{await api('POST',`/api/bots/${t.bot.id}/interrupt`,{threadId:t.threadId});}
 },60000);

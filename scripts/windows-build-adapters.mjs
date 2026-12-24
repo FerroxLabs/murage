@@ -28,7 +28,7 @@ export async function windowsBuildAdapters(launch, plan, producers, receipts, gr
     || [resourceWorker, helperWorker].some(file => !launch.files.some(row => row.path === file))) fail();
   const binding = name => { const row=data.bindings.find(row=>row.path===name);if(!row)fail();return row; };
   const outputFor = component => { const rows=outputs.filter(row=>row.component===component);if(rows.length!==1)fail();return rows[0]; };
-  const retained = new Map(),transientImages=new Map(), directory = path.join(launch.driverSettings.environment.MURAGE_WINDOWS_BUILD_RECEIPTS, "retained");
+  const retained = new Map(),transientImages=new Map(),preparedElevate=new Set(), directory = path.join(launch.driverSettings.environment.MURAGE_WINDOWS_BUILD_RECEIPTS, "retained");
   await mkdir(directory);
   const resourceTree=launch.signingAuthority?.trees?.find(row=>row.component==="nsis-resources");
   if(launch.signingAuthority?.enrolled===true && !data.nsisResources)fail();
@@ -63,15 +63,21 @@ export async function windowsBuildAdapters(launch, plan, producers, receipts, gr
     async prepareAppResources(context,state){
       for(const target of context.targets??[]){
         if(target.name!=="nsis"||!target.packager.info.framework.isCopyElevateHelper||target.options.packElevateHelper===false&&target.options.perMachine!==true)continue;
-        const helper=target.packageHelper.elevateHelper;
-        if(helper.copied.has(context.appOutDir))fail();
+        // electron-builder 26.18.0: after archiving appOutDir, NsisTarget.buildAppPackage calls elevateHelper.addToArchive,
+        // which stages, signIf-signs and 7za-appends the builder's own elevate.exe and queues a win-unpacked copy. The
+        // enrolled copy placed here is archived with appOutDir, so that path is skipped for prepared appOutDirs only.
+        const helper=target.packageHelper.elevateHelper,addToArchive=helper?.addToArchive;
+        if(typeof addToArchive!=="function"||!(helper.stagedUnpackedCopies instanceof Set)
+          ||preparedElevate.has(context.appOutDir)||helper.stagedUnpackedCopies.has(context.appOutDir))fail();
         const file=await builderLibrary("./out/toolsets/windows.js").getNsisElevatePath(target.packager.config.toolsets?.nsis,target.options.customNsisBinary);
         const source=state.sources.find(row=>row.path==="resources/elevate.exe");
         if(!source||source.kind!=="upstream"||!launch.files.some(row=>row.path===file&&row.sha256===source.sourceSha256)
           ||peSha256((await readWindowsPeSnapshot(file)).bytes)!==source.sourceSha256)fail();
         await copyFile(file,path.join(context.appOutDir,"resources/elevate.exe"),constants.COPYFILE_EXCL);
         // afterPack's common policy signs this copy before the app freeze.
-        helper.copied.set(context.appOutDir,Promise.resolve());
+        preparedElevate.add(context.appOutDir);
+        if(!Object.hasOwn(helper,"addToArchive"))helper.addToArchive=function(archiveFile,target,format,options,appOutDir){
+          return preparedElevate.has(appOutDir)?Promise.resolve():addToArchive.call(this,archiveFile,target,format,options,appOutDir);};
       }
     },
     async prepareTransientResources(){

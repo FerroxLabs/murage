@@ -15,7 +15,10 @@ async function release(path:string, site:string, changed=true, explicit=false, l
  const before=readFileSync(protectedReferent(),'utf8'),f=fixture(level);
  try{
   const input={path,content:'fake-only',...(explicit?{cwd:other}:{})},cwdFields=emittedCwd(site,root);
-  const h=f.open('cwd',input,{tool:'write_file',toolCall:{name:'write_file',input},...cwdFields});
+  const extra={tool:'write_file',toolCall:{name:'write_file',input},...cwdFields},h=f.open('cwd',input,extra);
+  // The operation the decision binds resolves the path against the site's emitted cwd (explicit input cwd wins), never the fixture's default executionCwd.
+  const op=extractInspectedOperation({tool:'write_file',input,event:f.event('cwd',input,extra)} as any);
+  expect(op.kind!=='incomplete'&&op.exactOperation.cwd).toBe(explicit?other:root);
   expect(d.decide(h,baseRun)).toEqual({kind:'run'});
   if(changed){const {unlinkSync}=await import('node:fs');unlinkSync(target);symlinkSync(protectedReferent(),target);}
   let writes=0;
@@ -37,7 +40,8 @@ it.each(['./out/notes','out/../out/notes'])('CWD-2 normalized relative MCP path 
 it('CWD-3 explicit input cwd wins over executionCwd',()=>release('out/notes','openai-chat.ts#1',true,true));
 it('CWD-4 Antigravity native write emit seam carries process cwd',()=>release('out/notes','antigravity.ts#1'));
 it('CWD-5 Muse args branch emit seam carries process cwd',()=>release('out/notes','muse-code.ts#1'));
-for(const site of ['acp/core.ts#3','claude.ts#3','codex.ts#1','codex.ts#2'])it(`CWD-6 undefined execEnv fallback ${site}`,()=>release('out/notes',site));
+// claude.ts#2: the Claude sign-in question (old #1) was removed (trustquiet F13), so the tool permission site is the second request.opened literal.
+for(const site of ['acp/core.ts#3','claude.ts#2','codex.ts#1','codex.ts#2'])it(`CWD-6 undefined execEnv fallback ${site}`,()=>release('out/notes',site));
 it('CWD-7 Full access bypasses changed cwd evidence',()=>release('out/notes','openai-chat.ts#1',true,false,'full'));
 it('CWD-7 Full access reader and disk sentinels are never evaluated',async()=>{
  const {releaseGuard,installReleaseContextReader}=await import('./release-guard.ts');

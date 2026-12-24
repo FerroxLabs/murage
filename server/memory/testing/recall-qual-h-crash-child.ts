@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-qual-h. Consumer owner: MAIN (publication crash qualification).
 import { writeFileSync } from 'node:fs';
-import { database, transaction } from '../../database.ts';
+import { database, holdWritersForIndexBuild, transaction } from '../../database.ts';
 import { InternalCapabilities } from '../../internal-capabilities.ts';
 import { Store } from '../../store.ts';
-import { ioBudget } from '../../io-budget.ts';
 import { captureSource } from '../capture.ts';
 import { captureWork } from '../chunks.ts';
 import { claimMemoryJob, publishMemoryWork } from '../jobs.ts';
@@ -18,12 +17,12 @@ registry.bindProviderTurn('thread', generation, 'turn');
 const token = registry.mint({ botId: 'bot', threadId: 'thread', generation, kind: 'memory', depth: 0, skillAuthoring: false });
 let jobId: string | undefined;
 let threadId = 'thread';
-function crash() {
+function crash(outcome?: 'complete' | 'pending') {
   const terminal = cut === 'before-terminal-commit' ? {
     sources: db.prepare("SELECT count(*) AS n FROM memory_sources WHERE thread_id=? AND kind='text'").get(threadId)!.n,
     marked: db.prepare("SELECT json_extract(json,'$.turnTerminal') AS terminal FROM messages WHERE thread_id=? AND role='bot' AND kind='text'").get(threadId)?.terminal,
   } : undefined;
-  writeFileSync(reached, JSON.stringify({ cut, token, jobId, threadId, terminal }));
+  writeFileSync(reached, JSON.stringify({ cut, token, jobId, threadId, terminal, outcome }));
   process.kill(process.pid, 'SIGKILL');
   throw Error('fixture kill did not end process');
 }
@@ -47,9 +46,9 @@ transaction(() => {
 });
 if (cut === 'source-committed') crash();
 if (cut === 'refused-before-notice') {
-  ioBudget.setIsIdle(() => true);
-  if (materializeTerminalMemory(registry, registry.resolve(`Bearer ${token}`)!, 'terminal') !== 'pending') throw Error('fixture refusal did not remain pending');
-  crash();
+  // 918340aea0 removed the idle write refusal. An index build still holds terminal writers.
+  holdWritersForIndexBuild(true);
+  crash(materializeTerminalMemory(registry, registry.resolve(`Bearer ${token}`)!, 'terminal'));
 }
 const work = claimMemoryJob(generation);
 if (!work) throw Error('fixture exact source was not claimable');

@@ -5,12 +5,12 @@ import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from "no
 import { join } from "node:path";
 import { z } from "zod";
 import { cancelCoalesced, syncParentDirectory, writeFileAtomic } from "./atomic.ts";
+import { BOT_CREATE_JOURNAL_NAME } from "./data-dir-inventory.ts";
 import { database, transaction } from "./database.ts";
 import { RoutineRunsJournal } from "./routine-runs-journal.ts";
 import { afterCommit, onRollback } from "./tx-scope.ts";
 
 const files = ["bots.json", "groups.json"] as const;
-const journalName = /^\.bot-create-([a-f0-9-]{36})\.json$/;
 const temporaryName = /^(?:bots\.json|groups\.json|\.bot-create-[a-f0-9-]{36}\.json)\.[0-9]+\.[a-f0-9-]{36}\.tmp$/;
 const bytes = z.string().refine(s => Buffer.from(s, "base64").toString("base64") === s);
 const schema = z.object({ version: z.literal(1), id: z.uuid(), order: z.number().int().nonnegative(),
@@ -83,7 +83,7 @@ export function assertBotCreateRecovered(root: string): void {
 export function recoverBotCreates(root: string): void {
   if (!existsSync(root)) return;
   const names = readdirSync(root);
-  const journals = names.filter(name => journalName.test(name)).map(name => {
+  const journals = names.filter(name => BOT_CREATE_JOURNAL_NAME.test(name)).map(name => {
     const path = join(root, name);
     if (!lstatSync(path).isFile()) throw new Error("INVALID_BOT_CREATE_JOURNAL");
     const journal = schema.parse(JSON.parse(readFileSync(path, "utf8")));

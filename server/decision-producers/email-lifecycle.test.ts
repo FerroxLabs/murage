@@ -11,6 +11,7 @@ import {EmailStore,type SendRow} from '../email/email-store.ts';
 import {EmailSendService} from '../email/send-service.ts';
 import {EmailCards} from '../email/cards.ts';
 const claim={} as any;
+const authority={claim,proof:{source:'fixture'}};
 let db:DatabaseSync,store:EmailStore,send:EmailSendService,cards:EmailCards;
 let scenario:'run'|'base'|'deny', calls:Map<any,any>,records:Map<string,any>;
 const client:any={send:vi.fn(),reply:vi.fn(),getApproval:vi.fn(),approve:vi.fn(),withdrawHeld:vi.fn(),retryHeld:vi.fn(),listApprovals:vi.fn(),listMessages:vi.fn()};
@@ -32,15 +33,41 @@ beforeEach(()=>{
  core.readApproval.mockImplementation(id=>records.get(id));
  core.presentApproval.mockResolvedValue(undefined);
  client.send.mockResolvedValue({kind:'ok',body:{status:'sent',message_id:'message'}});
- send=new EmailSendService({store,client,installId:'fixture',authorityFor:()=>({claim,proof:{source:'fixture'}})});
+ send=new EmailSendService({botLevel:()=>'auto' /* H34: a bot at Automatic */,store,client,installId:'fixture',ownerRefFor:()=>'owner-fixture' /* runtime.ts:217 passes the proven owner ref (a634227793) */,authorityFor:()=>authority,coldAuthority:(_bot,_thread,_send,run)=>run(authority)});
  cards=new EmailCards({store,send,host,addTrusted:async()=>({ok:true})});
 });
-afterEach(()=>db.close());
-it('P22/P23 owner No limits bypasses forced outside hold and preserves payload/idempotency',async()=>{
- const result=await submit(true);expect(result).toMatchObject({row:{state:'sent',ownerSent:false}});
+// The email queue is one per process since c33d9c2544 (narrow-denials.ts serviceQueue): removing email.json no longer empties it,
+// so the last test's open items are cancelled through the queue (core cancel, never an owner answer) while its store is still open.
+afterEach(async()=>{
+ try {
+  for(const item of send.pendingApprovals())await send.approvalQueue().cancel(item,'cancelled');
+  expect(send.pendingApprovals()).toHaveLength(0);
+ } finally {
+  db.close();
+ }
+});
+it('P22/P23 owner No limits sends an unheld draft with its payload and durable send identity',async()=>{
+ const result=await submit();expect(result).toMatchObject({row:{state:'sent',ownerSent:false}});
+ if(result.status!=='accepted')throw new Error('fixture send was rejected');
  expect(core.presentApproval).not.toHaveBeenCalled();expect(client.send).toHaveBeenCalledTimes(1);
- expect(client.send.mock.calls[0][2]).toMatchObject({text:draft.text,subject:draft.subject,to:draft.to});
+ expect(client.send.mock.calls[0][2]).toMatchObject({text:draft.text,subject:draft.subject,to:draft.to,client_reference:result.row.sendId});
+ expect(client.send.mock.calls[0][3]).toBe(`murage-email:fixture:${result.row.sendId}:1`);
  expect(store.trustedEntries('bot')).toHaveLength(1);
+});
+it('H53d a forced hold stays prepared without sending or earning a receipt under No limits',async()=>{
+ // MAIN-RULING :35431 and DESIGN-H53C-ATTACH-1026 2.2 preserve the hold when decision core skips the base verdict.
+ const result=await submit(true);
+ expect(result).toMatchObject({row:{state:'prepared',why:'waiting_ask',dueAt:expect.any(Number),receipt:null,ownerSent:false}});
+ expect(client.send).not.toHaveBeenCalled();
+ expect(core.presentApproval).not.toHaveBeenCalled();
+ expect(store.trustedEntries('bot')).toHaveLength(1);
+ if(result.status!=='accepted')throw new Error('fixture send was rejected');
+ const {sendId,payloadHash}=result.row;
+ scenario='base';
+ await send.recover();
+ expect(store.sendsInStates(['prepared','awaiting_owner'])).toMatchObject([{sendId,payloadHash,state:'awaiting_owner',receipt:null,ownerSent:false}]);
+ expect(core.presentApproval).toHaveBeenCalledTimes(1);
+ expect(client.send).not.toHaveBeenCalled();
 });
 it('P24 exact upstream hold is approved once on owner RUN without earning trust',async()=>{
  store.removeTrusted('bot',draft.to[0]);
@@ -50,7 +77,7 @@ it('P24 exact upstream hold is approved once on owner RUN without earning trust'
  client.send.mockImplementation(async(_b:any,_i:any,p:any)=>{client.getApproval.mockResolvedValue({kind:'ok',body:{held:[{id:'hold',state:'held',client_reference:p.client_reference,to:draft.to,cc:[],subject:draft.subject,text:draft.text,attachments:[]}]}});return {kind:'held',body:{held_id:'hold',approval:{id:'upstream'}}};});
  client.approve.mockResolvedValue({kind:'ok',body:{sends:[{held_id:'hold',status:'sent',message_id:'message'}]}});
  expect(await submit()).toMatchObject({row:{state:'sent',ownerSent:false}});
- expect(client.approve).toHaveBeenCalledWith('upstream',['hold']);expect(core.presentApproval).not.toHaveBeenCalled();expect(store.trustedEntries('bot')).toHaveLength(0);
+ expect(client.approve).toHaveBeenCalledWith('upstream',['hold'],'owner-fixture',expect.any(Function));expect(core.presentApproval).not.toHaveBeenCalled();expect(store.trustedEntries('bot')).toHaveLength(0);
 });
 it('P24 BASE auto send held upstream registers one usable card; repeated sync stays one',async()=>{
  scenario='base';client.send.mockResolvedValue({kind:'held',body:{held_id:'hold',approval:{id:'upstream'}}});

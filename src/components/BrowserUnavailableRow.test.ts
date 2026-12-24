@@ -2,8 +2,11 @@
 // line with the reason, never a card or an action.
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+// The row's action button reads the store (BrowserRecoveryAction); a static render has no provider.
+vi.mock("@/state/store", async importOriginal => ({ ...await importOriginal<typeof import("@/state/store")>(), useStore: () => ({ state: { bots: [] }, dispatch: () => {} }) }));
 import { BrowserUnavailableRow } from "./BrowserUnavailableRow";
+import { codedBrowserReason } from "../../shared/browser-choice-eligibility";
 import { timelineEvents } from "@/lib/taskTimeline";
 import { BROWSER_EXTENSION_PAUSED_REASON, BROWSER_CHECK_FAILED_REASON, BROWSER_CHECKING_REASON, browserUnavailableActivityName, USER_CHROME_UNREACHABLE_REASON } from "../../shared/browser-unavailable";
 
@@ -55,4 +58,11 @@ it("SABLE-LIVE: a paused browser names the bot and the Resume step, with no deta
   expect(markup).toContain("Sable paused your browser. Open Murage for Chrome and press Resume, then ask again.");
   expect(markup).not.toContain("couldn");
   expect(markup).not.toContain("<details");
+});
+
+// LEDGER B14 (MAIN-NOTE 2026-12-09T18:12:19Z): the waiting card's engine text ('Run agent-browser tab new <url>') never reaches the owner.
+it("UI-W25 a coded browser card (Chrome waiting for Allow) shows its plain sentence and action, never the engine text under Details", () => {
+  const markup = renderToStaticMarkup(createElement(BrowserUnavailableRow, { reason: codedBrowserReason("allow_not_given", "tab_gone: Run agent-browser tab new https://example.test", 0), botName: "Sable" }));
+  expect(markup, "setup: the waiting card rendered").toContain("Chrome is waiting for your permission");
+  expect(markup).not.toMatch(/agent-browser|<details/);
 });

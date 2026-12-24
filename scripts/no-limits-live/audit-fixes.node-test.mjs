@@ -16,3 +16,11 @@ test('blocking host egress step provisions its exact pinned image before qualifi
  assert.ok(readFileSync('scripts/no-limits-live/egress/provision.sh','utf8').includes(pinned));
  assert.match(readFileSync('scripts/no-limits-live/egress/provision.sh','utf8'),/Docker is required for the No limits egress self-test/);
 });
+test('the Windows quality job builds both native helpers before the gate boots a server',()=>{
+ // Without the engine-exclusion addon every engine turn is refused, and without the ACL helper private browser and Claude files fail closed.
+ const workflow=readFileSync('.github/workflows/ci.yml','utf8');
+ const gate=workflow.indexOf('- run: pnpm test:electron'),start=workflow.lastIndexOf('\n  quality:',gate),steps=workflow.slice(start,gate);
+ assert.ok(start>=0&&gate>start,'the quality job must run the Electron gate');
+ assert.match(steps,/- uses: \.\/\.github\/actions\/windows-engine-exclusion\n        if: matrix\.os == 'windows-latest'\n/);
+ assert.match(steps,/if: matrix\.os == 'windows-latest'\n        shell: bash\n        run: pnpm build:browser-extension-windows\n/);
+});

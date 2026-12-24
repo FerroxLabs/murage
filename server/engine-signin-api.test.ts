@@ -26,7 +26,7 @@ writeFileSync(cliFile, `
 const fs = require('node:fs');
 const command = process.argv.slice(2).join(' ');
 if (command === '--version') {
-  process.stdout.write('codex-cli 0.166.0\\n');
+  process.stdout.write('codex-cli 0.169.1\\n');
   process.exit(0);
 }
 if (command === 'login status' && fs.existsSync(${JSON.stringify(configuredKey)})) {

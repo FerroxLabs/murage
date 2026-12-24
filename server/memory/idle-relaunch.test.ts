@@ -8,7 +8,7 @@
 // 20:47:34Z idle-retry ruling, quoted at its rows below.)
 // Every row enters through MemoryWorkerController.start() and its own timers, on the real job store, the real instrumented connection
 // and the real ledger (native meter built below). Only the helper process is scripted: it speaks the helper's protocol (boot grant
-// settle, an index-open grant request it waits on, capture results). The server stays idle unless a row says the owner returned.
+// settle, an index-open charge it waits on, capture results). The server stays idle unless a row says the owner returned.
 import { EventEmitter } from "node:events";
 import { execFileSync, fork } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
@@ -21,10 +21,12 @@ import { IO_BUDGET_IDLE_BYTES_PER_MINUTE, ioBudget } from "../io-budget.ts";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { ioMeterTotal, resetIoMeterForTest } from "../io-meter.ts";
 import { appendMessage } from "../message-db.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { captureWork } from "./chunks.ts";
+import { hasPendingProjection } from "./projection.ts";
 import { setMemoryMode } from "./repository.ts";
+import type { MemoryWork } from "./worker-protocol.ts";
 import { MEMORY_IDLE_BOOT_BYTES, MEMORY_IDLE_DRAIN_EXIT_MS, MEMORY_IDLE_SWEEP_MS, MEMORY_WORKER_INIT_MS, MemoryWorkerController } from "./worker-controller.ts";
 import { resetProcessLeaseOwnersForTests } from "./jobs.ts";
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), fork: vi.fn() }));
@@ -35,7 +37,8 @@ let at = 0;
 const controllers: MemoryWorkerController[] = [];
 const realRead = Reflect.get(ioBudget, "read") as () => unknown;
 const realAdmissionRead = Reflect.get(ioBudget, "admissionRead") as () => unknown;
-type Work = { id: string; leaseGeneration: number; totalBytes: number; text: string };
+const realNow = Date.now.bind(Date);
+type Work = MemoryWork;
 type Boot = { id: string; bytes: number };
 /** The scripted helper. Its start follows the real helper's order: it settles the boot grant, asks one grant for its index open and
  * is initialised only when that grant is given. Each capture it is sent is held until the row answers it. */
@@ -49,22 +52,32 @@ const leaveFinal = (controller: MemoryWorkerController, helper: Helper) => {
 class Helper extends EventEmitter {
   works: Work[] = []; startedAt = Date.now(); sent: Array<{ type?: string }> = []; refusedGrants = 0; connected = true; stderr = null; generation: string | null = null;
   constructor(readonly boot: Boot | null) { super(); }
-  send = vi.fn((message: { type?: string; id?: string; ticket?: { id: string } | null }) => {
+  send = vi.fn((message: { type?: string; id?: string; ticket?: { id: string } | null; requestId?: string; records?: Array<{ id: string; version: number; deleted: boolean }> }) => {
     this.sent.push(message);
     if (message.type === "init") setTimeout(() => {
       if (this.boot) this.emit("message", { type: "bg-grant-settle", id: this.boot.id, used: 16_384 });
-      this.emit("message", { type: "index-opening" }); if (!holdOpen) this.emit("message", { type: "bg-grant-request", ...openAsk });
+      this.emit("message", { type: "index-opening" }); if (!holdOpen) this.askOpen();
+    }, 0);
+    else if (message.type === "charge-ack") setTimeout(() => {
+      if ((message as { granted?: unknown }).granted !== true) { this.refusedGrants++; return; }
+      this.emit("message", { type: "initialised" });
     }, 0);
     else if (message.type === "bg-grant") setTimeout(() => {
       if (!message.ticket) { this.refusedGrants++; return; }
       this.emit("message", { type: "bg-grant-settle", id: message.ticket.id, used: 4096 }); this.emit("message", { type: "initialised" });
     }, 0);
+    else if (message.type === "index") setImmediate(() => {
+      if (this.connected) this.emit("message", { type: "index-result", requestId: message.requestId, records: message.records, embeddingStatus: "unavailable" });
+    });
     else if (typeof message.id === "string" && "leaseGeneration" in message) this.works.push(message as unknown as Work);
     return true;
   });
+  /** The index open's charge, as the real helper asks it (worker.ts sendCharge, opening: true; MAIN-RULING 2026-12-09T08:01:43Z (1),
+   * board :19285, deleted the grant handshake the open used to wait on). */
+  askOpen() { this.emit("message", { type: "charge", opening: true, bytes: Number((openAsk ?? SMALL_OPEN_ASK).ceiling), fileId: "fixture-index", attempt: ++this.openAttempts, helperRunId: "fixture-run" }); }
+  openAttempts = 0;
   answer(work: Work) {
-    this.emit("message", { type: "result", result: { id: work.id, leaseGeneration: work.leaseGeneration, status: "complete", nextCursor: work.totalBytes,
-      chunks: [{ text: work.text, startByte: 0, endByte: Buffer.byteLength(work.text) }] } });
+    this.emit("message", { type: "result", result: captureWork(work) });
   }
   kill() { this.crash(0); return true; } disconnect() { this.crash(0); }
   crash(code: number) { if (!this.connected) return; this.connected = false; this.emit("exit", code, null); }
@@ -73,7 +86,8 @@ const helpers: Helper[] = [];
 /** What the scripted helper asks for its index open. The default is a small fixed grant; REAL_OPEN_ASK is the real helper's ask on a
  * new index (an adaptive grant of 11,517,952 bytes, measured with the real helper: no idle minute admits it). */
 const SMALL_OPEN_ASK = { ceiling: 8192, purpose: "bg" }, REAL_OPEN_ASK = { ceiling: 11_517_952, purpose: "bg", replan: true };
-let openAsk: Record<string, unknown> = SMALL_OPEN_ASK; /** true: the helper has not reached its index open yet (it asks no step until the row sends the ask) */ let holdOpen = false;
+let openAsk: Record<string, unknown> | null = null; // Only the historical rows retain the pre-1.0.25 grant handshake.
+let holdOpen = false;
 beforeAll(() => {
   const binary = join(root, "meter.node");
   execFileSync("cc", ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "-DNAPI_VERSION=9", "-I", resolve(dirname(process.execPath), "../include/node"), "native/engine-exclusion/exclusion.c", "native/engine-exclusion/meter.c", "-o", binary], { stdio: "pipe" });
@@ -81,11 +95,11 @@ beforeAll(() => {
 });
 beforeEach(async () => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   // the ledger's clock is the fixture's: 10 s into minute 0, clear of the minute's closing guard
   at = 10_000; const read = () => ({ at, fsWriteBlocks: 0, cpuMicros: 0 });
   Reflect.set(ioBudget, "read", read); Reflect.set(ioBudget, "admissionRead", read); ioBudget.resetAdmissionForFixture(); ioBudget.setIsIdle(() => false);
-  helpers.length = 0; openAsk = SMALL_OPEN_ASK; holdOpen = false;
+  helpers.length = 0; openAsk = null; holdOpen = false;
   vi.mocked(fork).mockReset().mockImplementation((...args: unknown[]) => {
     const raw = (args[2] as { env?: Record<string, string> } | undefined)?.env?.MURAGE_BG_BOOT;
     const helper = new Helper(raw ? JSON.parse(raw) as Boot : null); helpers.push(helper);
@@ -93,7 +107,16 @@ beforeEach(async () => {
     setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>;
   });
 });
-afterEach(async () => { for (const c of controllers.splice(0)) await c.stop(); closeDatabase(); Reflect.set(ioBudget, "read", realRead); Reflect.set(ioBudget, "admissionRead", realAdmissionRead); ioBudget.setIsIdle(() => false); ioBudget.resetAdmissionForFixture(); });
+afterEach(async () => {
+  // A failed helper setup can leave its clock spy installed before it returns the restore callback.
+  vi.restoreAllMocks();
+  for (const c of controllers.splice(0)) await c.stop();
+  closeDatabase();
+  Reflect.set(ioBudget, "read", realRead);
+  Reflect.set(ioBudget, "admissionRead", realAdmissionRead);
+  ioBudget.setIsIdle(() => false);
+  ioBudget.resetAdmissionForFixture();
+});
 afterAll(() => { if (prior === undefined) delete process.env.MURAGE_ENGINE_EXCLUSION_PATH; else process.env.MURAGE_ENGINE_EXCLUSION_PATH = prior; forgetExclusionAddon(); resetIoMeterForTest(); rmSync(root, { recursive: true, force: true }); });
 
 const start = () => { const c = new MemoryWorkerController({ startHoldMs: 0 }); controllers.push(c); c.start(); return c; };
@@ -114,6 +137,11 @@ async function drain(ids: string[], from = 0) {
     for (const h of helpers.slice(from)) for (const w of h.works) if (!answered.has(w)) { answered.add(w); h.answer(w); }
     expect(jobs().filter(j => ids.includes(j.id)).map(j => j.status), JSON.stringify({ jobs: jobs(), helpers: helpers.length, refused: helpers.map(h => h.refusedGrants), admission: ioBudget.admissionState() })).toEqual(ids.map(() => "complete"));
   }, { timeout: 15_000, interval: 25 });
+}
+async function waitForDrainedIndex(controller: MemoryWorkerController) {
+  await vi.waitFor(() => expect({
+    work: Reflect.get(controller, "work"), indexing: Reflect.get(controller, "indexing"), pending: hasPendingProjection(database()),
+  }).toEqual({ work: null, indexing: false, pending: false }), { timeout: 8_000, interval: 25 });
 }
 // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; MAIN-RULING 2026-11-25T06:57:58Z): the rows marked it.skip
 // below pinned the helper START on an idle minute and the drain/end life of a helper the idle rule started. Idle now starts no helper
@@ -140,7 +168,7 @@ it.skip("idle relaunch: captures owed at an idle start land with no owner turn, 
 
 // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 06:57:58Z): was "the relaunched IDLE server finishes the queue";
 // the relaunched server is idle and does nothing; the durability (none lost, none doubled) is asserted when the next active minute finishes it.
-it("idle relaunch: a restart in the middle of the drain loses no capture and doubles none; the relaunched server does nothing while idle and finishes the queue on the next active minute", async () => {
+it("idle relaunch: a restart in the middle of the drain loses no capture and doubles none; the relaunched server finishes the queue while idle", async () => {
   const ids = owe(3);
   // the first run drains with the owner present: one capture lands, the second is in the helper's hands when the server goes down
   const first = start();
@@ -157,15 +185,13 @@ it("idle relaunch: a restart in the middle of the drain loses no capture and dou
   const before = helpers.length;
   const relaunched = start();
   for (let k = 0; k < 6; k++) { relaunched.wake(); await settle(500); }
-  expect({ started: helpers.length - before, landed: jobs().slice(1).filter(j => j.status === "complete").length, reserved: ioBudget.admissionState().reserved }, "the relaunched server is idle: no helper start, the two owed captures wait, nothing reserved").toEqual({ started: 0, landed: 0, reserved: 0 });
-  // the next active minute: the ledger's clock and the wall clock (a capture the idle minute deferred is retried on it) both move one minute
-  const realNow = Date.now.bind(Date); const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
-  try {
-    ioBudget.setIsIdle(() => false); at += 60_000; relaunched.wake();
-    await drain(ids, before);
-  } finally { now.mockRestore(); }
-  expect(ioBudget.admissionIdle(), "finished on the active minute").toBe(false);
-  expect(helpers.length - before, "one helper start on the active minute").toBe(1);
+  // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", newer than MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; lane q1024-memcapture):
+  // was "the relaunched server is idle: no helper start, the two owed captures wait", landed on the next active minute; the owed
+  // captures now land while idle, by one helper start. The capture the stop left leased is deferred to the next minute (worker-controller
+  // stop(): a bounded wait), so the ledger and wall clocks move one minute, still idle
+  const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 60_000);
+  try { at += 60_000; relaunched.wake(); await drain(ids, before); } finally { now.mockRestore(); }
+  expect({ started: helpers.length - before, idle: ioBudget.admissionIdle() }, "the idle relaunch lands the two owed captures on the idle minute by one helper start (cause C)").toEqual({ started: 1, idle: true });
   expect(handed(before).slice().sort(), "the relaunch ran exactly the two captures still owed, each once").toEqual(ids.slice(1).sort());
   expect({ once, all: ids.map(evidence) }, "none lost, none doubled: every message has exactly one captured record").toEqual({ once: 1, all: [1, 1, 1] });
 }, 40_000);
@@ -210,7 +236,7 @@ it.skip("idle retry: a crash loop is bounded by the start backoff (30 s doubling
   owe(1);
   ioBudget.setIsIdle(() => true);
   // the fixture moves the wall clock and the ledger's clock together; every helper of this row dies before it is ready
-  const realNow = Date.now.bind(Date); let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
   const advance = (ms: number) => { skew += ms; at += ms; };
   vi.mocked(fork).mockImplementation(dying);
   const controller = start();
@@ -249,7 +275,7 @@ it.skip("idle retry: a crash loop is bounded by the start backoff (30 s doubling
 it.skip("idle retry: the owner returning inside the backoff ends the idle window. No retry runs while the owner's turn is held; the capture lands by the ordinary start", async () => {
   const ids = owe(1);
   ioBudget.setIsIdle(() => true);
-  const realNow = Date.now.bind(Date); let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
   vi.mocked(fork).mockImplementationOnce(dying);
   const controller = start();
   try {
@@ -310,11 +336,12 @@ it("idle relaunch: a capture the controller cannot claim (memory paused) neither
   const first = owe(1);
   const controller = start();
   await drain(first);
-  await vi.waitFor(() => expect(Reflect.get(controller, "ready")).toBe(true), { timeout: 8_000, interval: 25 });
+  await waitForDrainedHelper(controller);
   const helper = helpers[0]!;
-  // the owner pauses memory and leaves; one more message arrives: its job is queued, and nothing may claim it while memory is paused
-  setMemoryMode("paused"); ioBudget.setIsIdle(() => true);
+  // one more message is captured, then (before anything can claim its job) the owner pauses memory and leaves: nothing may claim it while
+  // memory is paused. GAPCHECK row 10: Paused captures nothing, so the job is queued in the same synchronous step, just before the pause.
   appendMessage("fixture-thread", { id: "fixture-message-paused", at: 9, role: "user", kind: "text", text: "Remember the paused fixture preference." });
+  setMemoryMode("paused"); ioBudget.setIsIdle(() => true);
   await settle(600);
   expect({ work: Reflect.get(controller, "work"), statuses: jobs().map(j => j.status), idle: ioBudget.admissionIdle() }, "fixture: idle, a job is queued and not claimed").toEqual({ work: null, statuses: ["complete", "pending"], idle: true });
   helper.emit("message", { type: "idle-exit-request" });
@@ -325,6 +352,98 @@ it("idle relaunch: a capture the controller cannot claim (memory paused) neither
   controller.warmForIntent();
   await settle(300);
   expect(helpers.length, "no idle start for a job that cannot be claimed").toBe(1);
+}, 40_000);
+
+async function waitForDrainedHelper(controller: MemoryWorkerController) {
+  await vi.waitFor(() => {
+    expect(Reflect.get(controller, "ready"), "fixture: the helper initialised").toBe(true);
+    expect(Reflect.get(controller, "work"), "fixture: the helper finished its capture").toBeNull();
+    expect(Reflect.get(controller, "indexing") || hasPendingProjection(database()), "fixture: the helper acknowledged its index batch").toBe(false);
+  }, { timeout: 8_000, interval: 25 });
+}
+
+// MAIN-RULING memint-5 H2 (2026-11-28, q1024-memsearch-fable): "the auto restart after an idle exit must never start the helper while
+// memory is PAUSED (paused means paused, privacy)". One row per restart path of the controller (a turn starting: holdForTurn, called
+// by the server at every turn start; the window taking focus or a draft's first key: warmForIntent), per mode that is not on, with
+// the owner away and with the owner back. The helper left on its planned idle exit first (asserted).
+const RESTARTS = { "a turn starting": (c: MemoryWorkerController) => c.holdForTurn(), "the window taking focus": (c: MemoryWorkerController) => { c.warmForIntent(); return () => {}; } } as const;
+const PAUSED_ROWS = (Object.keys(RESTARTS) as Array<keyof typeof RESTARTS>).flatMap(entry => (["paused", "off"] as const).flatMap(mode => ([true, false] as const).map(away => ({ entry, mode, away }))));
+/** A helper that started with the owner present and memory on, then left on its planned idle exit after memory went to `mode`. */
+async function leftOnIdleExit(mode: "paused" | "off" | "capture") {
+  const first = owe(1);
+  const controller = start();
+  await drain(first);
+  await waitForDrainedHelper(controller);
+  const helper = helpers[0]!;
+  if (mode !== "capture") setMemoryMode(mode);
+  ioBudget.setIsIdle(() => true);
+  await settle(300);
+  helper.emit("message", { type: "idle-exit-request" });
+  expect(helper.sent.filter(m => m.type === "idle-exit").length, "fixture: the helper was not let go on its idle exit").toBe(1);
+  leaveFinal(controller, helper);
+  await settle(100);
+  expect({ child: Reflect.get(controller, "child"), left: Reflect.get(controller, "idleExited"), helpers: helpers.length }, "fixture: the helper did not leave on a planned idle exit").toEqual({ child: null, left: true, helpers: 1 });
+  return controller;
+}
+it.each(PAUSED_ROWS)("W-PAUSED $entry, memory $mode, owner away $away: after the helper's idle exit no helper is started while memory is not on", async ({ entry, mode, away }) => {
+  const controller = await leftOnIdleExit(mode);
+  if (!away) ioBudget.setIsIdle(() => false);
+  const release = RESTARTS[entry](controller);
+  await settle(300);
+  release();
+  await settle(300);
+  expect(helpers.length, `a helper was started with memory ${mode}`).toBe(1);
+}, 40_000);
+it.each(Object.keys(RESTARTS) as Array<keyof typeof RESTARTS>)("W-PAUSED %s: a pause is not a stop for good: once the owner turns memory on again, the same path starts the helper", async entry => {
+  const controller = await leftOnIdleExit("paused");
+  ioBudget.setIsIdle(() => false);
+  RESTARTS[entry](controller)();
+  await settle(300);
+  expect(helpers.length, "fixture: a helper was started while paused").toBe(1);
+  setMemoryMode("active");
+  // (counted as the call returns: a later tick of an active controller would start one too, and that is not this path)
+  const release = RESTARTS[entry](controller), atOnce = helpers.length;
+  release();
+  expect(atOnce, "memory is on again and the owner is here: the path did not start the helper").toBe(2);
+}, 40_000);
+it.each(Object.keys(RESTARTS) as Array<keyof typeof RESTARTS>)("W-PAUSED %s: with memory still capturing, a helper that left on its idle exit comes back for the owner as before", async entry => {
+  const controller = await leftOnIdleExit("capture");
+  ioBudget.setIsIdle(() => false);
+  const release = RESTARTS[entry](controller), atOnce = helpers.length;
+  release();
+  expect(atOnce, "the path did not start the helper for the owner").toBe(2);
+}, 40_000);
+
+// ASTRA n4:9374 High (worker-controller.ts exit handler, "queries waiting"): a search admitted while memory was on can be left waiting
+// behind a helper that is already leaving on its idle exit. If the owner pauses memory before that helper is gone, its exit must not
+// start the next helper for the waiting search. Entry: MemoryWorkerController.search (server/memory/search.ts bridge.search, from the
+// agent search route routes.ts and the turn's recall bundle.ts), then the helper's real exit callback.
+async function searchWaitingBehindIdleExit(then: "paused" | "off" | "active") {
+  const first = owe(1);
+  const controller = start();
+  await drain(first);
+  await waitForDrainedHelper(controller);
+  const helper = helpers[0]!;
+  setMemoryMode("active"); ioBudget.setIsIdle(() => true);
+  await settle(300);
+  helper.emit("message", { type: "idle-exit-request" });
+  expect(helper.sent.filter(m => m.type === "idle-exit").length, "fixture: the helper was not let go on its idle exit").toBe(1);
+  // the search arrives with memory on, behind the helper that is leaving: it waits for the next helper, nothing is sent to this one
+  const outcome = controller.search({ query: "fixture", scopeIds: [], limit: 5 } as never, new AbortController().signal).then(() => "answered", error => String((error as Error).message));
+  expect({ waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size, sent: helper.sent.filter(m => m.type === "query" || m.type === "search").length }, "fixture: the search is not waiting behind the leaving helper").toEqual({ waiting: 1, sent: 0 });
+  if (then !== "active") setMemoryMode(then);
+  leaveFinal(controller, helper);
+  await settle(300);
+  return { controller, outcome };
+}
+it.each(["paused", "off"] as const)("W-PAUSED-SEARCH memory %s: a search left waiting by the helper's idle exit starts no helper once the owner has paused memory, and is answered as the helper having left", async mode => {
+  const { controller, outcome } = await searchWaitingBehindIdleExit(mode);
+  expect(helpers.length, `a helper was started for a waiting search with memory ${mode}`).toBe(1);
+  expect({ outcome: await Promise.race([outcome, settle(500).then(() => "still waiting")]), waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size }, "the waiting search was not answered").toEqual({ outcome: "MEMORY_WORKER_EXITED", waiting: 0 });
+}, 40_000);
+it("W-PAUSED-SEARCH memory still on: the waiting search starts the next helper as before and stays waiting for it", async () => {
+  const { controller } = await searchWaitingBehindIdleExit("active");
+  expect({ helpers: helpers.length, waiting: (Reflect.get(controller, "queries") as Map<string, unknown>).size }, "with memory on, the waiting search did not start the next helper").toEqual({ helpers: 2, waiting: 1 });
 }, 40_000);
 
 it.skip("idle relaunch: a capture that becomes owed after the drained helper left on its idle exit, in the same idle window, gets a start of its own and lands with no owner turn", async () => {
@@ -416,7 +535,7 @@ async function endedAndSilent() {
   openAsk = REAL_OPEN_ASK;
   const ids = owe(1);
   ioBudget.setIsIdle(() => true);
-  const realNow = Date.now.bind(Date); let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
   const advance = (ms: number) => { skew += ms; at = (Math.floor(at / 60_000) + 1 + Math.floor(ms / 60_000)) * 60_000 + 10_000; };
   const controller = start();
   await drain(ids);
@@ -426,26 +545,24 @@ async function endedAndSilent() {
 }
 const oweOneMore = () => { appendMessage("fixture-thread", { id: "fixture-message-while-ending", at: 9, role: "user", kind: "text", text: "Remember the fixture preference that arrived during the end." }); return jobs().map(j => j.id); };
 
-// RETARGET (MAIN 2026-11-25 FINISH (2), MAIN-RULING 05:54:59Z idle DO LESS): the no-lost-receipt rows above ran on a helper the IDLE rule
-// started, and idle no longer starts one. The same ask/stop/kill timing (worker-controller.ts askIdleExit/updateIdleAsk/closeChild) is
-// what ends the helper that is left: one the ordinary ACTIVE start made, that drained and asked its own idle exit (idle-exit-request),
-// with the owner then away. The rows below run the receipt rules on that helper; where a capture is owed while idle, the fresh start
-// waits for the next ACTIVE minute (DO LESS) and is the ordinary one (1 MiB boot grant).
+// The final-receipt rows use a helper started while the owner is active, then put the owner away after the helper drains.
+// The 1.0.25 startup no longer includes a boot grant (b15fd9d34f).
 async function activeEndedAndSilent() {
   const ids = owe(1);
-  const realNow = Date.now.bind(Date); let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
   const advance = (ms: number) => { skew += ms; at = (Math.floor(at / 60_000) + 1 + Math.floor(ms / 60_000)) * 60_000 + 10_000; };
   const controller = start();
   await drain(ids);
   const helper = helpers[0]!;
-  await vi.waitFor(() => expect(Reflect.get(controller, "ready"), "fixture: the active-started helper initialised").toBe(true), { timeout: 8_000, interval: 25 });
-  expect({ boot: helper.boot?.bytes, idleStart: Reflect.get(controller, "idleStartChild") === helper }, "fixture: the ordinary active start, not an idle one").toEqual({ boot: 1024 * 1024, idleStart: false });
+  await waitForDrainedHelper(controller);
+  // (the 1 MiB boot grant this setup also checked was deleted by MAIN-RULING 2026-12-09T08:01:43Z (1), board :19285)
+  expect({ idleStart: Reflect.get(controller, "idleStartChild") === helper }, "fixture: the ordinary active start, not an idle one").toEqual({ idleStart: false });
+  await waitForDrainedIndex(controller);
   ioBudget.setIsIdle(() => true);
   helper.emit("message", { type: "idle-exit-request" });
   await vi.waitFor(() => expect(exits(helper), "fixture: the drained helper's own idle exit is granted").toBe(1), { timeout: 8_000, interval: 25 });
   return { controller, helper, advance, restore: () => now.mockRestore() };
 }
-const ACTIVE_BOOT = 1024 * 1024;
 
 it.each([["obeys the stop", true], ["answers the stop neither", false]] as const)("RETARGET active start, no lost receipt: a drained active-started helper that asked its idle exit and does not leave is asked again and no start deadline fails it; it is told to stop only after its place is needed for a whole start time; one that %s", async (_name, obeys) => {
   resetIoMeterForTest();
@@ -470,11 +587,10 @@ it.each([["obeys the stop", true], ["answers the stop neither", false]] as const
       expect({ meter: ioMeterTotal() !== null, ...life(controller) }, "the exit came after the last receipt: the write meter is still valid, and the exit is planned, not a failed start").toEqual({ meter: true, child: false, failures: 0, respawnAt: 0 });
       advance(MEMORY_IDLE_SWEEP_MS + 1_000);
       for (let k = 0; k < 6; k++) { controller.wake(); await settle(250); }
-      expect({ helpers: helpers.length, owed: jobs()[1]!.status, idle: ioBudget.admissionIdle() }, "still idle (DO LESS): no fresh helper is started and the capture owed during the end waits").toEqual({ helpers: 1, owed: "pending", idle: true });
-      ioBudget.setIsIdle(() => false); advance(1_000); controller.wake();
-      await vi.waitFor(() => expect(helpers.length, "the next active minute: a fresh helper is started for the owed capture").toBe(2), { timeout: 8_000, interval: 25 });
+      // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", newer than MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; lane q1024-memcapture): was "still idle (DO LESS): no fresh helper", then landed on the next active minute;
+      // the capture owed during the end now lands on the idle minute by one fresh helper start
       await drain(all, 1);
-      expect({ boot: helpers[1]!.boot?.bytes, stored: all.map(id => evidence(id) > 0), attempts: jobs().map(j => j.attempts), idle: ioBudget.admissionIdle() }, "the capture owed during the end landed by the ordinary start on the active minute, none lost").toEqual({ boot: ACTIVE_BOOT, stored: [true, true], attempts: [0, 0], idle: false });
+      expect({ helpers: helpers.length, stored: all.map(id => evidence(id) > 0), attempts: jobs().map(j => j.attempts), idle: ioBudget.admissionIdle() }, "the capture owed during the end landed on the idle minute by one fresh start, none lost (cause C)").toEqual({ helpers: 2, stored: [true, true], attempts: [0, 0], idle: true });
     } else {
       await settle(MEMORY_IDLE_DRAIN_EXIT_MS + 1_000);
       expect(up(controller, helper), "inside the step after the stop: still not killed").toEqual({ child: true, failures: 0, respawnAt: 0, connected: true });
@@ -509,11 +625,16 @@ it("RETARGET active start, no lost receipt: a helper told to stop that reports a
 }, 120_000);
 
 it("RETARGET active start, no lost receipt: a step the helper being ended asks starts no start watch: the helper is still up after the watch's whole time", async () => {
-  const { controller, helper, restore } = await activeEndedAndSilent();
+  const { controller, helper, advance, restore } = await activeEndedAndSilent();
   try {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    helper.emit("message", { type: "bg-grant-request", ...SMALL_OPEN_ASK });
-    await vi.advanceTimersByTimeAsync(60_000 + MEMORY_WORKER_INIT_MS + MEMORY_IDLE_SWEEP_MS + 5_000);
+    // b15fd9d34f retired the background grant request. The live checkpoint charge still crosses IPC, under the helper's own run id (the
+    // one its open charge sent, askOpen): the controller grants only the first-seen run id (worker-controller.ts answerCharge, r3.2.6 A2')
+    helper.emit("message", { type: "charge", helperRunId: "fixture-run", fileId: "fixture-checkpoint", attempt: 1, bytes: 4096 });
+    expect(helper.sent.at(-1)).toEqual({ type: "charge-ack", helperRunId: "fixture-run", fileId: "fixture-checkpoint", attempt: 1, granted: true });
+    const elapsed = 60_000 + MEMORY_WORKER_INIT_MS + MEMORY_IDLE_SWEEP_MS + 5_000;
+    advance(elapsed);
+    await vi.advanceTimersByTimeAsync(elapsed);
     expect(up(controller, helper), "no watch kills the helper being ended after a step it asked: its last receipt can still arrive").toEqual({ child: true, failures: 0, respawnAt: 0, connected: true });
   } finally { vi.useRealTimers(); restore(); }
 }, 60_000);
@@ -545,19 +666,29 @@ it("RETARGET active start, no lost receipt: a helper being ended that still talk
 
 // RETARGET of the :245 row's active half (MAIN 2026-11-25 FINISH (2)): idle starts nothing (DO LESS); the owner returning wins: no start
 // while the owner's turn is held, then the ordinary start lands the capture.
-it("RETARGET owner returns: idle starts no helper; once the owner is back no start runs while the owner's turn is held, and the capture lands by the ordinary start", async () => {
+it("RETARGET owner returns: idle lands the owed capture (cause C); once the owner is back no start runs while the owner's turn is held, and the capture lands by the ordinary start", async () => {
   const ids = owe(1);
   ioBudget.setIsIdle(() => true);
   const controller = start();
   for (let k = 0; k < 6; k++) { controller.wake(); await settle(250); }
-  expect({ helpers: helpers.length, owed: jobs()[0]!.status }, "idle (DO LESS): no helper start, the capture waits").toEqual({ helpers: 0, owed: "pending" });
+  // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", newer than MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; lane q1024-memcapture): was "idle (DO LESS): no helper start, the capture waits", then landed after the owner's return;
+  // the capture now lands on the idle minute, and the owner returning still wins: no start while the turn is held
+  await drain(ids);
+  expect({ helpers: helpers.length, evidence: evidence(ids[0]!), attempts: jobs()[0]!.attempts, idle: ioBudget.admissionIdle() }, "idle minute: one start lands the capture once (cause C)").toEqual({ helpers: 1, evidence: 1, attempts: 0, idle: true });
+  const helper = helpers[0]!;
+  await waitForDrainedIndex(controller);
+  helper.emit("message", { type: "idle-exit-request" });
+  expect(exits(helper)).toBe(1);
   ioBudget.setIsIdle(() => false); at += 60_000;
   const release = controller.holdForTurn();
-  for (let k = 0; k < 3; k++) { controller.wake(); await settle(150); }
-  expect(helpers.length, "owner wins: no start is made while the owner's turn is held").toBe(0);
-  release();
-  await drain(ids);
-  expect({ helpers: helpers.length, boot: helpers[0]!.boot?.bytes, evidence: evidence(ids[0]!), attempts: jobs()[0]!.attempts, idle: ioBudget.admissionIdle() }, "the start after the owner's return is the ordinary one and lands the capture once").toEqual({ helpers: 1, boot: ACTIVE_BOOT, evidence: 1, attempts: 0, idle: false });
+  const all = oweOneMore();
+  try {
+    leaveFinal(controller, helper);
+    for (let k = 0; k < 3; k++) { controller.wake(); await settle(150); }
+    expect({ started: helpers.length, states: jobs().map(job => job.status) }, "owner wins: a new capture stays owed while the owner's turn is held").toEqual({ started: 1, states: ["complete", "pending"] });
+  } finally { release(); }
+  await drain(all, 1);
+  expect({ started: helpers.length, evidence: all.map(evidence), handed: handed(1) }, "after the owner's return: none lost or doubled").toEqual({ started: 2, evidence: [1, 1], handed: all.slice(1) });
 }, 40_000);
 
 it.skip.each([["obeys the stop", true], ["answers the stop neither", false]] as const)("idle drain end, no lost receipt: a drained helper that does not leave is asked again and no start deadline fails it; it is told to stop only after its place is needed for a whole start time; one that %s", async (_name, obeys) => {
@@ -752,7 +883,7 @@ it.skip("idle drain end: a helper the idle rule started is not ended while a cap
 it.skip("idle retry: a fork that throws while idle is retried on the start backoff (30 s, doubling), not at every tick; when the fork works again the capture lands in the same idle window", async () => {
   const ids = owe(1);
   ioBudget.setIsIdle(() => true);
-  const realNow = Date.now.bind(Date); let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
   const advance = (ms: number) => { skew += ms; at += ms; };
   let thrown = 0; vi.mocked(fork).mockImplementation(() => { thrown++; throw new Error("fixture: fork refused"); });
   const controller = start();
@@ -775,14 +906,10 @@ it.skip("idle retry: a fork that throws while idle is retried on the start backo
 }, 90_000);
 
 
-// ACTIVE TWIN (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; OPUS rv-c42ae4c1af H2) of the skipped "idle retry" rows above (dies before
-// ready, crash loop): the start backoff they pinned (30 s, doubling, worker-controller.ts waitBeforeNextStart) still runs for an ORDINARY
-// active start. What DO LESS changed is only that a retry is no longer made on an idle minute: once the backoff has passed while the
-// owner is away, nothing starts; the next active minute makes the ordinary start and the capture lands once. (Base 50c4d674fc: the idle
-// rule makes the retry on the idle minute.)
-it("ACTIVE TWIN retry: an active-started helper that dies before it is ready is retried on the start backoff (30 s, doubling), not before; once the backoff has passed on an idle minute no retry is made; the next active minute's ordinary start lands the capture once", async () => {
+// Active starts still use the 30 s doubling backoff. Cause C (MAIN 2026-11-27) admits the owed capture when the backoff ends while idle.
+it("ACTIVE TWIN retry: an active-started helper that dies before it is ready is retried on the 30 s doubling backoff, then lands the owed capture while idle", async () => {
   const ids = owe(1);
-  const realNow = Date.now.bind(Date); let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+  let skew = 0; const now = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
   const advance = (ms: number) => { skew += ms; at += ms; };
   const nextMinute = () => advance(Math.max(0, (Math.floor(at / 60_000) + 1) * 60_000 + 10_000 - at));
   vi.mocked(fork).mockImplementation(dying);
@@ -792,7 +919,8 @@ it("ACTIVE TWIN retry: an active-started helper that dies before it is ready is 
     const waits: number[] = [];
     for (let k = 1; k <= 3; k++) {
       await vi.waitFor(() => expect(helpers.length === k && helpers[k - 1]!.connected === false, `active start ${k} was made and died`).toBe(true), { timeout: 8_000, interval: 25 });
-      expect(helpers[k - 1]!.boot?.bytes, "fixture: an ordinary active start (1 MiB boot), not an idle one").toBe(ACTIVE_BOOT);
+      expect(ioBudget.admissionIdle(), "fixture: an ordinary active start").toBe(false);
+      expect(Reflect.get(controller, "idleStartChild") === helpers[k - 1], "fixture: an ordinary active start, not an idle one (its 1 MiB boot grant was deleted by MAIN-RULING 2026-12-09T08:01:43Z (1), board :19285)").toBe(false);
       const wait = Number(Reflect.get(controller, "respawnAt")) - Date.now(); waits.push(Math.round(wait / 1000));
       advance(Math.max(0, wait - 2_000)); await prod();
       expect(helpers.length, "woken inside the start backoff of an active start: no start").toBe(k);
@@ -800,14 +928,14 @@ it("ACTIVE TWIN retry: an active-started helper that dies before it is ready is 
       if (k < 3) controller.wake();
     }
     expect(waits, "the waits double from 30 s").toEqual([30, 60, 120]);
-    // the third backoff has passed, and the owner is now away: DO LESS, no retry on the idle minute
+    // The third backoff has passed while the owner is away.
     vi.mocked(fork).mockImplementation((...args: unknown[]) => { const raw = (args[2] as { env?: Record<string, string> } | undefined)?.env?.MURAGE_BG_BOOT; const helper = new Helper(raw ? JSON.parse(raw) as Boot : null); helpers.push(helper); helper.generation = (args[2] as { env?: Record<string, string> } | undefined)?.env?.MURAGE_IO_GENERATION ?? null; setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
     ioBudget.setIsIdle(() => true);
     for (let k = 0; k < 4; k++) { await prod(); controller.warmForIntent(); }
-    expect({ helpers: helpers.length, job: jobs()[0]!.status, evidence: evidence(ids[0]!), idle: ioBudget.admissionIdle() }, "backoff passed on an idle minute: no retry, nothing written (DO LESS)").toEqual({ helpers: 3, job: "pending", evidence: 0, idle: true });
-    ioBudget.setIsIdle(() => false); nextMinute(); controller.wake();
+    // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", newer than MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; lane q1024-memcapture): was "backoff passed on an idle minute: no retry, nothing written (DO LESS)", landed on the next
+    // active minute; the passed backoff now retries on the idle minute and lands the owed capture once
     await drain(ids, 3);
-    expect({ helpers: helpers.length, boot: helpers[3]!.boot?.bytes, evidence: evidence(ids[0]!), attempts: jobs()[0]!.attempts, idle: ioBudget.admissionIdle() }, "the next active minute: one ordinary start lands the capture once, no attempt spent").toEqual({ helpers: 4, boot: ACTIVE_BOOT, evidence: 1, attempts: 0, idle: false });
+    expect({ helpers: helpers.length, evidence: evidence(ids[0]!), attempts: jobs()[0]!.attempts, idle: ioBudget.admissionIdle() }, "backoff passed on an idle minute: one retry lands the capture once, no attempt spent (cause C)").toEqual({ helpers: 4, evidence: 1, attempts: 0, idle: true });
   } finally { now.mockRestore(); }
 }, 90_000);
 
@@ -829,7 +957,7 @@ it("after FINAL, a kill with no exit event frees the slot and a late exit cannot
 // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS, 06:57:58Z): was "captures owed at an idle start land with no owner
 // turn" and "a due capture behind more than 32 other due rows ... the idle controller starts the helper". Idle: the controller starts no
 // helper and no capture is written; the next ACTIVE minute: the ordinary start (1 MiB boot grant, not the idle one) lands every capture once.
-it.each([["three captures owed at start", 3, false], ["one capture behind 40 due rows of another stage", 1, true]] as const)("CHANGED-EXPECTATION idle DO LESS: %s: an idle minute starts no helper and writes no capture; the next active minute lands each capture by the ordinary start", async (_name, n, backlog) => {
+it.each([["three captures owed at start", 3, false], ["one capture behind 40 due rows of another stage", 1, true]] as const)("CHANGED-EXPECTATION cause C: %s: an idle minute lands each owed capture once by one helper start", async (_name, n, backlog) => {
   const ids = owe(n);
   if (backlog) {
     const db = database();
@@ -841,9 +969,8 @@ it.each([["three captures owed at start", 3, false], ["one capture behind 40 due
   const controller = start();
   for (let k = 0; k < 6; k++) { controller.wake(); controller.warmForIntent(); await settle(500); }
   const owed = () => jobs().filter(j => ids.includes(j.id));
-  expect({ helpers: helpers.length, statuses: owed().map(j => j.status), evidence: ids.map(evidence), idle: ioBudget.admissionIdle(), reserved: ioBudget.admissionState().reserved, bg: ioBudget.admissionState().bg }, "idle minute: no helper start, no capture written, no BG ticket (DO LESS)").toEqual({ helpers: 0, statuses: ids.map(() => "pending"), evidence: ids.map(() => 0), idle: true, reserved: 0, bg: 0 });
-  ioBudget.setIsIdle(() => false); at += 60_000;
-  controller.wake();
+  // CHANGED-EXPECTATION (MAIN 2026-11-27 memory swarm cause C, "capture must never starve: foreground priority", newer than MAIN-RULING 2026-11-25T05:54:59Z idle DO LESS; lane q1024-memcapture): was "idle minute: no helper start, no capture written, no BG ticket (DO LESS)" and the ordinary
+  // start on the next active minute; every owed capture now lands once on the idle minute
   await drain(ids);
-  expect({ helpers: helpers.length, boot: helpers[0]?.boot?.bytes, idle: ioBudget.admissionIdle(), landed: ids.map(id => evidence(id) > 0), attempts: owed().map(j => j.attempts), handed: handed() }, "active minute: the ordinary start lands every capture once").toEqual({ helpers: 1, boot: 1024 * 1024, idle: false, landed: ids.map(() => true), attempts: ids.map(() => 0), handed: ids });
+  expect({ helpers: helpers.length, idle: ioBudget.admissionIdle(), landed: ids.map(id => evidence(id) > 0), attempts: owed().map(j => j.attempts), handed: handed() }, "idle minute: one start lands every capture once (cause C)").toEqual({ helpers: 1, idle: true, landed: ids.map(() => true), attempts: ids.map(() => 0), handed: ids });
 }, 40_000);

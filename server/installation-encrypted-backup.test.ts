@@ -63,8 +63,8 @@ it.skipIf(!rawAgeHost)("captures raw fidelity and safe recovery in one encrypted
 },20000);
 
 it.skipIf(!rawAgeHost).each([
-  { mode: "Search Off", source: { provider: "off", readEnabled: true }, recovered: { provider: "off", readEnabled: true } },
-  { mode: "page reading Off", source: { provider: "engine", readEnabled: false }, recovered: { readEnabled: false } },
+  { mode: "Search Off", source: { provider: "off", readEnabled: true }, recovered: { webSearch: { provider: "off" }, webRead: { enabled: true } } },
+  { mode: "page reading Off", source: { provider: "engine", readEnabled: false }, recovered: { webSearch: undefined, webRead: { enabled: false } } },
 ])("keeps $mode after encrypted restore and engine setup", async ({ source, recovered }) => {
   const f = backupFixture();
   const target = join(f.parent, "restored");
@@ -126,10 +126,15 @@ it.skipIf(!rawAgeHost).each([
     expect(hits).toBe(0);
     const config = await (await api("/api/config", "GET")).json();
     expect(config).toMatchObject({ webSearch: { readEnabled: false } });
-    expect(JSON.parse(readFileSync(join(target, "config.json"), "utf8")).webSearch).toEqual(recovered);
+    // v1.0.20 rollback: nothing but provider and keys may sit in the strict webSearch section; the reading switch is top-level webRead
+    const restored = JSON.parse(readFileSync(join(target, "config.json"), "utf8"));
+    expect(restored.webSearch).toEqual(recovered.webSearch);
+    expect(restored.webRead).toEqual(recovered.webRead);
     const inspected = await inspectEncryptedInstallationBackup(archive, f.parent, keys);
     try {
-      expect(JSON.parse(readFileSync(join(inspected.stateDirectory, "recovery", "config.json"), "utf8")).webSearch).toEqual(recovered);
+      const recoveredConfig = JSON.parse(readFileSync(join(inspected.stateDirectory, "recovery", "config.json"), "utf8"));
+      expect(recoveredConfig.webSearch).toEqual(recovered.webSearch);
+      expect(recoveredConfig.webRead).toEqual(recovered.webRead);
     } finally {
       removeTempDirSync(inspected.directory);
     }
@@ -170,19 +175,37 @@ it.skipIf(!rawAgeHost)("a failed capture leaves nothing in the backup folder",as
     expect(readdirSync(f.parent).filter(name=>!before.has(name))).toEqual([]);
   }finally{mocked.mockRestore();f.db.close();removeTempDirSync(f.parent);}
 });
-it.skipIf(!rawAgeHost).each(["existing","live","quota","cancel","vm"])("refuses %s without publishing or changing originals",async kind=>{
+it.skipIf(!rawAgeHost).each(["existing","live","quota","cancel"])("refuses %s without publishing or changing originals",async kind=>{
   const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age"),before=readFileSync(join(f.data,"config.json"));
   let lease:ReturnType<typeof acquireDataDirLease>|undefined;const abort=new AbortController();
   try{
     if(kind==="existing")writeFileSync(archive,"existing backup");
     if(kind==="live")lease=acquireDataDirLease(f.data);
     if(kind==="cancel")abort.abort();
-    if(kind==="vm")mkdirSync(join(f.data,"vm-home"));
     await expect(writeEncryptedInstallationBackup(f.data,archive,{...keys,selection,signal:abort.signal,maxBytes:kind==="quota"?1:undefined})).rejects.toThrow();
     expect(readFileSync(join(f.data,"config.json"))).toEqual(before);
     if(kind==="existing")expect(readFileSync(archive,"utf8")).toBe("existing backup");else expect(existsSync(archive)).toBe(false);
     expect(readdirSync(f.parent).filter(name=>name.startsWith(".murage-encrypted"))).toEqual([]);
   }finally{lease?.release();f.db.close();removeTempDirSync(f.parent);}
+});
+// R15G q1026-gg6 (MAIN-RULING :36845): dc39ef4b2ea (DEEPDIVE-data row 4) leaves a VM workspace out and lists it instead of refusing
+// the whole backup (the container computer makes vm-home and nothing removes it, so every backup after its first use failed). Through
+// the real writer: the backup completes, lists vm-home as excluded, stores none of it (its browser credentials included) and leaves
+// the live folder as it is.
+it.skipIf(!rawAgeHost)("a VM workspace is left out and listed: the encrypted backup completes and stores none of it",async()=>{
+  const f=backupFixture(),keys=testAgeKeys(),archive=join(f.parent,"backup.age"),canary="fake-browser-credential-canary";
+  const profile=join(f.data,"vm-home",".browser-profiles","chromium");mkdirSync(profile,{recursive:true});writeFileSync(join(profile,"Cookies"),canary);
+  try{
+    await writeEncryptedInstallationBackup(f.data,archive,{...keys,selection});
+    const view=await inspectEncryptedInstallationBackup(archive,f.parent,keys);
+    expect(view.manifest.coverage.components).toContainEqual(expect.objectContaining({path:"vm-home",status:"excluded"}));
+    expect(view.manifest.files.map(file=>file.path).filter(path=>/(^|\/)vm-home(\/|$)/.test(path))).toEqual([]);
+    const stored=readdirSync(view.stateDirectory,{recursive:true,withFileTypes:true}).filter(entry=>entry.isFile()).map(entry=>join(entry.parentPath,entry.name));
+    expect(stored.length).toBeGreaterThan(0);
+    expect(stored.filter(file=>readFileSync(file).includes(canary))).toEqual([]);
+    removeTempDirSync(view.directory);
+    expect(readFileSync(join(profile,"Cookies"),"utf8")).toBe(canary);
+  }finally{f.db.close();removeTempDirSync(f.parent);}
 });
 it.skipIf(!rawAgeHost)("new encrypted CLI requires an explicit policy and hash-bound separate restore",async()=>{
   const f=backupFixture(),keys=testAgeKeys();try{

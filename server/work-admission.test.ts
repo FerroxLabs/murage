@@ -81,6 +81,21 @@ describe("work admission", () => {
     expect(unproven).toMatchObject({ admit: false, reason: "bot_thread_ceiling" });
   });
 
+  it("owner first (H60o): the owner's own room turn takes the same one reserved slot; bot-origin turns, wakes and lead turns never do", () => {
+    let direct = 3;
+    const arbiter = createWorkAdmission(deps({ directThreads: () => direct }));
+    for (const kind of ["room_turn", "wake", "lead_turn"] as const) {
+      expect(arbiter.admit(input({ kind, threadId: `bot-${kind}`, ownerOrigin: kind !== "room_turn" }))).toMatchObject({ admit: false, reason: "bot_thread_ceiling" });
+    }
+    const owner = arbiter.admit(input({ ownerOrigin: true, threadId: "own-room" }));
+    expect(owner.admit).toBe(true);
+    // the one slot is taken: no owner_direct start above the ceiling either (the direct-send path is witnessed in room-owner-slot-api.test.ts)
+    expect(arbiter.admit(input({ kind: "owner_direct", priority: "owner", ownerOrigin: true, threadId: "own-direct", project: undefined }))).toMatchObject({ admit: false, reason: "bot_thread_ceiling" });
+    // the reserved claim is not one of the three: one of them ends, and the next start takes the free slot
+    direct = 2;
+    expect(arbiter.admit(input({ kind: "ask", fromBotId: "moss", threadId: "ask-t" })).admit).toBe(true);
+  });
+
   it("restore review refuses automation but never the owner's direct send", () => {
     const arbiter = createWorkAdmission(deps({ restoreReview: () => true }));
     expect(arbiter.admit(input())).toMatchObject({ admit: false, reason: "restore_review" });

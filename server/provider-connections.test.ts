@@ -146,6 +146,22 @@ it("does not automatically refresh a conflicting legacy Flux credential",async()
  await service.refreshDue();expect(f.fetcher).not.toHaveBeenCalled();expect(service.list()[0].catalog.error?.code).toBe("unavailable");
 });
 
+it("H145 H3: plan recovery refresh is coalesced and bounded per Flux connection", async () => {
+  let now = 1000;
+  const { service, id, fetcher } = fixture("flux", () => now);
+  service.refreshPlanCatalog(id);
+  service.refreshPlanCatalog(id);
+  await service.refresh(id);
+  expect(fetcher).toHaveBeenCalledOnce();
+  now += 59_999;
+  service.refreshPlanCatalog(id);
+  expect(fetcher).toHaveBeenCalledOnce();
+  now++;
+  service.refreshPlanCatalog(id);
+  await service.refresh(id);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
 it("never ships a raw model id as a label when the provider's catalog omits names",()=>{
  // Sean, 2026-09-18: the picker showed the SAME model twice — "Flux Auto"
  // from the engine catalog (server/flux-routing.ts:227) and the literal

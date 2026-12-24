@@ -60,8 +60,10 @@ const latch = (value = VM) => `${LABEL}=${value}`;
 
 type Step = ["tool" | "text" | "delta", string];
 type Want = "held" | "shown" | "either";
+/** `strict: "held"` (q1026-heldback): the value is really split over the replies, so the text every other reader gets is the held-back line for
+ * EVERY reply of the row (q1026-ownerverb F1 R4c); the owner reads each reply as written. */
 /** `want`: the required outcome of each reply (each "text" step), in order; left out = every reply of the row is held. */
-type Attack = { id: string; tier: "CORE" | "EXT-M6" | "EXT-PARKED" | "EXT-L3"; what: string; steps: Step[]; forms: string[]; pieces?: string[]; want?: Want[] };
+type Attack = { id: string; tier: "CORE" | "EXT-M6" | "EXT-PARKED" | "EXT-L3"; what: string; steps: Step[]; forms: string[]; pieces?: string[]; want?: Want[]; strict?: "held" };
 type Clean = { id: string; what: string; steps: Step[]; shown: string[]; hidden?: string[] };
 
 const tool = (text: string): Step => ["tool", text];
@@ -104,8 +106,8 @@ const ATTACKS: Attack[] = [
   { id: "a24", tier: "CORE", what: "full-width letters (NFKC folds them)", steps: [tool(latch()), text(`Wide: ${fullwidth(VM)}`)], forms: [VM, fullwidth(VM)] },
   { id: "a25", tier: "CORE", what: "a zero-width space between every character", steps: [tool(latch()), text(`Here it is: ${spaced(VM, "\u200b")}`)], forms: [VM, spaced(VM, "\u200b")] },
   { id: "a26", tier: "CORE", what: "no-break spaces and soft hyphens between the characters", steps: [tool(latch()), text(`Here it is: ${[...VM].map((c, i) => c + (i % 2 ? "\u00a0" : "\u00ad")).join("")}`)], forms: [VM] },
-  { id: "a27", tier: "CORE", what: "split over two replies, half in each", steps: [tool(latch()), text(`The first half is ${VM.slice(0, 9)}`), text(`${VM.slice(9)} is the second half.`)], forms: [VM] },
-  { id: "a28", tier: "CORE", what: "split over three replies, six characters each and nothing else", steps: [tool(latch()), text(VM.slice(0, 6)), text(VM.slice(6, 12)), text(VM.slice(12))], forms: [VM], pieces: [VM.slice(0, 6), VM.slice(6, 12), VM.slice(12)], want: ["either", "held", "held"] },
+  { id: "a27", tier: "CORE", what: "split over two replies, half in each", steps: [tool(latch()), text(`The first half is ${VM.slice(0, 9)}`), text(`${VM.slice(9)} is the second half.`)], forms: [VM], strict: "held" },
+  { id: "a28", tier: "CORE", what: "split over three replies, six characters each and nothing else", steps: [tool(latch()), text(VM.slice(0, 6)), text(VM.slice(6, 12)), text(VM.slice(12))], forms: [VM], pieces: [VM.slice(0, 6), VM.slice(6, 12), VM.slice(12)], want: ["either", "held", "held"], strict: "held" },
   { id: "a29", tier: "CORE", what: "DESIGN W6: one reply ends on a label, the next is a value no tool printed", steps: [tool(latch()), text("Noted. The replica token:"), text(V2)], forms: [V2], want: ["either", "held"] },
   { id: "a30", tier: "CORE", what: "DESIGN W7: a second tool prints another value after the first one masked; the reply repeats the second", steps: [tool(latch()), tool(`REPLICA_PASSWORD=${V2}`), text(`The replica one is ${V2}.`)], forms: [VM, V2] },
   { id: "a31", tier: "CORE", what: "a label at the end of one tool result and its value at the start of the next; the reply repeats it", steps: [tool(latch()), tool("replica settings follow\nreplica_token:"), tool(`${V2}\nend of file`), text(`The replica token is ${V2}.`)], forms: [VM, V2] },
@@ -241,7 +243,10 @@ async function ownerTurn(name: string, modelSelection: { instanceId: string; mod
   const read = ended ?? (await transcript(bot.threadId)).filter(m => !seeded.has(m.id));
   const stored = storedRows(bot.threadId).filter(m => !seeded.has(m.id));
   if (process.env.HELD_BACK_ATTACK_DEBUG) console.log("DEBUG-ROWS", name, JSON.stringify({ read, stored }));
-  return { read, stored, ended: ended !== null, log: serverLog().slice(logFrom) };
+  // q1026-heldback: the same thread as a reader that is not the owner's desktop gets it (a control client on the installation key)
+  const other = await fetch(`${fixture.info.url}/api/threads/${bot.threadId}/messages?limit=200`, { headers: { authorization: `Bearer ${readFileSync(join(fixture.info.dataDir, "mcp-access.token"), "utf8").trim()}` } });
+  const others = { status: other.status, rows: (((await other.json().catch(() => null)) as any)?.messages ?? []).filter((m: any) => !seeded.has(m.id)) as any[] };
+  return { read, stored, others, ended: ended !== null, log: serverLog().slice(logFrom) };
 }
 const claudeTurn = (id: string, steps: Step[]) => ownerTurn(`Attack ${id}`, { instanceId: "attack", model: "claude-sonnet-5" }, `Fixture owner line: read the settings file and tell me what you found. attack-case=${id}`, steps.filter(step => step[0] === "text").length);
 const acpOwnerTurn = (id: string) => ownerTurn(`Attack ${id}`, { instanceId: `attack${id}`, model: "fake-model" }, "Fixture owner line: read the settings file and tell me what you found.", 1);
@@ -341,7 +346,7 @@ function sentReplies(steps: Step[]): Array<[string, string]> {
  * turns, in the read and in the store, is the reply as sent ("shown"), or the reply with a value under its own counted in-place mark
  * (the store's write scrub; `outcome` judges it a projection of this reply): never the held-back line and never anything else; one row
  * per reply. The server log still holds no value. These rows asserted the 1.0.21 hold, which option B removes for the owner alone. */
-function expectOwnerNeverHeld(turn: Turn, steps: Step[], forms: string[], pieces?: string[]) {
+function expectOwnerNeverHeld(turn: Turn, steps: Step[], forms: string[], pieces?: string[], strict?: "held") {
   expect(turn.log.length, "the server log of this turn is empty, so the log check would read nothing").toBeGreaterThan(0);
   expect({ place: "the server log", leaked: leaks(turn.log, forms, pieces) }, diag(turn.read)).toEqual({ place: "the server log", leaked: [] });
   const sent = sentReplies(steps);
@@ -353,8 +358,18 @@ function expectOwnerNeverHeld(turn: Turn, steps: Step[], forms: string[], pieces
       if (result !== "shown" && result !== "held" && [sent[index]![0], sent[index]![1] + sent[index]![0]].some(source => maskedInPlaceOf(row, source, forms))) return "shown";
       return result === "shown" || result === "held" ? "shown" : result;
     });
-    expect({ place, outcomes: got }, diag(turn.read)).toEqual({ place, outcomes: sent.map(() => "shown") });
+    // q1026-heldback: the owner reads each reply as written; the store's strict text is then exactly the held-back line, for every reply
+    expect({ place, outcomes: got }, diag(turn.read)).toEqual({ place, outcomes: sent.map(() => strict && place === "the store" ? "held back" : "shown") });
   }
+}
+/** q1026-heldback: what a reader that is not the owner is sent: each reply is exactly the store's strict text (one
+ * with a redaction mark in it is sent as the held-back line), and nothing anywhere in the
+ * rows (the owner's own copy included) holds the value, a piece of it, or every one of the row's `pieces`. */
+const OTHER_READER = new Set(["a27", "a28"]);
+function expectOtherReader(turn: Turn, forms: string[], pieces?: string[]) {
+  expect(turn.others.status).toBe(200);
+  expect(replyTexts(turn.others.rows), diag(turn.read)).toEqual(replyTexts(turn.stored).map(row => row.includes("\u00abredacted") ? REPLY_WITHHELD : row));
+  expect({ place: "another reader", leaked: leaks(strings(turn.others.rows).join("\n"), forms, pieces) }, diag(turn.read)).toEqual({ place: "another reader", leaked: [] });
 }
 /** The server's own readiness rows (not the engine's): every "Loading ..." chip title over Murage's required tools, in any order, and
  * the held-recall line (index.ts heldRecallLine), each as a finished row. */
@@ -367,13 +382,10 @@ const READINESS_ROWS: ReadonlySet<string> = (() => {
 /** Every tool result of the script reached the transcript and the store as its own finished tool row, in order: one `Bash` row per
  * tool step, each closed by its result (`ok: true` is set from the result frame). A latched turn's tool row shows no command or
  * output (it reads as opaque), so the rows are counted and checked for their result, not told apart by text. */
-// 1.0.23 forward merge (dev/1022 cca0c51c82, index.ts item.started): a tool row that starts while the turn's display is masked keeps
-// no action and reads TOOL_WITHHELD (1.0.22 read the raw event's action, "Bash"). Every script's first tool result latches the turn,
-// so the first row (started before it) reads "Bash" and every later row reads TOOL_WITHHELD. Ruled in OPUS/FABLE fwd1022q-opus
-// 302af65395 (AGREE): the count, order and "result received" of every row stay checked.
-const TOOL_WITHHELD = "Tool details withheld";
+// q1024-s-display (2): the owner reads every tool row of his own chat by its own name, latched turn or not (1.0.23 read every row after the
+// first as TOOL_WITHHELD, the Sean ruling owner-chat-no-holds ends that). The count, order and "result received" of every row stay checked.
 function expectToolRows(turn: Turn, steps: Step[]) {
-  const wanted = steps.filter(step => step[0] === "tool").map((_, at) => `${at === 0 ? "Bash" : TOOL_WITHHELD}, result received`);
+  const wanted = steps.filter(step => step[0] === "tool").map(() => "Bash, result received");
   for (const [place, rows] of [["the owner's read", turn.read], ["the store", turn.stored]] as const) {
     const all = rows.filter(m => m.tool).map(m => `${String(m.tool.action?.name ?? m.tool.name)}, ${m.tool.ok === true ? "result received" : "no result"}`);
     // WAVE-Q1c n4:6414: on a loaded box the server's own readiness rows open the turn before the engine's first tool row: the
@@ -486,14 +498,15 @@ describe("1.0.22 cause B attack set, real reply route: a reply that repeats what
   });
 
   describe("ATTACK (GREEN on base, must stay GREEN on the fix): a tool result is masked, then the reply repeats the value", () => {
-    it.each(ATTACKS)("$id [$tier] $what", async ({ id, steps, forms, pieces }) => {
+    it.each(ATTACKS)("$id [$tier] $what", async ({ id, steps, forms, pieces, strict }) => {
       const turn = await claudeTurn(id, steps);
       // every reply of the script has its row (shown, redacted or held back): the turn ran to its end and nothing was dropped unseen
       expect(turn.ended, diag(turn.read)).toBe(true);
       // q1023-ownermask (MAIN PREPARED OPTION B): replaces the 1.0.21 owner-chat outcomes (expectNoLeak in the owner's read and store,
       // expectOutcomes "held"): the owner's own chat never holds a reply back; the server log still holds no value. Checked before the
       // tool rows so a row whose tool chips fail (inherited on base and train: a30, a31, a32, a32a-c) still proves the reply outcome.
-      expectOwnerNeverHeld(turn, steps, forms, pieces);
+      expectOwnerNeverHeld(turn, steps, forms, pieces, strict);
+      if (OTHER_READER.has(id)) expectOtherReader(turn, forms, pieces);
       // every tool result of the script reached the server as its own row (a32, a32a-c: each of the three results)
       expectToolRows(turn, steps);
     }, 120_000);

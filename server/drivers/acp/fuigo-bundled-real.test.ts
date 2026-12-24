@@ -19,12 +19,13 @@ const output = process.env.FUIGO_BUNDLED_SMOKE_OUT;
 useOutsideStoreFixture();
 
 it.skipIf(process.platform !== "linux" || !binary)("runs the pinned bundled Fuigo, reports it current, and completes an offline model turn", async () => {
-  const proof = JSON.parse(readFileSync(new URL("../../../scripts/fuigo-1.0.43-provenance.json", import.meta.url), "utf8"));
+  const proof = JSON.parse(readFileSync(new URL("../../../scripts/fuigo-1.0.53-provenance.json", import.meta.url), "utf8"));
   const pin = proof.packages.find((row: { target: string }) => row.target === "linux-x64");
   const digest = () => createHash("sha256").update(readFileSync(binary!)).digest("hex");
   expect(digest()).toBe(pin.binarySha256);
   const version = execFileSync(binary!, ["--version"], { windowsHide: true, encoding: "utf8", timeout: 20_000 }).trim();
-  expect(version).toBe(`fuigo ${proof.version} (${proof.source.slice(0, 12)})`);
+  // The parenthesised suffix is a 12-hex build id (a source commit in older releases, a tree id in newer ones), never read as a commit.
+  expect(version).toMatch(new RegExp(`^fuigo ${proof.version.replace(/\./g, "\\.")} \\([0-9a-f]{12}\\)$`));
   expect(QUALIFIED_FUIGO_VERSION).toBe(proof.version);
   expect(JSON.parse(readFileSync(join(dirname(binary!), "manifest.json"), "utf8"))).toMatchObject({
     version: proof.version, binarySha256: pin.binarySha256, tarballSha256: pin.tarballSha256,
@@ -33,7 +34,7 @@ it.skipIf(process.platform !== "linux" || !binary)("runs the pinned bundled Fuig
   const fixture = await launchVerificationServer(process.env, undefined, { separateHome: true });
   let driver: Awaited<ReturnType<typeof FuigoAgentDriver.create>> | undefined;
   let events: ReturnType<typeof recordEvents> | undefined;
-  let requests = 0;
+  const requestedModels: unknown[] = [];
   const model = createServer(async (req, res) => {
     if (req.method === "GET" && req.url?.endsWith("/models")) {
       res.setHeader("content-type", "application/json");
@@ -44,7 +45,7 @@ it.skipIf(process.platform !== "linux" || !binary)("runs the pinned bundled Fuig
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    requests++;
+    requestedModels.push(body.model);
     const message = { role: "assistant", content: "FUIGO_BUNDLED_SMOKE_OK" };
     const base = { id: "chatcmpl-fixture", created: 0, model: "fixture-model" };
     if (body.stream) {
@@ -104,14 +105,15 @@ it.skipIf(process.platform !== "linux" || !binary)("runs the pinned bundled Fuig
       behavior: "answer", answers: [{ id: "folderTrust", selected: ["Trust this folder"] }],
     })).not.toBe("unavailable");
     const completed = await events.until(event => event.type === "turn.completed" && event.turnId === started.turnId, 60_000);
-    expect(completed).toMatchObject({ ok: true });
+    const errors = events.events.filter(event => event.type === "runtime.error" && event.turnId === started.turnId);
+    expect(completed, JSON.stringify(errors)).toMatchObject({ ok: true });
     const text = events.events.flatMap(event => event.type === "content.delta" && event.streamKind === "assistant_text" ? [event.delta] : []).join("");
     expect(text).toContain("FUIGO_BUNDLED_SMOKE_OK");
-    expect(requests).toBeGreaterThan(0);
+    expect(new Set(requestedModels)).toEqual(new Set(["fixture-model"]));
     expect(digest()).toBe(pin.binarySha256);
     if (output) {
       copyFileSync(fixture.info.logPath, join(dirname(output), "fixture-server.log"));
-      writeFileSync(output, JSON.stringify({ version, sha256: digest(), manifest: "matches pin", doctor, settled, transcript, update: status, completed, text, modelRequests: requests, fixtureLog: fixture.info.logPath }, null, 2) + "\n");
+      writeFileSync(output, JSON.stringify({ version, sha256: digest(), manifest: "matches pin", doctor, settled, transcript, update: status, completed, text, modelRequests: requestedModels.length, fixtureLog: fixture.info.logPath }, null, 2) + "\n");
     }
   } finally {
     events?.stop();

@@ -46,7 +46,7 @@ it("the picker route answers only the owner's surfaces and lists through postabl
   expect(VENUE_POST_PICKER_OWNER_ONLY).not.toMatch(/[—–]/);
 });
 
-it("T34' the posted row's lineage row exists on the unloaded path, and an owner forget of the shown 1:1 line withholds the post from bots", () => {
+it("T34' the posted row's lineage row exists on the unloaded path, and an owner forget of the shown 1:1 line withholds that line while the post stays shown (S1)", () => {
   const request = { id: "o1", role: "user", kind: "text", text: "Post the launch notes in Launch week", at: NOW, origin: "desktop", postTo: { venueId: "venue" } } as Message;
   appendMessage("direct", request);
   const post = { ...venuePostRow(roster.bots[0]!, "direct", "Launch notes: we ship Friday"), id: "p1", at: NOW + 1 } as Message;
@@ -57,8 +57,14 @@ it("T34' the posted row's lineage row exists on the unloaded path, and an owner 
   expect(denyLookup(database(), page, botReader).get("p1")?.state).toBe("shown");
   captureSource(database(), { id: "message:direct:o1", threadId: "direct", messageId: "o1", kind: "text", speaker: "owner", outcome: "recorded", text: request.text! });
   forgetMemory(ownerMemoryTicket(), { kind: "source", id: "message:direct:o1" });
-  expect(denyLookup(database(), page, botReader).get("p1")?.state).not.toBe("shown");
-  expect(denyLookup(database(), page, { audience: { owner: false, scopeIds: [] } }).get("p1")?.state).not.toBe("shown");
+  // P1: the forgotten 1:1 line itself is withheld from bots
+  const requestPage = { threadId: "direct", lines: [{ messageId: "o1", author: "owner" as const }] };
+  expect(denyLookup(database(), requestPage, botReader).get("o1")?.state).toBe("withheld");
+  expect(denyLookup(database(), requestPage, { audience: { owner: false, scopeIds: [] } }).get("o1")?.state).toBe("withheld");
+  // S1 (DESIGN-REVOKE-SIMPLE-1026 NOT PROMISED :30-32, MAIN-RULING :19852): the post is another room's reply whose prompt carried the
+  // forgotten words in, not a copy (other text, author generated): it stays shown
+  expect(denyLookup(database(), page, botReader).get("p1")?.state).toBe("shown");
+  expect(denyLookup(database(), page, { audience: { owner: false, scopeIds: [] } }).get("p1")?.state).toBe("shown");
 });
 
 it("T37 a routine turn never lists venue_post, even on a line that carries a pick", () => {

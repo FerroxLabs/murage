@@ -10,7 +10,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, expect, it } from "vitest";
 import {
-  _resetAutomationAncestryForTest, automationAncestry, recordAutomationAncestry, recordRequestAncestry, threadAutomationAncestry,
+  _resetAutomationAncestryForTest, automationAncestry, hopAutomationAncestry, recordAutomationAncestry, recordRequestAncestry,
 } from "../automation-ancestry.ts";
 import * as ancestry from "../automation-ancestry.ts";
 import { source, wiring } from "../decision-wiring/fixture.ts";
@@ -39,7 +39,7 @@ function roomTurnAncestry(locals: Record<string, unknown>): boolean {
 function stampAsk(requestId: string, fromThreadId: string): void {
   const line = readFileSync(join(import.meta.dirname, "..", "handoff-boundary.ts"), "utf8").split("\n").find(text => text.includes("recordRequestAncestry(queued.request.id,"));
   expect(line, "askBotRoute stamp").toBeTruthy();
-  vm.runInContext(line!, vm.createContext({ queued: { request: { id: requestId } }, fromThreadId, recordRequestAncestry, threadAutomationAncestry }));
+  vm.runInContext(line!, vm.createContext({ queued: { request: { id: requestId } }, fromThreadId, hopAutomationAncestry, recordRequestAncestry }));
 }
 
 const quietRoom = { orchestration: undefined, isUnattended: () => false, routines: { isActiveThread: () => false }, threadId: "room-thread", turnAutomation: undefined,

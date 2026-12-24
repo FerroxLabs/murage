@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 
 /** Core secure_delete wipes freed database pages; FTS5's separate option removes
  * a deleted row's postings in place instead of leaving delete keys for a full

@@ -75,8 +75,8 @@ describe("own-file reads: answered", () => {
     expect(reads({ tool: "Bash", command: "cat SOUL.md | jq -r .", cwd: botDir })).toBe(true);
   });
   it("the write rule is unchanged: an Edit of SOUL.md or a skill still asks", () => {
-    expect(isOwnWorkspaceBookkeeping({ dataDir, botId: BOT, threadId: THREAD, tool: "Edit", paths: [join(botDir, "SOUL.md")] })).toBe(false);
-    expect(isOwnWorkspaceBookkeeping({ dataDir, botId: BOT, threadId: THREAD, tool: "Write", paths: [join(botDir, "skills", "plan", "SKILL.md")] })).toBe(false);
+    expect(isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir, botId: BOT, threadId: THREAD, tool: "Edit", paths: [join(botDir, "SOUL.md")] })).toBe(false);
+    expect(isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir, botId: BOT, threadId: THREAD, tool: "Write", paths: [join(botDir, "skills", "plan", "SKILL.md")] })).toBe(false);
   });
 });
 
