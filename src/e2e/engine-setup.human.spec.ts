@@ -34,7 +34,8 @@ test.beforeAll(async () => {
         if (id !== "\0fixture-engine") return;
         return `
           import React from 'react'; import {createRoot} from 'react-dom/client';
-          import {EnginesSettings} from '/src/components/EnginesSettings.tsx'; import '/src/styles.css';
+          import {EnginesSettings} from '/src/components/EnginesSettings.tsx';
+          import '/src/lib/settings-copy.ts'; import '/src/styles.css';
           const listeners=new Set(); window.subscribeFixture=fn=>{listeners.add(fn);return()=>listeners.delete(fn);};
           window.fixtureInstance={instanceId:'claude',driverKind:'claudeAgent',displayName:'Claude',enabled:true,cliDefault:'claude',models:{default:'',options:[]},snapshot:{state:'unavailable',reason:'CLI not detected'},install:{command:{darwin:'fixture install',linux:'fixture install',win32:'fixture install'},signInCommand:'fixture login'}};
           const state={instances:[window.fixtureInstance]};
@@ -56,12 +57,16 @@ test.beforeAll(async () => {
 test.afterAll(async()=>{await server?.close();safeWipeSync(cache);});
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/claude-accounts', route => route.fulfill({ json: { accounts: [] } }));
+  await page.route('**/api/instances/hidden', route => route.fulfill({ json: { instances: [] } }));
 });
+const instances = /\/api\/instances(?:\?.*)?$/;
 
 test("engine setup reports terminal and probe outcomes without claiming installation",async({page},testInfo)=>{
   await page.setViewportSize({width:390,height:844});
   await page.route('**/api/engine-management/**', route => route.fulfill({ json: { supported: false, updateAvailable: false, busy: false, message: 'Use the setup instructions for this engine.' } }));
   await page.goto(`${origin}/__engine`);
+  await page.getByRole('button',{name:/^More engines/}).click();
+  await page.getByRole('button',{name:'Show how to install it'}).click();
   await page.getByRole('button',{name:'Open install in Terminal'}).click();
   await expect(page.getByRole('button',{name:'Opening Terminal…'})).toBeDisabled();
   await page.evaluate(()=> (window as any).resolveTerminal(false));
@@ -73,20 +78,20 @@ test("engine setup reports terminal and probe outcomes without claiming installa
   await page.getByRole('button',{name:'Open install in Terminal'}).click();
   await page.evaluate(()=> (window as any).resolveTerminal(true));
   await expect(page.getByRole('button',{name:'Terminal opened'})).toBeVisible();
-  await expect(page.getByText('CLI not detected',{exact:true})).toBeVisible();
+  await expect(page.getByText('Claude is not installed on this computer.',{exact:true})).toBeVisible();
   await expect(page.getByText(/Finish or cancel in Terminal/)).toBeVisible();
-  await page.route('**/api/instances',route=>route.fulfill({status:503,json:{error:'Fixture check unavailable'}}));
+  await page.route(instances,route=>route.fulfill({status:503,json:{error:'Fixture check unavailable'}}));
   await page.getByRole('button',{name:'Check again'}).click();
   await expect(page.getByRole('alert')).toContainText('Fixture check unavailable');
-  await expect(page.getByText('CLI not detected',{exact:true})).toBeVisible();
-  await page.unroute('**/api/instances');
+  await expect(page.getByText('Claude is not installed on this computer.',{exact:true})).toBeVisible();
+  await page.unroute(instances);
   const instance=await page.evaluate(()=>(window as any).fixtureInstance);
-  await page.route('**/api/instances',route=>route.fulfill({json:{instances:[{...instance,snapshot:{state:'available',authenticated:false}}]}}));
+  await page.route(instances,route=>route.fulfill({json:{instances:[{...instance,snapshot:{state:'available',authenticated:false}}]}}));
   await page.getByRole('button',{name:'Check again'}).click();
-  await expect(page.getByRole('button',{name:'Sign in to Claude',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Sign in to Claude',exact:true}).and(page.locator('[data-engine-signin-button]'))).toBeVisible();
   await expect(page.getByRole('button',{name:'Open sign-in in Terminal'})).toHaveCount(0);
-  await expect(page.getByText('Detected · sign-in required',{exact:true})).toBeVisible();
-  await expect(page.getByText('Ready',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('Claude needs you to sign in.',{exact:true})).toBeVisible();
+  await expect(page.locator('[data-route-state="ready"]')).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   await page.screenshot({path:testInfo.outputPath('engine-sign-in-mobile.png')});
 });
@@ -95,6 +100,9 @@ test("engine setup reports terminal and probe outcomes without claiming installa
 test("bundled Fuigo opens Models and preserves a detected native account", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/engine-management/**', route => route.fulfill({ status: 404, json: { error: 'not available in fixture' } }));
+  await page.route('**/api/engine-health', route => route.fulfill({ json: {
+    engines: [], flux: 'ok', fluxInfo: { spendPct: 0 }, checkedAt: Date.now(),
+  } }));
   await page.goto(`${origin}/__engine`);
   await page.evaluate(() => {
     const w = window as any;
@@ -107,12 +115,13 @@ test("bundled Fuigo opens Models and preserves a detected native account", async
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await page.getByRole('button', { name: 'Open Flux Router in Models', exact: true }).click();
   expect(await page.evaluate(() => (window as any).fixtureStore.state.appSettingsSection)).toBe('models');
-  await page.route('**/api/instances', async route => {
+  await page.route('**/api/instances?fresh=1', async route => {
     const instance = await page.evaluate(() => (window as any).fixtureInstance);
     await route.fulfill({ json: { instances: [{ ...instance, snapshot: { state: 'available', authenticated: true } }] } });
   });
   await page.getByRole('button', { name: 'Check connection', exact: true }).click();
-  await expect(page.getByText('Included · connected')).toBeVisible();
+  await expect(page.locator('[data-engine-row="Fuigo"]')).toHaveAttribute('data-route-state','ready');
+  await expect(page.getByRole('button',{name:'Open Flux Router in Models',exact:true})).toHaveCount(0);
   await expect(page.locator('input[type="password"]')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
@@ -124,7 +133,7 @@ test("engine update is announced and waits for an explicit Update click", async 
     if (action === 'update') updates++;
     await route.fulfill({ json: { supported: true, updateAvailable: action !== 'update', latestVersion: '1.2.0', busy: false, message: 'Your current version is preserved until verification.' } });
   });
-  await page.route('**/api/instances', async route => route.fulfill({ json: { instances: [] } }));
+  await page.route(instances, async route => route.fulfill({ json: { instances: [] } }));
   await page.goto(`${origin}/__engine`);
   await page.evaluate(() => {
     const w = window as any;

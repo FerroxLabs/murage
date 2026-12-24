@@ -435,7 +435,8 @@ it("the previous inspector schema refuses an archive with project tables", async
   vi.resetModules();
   vi.doMock("./project-tables.ts", () => ({ initializeProjectTables: () => {} }));
   const iterate = Map.prototype[Symbol.iterator];
-  const projectNames = new Set<string>([...PROJECT_TABLE_NAMES, "room_request_owed", "room_request_backfills", "room_request_retry"]);   // the previous inspector knew none of them
+  // the previous inspector knew none of them; project_forget_clock (1.0.26) is made by the same initializer (project-tables.ts initializeProjectTables)
+  const projectNames = new Set<string>([...PROJECT_TABLE_NAMES, "room_request_owed", "room_request_backfills", "room_request_retry", "project_forget_clock"]);
   const registry = vi.spyOn(Map.prototype, Symbol.iterator).mockImplementation((function* (this: Map<unknown, unknown>) {
     for (const entry of iterate.call(this)) {
       const [key, value] = entry;

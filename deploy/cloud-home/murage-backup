@@ -6,13 +6,21 @@
 The restic password is HKDF(dataKey) derived by the control plane (admin route backup-password), so it
 can always be recovered. Credentials of the AI engines are excluded by backup-excludes.txt; this script
 refuses to run if that file is missing or lacks the required entries."""
+from contextlib import contextmanager
 import fcntl
+import fnmatch
 import json
 import os
+import re
+import secrets
+import select
 import shutil
+import signal
 import sqlite3
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 CONFIG = "/etc/murage-home/backup.json"
@@ -23,31 +31,809 @@ REQUIRED_EXCLUDES = (".claude", ".claude.json", ".codex", ".grok", ".kimi-code",
 KEEP_DAILY, KEEP_WEEKLY = "7", "4"
 # murage-commands takes the same lock for a reset, undo or export: never two writers on /data or the repository.
 OPS_LOCK = "/run/murage-data-ops.lock"
-# Working folders of murage-commands: never backed up.
-WORK_EXCLUDES = ("/data/.murage-reset", "/data/.murage-export")
+# Working folders of murage-commands, and the home user's read folders of this run (BKRO2, as_home): never backed up.
+WORK_EXCLUDES = ("/data/.murage-reset", "/data/.murage-export", "/data/.murage-read-*", "/data/.murage-homework")
 
-# The home database is WAL: a recursive copy of the live files can pair a db with the wrong -wal. The nightly run takes SQLite's online
-# backup of it into this staging folder (excluded from the live copy, below) and restic stores that single consistent file instead.
-# murage-commands puts the staged file back at home/messages.db when it restores.
+# The home databases are WAL: a recursive copy of the live files can pair a db with the wrong -wal. The nightly run takes SQLite's online
+# backup of each into this staging folder (their live files are excluded, below) and restic stores those consistent files instead.
+# murage-commands puts each staged file back at its path under home when it restores (messages.db from the folder's top level).
 STAGE_DIR = ".murage-backup"
-HOME_DB = os.path.join("home", "messages.db")
 
-def online_backup(src, dest):
-    """SQLite's online backup API: a consistent copy of a live (WAL) database as one self-contained file."""
+class NeedsRecovery(sqlite3.OperationalError):
+    """BKRO1 (MC63 ruling): a hot journal beside a home database. Root never lets SQLite recover a journal the home wrote."""
+
+NEEDS_RECOVERY = "home database needs recovery; it will be backed up after the home opens it"
+
+def online_backup(src, dest, readonly=False):
+    """SQLite's online backup API: a consistent copy of a live (WAL) database as one self-contained file. dest is in the run's private
+    scratch folder (never under /data)."""
     if os.path.exists(dest):
         os.unlink(dest)
-    source = sqlite3.connect(src, timeout=60)
+    # readonly: a database that is gone by now is an error here, never a new empty file at the live path.
+    uri = "file:%s?mode=" % src.replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    source = sqlite3.connect(uri + "ro", uri=True, timeout=60) if readonly else sqlite3.connect(src, timeout=60)
     try:
-        target = sqlite3.connect(dest)
         try:
-            source.backup(target)
-            target.execute("PRAGMA journal_mode=DELETE")
-            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                raise sqlite3.DatabaseError("integrity")
-        finally:
-            target.close()
+            source.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            target = sqlite3.connect(dest)
+            try:
+                source.backup(target)
+                target.execute("PRAGMA journal_mode=DELETE")
+                if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise sqlite3.DatabaseError("integrity")
+            finally:
+                target.close()
+        except sqlite3.Error as error:
+            # BKRO1 (MC63 ruling, replaces ROUND 7 J / ROUND 9 Ma): a hot -journal is never copied, rolled back or opened by root (its
+            # trailer can name a super-journal anywhere, which a recovery deletes). The night fails closed and the next night retries
+            # once the home has opened the database as its own uid. BKRO2 (Astra 3): the backup API starts read transactions of its
+            # own, so a recovery error from the copy is classified the same way.
+            if readonly and hot_journal(src, error):
+                raise NeedsRecovery(NEEDS_RECOVERY) from error
+            raise
     finally:
         source.close()
+
+# BKRO2 (MC63 ruling, one rule): root never runs SQLite on a home-written file. Every SQLite open of a home file (the live read, the
+# online backup, the integrity check of its copy) runs in a forked child with the home user's uid and gid (as_home); root only checks
+# the result with lstat/fstat and streams it. murage-commands uses the same helper for the sign-in carry of a restore (PINPRE2 C1).
+HOME_READ_PREFIX = ".murage-read-"
+CHILD_FDS = [0, 1, 2]  # BKRO3: the only descriptors the home user's child holds: /dev/null, the report pipe to root, the stderr pipe to root
+
+def open_fds():
+    """The descriptors this process holds: those /proc/self/fd lists that are still open once the listing's own are closed."""
+    def held(n):
+        try:
+            fcntl.fcntl(n, fcntl.F_GETFD)
+            return True
+        except OSError:
+            return False
+    return sorted(n for n in (int(name) for name in os.listdir("/proc/self/fd")) if held(n))
+
+def drop_inherited_fds(out, err):
+    """BKRO3 (Astra 2): the child is a fork that never execs, so it holds every descriptor root had open (the writable ops lock, the
+    held stage folder, scratch, pipes); close-on-exec does nothing there. Before any SQLite: stdin becomes /dev/null, stdout the report
+    pipe to root and stderr the error pipe to root (BKRO4), and every other descriptor is closed. The child then lists /proc/self/fd and
+    refuses unless it holds exactly CHILD_FDS."""
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.dup2(out, 1)
+    os.dup2(err, 2)
+    os.closerange(3, max([os.sysconf("SC_OPEN_MAX")] + [n + 1 for n in open_fds()]))
+    held = open_fds()
+    if held != CHILD_FDS:
+        raise ValueError("the home child holds descriptors %r" % held)
+RECOVERY = 3  # the child's exit status for a database beside a hot journal
+
+def home_ids(home):
+    """The uid and gid the home service runs as: the owner of the live home/ (murage-home-launch chowns it to the home user). Under
+    root a home/ owned by root (uid or gid 0) fails closed: its SQLite work would run with root's rights."""
+    info = os.lstat(home)
+    if not stat.S_ISDIR(info.st_mode) or (os.geteuid() == 0 and (info.st_uid == 0 or info.st_gid == 0)):
+        raise ValueError("the live %s is not a folder of the home user" % HOME_DIR)
+    return info.st_uid, info.st_gid
+
+# BKRO4 (MC63 R1, Astra 3 and 5): the data root is writable by the home group (sticky), so a folder the home user owns there can be
+# renamed by that user. Every folder the home user's child writes is made by root inside HOME_WORK: a folder of root's beside home/,
+# mode 0711, that root makes or lstat-checks on each use. The home user can walk it to the one run folder whose name it is given (SQLite
+# opens by full path), but never list, add, rename or replace a name in it; and the data root's sticky bit keeps HOME_WORK itself
+# root's. Root removes a run folder only through the held HOME_WORK descriptor, after an lstat by that descriptor shows the name still
+# is the folder root made.
+HOME_WORK = ".murage-homework"
+
+def open_home_work(data):
+    """(path, held descriptor) of HOME_WORK in data, made here (0711) or reused when it is a folder of this run's owner. Anything else
+    at the name (a link, a file, a folder of the home user's) fails closed and is left untouched. Under root the data root must be
+    root's and writable by others only with the sticky bit. A run folder a killed run left inside is removed through the descriptor."""
+    if os.geteuid() == 0:
+        top = os.lstat(data)
+        if not stat.S_ISDIR(top.st_mode) or top.st_uid != 0 or (top.st_mode & 0o022 and not top.st_mode & stat.S_ISVTX):
+            raise ValueError("the data root is not root's")
+    path = os.path.join(data, HOME_WORK)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise ValueError("%s is not a folder of this run's owner" % HOME_WORK)
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        held = os.fstat(fd)
+        if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
+            raise ValueError("%s is not a folder of this run's owner" % HOME_WORK)
+        os.fchmod(fd, 0o711)
+        for entry in os.listdir(fd):
+            remove_held(fd, entry)
+    except BaseException:
+        os.close(fd)
+        raise
+    return path, fd
+
+def remove_held(parent, name, made=None):
+    """Removes parent/name through the parent's descriptor (dir_fd; shutil walks it by descriptors and follows no link). made: the
+    st_dev/st_ino root recorded when it made the folder; any other entry at the name is left as it is."""
+    info = os.lstat(name, dir_fd=parent)
+    if made is not None and (not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != made):
+        return
+    if stat.S_ISDIR(info.st_mode):
+        shutil.rmtree(name, dir_fd=parent)
+    else:
+        os.unlink(name, dir_fd=parent)
+
+def drain(pid, pipes, timeout):
+    """The bytes of each pipe, read to its end. timeout (seconds, None: no limit): past it the child is killed by its pid (SIGKILL)
+    and what it said so far is kept; its exit status then is the signal's."""
+    said = {fd: [] for fd in pipes}
+    open_pipes = list(pipes)
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while open_pipes:
+        wait = None if deadline is None else deadline - time.monotonic()
+        if wait is not None and wait <= 0:
+            os.kill(pid, signal.SIGKILL)
+            break
+        ready, _, _ = select.select(open_pipes, [], [], wait)
+        for fd in ready:
+            chunk = os.read(fd, 1 << 16)
+            if chunk:
+                said[fd].append(chunk)
+            else:
+                open_pipes.remove(fd)
+    return [b"".join(said[fd]) for fd in pipes]
+
+def as_home(home, job, before=None, after=None, prefix=HOME_READ_PREFIX, label=None, report=None, timeout=None):
+    """job(folder) runs in a forked child that has the home user's uid and gid, no supplementary group and no capability (setresuid
+    from root clears them all), in a new folder of that user that root made inside HOME_WORK (BKRO4). A child still root does nothing.
+    A hot journal the home user planted can then only delete what that user may delete. Root touches the folder only through its
+    descriptor: before(fd, uid, gid) runs ahead of the child, after(fd, uid, status) once it has exited, then the folder is removed
+    through the held HOME_WORK descriptor. Returns after's value (no after: the child's exit status). label: the child prints
+    "<label>: <error>" when job raises (None: the caller reports from the status); root copies the child's stderr to its stderr.
+    report: a list root appends the child's stdout to (None: copied to root's stderr too). timeout: seconds before root kills the child
+    (its status then is the signal's, never 0). The child holds no descriptor of root's but /dev/null and the two pipes."""
+    uid, gid = home_ids(home)
+    work, parent = open_home_work(os.path.dirname(home))
+    try:
+        name = prefix + secrets.token_hex(8)
+        os.mkdir(name, 0o700, dir_fd=parent)
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        made = os.fstat(fd)
+        try:
+            if os.geteuid() == 0:
+                os.fchown(fd, uid, gid)
+            if before is not None:
+                before(fd, uid, gid)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            out_r, out_w = os.pipe()
+            err_r, err_w = os.pipe()
+            try:
+                pid = os.fork()
+            except BaseException:
+                for end in (out_r, out_w, err_r, err_w):
+                    os.close(end)
+                raise
+            if pid == 0:
+                code = 1
+                try:
+                    os.fchdir(fd)
+                    drop_inherited_fds(out_w, err_w)
+                    if os.geteuid() == 0:
+                        os.setgroups([])
+                        os.setresgid(gid, gid, gid)
+                        os.setresuid(uid, uid, uid)
+                    if 0 in (os.getuid(), os.geteuid(), os.getgid(), os.getegid()):
+                        raise ValueError("still root")
+                    code = job(os.path.join(work, name))
+                    code = code if type(code) is int else 0
+                except BaseException as error:
+                    if label is not None:
+                        try:
+                            os.write(2, ("%s: %s\n" % (label, error)).encode(errors="replace"))
+                        except OSError:
+                            pass
+                finally:
+                    try:
+                        sys.stdout.flush()
+                        sys.stderr.flush()
+                    finally:
+                        os._exit(code)
+            os.close(out_w)
+            os.close(err_w)
+            try:
+                text, errors = drain(pid, [out_r, err_r], timeout)
+            finally:
+                os.close(out_r)
+                os.close(err_r)
+            if report is not None:
+                report.append(text)
+            elif text:
+                sys.stderr.write(text.decode(errors="replace"))
+            if errors:
+                sys.stderr.write(errors.decode(errors="replace"))
+            _, status = os.waitpid(pid, 0)
+            code = os.waitstatus_to_exitcode(status)
+            return after(fd, uid, code) if after is not None else code
+        finally:
+            os.close(fd)
+            remove_held(parent, name, (made.st_dev, made.st_ino))
+    finally:
+        held = os.fstat(parent)
+        os.close(parent)
+        try:  # HOME_WORK goes once empty (a root entry of the sticky data root: the home user cannot have renamed it)
+            info = os.lstat(work)
+            if (info.st_dev, info.st_ino) == (held.st_dev, held.st_ino):
+                os.rmdir(work)
+        except OSError:
+            pass
+
+# ARB-BKRO L2 (as BKRO4 R2 for discovery): a copy or check child that has not exited 0 by then is killed, and counts as a failure.
+COPY_TIMEOUT = 3600
+
+def home_copy(home, live, copy):
+    """The online backup of a live home database into copy. The SQLite work runs in the home user's child, which writes its copy
+    into its run folder. Root opens it by its own descriptor, takes it only when it is the one plain file there, owned by that user
+    and not linked elsewhere, and streams it into copy: a file of root's, mode 0444, in root's 0711 scratch folder (no ancestor the
+    home user can write or rename). ARB-BKRO FIX-2 (A1): a second home user's job then opens that copy read-only and immutable and
+    must find integrity_check "ok"; else DatabaseError. Root runs no SQLite. NeedsRecovery: a hot journal beside the live database."""
+
+    def job(folder):
+        try:
+            online_backup(live, os.path.join(folder, "staged.db"), readonly=True)
+        except NeedsRecovery:
+            return RECOVERY
+        return 0
+
+    def after(fd, uid, code):
+        if code == RECOVERY:
+            raise NeedsRecovery(NEEDS_RECOVERY)
+        if code != 0 or os.listdir(fd) != ["staged.db"]:
+            raise sqlite3.DatabaseError("no consistent copy")
+        reader = os.open("staged.db", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        try:
+            info = os.fstat(reader)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid:
+                raise sqlite3.DatabaseError("the copy is not a plain file of the home user")
+            out = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+            os.fchmod(out, 0o444)
+            with os.fdopen(reader, "rb", closefd=False) as source, os.fdopen(out, "wb") as target:
+                shutil.copyfileobj(source, target, 1 << 20)
+        finally:
+            os.close(reader)
+    as_home(home, job, after=after, timeout=COPY_TIMEOUT)
+
+    def check(folder):
+        uri = "file:%s?mode=ro&immutable=1" % copy.replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            return 0 if conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok" else 1
+        finally:
+            conn.close()
+    if as_home(home, check, timeout=COPY_TIMEOUT, label="backup: check failed") != 0:
+        raise sqlite3.DatabaseError("the copy failed its integrity check")
+
+# BKRO4 (MC63 R2, Astra 4): a discovery child that has not exited 0 by then is killed, and counts as a failure.
+PROBE_TIMEOUT = 300
+
+def head_of(path):
+    """In the home user's child: the first 20 bytes of a regular file (O_NOFOLLOW, never a FIFO's wait), or None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        return os.read(fd, 20) if stat.S_ISREG(os.fstat(fd).st_mode) else None
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+def discover(source, entries):
+    """BKRO4 (MC63 R2, Astra 4): [(path under home, WAL)] of every SQLite database under home restic would read, told by its 16-byte
+    header magic, never by the names beside it (a plain file "orders" hides no database "orders-journal"). Root walks the folders; the
+    headers are read in the home user's child (root opens no home-written file, side files included), which reports the list on its
+    stdout. A child that does not exit 0 with a well-formed list raises ValueError (the night fails)."""
+    home = os.path.join(source, HOME_DIR)
+    files = home_files(source, entries)
+    if not files:
+        return []
+    said = []
+
+    def job(folder):
+        found = []
+        for path, rel in files:
+            head = head_of(path)
+            if head is not None and len(head) >= 16 and head[:16] == SQLITE_MAGIC:
+                found.append([rel, len(head) == 20 and head[18] == 2 and head[19] == 2])
+        sys.stdout.write(json.dumps(found))
+        return 0
+    code = as_home(home, job, report=said, timeout=PROBE_TIMEOUT, label="backup: discovery failed")
+    rels = {rel for _, rel in files}
+    try:
+        found = json.loads(b"".join(said).decode()) if code == 0 else None
+    except ValueError:
+        found = None
+    if not isinstance(found, list) or not all(isinstance(item, list) and len(item) == 2 and item[0] in rels and type(item[1]) is bool
+                                              for item in found):
+        raise ValueError("database discovery failed (status %d)" % code)
+    return [(rel, wal) for rel, wal in found]
+
+# A rollback journal starts with these 8 bytes; SQLite refuses a read-only open beside a hot one with SQLITE_READONLY_ROLLBACK.
+JOURNAL_MAGIC = bytes.fromhex("d9d505f920a163d7")
+SQLITE_READONLY_ROLLBACK = 776
+SIDE_FILES = ("-journal", "-wal", "-shm")
+
+def hot_journal(src, error):
+    """BKRO1: True when the read-only open was refused for a hot journal (SQLITE_READONLY_ROLLBACK), or any -journal with the journal
+    header sits beside the file. The -journal is only looked at (O_NOFOLLOW), never opened by SQLite."""
+    if getattr(error, "sqlite_errorcode", None) == SQLITE_READONLY_ROLLBACK:
+        return True
+    try:
+        fd = os.open(src + "-journal", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return stat.S_ISREG(os.fstat(fd).st_mode) and os.read(fd, 8) == JOURNAL_MAGIC
+    finally:
+        os.close(fd)
+
+# ROUND 9 H2 (SECURITY): /data belongs to the server uid, which can swap the stage folder for a link after the run made it. The run
+# holds the folder it made by a descriptor (O_NOFOLLOW, its st_dev/st_ino checked against the mkdir), creates, owns and modes every
+# staged file through descriptors (O_NOFOLLOW, O_EXCL, fchown/fchmod), and fails the night when the name no longer is that folder.
+def open_stage(stage):
+    info = os.lstat(stage)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        raise OSError("stage is not the folder this run made")
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    held = os.fstat(fd)
+    if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
+        os.close(fd)
+        raise OSError("stage is not the folder this run made")
+    return fd
+
+# ROUND 11 A1: the stage lists every database it holds (its path in the stage) in this file; the restore places exactly those, so a
+# database is never told from a side file by its name. A3: the file also marks a stage this image made, so a leftover is cleared only
+# when it is one (reached through a held descriptor), never by walking whatever sits at the name.
+MANIFEST = "manifest.json"
+STAGE_RECORD = "-stage"
+
+def fresh_stage(stage, last):
+    """ROUND 11 A3: the folder this run just made, held by a descriptor: it must be empty (a folder swapped in between the mkdir and
+    the open is left untouched and the night fails), and it is marked with an empty manifest at once. ROUND 12 (Astra 3): before
+    anything is put in it, a record only root can write (beside the attempt record) names it: the proof a leftover is this image's
+    folder (a file name in /data is no proof). ROUND 13 (Fable 1): the record holds its st_ino and a random token the manifest repeats,
+    never st_dev (/data is device-mapper: its number can change at boot). Fable 2: the record is on disk (its folder synced) before
+    the stage holds anything, so no power loss leaves a stage with content whose record is gone."""
+    fd = open_stage(stage)
+    if os.listdir(fd):
+        os.close(fd)
+        raise OSError("stage is not the folder this run made")
+    try:
+        token = secrets.token_hex(16)
+        write_stage_record(last, os.fstat(fd), token)
+        write_manifest(fd, [], token)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+def sync_folder(path=None, fd=None):
+    """ROUND 13 (Fable 2): a created, renamed or removed name is on disk only once its folder is synced."""
+    if fd is not None:
+        os.fsync(fd)
+        return
+    folder = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+def write_manifest(fd, names, token):
+    data = memoryview(json.dumps({"databases": sorted(names), "token": token}).encode())
+    if len(data) > 1 << 20:  # murage-commands stage_manifest
+        raise OSError("database manifest exceeds the restore limit")
+    tmp = MANIFEST + ".tmp"
+    try:
+        os.unlink(tmp, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        while data:
+            written = os.write(out, data)
+            if not written:
+                raise OSError("incomplete database manifest")
+            data = data[written:]
+        os.fsync(out)
+    finally:
+        os.close(out)
+    os.replace(tmp, MANIFEST, src_dir_fd=fd, dst_dir_fd=fd)
+    sync_folder(fd=fd)
+
+def write_stage_record(last, held, token):
+    tmp = last + STAGE_RECORD + ".tmp"
+    with open(tmp, "w") as handle:
+        handle.write(json.dumps({"ino": held.st_ino, "token": token}))
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, last + STAGE_RECORD)
+    sync_folder(os.path.dirname(last) or ".")
+
+TOKEN = re.compile(r"[0-9a-f]{32}")
+
+def read_stage_record(last):
+    """The (st_ino, token) of the stage this image made last, or None when there is no record. Unreadable (an r12 record keyed on
+    st_dev too): OSError (no proof)."""
+    try:
+        with open(last + STAGE_RECORD) as handle:
+            record = json.load(handle)
+    except FileNotFoundError:
+        return None
+    except ValueError as error:
+        raise OSError("stage record unreadable") from error
+    if (not isinstance(record, dict) or set(record) != {"ino", "token"} or type(record["ino"]) is not int
+            or not isinstance(record["token"], str) or not TOKEN.fullmatch(record["token"])):
+        raise OSError("stage record unreadable")
+    return record["ino"], record["token"]
+
+def drop_stage_record(last):
+    """ROUND 13 (Fable 2): called only once the stage's removal is on disk (its parent synced), so a power loss never keeps the stage
+    and loses its record; the record's own removal is synced too."""
+    try:
+        os.unlink(last + STAGE_RECORD)
+    except FileNotFoundError:
+        return
+    sync_folder(os.path.dirname(last) or ".")
+
+def stage_token(fd, name=MANIFEST):
+    """The token in the stage's manifest (or, ROUND 14, its .tmp), reached through the held descriptor, or None. "" is a regular file
+    of ours with nothing in it yet (a .tmp killed between its creation and its first write)."""
+    try:
+        file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(file)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            return None
+        raw = os.read(file, (1 << 20) + 1)
+        if not raw and info.st_size == 0:
+            return ""
+        body = json.loads(raw.decode())
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(file)
+    # ROUND 16 (F4): a token is a non-empty string; {"token": ""} or a non-string is other content (None), never the empty file's "".
+    token = body.get("token") if isinstance(body, dict) else None
+    return token if isinstance(token, str) and token else None
+
+def own_stage(fd, held, entries, mark):
+    """ROUND 13 (Fable 1): this image's stage by its record: the same inode, and its manifest carries the recorded token. A night
+    killed while writing the first manifest left only its .tmp (nothing is staged before the manifest is in place)."""
+    if held.st_ino != mark[0]:
+        return False
+    if set(entries) <= {MANIFEST + ".tmp"}:
+        # ROUND 14 (Astra 2): a stale record plus a reused inode proves nothing: the .tmp is ours only when it carries the token (a
+        # regular file of our uid, written before the rename), or is still empty (killed between its creation and its first write:
+        # removing an empty file loses nothing). Any other content or type: the night fails closed and pages.
+        return stage_token(fd, MANIFEST + ".tmp") in ("", mark[1])
+    return stage_token(fd) == mark[1]
+
+@contextmanager
+def private_folder(folder, parent=None):
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise OSError("unsafe reset folder")
+        yield fd
+    finally:
+        os.close(fd)
+
+def require_move_space(folder):
+    """Keep the same 128 MiB reserve that the home needs for a writable start."""
+    try:
+        info = os.statvfs(folder)
+        if info.f_bavail * info.f_frsize >= 128 << 20 and info.f_favail > 0:
+            return
+    except OSError:
+        pass
+    message = "Data move on hold. Free storage space or check the storage volume before retrying."
+    print(message, file=sys.stderr)
+    raise OSError(message)
+
+def move_aside(source, folder, token=None):
+    """Keep displaced data under the private, backup-excluded reset folder."""
+    require_move_space(os.path.dirname(source))
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    with private_folder(folder) as fd:
+        token = token or secrets.token_hex(8)
+        if not re.fullmatch("[0-9a-f]{16}", token):
+            raise ValueError("Invalid retention token")
+        name = "%s-%s-%s" % (os.path.basename(source), token, time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+        os.rename(source, name, dst_dir_fd=fd)
+        sync_folder(fd=fd)
+        sync_folder(os.path.dirname(source))
+        return os.path.join(folder, name)
+
+def clear_leftover(stage, last):
+    """ROUND 11 A3: what a crashed run left at the stage name, removed only when it is a folder of this run's owner reached through a
+    descriptor (st_dev/st_ino checked). ROUND 12 (Astra 3): a non-empty one is removed only when it is this image's folder by the
+    root-only record (ROUND 13: its st_ino and token), or (Fable 1) when there is no record, base's marker is there and it has the exact
+    shape a base-image night leaves.
+    A lone T11 database without a scratch marker is moved aside intact.
+    Anything else (a link, a file, a folder this image did not make, whatever names it holds) is left untouched and the night fails.
+    True when the name is free."""
+    try:
+        info = os.lstat(stage)
+    except FileNotFoundError:
+        drop_stage_record(last)
+        return True
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+        return False
+    fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        held = os.fstat(fd)
+        if (held.st_dev, held.st_ino) != (info.st_dev, info.st_ino):
+            return False
+        entries = os.listdir(fd)
+        markers = []
+        if entries:
+            mark = read_stage_record(last)
+            if mark is None:
+                # ROUND 13 (Astra 3): the base shape alone is no proof either: base's own scratch must be there too.
+                markers = base_markers(last)
+                if not base_stage_shape(fd, held, entries):
+                    return False
+                if not markers:
+                    if entries != ["messages.db"] or os.lstat("messages.db", dir_fd=fd).st_uid != os.geteuid() or not same_stage(stage, fd):
+                        return False
+                    moved = move_aside(stage, os.path.join(os.path.dirname(stage), ".murage-reset"))
+                    print("backup: moved %s to %s" % (stage, moved), file=sys.stderr)
+                    return same_stage(moved, fd)
+            elif not own_stage(fd, held, entries, mark):
+                return False
+        remove_entries(fd, entries)
+        if not same_stage(stage, fd):
+            return False
+        os.rmdir(stage)
+        sync_folder(os.path.dirname(stage) or ".")
+        drop_stage_record(last)
+        for marker in markers:
+            shutil.rmtree(marker, ignore_errors=True)
+        return True
+    finally:
+        os.close(fd)
+
+# ROUND 13 (Astra 3): the base-only marker. Base 8baa56b285 (murage-backup _backup) made its scratch with
+# tempfile.mkdtemp(prefix=".murage-backup-", dir=os.path.dirname(last)) right after the stage, and removed it only in the finally
+# that cleared the stage: a base night killed with content in its stage always left that root-only 0700 folder beside the attempt
+# record. This image makes its scratch under another prefix (SCRATCH_PREFIX), so only a base night leaves that name.
+BASE_SCRATCH = re.compile(r"\.murage-backup-[a-z0-9_]{8}")
+SCRATCH_PREFIX = ".murage-scratch-"
+
+def base_markers(last):
+    folder = os.path.dirname(last) or "."
+    found = []
+    for entry in os.listdir(folder):
+        if not BASE_SCRATCH.fullmatch(entry):
+            continue
+        path = os.path.join(folder, entry)
+        info = os.lstat(path)
+        if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700:
+            found.append(path)
+    return found
+
+# ROUND 12 (Fable 1): what a base-image night killed mid-stage leaves (it wrote no manifest and no record, and the next base night
+# rmtree'd it). ROUND 13 (Astra 3): exactly what base 8baa56b285 writes there: the root-owned 0700 stage (its _backup mkdir), the file
+# messages.db at the top (put_staged of the name "messages.db") and the folder home/ (put_staged's 0700 mkdir of each parent of
+# "home/<path>"), below home/ only 0700 folders and files. Every file is a database copy (put_staged copies the scratch online
+# backup, never a -journal beside it), or one cut short by the kill.
+BASE_STAGE_TOP = {"messages.db": stat.S_ISREG, "home": stat.S_ISDIR}
+
+def base_stage_shape(fd, held, entries, depth=0):
+    if held.st_uid != os.geteuid() or stat.S_IMODE(held.st_mode) != 0o700 or depth > 32:
+        return False
+    if depth == 0 and not set(entries) <= set(BASE_STAGE_TOP):
+        return False
+    for entry in entries:
+        info = os.lstat(entry, dir_fd=fd)
+        if depth == 0 and not BASE_STAGE_TOP[entry](info.st_mode):
+            return False
+        if stat.S_ISDIR(info.st_mode):
+            sub = os.open(entry, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                inner = os.fstat(sub)
+                if (inner.st_dev, inner.st_ino) != (info.st_dev, info.st_ino) or not base_stage_shape(sub, inner, os.listdir(sub), depth + 1):
+                    return False
+            finally:
+                os.close(sub)
+        elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not staged_copy_head(fd, entry):
+            return False
+    return True
+
+def staged_copy_head(fd, entry):
+    """A database copy (its first bytes are SQLite's header, or a prefix of it when the copy was cut short), or a -journal of one."""
+    file = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    try:
+        head = os.read(file, 16)
+    finally:
+        os.close(file)
+    return head == SQLITE_MAGIC[:len(head)]
+
+def remove_entries(fd, entries):
+    """The manifest goes last (ROUND 13: after its .tmp), so a run killed while clearing leaves a stage the next run still knows as its
+    own."""
+    for entry in sorted(entries, key=lambda e: (e in (MANIFEST, MANIFEST + ".tmp"), e == MANIFEST)):
+        if stat.S_ISDIR(os.lstat(entry, dir_fd=fd).st_mode):
+            shutil.rmtree(entry, dir_fd=fd)
+        else:
+            os.unlink(entry, dir_fd=fd)
+
+def stage_mark(fd):
+    """ROUND 11 A4: the held stage as restic must find it: a rename of the folder (aside and back) changes its ctime."""
+    held = os.fstat(fd)
+    return held.st_dev, held.st_ino, held.st_ctime_ns
+
+def same_stage(stage, fd):
+    try:
+        info, held = os.lstat(stage), os.fstat(fd)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and (info.st_dev, info.st_ino) == (held.st_dev, held.st_ino)
+
+def put_staged(stage_fd, name, copy, info):
+    """The scratch copy into the stage at name (a path under the stage), through descriptors only, owned and moded like the live file."""
+    parts = name.split("/")
+    fds = [stage_fd]
+    try:
+        for part in parts[:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fds[-1])
+            except FileExistsError:
+                pass
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        out = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fds[-1])
+        try:
+            with open(copy, "rb") as reader, os.fdopen(out, "wb", closefd=False) as writer:
+                shutil.copyfileobj(reader, writer)
+            os.fchown(out, info.st_uid, info.st_gid)
+            os.fchmod(out, stat.S_IMODE(info.st_mode))
+        finally:
+            os.close(out)
+    finally:
+        for fd in fds[1:]:
+            os.close(fd)
+
+def unstage(stage_fd, name):
+    """F4 + ROUND 9 Mb: a staged file that did not complete is removed with any -journal/-wal/-shm beside it, through descriptors."""
+    parts = name.split("/")
+    fds = [stage_fd]
+    try:
+        for part in parts[:-1]:
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        for suffix in ("",) + SIDE_FILES:
+            try:
+                os.unlink(parts[-1] + suffix, dir_fd=fds[-1])
+            except FileNotFoundError:
+                pass
+    except FileNotFoundError:
+        pass
+    finally:
+        for fd in fds[1:]:
+            os.close(fd)
+
+def clear_stage(stage, fd, last):
+    """Everything in the stage removed through its descriptor; the name itself only while it still is the folder this run made."""
+    # ROUND 11 A3: only entries reached through the held descriptor, and the name only after its st_dev/st_ino still match it.
+    try:
+        remove_entries(fd, os.listdir(fd))
+    except OSError:
+        pass
+    if same_stage(stage, fd):
+        os.rmdir(stage)
+        sync_folder(os.path.dirname(stage) or ".")
+        drop_stage_record(last)
+    os.close(fd)
+
+def clear_scratch(scratch):
+    for entry in os.listdir(scratch):
+        os.unlink(os.path.join(scratch, entry))
+
+# ARB-BKIMG L1: the home keeps more than one WAL database (connected-app-ledger.db beside messages.db, and others the home may add).
+# Every one is staged the same way, so no restore pairs a main file with a -wal read after a checkpoint. ARB-BKRO FIX-1 (c): the live
+# files are excluded only for a staged database; one created during the run is read raw (a messages.db never counts complete then).
+# A staged database other than messages.db sits at STAGE_DIR/home/<its path under home>.
+HOME_DIR = "home"
+# MC63 amendment to the ARB-BKRO ONE RULE (rd-bkdbs Q2): phone-calls.db (rollback mode) is staged like the others, and a night counts
+# complete only when every database of COMPLETE_DATABASES that exists live is staged. A staging error of one of them fails the night
+# closed; any other database is stored best-effort (staged, else raw).
+KNOWN_DATABASES = ("messages.db", "connected-app-ledger.db", "phone-calls.db")
+COMPLETE_DATABASES = KNOWN_DATABASES
+SQLITE_MAGIC = b"SQLite format 3\x00"
+
+def sqlite_header(path):
+    """The first 20 bytes of a regular file (O_NOFOLLOW), or None; only read, never opened by SQLite."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        head = os.read(fd, 20)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return head if len(head) == 20 and head[:16] == SQLITE_MAGIC else None
+
+def is_sqlite_database(path):
+    """A SQLite file in any journal mode."""
+    return sqlite_header(path) is not None
+
+def is_wal_database(path):
+    """A SQLite file in WAL mode (header bytes 18 and 19 are 2)."""
+    head = sqlite_header(path)
+    return head is not None and head[18] == 2 and head[19] == 2
+
+def excluded_by(path, entries):
+    """restic's --exclude match, as far as backup-excludes.txt uses it: a leading / anchors at the root, otherwise the pattern may
+    start at any component; ** spans any number of components; a matching directory covers everything under it."""
+    parts = os.path.abspath(path).strip("/").split("/")
+    def match(pattern, i):
+        if not pattern:
+            return True
+        if pattern[0] == "**":
+            return any(match(pattern[1:], j) for j in range(i, len(parts) + 1))
+        return i < len(parts) and fnmatch.fnmatchcase(parts[i], pattern[0]) and match(pattern[1:], i + 1)
+    for entry in entries:
+        pattern = [p for p in entry.split("/") if p]
+        if pattern and any(match(pattern, start) for start in ([0] if entry.startswith("/") else range(len(parts)))):
+            return True
+    return False
+
+def home_databases(source, entries, databases=None):
+    """Paths under home of every WAL database the backup would read raw: not a known one, not excluded, not across a mount."""
+    return [rel for rel in wal_databases(source, entries, databases) if rel not in KNOWN_DATABASES]
+
+def wal_databases(source, entries, databases=None):
+    """Paths under home of every WAL database restic would read (the known ones included): not excluded, not across a mount. BKRO4:
+    told by the header the home user's child reads (discover), never by a root read of a home file."""
+    return [rel for rel, wal in (discover(source, entries) if databases is None else databases) if wal]
+
+def home_files(source, entries):
+    """(path, path under home) of every file under home restic would read: not excluded, not across a mount. BKRO4 (MC63 R2): side
+    files are listed too (no name filter); the header discover reads in the home user's child tells a database from a side file."""
+    home = os.path.join(source, HOME_DIR)
+    try:
+        device = os.lstat(home).st_dev
+    except OSError:
+        return []
+    found = []
+    for root, dirs, files in os.walk(home):
+        keep = []
+        for name in sorted(dirs):
+            path = os.path.join(root, name)
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISDIR(info.st_mode) and info.st_dev == device and not excluded_by(path, entries):
+                keep.append(name)
+        dirs[:] = keep
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if not excluded_by(path, entries):
+                found.append((path, os.path.relpath(path, home)))
+    return found
+
+def literal(path):
+    """A path as a restic --exclude pattern that matches only itself."""
+    return "".join("\\" + c if c in "*?[\\" else c for c in path)
 
 def restic_env(cfg):
     return {"PATH": "/usr/bin:/bin", "HOME": "/root", "RESTIC_REPOSITORY": cfg["repository"], "RESTIC_PASSWORD_FILE": cfg["passwordFile"],
@@ -62,6 +848,16 @@ def restic_options(cfg):
 def ops_lock(path=OPS_LOCK):
     handle = open(path, "a")
     fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    return handle
+
+def ops_lock_now(path=OPS_LOCK):
+    """The same lock without waiting: None while a backup, reset, undo or export holds it."""
+    handle = open(path, "a")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
     return handle
 
 def run(args, env):
@@ -86,62 +882,485 @@ def snapshot_id(out):
             continue
         if isinstance(message, dict) and message.get("message_type") == "summary" and isinstance(message.get("snapshot_id"), str):
             found = message["snapshot_id"]
-    return found if found and all(c in "0123456789abcdef" for c in found) and 8 <= len(found) <= 64 else None
+    return found if valid_id(found) else None
+
+# R43 (arev42 5): the signals a stop, a shutdown or an operator interrupt send; each ends the run through main's handler.
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+def _stopped(signum, frame):
+    raise SystemExit(128 + signum)
 
 def main(config_path=CONFIG, excludes=EXCLUDES, last=LAST, source=SOURCE, runner=run, lock=ops_lock, capturer=capture):
+    """R43 (arev42 5): every way a run ends writes its attempt record before the process goes: a missing excludes file or config, a
+    stop signal during the retag, any raise. A run that already wrote its own record (or published a complete) keeps it."""
+    started = time.time()
+    RECORDED.clear()
+    previous = {}
+    try:
+        for number in STOP_SIGNALS:
+            previous[number] = signal.signal(number, _stopped)
+    except ValueError:
+        pass  # not the main thread (a test driver): the raise path below still applies
+    try:
+        return _main(config_path, excludes, last, source, runner, lock, capturer)
+    except BaseException as stop:
+        if not _recorded_since(last, started):
+            code = stop.code if isinstance(stop, SystemExit) and type(stop.code) is int and stop.code != 0 else 1
+            try:
+                failed(last, code)
+            except OSError as error:
+                # ROUND 16 (A3): the record cannot be written; the original stop still ends the run, and systemd keeps this line.
+                print("backup: attempt record not written (%s); the original failure follows" % error, file=sys.stderr)
+        raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+def _recorded_since(last, started):
+    """ROUND 16 (A3): true only when THIS run wrote its attempt or verified record (write_json notes each in RECORDED). A record left by
+    an earlier run, however recent its mtime, never hides this run's failure."""
+    return any(last + suffix in RECORDED for suffix in ("-attempt", "-verified"))
+
+UNRESOLVED = ("swap", "committed", "carried", "checking", "closing_undo", "reverting")
+
+def checked_swap(target):
+    """The runner and backup must agree on every phase, including damaged or older records."""
+    if not stat.S_ISREG(os.lstat(target).st_mode):
+        raise ValueError("Invalid swap file")
+    with open(target, "rb") as handle:
+        raw = handle.read((1 << 20) + 1)
+    if len(raw) > 1 << 20:
+        raise ValueError("Oversize swap record")
+    record = json.loads(raw)
+    if not isinstance(record, dict) or record.get("phase") not in UNRESOLVED + ("healthy", "rolled_back"):
+        raise ValueError("Invalid swap phase")
+    if "retentionPending" in record and (record["retentionPending"] is not True or record["phase"] not in ("healthy", "rolled_back")):
+        raise ValueError("Invalid retention phase")
+    for key in ("aside", "incoming"):
+        names = record.get(key)
+        if (not isinstance(names, list) or not all(isinstance(n, str) and "/" not in n and "\0" not in n
+                and n not in ("", ".", "..", ".murage-reset") for n in names) or len(set(names)) != len(names)):
+            raise ValueError("Invalid swap names")
+    if record["phase"] == "carried" and record.get("kept") is not True:
+        raise ValueError("Unverified legacy swap")
+    return record
+
+def swap_phase(record):
+    return "retaining" if record.get("retentionPending") else record["phase"]
+
+def swaps_in(state, phases=UNRESOLVED + ("retaining",)):
+    """The operation lock dies with the runner. Its durable swap record still holds backups."""
+    directory = os.path.join(state, "swaps")
+    try:
+        try:
+            if not stat.S_ISDIR(os.lstat(directory).st_mode):
+                return True
+        except FileNotFoundError:
+            return False
+        for name in os.listdir(directory):
+            if name.startswith(".tmp-"):
+                continue
+            if swap_phase(checked_swap(os.path.join(directory, name))) in phases:
+                return True
+    except (OSError, ValueError):
+        return True
+    return False
+
+def _main(config_path, excludes, last, source, runner, lock, capturer):
     with open(config_path) as handle:
         cfg = json.load(handle)
     with open(excludes) as handle:
         entries = {l.strip() for l in handle if l.strip() and not l.startswith("#")}
-    if any(r not in entries for r in REQUIRED_EXCLUDES):
-        print("backup refused: exclusion list incomplete", file=sys.stderr)
-        return 3
     env = restic_env(cfg)
     sftp = restic_options(cfg)
     held = lock()
     try:
+        if swaps_in(os.path.dirname(last)):
+            print("backup refused: home recovery pending", file=sys.stderr)
+            return failed(last, 1)
+        # GROK-BKPAGE42 Low 1: the refusal reads the counted snapshot again too (under the lock, as every other failure does), so a
+        # snapshot already gone is not attested until the recheck timer runs.
+        if any(r not in entries for r in REQUIRED_EXCLUDES):
+            print("backup refused: exclusion list incomplete", file=sys.stderr)
+            failed(last, 3, capturer, sftp, env)
+            return 3
         return _backup(env, sftp, excludes, last, source, runner, capturer)
     finally:
         held.close()
 
 def _backup(env, sftp, excludes, last, source, runner, capturer=capture):
     if runner(["restic", "snapshots", "--no-lock", "--json"] + sftp, env) != 0:
-        if runner(["restic", "init"] + sftp, env) != 0:
-            return 1
+        code = runner(["restic", "init"] + sftp, env)
+        if code != 0:
+            return failed(last, code, capturer, sftp, env)
     work = [arg for path in WORK_EXCLUDES for arg in ("--exclude", path)]
-    live = os.path.join(source, HOME_DB)
-    stage = os.path.join(source, STAGE_DIR)
-    staged = False
-    shutil.rmtree(stage, ignore_errors=True)
-    if os.path.exists(live):
-        try:
-            os.makedirs(stage, mode=0o700)
-            online_backup(live, os.path.join(stage, "messages.db"))
-        except (OSError, sqlite3.Error):
-            shutil.rmtree(stage, ignore_errors=True)
-            return 1  # no consistent copy of the database: nothing is backed up or marked complete
-        staged = True
-        work += [arg for suffix in ("", "-wal", "-shm") for arg in ("--exclude", live + suffix)]
+    # The scan skips what the exclusion list excludes (main refused a run without a complete list); unreadable here: the required ones.
     try:
-        code, out = capturer(["restic", "backup", "--json", "--quiet", source, "--exclude-file", excludes] + work
-                             + ["--one-file-system", "--tag", "nightly"] + sftp, env)
+        with open(excludes) as handle:
+            entries = [l.strip() for l in handle if l.strip() and not l.startswith("#")]
+    except OSError:
+        entries = list(REQUIRED_EXCLUDES)
+    stage = os.path.join(source, STAGE_DIR)
+    # ROUND 11 A3: a leftover stage is cleared through a held descriptor only when this image made it; never a path walk.
+    try:
+        free = clear_leftover(stage, last)
+    except OSError:
+        free = False
+    if not free:
+        # ROUND 13 (Astra 3): what sits at the stage name is left as it is; the night fails (its attempt record: the control plane
+        # pages) until an operator looks at it.
+        return failed(last, 1, capturer, sftp, env)
+    # ARB-BKIMG2 F1: the stage is a fresh folder made here. /data is writable by the server uid, so a link (or anything) left at this
+    # path is never followed or reused: the run fails instead. No /data at all: nothing to stage, and restic's read of nothing fails
+    # the run below (files read 0) with its partial snapshot named, as before.
+    names = list(KNOWN_DATABASES)
+    held = None
+    try:
+        os.mkdir(stage, 0o700)
+        held = fresh_stage(stage, last)  # ROUND 9 H2: the folder this run made, held by a descriptor (ROUND 11 A3: empty, then marked)
+        scans = 2
+    except FileNotFoundError:
+        if os.path.lexists(source):
+            return failed(last, 1, capturer, sftp, env)
+        scans = 0
+    except OSError:
+        return failed(last, 1, capturer, sftp, env)
+    # ROUND 9 H2: each consistent copy is made in a scratch folder of root's, then copied into the stage through descriptors. ARB-BKRO
+    # FIX-2: the folder is 0711 (the home user's check job opens the copy by its path) beside the state folder (root's 0700), so no
+    # ancestor of it is the home user's to write or rename. BKRO9: no uid can list it, and the copy in it has an unguessable name.
+    scratch = None
+    try:
+        try:
+            scratch = tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=os.path.dirname(os.path.dirname(last))) if scans else None
+            if scratch is not None:
+                os.chmod(scratch, 0o711)
+        except OSError:
+            return failed(last, 1, capturer, sftp, env)
+        outcome = _stage_and_back_up(env, sftp, excludes, last, source, runner, capturer, entries, work, stage, held, scratch, names, scans)
     finally:
-        if staged:
-            shutil.rmtree(stage, ignore_errors=True)
-    if code not in (0, 3):  # 3 = some files unreadable; the snapshot still exists (but is never marked complete)
+        if held is not None:
+            try:
+                clear_stage(stage, held, last)
+            except OSError:
+                pass
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
+    if type(outcome) is int:
+        return outcome
+    code, out, staged, raw = outcome
+    made = snapshot_id(out)
+    # ROUND 12 (Astra 4): the stage's own list is no file of the home: a snapshot holding only it (an empty data volume) read nothing.
+    # ARB-BKRO (one rule): a database the scans did not stage was read raw; only messages.db decides the night (FIX-1 e, below).
+    read = files_read(out, own=1 if held is not None else 0)
+    # R34 (Grok High): after ANY restic exit other than 0, and after an exit 0 that read no file at all (the data volume was not
+    # mounted), the run stops here: no forget, no prune. The snapshot it left is retagged partial (never nightly), the attempt is
+    # written for the heartbeat, and the counted snapshot is read again.
+    # R42 (Grok BKPAGE38 Low): a summary that does not say how many files were read (None) proves nothing and fails closed like 0.
+    if code != 0 or not read:
+        partial = tagged_partial(runner, capturer, made, sftp, env) if made else None
+        write_json(last + "-attempt", raw_warning({"exit": code, "failed": True, "at": int(time.time() * 1000), "partial": partial}, raw))
+        recheck_counted(capturer, last, sftp, env)
         return 1
-    made = snapshot_id(out) if code == 0 else None
-    if code == 0 and (made is None or runner(["restic", "tag", "--add", COMPLETE_TAG, made] + sftp, env) != 0):
+    # ARB-BKRO FIX-1 (e), MC63 amendment: a database of COMPLETE_DATABASES the run did not stage (one made after the scans) is never
+    # counted complete.
+    if scans and any(os.path.lexists(os.path.join(source, HOME_DIR, rel)) and rel not in staged for rel in COMPLETE_DATABASES):
+        forget_failed_nights(runner, sftp, env, ["--prune"])
+        return failed(last, 1, capturer, sftp, env)
+    # R33 (arev32 1): restic tag rewrites the snapshot under a NEW id and removes the old one, so the snapshot is read once before the
+    # tag (its tree and time) and the id reported from here on is the one restic lists as complete for that tree and time.
+    before = listed_snapshots(capturer, [made], sftp, env) if made else None
+    # r40 (arev38 5): every way a run ends without a counted complete snapshot writes the attempt record, so the next heartbeat
+    # reports it and the control plane pages (not only restic backup exit 3).
+    if not before or len(before) != 1 or runner(["restic", "tag", "--add", COMPLETE_TAG, made] + sftp, env) != 0:
+        return failed(last, 1, capturer, sftp, env)
+    made = tagged_complete(capturer, made, before[0], sftp, env)
+    if made is None:
+        return failed(last, 1, capturer, sftp, env)
+    # Retention of complete nights keeps and removes only snapshots tagged BOTH nightly and complete, so a keep rule can never pick a
+    # partial or a failed night over a complete night (failed nights age out first, forget_failed_nights, and are pruned with these).
+    # A pre-reset snapshot (tag murage-pre-reset) is kept for its 7-day undo window and forgotten by murage-commands.
+    # Partials: only the newest is kept, and only a run that just made a complete snapshot removes the older ones.
+    code = runner(["restic", "forget", "--tag", PARTIAL_TAG, "--keep-last", "1"] + sftp, env)
+    if code != 0:
+        return failed(last, code, capturer, sftp, env)
+    code = forget_failed_nights(runner, sftp, env, [])
+    if code != 0:
+        return failed(last, code, capturer, sftp, env)
+    code = runner(["restic", "forget", "--tag", "nightly," + COMPLETE_TAG, "--prune", "--keep-daily", KEEP_DAILY, "--keep-weekly", KEEP_WEEKLY] + sftp, env)
+    if code != 0:
+        return failed(last, code, capturer, sftp, env)
+    # r40 (arev38 2): the id is read again AFTER retention. A keep rule can remove the snapshot this run made (a retry dated before
+    # an existing complete of the same day), and an id the repository no longer lists as complete is never published.
+    kept = listed_snapshots(capturer, ["--tag", COMPLETE_TAG], sftp, env)
+    if kept is None or not any(COMPLETE_TAG in (s.get("tags") or []) and s.get("id") == made for s in kept):
+        return failed(last, 1, capturer, sftp, env)
+    stamp = int(time.time() * 1000)
+    # backup-last is the stamp the heartbeat reports as the last backup: only a complete one (exit 0, tag read back) moves it.
+    # R30 2: backup-verified (stamp and id, the heartbeat's lastBackupAt and lastBackupSnapshot) first, then the bare stamp older readers use.
+    # ROUND 11 N3-home: the record also says how many databases this complete night stored raw (0 on a clean night), so the heartbeat
+    # can tell the control plane that the counted night stored none raw and its rows close.
+    write_json(last + "-verified", verified_record(stamp, made, raw))
+    write_text(last, str(stamp))
+    # ROUND 8 (MAIN condition b): a complete night that stored a database raw (F5) keeps an attempt record with exit 0 and the WARN
+    # naming it, so the heartbeat reports it and the control plane pages per database until a later nightly stages it. A complete
+    # night with nothing raw removes the record.
+    if raw:
+        write_json(last + "-attempt", raw_warning({"exit": 0, "at": stamp, "partial": None}, raw))
+        return 0
+    try:
+        os.unlink(last + "-attempt")
+    except OSError:
+        pass
+    return 0
+
+def _stage_and_back_up(env, sftp, excludes, last, source, runner, capturer, entries, work, stage, held, scratch, names, scans):
+    """The staging passes and restic backup. Returns the run's exit status when it ends here, else (code, out, staged, raw)."""
+    # L1/L2: the known databases first, then every WAL database a scan finds; a second scan after staging finds one created meanwhile.
+    # Each is staged only if it exists when its turn comes (the second exists()); only a staged one's live files are excluded.
+    # F3: the second pass goes over every name (a known database created during the first pass is staged too); a staged one is skipped.
+    # F5: a database the scan found that cannot be staged (corrupt, or no room) is stored raw as before and never blocks the nightly;
+    # the known databases still fail closed.
+    raw, staged = set(), set()
+    for scan in range(scans):
+        # BKRO4 (MC63 R2): the databases are told by their header in the home user's child (discover); ARB-BKRO: only to choose what
+        # to stage.
+        try:
+            databases = discover(source, entries)
+        except (OSError, ValueError, sqlite3.Error):
+            return failed(last, 1, capturer, sftp, env)
+        names += [rel for rel in home_databases(source, entries, databases) if rel not in names]
+        for rel in names:
+            live = os.path.join(source, HOME_DIR, rel)
+            name = "messages.db" if rel == "messages.db" else HOME_DIR + "/" + rel
+            if rel in raw or rel in staged or not os.path.exists(live):
+                continue
+            try:
+                # BKRO9 (MAIN check of FIX-2): the scratch folder is 0711 in the listable /var/lib, so the copy's name is 128 random
+                # bits, fresh for each database. Only root and the check child (a fork, no exec: the name is in its memory, never in
+                # its argv) know it, and no message prints it.
+                copy = os.path.join(scratch, secrets.token_hex(16) + ".db")
+                # ROUND 11 HJ: every database (messages.db too) is opened read-only: root never rolls back the server uid's hot
+                # journal, on the live file or on any copy (BKRO1: such a database fails the night). BKRO2: the open, the copy and
+                # its integrity check run as the home user (home_copy); root only streams the checked result.
+                home_copy(os.path.join(source, HOME_DIR), live, copy)
+                # F2: the staged copy keeps the live file's owner and mode, so a restore leaves it openable by the server uid.
+                put_staged(held, name, copy, os.stat(live))
+                staged.add(rel)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                # F4: a partial copy is never stored (ROUND 9 Mb: nor a -journal, -wal or -shm beside it).
+                try:
+                    unstage(held, name)
+                except OSError:
+                    return failed(last, 1, capturer, sftp, env)
+                if rel == "messages.db" or (rel in COMPLETE_DATABASES and os.path.lexists(live)):
+                    # BKRO1 (MC63 ruling): a messages.db beside a hot journal fails the night closed (no restic backup), as does any
+                    # other error: no consistent copy of it, nothing is backed up or marked complete. MC63 amendment: the same for a
+                    # live connected-app-ledger.db or phone-calls.db.
+                    if isinstance(error, NeedsRecovery):
+                        print("backup refused: %s (%s)" % (NEEDS_RECOVERY, rel), file=sys.stderr)
+                    return failed(last, 1, capturer, sftp, env)
+                if not os.path.lexists(live):
+                    continue  # removed by the home since the scan: nothing of it is stored, live or staged
+                # ARB-BKRO FIX-1 (b): any other database (not in COMPLETE_DATABASES) that cannot be staged (a hot journal included) is
+                # stored raw (F5).
+                raw.add(rel)
+                continue
+            finally:
+                try:
+                    clear_scratch(scratch)
+                except OSError:
+                    pass
+    # L2 (ARB-BKIMG2): a hot -journal beside a staged database is excluded too. ARB-BKRO FIX-1 (c): the live files are excluded only
+    # for a database the stage holds; any other is read raw.
+    for rel in sorted(staged):
+        live = literal(os.path.join(source, HOME_DIR, rel))
+        work += [arg for suffix in ("", "-wal", "-shm", "-journal") for arg in ("--exclude", live + suffix)]
+    # ROUND 11 A1: the stage lists the databases it holds; the restore places exactly those.
+    if held is not None:
+        try:
+            mark = read_stage_record(last)
+            if mark is None:
+                raise OSError("stage record gone")
+            write_manifest(held, ["messages.db" if rel == "messages.db" else HOME_DIR + "/" + rel for rel in staged], mark[1])
+        except OSError:
+            return failed(last, 1, capturer, sftp, env)
+    # ROUND 9 H2: the name must still be the folder this run made when restic reads it (and after): else the night fails.
+    if held is not None and not same_stage(stage, held):
+        print("backup refused: the stage folder was replaced during the run", file=sys.stderr)
+        return failed(last, 1, capturer, sftp, env)
+    mark = stage_mark(held) if held is not None else None
+    # ROUND 9 H1: a night that stored a database raw (F5) carries the warn tag on its snapshot too, never a plain nightly.
+    tags = ["--tag", "nightly"] + (["--tag", WARN_TAG] if raw else [])
+    code, out = capturer(["restic", "backup", "--json", "--quiet", source, "--exclude-file", excludes] + work
+                         + ["--one-file-system"] + tags + sftp, env)
+    # ROUND 11 A4: re-stat after restic by st_dev/st_ino (and ctime: a rename aside and back) against the held descriptor. A mismatch:
+    # the night is not complete, its snapshot is a partial, and the record names the stage (and any raw database, Grok Medium).
+    if held is not None and (not same_stage(stage, held) or stage_mark(held) != mark):
+        print("backup refused: the stage folder was replaced during the run", file=sys.stderr)
+        made = snapshot_id(out)
+        partial = tagged_partial(runner, capturer, made, sftp, env) if made else None
+        write_json(last + "-attempt", raw_warning({"exit": 1, "at": int(time.time() * 1000), "partial": partial, "stageReplaced": STAGE_DIR}, raw))
+        recheck_counted(capturer, last, sftp, env)
         return 1
-    # Only nightly snapshots follow the retention policy. A pre-reset snapshot (tag murage-pre-reset) is kept for its
-    # 7-day undo window and forgotten by murage-commands when the window ends.
-    if runner(["restic", "forget", "--tag", "nightly", "--prune", "--keep-daily", KEEP_DAILY, "--keep-weekly", KEEP_WEEKLY] + sftp, env) != 0:
-        return 1
-    tmp = last + ".tmp"
+    return code, out, staged, raw
+
+PARTIAL_TAG = "partial"
+
+# BKRO7 (MC63 ruling): a night that fails after its backup (FIX-1 e) leaves a nightly snapshot that is never complete. It ages out under
+# the same 7 daily / 4 weekly as any night, on that failed night and on every complete one, so storage never grows without bound.
+# Every complete snapshot is kept here (--keep-tag), so a failed night never takes a complete one's place; the forget of the complete
+# nights alone decides those, and murage-commands resets and restores only to a complete one.
+def forget_failed_nights(runner, sftp, env, prune):
+    return runner(["restic", "forget", "--tag", "nightly", "--keep-tag", COMPLETE_TAG, "--keep-daily", KEEP_DAILY, "--keep-weekly",
+                   KEEP_WEEKLY] + prune + sftp, env)
+
+# ROUND 9 H1: the snapshot of a night that stored a database raw (F5) is tagged warn beside nightly (and complete once counted).
+WARN_TAG = "warn"
+
+def failed(last, code, capturer=None, sftp=None, env=None):
+    """A run that ended without a counted complete snapshot: the attempt record for the heartbeat (exit is never 0 here), then the
+    counted snapshot is read again when the repository can be asked. Returns the run's exit status."""
+    write_json(last + "-attempt", {"exit": code if type(code) is int and code != 0 else 1, "at": int(time.time() * 1000), "partial": None})
+    if capturer is not None:
+        recheck_counted(capturer, last, sftp, env)
+    return 1
+
+# murage-control reads at most 256 bytes of the attempt record: the names that fit, then how many there were in all.
+ATTEMPT_MAX = 256
+
+# Fable 5 / Grok M1 (FR-BKIMG11BR note 5): the counted record also names the databases its night stored raw, as many as stay readable in
+# the heartbeat's 256 bytes once a later run marks the record gone, so a failed night after it (its attempt record replaces the raw one)
+# never loses them. A clean night writes the empty list.
+def verified_record(stamp, made, raw):
+    record = {"at": stamp, "snapshot": made, "rawCount": len(raw), "raw": []}
+    for rel in sorted(raw):
+        record["raw"].append(rel)
+        if len(json.dumps(dict(record, gone=True)).encode()) > ATTEMPT_MAX:
+            record["raw"].pop()
+    return record
+
+# ROUND 8: the WARN of a run that stored a database raw (F5): "warn" and the count always fit, then the names that fit.
+RAW_WARN = "raw_fallback"
+
+def raw_warning(record, raw):
+    if not raw:
+        return record
+    # ROUND 11 N2: a name that does not fit is still counted: "rawUnnamed" (the +N unnamed raw) is rawCount less the names carried, and
+    # a long name never drops the shorter ones after it. Contract with cl-bkcpraw2 (CP side, fix/bkcp-rawfb-r1): count above the names
+    # is the CP's one "unnamed" row.
+    record.update({"warn": RAW_WARN, "raw": [], "rawCount": len(raw), "rawUnnamed": len(raw)})
+    for rel in sorted(raw):
+        record["raw"].append(rel)
+        record["rawUnnamed"] -= 1
+        if len(json.dumps(record).encode()) > ATTEMPT_MAX:
+            record["raw"].pop()
+            record["rawUnnamed"] += 1
+    if not record["rawUnnamed"]:
+        del record["rawUnnamed"]
+    return record
+
+def write_text(path, text, claim=None):
+    """ROUND 17 (AREV-BKIMG16R 1): when claim is a set, the path joins it BEFORE the rename, so a stop landing right after the rename
+    already finds the record claimed; the claim is withdrawn only when the rename did not publish this write (inode check)."""
+    tmp = path + ".tmp"
     with open(tmp, "w") as handle:
-        handle.write(str(int(time.time() * 1000)))
-    os.replace(tmp, last)
+        handle.write(text)
+        inode = os.fstat(handle.fileno()).st_ino
+    try:
+        if claim is not None:
+            claim.add(path)
+        os.replace(tmp, path)
+    except BaseException:
+        if claim is not None:
+            try:
+                published = os.stat(path).st_ino == inode and not os.path.exists(tmp)
+            except OSError:
+                published = False
+            if not published:
+                claim.discard(path)
+        raise
+
+# ROUND 16 (A3): the record paths this run has written (cleared at the start of main).
+RECORDED = set()
+
+def write_json(path, value):
+    write_text(path, json.dumps(value), RECORDED)
+
+def files_read(out, own=0):
+    """Files the backup read, from restic's JSON summary, less the own files of the stage (its list); None when the summary does not
+    say."""
+    found = None
+    for line in out.decode(errors="replace").splitlines():
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(message, dict) and message.get("message_type") == "summary" and type(message.get("total_files_processed")) is int:
+            found = message["total_files_processed"]
+    return None if found is None else max(found - own, 0)
+
+def valid_id(value):
+    return isinstance(value, str) and 8 <= len(value) <= 64 and all(c in "0123456789abcdef" for c in value)
+
+def tagged_partial(runner, capturer, made, sftp, env):
+    """Replaces the tags of the snapshot a failed run left with the single tag partial, and returns the id restic now lists for it
+    (the retag gives it a new id). If the retag or the read-back fails the id the backup printed is returned: it still lacks the
+    complete tag, so retention never looks at it."""
+    runner(["restic", "tag", "--set", PARTIAL_TAG, made] + sftp, env)
+    listed = listed_snapshots(capturer, ["--tag", PARTIAL_TAG], sftp, env) or []
+    found = [s.get("id") for s in listed if PARTIAL_TAG in (s.get("tags") or []) and made in (s.get("id"), s.get("original"))]
+    return found[0] if len(found) == 1 and valid_id(found[0]) else made
+
+def recheck_counted(capturer, last, sftp, env):
+    """Reads the counted snapshot (backup-last-verified) again. When restic answers and no longer lists that id as complete, the
+    record is marked gone: murage-control then reports the stamp as unverified and never names the missing snapshot. A listing
+    that fails proves nothing and changes nothing."""
+    try:
+        with open(last + "-verified", "r") as handle:
+            verified = json.loads(handle.read(256))
+    except (OSError, ValueError):
+        return
+    if not isinstance(verified, dict) or verified.get("gone") is True:
+        return
+    listed = listed_snapshots(capturer, ["--tag", COMPLETE_TAG], sftp, env)
+    if listed is None:
+        return
+    if not any(COMPLETE_TAG in (s.get("tags") or []) and s.get("id") == verified.get("snapshot") for s in listed):
+        write_json(last + "-verified", dict(verified, gone=True))
+
+def listed_snapshots(capturer, selector, sftp, env):
+    code, out = capturer(["restic", "snapshots", "--no-lock", "--json"] + selector + sftp, env)
+    try:
+        listed = json.loads(out.decode() if isinstance(out, bytes) else out) if code == 0 else None
+    except ValueError:
+        return None
+    return [s for s in listed if isinstance(s, dict)] if isinstance(listed, list) else None
+
+def tagged_complete(capturer, made, before, sftp, env):
+    """The id restic lists as complete for the snapshot this run made, or None. R30 2 (arev28 2): restic tag logs and skips a
+    per-snapshot write error and still exits 0, so its exit status proves nothing; the tag counts only when it is read back.
+    R33 (arev32 1): the read-back never asks for the id the backup printed (that id is gone once the tag is written). It lists by the
+    tag and takes the snapshot with this run's tree and time whose id or original id is the one this run made."""
+    listed = listed_snapshots(capturer, ["--tag", COMPLETE_TAG], sftp, env) or []
+    found = [s.get("id") for s in listed
+             if COMPLETE_TAG in (s.get("tags") or []) and s.get("tree") == before.get("tree") and s.get("time") == before.get("time")
+             and made in (s.get("id"), s.get("original"))]
+    return found[0] if len(found) == 1 and valid_id(found[0]) else None
+
+def recheck(config_path=CONFIG, last=LAST, lock=ops_lock_now, capturer=capture):
+    """--recheck (murage-backup-recheck.timer, R42 E4): reads the counted snapshot again between nightly runs, so a snapshot removed
+    from the repository outside a nightly run stops counting on the next heartbeat after this tick. A held lock (a run in progress)
+    skips the tick; that run reads the record again itself when it fails."""
+    with open(config_path) as handle:
+        cfg = json.load(handle)
+    held = lock()
+    if held is None:
+        return 0
+    try:
+        recheck_counted(capturer, last, restic_options(cfg), restic_env(cfg))
+    finally:
+        held.close()
     return 0
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(recheck() if sys.argv[1:] == ["--recheck"] else main())

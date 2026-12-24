@@ -30,7 +30,7 @@ function connection(child: ChildProcessWithoutNullStreams) {
   return { rpc: (method: string, params: unknown): Promise<any> => new Promise((resolve, reject) => { const seq = ++id; pending.set(seq, { resolve, reject }); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: seq, method, params }) + "\n"); }), close: async () => { if (child.exitCode !== null) return; const closed = new Promise<void>(r => child.once("exit", () => r())); child.kill("SIGTERM"); await closed; } };
 }
 
-it.skipIf(!binary)("T21 pinned 1.19.5 provider catalog, permissions, native accounting and error history", async () => {
+it.skipIf(!binary)("T21 pinned 1.19.6 provider catalog, permissions, native accounting and error history", async () => {
   expect(execFileSync(binary!, ["--version"], { encoding: "utf8" }).trim()).toBe(version.version);
   if (process.platform === "linux" && process.arch === "x64") expect(createHash("sha256").update(readFileSync(binary!)).digest("hex")).toBe(version.linuxX64Sha256);
   const root = mkdtempSync(join(tmpdir(), "c11-pinned-"));

@@ -197,7 +197,7 @@ describe("the matches that must keep working", () => {
   // Pinned by the lane before this one, plus the queries whose curated terms
   // this lane deliberately kept. A confirm here is the card doing its job.
   const pinned: Array<[string, string]> = [
-    ["I want to trade options", "smart-trader"],
+    ["I want Excel dashboards with live formulas", "dashboard-creator"],
     ["chasing invoices", "coin"],
     ["I need help with SEO for my website", "beacon"],
     ["hire and onboard new staff", "slate"],
@@ -258,7 +258,7 @@ describe("a one-word answer cannot be won by an accidental prefix", () => {
   // The inflections that ARE real, and the only stemming this module has.
   const inflections: Array<[string, string]> = [
     ["invoices", "coin"],
-    ["charts", "smart-trader"],
+    ["dashboards", "dashboard-creator"],
     ["reviews", "review-engine"],
   ];
   for (const [word, slug] of inflections) {
@@ -356,9 +356,9 @@ describe("the size of the lists", () => {
   // Bot library wave 1 added 150 slugs (134 bots, 16 teams): 133 -> 283 lists,
   // 1,627 -> 2,343 terms, 870 -> 1,189 unique.
   it("matches the maintained inventory including the three starter profiles", () => {
-    expect(Object.keys(INTAKE_MATCH_TERMS)).toHaveLength(281);
-    expect(terms).toHaveLength(2222);
-    expect(new Set(terms).size).toBe(1119);
+    expect(Object.keys(INTAKE_MATCH_TERMS)).toHaveLength(280);
+    expect(terms).toHaveLength(2205);
+    expect(new Set(terms).size).toBe(1105);
     expect(INTAKE_GENERIC_WORDS.size).toBe(554);
   });
 });

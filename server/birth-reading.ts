@@ -3,7 +3,8 @@ import type { ScanReading } from "./harness/registry.ts";
 import { isFluxModel } from "./flux-surface.ts";
 
 // Sean's ruling, 2026-11-06: Option A, verified subscription logins lead at birth.
-// Design: "Fuigo first, unless the owner already pays a flat rate for an engine that is verified signed in."
+// MAIN-RULING r169(3), 2026-12-22: a Fuigo whose birth model is a FluxRouter model leads ahead of them (Store.birthSelection);
+// a Fuigo on local or discovered models only still comes after this reading.
 export const ENGINE_DEFAULT_PAID_ONLY = true;
 const native = (option: ModelCatalog["options"][number]) => !isFluxModel(option.id) && option.custom !== true && option.provider === undefined;
 

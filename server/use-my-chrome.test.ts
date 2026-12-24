@@ -18,7 +18,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { browserSessionId } from "./browser-engine.ts";
-import { BROWSER_UNAVAILABLE_PREFIX, USER_CHROME_ALLOW_REASON } from "../shared/browser-unavailable.ts";
+import { BROWSER_CHECKED_REASON, BROWSER_UNAVAILABLE_PREFIX, USER_CHROME_ALLOW_REASON } from "../shared/browser-unavailable.ts";
 import { USER_CHROME_SETUP_MESSAGE } from "./user-chrome.ts";
 // The warm engine carries per-turn tokens in a credential file; put them back inline as a proxy reads them.
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
@@ -62,6 +62,10 @@ registerHooks({ load(url, context, nextLoad) {
           // The owner's Chrome refusing, or waiting on its Allow (native-mode.json).
           let mode = {};
           try { mode = JSON.parse(require('node:fs').readFileSync(\${JSON.stringify(path.join(dataDir, 'native-mode.json'))}, 'utf8')); } catch {}
+          if (method === 'tools/call' && mode.waitForAllow) {
+            const fs = require('node:fs');
+            while (!fs.existsSync(\${JSON.stringify(path.join(dataDir, 'chrome-allowed'))})) await new Promise(r => setTimeout(r, 25));
+          }
           if (method === 'tools/call' && mode.delayMs) await new Promise(r => setTimeout(r, mode.delayMs));
           if (method === 'tools/call' && mode.fail) throw new Error('Browser command failed or exceeded its bound');
           return method === 'tools/list'
@@ -151,18 +155,13 @@ const stop = async (bot: any) => {
   await new Promise(resolve => setTimeout(resolve, 1_500));
 };
 const mountedBrowser = (captured: any) => captured?.mcpConfig?.mcpServers?.browser;
-const browserRpc = (token: string) => fetch(`${fixture.info.url}/api/internal/unified-browser`, {
-  method: "POST",
-  headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-  body: JSON.stringify({ method: "tools/list" }),
-});
 /** Drive one turn's browser and return the session it landed on. */
 const driven = async (bot: any, label: string, second: boolean) => {
   const mounted = mountedBrowser(await startTurn(bot, label, second));
   const panel = mounted ? null : await api("GET", `/api/bots/${bot.id}/browser`);
   expect(mounted, `expected a browser to be mounted: ${panel?.body?.problem ?? panel?.body?.error ?? "no panel problem"}`).toBeTruthy();
   const mark = sessionLog().length;
-  expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+  expect((await browserCall(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
   await expect.poll(() => sessionLog().slice(mark).some(entry => entry.kind === "request"), { timeout: 10_000 }).toBe(true);
   return sessionLog().slice(mark).find(entry => entry.kind === "request")!.session;
 };
@@ -335,15 +334,16 @@ it("says plainly how to turn Chrome's remote debugging on when it is off", async
   } finally { await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }); }
 }, 60_000);
 
-it("runs a turn without the browser when the owner's Chrome is unreachable, and says so once in the chat", async () => {
+it("keeps the owner's unreachable Chrome mounted, and says so once when the bot browses", async () => {
   disableRemoteDebugging();
   const bot = await makeBot("Chrome unreachable turn", "verification", { useMyChrome: true });
   const notes = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages as any[])
     .filter((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith(BROWSER_UNAVAILABLE_PREFIX));
   try {
-    const captured = await startTurn(bot, "chrome unreachable turn", false);
-    // The turn itself went ahead, without browser tools.
-    expect(mountedBrowser(captured)).toBeUndefined();
+    const mounted = mountedBrowser(await startTurn(bot, "chrome unreachable turn", false));
+    expect(mounted).toBeDefined();
+    expect(await notes()).toEqual([]);
+    for (const _ of [1, 2]) expect((await browserCall(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(409);
     await stop(bot);
     const [note, ...more] = await notes();
     expect(more).toEqual([]);
@@ -351,7 +351,9 @@ it("runs a turn without the browser when the owner's Chrome is unreachable, and 
     expect(note.tool.ok).toBe(true);
     expect(readBrowserFailure(note.tool.name.slice(BROWSER_UNAVAILABLE_PREFIX.length + 1))).toMatchObject({code:'chrome_closed'});
     // One per turn: the next turn adds its own, not a pile.
-    await startTurn(bot, "chrome unreachable second turn", false);
+    const next = mountedBrowser(await startTurn(bot, "chrome unreachable second turn", false));
+    expect(await notes()).toHaveLength(1);
+    expect((await browserCall(next.env.MURAGE_CONTROL_TOKEN)).status).toBe(409);
     await stop(bot);
     expect(await notes()).toHaveLength(2);
   } finally { await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }); }
@@ -396,20 +398,29 @@ it("tells the bot and the panel how to turn remote debugging back on, or to clic
 it("waits for a slow Allow, and says in the chat that Chrome is asking, once", async () => {
   enableRemoteDebugging(39224);
   const bot = await makeBot("Slow allow", "verification", { useMyChrome: true });
-  const allowNotes = async () => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages as any[])
-    .filter((m) => m.kind === "activity" && m.tool?.name === `${BROWSER_UNAVAILABLE_PREFIX} ${USER_CHROME_ALLOW_REASON}`);
+  const allow = join(fixture.info.dataDir, "chrome-allowed");
+  const browserNotes = async (reason: string) => ((await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages as any[])
+    .filter((m) => m.kind === "activity" && m.tool?.name === `${BROWSER_UNAVAILABLE_PREFIX} ${reason}`);
   try {
     const mounted = mountedBrowser(await startTurn(bot, "slow allow", false));
     // the proxy is given a longer bound for the owner's Chrome
     expect(Number(mounted.env.MURAGE_BROWSER_CALL_TIMEOUT_MS)).toBeGreaterThanOrEqual(240_000);
-    nativeMode({ delayMs: 4_000 });
-    const slow = await browserCall(mounted.env.MURAGE_CONTROL_TOKEN);
-    expect(slow.status).toBe(200);
-    expect(await allowNotes()).toHaveLength(1);
-    // connected now: the next slow call is just slow, no second note
-    await browserCall(mounted.env.MURAGE_CONTROL_TOKEN);
-    expect(await allowNotes()).toHaveLength(1);
-  } finally { nativeMode({}); await stop(bot); await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }); disableRemoteDebugging(); }
+    nativeMode({ waitForAllow: true });
+    const slow = browserCall(mounted.env.MURAGE_CONTROL_TOKEN);
+    try {
+      await expect.poll(async () => (await browserNotes(USER_CHROME_ALLOW_REASON)).length, { timeout: 10_000 }).toBe(1);
+      const note = (await browserNotes(USER_CHROME_ALLOW_REASON))[0];
+      writeFileSync(allow, "");
+      expect((await slow).status).toBe(200);
+      // LEDGER B14: "the card clears on chrome-allowed/connected".
+      expect(await browserNotes(USER_CHROME_ALLOW_REASON)).toHaveLength(0);
+      expect((await browserNotes(BROWSER_CHECKED_REASON)).map(row => row.id)).toEqual([note.id]);
+      nativeMode({ delayMs: 4_000 });
+      expect((await browserCall(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+      expect(await browserNotes(USER_CHROME_ALLOW_REASON)).toHaveLength(0);
+      expect((await browserNotes(BROWSER_CHECKED_REASON)).map(row => row.id)).toEqual([note.id]);
+    } finally { writeFileSync(allow, ""); await slow.catch(() => undefined); }
+  } finally { rmSync(allow, { force: true }); nativeMode({}); await stop(bot); await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false }); disableRemoteDebugging(); }
 }, 90_000);
 
 /** Whether this copy of Murage carries Murage for Chrome (its build.json). */

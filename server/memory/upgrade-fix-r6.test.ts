@@ -265,7 +265,9 @@ it("r6-6: the start between the two marks reads no transcript, and the other boo
   const consent = readFileSync(join(import.meta.dirname, "..", "host-computer-consent.ts"), "utf8");
   for (const source of [peer.slice(peer.indexOf("export function dismissStaleToolCards")), consent.slice(consent.indexOf("export function dismissStaleHostConsentCards"))]) expect(source).not.toMatch(/messagesFor\(|patchMessage\(/);
   const index = readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8");
-  const wiring = index.slice(index.indexOf('startupMark("wiring.10671")'), index.indexOf("// T22 durable browser cards"));
+  // the stale-card page now runs after the T22 durable-card block, still before the card mark and long before listen
+  const wiring = index.slice(index.indexOf('startupMark("wiring.10671")'), index.indexOf('startupMark("wiring.cardMark")'));
+  expect(index.indexOf('startupMark("wiring.cardMark")')).toBeGreaterThan(index.indexOf('startupMark("wiring.10671")'));
   // (r8) one bounded page of the open-card list before listen, for both kinds of card at once
   expect(wiring).toContain("settleStaleCardPage(approvalBus, [stalePeerCardKind(), staleHostConsentCardKind()], null, STALE_CARD_PAGE,");
   expect(wiring).toContain('startupMark("wiring.staleCards")');

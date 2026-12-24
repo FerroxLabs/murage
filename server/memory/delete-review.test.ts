@@ -28,7 +28,10 @@ function deleteA() {
 it("owner search discards already hydrated A text when deletion occurs before final revalidation",async()=>{
   const f=fixture(),row=database().prepare("SELECT id,version FROM memory_records LIMIT 1").get()!;
   const hits=[{id:String(row.id),version:Number(row.version),score:1}];
-  const options={allowance:LineageAllowance.tool(1_000_000_000),lexical:()=>({hits:[],more:false})};
+  // q1024-memrecall-fable (MAIN DESIGN RULING 2026-11-28T11:20Z, BM25 primary: "delete the checks that cut a finished BM25 answer"): with a word
+  // index answering, the search no longer reads the helper's `unvectored` list, which is where this row makes the deletion land (between
+  // hydration and the final read). The row keeps its hook and both assertions and runs with no word index (lexical:null), where that list is read.
+  const options={allowance:LineageAllowance.tool(1_000_000_000),lexical:null};
   const before=await searchMemory("concise",f.access,{async search(){return {hits,vectorRows:0};}},options);
   expect(before.hits.map(hit=>hit.text)).toContain(f.text);
   clearMemorySearchCache();

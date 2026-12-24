@@ -6,8 +6,9 @@ import {tmpdir} from 'node:os';
 import {pathToFileURL} from 'node:url';
 const out=resolve(process.argv[2]);mkdirSync(out,{recursive:true});
 const temp=mkdtempSync(join(tmpdir(),'gnl-native-mutant-'));
-const before='channelMessagesEnabled: botId => store.bot(botId)?.fullAccessChannelMessages !== false,';
-const after='channelMessagesEnabled: botId => true,';
+// Train 8 (c6b53cebb2d): the switch now refuses only the owner's own channel messages; the mutant still lets every one through.
+const before='channelMessagesEnabled: (botId, principal) => (principal !== undefined && !isWorkspaceOwner(principal)) || store.bot(botId)?.fullAccessChannelMessages !== false,';
+const after='channelMessagesEnabled: (botId, principal) => true,';
 // MAIN RULING: channel-off lane 8520a322839 and authenticated admission add
 // independent ingress checks. The mutant bypasses both admission checks, then
 // changes the real disabled-tool refusal into a BASE card. Keep the feature

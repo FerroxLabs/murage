@@ -2,16 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMW charge debits (r3.2.4 A2, r3.2.6 A2', owner G1/G2): the controller answers a charge in its handler turn, keyed
 // (helperRunId, fileId, attempt). A granted charge is debited its bytes at grant; growth the helper later reports for it debits only the
-// excess (a credit, spent oldest first, that expires after CHARGE_CREDIT_MS); a refused charge debits nothing; the conservative start is
-// one synthetic window entry stamped at controller start that no refusal re-stamps; a charge from a run id that is not the current
-// helper's first-seen one is refused.
+// excess (a credit, spent oldest first, that expires after CHARGE_CREDIT_MS); a refused charge debits nothing. A charge from a run id
+// that is not the current helper's first-seen one is refused.
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { setMemoryMode } from "./repository.ts";
-import { CHARGE_CREDIT_MS, CHARGE_START_HOLD_MS, MemoryWorkerController } from "./worker-controller.ts";
+import { CHARGE_CREDIT_MS, MemoryWorkerController } from "./worker-controller.ts";
 
 type Internals = { child: unknown; ready: boolean; onWorkerMessage(child: unknown, message: unknown): void; workerBytes: number };
 let controller: MemoryWorkerController, internals: Internals, sent: Array<Record<string, unknown>>;
@@ -25,16 +24,18 @@ beforeEach(() => {
   internals = controller as unknown as Internals;
   internals.child = fakeChild(); internals.ready = true;
 });
-afterEach(async () => { await controller.stop().catch(() => {}); vi.useRealTimers(); closeDatabase(); });
+afterEach(async () => {
+  // The directly supplied message sender owns no process or exit event.
+  internals.child = null;
+  try { await controller.stop(); } finally { vi.useRealTimers(); closeDatabase(); }
+});
 const charge = (attempt: number, bytes: number, helperRunId = "r1", fileId = "f1", child = internals.child) => {
   internals.onWorkerMessage(child, { type: "charge", fileId, attempt, bytes, helperRunId });
   return sent.at(-1)!;
 };
 const io = (ioBytes: number, child = internals.child) => internals.onWorkerMessage(child, { type: "io", ioBytes, fileId: "f1" });
-const pastStart = () => vi.advanceTimersByTime(CHARGE_START_HOLD_MS);
 
 it("T14g: a granted attempt is debited exactly max(granted, actual); a refused one debits 0", () => {
-  pastStart();
   // actual below the grant: the grant is the debit
   expect(charge(1, 8192)).toEqual({ type: "charge-ack", fileId: "f1", attempt: 1, granted: true, helperRunId: "r1" });
   expect(internals.workerBytes).toBe(8192);
@@ -54,22 +55,17 @@ it("T14g: a granted attempt is debited exactly max(granted, actual); a refused o
   expect(internals.workerBytes).toBe(28_192);
 });
 
-it("T14g: a refusal in the start hold debits 0 and never re-stamps it; the first grant comes no later than 60 s + one tick (T14e (i))", () => {
-  let attempt = 0;
-  // refusals spread over the hold
-  const start = performance.now();
-  for (const step of [10_000, 20_000, 20_000, 9_000]) {
-    vi.advanceTimersByTime(step);
-    expect(charge(++attempt, 4096).granted).toBe(false);
+it("T14g: invalid charges debit nothing and a valid charge is granted immediately at start", () => {
+  for (const [attempt, bytes] of [-1, Number.NaN, Number.POSITIVE_INFINITY].entries()) {
+    expect(charge(attempt + 1, bytes).granted).toBe(false);
   }
   expect(internals.workerBytes).toBe(0);
-  vi.advanceTimersByTime(CHARGE_START_HOLD_MS - (performance.now() - start) + TICK_MS);
-  expect(charge(++attempt, 4096).granted).toBe(true);
+  // b15fd9d34f removed the checkpoint charge start hold.
+  expect(charge(4, 4096).granted).toBe(true);
   expect(internals.workerBytes).toBe(4096);
 });
 
 it("T14h: a helper-only restart that reuses attempt numbers gets a fresh debit; a foreign run id is refused and its ack echoes it", () => {
-  pastStart();
   expect(charge(1, 4096, "r1").granted).toBe(true);
   // the same helper, another run id: refused, debited nothing, the ack carries the charge's own ids
   expect(charge(2, 4096, "r9")).toEqual({ type: "charge-ack", fileId: "f1", attempt: 2, granted: false, helperRunId: "r9" });
@@ -88,7 +84,6 @@ it("T14h: a helper-only restart that reuses attempt numbers gets a fresh debit; 
 });
 
 it("G1: under interleaved attempts the debits are never below the bytes written, and a credit expires after CHARGE_CREDIT_MS", () => {
-  pastStart();
   let written = 0, attempt = 0;
   // grants and growth interleaved: some attempts write less than granted, some more, some nothing
   const plan: Array<[number, number]> = [[8192, 4096], [4096, 12_288], [16_384, 0], [0, 9000], [4096, 4096], [2048, 30_000]];

@@ -19,7 +19,7 @@ import { createAttentionMain } from "./attention-main.mjs";
 
 function rig({ origin = "upgrade", platform = "darwin", focused = true, nativeApprovals } = {}) {
   const state = notifySurfaceDefaults(origin, platform);
-  const cards = new Map(), cloudCards = new Map(), shows = [], timers = [], handoffs = [], opened = [], reads = [];
+  const cards = new Map(), cloudCards = new Map(), shows = [], timers = [], handoffs = [], opened = [], reads = [], surfaced = [];
   const controls = { trusted: true, localReady: true, cloudOpen: false, cloudGen: 1, notifyFailures: 0, preview: true, previewReads: 0 };
   let clock = 1_000_000, sensorChange, main;
   const quiet = { locked: false, sharing: false };
@@ -78,7 +78,8 @@ function rig({ origin = "upgrade", platform = "darwin", focused = true, nativeAp
     homeExpected: home => home === "local" || controls.cloudOpen,
     homes: () => controls.cloudOpen ? ["local", "cloud"] : ["local"],
     readPreviews: async () => { controls.previewReads++; return controls.preview; },
-    pillAvailable: () => false, pinnedBotId: () => null, log: () => {},
+    pillAvailable: () => false, pinnedBotId: () => controls.pinned ?? null, log: () => {},
+    showSurface: rung => { surfaced.push(rung); return [`surface-${surfaced.length}`]; },
     now: () => clock, setTimer, clearTimer,
   });
   wirePresence({ lock, presenceGuard: presence, attentionMain: main, powerMonitor: new EventEmitter() });
@@ -112,7 +113,7 @@ function rig({ origin = "upgrade", platform = "darwin", focused = true, nativeAp
     }
   };
   const insert = (card = approval, extra = {}, home = "local") => (home === "cloud" ? cloudCards : cards).set(card.messageId, { ...card, at: clock, ...extra });
-  return { main, s, c, shows, tick, cards, cloudCards, quiet, focus, offer, present, insert, opened, timers, state, controls, presence, reads, setTimer, clearTimer,
+  return { main, s, c, shows, surfaced, tick, cards, cloudCards, quiet, focus, offer, present, insert, opened, timers, state, controls, presence, reads, setTimer, clearTimer,
     signalSensor: () => sensorChange?.(), turn, now: () => clock,
     control: (kind, fields = {}, owner = s) => main.offer(owner, { kind, ...fields, session: owner.session }),
     leave: async () => { focus(true); focus(false); await tick(1500); },
@@ -137,7 +138,8 @@ for (const [origin, platform] of [["upgrade", "darwin"], ["upgrade", "win32"], [
     r.shows[0].emit("click");
     assert.deepEqual(r.opened.map(({ threadId, messageId }) => [threadId, messageId]), [["t1", "m1"]]);
     await r.tick(ONE_H_44);
-    assert.equal(r.shows.length, 1);
+    // R5 half 2 (GH#33): a new install reminds after its default 5 minutes, once; upgrades default to Never.
+    assert.equal(r.shows.length, r.state.nudgeMinutes > 0 ? 2 : 1);
   });
 }
 
@@ -895,3 +897,354 @@ test("R16: an old home is unsupported with no retry; an eligible sibling can sti
   r.shows[0].emit("click");
   assert.equal(r.opened.at(-1).home, "cloud");
 });
+
+// R5 half 2 (GH#33, Sean YES KILLLIST-1025.md:246; design q1026-apbanner-design-r2/DESIGN.md W1-W17): a card still waiting
+// "remind me" minutes after its banner gets ONE more banner, through the recovery pass. Windows notify-only, the GH#33 install.
+const MIN = 60_000;
+const card = n => ({ ...approval, botId: `b${n}`, threadId: `t${n}`, messageId: `m${n}`, requestId: `r${n}`, ref: `ref${n}` });
+async function liveBanner(r, cards = [approval]) {
+  for (const item of cards) {
+    r.insert(item);
+    assert.equal((await r.offer(item)).decision, "notify");
+    await r.present();
+  }
+  assert.equal(r.shows.length, cards.length, "precondition: each card gets its first banner while the owner is away");
+}
+const remindRig = (options = {}) => {
+  const r = rig({ platform: "win32", focused: false, ...options });
+  r.state.nudgeMinutes = 15;
+  return r;
+};
+
+test("RM W1: a live banner gets one reminder after the remind-me minutes; the first banner closes, the card stays counted", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(15 * MIN - 1);
+  assert.equal(r.shows.length, 1);
+  await r.tick(1);
+  assert.equal(r.shows.length, 2, "one reminder banner after 15 minutes");
+  assert.equal(r.shows[0].closed, true, "one OS notice per card: the reminder replaces the first");
+  assert.equal(r.shows[1].closed, undefined);
+  assert.equal(r.main.router.snapshot().needsYou, 1, "the card is still counted in the app");
+  r.shows[1].emit("click");
+  assert.deepEqual(r.opened.map(({ threadId, messageId }) => [threadId, messageId]), [["t1", "m1"]]);
+});
+
+test("RM W2: a card bannered by the leave pass gets one reminder", async () => {
+  const r = remindRig({ focused: true });
+  r.focus(true);
+  r.insert();
+  assert.equal((await r.offer()).decision, "counts");
+  await r.leave();
+  assert.equal(r.shows.length, 1, "precondition: the leave banner");
+  await r.tick(15 * MIN);
+  assert.equal(r.shows.length, 2, "one reminder after the leave banner");
+});
+
+for (const n of [10, 1000]) {
+  test(`RM W3/W4: ${n} cards bannered within a minute make ONE reminder and one timer`, async () => {
+    const r = remindRig();
+    const cards = Array.from({ length: n }, (_, i) => card(i + 1));
+    for (const item of cards) { r.insert(item); await r.offer(item); await r.present(); }
+    const first = r.shows.length;
+    if (n === 10) assert.equal(first, n);
+    else assert.ok(first > 50, "precondition: many live banners (main's record bound admits a subset of 1000)");
+    // The recover list is bounded at 50 items: list only ten cards that hold a live banner (main's record bound admits a subset).
+    const live = new Set([...r.main.records.values()].filter(record => record.state === "SHOWN").map(record => record.threadId));
+    const listed = new Set(cards.filter(item => live.has(item.threadId)).slice(-10).map(item => item.messageId));
+    assert.equal(listed.size, 10);
+    for (const item of cards) if (!listed.has(item.messageId)) r.cards.get(item.messageId).hidden = true;
+    // The router's shipped per-card nudge timers (a no-op on notify-only installs) share this due time; count the reminder's.
+    const armed = r.timers.filter(timer => !timer.cleared && timer.fn.name === "remind").length;
+    await r.tick(15 * MIN);
+    assert.equal(r.shows.length, first + 1, "one reminder for all waiting cards");
+    assert.equal(armed, 1, "one reminder timer for any number of cards");
+    await r.tick(ONE_H_44);
+    assert.equal(r.shows.length, first + 1);
+  });
+}
+
+test("RM W5: the reminder is once per card", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(15 * MIN);
+  assert.equal(r.shows.length, 2);
+  await r.tick(60 * MIN);
+  await r.leave();
+  await r.tick(ONE_H_44);
+  assert.equal(r.shows.length, 2, "no second reminder for the same card");
+});
+
+test("RM W6: a card answered before the reminder is due gets none and leaves no timer", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(5 * MIN);
+  r.cards.delete("m1");
+  r.main.settled("local", "t1", "r1");
+  assert.equal(r.timers.filter(timer => !timer.cleared && timer.at > r.now() + 9 * MIN).length, 0, "no reminder timer left");
+  await r.tick(ONE_H_44);
+  assert.equal(r.shows.length, 1);
+});
+
+test("RM W7: a reminder due while Murage is in front shows once, after the owner leaves", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(14 * MIN);
+  r.focus(true);
+  await r.tick(16 * MIN);
+  assert.equal(r.shows.length, 1, "no reminder while Murage is in front");
+  r.focus(false);
+  await r.tick(1500);
+  assert.equal(r.shows.length, 2, "the waiting reminder shows after the leave");
+  await r.leave();
+  assert.equal(r.shows.length, 2);
+});
+
+// One test per router quiet reason (attention-router.mjs quietReason), so each reason has its own receipt.
+for (const [why, pref] of [["sharing"], ["fullscreen", "hideFullscreen"], ["focus", "respectFocus"], ["locked"]]) {
+  test(`RM W8 ${why}: a reminder due while quiet (${why}) is held and shown at release`, async () => {
+    const r = remindRig();
+    if (pref) r.state[pref] = true;
+    await liveBanner(r);
+    await r.tick(14 * MIN);
+    r.quiet[why] = true;
+    r.signalSensor();
+    await r.tick(6 * MIN);
+    assert.equal(r.shows.length, 1, `${why}: no reminder while quiet`);
+    r.quiet[why] = false;
+    r.signalSensor();
+    await r.tick(0);
+    assert.equal(r.shows.length, 2, `${why}: the held reminder shows at release`);
+  });
+}
+
+// The second hold (attention-recovery.mjs, presence re-read after the card read): quiet turns on while the card is read.
+test("RM W8c: a reminder whose card read ends in sharing is held, then shown at release", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  let flipped = false;
+  r.controls.response = ({ id }) => { if (id && !flipped) { flipped = true; r.quiet.sharing = true; } };
+  await r.tick(15 * MIN);
+  assert.equal(r.shows.length, 1, "no reminder when sharing starts during the card read");
+  r.quiet.sharing = false;
+  r.signalSensor();
+  await r.tick(0);
+  assert.equal(r.shows.length, 2, "the held reminder shows at release");
+  assert.equal(flipped, true, "the hold came from the card-read re-check");
+});
+
+// A quiet setting that is off does not hold the reminder.
+for (const [why, pref] of [["fullscreen", "hideFullscreen"], ["focus", "respectFocus"]]) {
+  test(`RM W8d ${why}: with ${pref} off, a reminder due while ${why} still shows`, async () => {
+    const r = remindRig();
+    r.state[pref] = false;
+    await liveBanner(r);
+    r.quiet[why] = true;
+    r.signalSensor();
+    await r.tick(15 * MIN);
+    assert.equal(r.shows.length, 2, `${why} with ${pref} off: the reminder shows`);
+  });
+}
+
+test("RM W9/W10/W10b: Never means never, before the reminder is due and while it waits for a leave", async () => {
+  for (const when of ["off", "before", "waiting"]) {
+    const r = remindRig();
+    if (when === "off") r.state.nudgeMinutes = 0;
+    await liveBanner(r);
+    if (when === "before") { await r.tick(5 * MIN); r.state.nudgeMinutes = 0; }
+    if (when === "waiting") {
+      await r.tick(14 * MIN); r.focus(true);
+      await r.tick(6 * MIN); r.state.nudgeMinutes = 0;
+      await r.tick(10 * MIN); r.focus(false); await r.tick(1500);
+    }
+    await r.tick(ONE_H_44);
+    assert.equal(r.shows.length, 1, `${when}: no reminder`);
+  }
+});
+
+test("RM W11/W11b: a pinned bubble is the reminder (no second banner); Never stops an armed bubble nudge", async () => {
+  for (const never of [false, true]) {
+    const r = remindRig({ platform: "darwin" });
+    r.state.surfaces.bubble = true;
+    r.controls.pinned = "b1";
+    await liveBanner(r);
+    if (never) { await r.tick(5 * MIN); r.state.nudgeMinutes = 0; }
+    await r.tick(ONE_H_44);
+    assert.deepEqual(r.surfaced, never ? [] : ["bubble"], never ? "Never: no bubble" : "the bubble is the reminder");
+    assert.equal(r.shows.length, 1, "no reminder banner on top of the bubble");
+  }
+});
+
+test("RM W12: a muted card, quiet hours or notify-not-ok gets no reminder", async () => {
+  for (const [why, read] of [["muted / notify-not-ok", { notifyOk: false }], ["quiet hours", { quietStartsInMs: 0 }]]) {
+    const r = remindRig();
+    await liveBanner(r);
+    r.cards.get("m1").read = read;
+    await r.tick(ONE_H_44);
+    assert.equal(r.shows.length, 1, `${why}: no reminder`);
+  }
+});
+
+test("RM W13: a restart drops the reminder (memory only, no replay from the old launch)", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  assert.equal(r.timers.filter(timer => !timer.cleared && timer.fn.name === "remind").length, 1, "precondition: the reminder is armed");
+  r.main.dispose();
+  assert.equal(r.timers.filter(timer => !timer.cleared && timer.fn.name === "remind").length, 0, "the stop clears the reminder timer");
+  await r.tick(ONE_H_44);
+  assert.equal(r.shows.length, 1);
+});
+
+test("RM W14: a start credit still retrying when the reminder is due does not swallow it", async () => {
+  const r = remindRig();
+  r.controls.response = () => Response.json({}, { status: 503 }); // the start credit keeps retrying
+  await r.tick(1500);
+  await liveBanner(r);
+  await r.tick(14 * MIN + 59_000);
+  r.controls.response = undefined;
+  await r.tick(1000);
+  assert.equal(r.shows.length, 2, "the reminder is shown although a pending credit predates the first banner");
+});
+
+test("RM W16: an OS-refused reminder leaves the earlier banner open", async () => {
+  const r = remindRig({ focused: true });
+  r.focus(true);
+  r.insert();
+  await r.offer();
+  await r.leave();
+  assert.equal(r.shows.length, 1);
+  r.controls.notifyFailures = 2;
+  await r.tick(15 * MIN);
+  // Guard on the reminder path (base has no reminder, so it stops at the precondition); W16b is the base-RED witness.
+  assert.equal(r.shows.length, 3, "precondition: the reminder and its one refund were both refused");
+  assert.equal(r.shows[0].closed, undefined, "the first banner stays up when the reminder is refused");
+  r.main.settled("local", "t1", "r1");
+  assert.equal(r.shows[0].closed, true, "answering the card later closes the banner that stayed up");
+});
+
+test("RM W16b: an OS-refused leave banner for a newer card leaves the earlier banner open", async () => {
+  const r = remindRig({ focused: true });
+  r.focus(true);
+  r.insert();
+  await r.offer();
+  await r.leave();
+  assert.equal(r.shows.length, 1);
+  r.focus(true);
+  const b = card(2);
+  r.insert(b);
+  assert.equal((await r.offer(b)).decision, "counts");
+  r.controls.notifyFailures = 2;
+  r.focus(false);
+  await r.tick(1500);
+  assert.ok(r.shows.length > 1, "precondition: the leave pass tried a banner for the newer card");
+  assert.equal(r.shows[0].closed, undefined, "the earlier banner stays up when the newer one is refused");
+  r.main.settled("local", "t1", "r1");
+  assert.equal(r.shows[0].closed, true, "answering the earlier card later closes the banner that stayed up");
+});
+
+test("RM W17: a newer card bannered on the leave stands in for the waiting reminder, and arms the next one", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(14 * MIN);
+  r.focus(true);
+  await r.tick(2 * MIN);
+  const b = card(2);
+  r.insert(b);
+  assert.equal((await r.offer(b)).decision, "counts");
+  r.focus(false);
+  await r.tick(1500);
+  assert.equal(r.shows.length, 2);
+  r.shows[1].emit("click");
+  assert.deepEqual(r.opened.map(({ messageId }) => messageId), ["m2"], "the leave banner is the newer card's");
+  await r.tick(15 * MIN);
+  assert.equal(r.shows.length, 3, "the newer card's banner armed one reminder");
+});
+
+test("RM W14b: a recovery read in flight when the reminder fires does not let an earlier live banner swallow it", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(15 * MIN - 1000);
+  r.controls.response = () => new Promise(() => {}); // the tray pass's list read hangs until its 3 s deadline
+  r.main.trayConnected();
+  await r.turn();
+  const b = card(2);
+  r.insert(b);
+  assert.equal((await r.offer(b)).decision, "notify");
+  await r.present();
+  assert.equal(r.shows.length, 2, "precondition: B's own first banner while the read is in flight");
+  r.cards.delete("m2");
+  r.main.settled("local", "t2", "r2");
+  r.controls.response = undefined;
+  await r.tick(MIN);
+  assert.equal(r.shows.length, 3, "A's reminder is not paid by B's earlier banner");
+  r.shows[2].emit("click");
+  assert.deepEqual(r.opened.map(({ messageId }) => messageId), ["m1"]);
+});
+
+test("RM W17b: a live banner during the leave settle stands in for a waiting reminder (one banner, not two)", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(14 * MIN);
+  r.focus(true);
+  await r.tick(2 * MIN);
+  r.focus(false);
+  const b = card(2);
+  r.insert(b);
+  assert.equal((await r.offer(b)).decision, "notify");
+  await r.present();
+  await r.tick(1500);
+  await r.tick(MIN);
+  assert.equal(r.shows.length, 2, "B's live banner pays the waiting reminder: no extra banner for A");
+});
+
+test("RM W14c: a reminder that fires while a recovery card read is in flight is not dropped when that card is closed", async () => {
+  const r = remindRig();
+  await liveBanner(r);
+  await r.tick(15 * MIN - 2500);
+  const b = card(2);
+  r.insert(b); // listed, never shown: the leave pass (credit for all homes) picks it and reads its card
+  let release;
+  r.controls.response = ({ id }) => id === "m2" ? new Promise(resolve => { release = () => resolve(Response.json({}, { status: 404 })); }) : undefined;
+  r.focus(true);
+  r.focus(false);
+  await r.tick(1500);
+  for (let i = 0; i < 10 && !release; i++) await r.turn();
+  assert.equal(typeof release, "function", "precondition: B's card read is in flight");
+  await r.tick(1000);
+  r.controls.response = undefined;
+  r.cards.delete("m2");
+  release();
+  await r.tick(MIN);
+  assert.equal(r.shows.length, 2, "A's reminder survives the in-flight pass that found B closed");
+  r.shows[1].emit("click");
+  assert.deepEqual(r.opened.map(({ messageId }) => messageId), ["m1"]);
+});
+
+// ASTRA :13971: a reminder that already fired and is held (quiet) belongs to its home; when that home goes away
+// (local server restart, Cloud window closed and reopened) the held reminder goes with it. Another home's stays.
+for (const [why, cardHome, gone] of [["local server restart", "local", "local"], ["Cloud window closed and reopened", "cloud", "cloud"], ["other home gone", "local", "cloud"]]) {
+  test(`RM W18 ${why}: a held reminder ${cardHome === gone ? "is dropped" : "survives"} when ${gone} goes away`, async () => {
+    const r = remindRig();
+    r.controls.cloudOpen = true;
+    r.insert(approval, {}, cardHome);
+    assert.equal((await r.offer(approval, cardHome === "cloud" ? r.c : r.s)).decision, "notify");
+    await r.present();
+    assert.equal(r.shows.length, 1, "precondition: the first banner");
+    await r.tick(14 * MIN);
+    r.quiet.sharing = true;
+    r.signalSensor();
+    await r.tick(2 * MIN);
+    assert.equal(r.shows.length, 1, "precondition: the reminder is due and held while sharing");
+    if (gone === "local") r.main.serverChanged();
+    else { r.controls.cloudOpen = false; r.main.homeGone("cloud"); r.controls.cloudOpen = true; r.main.homeGone("cloud"); }
+    await r.tick(0);
+    r.quiet.sharing = false;
+    r.signalSensor();
+    await r.tick(MIN);
+    assert.equal(r.shows.length, cardHome === gone ? 1 : 2, cardHome === gone ? "no reminder after its home went away" : "the other home's reminder still shows");
+    if (cardHome !== gone) return;
+    r.insert(card(2), {}, cardHome);
+    await r.leave();
+    assert.equal(r.shows.length, 2, "the home that came back still banners a new card on the next leave");
+  });
+}

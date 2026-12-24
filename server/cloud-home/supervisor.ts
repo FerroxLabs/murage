@@ -158,5 +158,8 @@ function isMainModule(argv1: string | undefined): boolean {
 }
 
 if (isMainModule(process.argv[1])) {
+  // Build-time load check only (scripts/cloud-home-bundle-load-check.mjs): every import loaded and this is the main module, so
+  // say so and stop before the role, the tree or any secret is read. The launcher never sets MURAGE_LOAD_CHECK.
+  if (process.env.MURAGE_LOAD_CHECK === "1") { console.log("cloud-home-supervisor load-ok"); process.exit(0); }
   void startHomeSupervisor().catch(() => { console.error(cloudHomeCopy.homeSupervisorCouldNotStartCheckTheBootContractAndVolumePermissions); process.exitCode = 1; });
 }

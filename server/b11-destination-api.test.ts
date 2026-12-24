@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { CLAUDE_ISOLATION_CONTRACT } from "./drivers/claude.ts";
+import { readBotRecords } from "./bot-turn-state.ts";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -72,9 +73,10 @@ it("ordinary fresh and restarted resumed Claude requests consume the current des
   // The fixture stops the server with SIGTERM, and on Windows that is TerminateProcess: no handler runs, so a restart inside that
   // window drops the cursor and the next turn starts fresh. The desktop app closes the server with murage:close instead
   // (electron/server-child-lifecycle.mjs). Wait for the cursor on disk so this restart matches a graceful one on every OS.
+  // The cursor is task turn state: it is written to the task's own file under bot-task-state/, not bots.json (f0fcf15cfff), so read
+  // the same durable view boot reads (checkpoint plus task files).
   await expect.poll(() => {
-    const saved = (JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")) as Array<{ id: string; tasks: Array<{ threadId: string; resumeCursors?: Record<string, unknown> }> }>)
-      .find(item => item.id === bot.id)?.tasks.find(task => task.threadId === bot.threadId);
+    const saved = readBotRecords(fixture.info.dataDir).find(item => item.id === bot.id)?.tasks?.find(task => task.threadId === bot.threadId);
     return saved?.resumeCursors?.verification !== undefined;
   }, { timeout: 5_000 }).toBe(true);
   await fixture.restart(); await identify();

@@ -138,7 +138,7 @@ it.each(["r12-H1", "r12-H2", "r12-H3", "r12-H4", "r12-H5", "safe-r12-echo", "saf
  const {bot}=await api('POST','/api/bots',{name:'Wipe fold R2 '+variant,modelSelection:{instanceId:'r2',model:'late-1'}});
  await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false,autoReview:'off'});
  await api('PATCH',`/api/bots/${bot.id}/tasks/${bot.threadId}`,{noLimits:true,acknowledgeNoLimits:true});
- const stream=await openSse(fixture.info.url+'/api/events');
+ const stream=await openSse(fixture.info.url+'/api/events', headers);
  try{
   await stream.until(frame=>frame.kind==='hello');
   await api('POST',`/api/bots/${bot.id}/messages`,{text:variant,threadId:bot.threadId});

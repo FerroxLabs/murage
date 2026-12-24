@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { startupMark } from "./startup-trace.ts";
 import { stripTypeScriptTypes } from "node:module";
 import { fixtureBindingStart, fixtureFunctionSource } from "./testing/runtime-source-fixture.ts";
+import { isMurageStartFailureLine, murageStartFailureLine } from "../shared/murage-start-failure.ts";
 
 const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 // The Chief move and the re-pick pass live in cloud-home/engine-repick.ts; index.ts keeps thin wrappers.
@@ -147,13 +148,23 @@ describe("cold start ordering in server/index.ts", () => {
     expect(index).toContain("const bot={...projected,modelSelection:turnSelection.selection};");
     expect(index).toContain("if (bot) await assertBotEngineSignedIn(instance.driverKind, { id: bot.id, name: bot.name });");
     // the refusal is appended to the thread and the task goes idle (not left running)
-    const failure = index.slice(index.indexOf("const message = pinnedMemoryFailure(failure"));
+    // reprobe5: re-anchored (6368b4367e removed `const message = pinnedMemoryFailure(failure`, and indexOf -1 sliced the file's last
+    // character) on the failure line's detail, up to the end of that dispatch block, and re-pinned to the current diagnostic call.
+    const failureAt = at("const detail = ((pinnedMemoryFailure(failure, `${bot.name}'s`)");
+    const failure = index.slice(failureAt, at("})().finally(() => allowance.close());", failureAt));
     // MAIN RULING INT-CONFLICT-DEFAULT 18e1a6e7d1 / cac7cf21dc9: pin the extracted diagnostic and execute its bounded preview/full-detail contract.
-    expect(failure.slice(0, 4000)).toContain("tool: { ...turnFailureDiagnostic(message)");
-    const diagnostic = new Function(stripTypeScriptTypes(fixtureFunctionSource(index, "turnFailureDiagnostic")) + "\nreturn turnFailureDiagnostic;")();
+    const row = failure.indexOf("tool: { ...turnFailureDiagnostic(message, startCode ?? detail)");
+    expect(row).toBeGreaterThan(-1);
+    // It now reads index.ts's MURAGE_NOT_STARTED_LINE and the shared isMurageStartFailureLine: both are passed in.
+    const notStarted = /const MURAGE_NOT_STARTED_LINE = "([^"]+)";/.exec(index)?.[1];
+    expect(notStarted).toBeDefined();
+    const diagnostic = new Function("MURAGE_NOT_STARTED_LINE", "isMurageStartFailureLine", stripTypeScriptTypes(fixtureFunctionSource(index, "turnFailureDiagnostic")) + "\nreturn turnFailureDiagnostic;")(notStarted, isMurageStartFailureLine);
     expect(diagnostic("Sign in required")).toEqual({ name: "error: Sign in required", ok: false, errorDetails: "Sign in required" });
     expect(diagnostic("x".repeat(161))).toEqual({ name: `error: ${"x".repeat(160)}… (more)`, ok: false, errorDetails: "x".repeat(161) });
-    expect(failure.slice(0, 5000)).toContain('store.setTaskActivity(bot.id,threadId, "idle");');
+    // the second argument (startCode ?? detail) is the full detail, and Murage's own start line is shown as it is
+    expect(diagnostic("Sign in required", "full detail")).toEqual({ name: "error: Sign in required", ok: false, errorDetails: "full detail" });
+    expect(diagnostic(murageStartFailureLine(), "a-code")).toEqual({ name: murageStartFailureLine(), ok: false, errorDetails: "a-code" });
+    expect(failure.indexOf('store.setTaskActivity(bot.id,threadId, "idle");', row)).toBeGreaterThan(row);
   });
 
   it("starts the jobs that do not gate correctness after listen, not before", () => {

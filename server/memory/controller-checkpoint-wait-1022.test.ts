@@ -12,14 +12,13 @@
 import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { closeDatabase, database, transaction } from "../database.ts";
+import { ioBudget } from "../io-budget.ts";
 import { ownerFirst } from "../owner-first.ts";
-import { stopSearchIndex } from "../message-search-index.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
 import { captureMessage } from "./capture.ts";
 import { resetHealthScan } from "./health.ts";
 import { notifyMemoryWork } from "./jobs.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
-import { stopRecallViewMaintenance } from "./recall-view.ts";
 import { setMemoryMode } from "./repository.ts";
 import { resetRetentionScan } from "./retention.ts";
 import { storeAnchorMessage } from "./testing/anchor-message.ts";
@@ -46,14 +45,13 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
   vi.setSystemTime(new Date("2026-11-21T00:00:00Z"));
   freshDataDir("active"); reconcileMemoryRoster({ memoryRosterRevision: 1, bots: THREADS.map((threadId, n) => ({ id: `bot-${n}`, threadId })), groups: [] });
-  stopRecallViewMaintenance();
   const fixture = new WritetimeFixture(database()).cert(true);
   for (const thread of THREADS) fixture.ready(thread, true);
   resetHealthScan(); resetRetentionScan();
   vi.spyOn(ownerFirst, "admit").mockReturnValue({ admitted: true, forced: false });
   fault.checking = false; fault.chunks = 0; fault.calls = 0; fault.stillChecking.clear();
 });
-afterEach(async () => { await controller?.stop(); controller = undefined; stopRecallViewMaintenance(); closeDatabase(); vi.restoreAllMocks(); vi.useRealTimers(); });
+afterEach(async () => { await controller?.stop(); controller = undefined; ioBudget.setIsIdle(() => false); closeDatabase(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const debts = (db: DatabaseSync) => db.prepare("SELECT id FROM memory_scope_bindings WHERE subject_type='system' AND subject_id='checkpoint-pending'").all().length;
 /** A finished tool row, captured as the server writes it: a born-complete job that owes its thread's checkpoint through one marker. */
@@ -63,7 +61,7 @@ async function owedToolRow(db: DatabaseSync, threads = [T]) {
     captureMessage(db, thread, { at: 1, id: "tool-1", role: "bot", kind: "activity", turnId: "turn-1", text: "notes.md: 3 lines kept", tool: { name: "read_file", ok: true } } as unknown as Message);
   } });
   expect(debts(db), "fixture: each tool row owes its thread's checkpoint marker").toBe(threads.length);
-  await stopWalMaintenance(); await stopSearchIndex();
+  await stopWalMaintenance();
   setMemoryMode("capture");
   controller = new MemoryWorkerController({});
   controller.start();
@@ -97,4 +95,26 @@ it("W-CHECKPOINT-CHUNK a debt rolled in six chunks that publish nothing is done 
   await vi.advanceTimersByTimeAsync(20_000);
   expect(fault.chunks, "every chunk was rolled").toBe(0);
   expect(debts(db), "the last roll cleared the debt within twenty seconds (unmoved back-off: 500 ms doubling, over half an hour)").toBe(0);
+}, 60_000);
+
+// q1025-idlestarve (MAIN-RULING 2026-12-08T16:46:19Z F2 "delete the re-poll", delete/loosen only per MAIN-RULING 2026-12-08T12:22:22Z).
+// Owners: lane q1025-idlestarve-fable owns this row and the deletion (worker-controller.ts recoverCaptureOwedCheckpoints); q1022-idlerest owns
+// the rows above and the debt back-off; MAIN owns the ruling. Field (owner's computer, 2026-12-08, and the real-data rig on 3a83fd59ab): the
+// thread roll's read (consolidate.ts rollCheckpoint) ran 180 to 423 times a minute, idle. Debt found at start is carried as capture-owed
+// (start(), CAPTURE_CHECKPOINT_OWED_MS) and, on idle minutes, its timer rolled it every 500 ms for five minutes while the roll answered
+// "evidence still being checked" (rig: 216 rolls a minute on 5 to 7 ticks). Through the real controller (start, its own timers, the real
+// database and debt marker); the shared roll answers "checking" as in the rows above.
+it("W-CHECKING-IDLE-NOLOOP-1025 on idle minutes, debt found at start whose evidence is being checked is rolled no more than once per idle sweep (base: about 240 rolls a minute for five minutes), and is still rolled, idle, within one idle sweep of its check draining", async () => {
+  const db = database();
+  fault.checking = true;
+  ioBudget.setIsIdle(() => true);
+  await owedToolRow(db);
+  expect(ioBudget.admissionIdle(), "fixture: the minute is judged idle").toBe(true);
+  const perMinute: number[] = [];
+  for (let minute = 0; minute < 6; minute++) { const before = fault.calls; await vi.advanceTimersByTimeAsync(60_000); perMinute.push(fault.calls - before); }
+  expect(fault.calls, "fixture: the debt was looked at").toBeGreaterThan(0);
+  expect(Math.max(...perMinute), `rolls tried per idle checking minute: ${JSON.stringify(perMinute)}`).toBeLessThanOrEqual(60_000 / MEMORY_IDLE_SWEEP_MS + 2);
+  fault.checking = false;
+  await vi.advanceTimersByTimeAsync(MEMORY_IDLE_SWEEP_MS + 1_000);
+  expect({ debts: debts(db), idle: ioBudget.admissionIdle() }, "the drained debt is rolled on the idle minute, within one idle sweep").toEqual({ debts: 0, idle: true });
 }, 60_000);

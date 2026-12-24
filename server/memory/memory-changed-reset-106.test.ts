@@ -272,7 +272,8 @@ it("keep on a record with a prior AND a supersedes id, after an earlier revoke o
   expect(decided.reset).toBe(true); // the earlier revoke decides S1's next check
   const lines = revokeLines();
   expect(changeLearningEvent(db, eventId, "keep")).toMatchObject({ kept: true });
-  expect(lines.some(line => /cause=learning-keep count=0$/.test(line))).toBe(true);
+  // b9474936e9 makes a zero-count revoke quiet; the footprint below still checks that Keep adds no revoke.
+  expect(lines).toEqual([]);
   expect(revocationFootprint()).toEqual(before);
   expect(w.check()).toEqual(decided);
 });

@@ -66,6 +66,8 @@ const modeSentence = (mode: MemoryStatus["mode"]): string => ({
 
 interface ContentProps {
   status: SectionStatus; bots: Array<{ id: string; name: string }>;
+  /** H105: the roster has answered once (state.hydrated); until then no "no bots" line. Absent = loaded. */
+  rosterLoaded?: boolean;
   events: LearningEvent[]; cursor: string | null; filter: string; busy: boolean; historyBusy: boolean;
   refusals: Record<string, string>; workspace: ReactNode; waiting?: number; overviewMode?: string;
   /** Events whose skipped part has been retried: the row says so instead of offering Try again again. */
@@ -97,7 +99,7 @@ export function EventRow({ event, busy, refusal, retried = false, onRetried, onA
   </li>;
 }
 
-export function MemorySectionContent({ status, bots, events, cursor, filter, busy, historyBusy, refusals, workspace, waiting = 0, overviewMode, retried, onRetried, onAction, onFilter, onMore, onOpen, onRefresh, onOpenAdvanced }: ContentProps) {
+export function MemorySectionContent({ status, bots, rosterLoaded = true, events, cursor, filter, busy, historyBusy, refusals, workspace, waiting = 0, overviewMode, retried, onRetried, onAction, onFilter, onMore, onOpen, onRefresh, onOpenAdvanced }: ContentProps) {
   const learning = status.learning, settings = learning?.settings;
   const configure = (value: Partial<Omit<NonNullable<typeof settings>, "version" | "ceiling">>): Work => () => onAction({ action: "configure", learning: value, learningRevision: learning!.revision });
   const setMode = (mode: MemoryStatus["mode"]): Work => () => onAction({ action: "configure", mode });
@@ -127,7 +129,7 @@ export function MemorySectionContent({ status, bots, events, cursor, filter, bus
     </Part>
     <Part id="memory.how-it-learns">
     {learning && settings && composite && <section aria-label={t("memoryPage.learn.title")}><Card><h2 id="memory-how-title" className="text-[15px] font-medium">{t("memoryPage.learn.title")}</h2><div className="mt-3 space-y-1 text-[13px]">
-      <p className="text-ink-secondary">{learningStatusLine(status.mode, learning)}</p>
+      <p role="status" className="text-ink-secondary">{learningStatusLine(status.mode, learning)}</p>
       <p className="text-[12px] text-ink-secondary">Memory learning uses Flux to pick out what to remember from your chats when you have a Flux key.</p>
       <ActionSwitch settingControl="memory-how-heading" id="memory-learn-label" label={t("memoryPage.learn.asWeTalk")} hint={composite.partial ? t("memoryPage.learn.partly", { what: composite.partial }) : t("memoryPage.learn.asWeTalkHint")} checked={composite.on} disabled={busy}
         run={configure(learnAsWeTalkPatch(settings))} success={composite.on ? t("memoryPage.learn.asWeTalkOff") : t("memoryPage.learn.asWeTalkOn")} />
@@ -143,7 +145,7 @@ export function MemorySectionContent({ status, bots, events, cursor, filter, bus
     <section aria-label={t("memoryPage.bots.title")}><Card><h2 id="memory-bots-title" className="text-[15px] font-medium">{t("memoryPage.bots.title")}</h2><p className="mt-1 text-[13px] text-ink-secondary">{t("memoryPage.bots.subtitle")}</p><ul className="mt-3 divide-y divide-hairline/40">{bots.map((bot, index) => <li key={bot.id} className="min-h-16 py-2 text-[13px]">
       <ActionSwitch settingControl={index === 0 ? "memory-bots-heading" : undefined} id={`memory-bot-${bot.id}`} label={bot.name} hint={t("memoryPage.bots.hint")} checked={Boolean(settings && !settings.botsPaused.includes(bot.id))} disabled={busy || !learning}
         run={() => onAction({ action: "learning-bot", botId: bot.id, enabled: settings!.botsPaused.includes(bot.id), learningRevision: learning!.revision })} success={settings?.botsPaused.includes(bot.id) ? t("memoryPage.bots.learningAgain", { name: bot.name }) : t("memoryPage.bots.paused", { name: bot.name })} />
-    </li>)}</ul>{!bots.length && <p className="mt-3 text-[13px] text-ink-secondary">{t("memoryPage.bots.empty")}</p>}</Card></section>
+    </li>)}</ul>{!bots.length && rosterLoaded && <p className="mt-3 text-[13px] text-ink-secondary">{t("memoryPage.bots.empty")}</p>}</Card></section>
     </Part>
     <Part id="memory.learned">
     <section aria-label={t("memoryPage.history.title")}><Card><h2 id="memory-learned-title" className="text-[15px] font-medium">{t("memoryPage.history.title")}</h2><div className="mt-3 space-y-3">
@@ -159,8 +161,7 @@ export function MemorySectionContent({ status, bots, events, cursor, filter, bus
       <section aria-label={t("memoryPage.mode.title")} className="rounded-lg border border-hairline/40 p-3 text-[13px]">
         <h3 id="memory-mode-title" className="text-[14px] font-medium">{t("memoryPage.mode.title")}</h3>
         <div role="group" aria-label={t("memoryPage.mode.title")} className="mt-2 flex flex-wrap items-start gap-2">
-          {([["active", t("memoryPage.mode.on")], ["capture", t("memoryPage.mode.capture")], ["paused", t("memoryPage.mode.paused")]] as const).map(([mode, label], index) => <ActionBtn key={mode} data-setting-control={index === 0 ? "memory-mode-heading" : undefined} label={label} aria-pressed={status.mode === mode} blocked={busy || status.mode === mode} className={`${buttonClass} ${status.mode === mode ? "border-focus bg-inset" : ""}`} success={t("memoryPage.mode.set", { label })} run={setMode(mode)} />)}
-          {status.mode === "off" && <span className="inline-flex min-h-11 items-center px-2 text-ink-secondary">{t("memoryPage.mode.offNow")}</span>}
+          {([["active", t("memoryPage.mode.on")], ["capture", t("memoryPage.mode.capture")], ["paused", t("memoryPage.mode.paused")], ["off", t("memorySettings.mode.off")]] as const).map(([mode, label], index) => <ActionBtn key={mode} data-setting-control={index === 0 ? "memory-mode-heading" : undefined} label={label} aria-pressed={status.mode === mode} blocked={busy || status.mode === mode} className={`${buttonClass} ${status.mode === mode ? "border-focus bg-inset" : ""}`} success={t("memoryPage.mode.set", { label })} run={setMode(mode)} />)}
         </div>
         <p className="mt-2 text-[12px] text-ink-secondary">{modeSentence(status.mode)}</p>
         <div className="mt-2 space-y-1">
@@ -268,7 +269,7 @@ export default function MemorySection({ advanced, cards = false }: { advanced?: 
   const body = <div className="space-y-4">
     {error && <p role="alert" className="break-words text-[13px] text-danger">{error}</p>}
     {conflict && <ActionBtn label={t("memoryPage.refreshChanged")} pending={t("memoryPage.refreshing")} blocked={working} success={t("memoryPage.settingsUpToDate")} failure={t("memoryPage.refreshFailed")} run={refresh} />}
-    {!status ? <><p role="status" className="text-[13px] text-ink-secondary">{t("memoryPage.settingsLoading")}</p>{error && <ActionBtn label={t("memoryPage.refreshSettings")} pending={t("memoryPage.refreshing")} blocked={working} success={t("memoryPage.settingsUpToDate")} failure={t("memoryPage.refreshFailed")} run={refresh} />}</> : <MemorySectionContent status={status} bots={state.bots.filter(bot => !bot.hidden)} events={events} cursor={cursor} filter={filter} busy={working || conflict} historyBusy={historyBusy} refusals={refusals} waiting={waiting.total}
+    {!status ? <><p role="status" className="text-[13px] text-ink-secondary">{t("memoryPage.settingsLoading")}</p>{error && <ActionBtn label={t("memoryPage.refreshSettings")} pending={t("memoryPage.refreshing")} blocked={working} success={t("memoryPage.settingsUpToDate")} failure={t("memoryPage.refreshFailed")} run={refresh} />}</> : <MemorySectionContent status={status} bots={state.bots.filter(bot => !bot.hidden)} rosterLoaded={state.hydrated} events={events} cursor={cursor} filter={filter} busy={working || conflict} historyBusy={historyBusy} refusals={refusals} waiting={waiting.total}
       overviewMode={memoryModeDescription(upgradeContext, status)} retried={retried} onRetried={id => setRetried(previous => new Set(previous).add(id))} onAction={act} onFilter={setFilter} onRefresh={refresh} onOpenAdvanced={openAdvanced}
       onMore={async () => { if (!cursor) return; try { await loadHistory(filter, cursor); } catch { throw new Error(t("memoryPage.history.moreFailed")); } }}
       onOpen={source => { if (openDeepLink({ threadId: source.threadId, ...(source.messageId ? { messageId: source.messageId } : {}) }, state, dispatch)) dispatch({ type: "toggleAppSettings", open: false }); else setError(t("memoryPage.conversationGone")); }}

@@ -1,6 +1,8 @@
 import { CONNECTED_APP_EXECUTE_TOOL } from "../../shared/connected-app-names.ts";
 import { wipeEnvironment } from '../wipe/context.ts';
-import { wipeBreaker, nativeWipeBreaker, type WipeContext } from '../wipe-breaker.ts';
+import { nativeWipeBreaker, type WipeContext } from '../wipe-breaker.ts';
+import { noLimitsWipe } from '../no-limits-wipe.ts';
+import { commandWithArgs, cutInputWipe, quotedArgv } from '../wipe/cut-input.ts';
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { posix } from 'node:path';
 import { readExecutable, readExecutableOwnerNl } from '../no-limits-code.ts';
@@ -11,7 +13,7 @@ import { SENSITIVE_PATHS } from '../../shared/sensitive-paths.ts';
 const MURAGE_HOOK_PATH = SENSITIVE_PATHS.find(row=>row.id==='murage-engine-hooks')!.re;
 import { CONNECTED_APP_TOOLS } from '../../shared/bot-access.ts';
 import type { RequestSnapshot,ServiceCall,ActionEvidence,DenyTarget,Evidence } from './types.ts';
-import { resolveCall } from '../../shared/app-action-grant.ts';
+import { placeArgumentScan, resolveCall } from '../../shared/app-action-grant.ts';
 import { connectedAppRequirements, dispatchedCall } from '../../shared/connected-app-calls.ts';
 import { inspectOwnerTargets, type OwnerNlAuthority } from '../no-limits-authority.ts';
 import { freeze, hash, CONTENT_FIELDS } from './bounds.ts';
@@ -100,7 +102,9 @@ export function describeOwnerNoLimits(input:RequestSnapshot|ServiceCall, context
  if(native)deletes.push({path:wipeClass(native.rule),op:'delete',note:native.what});
  if(typeof text==='string'){
   executables.push({lang,text:text.slice(0,65536),from:code?'code':'command',...(typeof obj.cwd==='string'?{cwd:obj.cwd}:{})});
-  const wipe=wipeBreaker(text,{...wipeContext,lang});
+  // MAIN-RULING NOLIMITS-1022 H1 correction: No limits' wipe check reads obfuscated wipes too (noLimitsWipe)
+  const withArgs=executable&&!code?commandWithArgs(text,payload):undefined,argv=executable&&!code?quotedArgv(payload):undefined;
+  const wipe=noLimitsWipe(text,{...wipeContext,lang})??(withArgs===undefined?null:noLimitsWipe(withArgs,{...wipeContext,lang}))??(argv===undefined?null:noLimitsWipe(argv,{...wipeContext,lang}));
   if(wipe)deletes.push({path:wipeClass(wipe.rule),op:'delete',note:wipe.what});
   if(!context.wipeOnly){
   let read: ReturnType<typeof readExecutableOwnerNl>;
@@ -119,9 +123,16 @@ export function describeOwnerNoLimits(input:RequestSnapshot|ServiceCall, context
   for(const t of read.targets)targets.push({kind:'path',path:canonicalPath(t.path,cwd),op:t.op});
   }
  }
- if(typeof text!=='string' && engine?.summary && executable){
-  const wipe=wipeBreaker(engine.summary,wipeContext);
-  if(wipe)deletes.push({path:wipeClass(wipe.rule),op:'delete',note:wipe.what});
+ // H220-a: with no readable command (none, or a blank one), the call's own input strings are read for a wipe too; the summary may only add one
+ if((typeof text!=='string'||!text.trim()) && executable){
+  const scan=placeArgumentScan(payload),unread=scan.text;
+  for(const shown of new Set([engine?.summary,unread,unread.replace(/\n/g,' ')]))if(shown){
+   const wipe=noLimitsWipe(shown,wipeContext);
+   if(wipe){deletes.push({path:wipeClass(wipe.rule),op:'delete',note:wipe.what});break;}
+  }
+  // H220 cut: the wipe may sit past the scan's cut; wipe-shaped words in the whole input keep the card; uncut, each string is still read alone
+  const cut=!deletes.length?cutInputWipe(payload,wipeContext,scan.cut):null;
+  if(cut)deletes.push({path:wipeClass(cut.rule),op:'delete',note:cut.what});
  }
  if(context.wipeOnly)return freeze({tool,codeIdentity:hash({tool,executables}),executables,deletes,targets,content,ownerAuthority:{version:1,decisions,exhausted}});
  const fileName=engine?.toolKind??effective;

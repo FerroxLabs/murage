@@ -116,8 +116,11 @@ it("fresh_start_reader_projection_unchanged", () => {
   const plan = planFreshStart(fx.db, selected, deps);
   expect(apply(fx, plan)).toBe(1);
   expect(projection()).toEqual(before);
-  // Preserve the direct lookup counterexample, with no extra deny row to mask it.
-  for (const reader of [OWNER, MEMBER]) expect(sessionLookup(fx.db, keys[0], reader)).toEqual({ state: "shown" });
+  // 1.0.26 (DESIGN-REVOKE-SIMPLE-1026 TARGETS "sessions of that chat that held the line"): the fresh start removed the session's own deny
+  // rows, but the session (lsn 1-20) still held the forgotten range 11-20, so it reads withheld from that range row (deny-read.ts
+  // heldSpanRevoked), not from a deny_session row; the 1.0.25 walk wrote that verdict as a deny_session row, which this repair cleared.
+  expect(fx.db.prepare("SELECT COUNT(*) AS n FROM memory_deny_session WHERE thread_id='T' AND driver_instance='driver' AND native_session='native'").get()).toEqual({ n: 0 });
+  for (const reader of [OWNER, MEMBER]) expect(sessionLookup(fx.db, keys[0], reader)).toEqual({ state: "withheld", reason: "deny-session" });
   // The real dispatch audience selector rejects every owner-cursor form for non-owner turns.
   // These are the function and fingerprints index.ts uses before any resume.
   for (const recorded of [undefined, "owner", "owner|x2:0:home:general:hash", "owner|x2:partition"]) {

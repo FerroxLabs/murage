@@ -1,11 +1,11 @@
 # Skills library license audit
 
 Generated from the frontmatter of every `skills-library/<id>/SKILL.md`. The
-library holds 2,242 skill directories. Frontmatter says:
+library holds 2,236 skill directories. Frontmatter says:
 
 | `license` line | Skills |
 |---|---|
-| `Apache-2.0` | 2,242 (2,128 as imported, 88 after the role-skills ruling, 21 after the ruling below, 5 new procedures) |
+| `Apache-2.0` | 2,236 |
 | `MIT` | 0 |
 | none | 0 |
 
@@ -23,40 +23,23 @@ Every skill is covered by [LICENSE](LICENSE). Copyright in the library as a
 whole is held by Ferrox Labs, LLC (owner's ruling), and every skill says
 `author: Ferrox Labs`.
 
-2026-10-02 owner ruling: these 21 are Ferrox Labs' own work; relicensed Apache-2.0.
+## The 10 remaining skills that said `license: MIT`
 
-## The 21 skills that said `license: MIT`
-
-The 11 with no `author` line were the published tvcontrol skills (brought in by
-`scripts/import-tvcontrol-skills.mjs`); the 10 with `author: wayland` were Wayland
-Business Suite skills (brought in by `scripts/import-wayland-business-skills.mjs`).
-All 21 now say `license: Apache-2.0` and `author: Ferrox Labs`, and the upstream
-`attribution` lines that credited another author were removed. Both importers
-write the new form. The table shows what each file said before the ruling.
+The 2026-10-02 owner ruling relicensed these skills under Apache-2.0. All credit Ferrox Labs.
+The table shows their frontmatter before the ruling.
 
 | Skill | `license` line (before) | `author` (before) | `attribution` (before) |
 |---|---|---|---|
-| `chart-analysis` | MIT | (none) | (none) |
 | `commerce-ugc-prompts` | MIT | wayland | Wayland Business Suite (Original) |
 | `content-about-page` | MIT | wayland | The Donahoe Method (Wayland-owned operating system); StoryBrand 'guide not hero' frame (Donald Miller, 2017... |
 | `content-haro-reply` | MIT | wayland | Peter Shankman (HARO founder) on journalist time pressure and source quality; Cameron Herold 'Double Double... |
-| `learn-from-losses` | MIT | (none) | (none) |
 | `market` | MIT | wayland | Wayland Business Suite (Original), port of zubair-trabzada/ai-marketing-claude |
 | `market-audit` | MIT | wayland | zubair-trabzada/ai-marketing-claude (skills/market-audit + scripts/analyze_page.py) |
 | `market-landing` | MIT | wayland | zubair-trabzada/ai-marketing-claude (skills/market-landing) |
-| `morning-prep` | MIT | (none) | (none) |
-| `multi-pane-analysis` | MIT | (none) | (none) |
-| `multi-symbol-scan` | MIT | (none) | (none) |
-| `pine-develop` | MIT | (none) | (none) |
-| `porting-pine-versions` | MIT | (none) | (none) |
-| `rebuild-from-screenshot` | MIT | (none) | (none) |
-| `replay-practice` | MIT | (none) | (none) |
 | `sales-contacts` | MIT | wayland | Wayland Business Suite (Original) |
 | `sales-icp` | MIT | wayland | Wayland Business Suite (Original) |
 | `sales-prospect` | MIT | wayland | zubair-trabzada/ai-sales-team-claude (skills/sales-prospect) |
 | `sales-qualify` | MIT | wayland | Wayland Business Suite (Original) |
-| `strategy-ab-test` | MIT | (none) | (none) |
-| `strategy-report` | MIT | (none) | (none) |
 
 ## The 88 Wayland role skills, formerly without a `license` line
 

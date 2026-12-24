@@ -145,9 +145,11 @@ function chainMemo(db: DatabaseSync): { verdicts: Map<string, boolean> } | undef
   if (db.isTransaction) return undefined;
   let stamp: string;
   try {
-    const row = db.prepare("SELECT (SELECT n FROM temp.copy_chain_epoch) AS n, (SELECT data_version FROM pragma_data_version) AS version").get() as { n: number; version: number } | undefined;
+    const row = db.prepare("SELECT (SELECT n FROM temp.copy_chain_epoch) AS n").get() as { n: number } | undefined;
     if (!row) return undefined;
-    stamp = `${row.n}:${row.version}`;
+    // data_version by the PRAGMA statement on this connection, never the shadowable pragma_data_version table form (MAIN 11-21 DATA_VERSION
+    // READS); temp.copy_chain_epoch moves only by this connection's own statements, none of which runs between the two reads
+    stamp = `${row.n}:${Number(db.prepare("PRAGMA data_version").get()?.data_version)}`;
   } catch { return undefined; }
   if (stamp !== memo.stamp) { memo.verdicts.clear(); memo.stamp = stamp; }
   return memo;

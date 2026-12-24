@@ -12,8 +12,10 @@ import { rename as renameAsync, unlink as unlinkAsync } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { uptime } from "node:os";
 import { randomUUID } from "node:crypto";
+import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 import { workerPublish, type PublishRequest, type PublishHandle } from "./restore-job-effects.ts";
 import { writeFileAtomic } from "../atomic.ts";
+import { isLockBusy } from "../db-busy.ts";
 
 export const RESTORE_FINISHING_LINE = "A restore may still be in progress. Try again later.";
 export const RESTORE_FAILED_LINE = "That restore did not finish. You can try again.";
@@ -260,10 +262,13 @@ export class RestoreJobStore {
   private startPublish(jobId: string, wait: BootWait): void {
     this.trace("enter");
     if (this.current() !== null) { this.trace("superseded"); this.log("[restore-job] boot wait publication: superseded"); this.publicationExited(); return; }
+    // the boot-wait row is written into messages.db by a thread of its own: once the shutdown close happened the handover owns the file, nothing is published
+    if (sealedForShutdown()) { this.log("[restore-job] boot wait publication: skipped, shutting down"); this.publicationExited(); return; }
     let h: PublishHandle;
     try {
       const req: PublishRequest = { dbPath: this.o.effects?.liveDb ?? "", ...wait, jobId, at: this.at(), bootId: this.bootId(), upMs: this.bootTime() };
       this.trace("call"); h = (this.o.publish ?? workerPublish)(req);
+      if (h.worker) trackFileWorker(h.worker); // ended and joined by the shutdown close (stopFileWorkers), like every thread that holds messages.db by name
     } catch { this.log("[restore-job] boot wait publication: failed:exit"); this.publicationExited(); return; }
     let logged = false;
     const report = (result: string): void => { if (result !== "saved" && !logged) { logged = true; this.log(`[restore-job] boot wait publication: ${result}`); } };
@@ -401,7 +406,7 @@ export class RestoreJobStore {
       const t = this.o.dataOpsLock ? this.takeLockForRecovery() : { got: true, wait: undefined };
       if (t.wait) this.scheduleRecord(t.wait);
       if (!t.got) return { action: "stuck" };
-      try { const r = this.prepare(); if (!r.ok) return { action: "stuck" }; this.clear(); } catch { return { action: "stuck" }; } finally { this.unlock(); }
+      try { const r = this.prepare(); if (!r.ok) return { action: "stuck" }; this.clear(); } catch (error) { if (isLockBusy(error)) throw error; return { action: "stuck" }; } finally { this.unlock(); }
       if (t.wait?.outcome === "freed" && (this.o.publish !== undefined || this.o.effects?.liveDb !== undefined)) {
         this.publishing = true; this.trace("reserve");
         const wait = t.wait;
@@ -452,7 +457,12 @@ export function restoreWindowOpen(dir: string): boolean {
 export function runRestoreBootRecovery(jobs: Pick<RestoreJobStore, "recover">, spoolStuck: () => void, warn: (...args: unknown[]) => void = console.warn): { stuck: boolean } {
   let stuck = false;
   try { const r = jobs.recover(); stuck = r.action === "unreadable" || r.action === "stuck"; }
-  catch (error) { stuck = true; warn("[restore-job] boot recovery:", error instanceof Error ? error.message : String(error)); }
+  catch (error) {
+    // MAIN-RULING :15278 H1: another writer still holding messages.db when the boot budget runs out is not a stuck restore: the start ends the plain way
+    // (the start's one observer, boot-writer-wait.ts bootBusyExit, exit 1) and the swapped job stays for the next start to prepare.
+    if (isLockBusy(error)) throw error;
+    stuck = true; warn("[restore-job] boot recovery:", error instanceof Error ? error.message : String(error));
+  }
   if (stuck) spoolStuck();
   return { stuck };
 }

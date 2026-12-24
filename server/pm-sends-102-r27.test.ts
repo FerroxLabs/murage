@@ -159,7 +159,7 @@ describe("3. a finished hand-off settles all-or-nothing", () => {
 // ── 5 ─────────────────────────────────────────────────────────────────────────────────
 describe("5. the hand-back loop is recognised by the hand-off's durable identity, not by its key's spelling", () => {
   const names: Record<string, string> = { nova: "Nova", wren: "Wren" };
-  const PAUSE = "Paused: Nova and Wren keep handing the same work back to each other. Open the goal and press Resume.";
+  const PAUSE = "Paused: Nova and Wren keep handing the same work back to each other.";
   function world(): { backId: string; db: DatabaseSync } {
     const db = database(); initializeProjectTables(db);
     db.prepare("INSERT INTO project_settings (group_id,mode,lead_bot_id,parts,parallel_cards,work_roots,work_profile,run_state,updated_at) VALUES ('g','conversation','lead','{}',3,'[]','ask','running',1)").run();

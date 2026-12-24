@@ -10,12 +10,12 @@ it('G-D6 behavior: an unknown task and undefined cursor never steer a no-receipt
  // then the production steer gate with a write-observing adapter.
  const source=readFileSync(new URL('./index.ts',import.meta.url),'utf8');
  // cause23: the predicate is now the state (holds/pending/refused) and the hold over it; both are taken from the route.
- const at=source.indexOf('const steerSessionState = (): SteerSessionState => {');
+ const at=source.indexOf('const sameSteerSender = () =>');
  expect(at).toBeGreaterThan(0);
  const end=source.indexOf('// Only an engine',at);
  const code=ts.transpileModule(source.slice(at,end)+'\nreturn steerSessionHolds;', {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const proof=vi.fn(()=>({kind:'fresh',reason:'no-session-lineage'}));
- const deps={steerSessionTainted:()=>false,answer:undefined,answerTurnLive:()=>true,directRuns:new Map(),threadId:'fixture-unknown',memoryDispatches:new Map(),
+ const deps={steerSessionTainted:()=>false,answer:undefined,answerTurnLive:()=>true,directRuns:new Map(),row:{senderSubject:undefined},threadId:'fixture-unknown',memoryDispatches:new Map(),
   currentAtStart:{id:'fixture-bot',modelSelection:{instanceId:'fixture-engine'}},store:{taskByThread:()=>undefined},proveRetainedSession:proof,
   LineageAllowance:{steer:()=>({})},sessionKeyOf:()=>({}),preparationLineageAudience:()=>({}),threadHumanPrincipal:()=>({}),turnAudienceIsOwner:()=>true,sessionHadFrame:()=>undefined,database:()=>({}),retainedSessionInvalid:()=>false,
   replyTo:undefined,turnOutputRoots:new Map(),steerProofState,steerStateHolds};

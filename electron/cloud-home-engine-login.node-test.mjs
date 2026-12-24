@@ -191,6 +191,22 @@ test("the home closing the socket ends the relay with 'done'; stop() ends it wit
   assert.equal(f.sockets[1].closed.reason, "stopped");
 });
 
+test("the desktop passes on the home's unconfirmed sign-in ending", async () => {
+  const f = fixture();
+  assert.equal((await start(f, { bot: "atlas" })).ok, true);
+  f.sockets[0].emit("close", 1000, Buffer.from("ended"));
+  assert.deepEqual(closedReasons(f), ["ended"]);
+});
+
+test("the desktop does not turn a revoked or unacknowledged close into a finished sign-in", async () => {
+  const f = fixture();
+  for (const [code, reason] of [[1008, "revoked"], [1000, ""]]) {
+    assert.equal((await start(f, { bot: "atlas" })).ok, true);
+    f.sockets.at(-1).emit("close", code, Buffer.from(reason));
+  }
+  assert.deepEqual(closedReasons(f), ["ended", "ended"]);
+});
+
 test("only one relay at a time, and a second start while the first is still starting is refused", async () => {
   const f = fixture();
   const first = start(f);

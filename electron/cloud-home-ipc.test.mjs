@@ -69,12 +69,21 @@ describe("registerCloudHomeIpc", () => {
     await expect(setup({ token: "" }).call("cloud-home:list-homes")).rejects.toThrow(/Sign in to your Murage account/);
   });
 
-  it("connect-start and connect-cancel take no argument and return nothing secret", async () => {
+  it("connect-start takes no argument or exactly buy/cloud, connect-cancel its attempt id, and they return nothing secret", async () => {
     const t = setup();
     expect(await t.call("cloud-home:connect-start")).toEqual({ pending: true, startedAt: 1700000000000 });
     expect(t.client.startConnect).toHaveBeenCalledWith({ cpEnvironment: "staging" });
     await expect(t.call("cloud-home:connect-start", "extra")).rejects.toThrow("Invalid request.");
-    expect(await t.call("cloud-home:connect-cancel")).toEqual({ pending: false });
+    // BUYCONNECT step 1: exactly "buy" or "cloud" starts the Connect that waits for the purchase; nothing else, never two.
+    await t.call("cloud-home:connect-start", "buy");
+    expect(t.client.startConnect).toHaveBeenLastCalledWith({ cpEnvironment: "staging", via: "buy" });
+    await t.call("cloud-home:connect-start", "cloud");
+    expect(t.client.startConnect).toHaveBeenLastCalledWith({ cpEnvironment: "staging", via: "cloud" });
+    await expect(t.call("cloud-home:connect-start", "buy", "cloud")).rejects.toThrow("Invalid request.");
+    await expect(t.call("cloud-home:connect-start", { via: "buy" })).rejects.toThrow("Invalid request.");
+    // door2s I9 (changed by intent): Cancel names its attempt; none is refused
+    await expect(t.call("cloud-home:connect-cancel")).rejects.toThrow("Invalid request.");
+    expect(await t.call("cloud-home:connect-cancel", "a".repeat(64))).toEqual({ pending: false });
     await expect(t.call("cloud-home:connect-cancel", 1)).rejects.toThrow("Invalid request.");
     expect(await t.call("cloud-home:connect-status")).toMatchObject({ pending: true, paired: false, open: true });
     expect(t.client.connectStatus).toHaveBeenCalledWith({ cpEnvironment: "staging" }); // `open` is answered for the environment main selected
@@ -126,10 +135,12 @@ describe("registerCloudHomeIpc", () => {
 
   it("disconnect validates the home id, revokes and forgets through the client, and closes that home's window", async () => {
     const t = setup();
-    await expect(t.call("cloud-home:disconnect", "../x")).rejects.toThrow("Invalid request.");
+    await expect(t.call("cloud-home:disconnect", "../x", "dev-1")).rejects.toThrow("Invalid request.");
     await expect(t.call("cloud-home:disconnect")).rejects.toThrow("Invalid request.");
-    expect(await t.call("cloud-home:disconnect", "home-1")).toEqual({ disconnected: true });
-    expect(t.client.disconnect).toHaveBeenCalledWith("home-1");
+    // door2s I9 (changed by intent): the card names the device it showed
+    await expect(t.call("cloud-home:disconnect", "home-1")).rejects.toThrow("Invalid request.");
+    expect(await t.call("cloud-home:disconnect", "home-1", "dev-1")).toEqual({ disconnected: true });
+    expect(t.client.disconnect).toHaveBeenCalledWith("home-1", "dev-1");
     expect(t.client.deactivate).toHaveBeenCalledWith("home-1");
     expect(t.cloudHome.close).toHaveBeenCalledWith("home-1");
   });
@@ -153,6 +164,32 @@ describe("registerCloudHomeIpc", () => {
     expect(await t.call("cloud-home:open", "home-1", true)).toEqual({ opened: false });
     expect(t.cloudHome.open).not.toHaveBeenCalled();
     await expect(t.call("cloud-home:open", "home-1", false)).rejects.toThrow("Invalid request.");
+  });
+
+  it("F2 open: an idle computer (a cold start too) goes through resume(): the emailed-code step opens, never 'pair it again'", async () => {
+    const t = setup();
+    const idle = Object.assign(new CloudHomeError("needs-repair", "Your Cloud home no longer knows this computer. Pair it again.", 403), { reason: "idle" });
+    t.client.activate.mockRejectedValueOnce(idle);
+    t.client.resume.mockResolvedValueOnce({ ok: false, code: "idle", message: "Enter the code we email you on the page that opened." });
+    await expect(t.call("cloud-home:open", "home-1")).rejects.toThrow("Enter the code we email you on the page that opened.");
+    expect(t.client.resume).toHaveBeenCalledTimes(1); expect(t.client.resume).toHaveBeenCalledWith("home-1", { openPage: true }); // door2s D1: the Open button
+    expect(t.cloudHome.open).not.toHaveBeenCalled();
+    // Any other refusal is not resumed: no friction on a routine open.
+    t.client.activate.mockRejectedValueOnce(new CloudHomeError("needs-repair", "Your Cloud home no longer knows this computer. Pair it again.", 403));
+    await expect(t.call("cloud-home:open", "home-1")).rejects.toThrow("Pair it again.");
+    expect(t.client.resume).toHaveBeenCalledTimes(1);
+    expect(await t.call("cloud-home:open", "home-1")).toEqual({ opened: true });
+    expect(t.client.resume).toHaveBeenCalledTimes(1);
+  });
+
+  it("FOLLOW 8 open: a resume that answers disconnected goes back to Connect, as reachable does", async () => {
+    const showConnect = vi.fn();
+    const t = setup({ showConnect });
+    const idle = Object.assign(new CloudHomeError("needs-repair", "Your Cloud home no longer knows this computer. Pair it again.", 403), { reason: "idle" });
+    t.client.activate.mockRejectedValueOnce(idle);
+    await expect(t.call("cloud-home:open", "home-1")).rejects.toThrow("This computer was disconnected from your Cloud home. Connect it again.");
+    expect(showConnect).toHaveBeenCalledTimes(1); expect(showConnect).toHaveBeenCalledWith("home-1");
+    expect(t.cloudHome.open).not.toHaveBeenCalled();
   });
 
   it("reachable: a home that no longer knows this computer is resumed once; a revoked computer is forgotten and its window closed", async () => {
@@ -215,7 +252,9 @@ describe("registerCloudHomeIpc", () => {
     const t = setup();
     t.client.startConnect.mockRejectedValueOnce(new Error("ECONNRESET 10.0.0.5 token=abc"));
     await expect(t.call("cloud-home:connect-start")).rejects.toThrow("Something went wrong. Try again.");
-    expect(friendlyCloudHomeError(new CloudHomeError("unreachable", "Your Cloud home isn't reachable"))).toBe("Your Cloud home isn't reachable");
+    // clouddiskdesk P4: a home that does not answer gets the one pointer to My Cloud; an answered refusal keeps its plain copy.
+    expect(friendlyCloudHomeError(new CloudHomeError("unreachable", "Your Cloud home isn't reachable"))).toBe("Your Cloud home isn't reachable. If it stays this way, My Cloud on the Murage site shows what is going on.");
+    expect(friendlyCloudHomeError(new CloudHomeError("pin-mismatch", "This isn't the Cloud home you paired with. Pair it again."))).toBe("This isn't the Cloud home you paired with. Pair it again.");
     expect(friendlyCloudHomeError(new Error("boom"))).toBe("Something went wrong. Try again.");
   });
 });

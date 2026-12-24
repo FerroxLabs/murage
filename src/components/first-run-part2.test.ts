@@ -71,7 +71,7 @@ describe("hire in one sentence: the sheet", () => {
     for (const key of ["ux.l6a.hire.browse", "ux.l6a.hire.cancel", "ux.l6a.hire.go", "ux.l6a.hire.ask"]) expect(sheet).toContain(`t("${key}"`);
   });
   it("closes only once the bot is made, keeping the draft and saying so on a refusal", () => {
-    expect(sheet).toMatch(/if \(error === null\) \{\s*track\("bot_created"\);\s*onClose\(\);/);
+    expect(sheet).toMatch(/if \(error === null\) \{\s*onClose\(\);\s*return;\s*\}/);
     expect(sheet).toMatch(/setHiring\(false\);\s*setFailed\(/);
     expect(l6a["ux.l6a.hire.failed"]).toBeTruthy();
   });

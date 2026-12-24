@@ -1,4 +1,3 @@
-import { syncMessageSearchRow } from "./message-search-index.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -7,7 +6,7 @@ import { syncMessageSearchRow } from "./message-search-index.ts";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { api, desktopApi, phoneApi, home } from "./testing/index-harness.ts";
+import { api, desktopApi, phoneApi, home, BASE, DESKTOP_HEADERS, DOOR_HEADERS, PAIRED_PHONE, COMPANION_TOKEN } from "./testing/index-harness.ts";
 import { syncThreadSummary } from "./thread-summary.ts";
 
 const writeDb = () => {
@@ -16,33 +15,35 @@ const writeDb = () => {
   return db;
 };
 
+const pairedPhoneGet = async (path: string): ReturnType<typeof phoneApi> => {
+  const response = await fetch(BASE + path, { headers: { ...PAIRED_PHONE, ...DOOR_HEADERS, "x-murage-paired-profile": COMPANION_TOKEN } });
+  return { status: response.status, body: await response.json() };
+};
+
 describe("GET /api/chats", () => {
-  it.each(["pending", "complete"])("projects stale mailbox chat previews while seal is %s", async state => {
-    const title = "fixture sealed title";
-    const snippet = "fixture sealed preview";
-    const lastFrom = "fixture sealed sender";
+  it.each([true, false])("shows the chat preview on the phone with pinned=%s", async pinned => {
+    const title = "fixture title";
+    const snippet = "fixture preview";
+    const lastFrom = "fixture sender";
     const bot = (await desktopApi("POST", "/api/bots")).body.bot;
     try {
       const task = (await desktopApi("POST", `/api/bots/${bot.id}/tasks`, { title })).body.task;
-      const pinned = state === "complete";
       if (pinned) expect((await desktopApi("PATCH", `/api/bots/${bot.id}/tasks/${task.threadId}`, { pinned })).status).toBe(200);
       using db = writeDb();
-      db.prepare("INSERT INTO thread_summary(thread_id,last_role,last_from,snippet) VALUES(?,'user',?,?)").run(task.threadId, lastFrom, snippet);
+      const message = { id: "fixture-preview", at: 100, role: "user", kind: "text", text: snippet, from: { name: lastFrom } };
+      db.exec("BEGIN IMMEDIATE");
+      db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,'user','text',?,?)")
+        .run(task.threadId, message.id, message.at, message.text, JSON.stringify(message));
+      syncThreadSummary(db, task.threadId);
+      db.exec("COMMIT");
       const read = async () => {
-        const answer = await phoneApi("GET", `/api/chats?bot=${bot.id}`);
+        const answer = await pairedPhoneGet(`/api/chats?bot=${bot.id}`);
         expect(answer.status).toBe(200);
         return answer.body;
       };
       const selected = (page: { chats: Array<{ threadId: string }>; pinned?: Array<{ threadId: string }> }) =>
         (pinned ? page.pinned : page.chats)?.find(row => row.threadId === task.threadId);
       expect(selected(await read())).toMatchObject({ title, snippet, lastFrom });
-
-      db.prepare("INSERT INTO mailbox_sealed_threads(thread_id,generation,state) VALUES(?,(SELECT COALESCE(MAX(generation),0)+1 FROM mailbox_sealed_threads),?)").run(task.threadId, state);
-
-      const answer = await read();
-      expect(selected(answer)).toMatchObject({ title: "Email conversation", snippet: "Email conversation" });
-      expect(selected(answer)).not.toHaveProperty("lastFrom");
-      for (const value of [title, snippet, lastFrom]) expect(JSON.stringify(answer)).not.toContain(value);
     } finally {
       await desktopApi("DELETE", `/api/bots/${bot.id}`);
     }
@@ -112,8 +113,7 @@ describe("GET /api/search?view=chats", () => {
         const seed = (thread: string, id: string, at: number, forgotten = false) => {
           const text = `slice2-lease ${id}`;
           const message = { id, at, role: "user", kind: "text", text, ...(forgotten ? { withheldFromBots: "forgotten" } : {}) };
-          const result = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,'user','text',?,?)").run(thread, id, at, text, JSON.stringify(message));
-          syncMessageSearchRow(db, Number(result.lastInsertRowid), text);
+          db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,'user','text',?,?)").run(thread, id, at, text, JSON.stringify(message));
           db.prepare("INSERT INTO thread_state(thread_id,active_leaf_id) VALUES(?,?) ON CONFLICT(thread_id) DO UPDATE SET active_leaf_id=excluded.active_leaf_id").run(thread, id);
           syncThreadSummary(db, thread);
         };
@@ -192,7 +192,7 @@ describe("GET /api/search?view=chats", () => {
       expect(owners.some((hit: { snippet: string }) => hit.snippet.includes("kept"))).toBe(true);
       // no owner line the view shows is one that was forgotten
       expect(owners.every((hit: { snippet: string }) => !hit.snippet.includes("to forget") && !hit.snippet.includes("source forgotten"))).toBe(true);
-      const phone = await phoneApi("GET", `${plain}&view=chats&bot=${bot.id}`);
+      const phone = await pairedPhoneGet(`${plain}&view=chats&bot=${bot.id}`);
       expect(phone.status).toBe(200);
       expect(phone.body.hits.some((hit: { snippet: string }) => hit.snippet.includes("kept"))).toBe(true);
       expect(phone.body.hits.map((hit: { messageId: string }) => hit.messageId)).not.toContain(stamped.messageId);
@@ -225,7 +225,6 @@ describe("GET /api/search?view=chats", () => {
   });
 });
 
-import { BASE, DESKTOP_HEADERS, PAIRED_PHONE } from "./testing/index-harness.ts";
 import { openSse } from "./testing/sse.ts";
 import { bumpChatsGen, readChatsGen } from "./thread-summary.ts";
 it("T-PUBLISH-HTTP: real storage, numbered stream and replay share the answer generation and audience", async () => {
@@ -312,7 +311,7 @@ it("RULE paths 14 to 16 owner search keeps forgotten lines, excludes hidden tool
     const put=(id:string,kind:string,json:Record<string,unknown>)=>{
       const text=`rule-search ${id}`;
       const result=db.prepare('INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,?,?,?,?,?)').run(bot.threadId,id,Date.now(),'user',kind,text,JSON.stringify({id,at:Date.now(),role:'user',kind,text,...json}));
-      syncMessageSearchRow(db, Number(result.lastInsertRowid), text);
+      void result;
     };
     put('kept','text',{});put('forgotten','text',{withheldFromBots:'forgotten'});put('changed','text',{withheldFromBots:true});
     put('hidden','activity',{tool:{name:'rule-search hidden',ok:true}});

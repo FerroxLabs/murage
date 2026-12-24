@@ -8,6 +8,7 @@ const healthy = [
   "memory receipts revoked scope=records cause=import count=0",
   "[io-budget] writing 541.3 MB/min (budget 50); source: sqlite-temp",
   "turn dispatch recall=withheld thread=t-1",
+  "turn dispatch recall=rebuilt-no-memory thread=t-2",
   "claude close thread=t-1 reason=mounted-single-use",
 ].join("\n");
 
@@ -27,7 +28,7 @@ const symptoms = {
 it("a busy run with only load-shape lines is GREEN and still reports its shape", () => {
   const result = judge(healthy);
   expect(result.verdict).toBe("GREEN");
-  expect(result.shape).toMatchObject({ admissionLockTimeout: 1, importRevoke: 1, ioBudget: 1, recallWithheld: 1 });
+  expect(result.shape).toMatchObject({ admissionLockTimeout: 1, importRevoke: 1, ioBudget: 1, recallWithheld: 2 });
 });
 
 for (const [name, line] of Object.entries(symptoms)) {

@@ -102,7 +102,7 @@ const BATCH = 2_000;
 /** The rows startup and the sweep walk: only requests that owe a shared delivery. */
 export const OWED_SHARED_SQL = "SELECT request_id AS id FROM room_request_owed WHERE kind='shared_delivery' ORDER BY request_id";
 /** The finished owner sends boot may still have to fan out (pending set only); `has_children` rows were already fanned out. */
-export const OWED_FANOUT_SQL = `SELECT o.id, o.group_id, COALESCE(o.target_thread_id, o.root_thread_id) AS thread, o.result_message_id, o.to_bot_id AS pin, o.outcome_note AS note,
+export const OWED_FANOUT_SQL = `SELECT o.id, o.group_id, COALESCE(o.target_thread_id, o.root_thread_id) AS thread, o.result_message_id, o.to_bot_id AS pin, o.outcome_note AS note, w.attempts,
   EXISTS (SELECT 1 FROM room_requests c WHERE c.root_id=o.id AND c.id <> o.id) AS has_children
   FROM room_request_owed w JOIN room_requests o ON o.id=w.request_id
   WHERE w.kind='fanout' ORDER BY o.created_at, o.id`;
@@ -276,7 +276,7 @@ export function clearRoomRequestOwed(db: DatabaseSync, kind: RoomRequestOwedKind
   db.prepare("DELETE FROM room_request_owed WHERE kind=? AND request_id=?").run(kind, requestId);
 }
 
-export interface OwedFanoutRow { id: string; group_id: string; thread: string; result_message_id: string; pin: string | null; note: string | null; has_children: number }
+export interface OwedFanoutRow { id: string; group_id: string; thread: string; result_message_id: string; pin: string | null; note: string | null; attempts: number; has_children: number }
 
 /** Walks the finished owner sends not yet fanned out and hands each to `handle` with a `decided` callback: calling it runs the
  * given work and clears the row in ONE transaction (child requests and the decision commit or roll back together); not calling it

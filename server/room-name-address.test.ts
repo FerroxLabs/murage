@@ -2,6 +2,8 @@
 // leading or trailing vocative counts; a name used inside a sentence ("ask
 // Moss later") is a reference, not an address, and keeps the room's default.
 import { describe, expect, it } from "vitest";
+import { inertMentions, mentionedPeers, mentionsEveryone } from "../shared/mention-boundary.ts";
+import { plainMentions } from "./drivers/outsider-turn.ts";
 import { addressedMembers, roomResponders } from "./store.ts";
 
 const members = [
@@ -184,4 +186,32 @@ it("merges project mentions and later names in address order", () => {
 
 it("orders addresses rather than earlier references to the same member",()=>{
  expect(roomResponders("Moss wrote the draft. @Pixel Designer review it. Moss, revise it.",members,lead,undefined,{byName:true}).map(m=>m.id)).toEqual(["pixel","moss"]);
+});
+
+// Claude and Grok read "@Name" in other people's words with a mark after the sign (drivers/outsider-turn.ts). A bot that writes the
+// name back as it read it still names its teammate, exactly as without the mark.
+describe("a name written back with the mark", () => {
+  const named = (text: string) => roomResponders(text, members, { kind: "mentions" }).map((member) => member.id);
+  it.each([
+    ["@Moss please check the sensor.", ["moss"]],
+    ["Over to **@Pixel Designer**, then @Sable.", ["pixel", "sable"]],
+    ["@Mossy is somebody else; so is moss@example.com", []],
+  ])("%s", (text, expected) => {
+    expect(named(text)).toEqual(expected);
+    const marked = plainMentions(text);
+    expect(marked).not.toBe(text);
+    expect(named(marked)).toEqual(expected);
+  });
+  it("the longest name still wins, and a name that holds the mark itself is still its own", () => {
+    const pick = (text: string, ...names: string[]) => mentionedPeers(text, names.map((name) => ({ name }))).map((peer) => peer.name);
+    expect(pick(plainMentions("@Moss @Home, please"), "Moss", "Moss @Home")).toEqual(["Moss @Home"]);
+    expect(pick("@\u2060Moss, please", "Moss", "\u2060Moss")).toEqual(["\u2060Moss"]);
+    expect(pick(plainMentions("@\u2060Moss @Home"), "Moss", "\u2060Moss @Home")).toEqual(["\u2060Moss @Home"]);
+    expect(pick(plainMentions("@İpek"), "i\u0307pek")).toEqual(["i\u0307pek"]);
+  });
+  it("a line made inert stays inert", () => {
+    const inert = inertMentions(plainMentions("@Moss and @everyone, see moss@example.com"), members);
+    expect(named(inert)).toEqual([]); expect(mentionsEveryone(inert)).toBe(false); expect(inert).toContain("moss@example.com");
+  });
+  it("@everyone", () => { expect(mentionsEveryone(plainMentions("@everyone, please read this"))).toBe(true); });
 });

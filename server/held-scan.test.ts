@@ -52,7 +52,8 @@ it("the production walk over a bot's threads (drainHeldContinuations) hands the 
   };
   let noted = 0;
   const noteHeldQueue = () => { noted++; busy(2); }; // a thread costing 2 ms (240 ms for the bot)
-  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\ndrainHeldContinuations;", {
+  // drainHeldContinuations hands the walk to the lock rule (lock-wait.ts deferOnLock) and returns nothing; the walk it runs, walkHeldContinuations, is awaited here.
+  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\nwalkHeldContinuations;", {
     store, roomEngine: { ready: true }, registry: { get: () => undefined }, routeHasTools: () => true, noteHeldQueue, heldScanYield, runnableContinuation,
   });
   const worst = await longestHold(() => drain(bot.id));
@@ -86,7 +87,7 @@ it("the production walk routes by the current bot after a yield, and walks a gro
     // part-way through (after the walk has handed the loop back at least once): a new engine, and a group joined
     if (!changed && noted.length === 30) { changed = true; bot = { ...bot, modelSelection: { instanceId: "new", model: "m" } }; groups.push({ id: "g", threadId: "g-thread", memberIds: ["b"] }); }
   };
-  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\ndrainHeldContinuations;", {
+  const drain = runInNewContext(stripTypeScriptTypes(source.slice(start, end)) + "\nwalkHeldContinuations;", {
     store, roomEngine: { ready: true }, registry: { get: (id: string) => { routed.push(id); return undefined; } }, routeHasTools: () => true, noteHeldQueue, heldScanYield, runnableContinuation,
   });
   await drain(bot.id);

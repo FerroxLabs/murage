@@ -21,10 +21,11 @@ function sources(dir: string): string[] {
   });
 }
 
-/** The same reach test as flux-memory-headers.lint.test.ts. */
+/** The same reach test as flux-memory-headers.lint.test.ts, plus a passed-in sender (H221): a transport that takes its
+ *  fetch as a parameter (`call: typeof fetch`) and a file that hands fetch to one (`, fetch,`) reach Flux too. */
 const REACHES_FLUX = (text: string): boolean =>
   /api\.fluxrouter\.ai|FLUX_OPENAI_BASE|FLUX_RESPONSES_BASE|FLUX_ANTHROPIC_BASE|\bfluxKey\(/.test(text)
-  || (/flux/i.test(text) && /fetch\(|accountedFetch\(|fetchImpl|fetcher|\.fetch\b|new WebSocket|WebSocket\(/.test(text));
+  || (/flux/i.test(text) && /fetch\(|accountedFetch\(|fetchImpl|fetcher|\.fetch\b|new WebSocket|WebSocket\(|typeof fetch\b|[(,]\s*fetch\s*[,)]/.test(text));
 
 const files = sources(SERVER).map((path) => ({ rel: relative(SERVER, path).split("\\").join("/"), text: readFileSync(path, "utf8") }));
 const reaching = files.filter((file) => REACHES_FLUX(file.text));

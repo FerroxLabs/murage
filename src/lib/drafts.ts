@@ -1,25 +1,106 @@
 // Unsent composer input, kept per conversation (U36, design
 // U36-DRAFT-SEND-STATE-106). Each draft is ONE localStorage key,
-// `murage-draft:<draftId>`, holding its words, attachments, mode, reply
+// `murage-dr2:<subject>:<draftId>`, holding its words, attachments, mode, reply
 // target, the send id that owns those words (`pin`) and the journal of the
 // send in flight (`out`). Every state change is one setItem under one Web Lock
 // on a fresh read, so a crash lands before or after a change, never inside it,
 // and every tab sees the same state (a `storage` event carries it across).
 // While `out` is set the draft is read-only in every tab and across reloads;
 // the words never leave the box on a failure, so nothing is ever restored.
-import { useCallback, useEffect, useState, useSyncExternalStore, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState, useSyncExternalStore, type SetStateAction } from "react";
 import { isAttachment, type Attachment } from "./composer-attachments.js";
 import { newSendId } from "./send-id.js";
 
-// Legacy (1.0.4) keys: read once by the migration, then trimmed. A record always wins over them.
+// Unsigned keys are for the generic notice only. A record always wins over them.
 const KEY = "murage-drafts";
 const ATTACHMENTS_KEY = "murage-draft-attachments";
-const SEND_IDS_KEY = "murage-draft-send-ids";
-const CHANNEL_MODES_KEY = "murage-draft-channel-modes";
-const OUTBOX_KEY = "murage-send-outbox";
+export const OLD_OUTBOX_KEY = "murage-send-outbox";
+export const OUTBOX_KEY = "murage-send-outbox-1026";
 const FAILED_SENDS_KEY = "murage-draft-failed-sends";
+const CLAIM_PERMIT_KEY = "murage-draft-claim-permit";
+const DEFERRED_CLAIM_KEY = "murage-draft-deferred-claim";
+const SIGNED_OUT_KEY = "murage-draft-signed-out-at";
 /** One record per draft. */
-export const DRAFT_RECORD_PREFIX = "murage-draft:";
+export const DRAFT_RECORD_PREFIX = "murage-dr2:";
+let subject: string | undefined;
+
+export function setDraftSubject(owner?: string): void {
+  subject = owner && !owner.includes(":") ? owner : undefined;
+}
+
+// A captured key stays bound across a lock, an upload and a change of login.
+export function draftKey(id: string, owner = subject): string {
+  return /^(bot|group):/.test(id) ? (owner ? owner + ":" + id : "") : id;
+}
+const ownerOf = (id: string) => id.split(":", 1)[0]!;
+const logicalId = (id: string) => id.slice(id.indexOf(":") + 1);
+const mine = (id: string) => !!subject && ownerOf(id) === subject;
+
+export function draftAllowed(account: string | undefined, at: number): boolean {
+  const fences = readKeptObject(getStore(), SIGNED_OUT_KEY);
+  return !!account && !!fences && (!(account in fences) || typeof fences[account] === "number")
+    && at > signedOutAt(account, fences);
+}
+export function currentDraft(account: string | undefined, at: number): boolean {
+  return account === subject && draftAllowed(account, at);
+}
+
+export function unsignedRow(value: unknown): boolean {
+  return !!value && typeof value === "object" && ("draft" in value || "legacyDraft" in value || "displayCommand" in value);
+}
+
+const OLD_RECORD_PREFIX = "murage-draft:";
+const OLDER_CLOSED_PREFIX = "murage-older-drafts-dismissed:";
+const OLDER_CLOSED_EVENT = "murage-older-drafts-dismissed";
+
+/** The old records that still hold words, files or a send in flight and were not closed: this chat's own, or any
+ * chat's without one. Only looks. A storage that can't be read throws; a broken value holds nothing. */
+function olderDraftIds(store: NonNullable<Store>, chat?: string): string[] {
+  const json = (key: string) => {
+    const raw = store.getItem(key);
+    try { return JSON.parse(raw ?? "null"); } catch { return null; }
+  };
+  const filled = (value: unknown) => typeof value === "string" ? !!value.trim() : Array.isArray(value) && value.length > 0;
+  const texts = json(KEY), files = json(ATTACHMENTS_KEY), rows = json(OLD_OUTBOX_KEY);
+  const sends: string[] = (Array.isArray(rows) ? rows : []).filter(unsignedRow)
+    .map(row => row.draft?.draftId ?? row.legacyDraft?.draftId ?? [row.kind, row.botId ?? row.groupId, row.threadId].join(":"));
+  // The oldest records name the bot alone, without its thread.
+  const ids = chat ? [chat, chat.split(":", 2).join(":")] : [
+    ...storeKeys(store).filter(key => key.startsWith(OLD_RECORD_PREFIX)).map(key => key.slice(OLD_RECORD_PREFIX.length)),
+    ...Object.keys(texts ?? {}), ...Object.keys(files ?? {}), ...sends,
+  ];
+  return ids.filter(id => {
+    if (store.getItem(OLDER_CLOSED_PREFIX + id) !== null) return false;
+    if (sends.includes(id)) return true;
+    // A record wins over the older maps, as it did in 1.0.25.
+    if (store.getItem(OLD_RECORD_PREFIX + id) === null) return filled(texts?.[id]) || filled(files?.[id]);
+    const rec = json(OLD_RECORD_PREFIX + id);
+    return filled(rec?.text) || filled(rec?.att) || filled(rec?.later) || !!rec?.out;
+  });
+}
+
+function olderDrafts(chat?: string): "older" | "error" | null {
+  try { return olderDraftIds(getStore()!, chat).length ? "older" : null; } catch { return "error"; }
+}
+
+/** The small x: hides the line for this chat for good. The old words stay where they are. */
+export function dismissOlderDrafts(chat: string): void {
+  const store = getStore();
+  try { for (const id of olderDraftIds(store!, chat)) store!.setItem(OLDER_CLOSED_PREFIX + id, "1"); } catch { /* the line stays */ }
+  (globalThis as { window?: EventTarget }).window?.dispatchEvent(new Event(OLDER_CLOSED_EVENT));
+}
+
+/** With a chat: its own old record. Without one (the update banner): any chat's. */
+export function useOlderDrafts(chat?: string) {
+  const [seen, refresh] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const target = (globalThis as { window?: EventTarget }).window;
+    const events = ["storage", "pageshow", OLDER_CLOSED_EVENT];
+    for (const event of events) target?.addEventListener(event, refresh);
+    return () => { for (const event of events) target?.removeEventListener(event, refresh); };
+  }, []);
+  return useMemo(() => olderDrafts(chat), [chat, seen]);
+}
 const LOCK_NAME = "murage-drafts";
 /** A lookup of a pinned send id gives up after this long; the press is refused, never guessed. */
 export const DRAFT_LOOKUP_TIMEOUT_MS = 5_000;
@@ -29,10 +110,29 @@ export const DRAFT_SETTLE_RETRY_MS = 30_000;
 const MAX_FAILED_SENDS_PER_DRAFT = 20;
 
 type ChannelMode = "chat" | "goal";
+export interface KeptSendWords {
+  draftId: string;
+  text: string;
+  channelMode?: ChannelMode;
+  responderId?: string;
+  lineAccount?: string;
+  claimPermit?: string;
+}
+
+type KeptSendEntry = {
+  keep?: KeptSendWords;
+  account?: string;
+  sendId: string;
+  threadId: string;
+  text: string;
+  replyToId?: string;
+  at: number;
+};
 export type DraftOutcome = "acked" | "refused" | "failed" | "cancelled";
 /** An outbox entry (send-delivery.ts OutboxEntry) as the record keeps it: the draft is the record itself. Declared
  * here, structurally, so this module stays free of the store's path aliases (the server tests import it). */
 export interface DraftOutboxEntry {
+  account?: string;
   sendId: string;
   kind: "bot" | "group";
   botId?: string;
@@ -51,6 +151,8 @@ export interface DraftOutboxEntry {
   actionId?: string;
   /** A 1.0.4 entry delivery took over undrafted (C1): the draft it came from and its snapshot's fingerprint. */
   legacyDraft?: LegacyDraftOwner;
+  /** H211 (b2) C2 (send-delivery.ts OutboxEntry.forgetStamp): the Forget stamp held at the press, captured before any wait of the press. */
+  forgetStamp?: string;
   at: number;
   attempts: number;
 }
@@ -64,6 +166,7 @@ export interface DraftJournalEntry extends DraftOutboxEntry {
 /** The content C of a draft. */
 export interface DraftContent { text: string; att: Attachment[]; mode: ChannelMode; reply?: string }
 export interface DraftRecord extends DraftContent {
+  at?: number;
   v: 3;
   /** Send cycle: +1 at every Send; an edit made against an older n is dropped. */
   n: number;
@@ -92,18 +195,6 @@ function getStore(): Store {
   }
 }
 
-/** No storage at all: records live in this module map. A reload loses everything, the words included, so it cannot duplicate. */
-const memoryValues = new Map<string, string>();
-const memoryStore: NonNullable<Store> = {
-  getItem: (key) => memoryValues.get(key) ?? null,
-  setItem: (key, value) => { memoryValues.set(key, value); },
-  removeItem: (key) => { memoryValues.delete(key); },
-  key: (index) => [...memoryValues.keys()][index] ?? null,
-  get length() { return memoryValues.size; },
-};
-const recordStore = (): NonNullable<Store> => getStore() ?? memoryStore;
-
-// Storage is best-effort for reads: a garbled value reads as "nothing there".
 function read(store: Store, key: string): Values {
   try {
     const raw = store?.getItem(key);
@@ -127,8 +218,9 @@ function storeKeys(store: Store): string[] {
 }
 
 /** Every draft id that has a record. */
-function recordIds(): string[] {
-  return storeKeys(recordStore()).filter((key) => key.startsWith(DRAFT_RECORD_PREFIX)).map((key) => key.slice(DRAFT_RECORD_PREFIX.length));
+function recordIds(account = subject): string[] {
+  if (!account) return [];
+  return storeKeys(getStore()).filter((key) => key.startsWith(DRAFT_RECORD_PREFIX + account + ":")).map((key) => key.slice(DRAFT_RECORD_PREFIX.length));
 }
 
 // ---------------------------------------------------------------- the record
@@ -161,7 +253,8 @@ function isEntryShape(value: unknown): value is DraftOutboxEntry {
   if (!value || typeof value !== "object") return false;
   const e = value as Record<string, unknown>;
   return typeof e.sendId === "string" && (e.kind === "bot" || e.kind === "group") && typeof e.threadId === "string"
-    && typeof e.text === "string" && typeof e.at === "number" && typeof e.attempts === "number";
+    && typeof e.text === "string" && typeof e.at === "number" && typeof e.attempts === "number"
+    && (e.forgetStamp === undefined || typeof e.forgetStamp === "string");
 }
 
 function parseRecord(raw: string | null): DraftRecord | null {
@@ -172,6 +265,7 @@ function parseRecord(raw: string | null): DraftRecord | null {
     const rec: DraftRecord = {
       v: 3,
       n: value.n,
+      at: value.at,
       text: value.text,
       att: Array.isArray(value.att) ? value.att.filter(isAttachment) : [],
       mode: value.mode === "goal" ? "goal" : "chat",
@@ -183,6 +277,10 @@ function parseRecord(raw: string | null): DraftRecord | null {
     if (value.last && typeof value.last.s === "string" && ["acked", "refused", "failed", "cancelled"].includes(value.last.o)) {
       rec.last = { s: value.last.s, o: value.last.o, ...(typeof value.last.a === "string" ? { a: value.last.a } : {}) };
     }
+    if (!Array.isArray(value.att) || rec.att.length !== value.att.length || !["chat", "goal"].includes(value.mode)
+      || (value.reply !== undefined && !rec.reply) || (value.pin !== undefined && !rec.pin)
+      || (value.out !== undefined && !rec.out) || (value.later !== undefined && (!Array.isArray(value.later) || (rec.later?.length ?? 0) !== value.later.length))
+      || (value.at !== undefined && !Number.isFinite(value.at))) return null;
     return rec;
   } catch {
     return null;
@@ -192,155 +290,64 @@ function parseRecord(raw: string | null): DraftRecord | null {
 /** Drafts this tab has seen a stored record for: a later removal of that key by another tab is a deletion (A2). */
 const knownStored = new Set<string>();
 
+// Only a successful miss is empty. A corrupt or inaccessible record stays occupied.
 function readStoredRecord(id: string): DraftRecord | null {
-  let rec: DraftRecord | null;
-  try { rec = parseRecord(recordStore().getItem(DRAFT_RECORD_PREFIX + id)); } catch { rec = null; }
-  if (rec) knownStored.add(id);
-  return rec;
-}
-
-// ---------------------------------------------------------------- legacy migration (section 6)
-
-interface LegacyOutboxEntry extends Omit<DraftOutboxEntry, "legacyDraft"> {
-  draft?: { draftId?: unknown; text?: unknown; attachments?: unknown; channelMode?: unknown; replyToId?: unknown };
-  legacyDraft?: unknown;
-}
-
-function legacyOutbox(): LegacyOutboxEntry[] {
+  const account = ownerOf(id);
+  if (!draftAllowed(account, Date.now()) || forgottenDrafts.has(id)) return null;
   try {
-    const parsed = JSON.parse(getStore()?.getItem(OUTBOX_KEY) ?? "[]");
-    return Array.isArray(parsed) ? parsed.filter(isEntryShape) as LegacyOutboxEntry[] : [];
-  } catch {
-    return [];
-  }
-}
-
-const stripDraft = (entry: LegacyOutboxEntry): DraftOutboxEntry => { const { draft: _draft, legacyDraft: _owner, ...rest } = entry; return rest; };
-const legacySnapshotFp = (entry: LegacyOutboxEntry): string => {
-  const draft = entry.draft ?? {};
-  return draftFingerprint({
-    text: typeof draft.text === "string" ? draft.text : "",
-    att: Array.isArray(draft.attachments) ? draft.attachments.filter(isAttachment) : [],
-    mode: draft.channelMode === "goal" ? "goal" : "chat",
-    ...(typeof draft.replyToId === "string" ? { reply: draft.replyToId } : {}),
-  });
-};
-
-/** The attempt id a migrated 1.0.4 send in flight carries (its entry was posted by 1.0.4, before attempt ids). */
-const LEGACY_ATTEMPT = "legacy";
-
-/** The draft a 1.0.4 entry belongs to: from its `draft` snapshot, or from the `legacyDraft` delivery kept when it took
- * the entry over undrafted (C1). Undefined for an entry that never carried a draft. */
-function legacyOwnerOf(entry: LegacyOutboxEntry): LegacyDraftOwner | undefined {
-  if (typeof entry.draft?.draftId === "string") {
-    const reply = typeof entry.draft.replyToId === "string" ? entry.draft.replyToId : undefined;
-    return { draftId: entry.draft.draftId, fp: legacySnapshotFp(entry), ...(reply ? { replyToId: reply } : {}) };
-  }
-  const kept = entry.legacyDraft as Record<string, unknown> | null | undefined;
-  if (!kept || typeof kept !== "object" || typeof kept.draftId !== "string" || typeof kept.fp !== "string") return undefined;
-  return { draftId: kept.draftId, fp: kept.fp, ...(typeof kept.replyToId === "string" ? { replyToId: kept.replyToId } : {}) };
-}
-
-/** What a 1.0.4 draft becomes, computed from the legacy keys alone (no write). Ownership is taken only where an
- * outbox snapshot whose words match the box proves it; anything else is a stale "legacy" pin that never clears. */
-function legacyRecord(id: string): DraftRecord | null {
-  const store = getStore();
-  if (!store) return null;
-  const text = read(store, KEY)[id];
-  const rawAtt = read(store, ATTACHMENTS_KEY)[id];
-  const rec: DraftRecord = {
-    ...emptyRecord(),
-    text: typeof text === "string" ? text : "",
-    att: Array.isArray(rawAtt) ? rawAtt.filter(isAttachment) : [],
-    mode: read(store, CHANNEL_MODES_KEY)[id] === "goal" ? "goal" : "chat",
-  };
-  // An entry delivery already took over undrafted (its `legacyDraft`) is matched the same way (C1): its words still get its pin.
-  let matched: { entry: LegacyOutboxEntry; owner: LegacyDraftOwner } | undefined;
-  let unmatched: LegacyOutboxEntry | undefined;
-  for (const entry of legacyOutbox()) {
-    const owner = legacyOwnerOf(entry);
-    if (owner?.draftId !== id) continue;
-    const box = draftFingerprint({ ...contentOf(rec), ...(owner.replyToId ? { reply: owner.replyToId } : {}) });
-    if (box === owner.fp) matched = { entry, owner };
-    else unmatched = entry;
-  }
-  if (matched) {
-    if (matched.owner.replyToId) rec.reply = matched.owner.replyToId;
-    const fp = draftFingerprint(contentOf(rec));
-    rec.pin = { s: matched.entry.sendId, fp, at: matched.entry.at };
-    rec.out = { a: LEGACY_ATTEMPT, fp, entry: stripDraft(matched.entry) };
-  } else if (rec.text || rec.att.length) {
-    // An empty box takes no legacy pin (B3): there are no words a later Send could duplicate.
-    if (unmatched) {
-      // The person edited after Send in 1.0.4: the entry delivers once, undrafted; its id only blocks a duplicate.
-      rec.pin = { s: unmatched.sendId, fp: "legacy", at: unmatched.at };
-    } else {
-      const legacyPin = read(store, SEND_IDS_KEY)[id];
-      if (typeof legacyPin === "string") rec.pin = { s: legacyPin, fp: "legacy", at: 0 };
+    const raw = getStore()!.getItem(DRAFT_RECORD_PREFIX + id);
+    if (raw === null) { knownStored.delete(id); return emptyRecord(); }
+    const rec = parseRecord(raw);
+    if (!rec || !draftAllowed(account, rec.at ?? 0)) return null;
+    if (rec.out) {
+      const e = rec.out.entry;
+      if (e.account !== account || !draftAllowed(account, e.at) || !rec.out.a ||
+        logicalId(id) !== [e.kind, e.kind === "bot" ? e.botId : e.groupId, e.threadId].join(":")) return null;
     }
+    knownStored.add(id);
+    return rec;
+  } catch { return null; }
+}
+
+type ActiveEntry = DraftOutboxEntry & Pick<KeptSendEntry, "keep"> & { displayCommand?: unknown; noSteer?: boolean; sendAction?: unknown; resendNote?: unknown };
+function readActiveOutbox(store: Store): ActiveEntry[] | null {
+  try {
+    const parsed: unknown = JSON.parse(store?.getItem(OUTBOX_KEY) ?? "[]");
+    return Array.isArray(parsed) && parsed.every(isEntryShape) ? parsed : null;
+  } catch { return null; }
+}
+
+const activeOutbox = (store: Store = getStore()) => readActiveOutbox(store) ?? [];
+
+/** Called under the drafts lock. Removing the key is a fallback for a full store. */
+export function writeUndraftedOutbox(store: Store, entries: readonly KeptSendEntry[]): boolean {
+  if (!store) return false;
+  const allowed = afterSignOut(store);
+  const remaining = entries.filter(entry => !entry.keep || allowed(entry.account ?? "", entry.at));
+  try {
+    for (const entry of remaining) {
+      if (entry.keep && !entry.account && !entry.keep.claimPermit) {
+        const permit = unownedPermit(store);
+        if (!permit) return false;
+        entry.keep = { ...entry.keep, claimPermit: permit };
+      }
+    }
+    store.setItem(OUTBOX_KEY, JSON.stringify(remaining));
+    return true;
+  } catch {
+    if (remaining.length || !store.removeItem) return false;
+    try { store.removeItem(OUTBOX_KEY); return true; } catch { return false; }
   }
-  if (!rec.text && !rec.att.length && rec.mode === "chat" && !rec.pin) return null;
-  return rec;
 }
 
-function legacyDraftIds(): string[] {
-  const store = getStore();
-  const ids = new Set<string>();
-  for (const key of [KEY, ATTACHMENTS_KEY, CHANNEL_MODES_KEY, SEND_IDS_KEY]) for (const id of Object.keys(read(store, key))) ids.add(id);
-  for (const entry of legacyOutbox()) { const owner = legacyOwnerOf(entry); if (owner) ids.add(owner.draftId); }
-  return [...ids];
-}
-
-/** Best-effort: the legacy keys for a migrated draft go; a record always wins over them anyway. */
-function trimLegacy(id: string, rec: DraftRecord | null): void {
-  const store = getStore();
-  if (!store) return;
-  for (const key of [KEY, ATTACHMENTS_KEY, CHANNEL_MODES_KEY, SEND_IDS_KEY]) {
-    const values = read(store, key);
-    if (!(id in values)) continue;
-    delete values[id];
-    try {
-      if (!Object.keys(values).length && store.removeItem) store.removeItem(key);
-      else store.setItem(key, JSON.stringify(values));
-    } catch { /* best-effort */ }
-  }
-  const outbox = legacyOutbox();
-  const mine = (entry: LegacyOutboxEntry) => legacyOwnerOf(entry)?.draftId === id;
-  if (!outbox.some(mine)) return;
-  const next = outbox
-    .filter((entry) => !(mine(entry) && rec?.out?.entry.sendId === entry.sendId))
-    .map((entry) => (mine(entry) ? stripDraft(entry) : entry));
-  try { store.setItem(OUTBOX_KEY, JSON.stringify(next)); } catch { /* best-effort */ }
-}
-
-/** The record as a reader sees it, without writing: the stored record, else the legacy view, else empty. */
-function viewRecord(id: string): DraftRecord {
-  return readStoredRecord(id) ?? legacyRecord(id) ?? emptyRecord();
-}
-
-/** A 1.0.4 draft whose migration write the storage refused (A5): retried on the next storage, online or load event. */
-let migrationPending = false;
-
-/** Under the lock: the stored record; a draft with none is migrated (one write, then the legacy keys trimmed).
- * Null when that migration write failed, or when the record was deleted in another tab (C2): nothing may act on a
- * record that is not on disk (A5). Its legacy outbox
- * entry stays with the send delivery (classify reads the stored record only), so it is never left with no owner. */
 function lockedRecord(id: string): DraftRecord | null {
-  const stored = readStoredRecord(id);
-  if (stored) return stored;
-  // A record this tab knew is missing, and this tab did not forget it: another tab deleted it, and its storage event has
-  // not arrived yet (C2). It is gone here now; nothing is written for it (an empty n=0 record would bring it back).
-  // Only a key that reads back as absent is a deletion: a read that throws acts on nothing and drops nothing.
-  if (knownStored.has(id) && !forgottenDrafts.has(id)) {
-    let raw: string | null;
-    try { raw = recordStore().getItem(DRAFT_RECORD_PREFIX + id); } catch { return null; }
-    if (raw === null) { goneRemotely(id); return null; }
+  const known = knownStored.has(id);
+  const rec = readStoredRecord(id);
+  if (known && rec && rec.at === undefined && !knownStored.has(id)) {
+    goneRemotely(id);
+    return null;
   }
-  const migrated = legacyRecord(id);
-  if (!migrated) return emptyRecord();
-  if (!writeRecord(id, migrated)) { migrationPending = true; return null; }
-  trimLegacy(id, migrated);
-  return migrated;
+  return rec;
 }
 
 const forgottenDrafts = new Set<string>();
@@ -358,15 +365,16 @@ function blocked(id: string): boolean {
   if (forgottenDrafts.has(id)) return true;
   if (!remoteGone.has(id)) return false;
   let live = false;
-  try { live = ownerCheck?.(id) === true; } catch { live = false; }
+  try { live = ownerCheck?.(logicalId(id)) === true; } catch { live = false; }
   if (live) remoteGone.delete(id);
   return !live;
 }
 
 function writeRecord(id: string, rec: DraftRecord): boolean {
-  if (blocked(id)) return false;
+  rec.at ??= Date.now();
+  if (blocked(id) || !draftAllowed(ownerOf(id), rec.at)) return false;
   try {
-    recordStore().setItem(DRAFT_RECORD_PREFIX + id, JSON.stringify(rec));
+    getStore()!.setItem(DRAFT_RECORD_PREFIX + id, JSON.stringify(rec));
     knownStored.add(id);
     return true;
   } catch {
@@ -374,22 +382,10 @@ function writeRecord(id: string, rec: DraftRecord): boolean {
   }
 }
 
-/** Migrate every 1.0.4 draft to its record (load, before reconcile; again on storage or online after a refused write). */
-export async function migrateLegacyDrafts(): Promise<void> {
-  migrationPending = false;
+export async function foldOrphanAttachments(): Promise<void> {
   // Attachments left in `later` with no send out (a crash during a press, or a fold the storage refused) join the draft (C5).
   const orphans = recordIds().filter((id) => { const rec = readStoredRecord(id); return Boolean(rec && !rec.out && rec.later?.length); });
   await Promise.all(orphans.map((id) => foldLater(id)));
-  const ids = legacyDraftIds();
-  if (!ids.length) return;
-  await withLock(() => {
-    for (const id of ids) {
-      if (forgottenDrafts.has(id)) continue;
-      if (readStoredRecord(id)) trimLegacy(id, readStoredRecord(id));
-      else lockedRecord(id);
-    }
-  });
-  for (const id of ids) changed(id);
 }
 
 // ---------------------------------------------------------------- the lock
@@ -399,6 +395,8 @@ let fallbackChain: Promise<unknown> = Promise.resolve();
 /** Without Web Locks a write is read back after this long before it counts (A1, section 4b). */
 export const DRAFT_VERIFY_WINDOW_MS = 50;
 
+const waitForDraftVerification = () => new Promise<void>(resolve => setTimeout(resolve, DRAFT_VERIFY_WINDOW_MS));
+
 function webLocks(): LockManager | undefined {
   let locks: LockManager | undefined;
   try { locks = (globalThis.navigator as { locks?: LockManager } | undefined)?.locks; } catch { locks = undefined; }
@@ -407,7 +405,7 @@ function webLocks(): LockManager | undefined {
 
 /** One Web Lock serializes every read-modify-write of a record across tabs. It is the only thing the lock does.
  * Without one (an odd WebView) the fallback is a per-tab chain, and `confirmed` below closes the cross-tab race. */
-function withLock<T>(fn: () => T | Promise<T>): Promise<T> {
+export function withDraftLock<T>(fn: () => T | Promise<T>): Promise<T> {
   const locks = webLocks();
   if (locks) return locks.request(LOCK_NAME, fn);
   const run = fallbackChain.then(fn, fn);
@@ -420,16 +418,17 @@ function withLock<T>(fn: () => T | Promise<T>): Promise<T> {
  * and this tab treats its own write as lost). With Web Locks, or with no storage at all, a write is final. */
 async function confirmed(id: string, next: DraftRecord): Promise<boolean> {
   if (webLocks() || !getStore()) return true;
-  await new Promise<void>((resolve) => { setTimeout(resolve, DRAFT_VERIFY_WINDOW_MS); });
-  try { return recordStore().getItem(DRAFT_RECORD_PREFIX + id) === JSON.stringify(next); } catch { return false; }
+  await waitForDraftVerification();
+  try { return getStore()!.getItem(DRAFT_RECORD_PREFIX + id) === JSON.stringify(next); } catch { return false; }
 }
 
 // ---------------------------------------------------------------- live state, per tab
 
-interface Pending { text?: string; mode?: ChannelMode; reply?: { value: string | undefined }; adds: Map<string, Attachment>; removes: Set<string> }
+interface Pending { at: number; text?: string; mode?: ChannelMode; reply?: { value: string | undefined }; adds: Map<string, Attachment>; removes: Set<string> }
 export interface DraftView extends DraftContent { held: boolean }
-interface Live { rec: DraftRecord; pending: Pending | null; view: DraftView }
+interface Live { command?: string; ready: boolean; rec: DraftRecord; pending: Pending | null; view: DraftView }
 
+const EMPTY_VIEW: DraftView = { ...EMPTY, held: false };
 const live = new Map<string, Live>();
 const listeners = new Map<string, Set<() => void>>();
 const heldListeners = new Set<() => void>();
@@ -461,8 +460,9 @@ function computeView(id: string, rec: DraftRecord, pending: Pending | null): Dra
 function ensureLive(id: string): Live {
   let entry = live.get(id);
   if (!entry) {
-    const rec = viewRecord(id);
-    entry = { rec, pending: null, view: computeView(id, rec, null) };
+    const stored = readStoredRecord(id);
+    const rec = stored ?? emptyRecord();
+    entry = { ready: !!stored, rec, pending: null, view: computeView(id, rec, null) };
     live.set(id, entry);
   }
   return entry;
@@ -480,25 +480,34 @@ function notify(id: string): void {
   for (const listener of [...heldListeners]) listener();
 }
 
-/** Take a record this tab read or wrote (or another tab wrote): pending edits survive only against the same n with no send out. */
+function conflicts(entry: Live, rec: DraftRecord): boolean {
+  return rec.n !== entry.rec.n || draftFingerprint(rec) !== draftFingerprint(entry.rec);
+}
+
 function adopt(id: string, rec: DraftRecord | null): void {
   const entry = live.get(id);
   if (entry) {
-    const next = rec ?? emptyRecord();
-    if (entry.pending && (next.out || next.n !== entry.rec.n || !rec)) entry.pending = null;
-    entry.rec = next;
-    entry.view = computeView(id, next, entry.pending);
+    entry.ready = !!rec;
+    if (!entry.pending || (rec && !conflicts(entry, rec))) entry.rec = rec ?? emptyRecord();
+    entry.view = computeView(id, entry.rec, entry.pending);
   }
   settleWatches(id, rec);
   notify(id);
 }
 
-/** Re-read a record after a change from anywhere. */
 function changed(id: string): void {
-  adopt(id, forgottenDrafts.has(id) ? null : readStoredRecord(id) ?? (live.has(id) ? viewRecord(id) : null));
+  adopt(id, readStoredRecord(id));
+}
+
+export function useDraftStatus(id: string) {
+  return useSyncExternalStore(subscribeDraftHeld, () => {
+    const entry = ensureLive(id);
+    return entry.pending ? "dirty" : entry.ready && mine(id) ? "ready" : "waiting";
+  });
 }
 
 export function subscribeDraft(id: string, listener: () => void): () => void {
+  id = draftKey(id);
   const set = listeners.get(id) ?? new Set<() => void>();
   set.add(listener);
   listeners.set(id, set);
@@ -510,12 +519,14 @@ export function subscribeDraft(id: string, listener: () => void): () => void {
 
 /** The draft as this tab shows it: the stored record plus this tab's unsaved edits. */
 export function readComposerDraft(id: string): DraftView {
-  return ensureLive(id).view;
+  id = draftKey(id);
+  return mine(id) ? ensureLive(id).view : EMPTY_VIEW;
 }
 
 /** Held: a send of this draft is out (in this tab, another tab, or before a reload). Read-only until it settles. */
 export function isDraftHeld(id: string): boolean {
-  return ensureLive(id).view.held;
+  id = draftKey(id);
+  return !mine(id) || !ensureLive(id).ready || ensureLive(id).view.held;
 }
 
 /** For useSyncExternalStore: every composer re-reads its held flag on any record change. */
@@ -538,16 +549,29 @@ function schedulePersist(id: string): void {
 }
 
 function edit(id: string, change: (pending: Pending, view: DraftView) => void): boolean {
+  id = draftKey(id);
   if (blocked(id)) return false;
   const entry = ensureLive(id);
-  if (entry.rec.out || pressing.has(id)) return false;
-  const pending = entry.pending ?? { adds: new Map(), removes: new Set() };
+  if (!mine(id) || !entry.ready || !draftAllowed(ownerOf(id), Date.now()) || entry.rec.out || pressing.has(id)) return false;
+  const pending = entry.pending ?? { at: Date.now(), adds: new Map(), removes: new Set() };
   change(pending, entry.view);
+  entry.command = undefined;
   entry.pending = pending;
   entry.view = computeView(id, entry.rec, pending);
   notify(id);
   schedulePersist(id);
   return true;
+}
+
+/** A remounted composer can edit again before the previous command answers. */
+export function beginCommandDraft(id: string, sendId: string, text: string) {
+  const entry = ensureLive(id);
+  entry.command = sendId;
+  return () => {
+    if (entry.command !== sendId || live.get(id) !== entry || entry.view.text !== text) return false;
+    const rec = lockedRecord(id);
+    return !!rec && !conflicts(entry, rec) && setComposerDraftText(id, "");
+  };
 }
 
 export function setComposerDraftText(id: string, text: string): boolean {
@@ -584,29 +608,38 @@ function drained(entry: Live, rec: DraftRecord): DraftRecord {
   const pending = entry.pending;
   if (!pending) return rec;
   const reply = pending.reply ? pending.reply.value : rec.reply;
-  const next: DraftRecord = { ...rec, text: pending.text ?? rec.text, mode: pending.mode ?? rec.mode, att: applyOps(rec.att, pending) };
+  const next: DraftRecord = { ...rec, at: pending.at, text: pending.text ?? rec.text, mode: pending.mode ?? rec.mode, att: applyOps(rec.att, pending) };
   if (reply) next.reply = reply; else delete next.reply;
   return next;
 }
 
 /** persist(D): write this tab's edits under the lock, only if no send is out and n is the one they were made against. */
 export function persistDraft(id: string): Promise<boolean> {
-  return withLock(() => {
+  id = draftKey(id);
+  return withDraftLock(async () => {
     const entry = live.get(id);
     if (!entry?.pending || blocked(id)) return false;
     const rec = lockedRecord(id);
-    if (!rec) return false; // its migration is not on disk yet: the edits stay in this tab
-    if (rec.out || rec.n !== entry.rec.n) {
-      entry.pending = null; // an older n, or a send went out elsewhere: the stored words win
-      adopt(id, rec);
-      return false;
-    }
+    // Attachments are operations on the fresh list. A press still checks the entire visible draft.
+    if (!rec || rec.out || rec.n !== entry.rec.n || rec.text !== entry.rec.text
+      || rec.reply !== entry.rec.reply || rec.mode !== entry.rec.mode) return false;
     const next = drained(entry, rec);
-    if (!writeRecord(id, next)) return false; // edits stay in this tab; the next edit tries again
-    entry.pending = null;
+    if (!writeRecord(id, next)) return false;
+    const pending = entry.pending;
+    if (!webLocks() && !await confirmed(id, next)) return false;
+    if (entry.pending === pending && draftFingerprint(drained(entry, next)) === draftFingerprint(next)) entry.pending = null;
+    else entry.rec = next; // Edits made during verification build on this tab's confirmed write.
     adopt(id, next);
     return true;
   });
+}
+
+export function hasPendingDrafts(): boolean {
+  return [...live.values()].some(entry => entry.pending);
+}
+
+export async function persistPendingDrafts(): Promise<void> {
+  await Promise.all([...live].map(([id, entry]) => entry.pending && persistDraft(id)));
 }
 
 /** Fill a draft only if it is empty (a starter profile's first task, A3): `decide` sees the content read INSIDE the lock
@@ -617,15 +650,18 @@ export function restoreComposerDraftIfEmpty(
   id: string,
   decide: (current: DraftContent) => { text: string; attachments: Attachment[]; channelMode?: ChannelMode } | null,
 ): Promise<boolean> {
-  return withLock(() => {
-    if (blocked(id)) return false;
+  id = draftKey(id);
+  const at = Date.now();
+  return withDraftLock(() => {
+    if (blocked(id) || !draftAllowed(ownerOf(id), at)) return false;
     const rec = lockedRecord(id);
     if (!rec || rec.out || pressing.has(id)) return false;
     const entry = live.get(id);
-    const current = contentOf(entry && rec.n === entry.rec.n ? drained(entry, rec) : rec);
+    if (entry?.pending || rec.reply || rec.mode === "goal" || rec.text || rec.att.length || rec.later?.length) return true;
+    const current = contentOf(rec);
     const draft = decide(current);
     if (!draft) return true;
-    const next: DraftRecord = { ...rec, text: draft.text, att: draft.attachments, mode: draft.channelMode ?? "chat" };
+    const next: DraftRecord = { ...rec, at, text: draft.text, att: draft.attachments, mode: draft.channelMode ?? "chat" };
     if (!writeRecord(id, next)) return false;
     if (entry) entry.pending = null;
     adopt(id, next);
@@ -640,10 +676,12 @@ export function restoreComposerDraftIfEmpty(
  * tab's draft like typed words do (section 3 `live`, F11 "runs in memory"): they show in the box, stay with this
  * draft across navigation in this tab, and are written by the next persist that lands. True then means "in the
  * draft". Without it (image reference) true always means "stored" (A4, F27). */
-export function appendComposerDraftAttachments(id: string, added: Attachment[], options: { keepInTab?: boolean } = {}): Promise<boolean> {
+export function appendComposerDraftAttachments(id: string, added: Attachment[], options: { keepInTab?: boolean; at?: number } = {}): Promise<boolean> {
+  id = draftKey(id);
+  const at = options.at ?? Date.now();
   if (added.length === 0) return Promise.resolve(true);
-  return withLock(() => {
-    if (blocked(id)) return false;
+  return withDraftLock(() => {
+    if (blocked(id) || !draftAllowed(ownerOf(id), at)) return false;
     const keepHere = (items: Attachment[], fresh: DraftRecord | null): boolean => {
       if (!options.keepInTab || blocked(id)) return false;
       // Edits are made against the record read inside the lock: a send cycle another tab finished first is taken
@@ -661,7 +699,7 @@ export function appendComposerDraftAttachments(id: string, added: Attachment[], 
       });
     };
     const rec = lockedRecord(id);
-    if (!rec) return keepHere(added, null); // its migration is not on disk yet: like an edit, it stays in this tab
+    if (!rec) return false;
     // While a send is out, or this tab's press is between the click and W1 (A6), they wait in `later`.
     const toLater = Boolean(rec.out) || pressing.has(id);
     const target = toLater ? (rec.later ?? []) : rec.att;
@@ -671,6 +709,7 @@ export function appendComposerDraftAttachments(id: string, added: Attachment[], 
     if (!fresh.length) return true;
     const next: DraftRecord = toLater ? { ...rec, later: [...target, ...fresh] } : { ...rec, att: [...rec.att, ...fresh] };
     // A refused `later` write is never kept in the tab: a held draft takes no edits (F27).
+    next.at = at;
     if (!writeRecord(id, next)) return toLater ? false : keepHere(fresh, rec);
     const entry = live.get(id);
     if (!toLater && entry?.pending) for (const item of fresh) entry.pending.removes.delete(item.id);
@@ -690,7 +729,7 @@ export function setDraftSendLookup(lookup: Lookup | null): void { lookupImpl = l
 
 function threadOfDraft(id: string, rec?: DraftRecord): string | undefined {
   if (rec?.out?.entry.threadId) return rec.out.entry.threadId;
-  const parts = id.split(":");
+  const parts = logicalId(id).split(":");
   return (parts[0] === "bot" || parts[0] === "group") && parts.length >= 3 ? parts.slice(2).join(":") : undefined;
 }
 
@@ -717,6 +756,7 @@ const outcomeOf = (result: DraftSendLookupResult): DraftOutcome | null =>
 
 /** The transitions of section 4 on one record. Null: nothing in this record is about that send. */
 function transition(rec: DraftRecord, s: string, a: string | undefined, o: DraftOutcome): DraftRecord | null {
+  if (a && rec.out?.a !== a) return null;
   const outIs = rec.out?.entry.sendId === s;
   const pinIs = !rec.out && rec.pin?.s === s;
   if (o === "failed") {
@@ -731,7 +771,7 @@ function transition(rec: DraftRecord, s: string, a: string | undefined, o: Draft
   const clear = o !== "cancelled" && draftFingerprint(contentOf(rec)) === owner.fp;
   const base = clear ? { ...EMPTY } : contentOf(rec);
   const later = (rec.later ?? []).filter((item) => !base.att.some((x) => x.id === item.id));
-  const next: DraftRecord = { v: 3, n: rec.n, ...base, att: [...base.att, ...later], last: { s, ...(rec.out ? { a: rec.out.a } : {}), o } };
+  const next: DraftRecord = { v: 3, n: rec.n, at: rec.at, ...base, att: [...base.att, ...later], last: { s, ...(rec.out ? { a: rec.out.a } : {}), o } };
   return next;
 }
 
@@ -743,26 +783,25 @@ function armRetry(): void {
   if (!retryTimer) retryTimer = setTimeout(retryUnsettled, DRAFT_SETTLE_RETRY_MS);
 }
 
-/** Anything waiting on a refused write: settles, 1.0.4 settles (C1) and folds (C5). */
-const retryPending = (): boolean => unsettled.size > 0 || legacyUnsettled.size > 0 || foldRetry.size > 0;
+/** Anything waiting on a refused write: settles and folds (C5). */
+const retryPending = (): boolean => unsettled.size > 0 || foldRetry.size > 0;
 
 function retryUnsettled(): void {
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
   const all = [...unsettled.values()];
   unsettled.clear();
   for (const item of all) void settleDraftSend(item.id, item.s, item.a, item.o);
-  const legacy = [...legacyUnsettled.values()];
-  legacyUnsettled.clear();
-  for (const item of legacy) void settleLegacySend(item.entry, item.o, item.done);
   for (const id of [...foldRetry]) void foldLater(id);
 }
 
 /** Settle a send on its record (or, without an id, on whichever record holds it): ack, refused or cancelled by s,
  * failed by (s, a). A duplicate, late or other-tab outcome applies once or finds nothing. True when a record changed. */
 export function settleDraftSend(id: string | undefined, s: string, a: string | undefined, o: DraftOutcome): Promise<boolean> {
-  return withLock(async () => {
+  const account = subject;
+  if (id) id = draftKey(id);
+  return withDraftLock(async () => {
     let any = false;
-    for (const draftId of id ? [id] : recordIds()) {
+    for (const draftId of id ? [id] : account ? recordIds(account) : []) {
       if (blocked(draftId)) continue;
       // Without Web Locks a settle another tab overwrote is applied again to what it wrote (A1), a few times at most.
       for (let round = 0; round < 3; round += 1) {
@@ -785,47 +824,13 @@ export function settleDraftSend(id: string | undefined, s: string, a: string | u
   });
 }
 
-/** 1.0.4 entries delivery took over undrafted whose settle could not land yet (their migration is not on disk). */
-const legacyUnsettled = new Map<string, { entry: LegacyOutboxEntry; o: DraftOutcome; done: () => void }>();
-
-/** A 1.0.4 entry delivered undrafted (C1) has settled. The draft it came from is migrated now if it was not (so its words
- * take the entry's pin), and the outcome applies to whatever that record holds of the send: an ack or refusal clears
- * words that still match, a failure keeps them with the pin. `done` runs once this is on disk; until then delivery keeps
- * the entry (its sendId -> draft ownership stays in the outbox key), and it is tried again with the settle retries. */
-function settleLegacySend(entry: LegacyOutboxEntry, o: DraftOutcome, done: () => void): Promise<boolean> {
-  const owner = legacyOwnerOf(entry);
-  if (!owner) { done(); return Promise.resolve(true); }
-  return withLock(() => {
-    const id = owner.draftId;
-    if (blocked(id)) return true; // deleted: nothing to clear
-    const rec = lockedRecord(id);
-    if (!rec) return blocked(id); // its migration is not on disk yet (or it was deleted elsewhere)
-    // This entry is the 1.0.4 attempt, never a newer one (a Send again of the same id): a failure applies only to the
-    // migrated "legacy" attempt, while an ack, refusal or cancel is about the send id and settles whatever holds it.
-    const a = LEGACY_ATTEMPT;
-    const next = transition(rec, entry.sendId, a, o);
-    if (next) {
-      // The record holds the send's pin on disk now, so delivery may let the entry go even if this write is refused.
-      if (writeRecord(id, next)) adopt(id, next);
-      else { unsettled.set(`${id}\u0000${entry.sendId}\u0000${a ?? ""}\u0000${o}`, { id, s: entry.sendId, a, o }); armRetry(); }
-    }
-    return true;
-  }).then((landed) => {
-    if (landed) done();
-    else { legacyUnsettled.set(entry.sendId, { entry, o, done }); armRetry(); }
-    return landed;
-  }, () => {
-    legacyUnsettled.set(entry.sendId, { entry, o, done });
-    armRetry();
-    return false;
-  });
-}
-
 /** Look a pinned (or in-flight) send id up on the server and apply what it says, if the record still holds that send at the same n. */
 export async function checkDraftPin(id: string, s: string): Promise<DraftSendLookupResult | "error" | "dropped"> {
+  id = draftKey(id);
   // A P pin whose words were edited since (stale, fp differs) is left for Send, where the notice can be shown (B2).
+  if (!mine(id)) return "dropped";
   const stalePin = (rec: DraftRecord) => !rec.out && rec.pin?.s === s && rec.pin.fp !== draftFingerprint(contentOf(rec));
-  const captured = await withLock(() => {
+  const captured = await withDraftLock(() => {
     const rec = lockedRecord(id);
     if (!rec || stalePin(rec)) return null;
     const holds = rec.out?.entry.sendId === s || (!rec.out && rec.pin?.s === s);
@@ -833,12 +838,13 @@ export async function checkDraftPin(id: string, s: string): Promise<DraftSendLoo
   });
   // The record no longer holds that send (or its pin is stale): a lookup that failed earlier is not tried again (D5).
   if (!captured) { lookupRetry.delete(`${id}\u0000${s}`); return "dropped"; }
+  if (!mine(id)) return "dropped";
   const result = await lookupSend(captured.threadId, s);
   if (result === "error") { lookupRetry.add(`${id}\u0000${s}`); return result; }
   lookupRetry.delete(`${id}\u0000${s}`);
   if (result === "none") return result;
   const outcome = outcomeOf(result)!;
-  const applied = await withLock(() => {
+  const applied = await withDraftLock(() => {
     const rec = lockedRecord(id);
     // The result is about the record as it was captured: a new n, or a pin made stale during the GET, drops it.
     if (!rec || rec.n !== captured.n || stalePin(rec)) return false;
@@ -856,12 +862,11 @@ const lookupRetry = new Set<string>();
 /** The load check (and `online`): every P record (a failed send whose words are still in the box) is looked up once,
  * and every lookup that failed earlier is tried again. */
 export async function checkPinnedDrafts(): Promise<void> {
-  const ids = recordIds().filter((id) => {
-    const rec = readStoredRecord(id);
-    return rec && !rec.out && rec.pin && rec.pin.fp !== "legacy" && rec.pin.fp === draftFingerprint(contentOf(rec));
-  });
   const checks = new Map<string, [string, string]>();
-  for (const id of ids) { const s = readStoredRecord(id)!.pin!.s; checks.set(`${id}\u0000${s}`, [id, s]); }
+  for (const id of recordIds()) {
+    const rec = readStoredRecord(id);
+    if (rec && !rec.out && rec.pin && rec.pin.fp === draftFingerprint(rec)) checks.set(`${id}\u0000${rec.pin.s}`, [id, rec.pin.s]);
+  }
   for (const key of lookupRetry) { const [id, s] = key.split("\u0000") as [string, string]; checks.set(key, [id, s]); }
   await Promise.all([...checks.values()].map(([id, s]) => checkDraftPin(id, s)));
 }
@@ -879,13 +884,16 @@ export async function beginDraftSend(
   id: string,
   expect: Pick<DraftContent, "text" | "att" | "mode">,
   build: (sendId: string, content: DraftContent) => DraftOutboxEntry,
+  forgetStamp?: string,
 ): Promise<BeginDraftSendResult> {
-  if (pressing.has(id)) return Promise.resolve({ ok: false, reason: "held" });
+  id = draftKey(id);
+  const at = Date.now();
+  if (!mine(id) || pressing.has(id)) return Promise.resolve({ ok: false, reason: "held" });
   // The press reservation (A6): from here to W1 or the refusal, no edit lands; the edits queued before it drain into W1.
   setPressing(id, true);
   let begun: BeginDraftSendResult | undefined;
   try {
-    begun = await pressOnce(id, expect, build);
+    begun = await pressOnce(id, at, expect, build, forgetStamp);
     return begun;
   } finally {
     setPressing(id, false);
@@ -898,7 +906,7 @@ export async function beginDraftSend(
 const foldRetry = new Set<string>();
 
 function foldLater(id: string): Promise<void> {
-  return withLock(() => {
+  return withDraftLock(() => {
     foldRetry.delete(id);
     if (blocked(id) || pressing.has(id)) return; // a press of this tab still owns its `later`; it folds when the press ends
     const rec = readStoredRecord(id);
@@ -912,18 +920,22 @@ function foldLater(id: string): Promise<void> {
 
 async function pressOnce(
   id: string,
+  at: number,
   expect: Pick<DraftContent, "text" | "att" | "mode">,
   build: (sendId: string, content: DraftContent) => DraftOutboxEntry,
+  forgetStamp: string | undefined,
 ): Promise<BeginDraftSendResult> {
   const checked = new Set<string>();
   for (let round = 0; round < 3; round += 1) {
-    const step = await withLock(async (): Promise<BeginDraftSendResult | { lookup: string; n: number; threadId?: string }> => {
-      if (blocked(id)) return { ok: false, reason: "gone" };
+    const step = await withDraftLock(async (): Promise<BeginDraftSendResult | { lookup: string; n: number; threadId?: string }> => {
+      if (blocked(id) || !draftAllowed(ownerOf(id), at)) return { ok: false, reason: "gone" };
       const entry = ensureLive(id);
       const rec = lockedRecord(id);
-      if (!rec) return { ok: false, reason: blocked(id) ? "gone" : "notSaved" }; // deleted elsewhere (C2), or its 1.0.4 migration is not on disk (A5): nothing is sent
-      if (rec.out) { entry.pending = null; adopt(id, rec); return { ok: false, reason: "held" }; }
-      if (rec.n !== entry.rec.n) { entry.pending = null; adopt(id, rec); return { ok: false, reason: "changed" }; }
+      if (!rec) return { ok: false, reason: blocked(id) ? "gone" : "notSaved" };
+      if (rec.out || conflicts(entry, rec)) {
+        adopt(id, rec);
+        return { ok: false, reason: rec.out ? "held" : "changed" };
+      }
       const content = contentOf(drained(entry, rec));
       if (content.text !== expect.text || content.mode !== expect.mode || draftFingerprint({ ...content, reply: undefined }) !== draftFingerprint({ text: expect.text, att: expect.att, mode: expect.mode })) {
         return { ok: false, reason: "changed" };
@@ -935,10 +947,11 @@ async function pressOnce(
       const attemptId = newAttemptId();
       const next: DraftRecord = {
         v: 3,
-        n: rec.n + 1,
+        n: rec.n + 1, at,
         ...content,
         pin: { s: sendId, fp, at: reuse?.at ?? Date.now() },
-        out: { a: attemptId, fp, entry: build(sendId, content) },
+        // H211 (b2) C2: the value the caller captured at the press, before the lock and lookup waits here (never read again now)
+        out: { a: attemptId, fp, entry: { ...build(sendId, content), ...(forgetStamp ? { forgetStamp } : {}), account: ownerOf(id), at } },
         ...(rec.later?.length ? { later: rec.later } : {}),
         ...(rec.last ? { last: rec.last } : {}),
       };
@@ -949,7 +962,7 @@ async function pressOnce(
         // attempt (s, a). Another tab's append to `later` keeps it, and the fresh record (with that attachment) is adopted.
         // Another tab's W1 (or a stale write without `out`) means this press is lost, quietly: nothing posts from here,
         // and whatever H is stored belongs to the tab that wrote it.
-        await new Promise<void>((resolve) => { setTimeout(resolve, DRAFT_VERIFY_WINDOW_MS); });
+        await waitForDraftVerification();
         const stored = readStoredRecord(id);
         adopt(id, stored);
         if (!stored?.out || stored.out.entry.sendId !== sendId || stored.out.a !== attemptId) return { ok: false, reason: stored?.out ? "held" : "changed" };
@@ -959,9 +972,10 @@ async function pressOnce(
       return { ok: true, sendId, attemptId, content };
     });
     if (!("lookup" in step)) return step;
+    if (!mine(id)) return { ok: false, reason: "changed" };
     const result = await lookupSend(step.threadId, step.lookup);
     if (result === "error") return { ok: false, reason: "checkFailed" };
-    const arrived = await withLock(() => {
+    const arrived = await withDraftLock(() => {
       const rec = lockedRecord(id);
       if (!rec) return "unsaved" as const;
       if (rec.n !== step.n || rec.out || rec.pin?.s !== step.lookup) return "moved" as const;
@@ -998,6 +1012,7 @@ function settleWatches(id: string, rec: DraftRecord | null): void {
 
 /** Calls `settle` once, when attempt (s, a) is no longer this draft's send in flight: with its outcome, or "gone". */
 export function watchDraftSend(id: string, s: string, a: string, settle: (outcome: DraftOutcome | "gone") => void): () => void {
+  id = draftKey(id);
   const watch: Watch = { s, a, settle };
   const set = watches.get(id) ?? new Set<Watch>();
   set.add(watch);
@@ -1031,22 +1046,6 @@ export const draftJournal = {
     }
     return out;
   },
-  /** A 1.0.4 outbox entry carrying a draft: "record" when that draft's record holds it (the legacy duplicate loses),
-   * otherwise "undrafted" (it delivers once, with no draft to clear). */
-  classify(entry: { sendId: string; draft?: { draftId?: unknown } }): "record" | "undrafted" {
-    const draftId = entry.draft?.draftId;
-    if (typeof draftId !== "string") return "undrafted";
-    // The STORED record only (A5): until a migration is on disk, delivery keeps owning the legacy entry.
-    return readStoredRecord(draftId)?.out?.entry.sendId === entry.sendId ? "record" : "undrafted";
-  },
-  /** The draft a 1.0.4 entry carries (its `draft`), kept on the entry when delivery takes it over undrafted (C1). */
-  legacyOwner(entry: { sendId: string; draft?: unknown; legacyDraft?: unknown }): LegacyDraftOwner | undefined {
-    return legacyOwnerOf(entry as LegacyOutboxEntry);
-  },
-  /** An undrafted 1.0.4 entry settled (C1): see settleLegacySend. */
-  settleLegacy(entry: DraftOutboxEntry, outcome: DraftOutcome, done: () => void): Promise<boolean> {
-    return settleLegacySend(entry as LegacyOutboxEntry, outcome, done);
-  },
   /** Delivery's hooks for attempt (s, a), settled when that attempt is no longer the record's send in flight, from any
    * tab (A7): with its outcome, or "gone". */
   watch(entry: DraftJournalEntry, settle: (outcome: DraftOutcome | "gone") => void): () => void {
@@ -1057,18 +1056,19 @@ export const draftJournal = {
   /** Whether this attempt is still the record's send in flight (W1 wrote it; nothing else has settled it since). */
   holds(entry: DraftJournalEntry): boolean {
     const draftId = entry.draft?.draftId;
-    if (!draftId || forgottenDrafts.has(draftId)) return false;
+    if (!draftId || !mine(draftId) || entry.account !== subject || forgottenDrafts.has(draftId)) return false;
     const rec = readStoredRecord(draftId);
     return rec?.out?.entry.sendId === entry.sendId && rec.out.a === entry.draft?.attemptId;
   },
   settle(entry: DraftJournalEntry, outcome: DraftOutcome): Promise<boolean> {
-    return settleDraftSend(entry.draft?.draftId, entry.sendId, entry.draft?.attemptId, outcome);
+    if (!entry.draft || entry.account !== ownerOf(entry.draft.draftId)) return Promise.resolve(false);
+    return settleDraftSend(entry.draft.draftId, entry.sendId, entry.draft.attemptId, outcome);
   },
   /** A failed write only loses the count. */
   bump(entry: DraftJournalEntry): Promise<void> {
     const draftId = entry.draft?.draftId;
-    if (!draftId) return Promise.resolve();
-    return withLock(() => {
+    if (!draftId || !mine(draftId) || entry.account !== subject) return Promise.resolve();
+    return withDraftLock(() => {
       const rec = lockedRecord(draftId);
       if (!rec?.out || rec.out.entry.sendId !== entry.sendId || rec.out.a !== entry.draft?.attemptId) return;
       const next: DraftRecord = { ...rec, out: { ...rec.out, entry: { ...rec.out.entry, attempts: rec.out.entry.attempts + 1 } } };
@@ -1098,40 +1098,120 @@ function heard(id: string, removed = false): void {
   if (!forgottenDrafts.has(id)) {
     if (removed) {
       goneRemotely(id);
-      void withLock(() => {
+      void withDraftLock(() => {
         if (!blocked(id)) return;
-        try { recordStore().removeItem?.(DRAFT_RECORD_PREFIX + id); } catch { /* best-effort */ }
+        try { getStore()!.removeItem?.(DRAFT_RECORD_PREFIX + id); } catch { /* best-effort */ }
       }).catch(() => undefined);
       return;
     }
     if (knownStored.has(id)) {
       let present = true;
-      try { present = recordStore().getItem(DRAFT_RECORD_PREFIX + id) !== null; } catch { present = true; }
+      try { present = getStore()!.getItem(DRAFT_RECORD_PREFIX + id) !== null; } catch { present = true; }
       if (!present) { goneRemotely(id); return; }
     }
   }
   changed(id);
 }
 
+// A crash can leave records after the fence. Their timestamps keep them invisible until cleanup succeeds.
+function purgeFenced(store: Store, account: string, through: number, signingOut = false): boolean {
+  if (!store || !account) return false;
+  const prefix = DRAFT_RECORD_PREFIX + account + ":";
+  let ok = true;
+  try {
+    for (let i = (store.length ?? 0) - 1; i >= 0; i--) {
+      const key = store.key?.(i);
+      if (!key?.startsWith(prefix)) continue;
+      const rec = parseRecord(store.getItem(key));
+      if (!signingOut && (!rec || (rec.at ?? 0) > through)) continue;
+      store.removeItem?.(key);
+      if (store.getItem(key) !== null) ok = false;
+    }
+    const rows = readActiveOutbox(store);
+    if (!rows) ok = false;
+    else {
+      // A command, an unsent Help Ask or a pending Send again from before the fence (a crash can stop the sign-out after the fence).
+      // fencefix1 item 6: a reference-only Send again (resendNote, delayed D7) is a pending Send again too
+      const remove = (e: ActiveEntry) => ("displayCommand" in e || (!e.keep && (e.noSteer || e.sendAction || e.resend || e.resendNote)))
+        && e.account === account && (signingOut || e.at <= through);
+      const next = rows.filter(e => !remove(e));
+      if (rows.length !== next.length && (!writeUndraftedOutbox(store, next) || readActiveOutbox(store)?.some(remove) !== false)) ok = false;
+    }
+  } catch { ok = false; }
+  invalidateFenced(account, through);
+  return ok;
+}
+
+function invalidateFenced(account: string, through: number) {
+  for (const id of new Set([...live.keys(), ...knownStored, ...watches.keys()])) {
+    if (ownerOf(id) !== account) continue;
+    const entry = live.get(id);
+    if ((entry?.pending?.at ?? entry?.rec.at ?? 0) > through) continue;
+    live.delete(id);
+    knownStored.delete(id);
+    pressing.delete(id);
+    settleWatches(id, null);
+    notify(id);
+  }
+}
+
+export function resumeDrafts(): void {
+  const account = subject;
+  if (!account) return;
+  const fences = readKeptObject(getStore(), SIGNED_OUT_KEY);
+  if (!fences) {
+    for (const id of live.keys()) if (mine(id)) changed(id);
+    return;
+  }
+  const through = signedOutAt(account, fences);
+  if (Number.isFinite(through)) {
+    invalidateFenced(account, through);
+    void withDraftLock(() => purgeFenced(getStore(), account, through));
+  }
+  for (const [id, entry] of live) {
+    if (!mine(id)) continue;
+    heard(id);
+    if (entry.pending) schedulePersist(id);
+  }
+  void foldOrphanAttachments().then(checkPinnedDrafts).catch(() => undefined);
+}
+
 function onStorage(event: Event): void {
   const { key, newValue } = event as Event & { key?: string | null; newValue?: string | null };
+  if (key == null || key === SIGNED_OUT_KEY) {
+    const fences = readKeptObject(getStore(), SIGNED_OUT_KEY);
+    if (fences) for (const account of Object.keys(fences)) invalidateFenced(account, signedOutAt(account, fences));
+  }
   if (key === null || key === undefined) {
     for (const id of new Set([...live.keys(), ...watches.keys(), ...knownStored])) heard(id);
   } else if (typeof key === "string" && key.startsWith(DRAFT_RECORD_PREFIX)) {
     heard(key.slice(DRAFT_RECORD_PREFIX.length), newValue === null);
   }
+  if (key == null || key === SIGNED_OUT_KEY || key === FAILED_SENDS_KEY || key === OUTBOX_KEY) {
+    for (const [id, rows] of unstoredFailedSends) {
+      const remaining = rows.filter(row => keptSendAllowed(row.account, row.at ?? 0));
+      if (remaining.length) unstoredFailedSends.set(id, remaining);
+      else unstoredFailedSends.delete(id);
+    }
+    publishFailedSends();
+  }
   if (retryPending()) retryUnsettled();
-  if (migrationPending) void migrateLegacyDrafts().catch(() => undefined);
 }
 
 try {
   const target = (globalThis as { window?: EventTarget }).window;
   if (target && typeof target.addEventListener === "function") {
     target.addEventListener("storage", onStorage);
+    target.addEventListener("beforeunload", event => {
+      if (!hasPendingDrafts()) return;
+      event.preventDefault();
+      event.returnValue = true;
+    });
+    target.addEventListener("pageshow", resumeDrafts);
     target.addEventListener("online", () => {
+      publishFailedSends();
       if (retryPending()) retryUnsettled();
-      if (migrationPending) void migrateLegacyDrafts().catch(() => undefined);
-      void checkPinnedDrafts().catch(() => undefined);
+      resumeDrafts();
     });
   }
 } catch { /* no window: a test or a worker */ }
@@ -1145,15 +1225,27 @@ export interface FailedComposerSend {
   requestText: string;
   replyToId?: string;
   threadId: string;
-  /** Channel delivery mode; absent for 1:1 messages and legacy retries. */
   channelMode?: "chat" | "goal";
+  responderId?: string;
+  account?: string;
+  claimPermit?: string;
+  at?: number;
 }
-type FailedComposerSendInput = Omit<FailedComposerSend, "id">;
-const failedSends = new Map<string, FailedComposerSend[]>();
-const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
-let failedSendSequence = 0;
-// Drafts whose stored failed list has been read into `failedSends`, lazily, per conversation.
-const loadedFailedSends = new Set<string>();
+
+// Only writes refused by storage live in this map. All stored rows are read fresh.
+const unstoredFailedSends = new Map<string, FailedComposerSend[]>();
+const signOutFences = new Map<string, number>();
+const failedSendListeners = new Set<() => void>();
+let failedSendRevision = 0;
+export const subscribeFailedSends = (listener: () => void) => {
+  failedSendListeners.add(listener);
+  return () => { failedSendListeners.delete(listener); };
+};
+
+export function publishFailedSends(): void {
+  failedSendRevision += 1;
+  for (const listener of failedSendListeners) listener();
+}
 
 function isFailedSend(value: unknown): value is FailedComposerSend {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
@@ -1165,87 +1257,435 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
     typeof send.requestText === "string" &&
     typeof send.threadId === "string" &&
     (send.replyToId === undefined || typeof send.replyToId === "string") &&
-    (send.channelMode === undefined || send.channelMode === "chat" || send.channelMode === "goal")
+    (send.channelMode === undefined || send.channelMode === "chat" || send.channelMode === "goal") &&
+    (send.responderId === undefined || typeof send.responderId === "string") &&
+    (send.account === undefined || (typeof send.account === "string" && !!send.account)) &&
+    (send.claimPermit === undefined || typeof send.claimPermit === "string") &&
+    (send.at === undefined || typeof send.at === "number")
   );
 }
 
-/** Best-effort: a refused write leaves the list in memory for this session. */
-function storeFailedSends(id: string, sends: FailedComposerSend[]): void {
-  if (forgottenDrafts.has(id)) return;
-  const store = getStore();
-  const all = read(store, FAILED_SENDS_KEY);
-  if (sends.length) all[id] = sends.slice(-MAX_FAILED_SENDS_PER_DRAFT);
-  else delete all[id];
+export function keptOwnerAccount(profile?: { subject?: string; email?: string }): string | undefined {
+  return profile?.subject || profile?.email || undefined;
+}
+
+export function matchesKeptAccount(stored: string | undefined, account?: string, legacyAccount?: string): stored is string {
+  return Boolean(stored && (stored === account || stored === legacyAccount));
+}
+
+function signedOutAt(account: string, fences: Values): number {
+  const stored = fences[account];
+  return Math.max(typeof stored === "number" ? stored : -Infinity, signOutFences.get(account) ?? -Infinity);
+}
+
+function afterSignOut(store: Store): (account: string, at: number) => boolean {
+  const fences = read(store, SIGNED_OUT_KEY);
+  return (account, at) => {
+    if (account) return at > signedOutAt(account, fences);
+    // A later sign-out of a different device session cannot cancel a reserved send.
+    const fence = signedOutAt("", fences);
+    if (at > fence) return true;
+    const claim = readClaim(store);
+    const owner = deferredOwner(claim, at);
+    return !!owner && typeof claim?.through === "number" && claim.through <= fence && at > signedOutAt(owner, fences);
+  };
+}
+
+export function keptSendAllowed(account: string | undefined, at: number): boolean {
+  return afterSignOut(getStore())(account ?? "", at);
+}
+
+function failedRows(value: unknown): FailedComposerSend[] {
+  return Array.isArray(value) ? value.filter(isFailedSend) : [];
+}
+
+function readKeptObject(store: Store, key: string): Values | null {
   try {
-    store?.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
-  } catch {
-    /* quota / private mode — the list still lives for this session */
+    if (!store) return null;
+    const parsed: unknown = JSON.parse(store.getItem(key) ?? "{}");
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Values : null;
+  } catch { return null; }
+}
+
+const readFailedSends = (store: Store) => readKeptObject(store, FAILED_SENDS_KEY);
+
+function storeFailedSends(store: Store, all: Values): boolean {
+  if (!store) return false;
+  const allowed = afterSignOut(store);
+  for (const [id, rows] of Object.entries(all)) {
+    if (!Array.isArray(rows)) continue;
+    const remaining = rows.filter(row => !isFailedSend(row)
+      || (!row.account && row.at === undefined) || allowed(row.account ?? "", row.at ?? 0));
+    if (remaining.length === rows.length) continue;
+    if (remaining.length) all[id] = remaining;
+    else delete all[id];
   }
+  try {
+    if (!Object.keys(all).length && store.removeItem) store.removeItem(FAILED_SENDS_KEY);
+    else store.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
+    return true;
+  } catch { return false; }
 }
 
-function publishFailedSends(id: string): void {
-  const sends = failedSends.get(id) ?? [];
-  for (const listener of failedSendListeners.get(id) ?? []) listener(sends);
+function editFailedRows(id: string, change: (rows: FailedComposerSend[]) => FailedComposerSend[]): boolean {
+  const store = getStore();
+  const all = readFailedSends(store);
+  if (!all) return false;
+  const rows = failedRows(all[id]);
+  const next = change(rows);
+  if (next === rows || (!rows.length && !next.length)) return true;
+  if (next.length) all[id] = next;
+  else delete all[id];
+  return storeFailedSends(store, all);
 }
 
-export function failedComposerSends(id: string): FailedComposerSend[] {
-  if (!loadedFailedSends.has(id)) {
-    loadedFailedSends.add(id);
-    const stored = read(getStore(), FAILED_SENDS_KEY)[id];
-    if (Array.isArray(stored) && !failedSends.has(id)) {
-      const valid = stored.filter(isFailedSend).slice(-MAX_FAILED_SENDS_PER_DRAFT);
-      if (valid.length) failedSends.set(id, valid);
+const sameKeptSend = (row: FailedComposerSend, entry: KeptSendEntry) =>
+  row.sendId === entry.sendId && (row.account === entry.account || matchesKeptAccount(row.account, entry.keep?.lineAccount));
+
+// Reserve a revocable permission before storing unowned words. A full store can still remove it.
+function unownedPermit(store: Store): string | undefined {
+  const permit = readKeptObject(store, CLAIM_PERMIT_KEY);
+  if (!store || !permit) return;
+  if (typeof permit.id === "string") return permit.id;
+  const id = newSendId();
+  try { store.setItem(CLAIM_PERMIT_KEY, JSON.stringify({ id })); } catch { return; }
+  return id;
+}
+
+let revokedClaim: Values | undefined;
+
+function readClaim(store: Store, first?: string): Values | null {
+  const permit = readKeptObject(store, CLAIM_PERMIT_KEY);
+  const request = readKeptObject(store, DEFERRED_CLAIM_KEY);
+  if (!permit || !request) {
+    if (store && first && !permit?.account && !request?.account) {
+      // Never replace an unreadable record. The other one can remember the first reader.
+      pauseClaim(store, first, permit, !!request);
+    }
+    return null;
+  }
+  if (permit.account && request.account && permit.account !== request.account) return null;
+  return { ...permit, ...request };
+}
+
+function deferredOwner(claim: Values | null, at: number): string | undefined {
+  return typeof claim?.account === "string" && typeof claim.through === "number" && at <= claim.through
+    ? claim.account : undefined;
+}
+
+export function unclaimedKeptSend(store: Store, entry: KeptSendEntry): boolean {
+  const claim = readClaim(store);
+  return !!claim && (!entry.keep?.claimPermit || entry.keep.claimPermit === claim.id)
+    && !deferredOwner(claim, entry.at);
+}
+
+function pauseClaim(store: NonNullable<Store>, account: string, permit: Values | null, requestReadable = true) {
+  const paused = { id: permit?.id, account, through: Date.now() };
+  const value = JSON.stringify(paused);
+  if (requestReadable) {
+    try { store.setItem(DEFERRED_CLAIM_KEY, value); return; } catch { /* try the reserved key */ }
+  }
+  if (permit) {
+    try { store.setItem(CLAIM_PERMIT_KEY, value); return; } catch { /* storage full */ }
+  }
+  // Only the original page can finish the claim once quota returns.
+  revokedClaim = paused;
+  try { store.removeItem?.(CLAIM_PERMIT_KEY); } catch { /* storage refuses even removals */ }
+}
+
+/** Under the drafts lock, claim unowned failures before publishing the profile. */
+export async function claimKeptLines(
+  account: string,
+  claimOutbox: (failure: (entry: KeptSendEntry) => boolean, owner: (at: number, permit?: string) => string | undefined) => void,
+): Promise<boolean> {
+  const store = getStore();
+  let saved = readClaim(store, account);
+  if (!store || !saved) return false;
+  // Another tab may still be verifying an unowned failure when this profile arrives.
+  if (!webLocks() && readActiveOutbox(store)?.some(entry => entry.keep && !entry.account)) {
+    if (!saved.account && (saved.id || !revokedClaim)) pauseClaim(store, account, saved);
+    await waitForDraftVerification();
+    saved = readClaim(store, account);
+    if (!saved) return false;
+  }
+  const deferred = !saved.id && !saved.account && revokedClaim ? revokedClaim : saved;
+  // Neither unowned copy identifies the first reader after a restart. Save only the paused request.
+  const pause = () => {
+    if (!deferred.account) pauseClaim(store, account, deferred);
+    return false;
+  };
+  const before = readFailedSends(store);
+  if (!before) return pause();
+  const owner = (at: number, permit?: string) => {
+    if (permit && permit !== deferred.id) return;
+    return deferredOwner(deferred, at) ?? account;
+  };
+  claimOutbox(entry => containsFailure(before, entry), owner);
+  // Retirement may have removed a line. Only claim what is still on disk.
+  const all = readFailedSends(store);
+  const outbox = readActiveOutbox(store);
+  if (!all || !outbox) return pause();
+  const unclaimed = (row: FailedComposerSend) => !row.account && row.at !== undefined
+    && owner(row.at, row.claimPermit)
+    && !outbox.some(entry => entry.keep && entry.sendId === row.sendId && entry.at === row.at);
+  const claim = (row: FailedComposerSend) => unclaimed(row) && keptSendAllowed(undefined, row.at!)
+    ? { ...row, account: owner(row.at!, row.claimPermit) } : row;
+  let changed = false;
+  for (const [id, value] of Object.entries(all)) {
+    if (!Array.isArray(value) || !value.some(row => isFailedSend(row) && unclaimed(row))) continue;
+    all[id] = value.map(row => isFailedSend(row) ? claim(row) : row);
+    changed = true;
+  }
+  if (changed && !storeFailedSends(store, all)) return pause();
+  for (const [id, rows] of unstoredFailedSends) unstoredFailedSends.set(id, rows.map(claim));
+  publishFailedSends();
+  if (outbox.some(entry => entry.keep && !entry.account && owner(entry.at, entry.keep.claimPermit))) return pause();
+  if (deferred.account) {
+    try {
+      store.removeItem?.(DEFERRED_CLAIM_KEY);
+      store.removeItem?.(CLAIM_PERMIT_KEY);
+      revokedClaim = undefined;
+    } catch { return false; }
+  }
+  return true;
+}
+
+/** Under the drafts lock, preserve the original words before the outbox releases the send. */
+export async function keepFailedWords(entry: KeptSendEntry, hold?: () => void): Promise<boolean> {
+  const { keep, account, sendId, threadId, replyToId, at } = entry;
+  if (!keep || blocked(keep.draftId) || !keptSendAllowed(account, at)) return true;
+  const { draftId, text, channelMode, responderId } = keep;
+  const claimPermit = account ? undefined : keep.claimPermit ?? unownedPermit(getStore());
+  const row = { id: sendId, sendId, text, requestText: entry.text, replyToId, threadId, channelMode, responderId, account, at, claimPermit };
+  const write = () => editFailedRows(draftId, rows => [...rows.filter(item => !sameKeptSend(item, entry)), row]);
+  let written = Boolean(account || claimPermit) && write();
+  if (written && !webLocks()) {
+    hold?.();
+    while (!blocked(draftId) && keptSendAllowed(account, at)) {
+      await waitForDraftVerification();
+      const all = readFailedSends(getStore());
+      if (all && containsFailure(all, entry)) break;
+      if (blocked(draftId) || !keptSendAllowed(account, at)) return true;
+      // Another tab may already have settled or claimed this attempt while we waited.
+      if (hold && !readActiveOutbox(getStore())?.some(item => item.sendId === sendId && item.at === at && item.account === account)) return false;
+      written = !!all && write();
+      if (!written) break;
     }
   }
-  return failedSends.get(id) ?? [];
+  const memory = (unstoredFailedSends.get(draftId) ?? []).filter(item => !sameKeptSend(item, entry));
+  if (!written && keptSendAllowed(account, at)) memory.push(row);
+  if (memory.length) unstoredFailedSends.set(draftId, memory);
+  else unstoredFailedSends.delete(draftId);
+  publishFailedSends();
+  return written;
 }
 
-export function rememberFailedComposerSend(id: string, input: FailedComposerSendInput): FailedComposerSend {
-  const failed = { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` };
-  const sends = [...failedComposerSends(id), failed].slice(-MAX_FAILED_SENDS_PER_DRAFT);
-  failedSends.set(id, sends);
-  storeFailedSends(id, sends);
-  publishFailedSends(id);
-  return failed;
+export function keepWordsAtCallSource(entry: KeptSendEntry): void {
+  void withDraftLock(() => keepFailedWords(entry));
 }
 
-export function forgetFailedComposerSend(id: string, failedId: string): void {
-  const remaining = failedComposerSends(id).filter((failed) => failed.id !== failedId);
-  if (remaining.length > 0) failedSends.set(id, remaining);
-  else failedSends.delete(id);
-  storeFailedSends(id, remaining);
-  publishFailedSends(id);
+function containsFailure(all: Values, entry: KeptSendEntry): boolean {
+  return failedRows(all[entry.keep!.draftId]).some(item => sameKeptSend(item, entry) && item.at === entry.at);
 }
 
-export function useFailedComposerSends(id: string): FailedComposerSend[] {
-  const [sends, setSends] = useState(() => failedComposerSends(id));
-  useEffect(() => {
-    setSends(failedComposerSends(id));
-    const set = failedSendListeners.get(id) ?? new Set<(next: FailedComposerSend[]) => void>();
-    set.add(setSends);
-    failedSendListeners.set(id, set);
-    return () => {
-      set.delete(setSends);
-      if (set.size === 0) failedSendListeners.delete(id);
-    };
-  }, [id]);
-  return sends;
+export function hasKeptFailure(entry: KeptSendEntry): boolean | null {
+  const store = getStore();
+  const all = readFailedSends(store);
+  if (!all) return null;
+  if (!entry.account && !unclaimedKeptSend(store, entry)) return null;
+  return containsFailure(all, entry);
 }
 
-// ONE recovery surface per sendId: when the server shows a refused chip, the chip owns the words.
-
-function releaseRetryItems(sendIds: ReadonlySet<string>): void {
-  const retryDraftIds = new Set<string>([...failedSends.keys(), ...Object.keys(read(getStore(), FAILED_SENDS_KEY))]);
-  for (const draftId of retryDraftIds) {
-    for (const failed of failedComposerSends(draftId)) if (sendIds.has(failed.sendId)) forgetFailedComposerSend(draftId, failed.id);
+/** Under the drafts lock, remove only the copy belonging to this send and account. */
+export function retireKeptLine(entry: KeptSendEntry): boolean {
+  const id = entry.keep!.draftId;
+  const written = editFailedRows(id, rows => rows.filter(row => !sameKeptSend(row, entry)));
+  if (written) {
+    const memory = (unstoredFailedSends.get(id) ?? []).filter(row => !sameKeptSend(row, entry));
+    if (memory.length) unstoredFailedSends.set(id, memory);
+    else unstoredFailedSends.delete(id);
+    publishFailedSends();
   }
+  return written;
+}
+
+export function failedComposerSends(id: string, account?: string, legacyAccount?: string): FailedComposerSend[] {
+  if (!account || blocked(id)) return [];
+  const memory = unstoredFailedSends.get(id) ?? [];
+  const stored = failedRows(readFailedSends(getStore())?.[id]);
+  const outbox = new Set(activeOutbox().filter(entry => !entry.account || matchesKeptAccount(entry.account, account, legacyAccount)).map(entry => entry.sendId));
+  const allowed = afterSignOut(getStore());
+  const visible = new Map<string, FailedComposerSend>();
+  for (const row of [...stored, ...memory]) {
+    if (!matchesKeptAccount(row.account, account, legacyAccount) || !allowed(row.account, row.at ?? 0) || outbox.has(row.sendId)) continue;
+    visible.delete(row.sendId);
+    visible.set(row.sendId, row);
+  }
+  return [...visible.values()];
+}
+
+export function forgetFailedComposerSend(id: string, failedId: string, account?: string, legacyAccount?: string): Promise<boolean> {
+  const keep = (row: FailedComposerSend) => row.id !== failedId
+    || (row.account !== account && !matchesKeptAccount(row.account, legacyAccount));
+  return withDraftLock(() => {
+    const written = editFailedRows(id, rows => rows.filter(keep));
+    const remaining = (unstoredFailedSends.get(id) ?? []).filter(keep);
+    if (remaining.length) unstoredFailedSends.set(id, remaining);
+    else unstoredFailedSends.delete(id);
+    publishFailedSends();
+    return written;
+  });
+}
+
+export function useFailedComposerSends(id: string, account?: string, legacyAccount?: string): FailedComposerSend[] {
+  const revision = useSyncExternalStore(subscribeFailedSends, () => failedSendRevision, () => 0);
+  useEffect(() => {
+    if (!account) return;
+    void withDraftLock(() => {
+      if (blocked(id)) return;
+      const at = Date.now();
+      if (!keptSendAllowed(account, at)) return;
+      let claimed = false;
+      const written = editFailedRows(id, rows => {
+        const historical = (row: FailedComposerSend) => !row.account && row.at === undefined;
+        claimed = rows.some(historical);
+        return claimed ? rows.map(row => historical(row) ? { ...row, account, at } : row) : rows;
+      });
+      if (claimed && written) publishFailedSends();
+    });
+  }, [id, account, revision]);
+  return failedComposerSends(id, account, legacyAccount).slice(-MAX_FAILED_SENDS_PER_DRAFT);
+}
+
+function keptForSignOut(claim: Values | null, account?: string, legacyAccount?: string) {
+  return (row: Pick<FailedComposerSend, "account" | "at">) => {
+    if (row.account) return matchesKeptAccount(row.account, account, legacyAccount);
+    if (!claim || row.at === undefined) return false;
+    const owner = deferredOwner(claim, row.at);
+    return !owner || matchesKeptAccount(owner, account, legacyAccount);
+  };
+}
+
+export function useHasKeptSends(account?: string, legacyAccount?: string): boolean {
+  useSyncExternalStore(subscribeFailedSends, () => failedSendRevision, () => 0);
+  const rows = [...Object.values(readFailedSends(getStore()) ?? {}).flatMap(failedRows), ...[...unstoredFailedSends.values()].flat()];
+  const allowed = afterSignOut(getStore());
+  const belongs = keptForSignOut(readClaim(getStore()), account, legacyAccount);
+  return rows.some(row => belongs(row) && allowed(row.account ?? "", row.at ?? 0))
+    || activeOutbox().some(entry => entry.keep && belongs(entry) && allowed(entry.account ?? "", entry.at));
+}
+
+/** An earlier version's signed outbox rows still replay (send-delivery's old rows); unsigned and kept rows stay in place. */
+function clearOldUnsent(store: Store, owned: (entry: ActiveEntry) => boolean): boolean {
+  let rows: unknown;
+  try { rows = JSON.parse(store?.getItem(OLD_OUTBOX_KEY) ?? "[]"); } catch { return true; }
+  if (!Array.isArray(rows)) return true;
+  const remaining = rows.filter(row => unsignedRow(row) || !isEntryShape(row) || (row as ActiveEntry).keep || !owned(row as ActiveEntry));
+  if (remaining.length === rows.length) return true;
+  try { store?.setItem(OLD_OUTBOX_KEY, JSON.stringify(remaining)); return true; } catch { return false; }
+}
+
+export function clearKeptSendsForSignOut(account: string, legacyAccount?: string): Promise<boolean> {
+  return withDraftLock(() => {
+    const store = getStore();
+    const claim = readClaim(store);
+    if (!claim) return false;
+    const belongs = keptForSignOut(claim, account, legacyAccount);
+    const at = Date.now();
+    // The empty key fences recent sends that were kept before identity arrived.
+    const accounts = new Set(["", account, legacyAccount || account]);
+    for (const owner of accounts) signOutFences.set(owner, Math.max(at, signOutFences.get(owner) ?? -Infinity));
+    const fence = () => {
+      const all = readKeptObject(store, SIGNED_OUT_KEY);
+      if (!store || !all) return false;
+      try {
+        for (const owner of accounts) all[owner] = signedOutAt(owner, all);
+        store.setItem(SIGNED_OUT_KEY, JSON.stringify(all));
+        return true;
+      } catch { return false; }
+    };
+    const fenced = fence();
+    if (!fenced && subject && account === subject) return false;
+    const draftsCleared = !account || !fenced || purgeFenced(store, account, at, true);
+    // Help's box and kept question (HelpAsk.tsx) are this account's too, whether or not Help was ever opened.
+    const helpCleared = [account, legacyAccount].every(owner => !owner || ["murage.help.draft:", "murage.help.record:"].every(prefix => {
+      try { store?.removeItem?.(prefix + owner); return store?.getItem(prefix + owner) == null; } catch { return false; }
+    }));
+    const all = readFailedSends(store);
+    let linesCleared = Boolean(all);
+    if (all) {
+      let changed = false;
+      for (const id of Object.keys(all)) {
+        const before = failedRows(all[id]);
+        const rows = before.filter(row => !belongs(row));
+        if (rows.length === before.length) continue;
+        changed = true;
+        if (rows.length) all[id] = rows;
+        else delete all[id];
+      }
+      if (changed) linesCleared = storeFailedSends(store, all);
+    }
+    const outbox = readActiveOutbox(store);
+    // An unsent Help Ask (noSteer) or a pending Send again (sendAction, a legacy resend, or a reference-only one: resendNote), stamped with
+    // its account, is this account's unsent message too.
+    const unsent = (entry: ActiveEntry) => Boolean(entry.keep || ((entry.noSteer || entry.sendAction || entry.resend || entry.resendNote) && entry.account));
+    const remaining = outbox?.filter(entry => !unsent(entry) || !belongs(entry));
+    const outboxCleared = Boolean(outbox && remaining
+      && (remaining.length === outbox.length || writeUndraftedOutbox(store, remaining))) && clearOldUnsent(store, entry => unsent(entry) && belongs(entry));
+    for (const [id, rows] of unstoredFailedSends) {
+      const remaining = rows.filter(row => !belongs(row));
+      if (remaining.length) unstoredFailedSends.set(id, remaining);
+      else unstoredFailedSends.delete(id);
+    }
+    // A deletion can make room for the cross-tab fence.
+    const durablyFenced = fenced || fence();
+    if (linesCleared && outboxCleared && (!claim.account || claim.account === account)) {
+      try {
+        store?.removeItem?.(DEFERRED_CLAIM_KEY);
+        store?.removeItem?.(CLAIM_PERMIT_KEY);
+        revokedClaim = undefined;
+      } catch { return false; }
+    }
+    publishFailedSends();
+    return durablyFenced && draftsCleared && helpCleared && linesCleared && outboxCleared;
+  });
+}
+
+/** A server receipt can also arrive after the outbox gave up and returned the words. */
+export function retireUnheldRetryItems(sendIds: ReadonlySet<string>, account?: string, legacyAccount?: string): void {
+  if (!sendIds.size) return;
+  void withDraftLock(() => {
+    const store = getStore();
+    const all = readFailedSends(store);
+    const liveKept = new Set(activeOutbox(store).filter(entry => entry.keep).map(entry => entry.sendId));
+    const keep = (row: FailedComposerSend) => !sendIds.has(row.sendId) || liveKept.has(row.sendId) || (row.account !== undefined && !matchesKeptAccount(row.account, account, legacyAccount));
+    let changed = false;
+    for (const id of Object.keys(all ?? {})) {
+      const rows = failedRows(all![id]);
+      const next = rows.filter(keep);
+      if (next.length === rows.length) continue;
+      changed = true;
+      if (next.length) all![id] = next;
+      else delete all![id];
+    }
+    if (changed && all) storeFailedSends(store, all);
+    for (const [id, rows] of unstoredFailedSends) {
+      const next = rows.filter(keep);
+      if (next.length === rows.length) continue;
+      changed = true;
+      if (next.length) unstoredFailedSends.set(id, next);
+      else unstoredFailedSends.delete(id);
+    }
+    if (changed) publishFailedSends();
+  });
 }
 
 /** The sends the server currently shows as refused chips: refused(s) on any record that holds one (the chip owns those
  * words), and their retry-list items go. Only a confirmed chip ever reaches refused(s). */
-export function noteRefusedChips(sendIds: ReadonlySet<string>): void {
+export function noteRefusedChips(sendIds: ReadonlySet<string>, account?: string, legacyAccount?: string): void {
   if (!sendIds.size) return;
-  releaseRetryItems(sendIds);
+  retireUnheldRetryItems(sendIds, account, legacyAccount);
+  if (account && account !== subject) return;
   const holders = recordIds().filter((id) => {
     const rec = readStoredRecord(id);
     return Boolean(rec && ((rec.out && sendIds.has(rec.out.entry.sendId)) || (!rec.out && rec.pin && sendIds.has(rec.pin.s))));
@@ -1258,8 +1698,8 @@ export function noteRefusedChips(sendIds: ReadonlySet<string>): void {
 }
 
 /** A refused chip for this send was confirmed (or the person pressed its Send again or dismissed it). */
-export function releaseRecoveredSend(sendId: string, _options: { includeFrozen?: boolean } = {}): void {
-  noteRefusedChips(new Set([sendId]));
+export function releaseRecoveredSend(sendId: string, options: { includeFrozen?: boolean; account?: string; legacyAccount?: string } = {}): void {
+  noteRefusedChips(new Set([sendId]), options.account, options.legacyAccount);
 }
 
 // ---------------------------------------------------------------- delete
@@ -1274,52 +1714,65 @@ export function draftBelongsTo(draftId: string, owner: DeletedDraftOwner): boole
   return draftId.startsWith(`group:${owner.groupId}:`);
 }
 
-/** Deleting a conversation, a bot or a channel removes every unsent draft it had from browser storage straight away:
- * its record (words, attachments, mode, reply, pin and journal), the 1.0.4 keys and the failed-send list. Nothing is
- * written for it again, so a composer still mounted for a moment, or a send that settles after the delete, cannot put
- * the words back. */
+export function sendBelongsTo(entry: DraftOutboxEntry, owner: DeletedDraftOwner): boolean {
+  if ("threadId" in owner) return entry.threadId === owner.threadId;
+  if ("botId" in owner) return entry.kind === "bot" && entry.botId === owner.botId;
+  return entry.kind === "group" && entry.groupId === owner.groupId;
+}
+
+/** Remove owned records immediately. Only rewrite the shared failed list and outbox
+ * under the lock, so deletion cannot overwrite another tab's newly saved send. */
 export function forgetDeletedDrafts(owner: DeletedDraftOwner, store: Store = getStore()): Promise<void> {
   const ids = new Set<string>();
-  for (const key of [KEY, ATTACHMENTS_KEY, SEND_IDS_KEY, CHANNEL_MODES_KEY, FAILED_SENDS_KEY]) {
-    const values = read(store, key);
-    const owned = Object.keys(values).filter((id) => draftBelongsTo(id, owner));
-    if (!owned.length) continue;
-    for (const id of owned) { ids.add(id); delete values[id]; }
-    try {
-      if (!Object.keys(values).length && store?.removeItem) store.removeItem(key);
-      else store?.setItem(key, JSON.stringify(values));
-    } catch {
-      /* best-effort, like every draft write */
-    }
-  }
-  const records = store ?? memoryStore;
+  const records = store;
   const removeRecords = () => {
     for (const key of storeKeys(records)) {
       if (!key.startsWith(DRAFT_RECORD_PREFIX)) continue;
       const id = key.slice(DRAFT_RECORD_PREFIX.length);
-      if (!draftBelongsTo(id, owner)) continue;
+      if (!draftBelongsTo(logicalId(id), owner)) continue;
       ids.add(id);
-      try { records.removeItem?.(key); } catch { /* best-effort */ }
+      try { records?.removeItem?.(key); } catch { /* best-effort */ }
     }
   };
   // At once (this tab writes nothing for them again), and once more under the lock (A2): a tab that read the record
   // before this removal and writes it back inside its own locked section is undone by the locked removal after it.
   removeRecords();
-  for (const id of [...live.keys(), ...failedSends.keys(), ...loadedFailedSends, ...watches.keys(), ...knownStored]) if (draftBelongsTo(id, owner)) ids.add(id);
+  for (const id of [...live.keys(), ...unstoredFailedSends.keys(), ...watches.keys(), ...knownStored]) if (draftBelongsTo(logicalId(id), owner) || draftBelongsTo(id, owner)) ids.add(id);
   for (const id of ids) {
     forgottenDrafts.add(id);
     knownStored.delete(id);
-    failedSends.delete(id);
-    loadedFailedSends.delete(id);
-    adopt(id, null);
+    unstoredFailedSends.delete(id);
     live.delete(id);
+    adopt(id, null);
   }
-  return withLock(removeRecords).catch(() => undefined);
+  return withDraftLock(() => {
+    removeRecords();
+    const all = readFailedSends(store);
+    if (all) {
+      const owned = Object.keys(all).filter(id => draftBelongsTo(id, owner));
+      for (const id of owned) {
+        forgottenDrafts.add(id);
+        delete all[id];
+      }
+      if (owned.length) storeFailedSends(store, all);
+    }
+    const outbox = activeOutbox(store);
+    const remaining = outbox.filter(entry => {
+      if (!entry.keep) return !sendBelongsTo(entry, owner);
+      if (!draftBelongsTo(entry.keep.draftId, owner)) return true;
+      forgottenDrafts.add(entry.keep.draftId);
+      return false;
+    });
+    if (remaining.length !== outbox.length) writeUndraftedOutbox(store, remaining);
+    clearOldUnsent(store, entry => sendBelongsTo(entry, owner));
+    publishFailedSends();
+  }).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------- hooks
 
 function useDraftView(id: string): DraftView {
+  id = draftKey(id);
   const subscribe = useCallback((listener: () => void) => subscribeDraft(id, listener), [id]);
   const snapshot = useCallback(() => readComposerDraft(id), [id]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -1329,20 +1782,7 @@ function useDraftView(id: string): DraftView {
  * draft synchronously (functional updates read it, never a stale render) and are persisted under the lock. */
 export function useComposerDraft(
   id: string,
-  legacyId?: string,
 ): [string, (next: string) => void, Attachment[], (next: SetStateAction<Attachment[]>) => void] {
-  // The pre-thread `bot:<bot>` draft moves into the first thread opened, once.
-  useEffect(() => {
-    if (!legacyId || legacyId === id) return;
-    const current = readComposerDraft(id);
-    if (current.text || current.att.length || current.held) return;
-    const legacy = readComposerDraft(legacyId);
-    if ((!legacy.text && !legacy.att.length) || legacy.held) return;
-    setComposerDraftText(id, legacy.text);
-    setComposerDraftAttachments(id, legacy.att);
-    setComposerDraftText(legacyId, "");
-    setComposerDraftAttachments(legacyId, []);
-  }, [id, legacyId]);
   const view = useDraftView(id);
   const setText = useCallback((next: string) => { setComposerDraftText(id, next); }, [id]);
   const setAttachments = useCallback((next: SetStateAction<Attachment[]>) => { setComposerDraftAttachments(id, next); }, [id]);
@@ -1365,13 +1805,14 @@ export function useReplyDraft<T extends { id: string }>(
   draftId: string,
   messages: T[],
 ) {
+  draftId = draftKey(draftId);
   const view = useDraftView(draftId);
-  const [picked, setPicked] = useState<T | null>(null);
+  const [picked, setPicked] = useState<{ draftId: string; message: T } | null>(null);
   const replyTo = view.reply
-    ? (messages.find((message) => message.id === view.reply) ?? (picked?.id === view.reply ? picked : null))
+    ? (messages.find((message) => message.id === view.reply) ?? (picked?.draftId === draftId && picked.message.id === view.reply ? picked.message : null))
     : null;
   const selectReply = useCallback((message: T) => {
-    if (setComposerDraftReply(draftId, message.id)) setPicked(message);
+    if (setComposerDraftReply(draftId, message.id)) setPicked({ draftId, message });
   }, [draftId]);
   const clearReply = useCallback(() => { setComposerDraftReply(draftId, undefined); }, [draftId]);
   // The acknowledgement clears the reply with the words (in the record); nothing is left to consume or restore.
