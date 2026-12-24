@@ -6,17 +6,20 @@
 // writes, the activity row in the caller's transaction. Lane E1 triggers the
 // server (S) rows; the routes call the owner (O) rows; the envelope and the
 // internal tools call the lead (L) rows.
-import { projectIsClosing } from "./project-records.ts";
+import { LIVE_IN_1026, projectIsClosing, RETIRED_GOAL } from "./project-records.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import { cancelProjectCard, createProjectCard, enqueueCardRun, type ProjectActor } from "./project-cards.ts";
 import { createDefaultGoalBudget, DEFAULT_GOAL_REVIEW, projectsAutonomyEnabled, projectsGoalsEnabled, projectsLeadEnabled, type ProjectFeatureFlags } from "./project-defaults.ts";
+import { projectForgetCut } from "./project-forget.ts";
 import { rowToMessage } from "./transcript-seq.ts";
 import {
   activeProjectGoal,
   inheritedRequestLineage,
   insertProjectActivity,
+  LEGACY_PROJECT_TEXT_WITHHELD,
+  projectCardById,
   projectCardsForGroup,
   projectGoalById,
   projectSettingsFor,
@@ -36,6 +39,12 @@ export type GoalFailure =
 export type GoalOutcome = ({ ok: true; goal: ProjectGoal }) | GoalFailure;
 
 const notAllowed = (reason: string): GoalFailure => ({ ok: false, error: "not_allowed", reason });
+/** An old goal's Approve plan or Send back (the Inbox goal rows) with no lead in the project. It names no lead to pick
+ * (SU01/SU02, MAIN-RULING 2026-12-15T20:06Z: 1.0.26 retires goals; the lead is not a goal control any more). */
+export const NO_LEAD_LINE = "This goal's lead is not in this project, so its work can't go on.";
+/** Resume of a project whose old goal cannot go on (no lead member, or the board off). Names no lead to pick and no board to turn on
+ * (SU01/SU02, MAIN-RULING 2026-12-15T20:06Z). */
+export const OLD_GOAL_STUCK_LINE = "This project's goal from before the update can't go on, so the project stays paused.";
 const invalid = (reason: string): GoalFailure => ({ ok: false, error: "invalid", reason });
 const notFound = (reason: string): GoalFailure => ({ ok: false, error: "not_found", reason });
 
@@ -195,7 +204,7 @@ export function startProjectGoal(
   createDefaultGoalBudget(db, { groupId: goal.groupId, goalId: goal.id, tz: input.tz, now: input.now });
   writeGoal(db, goal.id, { state: "planning", started_at: input.now, state_reason: null });
   const after = projectGoalById(db, goal.id)!;
-  goalActivity(db, after, "goal_state", "owner", input.now, { from: "draft", to: "planning" });
+  goalActivity(db, after, "goal_state", "owner", input.now, { from: "draft", to: "planning", app: LIVE_IN_1026 });
   return { ok: true, goal: after };
 }
 
@@ -233,7 +242,7 @@ export function approveProjectPlan(db: DatabaseSync, input: { actor?: ProjectAct
   // the re-queued runs return to the lead: never queue one under a blank
   // lead or one that is not a member (round 19), and refuse before any write
   const leadBotId = projectSettingsFor(db, goal.groupId)?.leadBotId;
-  if (requeue.length && (!leadBotId || !input.memberIds.includes(leadBotId))) return notAllowed("Pick a lead first.");
+  if (requeue.length && (!leadBotId || !input.memberIds.includes(leadBotId))) return notAllowed(NO_LEAD_LINE);
   for (const { card, previous } of requeue) {
     const queued = enqueueCardRun(db, {
       cardId: card.id, actor: { kind: "lead", botId: leadBotId!, lineage: inheritedRequestLineage(previous) }, now: input.now,
@@ -272,12 +281,14 @@ export function changeProjectPlan(db: DatabaseSync, input: { actor?: ProjectActo
 export function goalSignoffBlockers(db: DatabaseSync, goal: ProjectGoal, roomThreadId?: string): string[] {
   const blockers: string[] = [];
   if (goal.criteria.length === 0) blockers.push("This goal has no done criteria yet.");
+  const showCriteria = goal.createdAt > projectForgetCut(db);
   for (const criterion of goal.criteria) {
-    if (!criterion.met) blockers.push(`Not met: ${criterion.text}`);
+    const text = showCriteria ? criterion.text : LEGACY_PROJECT_TEXT_WITHHELD;
+    if (!criterion.met) blockers.push(`Not met: ${text}`);
     else {
       const evidence = criterion.evidence;
       const resolved = evidence && resolveGoalEvidence(db, goal, evidence, roomThreadId);
-      if (!resolved || resolved.workItemId !== evidence?.workItemId || resolved.attempt !== evidence.attempt) blockers.push(`Evidence needed: ${criterion.text}`);
+      if (!resolved || resolved.workItemId !== evidence?.workItemId || resolved.attempt !== evidence.attempt) blockers.push(`Evidence needed: ${text}`);
     }
   }
   const open = projectCardsForGroup(db, goal.groupId).filter(card =>
@@ -330,7 +341,7 @@ export function sendProjectGoalBack(
   if (note.length < 1 || note.length > 500) return invalid("Say what to change, in at most 500 characters.");
   const settings = projectSettingsFor(db, goal.groupId)!;
   const lead = settings.leadBotId;
-  if (!lead) return notAllowed("Pick a lead first.");
+  if (!lead) return notAllowed(NO_LEAD_LINE);
   writeGoal(db, goal.id, { state: "working" });
   const card = createProjectCard(db, {
     groupId: goal.groupId, title: note.slice(0, 120), description: note, goalId: goal.id,
@@ -363,6 +374,10 @@ export function pauseProjectGoal(
   return { ok: true, goal: after };
 }
 
+/** LIVE_IN_1026 (project-records.ts) marks the owner's start or resume made by 1.0.26 or later, so the update's step 0
+ * (project-updates.ts) leaves that run going; a start or resume made back on 1.0.25 has no mark, and the next update pauses the goal again. */
+export { LIVE_IN_1026 };
+
 /** O: resume. working again, or planning when the goal has no cards. Refused
  * while a budget is paused, the project's run_state is paused, the lead is
  * off, not set or not one of `memberIds` (round 15, required round 16), or
@@ -384,7 +399,7 @@ export function resumeProjectGoal(db: DatabaseSync, input: { actor?: ProjectActo
   const next = hasCards ? "working" : "planning";
   writeGoal(db, goal.id, { state: next, state_reason: null, no_progress: 0 });
   const after = projectGoalById(db, goal.id)!;
-  goalActivity(db, after, "goal_state", "owner", input.now, { from: "paused", to: next });
+  goalActivity(db, after, "goal_state", "owner", input.now, { from: "paused", to: next, app: LIVE_IN_1026 });
   return { ok: true, goal: after };
 }
 
@@ -636,23 +651,26 @@ export function projectOwedBeyondCards(row: Pick<GroupedDecisions, "goals" | "de
 export interface GroupedDecisions {
   /** In-memory approval cards in this project's threads, passed in by the
    * caller (they do not survive a restart; after one, the dead-wait entries
-   * below carry the "Retry step or Skip" decision). */
+   * below carry the "Skip or Cancel step" decision). */
   approvals: Array<{ requestId: string; cardId?: string; summary: string }>;
   goals: Array<{ goalId: string; state: "awaiting_plan_ok" | "awaiting_signoff" }>;
-  deadWaitCards: Array<{ cardId: string; waitingKind: string; requestId: string | null }>;
+  /** `number` and `title` name the card. No title when its source was forgotten, or while a Forget is still being worked off. */
+  deadWaitCards: Array<{ cardId: string; waitingKind: string; requestId: string | null; number: number; title: string }>;
   count: number;
 }
 
 /** The Inbox project row, recomputed at read (no table): open approval cards
  * (input), goal rows awaiting the owner, and cards in a dead wait the owner
- * must retry or skip. */
+ * must skip or cancel. */
 export function deriveGroupedDecisions(
   db: DatabaseSync,
   input: { groupId: string; openApprovals: Array<{ requestId: string; cardId?: string; summary: string }>; now: number },
 ): GroupedDecisions {
-  const goals = (db.prepare("SELECT id, state FROM project_goals WHERE group_id=? AND state IN ('awaiting_plan_ok','awaiting_signoff')").all(input.groupId) as Array<{ id: string; state: string }>)
+  // a retired goal (MAIN :32087: one 1.0.25 left waiting for sign-off) has no sign-off card: its buttons would only meet the retired route
+  const goals = (db.prepare(`SELECT id, state FROM project_goals g WHERE group_id=? AND state IN ('awaiting_plan_ok','awaiting_signoff') AND NOT ${RETIRED_GOAL}`).all(input.groupId) as Array<{ id: string; state: string }>)
     .map(row => ({ goalId: row.id, state: row.state as "awaiting_plan_ok" | "awaiting_signoff" }));
-  const deadWaitCards = (db.prepare(`SELECT id, waiting_on, request_id FROM project_work_items WHERE group_id=? AND state='waiting' AND archived_at IS NULL`).all(input.groupId) as Array<{ id: string; waiting_on: string | null; request_id: string | null }>)
+  // a card whose source was forgotten (stale) is not owed: every answer to it is refused, so its row could never be cleared
+  const deadWaitCards = (db.prepare(`SELECT id, waiting_on, request_id FROM project_work_items WHERE group_id=? AND state='waiting' AND archived_at IS NULL AND stale=0`).all(input.groupId) as Array<{ id: string; waiting_on: string | null; request_id: string | null }>)
     .filter(row => {
       if (!row.waiting_on) return false;
       try {
@@ -663,7 +681,8 @@ export function deriveGroupedDecisions(
     .map(row => {
       let kind = "restart";
       try { kind = String((JSON.parse(row.waiting_on!) as { kind: string }).kind); } catch { /* filtered above */ }
-      return { cardId: row.id, waitingKind: kind, requestId: row.request_id };
+      const card = projectCardById(db, row.id)!;
+      return { cardId: row.id, waitingKind: kind, requestId: row.request_id, number: card.number, title: card.stale || projectForgetCut(db) === Infinity ? "" : card.title };
     });
   return {
     approvals: input.openApprovals,

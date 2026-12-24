@@ -5,6 +5,7 @@
 // phone registers through PUT /api/phones/self with the door's phone envelope, jobs are opened by a real owner turn whose phone tool call
 // reaches /api/internal/device/call, and every claim is read from what the product shows: the engine's dump (the MCP mount and the system
 // prompt), job outcomes, the event log and native trace on disk, and push rows and the phone's detail fetch.
+import { displayedLimitOptionIndex } from "./testing/approval-card.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -22,7 +23,7 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 const DOOR = "c".repeat(64);
 const DEVICE = "22222222-2222-4222-8222-222222222222";
 const BINDING = "5d0f7a2e-3b1c-4e8a-9f6d-1c2b3a4d5e6f";
-const MATRIX = ["x1", "x1c", "x2", "x5", "x6", "x7", "x8a", "x8b", "x9a", "x9b"];
+const MATRIX = ["x1", "x1c", "x1d", "x2", "x5", "x6", "x7", "x8a", "x8b", "x9a", "x9b"];
 const WITHHELD_TEXT = "[phone turn text withheld]";
 const WITHHELD_RESULT = "[phone result withheld]";
 import { REPLY_LOGGED_TEXT } from "./runtime-event-out.ts";
@@ -46,6 +47,8 @@ const connect = async () => {
 /** The door's phone envelope (companion/src/phone-door.ts phoneForwardHeaders). */
 const envelope = (deviceId: string): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "jobs" });
 const companion = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR };
+/** A send the phone app made, as the door forwards it: it names the phone, and only the phone that asked gets the phone tools (q1026-askphone). */
+const phoneSend = { ...companion, "x-murage-send-device": DEVICE, "x-murage-send-device-class": "app" };
 const phone = (method: string, path: string, body?: unknown, deviceId = DEVICE) => api(method, path, body, envelope(deviceId));
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const botState = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id);
@@ -120,7 +123,7 @@ const enrolBinding = async () => {
   }
   throw new Error("push tables never appeared");
 };
-const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
+const detail = (ref: string) => api("GET", `/api/mobile/push/${ref}`, undefined, { ...companion, "x-murage-paired-profile": DOOR, "x-murage-push-device": DEVICE, "x-murage-push-binding": BINDING, "x-murage-push-scope": "detail" });
 const genericDone = async (threadId: string, generic: boolean) => {
   await expect.poll(() => pushRows(threadId).filter((r) => r.category === "done").length, { timeout: 30000 }).toBeGreaterThanOrEqual(1);
   const rows = pushRows(threadId).filter((r) => r.category === "done");
@@ -245,9 +248,15 @@ posixOnly("phone tools flag-on end to end (S23)", () => {
     await expect.poll(() => minted(a.threadId).length, { timeout: 30000 }).toBe(1);
     await idle(a.id);
     const c = await createBot("F4 companion", "src-x1c");
-    expect((await send(c, "hello from the phone", companion)).status).toBe(202);
+    expect((await send(c, "hello from the phone", phoneSend)).status).toBe(202);
     await expect.poll(() => minted(c.threadId).length, { timeout: 30000 }).toBe(1);
     await idle(c.id);
+    // a door send that names no phone cannot say whose calendar to read: its turn runs without the authority
+    const unnamed = await createBot("F4 unnamed phone", "src-x1d");
+    expect((await send(unnamed, "hello from an unnamed phone", companion)).status).toBe(202);
+    await expect.poll(() => turns(unnamed.threadId).length, { timeout: 30000 }).toBe(1);
+    await idle(unnamed.id);
+    expect(minted(unnamed.threadId)).toEqual([]);
 
     // a send steered into a running turn starts nothing and adds no authority; a fresh send after the turn ends holds its own
     const steer = await createBot("F4 steer", "src-x2");
@@ -320,7 +329,7 @@ posixOnly("phone tools flag-on end to end (S23)", () => {
     expect((await send(card1, "limit with no backup")).status).toBe(202);
     const live1 = await cardOf(card1.threadId);
     await idle(card1.id);
-    expect((await api("POST", `/api/threads/${card1.threadId}/respond`, { requestHandle: live1.requestHandle, behavior: "answer", limitOptionIndex: live1.options.findIndex((o: string) => /^Backup x9a/.test(o)) })).status).toBe(200);
+    expect((await api("POST", `/api/threads/${card1.threadId}/respond`, { requestHandle: live1.requestHandle, behavior: "answer", limitOptionIndex: displayedLimitOptionIndex(live1, "bk-x9a") })).status).toBe(200);
     await expect.poll(() => minted(card1.threadId).length, { timeout: 30000 }).toBe(2);
     await idle(card1.id);
     const card2 = await createBot("F4 card restart", "src-x9b");
@@ -330,7 +339,7 @@ posixOnly("phone tools flag-on end to end (S23)", () => {
     await idle(card2.id);
     await fixture.restart();
     await connect();
-    expect((await api("POST", `/api/threads/${card2.threadId}/respond`, { requestHandle: live2.requestHandle, behavior: "answer", limitOptionIndex: live2.options.findIndex((o: string) => /^Backup x9b/.test(o)) })).status).toBe(200);
+    expect((await api("POST", `/api/threads/${card2.threadId}/respond`, { requestHandle: live2.requestHandle, behavior: "answer", limitOptionIndex: displayedLimitOptionIndex(live2, "bk-x9b") })).status).toBe(200);
     await expect.poll(() => turns(card2.threadId).length, { timeout: 30000 }).toBe(2);
     expect(minted(card2.threadId)).toHaveLength(1);
     expect(turns(card2.threadId)[1].system).toContain(PHONE_COPY.withheld);

@@ -19,8 +19,9 @@ import { findDelegationReceipt } from "./delegations.ts";
 import { groupGoalAssignmentKey } from "./group-goal-run.ts";
 import { partitionSourcesAllowed } from "./partition-sources.ts";
 import { noteForPrompt } from "./project-notes.ts";
+import { projectForgetCut } from "./project-forget.ts";
 import { acceptProjectCard, changesRequestedCount, changesRequestedNotes, CHANGES_BEFORE_LEAD_DECIDES, applyCardRunFailed, applyCardRunFinished, applyCardWaiting, assignCardReview, NO_VERDICT, pickCardReviewer } from "./project-cards.ts";
-import { projectCardById, projectGoalById, projectSettingsFor } from "./project-records.ts";
+import { projectCardById, projectGoalById, projectSettingsFor, RETIRED_GOAL } from "./project-records.ts";
 import { roomCardName, type LeadNextStep } from "./project-prompt.ts";
 import { isTerminalRoomRequestState, queueReviewWake, roomRequest, roomRequestByKey, type RoomRequest } from "./room-requests.ts";
 import type { ProjectContext, ProjectGoalState } from "./work-admission.ts";
@@ -36,10 +37,8 @@ export const SAME_ASSIGNMENT_LIMIT = 3;
 export const SAME_CARD_FAILURES_LIMIT = 3;
 /** Replans allowed per goal; the next one needs the owner. */
 export const REPLAN_LIMIT = 2;
-/** How the owner goes on after a pause: nothing resumes a goal by itself.
- * The goal's own Resume (its sheet on the board, or Overview) is the one
- * that works for a paused goal; the strip's Resume is the project's. */
-const RESUME_LINE = "Open the goal and press Resume.";
+// Nothing resumes a paused goal by itself. The pause line names no goal Resume: 1.0.26 has no goal control (SU01/SU02,
+// MAIN-RULING 2026-12-15T20:06Z), so the line says only what stopped.
 /** The goal keeps this much of a pause reason (project_goals.state_reason). */
 const PAUSE_LINE_MAX = 200;
 /** How many open cards the lead's wakes list. */
@@ -133,7 +132,8 @@ export function projectContextFor(
   if (!projectTableExists(db, "project_goals")) return context;
   const goal = (input.goalId
     ? db.prepare("SELECT id, state FROM project_goals WHERE id=? AND group_id=?").get(input.goalId, input.groupId)
-    : db.prepare(`SELECT id, state FROM project_goals WHERE group_id=? AND state IN (${ACTIVE_GOAL_STATES.map(() => "?").join(",")}) LIMIT 1`).get(input.groupId, ...ACTIVE_GOAL_STATES)) as { id: string; state: ProjectGoalState } | undefined;
+    // a retired goal (design r4 8.2) is never the room's goal; work that names one (input.goalId) is still held by its paused state
+    : db.prepare(`SELECT id, state FROM project_goals g WHERE group_id=? AND state IN (${ACTIVE_GOAL_STATES.map(() => "?").join(",")}) AND NOT ${RETIRED_GOAL} LIMIT 1`).get(input.groupId, ...ACTIVE_GOAL_STATES)) as { id: string; state: ProjectGoalState } | undefined;
   if (!goal) return context;
   const active = ACTIVE_GOAL_STATES.includes(goal.state);
   return { ...context, goalId: goal.id, goalState: active && !input.flags.goals ? "paused" : goal.state };
@@ -153,7 +153,7 @@ export function cardGenerationCurrent(db: DatabaseSync, request: RoomRequest): b
  * completion primitive triggers it, generation-fenced, in its transaction).
  * A review's verdict is its own tool call (5.1a); a review's completion only
  * wakes the lead. */
-export function applyCardRunEffect(db: DatabaseSync, request: RoomRequest, input: { memberIds: readonly string[]; now: number }): void {
+export function applyCardRunEffect(db: DatabaseSync, request: RoomRequest, input: { memberIds: readonly string[]; now: number; dispatchReviews?: false }): void {
   if (request.workItemId && request.verb === "review" && request.state !== "unknown") { applyReviewRunEffect(db, request, input.memberIds, input.now); return; }
   if (!request.workItemId || (request.verb !== "assign" && request.state !== "unknown")) return;
   const card = projectCardById(db, request.workItemId);
@@ -169,7 +169,7 @@ export function applyCardRunEffect(db: DatabaseSync, request: RoomRequest, input
     // (AFTER-PF F1: the lead never called project_review_assign, and every
     // goal run ended with its cards in review). The lead still hears the
     // result and who reviews it; the verdict comes back to the lead.
-    if (finished.ok && !finished.superseded && finished.card.state === "review" && !finished.card.reviewRequestId) {
+    if (input.dispatchReviews !== false && finished.ok && !finished.superseded && finished.card.state === "review" && !finished.card.reviewRequestId) {
       const picked = pickCardReviewer(db, finished.card, input.memberIds);
       if (picked) assignCardReview(db, { cardId: card.id, reviewerBotId: picked.reviewerBotId, leadBotId: picked.leadBotId, memberIds: [...input.memberIds], now: input.now });
     }
@@ -239,7 +239,7 @@ export function reviewWakeTarget(db: DatabaseSync, request: RoomRequest, input: 
  * was delivered (cancelled while its lead was away) told nobody, so the run
  * is queued again under a fresh key (`wake:review:<run>:held:<n>`), the base
  * key being taken. Returns the wakes queued. */
-export function queueHeldReviewWakes(db: DatabaseSync, input: { groupId: string; memberIds: readonly string[]; roomThreadId: string | null; now: number }): RoomRequest[] {
+export function queueHeldReviewWakes(db: DatabaseSync, input: { groupId: string; memberIds: readonly string[]; roomThreadId: string | null; now: number; dispatchReviews?: false }): RoomRequest[] {
   if (!input.roomThreadId || !projectTableExists(db, "project_work_items") || !projectTableExists(db, "room_requests")) return [];
   const runs = db.prepare(`SELECT r.id FROM room_requests r JOIN project_work_items w ON w.id=r.work_item_id
     WHERE r.group_id=? AND r.verb='assign' AND r.state='done' AND r.return_bot_id IS NULL AND w.state='review' AND w.generation=r.card_generation
@@ -248,7 +248,7 @@ export function queueHeldReviewWakes(db: DatabaseSync, input: { groupId: string;
     ORDER BY r.finished_at, r.id`).all(input.groupId) as Array<{ id: string }>;
   // lane review: every card that reached review with no reviewer (no lead
   // then) gets one now, whoever assigned it; only owner cards also wake the lead
-  const unreviewed = db.prepare(`SELECT DISTINCT w.id FROM room_requests r JOIN project_work_items w ON w.id=r.work_item_id
+  const unreviewed = input.dispatchReviews === false ? [] : db.prepare(`SELECT DISTINCT w.id FROM room_requests r JOIN project_work_items w ON w.id=r.work_item_id
     WHERE r.group_id=? AND r.verb='assign' AND r.state='done' AND w.state='review' AND w.generation=r.card_generation AND w.review_request_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM room_requests v WHERE v.verb='review' AND v.work_item_id=w.id AND v.card_generation=w.generation)`).all(input.groupId) as Array<{ id: string }>;
   for (const { id } of unreviewed) {
@@ -295,7 +295,7 @@ export function leadNextStep(db: DatabaseSync, source: RoomRequest, input: { mem
     // a card whose title the lead may not read is named by number and id
     card: { id: card.id, number: card.number, title: cardTitleVisible(db, card, input.viewer) ? card.title : null, ...(card.stale ? { stale: true as const } : {}) },
     ...(card.resultMessageId ? { resultMessageId: card.resultMessageId } : {}),
-    criteria: goal.criteria.filter(criterion => !criterion.met).map(criterion => ({ id: criterion.id, text: criterion.text })),
+    criteria: goal.createdAt > projectForgetCut(db) ? goal.criteria.filter(criterion => !criterion.met).map(criterion => ({ id: criterion.id, text: criterion.text })) : [],
   };
   const reviewers = () => input.memberIds.filter(id => id !== card.assigneeBotId).map(id => ({ id, name: input.name(id) }));
   if (source.verb === "review") {
@@ -438,13 +438,13 @@ export function recordLeadWake(
     assignments.set(key, seen);
   }
   const repeated = [...assignments.values()].find((entry) => entry.count >= SAME_ASSIGNMENT_LIMIT && entry.before < SAME_ASSIGNMENT_LIMIT);
-  if (repeated) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(repeated.card, cut, 80)} was assigned ${SAME_ASSIGNMENT_LIMIT} times without finishing. ${RESUME_LINE}`) };
+  if (repeated) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(repeated.card, cut, 80)} was assigned ${SAME_ASSIGNMENT_LIMIT} times without finishing.`) };
   // a card that FAILED in this window (the activity log), not one edited later
   const failedNow = (id: string) => projectTableExists(db, "project_activity")
     ? Boolean(db.prepare("SELECT 1 FROM project_activity WHERE work_item_id=? AND kind='card_failed' AND at > ? LIMIT 1").get(id, input.since))
     : cards.some((card) => card.id === id && Number(card.updated_at) > input.since);
   const failing = cards.find((card) => Number(card.failures) >= SAME_CARD_FAILURES_LIMIT && failedNow(card.id));
-  if (failing) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(failing, cut, 80)} failed ${SAME_CARD_FAILURES_LIMIT} times. ${RESUME_LINE}`) };
+  if (failing) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${titled(failing, cut, 80)} failed ${SAME_CARD_FAILURES_LIMIT} times.`) };
   // A cycle is the SAME work handed back (SPEC-P 5.3 "the same
   // assignment"): B, holding what A gave it, gives that work back to A,
   // with an assign or with delegate_bot (an ask with a delegation key).
@@ -511,14 +511,14 @@ export function recordLeadWake(
     .find(({ hops: [first, back, again] }) => descends(back!.id, first!.id) && descends(again!.id, back!.id)
       && sameWork(workOf(first!), workOf(back!)) && sameWork(workOf(back!), workOf(again!)));
   const cycle = handedBack ?? bounced;
-  if (cycle) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${cut(name(cycle.a), 80)} and ${cut(name(cycle.b), 80)} keep handing the same work back to each other. ${RESUME_LINE}`) };
+  if (cycle) return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${cut(name(cycle.a), 80)} and ${cut(name(cycle.b), 80)} keep handing the same work back to each other.`) };
   // a replan is the lead cancelling open cards: caught in the window it happened in
   const replannedNow = !projectTableExists(db, "project_activity") || Boolean(db.prepare(`SELECT 1 FROM project_activity WHERE group_id=? AND at > ?
       AND actor NOT IN ('owner','server') AND kind='card_moved' AND json_extract(detail,'$.to')='cancelled' LIMIT 1`).get(goal.group_id, input.since));
-  if (Number(goal.replans) > REPLAN_LIMIT && replannedNow) return { progressed, noProgress, pause: "Paused: the lead wants to replan a third time. Look at the plan, then open the goal and press Resume." };
+  if (Number(goal.replans) > REPLAN_LIMIT && replannedNow) return { progressed, noProgress, pause: "Paused: the lead wants to replan a third time." };
   if (noProgress >= NO_PROGRESS_LIMIT) {
     const stalled = cards.filter((card) => card.state !== "done" && card.state !== "cancelled").slice(0, 3);
-    return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${NO_PROGRESS_LIMIT} team steps without progress${stalled.length ? ` on ${stalled.map((card) => titled(card, cut, 60)).join(", ")}` : ""}. ${RESUME_LINE}`) };
+    return { progressed, noProgress, pause: fitPauseLine((cut) => `Paused: ${NO_PROGRESS_LIMIT} team steps without progress${stalled.length ? ` on ${stalled.map((card) => titled(card, cut, 60)).join(", ")}` : ""}.`) };
   }
   return { progressed, noProgress };
 }

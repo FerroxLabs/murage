@@ -61,10 +61,43 @@ function hasTable(db: DatabaseSync): boolean {
 /** Starts (or restarts) the pass. Called by the migration inside its transaction whenever it skipped the full sweep. */
 export function beginIntegrityPass(db: DatabaseSync, now = Date.now()): void {
   ensureIntegrityPassTable(db);
+  // SR07 (DESIGN-MEMHOLD-1026 section 2): a held file stays held through the migration re-check. Replacing the row lifted the hold while the pass looked
+  // for the same row again; the owner's Set aside button is the re-check now (setAsideRequested).
+  if (heldRow(db)) return;
   // The floors are taken in the same transaction as the pass row: what a table holds at or below them was written before the pass proved anything,
   // whatever its created_at says (a clock can be wrong; a rowid cannot be backdated).
   db.prepare(`INSERT OR REPLACE INTO ${INTEGRITY_PASS_TABLE}(id,phase,cursor,done,total,started_at,finished_at,result,repaired,lessons_floor,feedback_floor,events_floor) VALUES(1,'output-index',NULL,0,?,?,NULL,NULL,0,?,?,?)`)
     .run(INTEGRITY_TOTAL, now, maxRowid(db, "memory_lessons"), maxRowid(db, "memory_feedback"), maxRowid(db, "memory_learning_events"));
+}
+
+function heldRow(db: DatabaseSync): boolean {
+  return Boolean(db.prepare(`SELECT 1 FROM ${INTEGRITY_PASS_TABLE} WHERE id=1 AND result LIKE 'held:%'`).get());
+}
+
+/** The owner pressed Set aside (DESIGN-MEMHOLD-1026 section 2): an unfinished row whose result is still held. No automatic path writes this state
+ * (beginIntegrityPass writes result NULL, a hold writes finished_at), so it means "the owner asked", and the hold stays on for the whole run. */
+export function setAsideRequested(row: IntegrityPassRow | null): boolean {
+  return row !== null && row.finishedAt === null && integrityHoldOf(row) !== null && !row.result!.endsWith(RECHECK);
+}
+/** SR07 r3 (q1026-skiprow DESIGN.md e): the cursor of a hold this build wrote, and the mark of a held row it checks once more (the hold kept). */
+export const RECHECKED = "checked-1026", RECHECK = ":recheck";
+const SET_ASIDE_HOLD = "held:INVALID_MEMORY_";
+export function canRequestSetAside(row: IntegrityPassRow | null): boolean {
+  return row !== null && row.finishedAt !== null && row.result?.startsWith(SET_ASIDE_HOLD) === true;
+}
+/** The owner's press: a finished pass held on a row check starts again from the first phase with its hold kept. False (nothing written) in any other state. */
+export function requestSetAside(db: DatabaseSync, now = Date.now()): boolean {
+  if (!hasTable(db)) return false;
+  return Number(db.prepare(`UPDATE ${INTEGRITY_PASS_TABLE} SET phase='output-index',cursor=NULL,done=0,started_at=?,finished_at=NULL
+    WHERE id=1 AND finished_at IS NOT NULL AND result GLOB ?`).run(now, SET_ASIDE_HOLD + "*").changes) === 1;
+}
+/** At open, before the migration: a press is never carried across a start. A run the owner asked for in an earlier process is the plain hold again. */
+export function settleSetAsideAtOpen(db: DatabaseSync, now = Date.now()): void {
+  if (!hasTable(db)) return;
+  db.prepare(`UPDATE ${INTEGRITY_PASS_TABLE} SET finished_at=? WHERE id=1 AND finished_at IS NULL AND result LIKE 'held:%'`).run(now);
+  // a hold on a kind the pass now moves, written by a build that could not move it (1.0.25, or a check stopped part way), is checked once more
+  db.prepare(`UPDATE ${INTEGRITY_PASS_TABLE} SET phase='output-index',cursor=NULL,done=0,started_at=?,finished_at=NULL,result=replace(result,?2,'')||?2
+    WHERE id=1 AND finished_at IS NOT NULL AND cursor IS NOT ?3 AND replace(result,?2,'') IN ('held:INVALID_MEMORY_ASSERTION','held:INVALID_MEMORY_RECORD_DETAILS','held:INVALID_MEMORY_REFERENCE')`).run(now, RECHECK, RECHECKED);
 }
 
 export function readIntegrityPass(db: DatabaseSync): IntegrityPassRow | null {
@@ -97,7 +130,7 @@ export function writeIntegrityPass(db: DatabaseSync, patch: Partial<Pick<Integri
 
 /** The hold code a finished pass left ("held:CODE"), or null. */
 export function integrityHoldOf(row: IntegrityPassRow | null): string | null {
-  return row?.result?.startsWith("held:") ? row.result.slice(5) : null;
+  return row?.result?.startsWith("held:") ? row.result.slice(5).replace(RECHECK, "") : null;
 }
 /** True while the pass has not finished (a held pass is finished). */
 export function integrityRunning(row: IntegrityPassRow | null): boolean { return row !== null && row.finishedAt === null; }

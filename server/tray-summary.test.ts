@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InboxItem } from "../shared/inbox.ts";
+import { FOLDER_TRUST_PROCESS_NAME } from "../shared/folder-trust.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { TRAY_ITEM_LIMIT, trayQuickAnswer, traySummary } from "./tray-summary.ts";
 
@@ -55,6 +56,7 @@ describe("traySummary", () => {
       { id: "m1", role: "bot", kind: "options", at: 1, card: card() },
       { id: "m2", role: "bot", kind: "options", at: 2, card: card({ requestId: "r2", taskAllowKey: "stop:message:x" }) },
       { id: "a1", role: "bot", kind: "activity", at: 2000, tool: { name: "Read", spoken: "reading a file" } },
+      { id: "a2", role: "bot", kind: "activity", at: 2100, tool: { name: FOLDER_TRUST_PROCESS_NAME, spoken: "using a tool" } },
     ] as Message[],
   };
   const summary = traySummary({ page: { decisions: 7, items: [1, 2, 3, 4, 5].map(item) }, bots, chiefId: "b-chief",
@@ -113,5 +115,24 @@ describe("traySummary", () => {
     it("the attention read can list up to the limit it asks for", () => {
       expect(traySummary({ page: { decisions: 9, items: Array.from({ length: 9 }, (_, n) => item(n)) }, bots, messagesFor: id => messages[id] ?? [], stopHit: () => false, itemLimit: 50 }).items).toHaveLength(9);
     });
+  });
+});
+
+// MAIN-RULING r195 (5): the pill's finished-job line names the bot and the job; the tray read supplies them for one thread.
+describe("r195 (5) the finished job's bot and title", () => {
+  const page = { decisions: 0, items: [], snoozedOwed: 0 } as never;
+  const bots = [
+    { id: "ada", name: "Ada", threadId: "ada-main", tasks: [{ threadId: "ada-t1", title: "Weekly report" }, { threadId: "ada-t2", title: "New task" }] },
+    { id: "gone", name: "Gone", threadId: "gone-main", hidden: true },
+  ] as unknown as BotRecord[];
+  const read = (finishedThread: string, previewContent = true) => traySummary({ page, bots, stopHit: () => false, finishedThread, previewContent }).finished;
+  it("names the bot and its task's title, a bot's own chat with no title, and nothing with previews off or for a hidden bot", () => {
+    expect(read("ada-t1")).toEqual({ threadId: "ada-t1", botId: "ada", botName: "Ada", title: "Weekly report" });
+    expect(read("ada-main")).toEqual({ threadId: "ada-main", botId: "ada", botName: "Ada", title: "" });
+    expect(read("ada-t2")?.title).toBe("");
+    expect(read("ada-t1", false)).toBeUndefined();
+    expect(read("gone-main")).toBeUndefined();
+    expect(read("nobody")).toBeUndefined();
+    expect(traySummary({ page, bots, stopHit: () => false }).finished).toBeUndefined();
   });
 });

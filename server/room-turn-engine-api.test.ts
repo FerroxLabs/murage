@@ -16,7 +16,6 @@ import { POWER_BLOCK_UNWRAP_SOURCE } from "./testing/power-block-test.ts";
 
 const FAKE_PI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-pi-cli.ts");
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
-const posixOnly = describe.skipIf(process.platform === "win32");
 let fixture: VerificationServer, headers: Record<string, string>, gate: string;
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -27,7 +26,7 @@ const groupState = async (id: string) => (await api("GET", "/api/bots?messages=0
 const lines = (thread: any[]) => thread.map((m) => `${m.from?.name ?? m.actorKind ?? m.role}: ${m.tool?.name ?? String(m.text ?? "").slice(0, 100)}`).join("\n");
 const idle = async (roomId: string) => { const state = await groupState(roomId); return Boolean(state) && !state.working && !state.busyBotId; };
 
-posixOnly("the turn engine: queue, durable sends, wakes, caps", () => {
+describe("the turn engine: queue, durable sends, wakes, caps", () => {
   beforeAll(async () => {
     chmodSync(FAKE_ACP, 0o755);
     fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
@@ -38,6 +37,21 @@ posixOnly("the turn engine: queue, durable sends, wakes, caps", () => {
       cfg.instances.lead={driver:'grokAgent',displayName:'Lead fixture',environment:{FAKE_ACP_MODE:'lead-delegate',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MCP_LIST:'all:ready'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       cfg.instances.looper={driver:'grokAgent',displayName:'Looping lead fixture',environment:{FAKE_ACP_MODE:'lead-loop',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_READY_METHOD:'_x.ai/mcp_initialized',FAKE_ACP_MCP_LIST:'all:ready'},config:{cli:${JSON.stringify(FAKE_ACP)},fullAuto:true}};
       fs.writeFileSync(file,JSON.stringify(cfg));
+      const relayHold=path.join(process.env.MURAGE_DATA_DIR,'room-relay-hold');
+      const {CliMountRelay}=await import(${JSON.stringify(new URL("./drivers/cli-mount-relay.ts", import.meta.url).href)});
+      const create=CliMountRelay.create.bind(CliMountRelay);
+      CliMountRelay.create=async (...args)=>{
+        const relay=await create(...args);
+        if (!args[0].roomMember || !fs.existsSync(relayHold)) return relay;
+        fs.renameSync(relayHold,relayHold+'.waiting');
+        await new Promise(resolve=>{
+          const watch=fs.watch(path.dirname(relayHold),()=>{
+            if (!fs.existsSync(relayHold+'.waiting')) { watch.close(); resolve(); }
+          });
+          if (!fs.existsSync(relayHold+'.waiting')) { watch.close(); resolve(); }
+        });
+        return relay;
+      };
     ` });
     gate = join(fixture.info.dataDir, "pi-session-gate");
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
@@ -182,6 +196,26 @@ posixOnly("the turn engine: queue, durable sends, wakes, caps", () => {
     await expect.poll(() => idle(desk.id), { timeout: 20000 }).toBe(true);
     await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === quinn.id).busy, { timeout: 20000 }).toBe(false);
     writeFileSync(gate, "");
+  }, 90000);
+
+  it("H115: a room takes the next message after Stop during Claude relay setup", async () => {
+    await hideEveryone();
+    const worker = await bot("Relay worker", "verification");
+    const desk = await room("Relay Stop room", [worker.id]);
+    const hold = join(fixture.info.dataDir, "room-relay-hold");
+    writeFileSync(hold, "");
+    try {
+      expect((await api("POST", `/api/groups/${desk.id}/messages`, { text: "Hold this turn in setup." })).status).toBe(202);
+      await expect.poll(() => existsSync(`${hold}.waiting`), { timeout: 15000 }).toBe(true);
+      expect((await api("POST", `/api/groups/${desk.id}/interrupt`, {})).status).toBe(200);
+      rmSync(`${hold}.waiting`);
+      const warning = async () => (await messages(desk.threadId)).some(m => /termination is unconfirmed/.test(m.tool?.name ?? ""));
+      await expect.poll(async () => await idle(desk.id) || await warning(), { timeout: 20000 }).toBe(true);
+      expect(await warning()).toBe(false);
+      expect(await idle(desk.id)).toBe(true);
+      expect((await api("POST", `/api/groups/${desk.id}/messages`, { text: "Reply to this next message." })).status).toBe(202);
+      await expect.poll(async () => (await messages(desk.threadId)).some(m => m.from?.botId === worker.id && m.kind === "text" && m.text), { timeout: 20000 }).toBe(true);
+    } finally { rmSync(hold, { force: true }); rmSync(`${hold}.waiting`, { force: true }); }
   }, 90000);
 
   it("who a bot can message is set on the desktop, validated, and shown on the bot", async () => {

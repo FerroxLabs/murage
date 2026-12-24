@@ -142,6 +142,14 @@ function fakeBridge(startResult: unknown = { ok: true, id: "s1" }) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 describe("the session", () => {
+  it("uses the neutral ending for an unconfirmed sign-in", async () => {
+    const f = fakeBridge(), onState = vi.fn();
+    startEngineLoginSession({ bridge: f.bridge, request: { homeId: "h-1", engine: "codex" }, write: () => {}, onState });
+    await tick();
+    f.closed({ id: "s1", reason: "ended" });
+    expect(onState).toHaveBeenLastCalledWith({ phase: "closed", reason: "ended", message: "The sign-in ended." });
+  });
+
   it("an off-list link is refused in the renderer: the bridge is never asked to open it", async () => {
     const f = fakeBridge(); const states: unknown[] = [];
     const session = startEngineLoginSession({ bridge: f.bridge, request: { homeId: "h-1", engine: "codex" }, write: () => {}, onState: (s) => states.push(s) });

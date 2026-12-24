@@ -3,7 +3,7 @@
 // Real HTTP route in a control-murage-owned isolated profile; fake CLI only.
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
-import {existsSync,readFileSync,writeFileSync,mkdirSync,mkdtempSync,symlinkSync,unlinkSync,renameSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,mkdirSync,mkdtempSync,realpathSync,symlinkSync,unlinkSync,renameSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {gzipSync} from 'node:zlib';
@@ -55,8 +55,10 @@ if(command.kind==='service'){
  const answers=id=>existsSync(join(fixture.info.dataDir,'native.ndjson'))?readFileSync(join(fixture.info.dataDir,'native.ndjson'),'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(row=>row.id===id&&row.type==='answer'):[];
  const digest=path=>createHash('sha256').update(readFileSync(join(path,'sentinel.txt'))).digest('hex');
  const work=join(fixture.info.dataDir,'a4-work');mkdirSync(work);
+ const deliveries=join(fixture.info.dataDir,'service-deliveries.ndjson');
+ const deliveryCount=()=>existsSync(deliveries)?readFileSync(deliveries,'utf8').trim().split('\n').filter(Boolean).length:0;
  async function scenario(id,{restart=false,twice=false,service=false,display=false}={}){
-  const deliveriesBefore=existsSync(join(fixture.info.dataDir,'service-deliveries.ndjson'))?readFileSync(join(fixture.info.dataDir,'service-deliveries.ndjson'),'utf8').trim().split('\n').filter(Boolean).length:0;
+  const deliveriesBefore=deliveryCount();
   // MAIN RULING 2026-11-14 narrow-wipe (Sean 11-13 WIPE-NARROW): card renewal binds recursive deletes through symlinks to registered temporary project roots.
   const referents=projectReferents(fixture.info.dataDir,id);
   for(const [index,root] of referents.entries())await client.bot(`${id}-root-${index}`,{id:'verification',model:'sonnet'},root,'unlimited');
@@ -68,11 +70,13 @@ if(command.kind==='service'){
   const original=(await cards(bot)).find(row=>!row.card?.answered);assert.ok(original);
   const captured=await command({kind:'capture',threadId:bot.threadId,refKey:id});
   unlinkSync(target);symlinkSync(referents[1],target);
+  const newTarget=realpathSync(referents[1]);
   const bytes=JSON.stringify({requestId:original.card.requestId,behavior:'allow'}),first=await post(bot,bytes);
+  const delivered=service?deliveryCount()-deliveriesBefore:answers(id).length;
   const replacement=(await cards(bot)).find(row=>!row.card?.answered);assert.ok(replacement);assert.notEqual(replacement.id,original.id,'fixture must actually refresh evidence before replay');
   if(restart)await command({kind:'clear',threadId:bot.threadId});
   const replay=await post(bot,bytes),afterReplay={cards:await cards(bot),answers:answers(id),open:(await command({kind:'inspect',threadId:bot.threadId})).open,lookups:(await command({kind:'inspect',threadId:bot.threadId})).lookups};
-  if(afterReplay.open.length===0)return {id,service,restart,twice,original,replacement,captured,first,replay,afterReplay,referentsUnchanged:JSON.stringify(frozen)===JSON.stringify(referents.map(digest)),serviceDeliveries:existsSync(join(fixture.info.dataDir,'service-deliveries.ndjson'))?readFileSync(join(fixture.info.dataDir,'service-deliveries.ndjson'),'utf8').trim().split('\n').filter(Boolean).length:0};
+  if(afterReplay.open.length===0)return {id,service,restart,twice,original,replacement,captured,first,replay,afterReplay,referentsUnchanged:JSON.stringify(frozen)===JSON.stringify(referents.map(digest)),serviceDeliveries:deliveryCount()};
   const staleDeny=await post(bot,JSON.stringify({requestId:original.card.requestId,behavior:'deny'}));
   const afterDeny={cards:await cards(bot),answers:answers(id)};
   if(afterDeny.cards.filter(row=>!row.card?.answered).length===0)return {id,service,restart,twice,original,replacement,captured,first,replay,afterReplay,staleDeny,afterDeny,referentsUnchanged:JSON.stringify(frozen)===JSON.stringify(referents.map(digest))};
@@ -87,8 +91,8 @@ if(command.kind==='service'){
   const final=service?undefined:await wait(bot),allCards=await cards(bot),messages=await control(['messages','--bot',bot.id,'--limit','30']);
   const decisionLogPath=join(fixture.info.dataDir,'decisions.ndjson'),decisionLog=existsSync(decisionLogPath)?readFileSync(decisionLogPath,'utf8').trim().split('\n').filter(Boolean).map(JSON.parse).filter(row=>row.threadId===bot.threadId):[];
   const refreshedCardPushEvents=client.events.filter(event=>JSON.stringify(event).includes(replacement.id));
-  const serviceDeliveries=(existsSync(join(fixture.info.dataDir,'service-deliveries.ndjson'))?readFileSync(join(fixture.info.dataDir,'service-deliveries.ndjson'),'utf8').trim().split('\n').filter(Boolean).length:0)-deliveriesBefore;
-  return {id,service,restart,twice,original,replacement,captured,first,replay,afterReplay,staleDeny,afterDeny,staleRef,mirror,hybrid,current,third,secondPost,secondReplay,firstReplayAgain,freshPost,final,allCards,messages,answers:answers(id),decisionLog,refreshedCardPushEvents,serviceDeliveries,referentsUnchanged:JSON.stringify(frozen)===JSON.stringify(referents.map(digest))};
+  const serviceDeliveries=deliveryCount()-deliveriesBefore;
+  return {id,service,restart,twice,original,replacement,newTarget,delivered,captured,first,replay,afterReplay,staleDeny,afterDeny,staleRef,mirror,hybrid,current,third,secondPost,secondReplay,firstReplayAgain,freshPost,final,allCards,messages,answers:answers(id),decisionLog,refreshedCardPushEvents,serviceDeliveries,referentsUnchanged:JSON.stringify(frozen)===JSON.stringify(referents.map(digest))};
  }
  if(process.env.A4_KEY_CASE!=='service'){
   evidence.rows.normal=await scenario('KEY-normal');

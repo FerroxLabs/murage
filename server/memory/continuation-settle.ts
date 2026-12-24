@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: warm-keep owns continuation preparation; revoke-marker/revoke-budget
 // own marking and write admission. This consumer never invents a shown verdict.
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { sessionLookup } from './deny-read.ts';
 import type { LineageReader, LineageVerdict, SessionKey } from './lineage-types.ts';
 import { readsSettledView } from './lineage-types.ts';
@@ -25,14 +25,12 @@ export function forgoContinuationSettle(allowance: LineageAllowance): void { att
  * Missing lineage/certificates, oversized readiness checks, orphaned jobs, folds
  * and exhausted budgets stay closed.
  */
-export function continuationSessionVerdict(db: DatabaseSync, key: SessionKey, reader: LineageReader, allowance: LineageAllowance): LineageVerdict {
+export function continuationSessionVerdict(db: DatabaseSync, key: SessionKey, reader: LineageReader, allowance: LineageAllowance, roomOnly?: () => boolean): LineageVerdict {
   // The owner's own turn (LineageReader.settled), MAIN-RULING 2026-11-27T02:36:43Z REMOVAL: one read of the last settled view, the durable
   // deny rows; no revoke work and no window on the owner's turn (the runner ends walks in the background).
-  return readsSettledView(reader) ? sessionLookup(db, key, reader) : boundedSessionVerdict(db, key, reader, allowance);
-}
-function boundedSessionVerdict(db: DatabaseSync, key: SessionKey, reader: LineageReader, allowance: LineageAllowance): LineageVerdict {
-  let verdict = sessionLookup(db, key, reader);
-  if (verdict.state !== 'checking' || (verdict.reason !== 'pending' && verdict.reason !== 'thread-not-ready')
+  const read = () => sessionLookup(db, key, reader, roomOnly);
+  let verdict = read();
+  if (readsSettledView(reader) || verdict.state !== 'checking' || (verdict.reason !== 'pending' && verdict.reason !== 'thread-not-ready')
     || (allowance.scope !== 'turn' && allowance.scope !== 'room')
     || attempted.has(allowance) || db.isTransaction || allowance.spentOut()) return verdict;
   attempted.add(allowance);
@@ -43,7 +41,7 @@ function boundedSessionVerdict(db: DatabaseSync, key: SessionKey, reader: Lineag
     if (verdict.reason === 'thread-not-ready') {
       finishThreadReadiness(file, key.threadId, allowance, deadline);
       if (performance.now() >= deadline || allowance.spentOut()) return verdict;
-      verdict = sessionLookup(db, key, reader);
+      verdict = read();
       if (verdict.state !== 'checking' || verdict.reason !== 'pending') return verdict;
     }
     const session = file.prepare('SELECT first_lsn,last_lsn FROM memory_session_lineage WHERE thread_id=? AND driver_instance=? AND native_session=?')
@@ -60,7 +58,7 @@ function boundedSessionVerdict(db: DatabaseSync, key: SessionKey, reader: Lineag
       .all(key.threadId, Number(session.last_lsn), CONTINUATION_SETTLE.jobs + 1);
     allowance.spendRows(key.threadId, candidates.length);
     if (candidates.length > CONTINUATION_SETTLE.jobs) return verdict;
-    const ids = [...new Set(candidates.filter(row => !(reader.audience === null && Number(row.audience_only)))
+    const ids = [...new Set(candidates.filter(row => !((reader.audience === null || roomOnly) && Number(row.audience_only)))
       .filter(row => row.started_lsn === null || row.state === 'seeding'
         || Number(row.since_lsn) > Number(row.started_lsn) || Number(session.first_lsn) < Number(row.started_lsn))
       .map(row => Number(row.revoke_id)))];
@@ -84,7 +82,7 @@ function boundedSessionVerdict(db: DatabaseSync, key: SessionKey, reader: Lineag
         throw error;
       }
       if (performance.now() >= deadline || allowance.spentOut()) return verdict;
-      verdict = sessionLookup(db, key, reader);
+      verdict = read();
       if (verdict.state !== 'checking' || verdict.reason !== 'pending') return verdict;
       if (!progress) return verdict;
       // A completed/narrowed job may leave another overlapping window. Rotate

@@ -7,6 +7,7 @@ import { api, useStore, type Bot, type ConfigStatus } from "@/state/store";
 import { imageAttachmentFromFile } from "@/lib/composer-image-upload";
 import { AVATAR_COPY, avatarGeneratorPlan, type AvatarGeneratorPlan } from "@/lib/avatar-generation";
 import { cn } from "@/lib/cn";
+import { languageCode, t } from "@/lib/i18n";
 import { AVATAR_IMAGE_TYPE_ERROR, FILE_DROP_ZONE_ATTRIBUTE, avatarDropHandlers } from "@/lib/file-drop-zone";
 import {
   PICKABLE_STATES,
@@ -28,9 +29,10 @@ import {
 import { EmberAvatar } from "./Avatar";
 import { ViewableBotAvatar } from "./BotAvatarViewer";
 import { MASCOT_BODY_IDS, MASCOT_BODY_NAMES, botMascotBody } from "../../shared/mascot-bodies";
+import { MASCOT_PROP_IDS, MASCOT_PROP_NAMES, botMascotProp } from "../../shared/mascot-props";
 
 type AvatarPatch = Partial<
-  Pick<Bot, "avatarCrop" | "avatarUrl" | "avatarZoom" | "avatarFocusX" | "avatarFocusY" | "color" | "mascotExpression" | "mascotBody">
+  Pick<Bot, "avatarCrop" | "avatarUrl" | "avatarZoom" | "avatarFocusX" | "avatarFocusY" | "color" | "mascotExpression" | "mascotBody" | "mascotProp">
 >;
 
 /** A new picture starts unzoomed and centred. */
@@ -65,6 +67,9 @@ export function BotProfileAvatarCard({
   const [error, setError] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const crop = bot.avatarCrop ?? "mascot";
+  const english = languageCode() === "en";
+  const propTitle = t("settings.appearance.prop.title");
+  const none = t("settings.appearance.prop.none");
   const showsMascot = crop === "mascot" || !bot.avatarUrl;
   const cropRef = useRef(crop);
   cropRef.current = crop;
@@ -170,7 +175,7 @@ export function BotProfileAvatarCard({
       <div className="flex items-center justify-between border-b border-hairline/40 px-3 py-2.5">
         <span className="rounded-lg bg-control px-3 py-1.5 text-[14px] font-medium text-ink">Avatar</span>
         <button
-          onClick={() => onPatch({ avatarCrop: "mascot", color: "orange", mascotExpression: null, mascotBody: "ember" })}
+          onClick={() => onPatch({ avatarCrop: "mascot", color: "orange", mascotExpression: null, mascotBody: "ember", mascotProp: null })}
           className="rounded-md px-2 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink"
         >
           Reset mascot
@@ -347,6 +352,32 @@ export function BotProfileAvatarCard({
                   <EmberAvatar color={bot.color} body={body} state="idle" size={30} animated={false} trackPointer={false} />
                 </button>
               ))}
+            </div>
+
+            {/* H63: one prop per bot, so bots in a team are easy to tell apart. None first, and the default. */}
+            <div className="mb-2 mt-4 text-[12px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
+              {propTitle}
+            </div>
+            <div role="group" aria-label={english ? "Mascot prop" : propTitle} className="grid grid-cols-7 gap-1.5">
+              {[null, ...MASCOT_PROP_IDS].map((prop) => {
+                const label = t(`settings.appearance.prop.${prop ?? "clear"}`);
+                return (
+                  <button
+                    key={prop ?? "none"}
+                    type="button"
+                    aria-pressed={botMascotProp(bot.mascotProp) === prop}
+                    onClick={() => onPatch({ mascotProp: prop })}
+                    className={cn(
+                      "flex aspect-square items-center justify-center rounded-lg bg-inset text-[12px] text-ink-secondary transition-colors hover:bg-control focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                      botMascotProp(bot.mascotProp) === prop && "ring-2 ring-accent-border",
+                    )}
+                    title={prop ? (english ? MASCOT_PROP_NAMES[prop] : label) : none}
+                    aria-label={label}
+                  >
+                    {prop ? <EmberAvatar color={bot.color} body={bot.mascotBody} prop={prop} state="idle" size={30} animated={false} trackPointer={false} /> : none}
+                  </button>
+                );
+              })}
             </div>
           </>
         )}

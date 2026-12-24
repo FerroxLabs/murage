@@ -69,7 +69,7 @@ export function useEmailStatus(refresh = false): EmailStatusState {
 export function emailSectionOffered(status: EmailStatusState): boolean { return status.kind === "on" || status.kind === "checking"; }
 
 export const OWNER_ROUTE: Record<EmailOwnerAction, string> = {
-  setup: "setup", retry: "retry", pause: "pause", resume: "resume", remove: "remove", keep: "keep", reconnect: "reconnect", policy: "policy",
+  setup: "setup", retry: "retry", pause: "pause", resume: "resume", remove: "remove", keep: "keep", reconnect: "reconnect", policy: "policy", daily_cap: "daily-cap",
   trust_add: "trusted-add", trust_remove: "trusted-remove", block_add: "blocked-add", block_remove: "blocked-remove",
 };
 
@@ -90,6 +90,17 @@ export async function emailOwnerPost(path: string, threadId: string, action: Ema
 
 export async function readBotEmail(botId: string, call: Api = api): Promise<EmailBotView | null> {
   try { return await call(`/api/email/bots/${encodeURIComponent(botId)}`) as EmailBotView; } catch { return null; }
+}
+
+export type BotMailbox = { inboxId: string; address: string; hasPassword: boolean; read: boolean; state: string };
+/** H41: the bot's own-mailbox settings, with Flux on or off. Null: none connected. */
+export async function readBotMailbox(botId: string, call: Api = api): Promise<BotMailbox | null> {
+  return ((await call(`/api/email/bots/${encodeURIComponent(botId)}/mailbox`)) as { mailbox: BotMailbox | null }).mailbox;
+}
+/** connect | password | read | disconnect (desktop only); the server checks both servers before it saves anything. */
+export async function changeBotMailbox(botId: string, action: "connect" | "password" | "read" | "disconnect", body: Record<string, unknown>, call: Api = api): Promise<BotMailbox | null> {
+  const answer = await call(`/api/email/bots/${encodeURIComponent(botId)}/mailbox/${action}`, { method: "POST", body: JSON.stringify(body) }) as { mailbox?: BotMailbox };
+  return answer.mailbox ?? null;
 }
 
 /** Account on/off (desktop only). Off is sent only with the owner's confirm of the 2.0 line. */

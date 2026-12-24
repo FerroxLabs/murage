@@ -72,8 +72,14 @@ it('G-NL scheduled routine origin retains No limits without a second origin fiel
   expect(autoVerdict({...unlimited,permissionExplicit:true},'Bash','rm -rf ~',{...context,commandText:'rm -rf ~'}).approve).toBeNull();
 });
 
-it.each(['routine','webhook'] as const)('G-NL legacy Full access without No limits keeps its lower trigger policy: %s',origin=>{
+it.each(['webhook','unattended'] as const)('G-NL legacy Full access without No limits keeps its lower trigger policy: %s',origin=>{
   restore=installPermissionInheritance(()=>false);
   const legacy={autoApprove:true,fullAccess:true,permissionRev:0};
   expect(permissionsForNoLimitsOrigin(origin,legacy)).toMatchObject({autoApprove:false,fullAccess:false,noLimits:false});
+});
+// c28 (Sean 11-12): the routine row moved out of the lower policy; the owner's own scheduled routine keeps the level picked.
+it('G-NL legacy Full access keeps Full access on the owner\'s own scheduled routine',()=>{
+  restore=installPermissionInheritance(()=>false);
+  const legacy={autoApprove:true,fullAccess:true,permissionRev:0};
+  expect(permissionsForNoLimitsOrigin('routine',legacy)).toMatchObject({autoApprove:true,fullAccess:true});
 });

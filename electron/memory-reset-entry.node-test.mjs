@@ -5,7 +5,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { MEMORY_RESET_ENTRY, MEMORY_RESET_FLAG, MEMORY_RESET_USAGE_EXIT, isMemoryResetLaunch, memoryResetArguments, memoryResetEntry, runMemoryReset } from "./memory-reset-entry.mjs";
+
+// On Windows the launch keeps exactly the hide preload (withHideInherit); nothing of the ambient NODE_OPTIONS survives on any platform.
+const HIDE_ONLY = process.platform === "win32" ? { NODE_OPTIONS: `--require=${JSON.stringify(fileURLToPath(new URL("../shared/win-hide-child-process.cjs", import.meta.url)))}` } : {};
 
 const exe = "/Applications/App.app/Contents/MacOS/App";
 
@@ -42,7 +46,7 @@ test("the flag runs the bundled command as Node with this executable, and its ex
   assert.deepEqual(calls[0].args, ["/res/server/x.js", "--data-dir", "/home/owner/.data"]);
   assert.equal(calls[0].options.env.ELECTRON_RUN_AS_NODE, "1");
   assert.equal(calls[0].options.env.HOME, "/home/owner");
-  assert.equal("NODE_OPTIONS" in calls[0].options.env, false);
+  assert.equal(calls[0].options.env.NODE_OPTIONS, HIDE_ONLY.NODE_OPTIONS);
   assert.equal(calls[0].options.stdio, "inherit");
 });
 

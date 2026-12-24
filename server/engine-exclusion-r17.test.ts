@@ -22,7 +22,7 @@ import { planEngineHistory, removeEngineHistoryFiles, runEngineHistoryJob } from
 import { clearEdits, hasContentSteps, homeKey, isCleared, JSONL_FORMAT, type Step } from "./engine-plan-core.ts";
 import { qwenProjectKey } from "./engine-history-deletion.ts";
 import { useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
-import { asExclusive, buildFixture, canaryHits, treeDigest, type Fixture } from "./testing/engine-history-fixtures.ts";
+import { asExclusive, buildFixture, canaryHits, treeDigest, type Fixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-r17-")));
@@ -43,7 +43,7 @@ const C = (engine: string) => `canary-${engine}-5521`;
 const B = (engine: string) => `bystander-${engine}-9917`;
 const run = (fx: Fixture, planned = planEngineHistory(job(fx))) => executeEnginePlans(structuredClone(planned.plans!));
 const rewriteSteps = (plans: Record<string, { steps: Step[] }>) => Object.values(plans).flatMap((plan) => plan.steps).filter((step): step is Extract<Step, { k: "rewrite" }> => step.k === "rewrite");
-const claudeProject = (fx: Fixture) => join(fx.homes[0]!.home, "projects", fx.folders[0]!.replace(/[^a-zA-Z0-9]/g, "-"));
+const claudeProject = (fx: Fixture) => join(fx.homes[0]!.home, "projects", claudeProjectName(fx.folders[0]!));
 
 // ── 1: the writer is kept off the file while it is compared, written, synced and verified ─────────────────────────────
 
@@ -632,12 +632,12 @@ describe("the owner is told on the first attempt that an engine has its files op
     const db = new DatabaseSync(join(data, "messages.db"));
     openDatabases.push(db);
     const seen: Array<{ texts: string[]; rev: number }> = [];
-    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, retryDelaysMs: [], owedGraceMs: 0, onOwed: (notices, rev) => seen.push({ texts: notices.map((item) => item.text), rev }) });
+    const deletions = new ConversationDeletions({ dataDir: data, database: () => db, owedGraceMs: 0, onOwed: (notices, rev) => seen.push({ texts: notices.map((item) => item.text), rev }) });
     engineHistoryTestHooks.createWorker = () => new ScriptedWorker((message, worker) => worker.emit("message", { type: "result", result: runEngineHistoryJob(message) })) as unknown as Worker;
     const release = fake.keepLock(log);
     const first = await runConversationDeletion(deletions, { threadIds: ["2e9018ee-1f45-46be-8ed1-7a02fc022807"], engineHomes: fx.homes }, () => true);
     expect(first.report.failed).toContain(fx.homes[0]!.home); // the engine holds the log's lock: the home is open
-    const line = "Fuigo is open. Murage finishes removing this conversation from it by itself once Fuigo is closed. Nothing is needed from you.";
+    const line = "Fuigo is open, so Murage could not finish removing this conversation yet. A folder in use is cleared at the next start, or press Try again now once it is closed.";
     expect(deletions.notices().map((item) => [item.text, item.tryAgain])).toEqual([[line, true]]);
     expect(seen.at(-1)!.texts).toEqual([line]);
     expect(deletions.pending()[0]!.owed?.items.map((item) => [item.engine, item.code, item.named])).toEqual(fx.homes.map(() => ["fuigo", "engine-open", true]));

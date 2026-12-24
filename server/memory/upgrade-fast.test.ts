@@ -9,7 +9,7 @@ import { ioMeterBytes } from "../io-meter.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, expect, it, onTestFinished } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { ancestryUnrepaired, backgroundUpgradeRunning, closeDatabase, database, finishBackgroundUpgradeWorkNow, memoryIntegrityStatus, pendingBackgroundUpgradeWork, startBackgroundUpgrade } from "../database.ts";
 import { MEMORY_SCHEMA_VERSION, outputIndexDiffers, validateMemorySchema, migrateMemorySchema, downgradeMemorySchema } from "./schema.ts";
@@ -24,10 +24,21 @@ import { indexOpenCardsChunk } from "../transcript-backfill.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { settleTestHandles } from "../test-handle-registry.ts";
 import { ioBudget } from "../io-budget.ts";
+import { memoryGate } from "./memory-gate.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 
 const FILE = () => join(DATA_DIR, "messages.db");
 const SHAPE = { threads: 30, perThread: 40, payloadBytes: 200, receiptsPerThread: 3, setThreads: 3, repliesPerSetThread: 10 };
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
+
+// MAIN-RULING 2026-11-25T15:37Z: a validation failure sets memory aside while the rest of the app opens.
+function expectMemorySetAside(cause: RegExp) {
+  const error = vi.spyOn(console, "error");
+  try {
+    expect(memoryGate(database(), "capture")).toBe(`held:${MEMORY_OPEN_HOLD}`);
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(cause));
+  } finally { error.mockRestore(); }
+}
 /** A v6 file in the data directory, with `edit` applied to it on a plain connection (the way a 1.0.1 history could have been left). */
 function v6(edit: (db: DatabaseSync) => void = () => {}) {
   const built = buildSyntheticV6(FILE(), SHAPE);
@@ -188,16 +199,16 @@ it("the second launch after the upgrade reads no row of a shaped column again: t
   const raw = new DatabaseSync(FILE());
   raw.exec("PRAGMA foreign_keys=OFF; UPDATE memory_disclosures SET record_versions='{}' WHERE rowid=1");
   raw.close();
-  expect(() => database()).not.toThrow(); // incremental: not read
+  expect(memoryGate(database(), "capture")).toBe("ok"); // incremental: not read
   await settleTestHandles(DATA_DIR);
   const stripped = new DatabaseSync(FILE());
   stripped.exec("DELETE FROM memory_scope_bindings WHERE id='memory-shape-check'");
   stripped.close();
-  expect(() => database()).toThrow(/INVALID_MEMORY_JSON_SHAPE|MEMORY_SCHEMA_UNSUPPORTED/); // no mark: read in full
+  expectMemorySetAside(/INVALID_MEMORY_JSON_SHAPE|MEMORY_SCHEMA_UNSUPPORTED/); // no mark: read in full
 });
 
 it("an upgrade from before v6 still proves every row before it commits (the steps transform data there)", () => {
-  // a v5 file with an orphaned reference is refused outright, as before this lane
+  // An orphaned reference still fails the full v5 validation before the migration can commit.
   const raw = new DatabaseSync(FILE());
   raw.exec("PRAGMA journal_mode=WAL");
   migrateMemorySchema(raw, "active");
@@ -206,7 +217,7 @@ it("an upgrade from before v6 still proves every row before it commits (the step
   raw.prepare("INSERT INTO memory_scopes VALUES('s','workspace',?,'[]',0)").run(installation);
   raw.exec("PRAGMA foreign_keys=OFF; INSERT INTO memory_scope_bindings VALUES('orphan','no-such-scope','system','x',0,'granted','{}')");
   raw.close();
-  expect(() => database()).toThrow(/INVALID_MEMORY_REFERENCE/);
+  expectMemorySetAside(/INVALID_MEMORY_REFERENCE/);
 });
 
 it("a full validation (the one restore, merge and downgrade call) still reads every row and finds the same defect", () => {

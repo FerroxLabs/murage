@@ -59,6 +59,7 @@ Omitted scopes are `none`. Job scopes below replace the workflow map.
 | fuigo-intel-qualification.yml | contents: read | none |
 | fuigo-linux-package-qualification.yml | contents: read | none |
 | gepa-intel-qualification.yml | contents: read | none |
+| mac-full.yml | contents: read | none |
 | mac-notification-authorization-preflight.yml | contents: read | none |
 | memory-timing-nightly.yml | contents: read | none |
 | native-addon-msvc.yml | contents: read | none |

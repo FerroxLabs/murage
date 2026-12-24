@@ -5,12 +5,12 @@
 // HEADLESS ONLY: a throwaway temp HOME and a probed port, clear of 8799.
 import { spawn, type ChildProcess } from "node:child_process";
 import { get } from "node:http";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { AFTER_LISTEN_BUSY_ATTEMPTS, runAfterListen } from "./after-listen.ts";
+import { AFTER_LISTEN_BUSY_ATTEMPTS, bootSettled, runAfterListen, trackBootJob } from "./after-listen.ts";
 import { DatabaseBusyError } from "./database.ts";
 import { ioBudget } from "./io-budget.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -19,6 +19,29 @@ import { childEnv } from "./testing/murage-env.mjs";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe("bootSettled", () => {
+  it("lets a stopped caller go at once while the start's own work still runs, and keeps everyone else waiting", async () => {
+    let finish!: () => void;
+    void trackBootJob(new Promise<void>(resolve => { finish = resolve; }));
+    const stop = new AbortController(), left: string[] = [];
+    const stopped = bootSettled(60_000, stop.signal).then(() => left.push("stopped"));
+    void bootSettled(60_000).then(() => left.push("waiting"));
+    await sleep(20);
+    expect(left).toEqual([]);
+    stop.abort();
+    await Promise.race([stopped, sleep(1_000)]);
+    expect(left).toEqual(["stopped"]);
+    await Promise.race([bootSettled(60_000, stop.signal).then(() => left.push("already stopped")), sleep(1_000)]);
+    expect(left).toEqual(["stopped", "already stopped"]);
+    finish();
+  });
+  // The memory worker's maintenance pass is the caller that is stopped: turning memory off waits for it (memory-off-boot-1026-api.test.ts).
+  it("the memory worker's maintenance pass hands over its stop signal and ends there", () => {
+    const pass = readFileSync(join(SERVER_DIR, "index.ts"), "utf8").split("onMaintenance: async (startup, signal) => {")[1]!.split("continuityEligible:")[0]!;
+    expect(pass).toMatch(/await bootSettled\(undefined, signal\);\s+if \(signal\?\.aborted\) return;/);
+  });
+});
 
 describe("runAfterListen", () => {
   it("waits for the first answer, then runs one step per turn and carries on past a failure", async () => {

@@ -74,7 +74,7 @@ export function createResolveRoute(host: RouteHost) {
       adapterKind: instance.driverKind, binaryIdentity: path && pre?.ok ? await cachedBinaryIdentity(path) : null, managedConfigIdentity: pre?.identity ?? null,
     });
     const adapter = instance.adapter;
-    const base = { fingerprint, engine: instance.displayName ?? instance.driverKind, kind: (engine ? "cli" : "http") as "cli" | "http", model, providerRoute };
+    const base = { fingerprint, engine: instance.displayName ?? instance.driverKind, driverKind: instance.driverKind, kind: (engine ? "cli" : "http") as "cli" | "http", model, providerRoute };
     if (!adapter.capabilities.textOnlyTurn || !adapter.textOnlyTurn) return { ...base, unsupported: { reason: "no-text-only-turn" } };
     if (pre && !pre.ok) return { ...base, unsupported: { reason: pre.verdict.reason, detail: pre.verdict.detail } };
     return { ...base, probeRequired: Boolean(engine), textOnlyTurn: (input) => {

@@ -92,7 +92,7 @@ for (const group of [false, true]) for (const source of ["engine", "speech"]) it
   await flush();
   expect(currentCall()).toBeNull();
   expect(callBudgetEnded()).toBe(target.id);
-  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: group ? "interruptGroup" : "interrupt" }));
+  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: group ? "interruptGroup" : "interrupt", threadId: "t" }));
   expect(h.close).toHaveBeenCalled();
   if (!group) expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/fixture-session/end"))).toHaveLength(1);
   expect(h.start).toHaveBeenCalledTimes(startsBeforeBudget);
@@ -214,4 +214,80 @@ it.each(["fetch", "playback"])("native budget closing survives unmount and stops
   } finally {
     real.stop(); stop.mockReset(); output.mockReset(); play.mockRestore(); teardown.mockRestore();
   }
+});
+
+it("ends a direct call with a connection error on unknown stream admission", async () => {
+  h.streamBudget = false;
+  const bot: any = { id: "fixture-bot", name: "Bot", threadId: "t", messages: [], tasks: [], busy: false };
+  startCall(bot.id);
+  render = () => CallView({ bot, collapsed: true });
+  await flush();
+  const starts = h.start.mock.calls.length;
+  h.micEnd({ code: 1, reason: "call_admission_unknown" });
+  expect(currentCall()).toBeNull();
+  expect(callBudgetEnded()).toBeNull();
+  expect(h.close).toHaveBeenCalled();
+  expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "interrupt" }));
+  expect(h.dispatch).toHaveBeenCalledWith({ type: "error", message: "Flux is temporarily unavailable" });
+  await flush();
+  expect(h.start).toHaveBeenCalledTimes(starts);
+  expect(h.speak).not.toHaveBeenCalled();
+});
+
+for (const own of [false, true]) it(`a group call ${own ? "waits while its own thread works" : "listens while only another thread of the room works"}`, async () => {
+  const bot: any = { id: "b", name: "Bot", threadId: "b1", messages: [], tasks: [], busy: true };
+  const room: any = { id: "g", name: "Room", threadId: "t", messages: [], members: ["b"], working: true, busyBotId: null,
+    workingThreads: { [own ? "t" : "elsewhere"]: { botId: null, startedAt: null } } };
+  h.state.bots = [bot]; h.state.groups = [room];
+  startCall(room.id);
+  render = () => GroupCallView({ group: room, members: [bot], collapsed: true });
+  const starts = h.start.mock.calls.length;
+  await flush();
+  await vi.advanceTimersByTimeAsync(2000);
+  await flush();
+  expect(h.start.mock.calls.length > starts).toBe(!own);
+});
+
+// q1026-auditui (MAIN r280 item 4): a voice hand-off runs in the chat the call was started in. With another chat open, "cancel" must reach
+// the member at work in the call's chat, and nobody else: `busyBotId` and `messages` are the open chat's.
+const CANCEL_ROWS: [string, Record<string, unknown>, unknown[]][] = [
+  ["the worker, while the other chat is idle", { threadId: "b", busyBotId: null, workingThreads: { a: { botId: "moss", startedAt: 1 } } }, [{ type: "interruptGroup", groupId: "g", threadId: "a" }]],
+  ["the worker, while another bot speaks in the other chat", { threadId: "b", busyBotId: "wren", workingThreads: { a: { botId: "moss", startedAt: 1 }, b: { botId: "wren", startedAt: 1 } } }, [{ type: "interruptGroup", groupId: "g", threadId: "a" }]],
+  ["nobody, while another bot speaks in the call's chat and the member speaks in the other", { threadId: "b", busyBotId: "moss", workingThreads: { a: { botId: "wren", startedAt: 1 }, b: { botId: "moss", startedAt: 1 } } }, []],
+  ["the worker, with the call's own chat open", { threadId: "a", busyBotId: "moss", workingThreads: { a: { botId: "moss", startedAt: 1 } } }, [{ type: "interruptGroup", groupId: "g", threadId: "a" }]],
+];
+it.each(CANCEL_ROWS)("a voice cancel stops %s", async (_name, live, stops) => {
+  const moss: any = { id: "moss", name: "Moss", threadId: "tm", messages: [], tasks: [], busy: false }, wren: any = { ...moss, id: "wren", name: "Wren", threadId: "tw" };
+  const room: any = { id: "g", name: "Room", threadId: "a", messages: [], memberIds: ["moss", "wren"], defaultResponder: { kind: "bot", botId: "moss" }, busyBotId: null, workingThreads: {} };
+  h.state.config.tts.routes = { host: "flux" };
+  h.streamBudget = false;
+  h.playCallReply.mockImplementation(async () => true);
+  h.state.bots = [moss, wren]; h.state.groups = [room];
+  const events: any[] = [{ type: "hand_down", id: "first", request: "draft the seating plan" }, { type: "hand_down", id: "second", request: "draft the menu" }, { type: "cancel" }, null];
+  const told: any[] = [];
+  h.hostTurn.mockImplementation(async (_botId: any, input: any, onEvent: any) => { told.push(input.handDowns); const event = events.shift(); if (event) onEvent(event); });
+  h.dispatch.mockImplementation((action: any) => { if (action.type === "sendGroup") action.onReceipt?.({ queued: false }); });
+  startCall(room.id);
+  render = () => GroupCallView({ group: room, members: [moss, wren], collapsed: true });
+  const say = async (text: string) => {
+    await flush();
+    h.transcript({ text, partial: false, endedAt: Date.now() });
+    for (let i = 0; i < 4; i++) { await vi.advanceTimersByTimeAsync(1500); await flush(); }
+  };
+  await flush();
+  const sends = () => h.dispatch.mock.calls.map(([action]) => action).filter((action: any) => action.type === "sendGroup");
+  await say("Moss, please draft the seating plan for Friday.");
+  await say("Moss, please draft the menu for Friday.");
+  expect(sends().map((action: any) => action.threadId), "setup: two hand-offs into the call's chat").toEqual(["a", "a"]);
+  // both lines are in the call's chat; the second is the one at work, the first is finished
+  room.messages = sends().map((action: any, i: number) => ({ id: `line-${i}`, role: "user", kind: "text", text: action.text, sendId: action.sendId, at: i + 1 }));
+  await flush();
+  Object.assign(room, live, live.threadId === "b" ? { messages: [{ id: "elsewhere", role: "user", kind: "text", text: "Another chat", at: 9 }] } : {});
+  await say("Moss, cancel that please.");
+  const actions = h.dispatch.mock.calls.map(([action]) => action).filter((action: any) => action.type === "interruptGroup");
+  expect(actions).toEqual(stops);
+  // what the voice is told next: only the work that was stopped reads cancelled
+  await say("Moss, how is it going now?");
+  expect(told.at(-1).map((handDown: any) => handDown.state)).toEqual(["accepted", stops.length ? "cancelled" : "accepted"]);
+  endCall(room.id);
 });

@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import nodeTest from 'node:test';
 import cp from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { spawnNodeFreshRealm } from '../server/testing/win-hide-fresh-realm.mjs';
+// Every row below compares the native API without the preload to the API with it, so the file needs a realm where nothing installed it yet.
+// On Windows the runner's own preloads already did; there the whole file runs once more in a child without them, and that child's result counts.
+const hidden = Boolean(process[Symbol.for('murage.windowsHide.installed')]);
+const test = hidden ? () => {} : nodeTest;
+if (hidden) nodeTest('every row of this file, in a realm without the shipped preload', () => {
+  const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
+  const run = spawnNodeFreshRealm(['--test', '--test-reporter=tap', fileURLToPath(import.meta.url)], { env, timeout: 120_000 });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /^# pass 5$/m); assert.match(run.stdout, /^# fail 0$/m); assert.match(run.stdout, /^# skipped 0$/m);
+});
 const hostPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 Object.defineProperty(process, 'platform', { value: 'linux' });
 const { installWindowsHide } = await import(process.env.WINHIDE_INSTALLER_URL ?? new URL('./win-hide-child-process.mjs', import.meta.url));
@@ -55,7 +67,7 @@ for (const platform of ['win32', 'linux', 'darwin']) test(`${platform}: 4608 gen
       const baseline = expected[i];
       if (baseline.options && platform === 'win32') {
         baseline.options.windowsHide = true;
-        const preload = new URL(process.env.WINHIDE_INSTALLER_URL ?? new URL('./win-hide-child-process.cjs', import.meta.url)).pathname;
+        const preload = fileURLToPath(process.env.WINHIDE_INSTALLER_URL ?? new URL('./win-hide-child-process.cjs', import.meta.url));
         const envFlag = '--require=' + JSON.stringify(preload);
         const pairs = baseline.options.envPairs;
         const old = pairs.find(p => /^NODE_OPTIONS=/i.test(p))?.slice('NODE_OPTIONS='.length) ?? '';
@@ -147,7 +159,7 @@ const cp=require('node:child_process');
 // Third-party Claude settings overlay clears NODE_OPTIONS before stdio MCP.
 const mcp=cp.spawn(process.execPath,[${JSON.stringify(join(dir,'mcp.cjs'))}],{env:{...${JSON.stringify(inheritedRuntime)},NODE_OPTIONS:''},stdio:'inherit'});
 mcp.on('exit',code=>process.exitCode=code);`);
-  const result=cp.spawnSync(process.execPath,[join(dir,'claude.cjs')],{encoding:'utf8',timeout:30000});
+  const result=spawnNodeFreshRealm([join(dir,'claude.cjs')]);
   assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/cmd.exe hidden; inherited preload present/);
  } finally {await removeTempDir(dir);}
 });

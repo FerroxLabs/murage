@@ -8,6 +8,7 @@ import { COMMAND_STOP_FIXTURE_SOURCE, finishCommandStopRace } from "../../testin
 import { readBotRecords } from "../../bot-turn-state.ts";
 import { launchVerificationServer, type VerificationServer } from "../../../scripts/control-murage.ts";
 import { POWER_BLOCK_UNWRAP_SOURCE } from "../../testing/power-block-test.ts";
+import { W1_LINE } from "../../testing/sr11-words.ts";
 
 describe.skipIf(process.platform === "win32")("ACP command session identity", () => {
   let fixture: VerificationServer;
@@ -49,10 +50,11 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
           }
           if (url.endsWith("/server/drivers/acp/core.ts")) {
             const before = 'if (e instanceof CommandNeedsSession) { settle(false, "command_needs_session"); return; }';
-            const during = 'const finishTurn = () => {';
+            // 04ed58fcd6 (Projects) passes the helpers' close result into finishTurn: the anchor and the wrapper keep that parameter
+            const during = 'const finishTurn = (helperCloseConfirmed = false) => {';
             return { ...loaded, source: String(loaded.source)
               .replace(before, 'if (e instanceof CommandNeedsSession) { if (["before", "rejected"].includes(globalThis.n5RaceStage(threadId))) { await globalThis.n5WaitAtRefusal(threadId); if (globalThis.n5RaceStage(threadId) === "before") void stop("unspecified"); } settle(false, "command_needs_session"); return; }')
-              .replace(during, 'const finishTurn = async () => { if (stopReason === "command_needs_session" && globalThis.n5RaceStage(threadId) === "during") { await globalThis.n5WaitAtRefusal(threadId); void stop("unspecified"); }') };
+              .replace(during, 'const finishTurn = async (helperCloseConfirmed = false) => { if (stopReason === "command_needs_session" && globalThis.n5RaceStage(threadId) === "during") { await globalThis.n5WaitAtRefusal(threadId); void stop("unspecified"); }') };
           }
           return loaded;
         } });
@@ -64,7 +66,7 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
           cfg.instances[scenario] = { driver: "customAcp", config: { cli: ${JSON.stringify(resolve("server/testing/fake-acp-cli.ts"))} },
             environment: { FAKE_ACP_MODELS: "fixture-model", FAKE_ACP_RPC_FULL_LOG: path.join(process.env.MURAGE_DATA_DIR, scenario + ".frames"),
               FAKE_ACP_COMMANDS: JSON.stringify([{ name: "compact", description: "Compact the current conversation" }]),
-              ...(scenario === "variant" ? { FAKE_ACP_VARIANT_WITHOUT_DEFAULT: "1" } : { FAKE_ACP_LOAD_ERROR: JSON.stringify(scenario === "named"
+              ...(scenario === "variant" ? { FAKE_ACP_VARIANT_WITHOUT_DEFAULT: "1", FAKE_ACP_THINKING_SETTABLE: "1" } : { FAKE_ACP_LOAD_ERROR: JSON.stringify(scenario === "named"
                 ? { code: -32602, message: "Session not found", data: { sessionId: "fake-acp-session" } }
                 : { code: -32602, message: "Invalid params", data: { reason: "bad cursor" } }) }) } };
         }
@@ -76,7 +78,8 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
           cfg.instances[id] = { driver, config: { cli: ${JSON.stringify(resolve("server/testing/fake-acp-cli.ts"))}, fullAuto: false },
             environment: {
               FAKE_ACP_MODELS: "fake-acp-model",
-              ...(driver === "fuigoAgent" ? { FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: openGate, FAKE_ACP_VERSION: "1.0.40",
+              // Fuigo lists the pick in availableModels (1.0.51), so the turn does not wait for a model list (H99 SAFE SEQUENCE (2))
+              ...(driver === "fuigoAgent" ? { FAKE_ACP_SESSION_MODELS: "fake-acp-model", FAKE_ACP_MODE: "echo-gated", FAKE_ACP_GATE_FILE: openGate, FAKE_ACP_VERSION: "1.0.40",
                 FAKE_ACP_MCP_READY_METHOD: "_fuigo/mcp_initialized", FAKE_ACP_MCP_LIST: "all:ready" } : {}),
               ...(id === "moved" ? { FAKE_ACP_LOAD_ERROR: JSON.stringify({ code: -32602, message: "Policy conflict", data: {
                 policy_error: "session_policy_conflict", path: fuigoPolicyPath(process.env.MURAGE_DATA_DIR),
@@ -106,14 +109,26 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
     ["C8 held during cleanup", "named", "during"],
     ["C8 rejected", "named", "rejected"],
   ])("%s refuses before a replacement session is created", async (_witness, instanceId, stage?: string) => {
-    const created = await api("/api/bots", { name: "Moss", modelSelection: { instanceId, model: "agent-default" } });
-    expect(created.status).toBe(201);
+    // C7 (ACP-EFFORT-PER-MODEL-1023 U2): "Engine decides" reuses a session Murage never sent a level to, so a clean variant session runs
+    // /compact itself. The replacement C7 guards comes from a level Murage confirmed: the first turn sets one, the owner then switches to
+    // "Engine decides", and that touched session may only be replaced, which a command turn must refuse before session/new.
+    const touched = instanceId === "variant";
+    const models = touched ? (await api("/api/instances?fresh=1")).body.instances.find((entry: any) => entry.instanceId === instanceId).models : undefined;
+    const model = touched ? "fixture-model" : "agent-default";
+    const level = models?.options.find((option: any) => option.id === model)?.variants?.find((variant: any) => variant.id !== "high")?.id;
+    if (touched) expect(level, JSON.stringify(models)).toEqual(expect.any(String));
+    const created = await api("/api/bots", { name: "Moss", modelSelection: { instanceId, model, ...(touched ? { variant: level } : {}) } });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
     const bot = created.body.bot;
     expect((await api(`/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false }, "PATCH")).status).toBe(200);
     const send = (text: string) => api(`/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: randomUUID() });
     const transcript = async () => (await api(`/api/threads/${bot.threadId}/messages?limit=100`)).body.messages as any[];
     expect((await send("Allowed ACP history sentinel")).status).toBe(202);
     await wait(bot.id);
+    if (touched) {
+      expect(frames(instanceId).filter(frame => frame.method === "session/set_config_option").map(frame => frame.params?.value)).toEqual([level]);
+      expect((await api(`/api/bots/${bot.id}`, { modelSelection: { instanceId, model } }, "PATCH")).status).toBe(200);
+    }
     const listed = await api(`/api/bots/${bot.id}/engine-commands`);
     expect(listed.body.commands, JSON.stringify((await transcript()).slice(-2))).toEqual(expect.arrayContaining([expect.objectContaining({ label: "compact" })]));
     const before = (await transcript()).length;
@@ -129,7 +144,7 @@ describe.skipIf(process.platform === "win32")("ACP command session identity", ()
     expect((await transcript()).slice(before)).toEqual([
       expect.objectContaining({ role: "user", text: "/compact" }),
       ...(stage === "rejected" ? [expect.objectContaining({ role: "bot", kind: "activity", tool: expect.objectContaining({
-        name: expect.stringMatching(/^error: provider stop is unconfirmed;/),
+        name: W1_LINE,
       }) })] : []),
       expect.objectContaining({ role: "bot", kind: "activity", tool: expect.objectContaining({
         name: stage === "confirmed" ? expect.stringMatching(/Stopped by you/) : "send-notice:compactNeedsSession",

@@ -9,7 +9,7 @@ const read = name => JSON.parse(readFileSync(new URL(`../src/locales/${name}.jso
 const en = read("en"), hashes = read("source-hashes");
 const keys = Object.keys(en).filter(key => key.startsWith("notifyMe.shortcut."));
 test("shortcut copy has matching translations, placeholders and source hashes in all eight catalogues", () => {
-  assert.equal(keys.length, 9);
+  assert.equal(keys.length, 10); // + notifyMe.shortcut.suggest: the suggested key in Notify me (MAIN-RULING r195 (1))
   const expectedHashes = Object.fromEntries(keys.map(key => [key, createHash("sha256").update(en[key]).digest("hex")]));
   for (const locale of ["de", "es", "fr", "hi", "ja", "pt-br", "zh"]) {
     const translated = read(locale);

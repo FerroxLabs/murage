@@ -604,8 +604,11 @@ let ok = false; try { ok = loadExclusionAddon()?.disableCoreDumps?.() === true; 
     // F3 "no new file": nothing the HOSTED-branch boot leaves that the production boot does not (SQLite journals and
     // pid-named atomic-write temps are transient; a lazily written production file may land in either boot or neither).
     const durable = (files: string[]) => files.filter(file => file.startsWith(".murage") && !/-(wal|shm|journal)$|\.\d+\.\w+\.tmp$/.test(file));
-    const prodFiles = new Set(durable(prod.files));
-    expect(durable(hosted.files).filter(file => !prodFiles.has(file))).toEqual([]);
+    // Production writes some files in the background after listen (events/.retention-v1, once the event log's upgrade prune is done), so a
+    // file the list above lacks counts only when the running production boot does not write it either. A lane's own file never appears there.
+    let onlyHosted = durable(hosted.files).filter(file => !durable(prod.files).includes(file));
+    for (let i = 0; i < 300 && onlyHosted.length > 0; i++) { onlyHosted = onlyHosted.filter(file => !existsSync(join(prod.home, file))); if (onlyHosted.length) await sleep(100); }
+    expect(onlyHosted).toEqual([]);
   }, 120_000);
 
   // T-S1A-NO-SCHEMA, upgraded data dir (r3 Astra open item): an existing user data dir, made and stopped by a production
@@ -617,6 +620,9 @@ let ok = false; try { ok = loadExclusionAddon()?.disableCoreDumps?.() === true; 
     // Steady state first: the derived skill index (data-dir-inventory.ts DERIVED_SKILLS) is built in the background after boot.
     for (let i = 0; i < 300 && !existsSync(join(prod.home, ".murage", "skill-index.db")); i++) await sleep(100);
     expect(existsSync(join(prod.home, ".murage", "skill-index.db")), "fixture: the production boot built its skill index").toBe(true);
+    // The event log's upgrade prune is the other one (events/.retention-v1): stopped before it, the restart would write that file instead.
+    for (let i = 0; i < 300 && !existsSync(join(prod.home, ".murage", "events", ".retention-v1")); i++) await sleep(100);
+    expect(existsSync(join(prod.home, ".murage", "events", ".retention-v1")), "fixture: the production boot finished its event log prune").toBe(true);
     await waitForExit(prod.child, { signal: "SIGTERM" });
     expect(prod.child.exitCode !== null || prod.child.signalCode !== null, "fixture: the production boot stopped").toBe(true);
     const stoppedFiles = (readdirSync(join(prod.home, ".murage"), { recursive: true, withFileTypes: true }) as Array<{ isFile(): boolean; name: string; parentPath: string }>)

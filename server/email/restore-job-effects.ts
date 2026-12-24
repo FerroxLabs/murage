@@ -9,7 +9,7 @@ import { copyFileSync } from "../counted-fs.ts";
 import { closeSync, fsyncSync, lstatSync, openSync, realpathSync, renameSync, rmSync, statSync, type BigIntStats } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { Worker } from "node:worker_threads";
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite, WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 import { prepareRestoredEmail } from "./restore.ts";
 import { bumpWriteEpoch } from "../app-write-revision.ts";
 import type { RestoreJob, RestoreJobEffects, RestoreMarks } from "./restore-job.ts";
@@ -39,7 +39,7 @@ function readMarks(path: string): RestoreMarks {
   // H1: a database that cannot be opened or read is an UNREADABLE marks state, never empty marks. The job decides what that means (restore-job.ts phaseOf).
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(path, { readOnly: true });
+    db = openSqlite(path, { readOnly: true });
     db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get();
     if (!hasTable(db, "restore_job_marks")) return out;
     for (const r of db.prepare("SELECT kind, job_id FROM restore_job_marks").all() as Array<{ kind: string; job_id: string }>) if (r.kind === "swapped" || r.kind === "prepared" || r.kind === "blind") out[r.kind] = r.job_id;
@@ -50,7 +50,7 @@ function readMarks(path: string): RestoreMarks {
 /** True when the outgoing database cannot be read: the swap is then BLIND (STUB-R3-5). */
 function outgoingUnreadable(path: string): boolean {
   if (!regular(path)) return true;
-  try { const db = new DatabaseSync(path, { readOnly: true }); try { db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get(); return false; } finally { db.close(); } } catch { return true; }
+  try { const db = openSqlite(path, { readOnly: true }); try { db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get(); return false; } finally { db.close(); } } catch { return true; }
 }
 
 /** The real isLocalArchive: only an archive already on this computer (a regular file, no link) can be restored. */
@@ -69,7 +69,7 @@ export function archiveIsLocal(archivesDir: string, archiveId: string): boolean 
 /** The real captureCarry (W23): the email rows a restore must not lose track of. An unreadable database gives an empty carry marked blind. */
 export function captureEmailCarry(liveDb: string): Record<string, unknown> {
   if (outgoingUnreadable(liveDb)) return { blind: true };
-  const db = new DatabaseSync(liveDb, { readOnly: true });
+  const db = openSqlite(liveDb, { readOnly: true });
   try {
     const all = (t: string, cols: string): Array<Record<string, unknown>> => (hasTable(db, t) ? db.prepare(`SELECT ${cols} FROM ${t}`).all() as Array<Record<string, unknown>> : []);
     const bindings = all("email_bindings", "bot_id AS botId, inbox_id AS inboxId, email_key_ref AS keyId, op_id AS opId, state");
@@ -83,7 +83,8 @@ export function captureEmailCarry(liveDb: string): Record<string, unknown> {
 
 export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects {
   const staged = (j: RestoreJob): string => `${o.liveDb}.restore-${j.id}`;
-  const openLive = o.openLive ?? ((p: string, opts?: { readOnly?: boolean; timeout?: number }) => new DatabaseSync(p, opts ?? {}));
+  // the shared opener: prepare() writes the live file at boot (restore recovery) and waits out another writer like the main store; a caller's own timeout wins
+  const openLive = o.openLive ?? ((p: string, opts?: { readOnly?: boolean; timeout?: number }) => openSqlite(p, opts ?? {}) as DatabaseSync);
   const statLive = o.statLive ?? statSync;
   return {
     liveDb: o.liveDb,
@@ -108,7 +109,7 @@ export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects
       const tmp = `${staged(j)}.tmp`;
       rmSync(tmp, { force: true });
       copyFileSync(join(o.archivesDir, j.archiveId, "messages.db"), tmp);
-      const db = new DatabaseSync(tmp);
+      const db = openSqlite(tmp);
       try {
         db.exec("BEGIN IMMEDIATE");
         db.exec(MARKS_DDL);
@@ -135,7 +136,7 @@ export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects
     },
     /** W28, a row of W4: ONE transaction on the live database holds the email preparation and the prepared mark. Idempotent: a second preparation would re-key the parks. */
     prepare(j) {
-      const db = openLive(o.liveDb);
+      const db = openLive(o.liveDb); // MAIN-RULING :15278 H1: the shared opener waits the time left of the one boot budget during the start (sqlite-open.ts)
       try {
         db.exec(MARKS_DDL);
         const row = db.prepare("SELECT job_id FROM restore_job_marks WHERE kind='prepared'").get() as { job_id: string } | undefined;
@@ -153,7 +154,7 @@ export function sqliteRestoreEffects(o: SqliteEffectsOptions): RestoreJobEffects
 }
 
 export interface PublishRequest { dbPath: string; jobId: string; cause: string; elapsedMs: number; outcome: "freed" | "gave_up"; at: number; bootId: string; upMs: number }
-export interface PublishHandle { result: Promise<string>; terminate(): void; exited: Promise<void> }
+export interface PublishHandle { result: Promise<string>; terminate(): void; exited: Promise<void>; /** The thread, when there is one: shutdown tracks it (it opens and writes messages.db by name). */ worker?: Worker }
 /** Serialized into a worker. All runtime dependencies are parameters or local literals. */
 export function publishBootWaitRow(open: (path: string, opts?: { timeout?: number }) => DatabaseSync, stat: (path: string, opts: { bigint: true }) => Pick<BigIntStats, "dev" | "ino">, req: PublishRequest): string {
   const DDL = "CREATE TABLE IF NOT EXISTS restore_boot_wait (id INTEGER PRIMARY KEY CHECK (id = 1), job_id TEXT NOT NULL, cause TEXT NOT NULL, elapsed_ms INTEGER NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL, boot_id TEXT NOT NULL, up_ms INTEGER NOT NULL, db_dev TEXT NOT NULL, db_ino TEXT NOT NULL)";
@@ -182,10 +183,10 @@ export function publishBootWaitRow(open: (path: string, opts?: { timeout?: numbe
 }
 export function workerPublish(req: PublishRequest): PublishHandle {
   try {
-    const w = new Worker("const { DatabaseSync } = require('node:sqlite'); const { statSync } = require('node:fs'); const { parentPort, workerData } = require('node:worker_threads'); parentPort.postMessage((" + publishBootWaitRow.toString() + ")((p, o) => new DatabaseSync(p, o), statSync, workerData));", {eval:true,workerData:req});
+    const w = new Worker(WORKER_OPEN_SQLITE + " const { statSync } = require('node:fs'); const { parentPort, workerData } = require('node:worker_threads'); parentPort.postMessage((" + publishBootWaitRow.toString() + ")(openSqlite, statSync, workerData));", {eval:true,workerData:req});
     w.unref();
     const result = new Promise<string>(resolve => {w.once("message",resolve);w.once("error",()=>resolve("failed:exit"));w.once("exit",()=>resolve("failed:exit"));});
     const exited = new Promise<void>(resolve => {w.once("exit",()=>resolve());});
-    return {result,terminate:()=>{void w.terminate();},exited};
+    return {result,terminate:()=>{void w.terminate();},exited,worker:w};
   } catch {return {result:Promise.resolve("failed:exit"),terminate:()=>{},exited:Promise.resolve()};}
 }
