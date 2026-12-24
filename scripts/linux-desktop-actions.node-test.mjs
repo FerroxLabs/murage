@@ -18,7 +18,7 @@ assert.ok(hookPath, "the package must install the action generation hook");
 const { default: beforePack } = await import(new URL(`../${hookPath}`, import.meta.url));
 
 // Read only the string mapping used by linux.desktop, without a YAML dependency.
-// Like builder 26.15.3, this fixture only emits desktopActions, not actions.
+// Like builder 26.18.0 (and 26.15.3), this fixture only emits desktopActions, not actions.
 function configuredDesktop() {
   const source = config.split("  desktop:\n")[1].split("\ndeb:")[0];
   const result = { entry: {}, desktopActions: {} };

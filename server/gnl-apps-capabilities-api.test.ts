@@ -21,7 +21,7 @@ for await (const line of createInterface({input:process.stdin})) { const rpc=JSO
 const result=rpc.method==='initialize'?{protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}:rpc.method==='tools/list'?{tools:[{name:'fixture_ping',inputSchema:{type:'object'}}]}:{content:[{type:'text',text:'gnl-host-pong'}]};
 process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:rpc.id,result})+'\\\\n');}\`);
 fs.chmodSync(driver, 0o755);
-fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'cua-connection.json'), JSON.stringify({mode:'embedded',status:'ready',socketPath:path.join(process.env.MURAGE_DATA_DIR,'fake.sock'),mcpCommand:driver,mcpArgs:['mcp'],mcpEnv:{CUA_DRIVER_RS_TELEMETRY_ENABLED:'0',CUA_DRIVER_RS_UPDATE_CHECK:'false'}}));
+fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'cua-connection.json'), JSON.stringify({mode:'embedded',status:'ready',generation:'0123456789ab',socketPath:path.join(process.env.MURAGE_DATA_DIR,'fake.sock'),mcpCommand:driver,mcpArgs:['mcp'],mcpEnv:{CUA_DRIVER_RS_TELEMETRY_ENABLED:'0',CUA_DRIVER_RS_UPDATE_CHECK:'false'}}));
 const {registerHooks}=await import('node:module');
 registerHooks({load(url,context,next){
  if(url.endsWith('/server/local-routing.ts') || url.endsWith('/server/host-computer-consent.ts') || url.endsWith('/server/local-computer.ts')) {
@@ -66,15 +66,12 @@ afterAll(async()=>{
   if(fixture)copyFileSync(fixture.info.logPath,evidenceDir+'/capabilities-server.log');
   await fixture?.close();
 });
-it('GNL-A5 saved host consent denial does not hide an available Auto mount at No limits',async()=>{
+// MAIN-RULING n4:13841 M2 ("a stored no is a no", every OS incl. macOS) reverses this row: it used to expect the mount and the action.
+it('GNL-A5 saved host consent denial keeps an Auto bot off this computer at No limits',async()=>{
   const b=await bot('GNL host denied');
   try {
     const servers=await start(b,'gnl-host-denied');
-    expect(servers.computer).toBeTruthy();
-    const token=servers.computer.env.MURAGE_CONTROL_TOKEN;
-    const res=await fetch(fixture.info.url+'/api/internal/host-computer',{method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},body:JSON.stringify({method:'tools/call',params:{name:'fixture_ping',arguments:{}}})});
-    const body=await res.json();evidence.push({path:'/api/internal/host-computer',status:res.status,body});
-    expect(res.status).toBe(200);expect(JSON.stringify(body)).toContain('gnl-host-pong');
+    expect(servers.computer,'a stored Declined still mounted this computer under No limits').toBeUndefined();
     expect((await rows(b.threadId)).filter(m=>m.card?.requestId)).toHaveLength(0);
     expect((await api('GET',`/api/bots/${b.id}`)).body.bot.hostComputerConsent).toBe('declined');
   } finally {await api('POST',`/api/bots/${b.id}/interrupt`,{threadId:b.threadId});}
@@ -104,29 +101,42 @@ it('GNL-A3 paired owner channel messages Off gives one plain line and zero engin
   // The paired channel has its own audience task, separate from desktop.
   const channelThread=runs.find((r:any)=>r.threadId)?.threadId;
   expect(channelThread).toBeTruthy();
-  // The bot remains No limits: an explicit Ask task must still dispatch.
+  // MAIN INT-CONFLICT-DEFAULT (RULINGS-1114A, 11-14; DESIGN-1019-GNL-APPS-r2 section 3 rule 1) overrules the earlier "an explicit Ask
+  // task must still dispatch": the owner's own channel message with the switch off is refused before dispatch at Ask, Auto, Full access
+  // and No limits alike. One more plain line each time, and no engine turn.
+  const offLines=()=>{try{return readFileSync(join(dir,'sent.jsonl'),'utf8').split('\n').filter(l=>l.includes('Channel messages are off')).length;}catch{return 0;}};
+  const dumped=()=>{try{return readFileSync(fixture.fixtureDumpLogPath,'utf8');}catch{return '';}};
   const lowered=await api('PATCH',`/api/bots/${b.id}/tasks/${channelThread}`,{autoApprove:false,fullAccess:false,noLimits:false});
   expect(lowered.status).toBe(200);
   expect(lowered.body.task).toMatchObject({autoApprove:false,fullAccess:false,noLimits:false,permissionExplicit:true});
+  const offBeforeTaskAsk=offLines();
   arrives(3,'__fixture_hold_authority__ gnl-channel-task-ask');
-  await expect.poll(()=>{try{return readFileSync(fixture.fixtureDumpLogPath,'utf8');}catch{return '';}},{timeout:30000}).toContain('gnl-channel-task-ask');
+  await expect.poll(offLines,{timeout:30000}).toBe(offBeforeTaskAsk+1);
+  expect(dumped()).not.toContain('gnl-channel-task-ask');
   await api('POST',`/api/bots/${b.id}/interrupt`,{threadId:channelThread});
 
-  // Lowering the same bot keeps the real paired channel route enabled at Ask.
+  // Lowering the same bot to Ask: the owner's message is still refused by the switch (same ruling).
   expect((await api('PATCH',`/api/bots/${b.id}`,{settingsScope:'defaults',autoApprove:false,fullAccess:false,noLimits:false})).status).toBe(200);
   expect((await api('PATCH',`/api/bots/${b.id}/tasks/${b.threadId}`,{autoApprove:false,fullAccess:false,noLimits:false})).status).toBe(200);
+  const offBeforeBotAsk=offLines();
   arrives(4,'__fixture_hold_authority__ gnl-channel-ask');
-  await expect.poll(()=>{try{return readFileSync(fixture.fixtureDumpLogPath,'utf8');}catch{return '';}},{timeout:30000}).toContain('gnl-channel-ask');
+  await expect.poll(offLines,{timeout:30000}).toBe(offBeforeBotAsk+1);
+  expect(dumped()).not.toContain('gnl-channel-ask');
   const askRuns=(await api('GET','/api/routines')).body.runs.filter((r:any)=>r.botId===b.id&&r.triggerSource==='channel');
   for(const run of askRuns)if(run.threadId)await api('POST',`/api/bots/${b.id}/interrupt`,{threadId:run.threadId});
-  // A verified guest on the same No limits bot must also reach an Ask turn.
+  // A verified guest on the same No limits bot must still reach an Ask turn: the switch is the owner's (same ruling keeps other-person Ask).
   expect((await raiseLevel(api,b.id,{noLimits:true,acknowledgeNoLimits:true})).status).toBe(200);
   const linked=(await api('POST','/api/memory/action',{action:'humans'})).body.bindings.find((x:any)=>x.id===bindings[0].id);
   expect((await api('POST','/api/memory/action',{action:'human-link',bindingId:linked.id,expectedRevision:linked.revision,as:'person'})).status).toBe(200);
+  const offBeforeGuest=offLines();
+  const guestReachedEngine=()=>dumped().includes('gnl-channel-guest-ask');
   arrives(5,'__fixture_hold_authority__ gnl-channel-guest-ask');
-  await expect.poll(()=>{try{return readFileSync(fixture.fixtureDumpLogPath,'utf8');}catch{return '';}},{timeout:30000}).toContain('gnl-channel-guest-ask');
-  const guestDump=JSON.parse(readFileSync(fixture.fixtureDumpLogPath,'utf8').split('\n').find(line=>line.includes('gnl-channel-guest-ask'))!);
-  const guestThread=guestDump.mcpConfig.mcpServers.agents.env.MURAGE_THREAD_ID;
+  await expect.poll(()=>guestReachedEngine()||offLines()>offBeforeGuest,{timeout:30000}).toBe(true);
+  expect({dispatched:guestReachedEngine(),refusals:offLines()-offBeforeGuest}).toEqual({dispatched:true,refusals:0});
+  // A guest's Ask turn mounts no agents server (only murage-memory and muragebox), so its thread is the guest's own channel run's:
+  // the one channel run on a thread other than the owner's channel task.
+  const guestThread=(await api('GET','/api/routines')).body.runs.find((r:any)=>r.botId===b.id&&r.triggerSource==='channel'&&r.threadId&&r.threadId!==channelThread)?.threadId;
+  expect(guestThread).toBeTruthy();
   const afterGuest=(await api('GET',`/api/bots/${b.id}`)).body.bot;
   expect(afterGuest).toMatchObject({autoApprove:true,fullAccess:true,noLimits:true});
   expect(afterGuest.tasks.find((task:any)=>task.threadId===guestThread)).toMatchObject({autoApprove:false});

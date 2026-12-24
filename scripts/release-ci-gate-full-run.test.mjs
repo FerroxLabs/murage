@@ -42,7 +42,7 @@ const fullJobs = () => [
 /** A full run with one shard red: the required job ran and failed. */
 const redJobs = () => fullJobs().map(item => {
   if (item.name === ci.jobs.required.name) return job(item.name, "failure");
-  return item.name === "Vitest shard 3/12 (windows-latest)" ? job(item.name, "failure") : item;
+  return item.name === "Vitest shard 3/60 (windows-latest)" ? job(item.name, "failure") : item;
 });
 /** A vitest_file dispatch, as the jobs API listed 41252882916: the required job is skipped and the shards are scoped ones. */
 const scopedJobs = () => [
@@ -61,7 +61,7 @@ const scopedJobs = () => [
 /** A windows_only dispatch: no scoped-job name, only Windows' quality and shards ran. */
 const windowsOnlyJobs = () => [
   job("quality gates (windows-latest)"),
-  ...Array.from({ length: 12 }, (_, i) => job(`Vitest shard ${i + 1}/12 (windows-latest)`)),
+  ...Array.from({ length: 60 }, (_, i) => job(`Vitest shard ${i + 1}/60 (windows-latest)`)),
   job("human specs ${{ matrix.human_shard }}/6 (Ubuntu)", "skipped"),
   job(ci.jobs.required.name, "skipped"),
 ];
@@ -108,6 +108,17 @@ describe("what the gate passes", () => {
 });
 
 describe("what the gate refuses", () => {
+  it.each(["absent", "skipped", "failure"])("refuses a newer green run with H100 downgrade evidence %s despite an older pass", conclusion => {
+    const h100 = "H100 downgrade gate v1.0.25 (Ubuntu)";
+    const jobs = fullJobs().filter(item => item.name !== h100);
+    if (conclusion !== "absent") jobs.push(job(h100, conclusion));
+    const old = run(1, { created_at: "2026-11-01T08:00:00Z" });
+    const verdict = decide([old, run(2)], { 1: fullJobs(), 2: jobs });
+    expect(verdict.state, conclusion).toBe("fail");
+    expect(verdict.run?.id).toBe(2);
+    expect(verdict.waivable).toBeUndefined();
+    expect(verdict.reason).toContain(h100);
+  });
   it("a scoped green run: the workflow concluded success and the required job was skipped", () => {
     const verdict = decide([run(1)], { 1: scopedJobs() });
     expect(verdict.state).toBe("fail");
@@ -139,7 +150,7 @@ describe("what the gate refuses", () => {
   });
   it("a green run whose required job did not pass, or that lacks one needed job", () => {
     const noRequired = fullJobs().filter(item => item.name !== ci.jobs.required.name);
-    const noShard = fullJobs().filter(item => item.name !== "Vitest shard 12/12 (windows-latest)");
+    const noShard = fullJobs().filter(item => item.name !== "Vitest shard 12/60 (windows-latest)");
     const skippedRequired = fullJobs().map(item => (item.name === ci.jobs.required.name ? job(item.name, "skipped") : item));
     for (const jobs of [noRequired, noShard, skippedRequired]) expect(decide([run(1)], { 1: jobs }).state).toBe("fail");
   });
@@ -159,7 +170,7 @@ describe("what the gate refuses", () => {
   });
   it("older green evidence behind a newer green run that lacks a needed job", () => {
     const old = run(1, { created_at: "2026-11-01T08:00:00Z" });
-    const noShard = fullJobs().filter(item => item.name !== "Vitest shard 12/12 (windows-latest)");
+    const noShard = fullJobs().filter(item => item.name !== "Vitest shard 12/60 (windows-latest)");
     expect(decide([old, run(2)], { 1: fullJobs(), 2: noShard }).state).toBe("fail");
   });
   it("every run when the jobs cannot be read", () => {
@@ -206,13 +217,24 @@ describe("the gate's job list is ci.yml's", () => {
     expect(gate.REQUIRED_JOB).toBe(ci.jobs.required.name);
     expect(gate.VITEST_SHARDS).toEqual(Object.fromEntries(oses.map(os => [os, shardsOf(os).length])));
   });
+  // H05: the jobs API lists each window size of the first-run walk under its own name; neither may be missing or red.
+  it("refuses a full run whose first-run layout walk is missing or red at either window size", () => {
+    const logical = ci.jobs["first-run-layout"].name;
+    const sizes = ci.jobs["first-run-layout"].strategy.matrix.viewport.map(size => logical.replace("${{ matrix.viewport }}", size));
+    const listed = () => fullJobs().filter(item => item.name !== logical).concat(sizes.map(name => job(name)));
+    expect(gate.judgeRun(listed()).proof).toBe("full");
+    for (const name of sizes) {
+      expect(gate.judgeRun(listed().filter(item => item.name !== name)).proof, `${name} missing`).toBe("incomplete");
+      expect(gate.judgeRun(listed().map(item => (item.name === name ? job(name, "failure") : item))).proof, `${name} red`).toBe("incomplete");
+    }
+  });
   it("ci.yml still skips the required job on every scoped dispatch, so a scoped run cannot look complete", () => {
     for (const input of ["windows_only", "vitest_file", "human_files"]) {
       expect(Object.keys(ci.on.workflow_dispatch.inputs)).toContain(input);
       expect(ci.jobs.required.if).toContain(`!inputs.${input}`);
     }
     expect(ci.jobs.required.if).toContain("always()");
-    expect(ci.jobs.vitest.name).toContain("format('Vitest shard {0}/{1}', matrix.vitest_shard, matrix.os == 'windows-latest' && 12 || 10) }} (${{ matrix.os }})");
+    expect(ci.jobs.vitest.name).toContain("format('Vitest shard {0}/{1}', matrix.vitest_shard, matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 3 || 24) }} (${{ matrix.os }})");
   });
   it("the gate reads the jobs of each run for its verdict and the waiver", () => {
     const source = readFileSync(join(here, "release-ci-gate.mjs"), "utf8");

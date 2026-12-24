@@ -160,6 +160,7 @@ const saved = (origin, change = () => {}) => {
   return normalizeNotifySurfaces(JSON.parse(JSON.stringify(state)), "linux");
 };
 
+// N05 (MAIN 12-20): back to the 1.0.25 default; Allow / Deny / Reply are on for a new install and off for an upgrade until its owner turns them on.
 test("owner's choice: a new Linux install answers from the notification by default; an upgrade keeps yesterday's plain notice", async () => {
   const fresh = rig({ choice: saved("new") });
   await fresh.offer("local");

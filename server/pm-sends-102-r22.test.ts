@@ -4,6 +4,7 @@
 //  3. the owner's recorded deletions (source conversation, sender, target) are checked independently of each other, at import, queue, drain and start;
 //  4. going back to 1.0.1 drops every 1.0.2 application object (frozen list), verified against the REAL 1.0.1 inspector extracted from git (d950cbf67).
 import { MESSAGE_ID_103_OBJECTS } from "./message-id-index.ts"; // 1.0.3: removed by the downgrade's own step too
+import { L5H_OBJECTS } from "./app-trigger-store.ts"; // 1.0.23: removed by downgradeL5hObjects before this step (l5h-downgrade-1023.test.ts)
 import { SEQ_103_OBJECTS } from "./transcript-seq.ts"; // 1.0.3: removed by the downgrade's own step before this one (installation-memory-downgrade.ts)
 import { isInboxProjectionObject } from "./inbox.ts";
 import { UPGRADE_104_TABLES, UPGRADE_108_TABLES } from "./memory/upgrade-app-tables.ts"; // 1.0.4 and 1.0.8: dropped by the memory downgrade (schema.ts UPGRADE_DERIVED_TABLES)
@@ -403,6 +404,57 @@ describe("5. the downgrade drops every 1.0.2 application object (frozen list) an
     }
   }, 120_000);
 
+  // H129 (5): sealed mail custody (1.0.26) holds a sealed conversation's only copy. Every downgrade path drops the tables when empty and
+  // refuses, changing nothing, while one holds a row.
+  const CUSTODY = ["mailbox_sealed_media", "mailbox_sealed_media_cursor", "mailbox_sealed_rows", "mailbox_sealed_threads"];
+  const custodyLeft = (db: DatabaseSync) => (db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'mailbox_sealed%' ORDER BY name").all() as Array<{ name: string }>).map((row) => row.name);
+  const SEALED = "INSERT INTO mailbox_sealed_threads(thread_id, generation, state) VALUES ('t-sealed', 1, 'complete')";
+  for (const to of [6, 13] as const) {
+    it(`sealed mail custody: the installation downgrade to target ${to} refuses while a conversation is sealed, then drops the empty tables`, async () => {
+      await populated();
+      expect(custodyLeft(database())).toEqual(CUSTODY);
+      database().exec(SEALED);
+      closeDatabase(); await stopWalMaintenance();
+      const file = join(DATA_DIR, "messages.db");
+      await expect(downgradeInstallationMemorySchema(DATA_DIR, to, { testOnlyBefore102: true })).rejects.toMatchObject({ code: DOWNGRADE_WORK_PENDING });
+      const held = new DatabaseSync(file);
+      try {
+        expect(custodyLeft(held)).toEqual(CUSTODY);
+        expect(held.prepare("SELECT thread_id FROM mailbox_sealed_threads").all()).toEqual([{ thread_id: "t-sealed" }]);
+        held.exec("DELETE FROM mailbox_sealed_threads");
+      } finally { held.close(); }
+      await expect(downgradeInstallationMemorySchema(DATA_DIR, to, { testOnlyBefore102: true })).resolves.toMatchObject({ status: "downgraded", to });
+      const after = new DatabaseSync(file);
+      try { expect(custodyLeft(after)).toEqual([]); } finally { after.close(); }
+    }, 120_000);
+  }
+  // H129b/H129i: with nothing sealed, every downgrade path leaves no sealed-mail table for 1.0.1 to refuse (its own rows, not behind a refusal)
+  for (const to of [6, 13] as const) {
+    it(`sealed mail custody: with no sealed conversation the installation downgrade to target ${to} drops the empty tables`, async () => {
+      await populated();
+      expect(custodyLeft(database())).toEqual(CUSTODY);
+      closeDatabase(); await stopWalMaintenance();
+      await expect(downgradeInstallationMemorySchema(DATA_DIR, to, { testOnlyBefore102: true })).resolves.toMatchObject({ status: "downgraded", to });
+      const after = new DatabaseSync(join(DATA_DIR, "messages.db"));
+      try { expect(custodyLeft(after), "no sealed-mail table is left behind").toEqual([]); } finally { after.close(); }
+    }, 120_000);
+  }
+  it("sealed mail custody: with no sealed conversation a direct application downgrade drops the empty tables", () => {
+    const db = database();
+    expect(custodyLeft(db)).toEqual(CUSTODY);
+    downgradeApplicationSchemaTo101(db, DATA_DIR);
+    expect(custodyLeft(db), "no sealed-mail table is left behind").toEqual([]);
+  });
+  it("sealed mail custody: a direct application downgrade refuses while a conversation is sealed, then drops the empty tables", () => {
+    const db = database();
+    expect(custodyLeft(db)).toEqual(CUSTODY);
+    db.exec(SEALED);
+    expect(() => downgradeApplicationSchemaTo101(db, DATA_DIR)).toThrowError(expect.objectContaining({ code: DOWNGRADE_WORK_PENDING }));
+    expect(custodyLeft(db)).toEqual(CUSTODY);
+    db.exec("DELETE FROM mailbox_sealed_threads");
+    downgradeApplicationSchemaTo101(db, DATA_DIR);
+    expect(custodyLeft(db)).toEqual([]);
+  });
   it("a direct application downgrade refuses an applying reviewed write before dropping any schema", () => {
     const db = new DatabaseSync(":memory:");
     try {
@@ -422,8 +474,9 @@ describe("5. the downgrade drops every 1.0.2 application object (frozen list) an
     // 5d5a791f19 adds AUTOINCREMENT search intents; SQLite owns this exact bookkeeping table.
     // It is not an application object. Pin its whole shape before excluding it from the application census.
     const sequence = head.find(row => row.name === "sqlite_sequence");
+    // push_removal_receipts (settings v10 P1) and its index leave by the installation downgrade's own DROP before this step (installation-memory-downgrade.ts)
     expect(sequence).toEqual({ type: "table", name: "sqlite_sequence", tbl_name: "sqlite_sequence", sql: "CREATE TABLE sqlite_sequence(name,seq)" });
-    const unlisted = head.filter((row) => row !== sequence && row.sql !== null && !row.name.startsWith("memory_") && !row.tbl_name.startsWith("memory_") && !known.has(row.name) && !listed.has(row.name) && !SEQ_103_OBJECTS.includes(row.name) && !MESSAGE_ID_103_OBJECTS.includes(row.name) && !(UPGRADE_104_TABLES as readonly string[]).includes(row.name) && !(UPGRADE_108_TABLES as readonly string[]).includes(row.tbl_name) && !PUSH_RETENTION_103_INDEXES.some(([name]) => name === row.name) && !BOT_CALLS_109_OBJECTS.includes(row.name) && !APP_TRIGGER_OBJECTS.includes(row.name) && !isInboxProjectionObject(row)).map((row) => row.name); // (the Inbox projection is derived data: a restore and the snapshot inspector treat it so)
+    const unlisted = head.filter((row) => row !== sequence && row.sql !== null && !row.name.startsWith("memory_") && !row.tbl_name.startsWith("memory_") && !known.has(row.name) && !listed.has(row.name) && !SEQ_103_OBJECTS.includes(row.name) && !(L5H_OBJECTS as readonly string[]).includes(row.name) && !MESSAGE_ID_103_OBJECTS.includes(row.name) && !(UPGRADE_104_TABLES as readonly string[]).includes(row.name) && !(UPGRADE_108_TABLES as readonly string[]).includes(row.tbl_name) && !PUSH_RETENTION_103_INDEXES.some(([name]) => name === row.name) && !BOT_CALLS_109_OBJECTS.includes(row.name) && !APP_TRIGGER_OBJECTS.includes(row.name) && row.tbl_name !== "push_removal_receipts" && !isInboxProjectionObject(row)).map((row) => row.name); // (the Inbox projection is derived data: a restore and the snapshot inspector treat it so)
     expect(unlisted, "a 1.0.2 object that downgradeApplicationSchemaTo101 would leave behind").toEqual([]);
     for (const name of listed) expect(known.has(name), `${name} is in both lists`).toBe(false);
     if (!haveV101) return;

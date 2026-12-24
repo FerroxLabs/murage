@@ -51,7 +51,7 @@ class RunnerTests(unittest.TestCase):
   with self.assertRaises(ValueError):admission.comparison({'blockers':[]}, {'version':'1.0.19'}, {'version':'1.0.19'})
  def test_diagnostic_bundle_admission_and_tamper(self):
   raw=self.root/'raw';raw.mkdir(mode=0o700)
-  (raw/'approvals-diag.txt').write_text('[2026-11-09T13:00:00Z] approvals: asked bot=fake tool=Bash reason=unreadable origin=owner unattended=0 cmd=shell level=no-limits owner=1 suppressed=0\n')
+  (raw/'approvals-diag.txt').write_text('[2026-11-09T13:00:00Z] approvals: asked bot=fake tool=Bash reason=unreadable origin=owner unattended=0 cmd=shell level=no-limits owner=1 suppressed=0\n',newline='\n')
   policy=json.loads(Path(__file__).with_name('export-policy-v1.json').read_text())
   corpus=self.root/'corpus';admission.export.extract(raw,corpus,policy)
   report=admission.inspect(corpus)

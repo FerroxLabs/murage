@@ -5,9 +5,10 @@
 // sheet shows Who and the Level line. "Ask <Chief> to set it up" (the primary)
 // puts the sentence in the Chief's chat draft for the owner to send; the bot
 // answers with a routine card to approve. Nothing here sends a chat message.
-// "Pick a time" opens the full editor with the words as the instructions.
-// Reading the When straight from the sentence (schedule-words.ts) is not wired
-// in here: Astra r2 blocked it twice, so it is a FIX-LEDGER row of its own.
+// "Pick a time" opens the full editor with the words as the instructions and
+// the When read from the sentence (schedule-words.ts): "every Monday at 9"
+// opens a weekly routine, Mondays at 09:00, for the owner to save. A sentence
+// with no When the parser can read opens at the default moment, as before.
 
 import { imeComposing } from "@/lib/composer-enter";
 import { useCalendarLayer, type CalendarLayerProps } from "@/components/CalendarLayer";
@@ -26,6 +27,7 @@ import { permissionModeOf } from "@/lib/permission-mode";
 import { defaultOnceMoment } from "@/lib/routine-calendar";
 import { routineInstructionsLimit } from "@/lib/routine-instructions-limit";
 import type { RoutineSchedule } from "@/lib/routines";
+import { nextOccurrence, parseScheduleWords, scheduleFromWhen } from "@/lib/schedule-words";
 import { useStore, type Bot } from "@/state/store";
 
 /** Longest routine name the sheet makes from the task (the server takes 255). */
@@ -104,7 +106,11 @@ export function NewRoutineSheet({ lifecycle,
 
   const pickTime = () => {
     if (!bot || !hasWords) return;
-    onChange({ botId: bot.id, name: sentenceRoutineName(task), prompt: task, schedule: null, at: defaultOnceMoment(Date.now()) });
+    const now = Date.now();
+    const { when, task: rest } = parseScheduleWords(task, now);
+    const schedule = when ? scheduleFromWhen(when) : null;
+    const words = when && rest.trim() ? rest.trim() : task;
+    onChange({ botId: bot.id, name: sentenceRoutineName(words), prompt: words, schedule, at: (schedule && nextOccurrence(schedule, now)) ?? defaultOnceMoment(now) });
   };
 
   const askInChat = () => {

@@ -146,11 +146,12 @@ it('a wipe on the same resumed No limits turn still asks', async () => {
 // A guard row, not a witness of this fix (the level reader is unchanged here): the fixture engine carries no engine
 // identity, which Full access holds as an unread call whatever the command, so this row reads the policy itself, as
 // full-deny-1018.test.ts does for the whole deny table.
-it('a deny rule still holds the owner’s own turn on Full access, and its ordinary twin runs', async () => {
+it('a wipe still holds the owner’s own turn on Full access; a protected-path write and its ordinary twin run', async () => {
   const { autoVerdict } = await import('./auto-approve.ts');
   const full = { id: 'owned', autoApprove: true, fullAccess: true };
   const verdict = (command: string) => autoVerdict(full, 'Bash', command, { fullAccessOrigin: 'owner', ownerStarted: true, stopLine: null, outsideRead: null, commandText: command, commandCwd: '/w' });
-  expect([verdict(DENIED).approve, verdict('echo x > notes.txt').approve]).toEqual([null, expect.any(String)]);
+  // OVERREACH #6 (MAIN 2026-11-26): the owner's own Full access turn runs a protected-path write, as No limits does; a wipe still holds
+  expect([verdict('rm -rf ~').approve, verdict(DENIED).approve, verdict('echo x > notes.txt').approve]).toEqual([null, expect.any(String), expect.any(String)]);
 });
 
 // The lift is bound to the card the owner's own typed turn raised. A turn that only resumed (it is filed as unattended

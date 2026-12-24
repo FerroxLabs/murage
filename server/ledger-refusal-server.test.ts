@@ -8,6 +8,8 @@ import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from "node
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 let fixture: VerificationServer, headers: Record<string, string>, dump: string;
+// the phone door's secret (route-policy-api.test.ts): words sent through the door are words nobody proved (no paired phone, no desktop)
+const DOOR_TOKEN = "c".repeat(64);
 const api = async (method: string, path: string, body?: unknown) => {
   const response = await fetch(`${fixture.info.url}${path}`, { method, headers: { ...headers, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body) });
@@ -26,7 +28,7 @@ function acquireContentionLock(db: DatabaseSync): void {
   db.exec("BEGIN IMMEDIATE");
   db.exec("PRAGMA busy_timeout=0");
 }
-type Row = { threadId: string; turnId?: string; token?: string; stopped?: string };
+type Row = { threadId: string; turnId?: string; token?: string; memoryToken?: string; stopped?: string };
 const rows = (threadId: string): Row[] => existsSync(dump) ? readFileSync(dump, "utf8").split("\n").filter(Boolean)
   .map(line => JSON.parse(line) as Row).filter(row => row.threadId === threadId) : [];
 const turnMemoryOutcomes = (threadId: string) => {
@@ -43,8 +45,10 @@ beforeEach(async () => {
     const file = path.join(process.env.MURAGE_DATA_DIR, 'config.json'), cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
     cfg.instances.ledger = { driver: 'fakeLedger', environment: { FAKE_LEDGER_DUMP: path.join(process.env.MURAGE_DATA_DIR, 'ledger-boundaries'),
       FAKE_LEDGER_EVENTS: path.join(process.env.MURAGE_DATA_DIR, 'ledger-events') } };
+    // an engine with the memory mount (the phone row): every turn of it carries its memory credential, as a real engine's does
+    cfg.instances.ledgermem = { driver: 'fakeLedger', environment: { ...cfg.instances.ledger.environment, FAKE_LEDGER_MEMORY_MCP: '1' } };
     fs.writeFileSync(file, JSON.stringify(cfg));
-  ` });
+  `, env: { MURAGE_COMPANION_TOKEN: DOOR_TOKEN } });
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
   dump = join(fixture.info.dataDir, "ledger-boundaries");
@@ -202,10 +206,8 @@ it.each(["direct", "room"].flatMap(route => ["turn.completed", "session.exited",
   }
 });
 
-// 1.0.21 cause1 (MAIN ruling (a), ASTRA cc23a2e93e): a malformed held receipt fails closed whatever else it reads as. "revoked": the receipt
-// is revoked AND malformed, so a revoked check ahead of validation read it as a proven refusal the owner keep rule dropped (200). "withheld":
-// the first cited record is gone (withheld deny-memory) and a later entry is malformed (version 0), so it was dropped the same way.
-it.each(["revoked", "withheld"])("T-LEDGER-STOP-MALFORMED server direct %s malformed receipt refuses", async shape => {
+// A settled owner turn still needs a valid held receipt to release a consuming response; a revoked valid one is kept (revokekeep).
+it.each(["revoked", "revoked and malformed", "withheld and malformed"])("T-LEDGER-STOP-RECEIPT server direct %s receipt (malformed refuses, revoked kept)", async shape => {
   const eventFile = join(fixture.info.dataDir, "ledger-events");
   writeFileSync(eventFile, "turn.completed");
   const bot = (await desktopApi("POST", "/api/bots", { name: "Ledger fixture", modelSelection: { instanceId: "ledger", model: "ledger-1" } })).body.bot;
@@ -217,24 +219,86 @@ it.each(["revoked", "withheld"])("T-LEDGER-STOP-MALFORMED server direct %s malfo
     expect(first.token).toMatch(/^[a-f0-9]{48}$/);
     const url = `${fixture.info.url}/api/internal/agents?self=${bot.id}`, auth = { authorization: `Bearer ${first.token}` };
     expect((await fetch(url, { headers: auth })).status).toBe(200);
+    if (shape === "revoked") {
+      expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Changed access" })).status).toBe(200);
+    }
     const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
     db.exec("PRAGMA busy_timeout=5000");
     try {
-      const row = db.prepare("SELECT bundle_id FROM memory_disclosures WHERE thread_id=? ORDER BY rowid DESC LIMIT 1").get(threadId);
+      const row = db.prepare("SELECT bundle_id, state FROM memory_disclosures WHERE thread_id=? ORDER BY rowid DESC LIMIT 1").get(threadId);
       expect(row, "ordinary dispatch must have joined an actual receipt").toBeDefined();
-      const changed = shape === "revoked"
-        ? db.prepare("UPDATE memory_disclosures SET state='revoked',source_versions='{}' WHERE bundle_id=?").run(String(row!.bundle_id))
-        : db.prepare(`UPDATE memory_disclosures SET record_versions='[{"id":"fixture-gone","version":1},{"id":"fixture-bad","version":0}]' WHERE bundle_id=?`).run(String(row!.bundle_id));
-      expect(Number(changed.changes)).toBe(1);
+      if (shape === "revoked") {
+        expect(row!.state).toBe("revoked");
+      } else {
+        const changed = shape === "revoked and malformed"
+          ? db.prepare("UPDATE memory_disclosures SET state='revoked',source_versions='{}' WHERE bundle_id=?").run(String(row!.bundle_id))
+          : db.prepare(`UPDATE memory_disclosures SET record_versions='[{"id":"fixture-gone","version":1},{"id":"fixture-bad","version":0}]' WHERE bundle_id=?`).run(String(row!.bundle_id));
+        expect(Number(changed.changes)).toBe(1);
+      }
     } finally { db.close(); }
     const refused = await fetch(url, { headers: auth });
-    expect(refused.status, "a malformed held receipt must refuse, never be dropped while the turn continues").toBe(409);
+    if (shape === "revoked") {
+      // MAIN-RULING 2026-12-16T04:10:04Z (:32378, SEAN RULING 1.0.20 revokekeep, 685e4130ed): "the owner's direct chat turn CONTINUES after
+      // a Forget ... No lane may end the owner's direct turn because of a Forget or a correction." A valid receipt the owner's change revoked
+      // while the direct turn runs is answered as 1.0.25 answered it; only a malformed one (the rows below) still refuses.
+      expect(refused.status, "a revoked, valid held receipt never stops the owner's direct turn").toBe(200);
+      expect(turnMemoryOutcomes(threadId).filter(value => value === "memory-refused").length).toBe(0);
+      expect(rows(threadId).filter(row => row.stopped === first.turnId).length).toBe(0);
+      return;
+    }
+    expect(refused.status, "an invalid held receipt must refuse before response bytes").toBe(409);
     expect(await refused.text()).toBe("I stopped this turn because some of its context is no longer available.");
     await expect.poll(() => turnMemoryOutcomes(threadId).filter(value => value === "memory-refused").length, { timeout: 5_000 }).toBe(1);
     await expect.poll(() => rows(threadId).filter(row => row.stopped === first.turnId).length, { timeout: 5_000 }).toBe(1);
   } finally {
     rmSync(eventFile, { force: true });
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
+    await desktopApi("DELETE", `/api/bots/${bot.id}`);
+  }
+});
+
+// q1026-turnkeep controls (MAIN round 3): the revokekeep door (consuming-turn-response.ts assertSettledHttpReceipts) keeps only the owner's own
+// direct turn. A member bot asked by another bot and a room never get the settled reader: the same valid receipt revoked by the same change
+// still refuses their reply, unchanged from cf67af7208.
+it.each(["member bot", "room"])("T-LEDGER-STOP-RECEIPT server %s turn: a revoked valid receipt still refuses", async audience => {
+  const eventFile = join(fixture.info.dataDir, "ledger-events");
+  writeFileSync(eventFile, "turn.completed");
+  const bot = (await desktopApi("POST", "/api/bots", { name: "Ledger fixture", modelSelection: { instanceId: "ledger", model: "ledger-1" } })).body.bot;
+  const asker = audience === "member bot"
+    ? (await desktopApi("POST", "/api/bots", { name: "Ledger asker fixture", modelSelection: { instanceId: "ledger", model: "ledger-1" } })).body.bot : undefined;
+  const room = audience === "room" ? (await desktopApi("POST", "/api/groups", {
+    name: "Ledger room fixture", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } },
+  })).body.group ?? undefined : undefined;
+  const threadId: string = room?.threadId ?? bot.threadId;
+  try {
+    if (audience === "room") expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Ledger fixture" })).status, "setup: the room send").toBe(202);
+    else {
+      expect((await api("POST", `/api/bots/${asker.id}/messages`, { text: "Ledger asker fixture", threadId: asker.threadId })).status, "setup: the asker's owner send").toBe(202);
+      await expect.poll(() => rows(asker.threadId).filter(row => row.turnId).length, { timeout: 20_000 }).toBe(1);
+      const askerToken = rows(asker.threadId).find(row => row.turnId)!.token!;
+      void fetch(`${fixture.info.url}/api/internal/ask-bot`, { method: "POST", headers: { authorization: `Bearer ${askerToken}`, "content-type": "application/json" },
+        body: JSON.stringify({ fromBotId: asker.id, fromThreadId: asker.threadId, toBotId: bot.id, message: "Ledger fixture asked", depth: 0 }) }).catch(() => undefined);
+    }
+    await expect.poll(() => rows(threadId).filter(row => row.turnId).length, { timeout: 20_000, message: "setup: the turn started" }).toBe(1);
+    const first = rows(threadId).find(row => row.turnId)!;
+    expect(first.token).toMatch(/^[a-f0-9]{48}$/);
+    const url = `${fixture.info.url}/api/internal/agents?self=${bot.id}`, auth = { authorization: `Bearer ${first.token}` };
+    expect((await fetch(url, { headers: auth })).status, "setup: the turn answers before the change").toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Changed access" })).status).toBe(200);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT state FROM memory_disclosures WHERE thread_id=? ORDER BY rowid DESC LIMIT 1").get(threadId);
+      expect(row?.state, "setup: the change revoked the receipt this turn holds").toBe("revoked");
+    } finally { db.close(); }
+    const refused = await fetch(url, { headers: auth });
+    expect(refused.status, `a ${audience} turn holding a revoked receipt is still refused`).toBe(409);
+    expect(await refused.text()).toBe("I stopped this turn because some of its context is no longer available.");
+    await expect.poll(() => rows(threadId).filter(row => row.stopped === first.turnId).length, { timeout: 5_000 }).toBe(1);
+  } finally {
+    rmSync(eventFile, { force: true });
+    if (room) { await api("POST", `/api/groups/${room.id}/interrupt`, { threadId }); await desktopApi("DELETE", `/api/groups/${room.id}`); }
+    else await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
+    if (asker) { await api("POST", `/api/bots/${asker.id}/interrupt`, { threadId: asker.threadId }); await desktopApi("DELETE", `/api/bots/${asker.id}`); }
     await desktopApi("DELETE", `/api/bots/${bot.id}`);
   }
 });
@@ -363,4 +427,39 @@ it("T-BUSY-ACQUIRE the fixture lock waits for a concurrent writer instead of fai
     expect(performance.now() - started).toBeGreaterThan(100);
     expect(lock.isTransaction).toBe(true);
   } finally { closeContentionLock(lock); holder.kill(); }
+});
+
+// q1026-turnkeep r4 control (MAIN round 4 item 3): a turn started by words sent through the phone door with no proof never gets the settled
+// reader either. It carries no comms credential (MAIN-RULING :32646), so its memory credential is the one it answers with: the same valid
+// receipt revoked by the same change still refuses its memory reply, unchanged from cf67af7208.
+it("T-LEDGER-STOP-RECEIPT server phone without proof turn: a revoked valid receipt still refuses", async () => {
+  const eventFile = join(fixture.info.dataDir, "ledger-events");
+  writeFileSync(eventFile, "turn.completed");
+  const bot = (await desktopApi("POST", "/api/bots", { name: "Ledger fixture", modelSelection: { instanceId: "ledgermem", model: "ledger-1" } })).body.bot;
+  const threadId: string = bot.threadId;
+  try {
+    const sent = await fetch(`${fixture.info.url}/api/bots/${bot.id}/messages`, { method: "POST", headers: { "content-type": "application/json", "x-murage-door-token": DOOR_TOKEN },
+      body: JSON.stringify({ text: "Ledger fixture" }) });
+    expect(sent.status, `setup: the door send ${await sent.clone().text()}`).toBe(202);
+    await expect.poll(() => rows(threadId).filter(row => row.turnId).length, { timeout: 20_000, message: "setup: the turn started" }).toBe(1);
+    const first = rows(threadId).find(row => row.turnId)!;
+    expect(first.token, "setup: an unproven turn carries no comms credential").toBeUndefined();
+    expect(first.memoryToken, "setup: the turn carries its memory credential").toMatch(/^[A-Za-z0-9_-]{24,}$/);
+    const url = `${fixture.info.url}/api/internal/memory/search`, init = { method: "POST", headers: { authorization: `Bearer ${first.memoryToken}`, "content-type": "application/json" }, body: JSON.stringify({ query: "ledger fixture" }) };
+    expect((await fetch(url, init)).status, "setup: the turn answers before the change").toBe(200);
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { section: "Changed access" })).status).toBe(200);
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { readOnly: true });
+    try {
+      const row = db.prepare("SELECT state FROM memory_disclosures WHERE thread_id=? ORDER BY rowid DESC LIMIT 1").get(threadId);
+      expect(row?.state, "setup: the change revoked the receipt this turn holds").toBe("revoked");
+    } finally { db.close(); }
+    const refused = await fetch(url, init);
+    expect(refused.status, "a phone-without-proof turn holding a revoked receipt is still refused").toBe(409);
+    expect(await refused.text()).toBe("I stopped this turn because some of its context is no longer available.");
+    await expect.poll(() => rows(threadId).filter(row => row.stopped === first.turnId).length, { timeout: 5_000 }).toBe(1);
+  } finally {
+    rmSync(eventFile, { force: true });
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId });
+    await desktopApi("DELETE", `/api/bots/${bot.id}`);
+  }
 });

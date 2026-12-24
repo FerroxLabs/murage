@@ -25,7 +25,9 @@ const TEST_CONTROL_WORD = /^(?:TEST|E2E|SMOKE|QUAL|B\d+|EVIDENCE|DIAGNOSTIC|FIXT
 /** True for a key owned by the Murage runtime, which no test inherits. */
 export function isAmbientMurageKey(key) {
   // The corpus report destination controls the test run, not the application.
-  if (!key.startsWith(PREFIX) || key === "MURAGE_GATE_CLAUDE_BIN" || key === "MURAGE_X3_REPLAY_EVENTS" || key === "MURAGE_REPLAY_SHADOW" || key === "MURAGE_CORPUS_OUT" || key === "MURAGE_PERF_QUIET_HOST" || key === "MURAGE_OPENCODE_PINNED_BIN") return false;
+  // MURAGE_CFT_CHROME is the Chrome for Testing binary CI's Chromium prep step
+  // exports for the browser gates; no runtime code reads it.
+  if (!key.startsWith(PREFIX) || key === "MURAGE_GATE_CLAUDE_BIN" || key === "MURAGE_CFT_CHROME" || key === "MURAGE_X3_REPLAY_EVENTS" || key === "MURAGE_REPLAY_SHADOW" || key === "MURAGE_CORPUS_OUT" || key === "MURAGE_PERF_QUIET_HOST" || key === "MURAGE_OPENCODE_PINNED_BIN") return false;
   return !key.slice(PREFIX.length).split("_").some(word => TEST_CONTROL_WORD.test(word));
 }
 

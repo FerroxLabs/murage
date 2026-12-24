@@ -238,13 +238,19 @@ async function smoothness() {
   const unpack = spawnSync('tar', ['-xf', archive, '-C', rigDir], { env });
   if (unpack.status !== 0) throw Error('Cannot unpack pinned rig');
   const launcher = join(rigDir, 'scripts/smoothness/g8-smooth.sh');
+  // The pinned launcher hard-codes its worker; point its one host line at G8_SSH_HOST so it
+  // runs on SMOOTH_RIG_HOST. The measurement code stays pinned; any other shape stops here.
+  const launcherText = readFileSync(launcher, 'utf8');
+  const hostLines = launcherText.match(/^host=root@\S+$/gm) ?? [];
+  if (hostLines.length !== 1) throw Error('Pinned rig launcher has no single host line to point at SMOOTH_RIG_HOST');
+  writeFileSync(launcher, launcherText.replace(hostLines[0], () => 'host=${G8_SSH_HOST:?set G8_SSH_HOST to the test worker}'));
   const rigHost = process.env.SMOOTH_RIG_HOST;
   if (!smoothFrom && !rigHost) throw Error('SMOOTH_RIG_HOST is not set (user@host of the smoothness rig); set it or replay with a receipt directory');
   const sshArgs = ['-i', '/root/.ssh/mb105_runner', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', rigHost];
   // Idle and load share CPUs 0-5: sequential even when idle fails.
   for (const mode of ['idle', 'load']) await leg(`SMOOTH-${mode}`, async () => {
     const state = join(out, `smooth-${mode}`);
-    const manual = `PREBUILD=1 G8_HUB=${shellQuote(git('rev-parse', '--git-common-dir'))} G8_RIG=${rig} G8_JOB=${shellQuote(state)} bash ${shellQuote(launcher)} ${sha} ${mode}`;
+    const manual = `PREBUILD=1 G8_SSH_HOST=${shellQuote(rigHost ?? '<SMOOTH_RIG_HOST>')} G8_HUB=${shellQuote(git('rev-parse', '--git-common-dir'))} G8_RIG=${rig} G8_JOB=${shellQuote(state)} bash ${shellQuote(launcher)} ${sha} ${mode}`;
     if (smoothFrom) {
       // Explicit replay of completed evidence only. Default invocations always
       // run fresh legs. Recheck provenance and parse the raw worker log again.
@@ -262,7 +268,7 @@ async function smoothness() {
     } while (true);
     if (check.status !== 0) return record(`SMOOTH-${mode}`, 'UNVERIFIED', { manual, reason: 'Gate box SSH unavailable' });
     const log = join(out, `smooth-${mode}.log`);
-    const code = await run('bash', [launcher, sha, mode], log, { env: { PREBUILD: '1', G8_RIG: rig,
+    const code = await run('bash', [launcher, sha, mode], log, { env: { PREBUILD: '1', G8_RIG: rig, G8_SSH_HOST: rigHost,
       G8_HUB: git('rev-parse', '--git-common-dir'), G8_JOB: state }, timeout: 2_700_000 });
     // Launcher records the exact worker evidence directory; copy its reports only.
     let verdictText = '', evidence;

@@ -6,13 +6,14 @@
 // string constant), every proxy loaded the server's fence, lineage and release graph at start, listed its tools about a
 // second late, and the ACP listed-wait refused the consuming turn at its cap before the listing arrived.
 // The witness is the static value-import graph, so it does not depend on the speed of the host.
+import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { expect, it } from "vitest";
 import ts from "typescript";
 import { SPAWNED_PROXY_FILES } from "../shared/spawned-proxies.mjs";
 
-const root = new URL("../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../", import.meta.url));
 const parsed = new Map<string, string[]>();
 const valueImports = (file: string): string[] => {
   const known = parsed.get(file);

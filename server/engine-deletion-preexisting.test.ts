@@ -17,7 +17,7 @@ import { ASIDE_SUFFIX, homeKey } from "./engine-plan-core.ts";
 import { dropRedo, listRedo, writeRedo } from "./engine-redo.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { useFakeExclusion, type FakeExclusion } from "./testing/engine-exclusion-fake.ts";
-import { buildFixture } from "./testing/engine-history-fixtures.ts";
+import { buildFixture, claudeProjectName } from "./testing/engine-history-fixtures.ts";
 
 const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "murage-preexisting-")));
 afterAll(() => removeTempDirSync(scratch));
@@ -98,7 +98,7 @@ describe("X3: a plan file another transcript names stays", () => {
   function withOwnSlug() {
     const fx = buildFixture("claude", scratch);
     const home = fx.homes[0]!.home;
-    const key = fx.folders[0]!.replace(/[^a-zA-Z0-9]/g, "-");
+    const key = claudeProjectName(fx.folders[0]!);
     const transcript = join(home, "projects", key, "sess-claude-1.jsonl");
     writeFileSync(transcript, readFileSync(transcript, "utf8") + dump({ type: "user", cwd: fx.folders[0], slug: "only-ours", message: "x" }));
     writeFileSync(join(home, "plans", "only-ours.md"), "ours alone");

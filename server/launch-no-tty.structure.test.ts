@@ -47,8 +47,6 @@ const ALLOWLIST: Record<string, string> = {
   "index.ts": "Signal Show folder owner action opens Explorer, open or xdg-open with a folder argument and a five-second deadline (bb56d5a32b), never an engine",
   "channels/signal/process-host.ts": "starts the pinned Signal Java runtime for its bounded JSON-RPC transport (1911eb43c7), never a model engine",
   "channels/signal/runtime-integrity.mjs": "verifies the pinned Signal runtime's platform signatures before Java can start (1911eb43c7), never an engine",
-  "highlevel/approval-journal-storage.ts": "checks the approval journal's local durable filesystem and volume (c9186f2d38), never an engine",
-  "highlevel/returned-identities.mutants.mjs": "isolated regression mutation runner for returned identity slots (032a7cd02a), not imported by the server and never an engine",
   "native-deny/fix-mutants.mjs": "isolated regression mutation runner for source reader and path placement assertions (8b36fd2b25), not imported by the server and never an engine",
   "browser-daemon-identity.ts": "bounded operating-system process identity probes, never an engine",
   "browser-direct-readiness.ts": "bounded Chrome process and TCP readiness probes, never an engine",
@@ -73,7 +71,7 @@ const ALLOWLIST: Record<string, string> = {
   "drivers/acp/opencode-go.ts": "git of OpenCode's own one-shot scratch folder (U12/U13): GIT_* variables, system and global config cut off, 10 s timeout, hidden window; not an engine",
   "drivers/headless-text-only.ts": "macOS `security find-generic-password` attributes-only lookup (no -w, no -g: it prints no secret and opens no prompt, stdout discarded, 2 s timeout), asking whether the owner's default Keychain item exists; not an engine",
   "drivers/pi-mcp-extension.ts": "runs inside the Pi process and inherits its session",
-  "drivers/headless-browser-proxy.ts": "the browser automation tool server Murage starts, not an engine",
+  "drivers/headless-browser-proxy.ts": "the browser automation engine child the harness drives for its browser tool, not an engine",
   "drivers/phone-proxy.ts": "adb for the phone tool, not an engine",
   "browser-engine.ts": "the browser binary Murage starts for its browser tool, not an engine",
   "browser-extension-panel-avatar.ts": "CHROME-PANEL-AVATAR-1018: forks Murage's own bundled avatar encoder (SPAWNED_PROXIES.panelAvatarEncoder) with stdin ignored and an IPC pipe, a utility process for the Chrome side panel picture, not an engine (handoffs/designs/CHROME-PANEL-AVATAR-1018.md:25, :66)",
@@ -84,6 +82,7 @@ const ALLOWLIST: Record<string, string> = {
   "browser-sandbox-linux-engine.ts": "pkexec, the system administrator prompt, and tar for Enable browser on a Linux AppImage, not an engine",
   "browser-sandbox.ts": "icacls ACL read and grant on the bundled browser folder, and the Linux Chrome sandbox check (one headless run of the bundled browser)",
   "mcp-bridge.ts": "the owner's MCP servers Murage hosts for its own tools, not an engine",
+  "bot-folder.ts": "Windows only, for a folder path over 258 characters: one spawnSync of cmd.exe /d /c exit 0 by full path, stdio ignored, hidden window, 5 s timeout, to learn whether Windows starts a program there; never an engine",
   "checkpoints.ts": "Murage's own checkpoint git repository",
   "engine-fs.ts": "Windows registry read of cloud sync roots",
   "protected-folders.ts": "Windows registry and xdg folder lookups",
@@ -124,7 +123,6 @@ const ALLOWLIST: Record<string, string> = {
   "decision/verify-mutants.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "decision/verify-red.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "decision-producers/mutants.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
-  "decision-wiring/fix-round2-mutants.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "decision-wiring/mutants.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "decision-wiring/review-mutants.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "drivers/claude-no-limits-settings-mutants-1019.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
@@ -142,11 +140,23 @@ const ALLOWLIST: Record<string, string> = {
   "wipe/mutants.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "wipe/preflight.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
   "wipe/red/run-red.mjs": "Offline mutation or verification coordinator; starts isolated test commands, never a production bot prompt.",
+  // 1.0.26: each file read before its row was added.
+  "backup-run.ts": "forks Murage's own bundled backup child (SPAWNED_PROXIES.backupRun: one backup, or one prune of old ones), stdin and stdout ignored, stderr and an IPC pipe; not an engine",
+  "channels/boot-id.ts": "macOS only: /usr/sbin/sysctl -n kern.bootsessionuuid by full path, 2 s timeout, to learn whether the machine restarted; not an engine",
+  "host/host-launch.ts": "starts Murage's own host process entry (host-main) with stdin and stdout ignored, stderr and an IPC pipe, in a session of its own; loaded only on the HOSTED boot branch, which only a test preload reaches",
+  "host/host-main.ts": "the host's step-0 probe: Murage's own exec-gate.mjs around a fixed node -e script, piped stdin, in a session of its own; HOSTED branch only, no engine is started",
+  "drivers/remote-mcp-proxy.replay.ts": "test rig that starts the real MCP proxy file as node with a temporary home; imported only by its test, never an engine",
+  "memory/session-collector-matrix.ts": "test matrix that starts its own node child on a fixture database, 120 s timeout; imported only by tests, never an engine",
+  "decision-wiring/fix-round3-mutants.mjs": "offline mutation coordinator; the one process it starts itself is diff on two files it wrote, never a production bot prompt",
+  "decision-wiring/r17-mutants.mjs": "offline mutation coordinator; the one process it starts itself is diff on two files it wrote, never a production bot prompt",
+  "wipe-proof/posix/alias-proof.mjs": "offline wipe-guard proof (its own ci.yml job): mount and umount in a private mount namespace, and shells on temporary fixtures; not imported by the server",
+  "wipe-proof/process.mjs": "process runner of the offline wipe-guard proof, stdin ignored, with a timeout and an output cap; imported only by the proof's own scripts and tests",
+  "wipe-proof/stub-shim.mjs": "contract stub of the offline wipe-guard proof, starts the proof's own client and fixture backend; not imported by the server",
 };
 
 /** Files that must reach a process only through spawnCli or execCli (the inventory's raw spawns, moved). */
 // MAIN RULING INT-CONFLICT-DEFAULT c819e39819 2ab73f35bd: Signal storage uses its checked security runner; forbid restoring a direct launcher here.
-const MOVED = ["drivers/acp/hermes.ts", "drivers/headless-target-guard.ts", "engine-env.ts", "fuigo-native-update.ts", "channels/signal/storage.ts"];
+const MOVED = ["drivers/acp/hermes.ts", "engine-env.ts", "fuigo-native-update.ts", "channels/signal/storage.ts"];
 const LAUNCHERS = new Set(["spawn", "spawnSync", "execFile", "execFileSync", "exec", "execSync", "fork"]);
 const MODULE = /^(node:)?child_process$/;
 
@@ -215,7 +225,6 @@ describe("engine processes have no controlling terminal (Rule 74c launch clause)
     const read = (name: string) => readFileSync(join(server, name), "utf8");
     expect(read("drivers/acp/hermes.ts")).toMatch(/spawnCli\(cli, \["-p", profile, "acp"\]/);
     expect(read("drivers/acp/hermes.ts")).toMatch(/quietChildPipes\(child\)/);
-    expect(read("drivers/headless-target-guard.ts")).toMatch(/spawnCli\(spec\.command, \["--session"/);
     // 1.0.8 E1: the environment probe runs a pinned env script on the absolute shell it checked, still through the launcher
     expect(read("engine-env.ts")).toMatch(/execCli\(executable, \[\.\.\.args, script\], \{ absoluteExecutable: true,/);
     // the Fuigo update check runs the candidate engine: its --version read and its stdio session go through the launcher

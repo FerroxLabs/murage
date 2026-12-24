@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-droidwin-copy-review",
+    "account": "Independent read-only review of the Droid for Windows card across eight locale catalogs"
+  },
+  "author": "q1026-droidwin",
+  "date": "2026-12-19",
+  "base": "01f0c9cccae94eeebe89d37637887f107ed97996",
+  "scope": "Approved Droid for Windows error resolution in eight languages",
+  "strings": {
+    "en:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Exact section 5 wording, including both alternatives, variable name, restart and key sign-in."
+    },
+    "de:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "Droid unter Windows braucht eine von zwei Einstellungen: Aktiviere den Entwicklermodus (Einstellungen, System, Für Entwickler), oder erstelle einen Factory-API-Schlüssel, speichere ihn als Windows-Benutzerumgebungsvariable namens FACTORY_API_KEY und starte Murage neu. Droid meldet sich dann mit diesem Schlüssel an, statt deine bestehende Anmeldung zu verwenden.",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Informal register and Windows labels match. Both alternatives, user variable, restart and key sign-in are clear."
+    },
+    "es:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "Droid en Windows necesita una de estas dos cosas: activa el modo de desarrollador (Configuración, Sistema, Para desarrolladores) o crea una clave de API de Factory, guárdala como variable de entorno de usuario de Windows con el nombre FACTORY_API_KEY y luego reinicia Murage. Droid iniciará sesión con esa clave en lugar de usar tu sesión actual.",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Consistent tuteo and Windows labels. Both alternatives, FACTORY_API_KEY user scope, restart and key sign-in are clear."
+    },
+    "fr:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "Sous Windows, tu as deux possibilités pour utiliser Droid : active le mode développeur (Paramètres, Système, Espace développeurs) ou crée une clé API Factory, enregistre-la dans une variable d’environnement utilisateur Windows nommée FACTORY_API_KEY, puis redémarre Murage. Droid se connectera alors avec cette clé au lieu d’utiliser ta connexion actuelle.",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Consistent tutoiement and Windows labels. Both alternatives, user variable, restart and key sign-in are clear."
+    },
+    "hi:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "Windows पर Droid इस्तेमाल करने के लिए इनमें से कोई एक काम करें: डेवलपर मोड चालू करें (सेटिंग्स, सिस्टम, डेवलपर्स के लिए) या Factory API कुंजी बनाएँ, उसे Windows में अपने उपयोगकर्ता खाते के लिए FACTORY_API_KEY नाम के एनवायरनमेंट वेरिएबल में सहेजें और फिर Murage को दोबारा शुरू करें। इसके बाद Droid आपके मौजूदा साइन-इन के बजाय उस कुंजी से साइन इन करेगा।",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Polite register and Windows labels match. Both alternatives, user-scoped FACTORY_API_KEY, restart and key sign-in are clear."
+    },
+    "ja:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "Windows で Droid を使うには、次のいずれかが必要です。開発者モードをオンにする（設定、システム、開発者向け）か、Factory API キーを作成して FACTORY_API_KEY という名前の Windows ユーザー環境変数に保存し、Murage を再起動してください。キーを設定すると、Droid は既存のサインイン情報の代わりにそのキーでサインインします。",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Polite register and Windows labels match. Both alternatives, user variable, restart and conditional key sign-in are clear."
+    },
+    "pt-br:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "O Droid no Windows precisa de uma destas duas coisas: ative o Modo de Desenvolvedor (Configurações, Sistema, Para desenvolvedores) ou crie uma chave de API da Factory, salve-a como uma variável de ambiente de usuário do Windows chamada FACTORY_API_KEY e reinicie o Murage. O Droid passará a entrar com essa chave em vez de usar sua sessão atual.",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Brazilian Portuguese register and Windows labels match. Both alternatives, user variable, restart and key sign-in are clear."
+    },
+    "zh:runtimeError.local.engine-symlink-required.resolutionDroid": {
+      "text": "在 Windows 上使用 Droid，请选择以下两种方式之一：打开开发者模式（设置、系统、开发者选项），或创建 Factory API 密钥，将其保存到名为 FACTORY_API_KEY 的 Windows 用户环境变量中，然后重启 Murage。设置密钥后，Droid 会使用该密钥登录，而不是沿用你当前的登录状态。",
+      "en": "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.",
+      "verdict": "pass",
+      "note": "Simplified Chinese register and Windows labels match. Both alternatives, user variable, restart and conditional key sign-in are clear."
+    }
+  },
+  "files": {}
+}

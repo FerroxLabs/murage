@@ -29,6 +29,7 @@ const CLASSES: Readonly<Record<string, string>> = {
   "folder": "working-folder change: no standing folder trust unless isDesktopApp",
   "question": "answered as owner; a folderTrust answer is gated by folderTrustBrowserGate first",
   "label": "only labels where the answer came from",
+  "device": "names the phone a line came from: an owner browser is never one, so it gets no name and what only that phone may do is refused",
   "phone-surface": "an owner browser is answered as the phone",
   "config": "/api/config answer: surface for a chat-only browser is no longer desktop",
 };
@@ -44,12 +45,11 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/^\\/api\\/connector-incidents\\/([0-9a-f-]{36})$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
   ["functionrosterAudience", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["functionmayReadThread", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
-  // 1.0.20 redacted-race: the owner-only transcript view is for the desktop or a paired phone; an owner browser reads the shared (masked) view
-  ["functionownerOnlyTranscript", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
   ["functionmayApprove", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["functionrequestOrigin", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
-  ["constdesktopCaller=", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
+  // The bot calls check (desktopCaller), unchanged; since the forget-stamp route moved below the route policy, that route is the nearest text above it.
+  ["/api/forget-stamp", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/sentinel/summary", "requestSurface(req.headers,url.searchParams)", 1, "scoping"],
   ["if(path===CLAUDE_CODE_IMPORT_PATH&&method===\"POST\"){", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "refused"],
   ["/api/setup/backup", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
@@ -61,6 +61,7 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/api/presence", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/phones/minted", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["&&sentinelOwner({cloudHome,surface:", "requestSurface(req.headers,url.searchParams)", 1, "scoping"],
+  ["es,json,readBody,store,cfg,surface:", "requestSurface(req.headers,url.searchParams)", 1, "phone-surface"],
   ["/api/thread-snoozes", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
   ["/api/desktop/tray", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
   ["/^\\/api\\/threads\\/([\\w-]+)\\/browser-setup\\/([\\w-]+)$/", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
@@ -69,7 +70,6 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["if(mode!==\"full\"&&!", "isDesktopApp(req.headers,url.searchParams)", 1, "narrowing"],
   ["/^\\/api\\/bots\\/([^/]+)\\/browser-extension\\/check$/", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
   ["/^\\/api\\/bots\\/([^/]+)\\/browser-extension\\/sites$/", "isDesktopApp(req.headers,url.searchParams)", 1, "narrowing"],
-  ["/^\\/api\\/bots\\/([^/]+)\\/browser-extension$/", "isDesktopApp(req.headers,url.searchParams)", 1, "code"],
   ["/api/browser/linux-sandbox/enable", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
   ["/api/browser/linux-sandbox/enable", "isDesktopApp(req.headers,url.searchParams)", 2, "scoping"],
   ["/^\\/api\\/bots\\/([^/]+)\\/browser-choice\\/(preview|preflight|retry|cance", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
@@ -94,14 +94,11 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/api/house-rules", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/about-me", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/terms", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
-  // 1.0.20 hlstrip: the one-time HighLevel moved line is for the person at the computer, like What's new.
-  ["/api/notices/highlevel-moved", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/whats-new", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/announcements", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/^\\/api\\/bots\\/([\\w-]+)\\/shapes$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/^\\/api\\/bots\\/([\\w-]+)\\/shapes$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 2, "admits"],
   ["/api/skills", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
-  ["rememberPickedFolder(projectCwd,", "isDesktopApp(req.headers,url.searchParams)", 1, "folder"],
   ["rememberPickedFolder(checked.cwd,", "isDesktopApp(req.headers,url.searchParams)", 1, "folder"],
   ["rememberPickedFolder(checked.cwd,", "isDesktopApp(req.headers,url.searchParams)", 2, "folder"],
   ["/^\\/api\\/groups\\/([\\w-]+)\\/read$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "scoping"],
@@ -163,6 +160,47 @@ const INVENTORY: ReadonlyArray<readonly [string, string, number, string]> = [
   ["/api/no-limits/terms", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
   ["/api/help/search", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
   ["if(method===\"DELETE\"&&url.searchParams.has(\"key\")){", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  // R15G (MAIN-RULING GG-GUARD G4 (b)): checks added 11-20..12-11, classified as the code answers today. The owner browser counts as
+  // "desktop" (requestSurface) and the route table refuses a route with no rule (route-policy.ts rememberedOwnerDecision).
+  ["}", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
+  [")=>desktopSurfaceSecret()===credential&&", "requestSurface(req.headers,url.searchParams)", 1, "admits"],
+  ["functionhiddenReplyGate", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["functionownerSurfaceReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["ntsAsPresenceInput(method,req.url)&&(", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
+  ["/api/cloud/backup-runs", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/backup/status", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/backup/run", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/backup/before-update", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/backup/stop", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/routines/day-watch", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "admits"],
+  ["/api/automatic-notice", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/presence", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "phone-surface"],
+  ["nnect\"||body.action===\"remove\")&&!", "isDesktopApp(req.headers,url.searchParams)", 1, "code"],
+  ["/^\\/api\\/webhooks\\/([\\w-]+)\\/results\\/recreate$/", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/api/chief-transfer/preview", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
+  ["/api/chief-transfer/outcome", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
+  ["/api/chief-transfer", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
+  ["/api/skills", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
+  ["rojectCwd,url.searchParams.get(\"room\"),", "isDesktopApp(req.headers,url.searchParams)", 1, "folder"],
+  ["if(body.chrome===\"on\"&&!", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
+  ["/^\\/api\\/bots\\/([\\w-]+)\\/mcp-servers$/", "isDesktopApp(req.headers,url.searchParams)", 1, "computer-flag"],
+  ["/^\\/api\\/threads\\/([\\w-]+)\\/skill-switch-review\\/([\\w-]+)$/", "isDesktopApp(req.headers,url.searchParams)", 1, "computer-flag"],
+  ["/api/folder-trust", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  ["/^\\/api\\/bots\\/([\\w-]+)\\/warm$/", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "admits"],
+  // R15G q1026-gg6 (MAIN-RULING :36845): the sender and reader context of a transcript row and the paired-profile reader
+  // (q1026-h122-transcript), as hiddenReplyGate; a Cloud home records no profile subject and profileReader asks cloudIdentity first.
+  ["functiontranscriptSender", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["functiontranscriptViewer", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  ["functionprofileReader", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "scoping"],
+  // pauseRepeats: the confirm only turns a thread's routines off (routines.ts pauseThreadRoutines) before a move or archive.
+  ["Routines(groupId,threadId,destination,", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "narrowing"],
+  // H67 Meet Concierge answer: browser-owner-policy.ts has no rule for it, so the owner browser is refused before the handler.
+  ["/api/concierge-offer", "requestSurface(req.headers,url.searchParams)!==\"desktop\"", 1, "table"],
+  // Which phone sent a line: the owner browser is given no device name, so it never passes as a phone. A line whose stored origin is not
+  // desktop then refuses Send again; on a Cloud home the owner's phone lines are stored as desktop too, so they do not.
+  ["functionsendDeviceFrom", "requestSurface(req.headers,url.searchParams)===\"desktop\"", 1, "device"],
+  // Reading the browser helper's state also reconnects an existing helper, only for the app on this computer and never on a Cloud home.
+  ["/^\\/api\\/bots\\/([^/]+)\\/browser-extension$/", "isDesktopApp(req.headers,url.searchParams)", 1, "refused"],
 ];
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split("\n");
@@ -239,7 +277,12 @@ describe("owner browser: folder trust writers", () => {
   test("every rememberPickedFolder caller asks isDesktopApp, never a bare surface check or a literal", () => {
     const calls = source.map((line, index) => ({ line, index })).filter(({ line }) => /rememberPickedFolder\(/.test(line) && !/function rememberPickedFolder/.test(line) && !isComment(line));
     expect(calls.length).toBeGreaterThanOrEqual(6);
-    for (const { line, index } of calls) expect(line, `index.ts:${index + 1}`).toMatch(/rememberPickedFolder\([^;]*isDesktopApp\(req\.headers\s*,\s*url\.searchParams\)/);
+    // importLibraryPackage takes the answer as its fromDesktop parameter: each of its callers passes isDesktopApp or false.
+    const passedThrough = (line: string) => /rememberPickedFolder\(projectCwd,\s*fromDesktop\)/.test(line);
+    for (const { line, index } of calls) if (!passedThrough(line)) expect(line, `index.ts:${index + 1}`).toMatch(/rememberPickedFolder\([^;]*isDesktopApp\(req\.headers\s*,\s*url\.searchParams\)/);
+    const importers = source.map((line, index) => ({ line, index })).filter(({ line }) => /importLibraryPackage\(/.test(line) && !/function importLibraryPackage/.test(line) && !isComment(line));
+    if (calls.some(({ line }) => passedThrough(line))) expect(importers.length).toBeGreaterThan(0);
+    for (const { line, index } of importers) expect(line, `index.ts:${index + 1}`).toMatch(/importLibraryPackage\((?:[^,()]*(?:\([^()]*\))?[^,()]*,){5}\s*(?:isDesktopApp\(req\.headers\s*,\s*url\.searchParams\)|false)\s*[,)]/);
   });
   test("a folder-trust question is gated before questionReply on both respond routes (one site, inside respondToCard)", () => {
     const text = source.join("\n");

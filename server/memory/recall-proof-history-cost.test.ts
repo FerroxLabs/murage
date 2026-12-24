@@ -11,12 +11,11 @@ import {removeTempDirSync} from '../testing/cleanup.ts';
 import {buildMemoryBundle} from './bundle.ts';
 import {MemoryDispatchReceipt} from './dispatch.ts';
 import {LineageAllowance} from './lineage-allowance.ts';
-import {prepareRecallContextSync,stopRecallViewMaintenance} from './recall-view.ts';
 import {revalidateMemoryAccess} from './policy.ts';
 import {proofModule,receipts,setupProofFixture} from './session-proof-fixture.ts';
 
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});});
-afterEach(()=>{stopRecallViewMaintenance();closeDatabase();});
+afterEach(()=>{closeDatabase();});
 
 const HISTORY=['memory_disclosures','memory_session_change_log','memory_session_check_cites','memory_session_check_messages','memory_receipt_lines','memory_evidence','memory_line_lineage','messages'];
 // Counts every statement run and every row returned on the file while `work` runs, and keeps each statement's text.
@@ -49,10 +48,14 @@ const scans=(sql:Set<string>)=>[...sql].filter(text=>/^\s*(SELECT|WITH)/i.test(t
  // A schema-qualified name (temp.x, main.x) is planned under that name and names the table x.
  for(const m of text.matchAll(new RegExp(`\\b(?:FROM|JOIN)\\s+((?:[A-Za-z_]\\w*\\.)?([A-Za-z_]\\w*))(?:\\s+(?:AS\\s+)?${NOT_ALIAS}([A-Za-z_]\\w*))?`,'gi'))){names.set(m[1],m[2]);names.set(m[2],m[2]);if(m[3])names.set(m[3],m[2]);}
  for(const m of text.matchAll(/\b([A-Za-z_]\w*)\s+AS\s*\(/gi))names.set(m[1],m[1]);
+ // A subquery can reuse the JSON alias in threadExcluded for a real table.
+ const jsonAliases=new Set<string>();
+ for(const m of text.matchAll(/,\s*json_(?:each|tree)\s*\([^()]*\)\s+(?:AS\s+)?([A-Za-z_]\w*)/gi))jsonAliases.add(m[1]);
  const aggregate=AGGREGATE.test(text);
  return plan.map(step=>String(step.detail)).flatMap(detail=>{
   const step=/^(SCAN|SEARCH) (\S+)(.*)$/.exec(detail);
   if(!step||step[2]==='CONSTANT'||step[2].startsWith('('))return [];
+  if(step[3].startsWith(' VIRTUAL TABLE INDEX ')&&jsonAliases.has(step[2]))return [];
   const table=names.get(step[2]);
   if(!table)return [`unresolved ${detail}: ${text}`];
   if(!HISTORY.includes(table))return [];
@@ -60,6 +63,11 @@ const scans=(sql:Set<string>)=>[...sql].filter(text=>/^\s*(SELECT|WITH)/i.test(t
   if(aggregate&&step[3]!=='')return [`aggregate ${detail} [${table}]: ${text}`];
   return [];
  });
+});
+
+it.each(['json_each','json_tree'])('a %s alias cannot hide a history scan in a subquery',json=>{
+ const sql=`SELECT (SELECT total(rowid) FROM memory_disclosures AS e NOT INDEXED) FROM memory_scope_bindings b,${json}(b.intent) e`;
+ expect(scans(new Set([sql]))).toEqual([`SCAN e [memory_disclosures]: ${sql}`]);
 });
 
 function unrelatedChanges(n:number){
@@ -82,13 +90,11 @@ it('H room revalidation: preparation and write proofs cost the same at 64 and 9,
   await receipts(f,3);unrelatedChanges(1);
   // MAIN 2026-11-17T22:32Z: epoch recertification is part of the measured continuation work.
   database().exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1');
-  prepareRecallContextSync('reader',f.key.threadId,f.roster);
   const prepared=counted(()=>{f.access=revalidateMemoryAccess(f.access);ctx.access=f.access;return p.proveRetainedSession(LineageAllowance.tool(),f.key,ctx);});
   expect(prepared.result).toEqual({kind:'resume'});
   const receipt=new MemoryDispatchReceipt(await buildMemoryBundle('',f.access,{async search(){return {hits:[],vectorRows:0};}},{allowance:LineageAllowance.tool()}),f.access,f.key.driverInstance);
   receipt.retains(f.key.nativeSession,ctx);
   database().exec('UPDATE memory_recall_epoch SET epoch=epoch+1 WHERE id=1');
-  prepareRecallContextSync('reader',f.key.threadId,f.roster);
   const written=counted(()=>receipt.assertCurrent());
   expect(database().prepare('SELECT count(*) AS n FROM memory_disclosures WHERE thread_id=? AND native_session=?').get(f.key.threadId,f.key.nativeSession)?.n).toBe(size+3);
   costs.push({size,prepare:{statements:prepared.seen.statements,rows:prepared.seen.rows},write:{statements:written.seen.statements,rows:written.seen.rows},plan:scans(new Set([...prepared.seen.sql,...written.seen.sql]))});

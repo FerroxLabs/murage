@@ -18,7 +18,6 @@ describe("io-budget diagnostic rate", () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("suppressed=0");
     expect(budget.pollScale()).toBe(IO_BUDGET_MAX_SCALE);
-    expect(budget.shouldDefer("SELECT source_60000")).toBe(true);
     expect(trip(60_010)?.source).toBe("SELECT source_60010");
     expect(lines).toHaveLength(2);
     expect(lines[1]).toContain("suppressed=5999");

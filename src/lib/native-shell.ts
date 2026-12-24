@@ -13,6 +13,7 @@
 // here. The two bridges answer different questions; conflating them would
 // hand a phone desktop-only affordances, which is the bug use-surface.ts
 // exists to prevent.
+import { withoutBuyingSentences } from "../../shared/store-copy";
 
 /** The user agent token both workspace WebViews add (spec §3.2). It is the
  * one signal that exists before `hello()` answers and on a channel that
@@ -152,6 +153,25 @@ export function inNativeShell(): boolean {
  * phone web app in a browser and the desktop keep them. */
 export function opensPurchasePages(): boolean {
   return !inNativeShell();
+}
+
+/** MurageMobile's neutral line (H116 LIST): NEW wording, on SEAN-LIST, shown only behind the store switch. */
+export const STORE_LIMIT_LINE = "This AI service has reached its limit. Your message is kept.";
+/** Checked where text is DRAWN, never where it is stored (desktop and phone show the same saved message): in the store
+ * apps each sentence that names a way to buy or such a page is left out, and a line with nothing left becomes `fallback`.
+ * Everywhere else the text is unchanged. */
+export function storeSafeText<T extends string | undefined | null>(text: string | T, fallback: string | T = STORE_LIMIT_LINE): string | T {
+  if (typeof text !== "string" || opensPurchasePages()) return text;
+  const kept = withoutBuyingSentences(text);
+  return kept === text ? text : kept || fallback;
+}
+
+/** Activate a purchase page only where this build may show one. The check runs at the click, not only when the action was created,
+ * so a stale action in a Store build opens nothing. Returns whether `open` ran. */
+export async function openPurchasePage(open: () => Promise<void>): Promise<boolean> {
+  if (!opensPurchasePages()) return false;
+  await open();
+  return true;
 }
 
 let greeting: NativeHello | null = null;

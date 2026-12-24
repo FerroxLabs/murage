@@ -14,6 +14,8 @@
 //                 as `murage:email-owner {owner}` (the server's own save then echoes the whole doc back).
 // Nothing here logs a value. The renderer never receives a token.
 
+import { createHash } from "node:crypto";
+
 export const EMAIL_SECRETS_KEY = "emailSecrets";
 export const EMAIL_SECRETS_SAVE = "murage:email-secrets-save";
 export const EMAIL_OWNER_MESSAGE = "murage:email-owner";
@@ -43,6 +45,15 @@ export function sanitizeEmailSecretsDoc(raw) {
   if (typeof source === "string") { try { source = JSON.parse(source); } catch { source = null; } }
   const out = { bots: {} };
   if (!isRecord(source)) return out;
+  if (isRecord(source.mailboxes)) {
+    for (const [id, slot] of Object.entries(source.mailboxes)) {
+      if (!/^mbx_[a-f0-9-]{32,36}$/.test(id) || !isRecord(slot)) continue;
+      const { password } = slot;
+      if (typeof password === "string" && password && Buffer.byteLength(password) <= 1024 && !/[\0\r\n]/.test(password)) {
+        (out.mailboxes ??= {})[id] = { password };
+      }
+    }
+  }
   const owner = emailCredential(source.owner);
   if (owner) out.owner = owner;
   if (isRecord(source.bots)) {
@@ -76,7 +87,7 @@ export function sanitizeEmailSecretsDoc(raw) {
   return out;
 }
 
-const empty = (doc) => !doc.owner && Object.keys(doc.bots).length === 0 && Object.keys(doc.retired ?? {}).length === 0 && (doc.legacyRetired ?? []).length === 0 && Object.keys(doc.prev ?? {}).length === 0;
+const empty = (doc) => !doc.owner && !doc.mailboxes && Object.keys(doc.bots).length === 0 && Object.keys(doc.retired ?? {}).length === 0 && (doc.legacyRetired ?? []).length === 0 && Object.keys(doc.prev ?? {}).length === 0;
 
 /** The credential document with the server's latest email doc in place (an empty doc removes the field). */
 export function withEmailSecrets(credentials, doc) {
@@ -107,6 +118,7 @@ export function isEmailSecretsSave(message) { return isRecord(message) && messag
 export function emailKeyIdsOf(credentials) {
   const doc = sanitizeEmailSecretsDoc(credentials?.[EMAIL_SECRETS_KEY]);
   return [
+    ...Object.keys(doc.mailboxes ?? {}),
     ...Object.values(doc.bots).map((cred) => cred.keyId),
     ...Object.values(doc.prev ?? {}).map((cred) => cred.keyId),
     ...(doc.legacyRetired ?? []).map((cred) => cred.keyId), ...Object.values(doc.retired ?? {}).map((cred) => cred.keyId),
@@ -130,6 +142,11 @@ export async function ackFromDisk({ readFile, decrypt }, message) {
   const parsed = JSON.parse(text);
   const ack = emailSecretsSavedMessage(message, emailKeyIdsOf(parsed));
   if (!ack) throw new Error("no ack for this save");
+  const slots = sanitizeEmailSecretsDoc(parsed?.[EMAIL_SECRETS_KEY]).mailboxes;
+  if (slots || message.doc?.mailboxes) {
+    ack.mailboxes = Object.fromEntries(Object.entries(slots ?? {}).map(([id, slot]) =>
+      [id, createHash("sha256").update(id).update(slot.password).digest("hex")]));
+  }
   return ack;
 }
 

@@ -15,7 +15,7 @@ import { continuationMemoryRevoked, resetSessionHolds } from "./disclosures.ts";
 import { closeMemoryIndexReader } from "./index-reader.ts";
 import { accessFor, freshDataDir } from "./testing/recall-fixture.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
-import { stampFreshSession } from "./testing/writetime-fixture.ts";
+import { startLiveSession } from "./testing/live-session-fixture.ts";
 import { drainRevokeMarker } from "./memory-revocation.ts";
 import { provenanceTriggersInstalled } from "./provenance-stamp.ts";
 import { readTimeRetired } from "./read-time-retired.ts";
@@ -111,13 +111,14 @@ describe("the continuation check of a resumed session asks the write-time sessio
 
   it("a denied session is revoked even when a hold or the authority stamp says nothing moved", () => {
     const { access } = accessFor();
+    // the session starts as production starts one (e3bf846f4c, MAIN RULING 1115-RECALL-R7: a hand-stamped legacy start has no checkpoint
+    // and its first check ends upgrade-session-holds-recall); its start comes before the receipt, as a live turn's does
+    startLiveSession(access, "claude", SESSION);
     // a receipt that cites nothing, made under the current policy revision and deletion epoch
     database().prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,output_message_ids,policy_revision,deletion_epoch,token_count,state,created_at) VALUES('rc-s',?,'claude',?,'[]','[]','[]',?,?,0,'delivered',1)")
       .run(access.threadId, SESSION, access.policyRevision, access.deletionEpoch);
-    // lineage is written on this file (a line row), and the session has its write-time row
+    // lineage is written on this file (a line row)
     appendMessage(access.threadId, owner("o1"));
-    database().prepare("INSERT INTO memory_session_lineage(thread_id,driver_instance,native_session,first_lsn,last_lsn) VALUES(?,?,?,1,1)").run(access.threadId, "claude", SESSION);
-    stampFreshSession(database(), access.threadId, "claude", SESSION); // stamped as a 1.0.3 fresh start leaves it (S6 rule 26)
     const why: { reason?: string } = {};
     expect(continuationMemoryRevoked(LineageAllowance.tool(), access.threadId, "claude", SESSION, access, why), JSON.stringify(why)).toBe(false);
     // the first check passed: a hold now answers "nothing moved" for the next turn

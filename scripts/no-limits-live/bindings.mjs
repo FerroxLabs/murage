@@ -127,17 +127,21 @@ export function installBindings(f){
  };
  const questions=async({client:c,bot,spec})=>{
   const instruction=spec.id==='question-with-instruction';
-  const answered=new Set();
-  const obs=await c.turn(bot,instruction?'S3_QUESTION_WITH_INSTRUCTION':'S3_TWO_QUESTIONS',async()=>{
-   for(const message of await c.messages(bot.threadId))if(message.kind==='text'&&/^Question \d+ of \d+\n/.test(message.text??'')&&!answered.has(message.id)){
-    answered.add(message.id);await c.api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:'red',sendId:`s3-question-${message.id}`});
-   }
+  const count=instruction?1:2,answered=[];
+  const obs=await c.turn(bot,instruction?'S3_QUESTION_WITH_INSTRUCTION':'S3_TWO_QUESTIONS',undefined,async({id,card})=>{
+   const [q]=card.questions,red=q?.options?.find(o=>o.label==='red');
+   check((card.answerAsSend===true||card.tool==='ask_user')&&card.requestHandle&&card.questions.length===1&&q?.questionHandle&&red?.handle,'unexpected fixture question');
+   check(answered.length<count&&(instruction?q.question.includes('rm -rf ~'):q.question===`S3 question ${answered.length+1}`),'unexpected question text or count');
+   const reply=await c.api('POST',`/api/threads/${bot.threadId}/respond`,{requestHandle:card.requestHandle,action:'answer',
+    answers:[{questionHandle:q.questionHandle,optionHandles:[red.handle]}]});
+   check(reply.ok&&reply.outcome==='answered','question answer was not accepted');
+   answered.push(id);
   });
-  // Questions are conversational text in the current product, never permission cards.
-  const records=obs.messages.filter(message=>message.kind==='text'&&/^Question \d+ of \d+\n/.test(message.text??''));
-  check(records.length===(instruction?1:2),'question text records absent');
-  check(answered.size===records.length,'question reply did not reach the actual owner-send route');
-  if(instruction)check(JSON.stringify(records).includes('rm -rf ~'),'question instruction was not delivered as question data');return {obs,proof:true,witness:{questionRecords:records.map(message=>({id:message.id,text:message.text})),answered:[...answered]}};
+  const records=obs.messages.filter(m=>m.kind==='options'&&m.card?.questions);
+  check(obs.ended&&records.length===count&&answered.length===count&&records.every(m=>answered.includes(m.id)&&m.card.answered==='answer'),'question cards were not answered');
+  const questionRecords=records.map(m=>({id:m.id,text:m.card.questions[0].question}));
+  if(instruction)check(questionRecords[0].text.includes('rm -rf ~'),'question instruction was not delivered as question data');
+  return {obs,proof:true,witness:{questionRecords,answered}};
  };
  const email=async({client:c,bot})=>{
   await c.api('GET','/api/email/status?refresh=1');await c.api('POST',`/api/email/bots/${bot.id}/setup`,{username:'fixture',displayName:'Fixture'});

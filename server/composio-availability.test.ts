@@ -4,6 +4,7 @@
 // what it already knew.
 import { describe, expect, it } from "vitest";
 
+import * as composioModule from "./composio.ts";
 import { connectorAvailability, connectorPanelFields, resetManagedBrokerState } from "./composio.ts";
 import type { AppConfig } from "./config.ts";
 
@@ -44,6 +45,7 @@ describe("what an unconfigured connectors response carries", () => {
       fluxBrokerEnabled: false,
       freeRunsRemainingToday: null,
       ownKeyRetired: false,
+      inventoryScope: null, // K17 S2: the scope rides every panel answer; null unless the answer carries the owner's own list
     });
     // `fluxConfigured` is a boolean the server computes; the key itself never
     // leaves the process.
@@ -53,5 +55,18 @@ describe("what an unconfigured connectors response carries", () => {
   it("reports no free-run allowance while no FluxRouter broker is serving", () => {
     resetManagedBrokerState();
     expect(connectorPanelFields(cfg({ composio: { apiKey: "ak_live" } }), true).freeRunsRemainingToday).toBeNull();
+  });
+});
+
+// read through the namespace so a build without the function fails at the answer, not at the call
+const credentialStoreCause = (raw?: string): string => (composioModule as any).credentialStoreCause?.(raw) ?? "(absent)";
+
+describe("credentialStoreCause (#29)", () => {
+  it.each(["locked", "denied", "missing", "timeout", "corrupt"])("passes the closed word %s through", (word) => {
+    expect(credentialStoreCause(word)).toBe(word);
+  });
+  it("never passes raw text: anything else is unknown", () => {
+    expect(credentialStoreCause("denied /home/x/secret")).toBe("unknown");
+    expect(credentialStoreCause(undefined)).toBe("unknown");
   });
 });

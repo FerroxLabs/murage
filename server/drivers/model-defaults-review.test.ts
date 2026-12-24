@@ -76,12 +76,12 @@ else {
   });
 }
 `, { mode: 0o755 });
-  binary("0.162.1");
+  binary("0.169.1");
   const instance = await CodexDriver.create({ instanceId: "replace-send", displayName: "Codex", enabled: true,
     environment: { HOME: dir, CODEX_HOME: join(dir, ".codex") }, config: { ...CodexDriver.defaultConfig(), cli } });
   const recorder = recordEvents(instance.adapter);
   try {
-    expect(instance.models.default).toBe("gpt-6.1-sol");
+    expect(instance.models.default).toBe("gpt-6.2-sol");
     // Keep the qualified executable intact so restoring it restores the exact identity.
     const original = join(dir, "codex-original");
     renameSync(cli, original);
@@ -96,7 +96,7 @@ else {
     // This minimal fixture has no hook support, but the restored identity must
     // recover its catalog and reach launch rather than retain the update refusal.
     expect(await recorder.until(e => e.type === "turn.completed" && e.turnId === restored.turnId)).not.toMatchObject({ stopReason: "update_required" });
-    expect(instance.models.default).toBe("gpt-6.1-sol");
+    expect(instance.models.default).toBe("gpt-6.2-sol");
   } finally { recorder.stop(); await instance.dispose(); }
 });
 

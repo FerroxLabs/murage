@@ -7,9 +7,12 @@
 // validateMemorySchema), so a file this build leaves must hold exactly them: going back to 1.0.19 must start, not land on its restore page.
 import { readFileSync } from 'node:fs';
 import { beforeEach, expect, it } from 'vitest';
-import type { DatabaseSync } from 'node:sqlite';
-import { closeDatabase, database } from '../database.ts';
-import { stopSearchIndex } from '../message-search-index.ts';
+import { DatabaseSync as FileDb, type DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { DATA_DIR } from '../config.ts';
+import { MEMORY_SCHEMA_VERSION } from './schema.ts';
+import { closeDatabase, database, memoryHoldCode } from '../database.ts';
+import { MEMORY_OPEN_HOLD } from './open-set-aside.ts';
 import { stopWalMaintenance } from '../wal-maintenance.ts';
 import { RECALL_PENDING_OBJECTS } from './recall-view-schema.ts';
 import { sessionChecksCandidateSql } from './session-proof-schema.ts';
@@ -29,10 +32,11 @@ function shapeAsCandidate(db: DatabaseSync): void {
   db.exec('DROP TABLE memory_recall_view_pending');
   db.exec('ALTER TABLE memory_session_checks ADD COLUMN deny_generation INTEGER NOT NULL DEFAULT -1');
 }
+// A refused memory schema no longer stops the start (q1022-startmem): the app opens with memory set aside.
 const refusedStart = async () => {
   closeDatabase();
-  try { expect(() => database()).toThrow(/MEMORY_SCHEMA_UNSUPPORTED/); }
-  finally { closeDatabase(); await stopWalMaintenance(); await stopSearchIndex(); }
+  try { database(); expect(memoryHoldCode()).toBe(MEMORY_OPEN_HOLD); }
+  finally { closeDatabase(); await stopWalMaintenance(); }
 };
 
 beforeEach(() => freshDataDir('active'));
@@ -44,7 +48,10 @@ it('every recall and session-proof object this build makes is the 1.0.19 one, by
   expect(schema(database()).map(row => ({ ...row }))).toEqual(SHIPPED);
 });
 
-it('a 1.0.19 file opens unchanged: its pending rows, their storage charge, its views and the epoch all stay', () => {
+// 1.0.25 builds no per-thread recall view: its open purges every view row as a leftover (recall-view-schema.ts dropLeftoverRecallViews,
+// q1025-del-recallview), pending ids with them. They are derived (ids only, no words) and nothing reads them, so nothing the owner made is
+// lost; what a step back to 1.0.19 needs is its objects, byte for byte. (Was: the rows and the view stay, the 1.0.19 behaviour.)
+it('a 1.0.19 file opens with the 1.0.19 objects: its leftover view and pending rows go with their storage charge, the epoch stays', () => {
   let db = database();
   db.prepare("INSERT INTO memory_recall_views VALUES('v','g',0,1,'ready',0,'',0,0)").run();
   db.exec('UPDATE memory_recall_epoch SET epoch=epoch+1000 WHERE id=1');
@@ -54,10 +61,10 @@ it('a 1.0.19 file opens unchanged: its pending rows, their storage charge, its v
   closeDatabase();
   db = database();
   expect(schema(db).map(row => ({ ...row }))).toEqual(SHIPPED);
-  expect(Number(db.prepare("SELECT count(*) AS n FROM memory_recall_view_pending WHERE view_id='v'").get()!.n)).toBe(3);
-  expect(bytes(db)).toBe(before + 3 * 512);
+  expect(Number(db.prepare("SELECT count(*) AS n FROM memory_recall_view_pending").get()!.n)).toBe(0);
+  expect(Number(db.prepare("SELECT count(*) AS n FROM memory_recall_views").get()!.n)).toBe(0);
+  expect(bytes(db)).toBe(0);
   expect(epoch(db)).toBe(at);
-  expect(Number(db.prepare("SELECT count(*) AS n FROM memory_recall_views WHERE view_id='v' AND state='ready'").get()!.n)).toBe(1);
 });
 
 it('a file a 1.0.20 candidate changed opens and is handed back as the 1.0.19 file: pending table back, column gone, every view stale, rows kept', () => {
@@ -85,22 +92,70 @@ it('a file a 1.0.20 candidate changed opens and is handed back as the 1.0.19 fil
   expect(epoch(db)).toBe(at + 1);
 });
 
-it('a pending table that lost its index and triggers is neither the 1.0.19 one nor a retired one: the start refuses it', async () => {
+// MAIN-RULING :6822 (q1026-mem1019): these three were refused (MEMORY_SCHEMA_UNSUPPORTED, so the start set memory aside). A derived
+// object out of shape is repaired, never refused: the pending group goes and comes back empty with every view stale, the column goes.
+const repairedStart = (pendingRebuilt: boolean) => {
+  const at = epoch(database());
+  closeDatabase();
   const db = database();
+  expect(memoryHoldCode()).toBeNull();
+  expect(schema(db).map(row => ({ ...row }))).toEqual(SHIPPED);
+  expect(epoch(db)).toBe(at + (pendingRebuilt ? 1 : 0));
+  expect(Number(db.prepare("SELECT count(*) AS n FROM memory_session_checks WHERE thread_id='thread-1019'").get()!.n)).toBe(1);
+  return db;
+};
+const checkRow = (db: DatabaseSync) => db.prepare(`INSERT INTO memory_session_checks(thread_id,driver_instance,native_session,reader_key,up_to,log_seq,recall_epoch,
+    view_id,view_generation,view_digest,policy_revision,deletion_epoch,footprint,cites,seeding,checked)
+    VALUES('thread-1019','engine','session','reader',0,0,0,NULL,NULL,NULL,1,0,'{"v":2,"s":[],"dg":0}',0,0,0)`).run();
+
+it('a pending table that lost its index and triggers is repaired: the group comes back whole and empty, every view stale', () => {
+  const db = database();
+  checkRow(db);
   for (const name of PENDING.slice(1)) db.exec(`DROP ${name === 'memory_recall_pending_record' ? 'INDEX' : 'TRIGGER'} ${name}`);
-  await refusedStart();
+  repairedStart(true);
 });
 
-it('a pending table with any other text is not the 1.0.19 one: the start refuses it', async () => {
+it('a pending table with any other text is repaired: the group comes back as the 1.0.19 one, its charge off the meter', () => {
   const db = database();
+  checkRow(db);
+  const before = bytes(db);
   db.exec('DROP TABLE memory_recall_view_pending');
   db.exec(shipped('memory_recall_view_pending').replace('version INTEGER NOT NULL,PRIMARY KEY', 'version INTEGER NOT NULL,extra INTEGER,PRIMARY KEY'));
   expect(String(db.prepare("SELECT sql FROM sqlite_schema WHERE name='memory_recall_view_pending'").get()!.sql)).toContain('extra INTEGER');
   for (const name of PENDING.slice(1)) db.exec(shipped(name));
+  db.prepare("INSERT INTO memory_recall_view_pending VALUES('v','g',1,'record-1',1,NULL)").run();
+  expect(bytes(db)).toBe(before + 512);
+  const after = repairedStart(true);
+  expect(bytes(after)).toBe(before);
+  expect(Number(after.prepare('SELECT count(*) AS n FROM memory_recall_view_pending').get()!.n)).toBe(0);
+});
+
+it('a checks table with the candidate column under any other text is repaired: the column goes, every row stays', () => {
+  const db = database();
+  checkRow(db);
+  db.exec('ALTER TABLE memory_session_checks ADD COLUMN deny_generation INTEGER NOT NULL DEFAULT 0');
+  repairedStart(false);
+});
+
+it('a checks table that differs in any other way is still refused', async () => {
+  database().exec('ALTER TABLE memory_session_checks ADD COLUMN other_column INTEGER');
   await refusedStart();
 });
 
-it('a checks table with the candidate column under any other text is refused', async () => {
-  database().exec('ALTER TABLE memory_session_checks ADD COLUMN deny_generation INTEGER NOT NULL DEFAULT 0');
-  await refusedStart();
+it('a file a newer release made is never rewritten by the repair, even when its pending group and checks column look out of shape', async () => {
+  const db = database();
+  db.exec('DROP TABLE memory_recall_view_pending');
+  db.exec(shipped('memory_recall_view_pending').replace('version INTEGER NOT NULL,PRIMARY KEY', 'version INTEGER NOT NULL,extra INTEGER,PRIMARY KEY'));
+  db.exec('ALTER TABLE memory_session_checks ADD COLUMN deny_generation INTEGER NOT NULL DEFAULT 0');
+  // a newer release's meta reads its own version (this build's table pins schema_version to its own, so the check is off for the write)
+  db.exec('PRAGMA ignore_check_constraints=ON');
+  try { db.prepare('UPDATE memory_meta SET schema_version=? WHERE id=1').run(MEMORY_SCHEMA_VERSION + 1); } finally { db.exec('PRAGMA ignore_check_constraints=OFF'); }
+  closeDatabase();
+  try { database(); } catch { /* the newer file ends the start or is set aside: either way it is left as it was */ }
+  finally { closeDatabase(); await stopWalMaintenance(); }
+  const file = new FileDb(join(DATA_DIR, 'messages.db'));
+  try {
+    expect(String(file.prepare("SELECT sql FROM sqlite_schema WHERE name='memory_recall_view_pending'").get()?.sql)).toContain('extra INTEGER');
+    expect(file.prepare("SELECT 1 FROM pragma_table_info('memory_session_checks') WHERE name='deny_generation'").get()).toBeDefined();
+  } finally { file.close(); }
 });

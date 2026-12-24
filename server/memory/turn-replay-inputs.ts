@@ -7,12 +7,14 @@
 // variable): threadId, the window start, the store's line index, the bot viewer, routeHasTools, the externalUpdates key, the memory
 // floor (memory mode / last resort, IX:12366), projectCardRun, the skip set and replayOptions. Per-turn work is the window that
 // fills the replay budget, never the thread's history (lines older than the window are counted as not shown: replayMore).
+import { senderWithheld } from "../transcript-page.ts";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { botMessages, botViewer } from "../bot-read.ts";
 import { database } from "../database.ts";
 import { promptRows } from "../external-context-delivery.ts";
 import { isMurageVoice } from "../murage-voice.ts";
 import type { Message } from "../store.ts";
+import { repliesKeptFromChat } from "./deleted-chat-reply.ts";
 import { replayWindow, type ReplayWindowOptions } from "./disclosures.ts";
 import { captureSendReplayProof, replayCopyRoots, type SendReplayProof } from "./replay-lineage.ts";
 
@@ -34,6 +36,7 @@ export interface ReplayLineIndex { activeTextLines(threadId: string, limit: numb
 
 export interface TurnReplayInputsArgs {
   store: ReplayLineIndex;
+  viewer?: string;
   threadId: string;
   /** the bot whose viewer reads the rows (botViewer(botId)) */
   botId: string;
@@ -121,7 +124,10 @@ function* replayInputSteps(args: TurnReplayInputsArgs): Generator<void, TurnRepl
       yield;
       branchMessages.push(...botMessages(database(), botViewer(botId), threadId, branchTail.messages.slice(start, start + REPLAY_SLICE_LINES).filter(m => !replayProof.excludedIds.has(m.id))));
     }
-    activeMessages = promptRows(branchMessages, routeHasTools, externalUpdates);
+    // D1 (deleted-chat-reply.ts), memory on or off: a kept reply made with a deleted chat's words is replayed to no
+    // bot, the one that wrote it included. The owner goes on seeing it.
+    const kept = repliesKeptFromChat(database(), threadId, branchMessages);
+    activeMessages = promptRows(branchMessages.filter(row => !kept.has(row.id) && !senderWithheld(row, args.viewer)), routeHasTools, externalUpdates);
     const activeReplayIds = new Set(activeMessages.map(row => row.id));
     heldReplayIds = new Set(branchMessages.filter(row => !activeReplayIds.has(row.id)).map(row => row.id));
     for (const id of replayProof.excludedIds) heldReplayIds.add(id);

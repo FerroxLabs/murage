@@ -88,7 +88,7 @@ function write102Copy(db: DatabaseSync, thread: string, id: string, revoke: numb
   return lsn;
 }
 
-it("T1 Astra's path through the real downgrade: a 1.0.2 copy folded under an active bulk's older row reads checking after the re-upgrade", async () => {
+it("T1 Astra's path through the real downgrade: a 1.0.2 copy folded under an active bulk's older row is settled at the re-upgrade (SIMPLE UPGRADE 1-2)", async () => {
   let db = database();
   reply(db, "T", "early", 15, 14);
   db.prepare("UPDATE memory_lsn SET next=30 WHERE id=1").run();
@@ -103,9 +103,13 @@ it("T1 Astra's path through the real downgrade: a 1.0.2 copy folded under an act
   db = database();
   expect(version(db)).toBe(MEMORY_SCHEMA_VERSION);
   const S = cap(db, 4);
-  expect(S).toBe(next(db) - 1);
+  // after the activation slot S: the v15 step's stamp slot (C-R4), then the open's settleOlderBuildRevokes commit slot (database.ts:441)
+  expect(S).toBe(next(db) - 3);
   expect(highestStored(db)).toBeLessThanOrEqual(S);
-  expect(page(db, "T", "early", "copy")).toEqual({ early: "checking:pending", copy: "checking:pending" });
+  // DESIGN-REVOKE-SIMPLE-1026 UPGRADE 1-2 (P2): the open settles bulk 4 to 'done' and deletes every pending row, so nothing reads checking
+  expect(caps(db)).toEqual([`4:${S}:done`]);
+  expect(n(db, "SELECT count(*) FROM memory_deny_pending") + n(db, "SELECT count(*) FROM memory_deny_pending_scope")).toBe(0);
+  expect(page(db, "T", "early", "copy")).toEqual({ early: "shown", copy: "shown" });
   // a turn begun after the open is a new turn: outside every capped window
   reply(db, "T", "fresh", next(db) + 1, next(db));
   expect(page(db, "T", "fresh").fresh).toBe("shown");
@@ -121,7 +125,7 @@ it("T2 the same round trip moves an ordinary line revoke and an inherit job to t
   const before = next(db);
   migrateMemorySchema(db, "active");
   const S = before;
-  expect(next(db)).toBe(S + 1);
+  expect(next(db)).toBe(S + 2); // the activation takes S; the v15 step's one stamp slot (C-R4) takes S + 1
   expect([cap(db, 7), cap(db, 8)]).toEqual([S, S]);
   expect(page(db, "T", "t-copy")["t-copy"]).toBe("checking:pending");
   expect(page(db, "U", "u-copy")["u-copy"]).toBe("checking:pending");

@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { initializeProjectTables, prepareProjectTablesForRestore, assertProjectTablesPaused } from "./project-tables.ts";
 import { channelToProjectRows } from "./project-settings.ts";
-import { createProjectCard, cancelProjectCard } from "./project-cards.ts";
+import { BOARDS_REPLACED, createProjectCard, cancelProjectCard, enqueueCardRun } from "./project-cards.ts";
 import { insertRoomRequest, projectCardById, roomRequestById } from "./project-records.ts";
 import { handleProjectRoute, handleProjectRouteWithInterrupt, type ProjectRouteInput } from "./project-routes.ts";
 import { projectMainThread } from "./project-routines.ts";
@@ -131,10 +131,15 @@ it.each(["desktop", "companion"] as const)("F2 owner card requests carry %s line
   for (const [state, body] of [["todo", { action: "start" }], ["failed", { action: "retry" }], ["review", { action: "move", toState: "todo" }], ["todo", { action: "reassign", assigneeBotId: "reviewer" }], ["todo", { action: "move", toState: "doing" }]] as const) {
     const c = card(); db.prepare("UPDATE project_work_items SET state=? WHERE id=?").run(state, c.id);
     const result = handleProjectRoute(db, route(c.id, body, origin));
-    expect(result?.status).toBe(200);
-    const request = roomRequestById(db, String(result?.body.requestId));
-    expect(request).toMatchObject({ from_kind: "owner", origin, root_thread_id: group.threadId, audience_fingerprint: audienceFingerprint(group.threadId, { origin: origin as "desktop" | "companion", rootThreadId: group.threadId }) });
+  // MAIN-RULING :31927 (q1026-projreds group 2): "boards are retired on purpose in 1.0.26. project-cards.ts:35 BOARDS_REPLACED [...] A 409
+  // with exactly "Boards were replaced by threads in this version" on a CARD or old GOAL action is intended." (project-routes.ts:307,312)
+    // Ended with boards: an owner card action no longer queues a request, so there is no owner card lineage left to carry. Kept: the
+    // refusal writes no request row at all (none without lineage either) and leaves the card as it was.
+    expect(result).toMatchObject({ status: 409, body: { reason: BOARDS_REPLACED } });
+    expect(projectCardById(db, c.id)).toMatchObject({ state, revision: c.revision, requestId: null });
   }
+  expect(db.prepare("SELECT * FROM room_requests").all()).toHaveLength(0);
+  void group; void audienceFingerprint;
 });
 it("F2 the row writer refuses server origin on owner actions", () => {
   const { db } = fixture();
@@ -172,6 +177,14 @@ it.each(["take_over", "done", "reassign"])("F4 %s cancels queued requests and de
   insertRoomRequest(db, { id: "queued", groupId: "g", workItemId: c.id, verb: "assign", fromKind: "bot", admissionKey: "queued", now: 3 });
   insertRoomRequest(db, { id: "child", groupId: "g", parentId: "queued", verb: "ask", fromKind: "bot", admissionKey: "child", state: "waiting_bot", now: 3 });
   const result = await handleProjectRouteWithInterrupt(db, route(c.id, { action, confirm: true, assigneeBotId: "reviewer" }), async () => {});
+  if (action === "reassign") {
+    // MAIN-RULING :31927 (q1026-projreds group 2): "boards are retired on purpose in 1.0.26. project-cards.ts:35 BOARDS_REPLACED [...] A 409
+    // with exactly "Boards were replaced by threads in this version" on a CARD or old GOAL action is intended." (project-routes.ts:307,312)
+    // Ended with boards: reassign moving queued card work to another bot. Kept: a refused reassign cancels nothing (Take over and Done still do).
+    expect(result).toMatchObject({ status: 409, body: { reason: BOARDS_REPLACED } });
+    expect(roomRequestById(db, "queued")?.state).toBe("queued"); expect(roomRequestById(db, "child")?.state).toBe("waiting_bot");
+    return;
+  }
   expect(result?.status).toBe(200);
   for (const id of ["queued", "child"]) expect(roomRequestById(db, id)?.state).toBe("cancelled");
 });
@@ -181,6 +194,14 @@ it.each(["take_over", "reassign"])("F4 %s cancels and interrupts the running rev
   insertRoomRequest(db, { id: "review", groupId: "g", workItemId: c.id, verb: "review", fromKind: "bot", toBotId: "reviewer", targetThreadId: "review-desk", admissionKey: "review", state: "running", now: 3 });
   const interrupted: unknown[] = [];
   const result = await handleProjectRouteWithInterrupt(db, route(c.id, { action, assigneeBotId: "lead" }), async target => { interrupted.push(target); });
+  if (action === "reassign") {
+    // MAIN-RULING :31927 (q1026-projreds group 2): "boards are retired on purpose in 1.0.26. project-cards.ts:35 BOARDS_REPLACED [...] A 409
+    // with exactly "Boards were replaced by threads in this version" on a CARD or old GOAL action is intended." (project-routes.ts:307,312)
+    // Ended with boards: reassign handing a running review to another bot. Kept: a refused reassign neither cancels nor interrupts the reviewer.
+    expect(result).toMatchObject({ status: 409, body: { reason: BOARDS_REPLACED } });
+    expect(roomRequestById(db, "review")?.state).toBe("running"); expect(interrupted).toEqual([]);
+    return;
+  }
   expect(result?.status).toBe(200); expect(roomRequestById(db, "review")?.state).toBe("cancelled");
   expect(interrupted).toEqual([{ id: c.id, requestId: "review", backoff: false, assigneeBotId: "reviewer", deskThreadId: "review-desk" }]);
 });
@@ -198,14 +219,21 @@ it.each(["cancelled", "missing"])("F8 %s dependencies release on enqueue with Ac
   if (state === "missing") db.prepare("DELETE FROM project_work_items WHERE id=?").run(dependency.id);
   else cancelProjectCard(db, { cardId: dependency.id, actor: owner, now: 3 });
   const c = card([dependency.id]);
-  const result = handleProjectRoute(db, route(c.id, { action: "start" }));
-  expect(result?.status).toBe(200); expect(roomRequestById(db, String(result?.body.requestId))?.refusal).toBeNull();
+  // MAIN-RULING :31927 (q1026-projreds group 2): "boards are retired on purpose in 1.0.26. project-cards.ts:35 BOARDS_REPLACED [...] A 409
+  // with exactly "Boards were replaced by threads in this version" on a CARD or old GOAL action is intended." (project-routes.ts:307,312)
+  // The owner Start ended with boards; the dependency release on enqueue is kept on the queue path that still runs it (the card
+  // executor re-queues kept 1.0.25 cards as the server, project-card-executor.ts:477).
+  expect(handleProjectRoute(db, route(c.id, { action: "start" }))).toMatchObject({ status: 409, body: { reason: BOARDS_REPLACED } });
+  const result = enqueueCardRun(db, { cardId: c.id, actor: { kind: "server" }, now: 4 });
+  expect(result.ok).toBe(true); expect(roomRequestById(db, result.ok ? result.requestId : "")?.refusal).toBeNull();
   expect(projectCardById(db, c.id)?.waitingOn).toBeNull();
   expect(db.prepare("SELECT * FROM project_activity WHERE work_item_id=? AND json_extract(detail,'$.dependencyReleased')=?").all(c.id, dependency.id)).toHaveLength(1);
 });
 it("F8 cancelling a dependency releases its already queued dependent", () => {
-  const { db, card, route } = fixture(); const dependency = card(); const c = card([dependency.id]);
-  const result = handleProjectRoute(db, route(c.id, { action: "start" }));
+  const { db, card } = fixture(); const dependency = card(); const c = card([dependency.id]);
+  // a dependent already queued (a kept 1.0.25 card, re-queued by the executor as the server; the owner Start ended with boards, :31927)
+  const queued = enqueueCardRun(db, { cardId: c.id, actor: { kind: "server" }, now: 4 });
+  const result = { body: { requestId: queued.ok ? queued.requestId : "" } };
   expect(roomRequestById(db, String(result?.body.requestId))?.refusal).toBe("dependency");
   cancelProjectCard(db, { cardId: dependency.id, actor: owner, now: 9 });
   expect(roomRequestById(db, String(result?.body.requestId))?.refusal).toBeNull();
@@ -223,14 +251,16 @@ it("F2 unproven routes cannot spoof owner lineage in their body", () => {
   expect(db.prepare("SELECT * FROM room_requests").all()).toHaveLength(0);
 });
 it("F8 rechecking an already queued card releases a deleted dependency once", () => {
-  const { db, card, route } = fixture(); const dependency = card(); const c = card([dependency.id]);
-  const first = handleProjectRoute(db, route(c.id, { action: "start" }));
+  const { db, card } = fixture(); const dependency = card(); const c = card([dependency.id]);
+  // the recheck is the executor's re-queue of a kept 1.0.25 card (project-card-executor.ts:477); the owner Start ended with boards (:31927)
+  const start = () => { const queued = enqueueCardRun(db, { cardId: c.id, actor: { kind: "server" }, now: 4 }); return { body: { requestId: queued.ok ? queued.requestId : "" } }; };
+  const first = start();
   expect(roomRequestById(db, String(first?.body.requestId))?.refusal).toBe("dependency");
   db.prepare("DELETE FROM project_work_items WHERE id=?").run(dependency.id);
-  const second = handleProjectRoute(db, route(c.id, { action: "start" }));
+  const second = start();
   expect(second?.body.requestId).toBe(first?.body.requestId);
   expect(roomRequestById(db, String(first?.body.requestId))?.refusal).toBeNull();
   expect(projectCardById(db, c.id)).toMatchObject({ waitingOn: null, dependsOn: [] });
-  handleProjectRoute(db, route(c.id, { action: "start" }));
+  start();
   expect(db.prepare("SELECT * FROM project_activity WHERE work_item_id=? AND json_extract(detail,'$.dependencyReleased')=?").all(c.id, dependency.id)).toHaveLength(1);
 });

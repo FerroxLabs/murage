@@ -24,6 +24,7 @@ beforeEach(() => {
 
 it.each(['before-terminal-commit', 'before-source-commit', 'source-committed', 'claim-committed', 'during-capture-commit', 'capture-committed', 'during-checkpoint-commit', 'checkpoint-committed', 'refused-before-notice'])('SIGKILL at %s preserves atomic durable truth and no dispatch authority', async cut => {
   const trace = await crashAt(cut);
+  if (cut === 'refused-before-notice') expect(trace.outcome).toBe('pending');
   const registry = new InternalCapabilities();
   expect(registry.resolve(`Bearer ${trace.token}`)).toBeNull();
   const db = database();
