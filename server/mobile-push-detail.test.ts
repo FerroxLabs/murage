@@ -8,6 +8,8 @@ import { GENERIC_TEXT } from "../shared/mobile-push.ts";
 import { vi } from "vitest";
 import type { PushEventRow } from "./mobile-push-store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
+import { DatabaseSync } from "node:sqlite";
+import { holdsForgottenPhrase, noteForgottenPhrases } from "./memory/forgotten-phrases.ts";
 
 const event = (over: Partial<PushEventRow> = {}): PushEventRow => ({
   eventRef: "a".repeat(64), bindingId: "b", kind: "approval", category: "approval", botId: "lena", threadId: "t1", requestId: "req-1",
@@ -141,4 +143,34 @@ it("rebuilds a connector alert from its live incident and respects phone preview
   expect(pushDetail(row, live, noon).title).toBe("Buffer needs you to sign in again");
   expect(pushDetail(row, { ...live, previewContent: false }, noon)).toEqual(GENERIC_TEXT.question);
   expect(pushDetail(row, { ...live, connector: () => undefined }, noon)).toEqual(GENERIC_TEXT.question);
+});
+
+// FORGET FENCE row 25 (MC63 cl-fenceg8; _small/REVIEW-FENCEG7-ASTRA-1216.md item 1): the Forget check reads the words as the phone draws
+// them, not only as stored. The list is the real forgotten-phrase list (memory/forgotten-phrases.ts) on an in-memory database.
+describe("pushDetail forgotten words (row 25)", () => {
+  const listed = (words: string[]) => {
+    const db = new DatabaseSync(":memory:");
+    noteForgottenPhrases(db, "lena", words);
+    return (botId: string, text: string) => holdsForgottenPhrase(db, botId, text);
+  };
+  const card = (subtitle: string) => () => ({ card: { title: "Permission", subtitle } });
+  it("FORGOTTEN-NEWLINE a phrase split by a newline in the card reads as the generic text (the phone folds it to one line)", () => {
+    expect(pushDetail(event(), world({ message: card("Lena wants to plant the blue\norchard rows"), forgotten: listed(["blue orchard"]) }), noon)).toEqual(GENERIC_TEXT.approval);
+  });
+  it("FORGOTTEN-FENCE a phrase split by a code fence reads as the generic text", () => {
+    expect(pushDetail(event({ kind: "done", category: "done" }), world({ message: () => ({ text: "the blue ```x = 1``` orchard is done" }), forgotten: listed(["blue orchard"]) }), noon)).toEqual(GENERIC_TEXT.done);
+  });
+  it("FORGOTTEN-CUT a phrase split by a newline where the lock-screen cut falls reads as the generic text, not half of it", () => {
+    const subtitle = `${"x".repeat(126)} the blue\norchard rows`;
+    expect(pushDetail(event(), world({ message: card(subtitle), forgotten: listed(["blue orchard"]) }), noon)).toEqual(GENERIC_TEXT.approval);
+  });
+  it("FORGOTTEN-TITLE a forgotten phrase in the drawn title (the bot's name) reads as the generic text", () => {
+    const bot = () => ({ id: "lena", name: "Tamsin Vell", threadId: "t1" });
+    expect(pushDetail(event(), world({ bot, forgotten: listed(["tamsin vell"]) }), noon)).toEqual(GENERIC_TEXT.approval);
+  });
+  it("FORGOTTEN-CLEAN control: words apart, or another bot's list, still preview", () => {
+    const shown = pushDetail(event(), world({ message: card("Lena wants the blue gate\nand the orchard rows"), forgotten: listed(["blue orchard"]) }), noon);
+    expect(shown.body).toContain("blue gate and the orchard rows");
+    expect(pushDetail(event({ botId: "otto" }), world({ message: card("the blue\norchard"), forgotten: listed(["blue orchard"]) }), noon).body).toContain("blue orchard");
+  });
 });

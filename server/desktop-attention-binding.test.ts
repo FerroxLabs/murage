@@ -96,11 +96,14 @@ describe("answerOutside checks the binding synchronously before it answers (stat
   const section = (name: string) => { const start = source.indexOf(`function ${name}(`); return start < 0 ? "" : source.slice(start, source.indexOf("\n}\n", start)).replace(/\/\/.*$/gm, ""); };
   it("re-reads the registered approval for the pending card and refuses before answerRequest", () => {
     const answer = section("answerOutside");
-    const check = answer.indexOf("judgeOutsideBinding(outsideBinding({ threadId, messageId: asked.pending?.id, card, registered: asked.pending ? lookupApproval(threadId, asked.pending.id) : undefined, noLimitsNow: outsideNoLimitsNow(threadId, botId) }), parsed.binding)");
-    expect(check).toBeGreaterThan(0);
+    const lookup = answer.indexOf("const registered = asked.pending ? lookupApproval(threadId, asked.pending.id) : undefined;");
+    expect(lookup).toBeGreaterThan(0);
+    const check = answer.indexOf("judgeOutsideBinding(outsideBinding({ threadId, messageId: asked.pending?.id, card, registered, noLimitsNow: outsideNoLimitsNow(threadId, botId) }), parsed.binding)");
+    expect(check).toBeGreaterThan(lookup);
     const refusal = answer.indexOf("if (!bound.ok) return json(res, bound.status,");
     expect(refusal).toBeGreaterThan(check);
     expect(answer.indexOf("answerRequest(")).toBeGreaterThan(refusal);
+    expect(answer.indexOf("libraryOwnerAnswer(")).toBeGreaterThan(refusal);
     expect(answer.indexOf("answeredWhere.attempt(")).toBeGreaterThan(refusal);
     expect(answer).not.toMatch(/\bawait\b/);
   });

@@ -7,6 +7,7 @@ import { learningLocalPath } from "../bot-learning.ts";
 import { DATA_DIR } from "../config.ts";
 import { cascadeLineageForget, forgetLineageOfBot } from "./lesson-lineage.ts";
 import { DENIED_PLACE } from "./deny.ts";
+import { cleanSetAside } from "./set-aside.ts";
 
 /** Offline-safe cleanup of evaluation copies, shared by live forgetting and
  * restore. Original cost/digest receipts survive; copied response text does not. */
@@ -143,6 +144,25 @@ export function purgeThreadLearning(db: DatabaseSync, threadId: string, now = Da
   purgeLearningFor(db, { ids: [], messages: [...messages], threads: [threadId] }, now);
 }
 
+export type RecordedTool = { threadId: string; turnId: string } | { threadId: string; legacyLabel: string };
+
+/** A Forget of words (message-db.ts forgetSpansInMessages, inside its transaction: MAIN-RULING :35718 R22-1 CONDITION A): what was learned
+ * from the lines it recorded goes, by the purge a source's end runs. A recorded tool row takes the feedback on its turn with it: that row's
+ * target_action is the tool's name and a repeated complaint writes the name into a lesson (CONDITION B), so the owner lines of that feedback
+ * are purged as recorded lines too. */
+export function purgeRecordedLearning(db: DatabaseSync, messageIds: readonly string[], tools: readonly RecordedTool[], praiseReplyRecorded: LearningPurgeTarget["praiseReplyRecorded"], now = Date.now()): void {
+  if (!hasTable(db, "memory_lessons")) return;
+  const messages = new Set(messageIds);
+  const onTurn = db.prepare("SELECT message_id FROM memory_feedback WHERE thread_id=? AND target_turn_id=?");
+  // Feedback linked to a reply without a turn ID can still name a tool that has one.
+  const onLegacyLabel = db.prepare("SELECT message_id FROM memory_feedback WHERE thread_id=? AND target_turn_id IS NULL AND target_message_id IS NOT NULL AND target_action=?");
+  for (const tool of tools) {
+    const feedback = "turnId" in tool ? onTurn.all(tool.threadId, tool.turnId) : onLegacyLabel.all(tool.threadId, tool.legacyLabel);
+    for (const row of feedback) if (typeof row.message_id === "string") messages.add(row.message_id);
+  }
+  if (messages.size) purgeLearningFor(db, { ids: [], messages: [...messages], threads: [], praiseReplyRecorded }, now);
+}
+
 function purgeLearningFor(db: DatabaseSync, target: LearningPurgeTarget, now: number, dataDir = DATA_DIR): { lessons: number; feedback: number; episodes: number; runs: number } {
   const cursor = newLearningPurgeCursor();
   while (!purgeLearningStep(db, target, cursor, Number.MAX_SAFE_INTEGER, now, dataDir));
@@ -150,7 +170,7 @@ function purgeLearningFor(db: DatabaseSync, target: LearningPurgeTarget, now: nu
 }
 
 /** What one forget (or one deleted conversation) takes out of what was learned: source ids, message ids, whole threads. */
-export type LearningPurgeTarget = { ids: string[]; messages: string[]; threads: string[] };
+export type LearningPurgeTarget = { ids: string[]; messages: string[]; threads: string[]; praiseReplyRecorded?: (threadId: string, replyId: string) => boolean };
 /** Where a sliced purge is: the step, the last rowid it read in that step's table (or the bot folder index), its end, and the bots touched. */
 export type LearningPurgeCursor = { step: number; after: number; end: number | null; bots: string[]; done: { lessons: number; feedback: number; episodes: number; runs: number }; read?: number; file?: number; run?: string };
 export const newLearningPurgeCursor = (): LearningPurgeCursor => ({ step: 0, after: 0, end: null, bots: [], done: { lessons: 0, feedback: 0, episodes: 0, runs: 0 } });
@@ -175,20 +195,34 @@ export function purgeLearningStep(db: DatabaseSync, target: LearningPurgeTarget 
     const lo = cursor.after, hi = Math.min(cursor.end, lo + Math.max(1, rows));
     const window = "rowid>? AND rowid<=?";
     if (table === "memory_lessons") {
-      for (const row of db.prepare(`SELECT id,version,bot_id,state,evidence FROM memory_lessons WHERE ${window} AND (state IN ('active','suggested') OR (state='retired' AND spec IS NOT NULL))`).all(lo, hi)) {
+      // Every row that still holds evidence, whatever its state or version (MAIN-RULING :23564 (1): an undone lesson, a retired one with
+      // no spec and an older version of an edited one lose their words too).
+      // one page of copies for the whole step, shared by every lesson it reaches (ASTRA r35 pre-check: not a page per lesson)
+      let copyBudget = Math.max(1, rows);
+      for (const row of db.prepare(`SELECT rowid AS rid,id,bot_id,evidence FROM memory_lessons WHERE ${window} AND evidence IS NOT NULL ORDER BY rowid`).all(lo, hi)) {
         if (!evidenceForgotten(row.evidence, forgotten)) continue;
-        const active = row.state === "active";
-        // An unsupported lesson leaves the prompt and loses its words with the evidence it rested on (T1-16a).
-        db.prepare(active ? "UPDATE memory_lessons SET state='unsupported',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?" : "UPDATE memory_lessons SET state='stale',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?").run(now, String(row.id), Number(row.version));
-        bots.add(String(row.bot_id)); done.lessons++;
-        // Lineage (B11): what was shared from this lesson leaves the recipients too.
-        done.lessons += cascadeLineageForget(db, String(row.id), now);
+        // Lineage (B11): what was shared from this lesson leaves the recipients too, first and one page of copies a step (ASTRA :23320,
+        // MAIN-RULING :23564 (3)). The lesson keeps its evidence until its copies are done, so the next step (or a restart) reads it again;
+        // copies are picked by the words they still hold, so an Undo, Keep or edit between pages changes nothing.
+        const copies = cascadeLineageForget(db, String(row.id), now, copyBudget);
+        done.lessons += copies; cursor.read = (cursor.read ?? 0) + copies; copyBudget -= copies;
+        if (copyBudget <= 0) { cursor.bots = [...bots]; cursor.read += Number(row.rid) - lo; cursor.after = Number(row.rid) - 1; return false; }
+        // Then every version of the lesson resting on the forgotten material, including one an edit added after this step began. The two
+        // end states the purge writes (:23564 (2)): active -> unsupported (T1-16a), anything else -> stale; Keep and restore refuse both.
+        for (const version of db.prepare("SELECT version,state,evidence FROM memory_lessons WHERE id=? AND evidence IS NOT NULL").all(String(row.id))) {
+          if (!evidenceForgotten(version.evidence, forgotten)) continue;
+          db.prepare(version.state === "active" ? "UPDATE memory_lessons SET state='unsupported',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?" : "UPDATE memory_lessons SET state='stale',kind='note',spec=NULL,where_=NULL,text='',evidence=NULL,decided_at=? WHERE id=? AND version=?").run(now, String(row.id), Number(version.version));
+          done.lessons++;
+        }
+        bots.add(String(row.bot_id));
       }
     } else if (table === "memory_feedback") {
-      for (const row of db.prepare(`SELECT id,bot_id,thread_id,message_id,target_message_id FROM memory_feedback WHERE ${window} AND (state!='expired' OR correction IS NOT NULL)`).all(lo, hi)) {
+      for (const row of db.prepare(`SELECT id,bot_id,thread_id,message_id,target_message_id FROM memory_feedback WHERE ${window} AND (state!='expired' OR correction IS NOT NULL OR (target_action IS NOT NULL AND substr(id,1,5)<>'edit:'))`).all(lo, hi)) {
         const hit = [row.message_id, row.target_message_id].some(id => typeof id === "string" && forgotten.messages.has(id)) || inThreads(row.thread_id);
         if (!hit) continue;
-        db.prepare("UPDATE memory_feedback SET state='expired',correction=NULL WHERE id=?").run(String(row.id));
+        // the tool name it pointed at goes too (MAIN :35718 CONDITION B); only an owner's edit row (id edit:<message>, outcomes.ts:438) keeps its
+        // kind marker, which holds no words and keeps the count; a tool name that reads "Edit: ..." is not one (Astra r24 pass 2 High)
+        db.prepare("UPDATE memory_feedback SET state='expired',correction=NULL,target_action=CASE WHEN substr(id,1,5)='edit:' THEN target_action END WHERE id=?").run(String(row.id));
         bots.add(String(row.bot_id)); done.feedback++;
       }
     } else if (table === "memory_outcomes") {
@@ -203,9 +237,13 @@ export function purgeLearningStep(db: DatabaseSync, target: LearningPurgeTarget 
     } else if (table === "memory_learning_events") {
       // an event whose prior is a record that ended goes, as in applyMemoryTombstones (no index on the prior: read by rowid window)
       db.prepare(`DELETE FROM memory_learning_events WHERE ${window} AND prior_id IS NOT NULL AND EXISTS (SELECT 1 FROM memory_records r WHERE r.id=memory_learning_events.prior_id AND r.version=memory_learning_events.prior_version AND r.state='deleted')`).run(lo, hi);
-      // Reply snippets kept in the ledger for chips (detail.label) go with the conversation or message they came from (T1-16c).
-      for (const row of db.prepare(`SELECT id,json_extract(detail,'$.threadId') AS thread,json_extract(detail,'$.replyMessageId') AS reply FROM memory_learning_events WHERE ${window} AND json_extract(detail,'$.label') IS NOT NULL`).all(lo, hi)) {
-        if (!(inThreads(row.thread) || (typeof row.reply === "string" && forgotten.messages.has(row.reply)))) continue;
+      const praiseReplyRecorded = "praiseReplyRecorded" in target ? target.praiseReplyRecorded : undefined;
+      // Praise quotes the joined reply, even though its chip is attached to one piece (learning-wiring.ts afterFeedback).
+      for (const row of db.prepare(`SELECT id,json_extract(detail,'$.threadId') AS thread,json_extract(detail,'$.replyMessageId') AS reply,json_extract(detail,'$.variant') AS variant FROM memory_learning_events WHERE ${window} AND json_extract(detail,'$.label') IS NOT NULL`).all(lo, hi)) {
+        if (!inThreads(row.thread) && !(typeof row.reply === "string" && forgotten.messages.has(row.reply))) {
+          if (row.variant !== "praise" || typeof row.thread !== "string" || typeof row.reply !== "string") continue;
+          if (!praiseReplyRecorded?.(row.thread, row.reply)) continue;
+        }
         db.prepare("UPDATE memory_learning_events SET detail=json_remove(detail,'$.label') WHERE id=?").run(String(row.id));
       }
     } else {
@@ -256,6 +294,8 @@ function learningLocalBotDir(dataDir: string, botId: string): string {
 export function forgetBotLearningData(db: DatabaseSync, dataDir: string, botId: string): { rows: number; localRemoved: boolean } {
   const dir = learningLocalBotDir(dataDir, botId);
   let rows = 0;
+  // SR07 H2: the place first: the bot and its lessons, whose ids a copy handed to another bot names as its parent (set-aside.ts)
+  cleanSetAside([botId, ...hasTable(db, "memory_lessons") ? (db.prepare("SELECT id FROM memory_lessons WHERE bot_id=?").all(botId) as Array<{ id: string }>).map(row => row.id) : []], { dir: dataDir, db });
   if (hasTable(db, "memory_lessons")) {
     forgetLineageOfBot(db, botId, Date.now()); // copies this bot handed to other bots go with it
     for (const table of ["memory_outcomes", "memory_feedback", "memory_lessons", "memory_episodes", "memory_learning_runs", "memory_backfill_cursors"]) rows += Number(db.prepare(`DELETE FROM ${table} WHERE bot_id=?`).run(botId).changes);

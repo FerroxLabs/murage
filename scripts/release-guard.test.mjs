@@ -25,7 +25,9 @@ function runStep(step, scenario = {}) {
   mkdirSync(join(dir, "bin"));
   if (!scenario.download) mkdirSync(join(dir, "assets"));
   mkdirSync(join(dir, "scripts"));
-  copyFileSync(join(ROOT, "scripts/release-guard.mjs"), join(dir, "scripts/release-guard.mjs"));
+  for (const script of ["release-guard.mjs", "release-ci-gate.mjs"]) {
+    copyFileSync(join(ROOT, "scripts", script), join(dir, "scripts", script));
+  }
   writeFileSync(join(dir, "scripts/signal-release-prerequisites.mjs"), scenario.bootstrap ? "throw new Error('dependencies not installed');\n" : "export function assertSignalReleaseReady() {}\n");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ version: scenario.current ?? "1.2.3" }));
   if (!scenario.download) writeFileSync(join(dir, "assets", "asset.zip"), "artifact");

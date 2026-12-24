@@ -445,7 +445,8 @@ describe("R10-02 / R10-03: a transcript check costs its window, not the history"
   it("a room window crossing many activity rows is bounded by rows, not only by text lines", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const room = source.slice(source.indexOf("function renderRoomContext("), source.indexOf("// comms bus: passed into the visibility helpers"));
-    expect(room).toMatch(/botWindow\([^]*?ROOM_TRANSCRIPT_EXAMINED_ROWS, \{ standIns: withheld \}\)/);
+    // q1026-ownerholdfix 210851a650: the window is also read under the turn's not-owner audience; withheld stand-ins stay.
+    expect(room).toMatch(/botWindow\([^]*?ROOM_TRANSCRIPT_EXAMINED_ROWS, \{ standIns: withheld, \.\.\.memberAudience \}\)/);
   });
 });
 

@@ -11,7 +11,7 @@
 // fake ACP CLI in echo-gated mode (see steer-queue.test.ts), whose echo
 // reply carries the FULL prompt and whose gate file gives a deterministic
 // busy window — no sleeps anywhere.
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -149,8 +149,9 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
   };
   const desktopApi = (method: string, path: string, body?: ApiBody) => api(method, path, body, DESKTOP_HEADERS);
 
+  // the owner's own read: a caller with no desktop proof gets a direct chat without its lines (cause1-fix-roster, hiddenReplyGate)
   const botById = async (id: string) =>
-    (await api("GET", "/api/bots")).body.bots.find((b: any) => b.id === id);
+    (await desktopApi("GET", "/api/bots")).body.bots.find((b: any) => b.id === id);
 
   const until = async (probe: () => Promise<boolean>, what: string, timeoutMs = 30_000) => {
     const deadline = Date.now() + timeoutMs;
@@ -246,7 +247,8 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
         name: "Remote hand",
         modelSelection: { instanceId: "vps", model: "fake-model" },
       })).status).toBe(200);
-      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", computer: null })).status).toBe(200);
+      expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "vps", computer: null, acknowledgeLocalAuto: true })).status).toBe(200);
+      // The new bot is on Auto, so moving it to the Auto computer needs the owner's confirmed warning, as the desktop dialog sends it.
       // a9e405c196: new bots default to Local. Explicitly restore Auto, which must never provision.
       expect((await botById(bot.id)).computer).toBeUndefined();
       // Prepare the real recall projection before measuring VPS routing. The
@@ -267,6 +269,11 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
       expect(aliasChange.body.error).toMatch(/active VPS turn/);
       // ...and neither can the bot's cloud backend
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { cloudBackend: "box" })).status).toBe(409);
+      // The agent is handed a relay shim (eb01447e7d1); the server runs the mount behind it. Read that process while the turn holds it.
+      const mounted = () => execFileSync("ps", ["-axww", "-o", "args="], { encoding: "utf8" }).split("\n").map(line => line.trim().split(/\s+/))
+        .filter(args => args.some(a => a.includes("vps-container-mcp")) && args.includes(CONTAINER_ID));
+      await until(async () => mounted().length > 0, "the VPS mount behind the relay");
+      const bridgeArgs = mounted()[0];
 
       // open the gate: the echo settles carrying the FULL prompt
       writeFileSync(gateFile, "open");
@@ -294,7 +301,8 @@ posixOnly("VPS turn routing e2e (fake ACP fleet + fake docker over SSH)", () => 
       }>;
       const computer = mcpServers.find((s) => s.name === "computer");
       expect(computer, "no computer MCP server reached the agent").toBeTruthy();
-      const bridgeArgs = computer?.args ?? [];
+      expect(computer?.args?.slice(-2)).toEqual(["--server", "computer"]);
+      expect(computer?.args?.some((a) => a.includes("cli-mount-shim"))).toBe(true);
       expect(bridgeArgs.some((a) => a.includes("vps-container-mcp"))).toBe(true);
       expect(bridgeArgs.includes("production-vps")).toBe(true);
       expect(bridgeArgs.includes(CONTAINER_ID)).toBe(true);

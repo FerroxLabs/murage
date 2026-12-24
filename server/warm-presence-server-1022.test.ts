@@ -74,6 +74,8 @@ const readJson = (path: string) => { try { return existsSync(path) ? JSON.parse(
 const serverLog = () => readFileSync(fixture.info.logPath, "utf8");
 const starts = () => (existsSync(file("warm-starts.log")) ? readFileSync(file("warm-starts.log"), "utf8").split("\n").filter(Boolean).length : 0);
 const evictions = (threadId: string) => serverLog().split("\n").filter((l) => l.includes("warm pool evict") && l.includes(`thread=${threadId} `)).map((l) => /reason=(.*?) poolMB=/.exec(l)?.[1]);
+/** What the server itself said about warm starts, for a cell where no engine started (seen on a Mac under load, cause not known). */
+const warmLines = () => `server: ${serverLog().split("\n").filter((l) => /prewarm|warm pool/.test(l)).slice(-12).join(" | ")}`;
 let control = 0;
 async function controlCall(command: Record<string, unknown>) {
   const id = ++control;
@@ -194,7 +196,7 @@ posixOnly("warm presence through the real server routes", () => {
     lastAdmittedAt = Date.now();
     const typed = await call("POST", `/api/bots/${c.id}/typing`, { threadId: c.threadId });
     await waitUntil(() => starts() > before, "the typing beat's engine start", 10_000).catch(() => {});
-    expect({ status: typed.status, starts: starts() - before }).toEqual({ status: 200, starts: 1 }); // W-PR3b1-route:typing-starts
+    expect({ status: typed.status, starts: starts() - before }, warmLines()).toEqual({ status: 200, starts: 1 }); // W-PR3b1-route:typing-starts
     // no send follows: the unclaimed engine is released at N (and is gone before the next cell's lock)
     await waitUntil(() => evictions(c.threadId).at(-1) === "prewarm unused", "the typing prewarm to lapse", N + 5_000);
   }, 60_000);
@@ -275,7 +277,7 @@ posixOnly("warm presence through the real server routes", () => {
     lastAdmittedAt = Date.now();
     const opened = await call("POST", `/api/bots/${b.id}/warm`, { threadId: b.threadId, gesture: true, open: true });
     await waitUntil(() => starts() - before > foreignStarts, "the chat-open engine start", 10_000).catch(() => {});
-    expect({ foreign: foreign.body.started, foreignStarts, started: opened.body.started, starts: starts() - before }).toEqual({ foreign: false, foreignStarts: 0, started: true, starts: 1 }); // W-PR3a-route:open-starts
+    expect({ foreign: foreign.body.started, foreignStarts, started: opened.body.started, starts: starts() - before }, warmLines()).toEqual({ foreign: false, foreignStarts: 0, started: true, starts: 1 }); // W-PR3a-route:open-starts
   }, 150_000);
 
   it("W-PR6a-open (route, MAIN-RULING presence-held 21:52Z: 1.0.22 ships OPEN): at the production default a focus /warm (gesture, he is present) starts the thread's engine; the HELD kill switch (MURAGE_PREWARM_HOLD=1) renews the hold and starts nothing", async () => {
@@ -289,7 +291,7 @@ posixOnly("warm presence through the real server routes", () => {
     const focused = await call("POST", `/api/bots/${o.id}/warm`, { threadId: o.threadId, gesture: true });
     expect(focused.status, focused.text).toBe(200);
     await waitUntil(() => starts() - before > 0, "the focus prewarm to start O's engine", 15_000).catch(() => {});
-    expect({ started: focused.body.started, starts: starts() - before > 0 }).toEqual({ started: true, starts: true }); // W-PR6a-open:default-starts
+    expect({ started: focused.body.started, starts: starts() - before > 0 }, warmLines()).toEqual({ started: true, starts: true }); // W-PR6a-open:default-starts
     expect(serverLog()).not.toContain("prewarm skipped reason=held");
     await waitUntil(() => evictions(o.threadId).length > 1, "O's unclaimed prewarm to lapse", W + 15_000);
     expect((await controlCall({ prewarmHold: true })).prewarmHold).toBe(true);

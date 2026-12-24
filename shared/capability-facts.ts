@@ -10,8 +10,8 @@
 // Bounded: at most the last 400 characters of the turn are searched (the
 // newest words, not a replayed history), at most 3 lines of at most 950
 // characters each. Each line keeps its status, applicability, limits and the
-// ask-your-bot step whole; only the answer prose is shortened to fit, so a
-// "desktop only" or a workaround is never clipped off the end (Astra r2 H1).
+// ask-your-bot step whole. A location can be omitted to fit the complete
+// answer, so a setup step or a link is never clipped just to keep the location.
 import { CAPABILITY_ENTRIES, type CapabilityEntry } from "./capability-db.ts";
 import { searchHelp, stem, tokenize } from "./help-search.ts";
 
@@ -22,19 +22,22 @@ export const CAPABILITY_FACTS_MAX_LINES = 3;
 
 const byId = new Map<string, CapabilityEntry>(CAPABILITY_ENTRIES.map((entry) => [entry.id, entry]));
 
-/** One fact line: the essentials first and whole, the answer shortened to what is left. */
+/** Prefer the complete answer over the optional Settings location. */
 export function capabilityFactLine(entry: CapabilityEntry): string {
   const essentials = [
     `${entry.title}: ${entry.description}`,
     entry.applies,
     entry.limits,
     entry.askYourBot ? `Ask your bot: ${entry.askYourBot}` : "",
-    entry.where && entry.where !== "Murage capabilities" ? `Where: ${entry.where}.` : "",
   ].filter(Boolean);
   const head = `- ${essentials[0]}`;
-  const tail = essentials.slice(1).join(" ");
   const answer = entry.answer;
-  const room = CAPABILITY_FACTS_LINE_CHARS - head.length - tail.length - 2;
+  const where = entry.where && entry.where !== "Murage capabilities" ? `Where: ${entry.where}.` : "";
+  const details = essentials.slice(1).join(" ");
+  const fullLength = [head, answer, details].filter(Boolean).join(" ").length;
+  const omitWhere = fullLength <= CAPABILITY_FACTS_LINE_CHARS && fullLength + where.length + 1 > CAPABILITY_FACTS_LINE_CHARS;
+  const tail = [details, omitWhere ? "" : where].filter(Boolean).join(" ");
+  const room = CAPABILITY_FACTS_LINE_CHARS - head.length - tail.length - (tail ? 2 : 1);
   const shortAnswer = room <= 0 ? "" : answer.length <= room ? answer : `${answer.slice(0, Math.max(room - 1, 0)).replace(/\s+\S*$/, "")}…`;
   return [head, shortAnswer, tail].filter(Boolean).join(" ");
 }

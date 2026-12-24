@@ -8,7 +8,7 @@ mkdirSync(dir, { recursive: true });
 const mutants = [
   ['M18-dropped-wrapper-stamp', 'server/index.ts', 'routineRequests.afterSettle(record.threadId, record.chatMessageId);', ';', 'R17 RED real routine settle'],
   ['M19-unguarded-kind', 'server/index.ts', "if (port.kind === 'routine') {", 'if (true) {', 'R17 RED real routine settle'],
-  ['M19-unguarded-state', 'server/index.ts', "if (result.state === 'accepted' || result.state === 'already') {\n          await releaseDecisionQueueProof(item);", 'if (true) {\n          await releaseDecisionQueueProof(item);', 'R17 RED real routine settle'],
+  ['M19-unguarded-state', 'server/index.ts', "if (result.state === 'accepted' || result.state === 'already') {\n          if (port.kind === 'library') {", "if (true) {\n          if (port.kind === 'library') {", 'R17 RED real routine settle'],
   ['M19-propagated-throw', 'server/index.ts', "} catch (error) { console.error('[decision] routine settle stamp failed', error); }", '} catch (error) { throw error; }', 'R17 RED real afterSettle throw'],
   ['R17-dropped-hook-stamp', 'server/routine-requests.ts', '    this.stampApplied(threadId, messageId, requestId);', '    return;', 'R17 RED real routine settle'],
   ['M22-label-literal', 'server/routine-requests.ts', "typeof card.answered !== 'string'", "card.answered !== 'allow'", 'R17 RED real routine settle'],

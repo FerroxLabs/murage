@@ -8,7 +8,8 @@
 // art-panel tokens in styles.css, which do not follow the skin.
 //
 // A page is a hero, then a tiles card and a list card when the page has tiles
-// or lines, so a release with one or two pictures still gets its own page.
+// or lines, so a release with one or two pictures still gets its own page. A
+// list card with a few short lines folds the page's full list under them.
 // The hero names the version. A version with no page here shows nothing: no
 // other version's words stand in for it.
 //
@@ -110,6 +111,20 @@ function ReleaseNotesLink({ url }: { url: string }) {
   return <a href={url} target="_blank" rel="noopener noreferrer" className={cn("flex min-h-11 items-center rounded-xl px-3 text-[13.5px] font-medium text-[var(--wn-accent-ink)] hover:text-[var(--wn-accent-ink-hover)]", focusRing)}>Read the full release notes</a>;
 }
 
+/** The list card's lines: two columns of short bold lines, one column on a phone. */
+function MoreList({ lines }: { lines: readonly string[] }) {
+  return (
+    <ul className="relative m-0 grid list-none grid-cols-2 gap-x-9 gap-y-3.5 p-0 max-sm:grid-cols-1">
+      {lines.map((line) => (
+        <li key={line} className="flex items-start gap-3">
+          <span aria-hidden="true" className="mt-[7px] size-1.5 shrink-0 rounded-full bg-[var(--wn-accent)]" />
+          <span className="text-[14.5px] font-semibold leading-[1.45]">{line}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export interface WhatsNewCardProps {
   index: number;
   /** Which version's page this is. A version with no page draws nothing. */
@@ -207,17 +222,18 @@ export function WhatsNewCard({ index, version, releaseNotesUrl, onNext, onBack, 
       </svg>
       <BoxHead className="relative flex-col items-stretch gap-1.5 px-[38px] pt-[34px] max-sm:px-5">
         <span className="text-[12px] font-semibold tracking-[0.08em] text-[var(--wn-accent-ink)]">AND A LOT MORE</span>
-        <h2 id={titleId} ref={headingRef} tabIndex={-1} className={cn("whats-new-display m-0 text-[42px] leading-[1.05]", headingFocus)}>Plus a long list of small wins</h2>
+        <h2 id={titleId} ref={headingRef} tabIndex={-1} className={cn("whats-new-display m-0 text-[42px] leading-[1.05]", headingFocus)}>{page.moreTitle ?? <>Plus a long list of small wins</>}</h2>
       </BoxHead>
       <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={cn("relative px-[38px] max-sm:px-5", bodyFocus)}>
-      <ul className="relative m-0 grid list-none grid-cols-2 gap-x-9 gap-y-3.5 p-0 max-sm:grid-cols-1">
-        {more.map((line) => (
-          <li key={line} className="flex items-start gap-3">
-            <span aria-hidden="true" className="mt-[7px] size-1.5 shrink-0 rounded-full bg-[var(--wn-accent)]" />
-            <span className="text-[14.5px] font-semibold leading-[1.45]">{line}</span>
-          </li>
-        ))}
-      </ul>
+      {page.moreSummary && <p data-whats-new-summary className="relative m-0 mb-4 text-[15px] leading-[1.55] text-[var(--wn-ink-body)]">{page.moreSummary}</p>}
+      <MoreList lines={page.moreShort ?? more} />
+      {/* With short lines on the card, the full list is still here, folded until asked for. */}
+      {page.moreShort && (
+        <details data-whats-new-all className="relative mt-5">
+          <summary className={cn("flex min-h-11 cursor-pointer items-center rounded-xl text-[13.5px] font-medium text-[var(--wn-accent-ink)] hover:text-[var(--wn-accent-ink-hover)]", focusRing)}>{page.moreAllLabel ?? "Every change"}</summary>
+          <div className="pt-2"><MoreList lines={more} /></div>
+        </details>
+      )}
       </BoxBody>
       <BoxFoot className="relative flex-wrap justify-start gap-2.5 px-[38px] pb-7 max-sm:px-5">
         {index > 0 && <button type="button" className={ghostDark} onClick={onBack}>Back</button>}

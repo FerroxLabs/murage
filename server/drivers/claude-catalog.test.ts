@@ -42,6 +42,17 @@ describe("readClaudeModelCatalog", () => {
     for (const row of STATIC_CLAUDE_MODELS.options) expect(row.label.trim().length, row.id).toBeGreaterThan(0);
   });
 
+  it("offers Opus 5.6 and Sonnet 5.6 with their 1M window just above 5.5, keeping the floor default", () => {
+    // MAIN r191: Claude CLI 2.1.356 carries claude-opus-5-6 and claude-sonnet-5-6; the API docs list both (2026-12-23).
+    const ids = STATIC_CLAUDE_MODELS.options.map((option) => option.id);
+    expect(STATIC_CLAUDE_MODELS.options[ids.indexOf("claude-opus-5-6")]).toEqual({ id: "claude-opus-5-6", label: "Claude Opus 5.6", contextWindow: 1_000_000 });
+    expect(STATIC_CLAUDE_MODELS.options[ids.indexOf("claude-sonnet-5-6")]).toEqual({ id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", contextWindow: 1_000_000 });
+    expect(ids.indexOf("claude-opus-5-6")).toBe(ids.indexOf("claude-opus-5-5") - 1);
+    expect(ids.indexOf("claude-sonnet-5-6")).toBe(ids.indexOf("claude-sonnet-5-5") - 1);
+    expect(readClaudeModelCatalog({ HOME: join(tmpdir(), "murage-claude-missing-home") }).options.map((option) => option.id)).toEqual(ids);
+    expect(STATIC_CLAUDE_MODELS.default).toBe("claude-sonnet-5-5");
+  });
+
   it("gives the 5.5 models their 1M context window and defaults to Sonnet 5.5", () => {
     const ids = STATIC_CLAUDE_MODELS.options.map((option) => option.id);
     expect(STATIC_CLAUDE_MODELS.options[ids.indexOf("claude-opus-5-5")]).toEqual({

@@ -77,6 +77,11 @@ it("routine-card conversion copies the routine root's audience", () => {
   const f = cards();
   f.db.exec("UPDATE project_settings SET mode='ongoing'");
   const routine = recordProjectRoutine(f.db, { groupId: "p", threadId: "room", memberIds: ["lead", "iris"], runId: "routine", botId: "iris", name: "Routine", prompt: "Fixture", now: 10 });
+  // 1.0.26 makes no card for a routine (boards retired, MAIN-RULING :31927; project-routines.ts:16). The conversion still runs for a routine
+  // request kept from 1.0.25 that names its card (index.ts startRoomRequestTurn, request.workItemId): that kept shape is modelled here.
+  const legacy = createProjectCard(f.db, { groupId: "p", title: "Routine card", assigneeBotId: "iris", actor: { kind: "owner" }, memberIds: ["lead", "iris", "reviewer"], now: 10 });
+  if (!legacy.ok) throw new Error(legacy.reason);
+  f.db.prepare("UPDATE room_requests SET work_item_id=? WHERE id=?").run(legacy.card.id, routine.requestId);
   const parent = roomRequest(f.db, routine.requestId)!;
   const run = queueRoutineCardRun(f.db, parent, 11, {}); if (!run.ok) throw new Error(run.reason);
   expect(parent.executionAudience).toMatchObject({ kind: "project", projectId: "p" });

@@ -69,3 +69,24 @@ describe("the ack names the key ids read back from disk (r4 section 1)", () => {
     expect(sanitizeEmailSecretsDoc(DOC).prev).toEqual({ b1: { token: "p-tok", keyId: "key_prev" } });
   });
 });
+
+it("C1 a dropped replacement acknowledges the password on disk, never the proposed value", async () => {
+  const { createHash, randomUUID } = await import("node:crypto");
+  const inbox = "mbx_" + randomUUID();
+  const old = randomUUID() + " old";
+  const doc = password => ({ bots: {}, mailboxes: { [inbox]: { password } } });
+  const ack = await ackFromDisk({
+    readFile: () => Buffer.from(JSON.stringify({ emailSecrets: doc(old) })),
+    decrypt: data => data.toString(),
+  }, { ...SAVE, doc: doc(randomUUID()) });
+  expect(ack.mailboxes?.[inbox]).toBe(createHash("sha256").update(inbox).update(old).digest("hex"));
+  expect(ack.keyIds).toContain(inbox);
+});
+
+it("C5 keeps spaced mailbox passwords up to 1024 bytes through the shell sanitizer", () => {
+  const id = "mbx_" + "a".repeat(32);
+  const slot = password => sanitizeEmailSecretsDoc({ mailboxes: { [id]: { password } } }).mailboxes?.[id];
+  const value = "é ".repeat(341) + "x";
+  expect(slot(value)?.password === value).toBe(true);
+  for (const bad of [value + "x", "", 42, "a\0b", "a\rb", "a\nb"]) expect(slot(bad)).toBeUndefined();
+});

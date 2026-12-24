@@ -59,7 +59,7 @@ for (const triggerSource of ['manual', 'schedule'] as const) {
      if(state==='waiting_owner') enterOwnerWait(f.db, requestId, 4);
      const globals = {
       routines:{runById:(id:string)=>runs.get(id), routineById:(id:string)=>definitions.get(id), listRoutines:()=>[...definitions.values()], listRuns:()=>[...runs.values()]},
-      store:{bot:()=>bot,group:()=>({channelProject:{},threadId:'t',memberIds:['b']})},
+      store:{bot:()=>bot,group:()=>({channelProject:{},threadId:'t',memberIds:['b']}),groupTaskByThread:()=>({threadId:'t'})},
       database:()=>f.db, roomRequest, projectSettingsFor, persistedProjectRoutineOptions, projectRoutineCeiling, projectRoutineRunId,
       inertBot:()=>false, turnAudienceIsOwner:()=>true,
       threadHumanPrincipal:(threadId:string)=>invalidation==='owner-binding' && threadId==='bot-thread' ? principal : invalidation==='audience-binding' && threadId==='t' ? principal : owner,
@@ -98,7 +98,7 @@ it('project authority lookup reads one indexed routine and run without listing r
  const fail=()=>{throw Error('approval lookup listed retained history');};
  const {projectRoutineCurrent}=wiring(['projectRoutineCurrent'],{
   routines:{routineById:()=>{routineReads++;return definition;},runById:()=>{runReads++;return run;},listRoutines:fail,listRuns:fail},
-  store:{bot:()=>bot,group:()=>({channelProject:{},threadId:'t',memberIds:['b']})},database:()=>({}),
+  store:{bot:()=>bot,group:()=>({channelProject:{},threadId:'t',memberIds:['b']}),groupTaskByThread:()=>({threadId:'t'})},database:()=>({}),
   projectSettingsFor:()=>({closedAt:null,endedAt:null}),projectRoutineCeiling,effectiveRoutinePermissionMode,
   inertBot:()=>false,turnAudienceIsOwner:()=>true,threadHumanPrincipal:()=>({personId:'workspace-owner'}),
  });

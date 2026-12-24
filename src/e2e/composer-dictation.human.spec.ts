@@ -43,8 +43,12 @@ window.__settleStop = (index, how) => { const stop = window.__stops[index]; how 
 
 const STORE = `
 import { initialState } from "/src/state/store.tsx";
+import { setDraftSubject } from "/src/lib/drafts.ts";
 export * from "/src/state/store.tsx";
-const STATE = { ...initialState, instances: [], bots: [] };
+// The fake store represents an owner whose config has already loaded (H133, board :26844).
+const profile = { subject: "00000000-0000-4000-8000-000000000001" };
+setDraftSubject(profile.subject);
+const STATE = { ...initialState, instances: [], bots: [], config: { profile } };
 const noop = () => {};
 export const useStore = () => ({ state: STATE, dispatch: noop, refreshAfterKey: noop });
 export const api = async () => ({});

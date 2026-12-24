@@ -3,12 +3,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { probes } from '../catalog.mjs';
+import { probes, platforms } from '../catalog.mjs';
 import { withFixture, writeFixture, fixtureEnv } from '../fixture.mjs';
 import { makeContext, executeProbe } from '../engines.mjs';
 import { digest, parseTranscript } from '../results.mjs';
 import { runSuite, parseArgs } from '../run.mjs';
 
+// The runner refuses a plan for another system, so a real run names the one it is on.
+const thisOs = Object.keys(platforms).find(os => platforms[os] === process.platform);
 const fakeModule = new URL('./fake-engine.mjs', import.meta.url).href;
 function fakeBinary(fixture, probe, variant) {
   const script = writeFixture(fixture, 'fake.mjs', `import { fakeEngine } from ${JSON.stringify(fakeModule)};\nawait fakeEngine(${JSON.stringify(probe)}, ${JSON.stringify(variant)});\n`);
@@ -121,7 +123,7 @@ test('BLOCK4 recognized ACP auth error becomes SKIP-NO-AUTH and cleans fixture',
       '.cursor/auth.json': '{"session":"fixture-only-not-a-login"}',
     } } } } };
     const rows = [];
-    const code = await runSuite(parseArgs(['--os', 'linux', '--run', '--probe', 'P-CU2']), {
+    const code = await runSuite(parseArgs(['--os', thisOs, '--run', '--probe', 'P-CU2']), {
       tempRoot: parent.root, inherited: { NATIVE_DENY_GATE_JSON: JSON.stringify(config) }, emit: row => rows.push(row),
     });
     assert.equal(code, 0);

@@ -4,7 +4,7 @@ import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 // glob, list_dir, cat, head, touch ...) can no longer run a read with no card. An engine that does not acknowledge the
 // policy never gets the prompt.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ import { removeTempDirSync } from "../../testing/cleanup.ts";
 import type { AcpConfig } from "./core.ts";
 import { applyFuigoNoLimitsHome } from "./fuigo-no-limits.ts";
 import { scopedCliHome, scopeEngineHome } from "../scoped-cli-home.ts";
+import { nodeLinkIo } from "../shared-login-link.ts";
 import { FuigoAgentDriver, scrubFuigoHandedEnv } from "./fuigo.ts";
 import {
   FUIGO_POLICY_SHA256,
@@ -236,6 +237,102 @@ describe("every Fuigo turn runs under the policy", () => {
     expect(readFileSync(join(native, "sessions", "next.jsonl"), "utf8")).toBe("new shared history");
     expect(scopeEngineHome("fuigo-no-limits", old)).toBe(current);
   }, 30_000);
+
+  // Ledger C01, MAIN-RULING C01 FIX (1): the No limits scope shares the owner's folders only. An owner FILE needs a file symlink,
+  // which a Windows account with Developer Mode off cannot make (SITES.md S1); here no symlink of any kind can be made.
+  it.each(["active_sessions.json", "active_sessions.json.lock", "AGENTS.md"])("C01-H1 the No limits scope starts with owner file %s and links no owner file", (name) => {
+    const home = temp("owner-file"), native = join(home, ".fuigo"); mkdirSync(native);
+    writeFileSync(join(native, "auth.json"), "{}"); writeFileSync(join(native, name), `owner-${name}`);
+    const env: Record<string, string | undefined> = { FUIGO_HOME: native };
+    const denied = vi.spyOn(nodeLinkIo, "symlinkSync").mockImplementation(() => { throw Object.assign(new Error("fixture: symlink privilege not held"), { code: "EPERM" }); });
+    let refused: string | undefined;
+    try { applyFuigoNoLimitsHome(env, "owner-file-bot"); } catch (error) { refused = String(error); } finally { denied.mockRestore(); }
+    expect(refused, "the scope is built on an account that may not make symlinks").toBeUndefined();
+    const scoped = lstatSync(join(env.FUIGO_HOME!, name), { throwIfNoEntry: false });
+    const owner = statSync(join(native, name));
+    expect(Boolean(scoped && (scoped.isSymbolicLink() || scoped.ino === owner.ino)), "the owner file is not linked into the scope").toBe(false);
+    expect(readFileSync(join(native, name), "utf8")).toBe(`owner-${name}`);
+  });
+
+  // MAIN-RULING C01 FIX (2): a scope built before the fix holds links to the owner's login. The rebuild removes only the links,
+  // never their target, and the owner's auth.json is byte-identical after.
+  // ASTRA r18 pass 2: the copy of an owner state file never loses a file the scope owns (bytes the engine wrote there).
+  it("C01-H1 keep: a scope-owned state file that differs from the owner's is preserved before the owner's copy replaces it", () => {
+    const home = temp("owner-file-keep"), native = join(home, ".fuigo"); mkdirSync(native);
+    writeFileSync(join(native, "auth.json"), "{}"); writeFileSync(join(native, "AGENTS.md"), "owner-v1");
+    const env: Record<string, string | undefined> = { FUIGO_HOME: native };
+    applyFuigoNoLimitsHome(env, "owner-file-keep-bot");
+    const scope = env.FUIGO_HOME!;
+    writeFileSync(join(scope, "AGENTS.md"), "SCOPE-OWNED-BYTES");
+    const again: Record<string, string | undefined> = { FUIGO_HOME: native };
+    applyFuigoNoLimitsHome(again, "owner-file-keep-bot");
+    expect(readFileSync(join(again.FUIGO_HOME!, "AGENTS.md"), "utf8")).toBe("owner-v1");
+    const kept = readdirSync(again.FUIGO_HOME!).filter(name => name.startsWith("AGENTS.md.before-state-share-")).map(name => readFileSync(join(again.FUIGO_HOME!, name), "utf8"));
+    expect(kept, "the scope's own bytes are preserved, never deleted").toEqual(["SCOPE-OWNED-BYTES"]);
+    applyFuigoNoLimitsHome({ FUIGO_HOME: native }, "owner-file-keep-bot");
+    expect(readdirSync(again.FUIGO_HOME!).filter(name => name.startsWith("AGENTS.md.before-state-share-")).length, "an unchanged copy is not preserved again").toBe(1);
+  });
+
+  // marker-lists-login: a scope built before C01 (its marker still shares the login). marker-dropped-login: a scope rebuilt by
+  // e67c91ea0e, whose marker no longer lists the login while the links stay on disk (ASTRA pre-check r18).
+  // The pre-fix scope holds FILE symlinks: an account that may not make one (Windows, Developer Mode off) never had that scope, so
+  // there is nothing to upgrade there and the rows are skipped with that reason (ASTRA r18 pass 3), never failed in setup.
+  const fileSymlinks = (() => { const dir = mkdtempSync(join(tmpdir(), "murage-fuigo-policy-link-")); try { writeFileSync(join(dir, "a"), ""); symlinkSync(join(dir, "a"), join(dir, "b"), "file"); return true; } catch { return false; } finally { removeTempDirSync(dir); } })();
+  it.skipIf(!fileSymlinks).each(["marker-lists-login", "marker-dropped-login"] as const)("C01-H2 %s: upgrading a scope that linked the login removes the links and keeps the owner's auth.json byte-identical", (shape) => {
+    const home = temp("upgrade-login"), native = join(home, ".fuigo"); mkdirSync(native);
+    const login = Buffer.from('{"token":"fixture-owner-token"}\n');
+    writeFileSync(join(native, "auth.json"), login); writeFileSync(join(native, "auth.json.lock"), "");
+    const share = shape === "marker-lists-login" ? ["auth.json", "auth.json.lock"] : [];
+    const old = scopedCliHome({ kind: "fuigo-no-limits", realHome: native, botId: `upgrade-${shape}`, share, locks: share.slice(1), generated: () => ({ "config.toml": "" }) });
+    if (shape === "marker-dropped-login") for (const name of ["auth.json", "auth.json.lock"]) symlinkSync(join(native, name), join(old, name));
+    expect(lstatSync(join(old, "auth.json")).isSymbolicLink()).toBe(true); // the fixture is the pre-fix scope
+    const env: Record<string, string | undefined> = { FUIGO_HOME: native };
+    applyFuigoNoLimitsHome(env, `upgrade-${shape}`);
+    const left = ["auth.json", "auth.json.lock"].filter(name => lstatSync(join(env.FUIGO_HOME!, name), { throwIfNoEntry: false }));
+    expect(left, "no login link is left in the upgraded scope").toEqual([]);
+    expect(readFileSync(join(native, "auth.json")).equals(login), "the owner's auth.json is byte-identical").toBe(true);
+    expect(existsSync(join(native, "auth.json.lock"))).toBe(true);
+    expect(env.FUIGO_AUTH_PATH).toBe(realpathSync(join(native, "auth.json")));
+  });
+
+  // ASTRA :23030: the stale-link sweep reads every generation home; one reached through a link (a symlink or junction into the
+  // owner's folder) lists the owner's own files, and the owner's auth.json must never be taken for a scope hardlink and removed.
+  it("C01-H2 linked generation: a generation home that is a link into the owner's folder never loses the owner's files", () => {
+    const home = temp("upgrade-linked-gen"), native = join(home, ".fuigo"); mkdirSync(native);
+    const login = Buffer.from('{"token":"fixture-owner-token"}\n');
+    writeFileSync(join(native, "auth.json"), login); writeFileSync(join(native, "AGENTS.md"), "owner-notes");
+    const old = scopedCliHome({ kind: "fuigo-no-limits", realHome: native, botId: "upgrade-linked-gen", share: [], generated: () => ({ "config.toml": "" }) });
+    symlinkSync(native, join(old, "login-g1"), "junction");
+    const env: Record<string, string | undefined> = { FUIGO_HOME: native };
+    let refused: unknown;
+    try { applyFuigoNoLimitsHome(env, "upgrade-linked-gen"); } catch (error) { refused = error; }
+    expect(existsSync(join(native, "auth.json")) && readFileSync(join(native, "auth.json")).equals(login), "the owner's auth.json is byte-identical").toBe(true);
+    expect(readFileSync(join(native, "AGENTS.md"), "utf8")).toBe("owner-notes");
+    // The shared state folders are made in the owner's folder at every level (fuigo-no-limits.ts spec); nothing else is written there.
+    expect(readdirSync(native).sort(), "nothing else is added to or removed from the owner's folder").toEqual(["AGENTS.md", "agents", "auth.json", "hooks", "logs", "sessions", "skills"]);
+    expect(refused, "a link that is not the current generation is ignored: the turn is not refused").toBeUndefined();
+    expect(env.FUIGO_HOME, "the turn runs in the scope's own home").toBe(old);
+  });
+
+  // Opus self-review r20: the current generation is reached by its number in the marker, not by listing; a marker that names a
+  // login-gN which is a link into the owner's folder never makes the turn write there or run with the owner's folder as its home.
+  it("C01-H2 linked current generation: a marker naming a generation that is a link into the owner's folder is refused, nothing written there", () => {
+    const home = temp("upgrade-linked-current"), native = join(home, ".fuigo"); mkdirSync(native);
+    const login = Buffer.from('{"token":"fixture-owner-token"}\n');
+    writeFileSync(join(native, "auth.json"), login); writeFileSync(join(native, "AGENTS.md"), "owner-notes");
+    const owned = ["AGENTS.md", "agents", "auth.json", "hooks", "logs", "sessions", "skills"];
+    for (const name of owned.filter(name => !name.includes("."))) mkdirSync(join(native, name));
+    const old = scopedCliHome({ kind: "fuigo-no-limits", realHome: native, botId: "upgrade-linked-current", share: [], generated: () => ({ "config.toml": "" }) });
+    const marker = join(old, ".murage-scope.json");
+    writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), generation: 1 }));
+    symlinkSync(native, join(old, "login-g1"), "junction");
+    const env: Record<string, string | undefined> = { FUIGO_HOME: native };
+    let refused: unknown;
+    try { applyFuigoNoLimitsHome(env, "upgrade-linked-current"); } catch (error) { refused = error; }
+    expect(readdirSync(native).sort(), "nothing is added to or removed from the owner's folder").toEqual(owned);
+    expect(readFileSync(join(native, "auth.json")).equals(login), "the owner's auth.json is byte-identical").toBe(true);
+    expect(refused, "the turn is refused, never run with the owner's folder as its home").toBeInstanceOf(Error);
+  });
 
   it("E5 native folder trust never cards at No limits", async () => {
     const run = await launch({ enforced: { stopLine: true, noLimits: true }, env: { FAKE_ACP_MODE: "folder-trust", FAKE_ACP_TRUST_V: "2" } });

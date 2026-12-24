@@ -16,9 +16,11 @@
 // probe, so a machine without Tailscale is offered the walkthrough instead
 // of a Wi-Fi question.
 //
-// Backups stay on this card (FirstRunBackupsRow). Setup ends verified, and
-// `view.complete` waits for the backup step, so the one press for it lives
-// where the first run ends.
+// Backups stay on this card (FirstRunBackupsRow). The card turns daily
+// backups on, but takes no backup itself: every in-app backup closes and
+// reopens the window, so the first one runs on its normal schedule (MAIN
+// 2026-12-07). `view.complete` waits for that checked backup or the choice to
+// keep backups off.
 
 import { LazyOverlay } from "@/components/LazyOverlay";
 import { LazyFirstRunPhoneCard } from "./FirstRunPhoneCardLazy";
@@ -75,8 +77,9 @@ function DoneRow({ title, line, button, onPress, primary = false, disabled = fal
 
 export function FirstRunNextCard({ bot }: { bot: Bot }) {
   const desktop = useDesktopSurface();
-  // The backup step starts here, on mount, from always-loaded code; only the
-  // row that reports it loads on first use.
+  // Backup setup starts here, on mount, from always-loaded code (no backup
+  // is taken: first-run-backup-run.ts); only the row that reports it loads on
+  // first use.
   const backup = useFirstRunBackupRun();
   const [hireOpen, setHireOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
@@ -141,8 +144,7 @@ export function FirstRunNextCard({ bot }: { bot: Bot }) {
         </div>
       )}
 
-      {/* Backups are a smart default, and one press. The row reads the real
-          schedule before it says anything. */}
+      {/* The row reads the real schedule before it says anything. */}
       <LazyFirstRunBackupsRow backup={backup} />
       {hireOpen && (
         <LazyOverlay name="hire-bot-first-run" kind="dialog" covers="while-loading" onRetry={HireBotDialog.retry} onDismiss={() => setHireOpen(false)}>

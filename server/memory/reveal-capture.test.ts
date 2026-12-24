@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, DatabaseBusyError, isDatabaseBusy } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
@@ -21,6 +21,7 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 const roster={bots:[{id:"moss",threadId:"private",tasks:[{threadId:"new-task"}]}],groups:[{id:"room",threadId:"room-thread",memberIds:["moss"]}]};
 const ticket=ownerMemoryTicket(),text="Moss once tended a fictional lighthouse.",signal=()=>new AbortController().signal;
 beforeEach(()=>{closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});reconcileMemoryRoster(roster);});
+afterEach(()=>{vi.useRealTimers();});
 function canon(){return writeBotIdentity(ticket,{action:"identity-write",botId:"moss",kind:"character-canon",key:"lighthouse",expectedVersion:0,text,basis:"fiction",audience:"owner-private"},roster);}
 function message(value=text,threadId="private",terminal=true){
   appendMessage(threadId,{id:"reply",at:1,role:"bot",kind:"text",text:value,turnId:"turn",turnTerminal:terminal});
@@ -155,7 +156,11 @@ function holdWriteLock(): DatabaseSync {
   other.exec("PRAGMA busy_timeout=0; BEGIN IMMEDIATE");
   return other;
 }
+// q1025-iobudget: the admission clock is Date.now and no background ticket is granted in a minute's last 5 s (io-budget.ts admit), refused
+// before the lock; the held-lock rows pin the clock mid-minute (Date only; the waits are timed with performance.now)
+const atMidMinute = () => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime((Math.floor(Date.now() / 60_000) + 1) * 60_000 + 30_000); };
 it("an ineligible job's receipt meets a held lock within the background budget under the idle source (persist)", async () => {
+  atMidMinute();
   canon();
   const job = message(text, "room-thread"); // a room's reply: the source is ineligible, so the visit only writes its receipt
   database();
@@ -176,6 +181,7 @@ it("an ineligible job's receipt meets a held lock within the background budget u
   expect(database().prepare("SELECT 1 AS x FROM memory_scope_bindings WHERE id=?").get(`reveal-capture:${job}`)).toBeTruthy();
 });
 it("a dirty scan mark meets a held lock within the background budget under the idle source (saveMark)", () => {
+  atMidMinute();
   canon();
   message();
   database();

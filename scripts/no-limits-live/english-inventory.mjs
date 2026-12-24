@@ -24,7 +24,7 @@ export function englishInventory(root=resolve(fileURLToPath(new URL('../..',impo
  for(const dir of ['scripts/no-limits-live','scripts/nolim-replay'])scan(dir);
  // The only product UI prose introduced by this fix round. Do not confuse it
  // with similarly worded settings lines authored by replay/predicate fixtures.
- const productFile='server/routines.ts',product=readFileSync(join(root,productFile),'utf8');
+ const productFile='server/no-limits-origin.ts',product=readFileSync(join(root,productFile),'utf8');
  const productAst=ts.createSourceFile(productFile,product,ts.ScriptTarget.Latest,true);
  function productVisit(node){
   if(ts.isStringLiteral(node)&&node.text.startsWith('Channel messages are off.'))

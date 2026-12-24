@@ -38,10 +38,13 @@ describe("package import and an interrupted routine save", () => {
     const prepared = f.manager.preparePackageAddition([f.routine]);
     writeFileSync(f.file, prepared.bytes);
     prepared.publish();
-    const reloaded = new RoutineManager({ file: f.file, emit: () => {}, botState: () => "ready", createTask: () => ({ threadId: "t" }), startTurn: async () => {} });
+    expect(JSON.parse(readFileSync(f.file, "utf8")).runsCommit).toBe(committed.runsCommit);
+    const reload = () => new RoutineManager({ file: f.file, emit: () => {}, botState: () => "ready", createTask: () => ({ threadId: "t" }), startTurn: async () => {} });
+    const reloaded = reload();
     expect(reloaded.listRoutines().map(routine => routine.id)).toContain(f.routine.id);
     expect(JSON.stringify(reloaded)).not.toContain("interrupted-run");
-    expect(JSON.parse(readFileSync(f.file, "utf8")).runsCommit).toBe(committed.runsCommit);
+    // Restart recovery can advance the commit after discarding the uncommitted tail. It must still be gone at the next start.
+    expect(JSON.stringify(reload())).not.toContain("interrupted-run");
   });
 });
 
@@ -73,7 +76,9 @@ describe("package batch preparation seams", () => {
     expect(f.manager.listRoutines()).toEqual([f.oldRoutine, f.routine]);
     expect(f.store.bot(f.existing.id)).toEqual(oldRole);
     expect(f.store.messagesFor(f.existing.threadId)).toEqual(history);
-    expect(f.emitted).toHaveBeenCalledTimes(2);
+    expect(f.emitted.mock.calls).toEqual([
+      [{ type: "workroot-reset" }], [{ type: "bot", botId: f.added.id }], [{ type: "group", groupId: f.group.id }],
+    ]);
   });
   it("serializes the same durable shape as ordinary saves, never runtime activity", () => {
     const f = fixture();
@@ -84,7 +89,11 @@ describe("package batch preparation seams", () => {
     const oldBots = JSON.parse(readFileSync(join(DATA_DIR, "bots.json"), "utf8"));
     const prepared = JSON.parse(f.store.preparePackageAddition([f.added], [f.group]).files.get("bots.json")!.toString());
     expect(prepared).toHaveLength(2);
-    expect(prepared[0]).toEqual(oldBots[0]);
+    const { turnStateBase, ...oldBot } = oldBots[0];
+    const { turnStateBase: importedBase, ...preparedBot } = prepared[0];
+    expect(preparedBot).toEqual(oldBot);
+    expect(importedBase).toEqual(expect.any(String));
+    expect(importedBase).not.toBe(turnStateBase);
     for (const bot of prepared) {
       expect(bot).not.toHaveProperty("busy"); expect(bot).not.toHaveProperty("activity");
       for (const task of bot.tasks ?? []) { expect(task).not.toHaveProperty("busy"); expect(task).not.toHaveProperty("activity"); }

@@ -4,6 +4,8 @@ import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execCli } from "./procs.ts";
 
+// Test setup preloads procs.ts before this file installs its spawn fixture.
+vi.hoisted(() => vi.resetModules());
 vi.mock("node:child_process", async (original) => ({
   ...await original<typeof import("node:child_process")>(), spawn: vi.fn(),
 }));

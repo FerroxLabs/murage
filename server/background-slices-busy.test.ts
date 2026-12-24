@@ -10,14 +10,13 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, DatabaseBusyError, isDatabaseBusy } from "./database.ts";
 import { dropThread } from "./branch-index.ts";
 import * as messages from "./message-db.ts";
-import { stepMessageSearchBackfill } from "./message-search-index.ts";
 import { walkMessagesChunk } from "./message-walker.ts";
 import { readIndexState, writeIndexState } from "./transcript-backfill.ts";
 import { branchChangeTuning, pendingBranchChanges, runBranchChangeSlice } from "./memory/branch-change.ts";
 import { beginIntegrityPass, readIntegrityPass } from "./memory/integrity-state.ts";
 import { stepIntegrityPass } from "./memory/integrity-pass.ts";
 import { lineageBackfillSlice } from "./memory/lineage-backfill.ts";
-import { memoryRevocationIdle, memoryRevocationStats, resetMemoryRevocationStats, stopMemoryRevocation, wakeMemoryRevocation } from "./memory/memory-revocation.ts";
+import { createRevocationJob, REVOCATION_JOB_SUBJECT, memoryRevocationIdle, memoryRevocationStats, resetMemoryRevocationStats, stopMemoryRevocation, wakeMemoryRevocation } from "./memory/memory-revocation.ts";
 import { openTurnsStep } from "./memory/open-turns.ts";
 import { parkStuckJobsStep, parkSweepFinished, resetParkReconcile, resetParkSweep } from "./memory/park.ts";
 import { setMemoryMode } from "./memory/repository.ts";
@@ -68,16 +67,22 @@ it("the open-turns reconcile", { tags: ["perf-budget"] }, () => {
 });
 
 it("the revocation job runner retries a held lock as a lock, never as a failure", async () => {
-  database();
+  const db = database();
   resetMemoryRevocationStats();
+  // A job is owed: with an empty queue the runner looks, finds nothing and stops without ever needing the lock (da22004f768, d1c330faa94)
+  db.prepare("INSERT INTO memory_scopes VALUES('busy-scope','bot','busy-bot','[]',0)").run();
+  expect(createRevocationJob(db, { v: 2, id: "job-busy", phases: ["records-scan"], c: null, rec: { recordIds: ["fixture-record"], sourceIds: [], via: 0, cause: "correction" } })).not.toBeNull();
+  const owed = () => Number(db.prepare("SELECT count(*) AS n FROM memory_scope_bindings WHERE subject_id=?").get(REVOCATION_JOB_SUBJECT)!.n);
   hold();
   wakeMemoryRevocation(() => database(), { retryMs: 20 });
   await new Promise(resolve => setTimeout(resolve, 80));
   expect(memoryRevocationStats.lockedRetries).toBeGreaterThan(0);
   expect(memoryRevocationStats.errorRetries).toBe(0);
   release();
+  expect(owed(), "the job was not touched while the lock was held").toBe(1);
   await memoryRevocationIdle();
   expect(memoryRevocationStats.errorRetries).toBe(0);
+  expect(owed(), "the job ran to its end once the lock was free").toBe(0);
 });
 
 it("the integrity pass", { tags: ["perf-budget"] }, () => {
@@ -105,13 +110,6 @@ it("the lineage write-time backfill", { tags: ["perf-budget"] }, () => {
   expect(db.prepare("SELECT phase,cursor,done,ready FROM memory_lineage_cert WHERE id=1").get()).not.toEqual(before);
 });
 
-it("the search index fill never writes on main, including while another writer holds the file", { tags: ["perf-budget"] }, () => {
-  const db=database();
-  hold();
-  try { expect(stepMessageSearchBackfill(db)).toMatchObject({more:false}); }
-  finally { release(); }
-  expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='messages_fts'").get()).toBeUndefined();
-});
 
 it("the message walker", { tags: ["perf-budget"] }, () => {
   const db = database();

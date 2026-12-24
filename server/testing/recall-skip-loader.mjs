@@ -14,6 +14,11 @@ export async function load(url, context, nextLoad) {
     const entry = 'bundle=await buildMemoryBundleAfterReset(query,access,memoryWorker,async()=>{},memoryOptions,buildMemoryBundle);';
     const resumed = 'bundle=await buildMemoryBundle(query,access,memoryWorker,memoryOptions);';
     const source = String(loaded.source);
+    // q1025-recall-owner (ASTRA e0650a8333): production now waits for both sequential builds through awaitRecall itself, so the forced
+    // withRecallBudget below reaches them as it is; a tree with neither form fails loudly as before.
+    const waitedEntry = '(...build)=>awaitRecall(buildMemoryBundle(...build),stop));';
+    const waitedResumed = 'try{bundle=await awaitRecall(buildMemoryBundle(query,access,memoryWorker,{...memoryOptions,signal:stop.signal}),stop);';
+    if (source.includes(waitedEntry) && source.includes(waitedResumed)) return loaded;
     if (!source.includes(entry) || !source.includes(resumed)) throw new Error('RECALL_SKIP_PRELOAD: recall entry moved');
     // Force the existing recall calls through the skip branch, preserving their session-reset order.
     return { ...loaded, source: source.replace(entry, 'bundle=await awaitRecall(buildMemoryBundleAfterReset(query,access,memoryWorker,async()=>{},memoryOptions,buildMemoryBundle));').replace(resumed, 'bundle=await awaitRecall(buildMemoryBundle(query,access,memoryWorker,memoryOptions));'), shortCircuit: true };

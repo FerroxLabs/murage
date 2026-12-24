@@ -515,7 +515,10 @@ export function drainSharedWork(botId:string,options:{continuation?:boolean}={})
       // a hand-off's request whose hand-off is gone has nothing to run: it is never started as a plain request (its receipt says it was one)
       if(findDelegationReceipt(row.id)){claim.release();settleShared(row,{kind:"cancel",note:"handoff-gone",line:"This hand-off is no longer waiting."});to("back");more=true;continue;}
       // the owner's recorded deletions are decided inside the transaction that dispatches, so none can land between the check and the write
-      const dispatched=transaction(()=>sharedRequestDeleted(row)?"deleted" as const:markRequestDispatched(database(),row.id,{now:deps.now(),targetThreadId:row.targetThreadId!})?"ok" as const:"lost" as const,{op:"shared-dispatch"});
+      // a dispatch that throws (another writer's lock) changed nothing: its claim goes back, so the drain run again after the lock can take it (q1025-releasebusy)
+      let dispatched:"deleted"|"ok"|"lost";
+      try{dispatched=transaction(()=>sharedRequestDeleted(row)?"deleted" as const:markRequestDispatched(database(),row.id,{now:deps.now(),targetThreadId:row.targetThreadId!})?"ok" as const:"lost" as const,{op:"shared-dispatch"});}
+      catch(error){claim.release();throw error;}
       if(dispatched==="deleted"){claim.release();cancelDeletedSharedRequest(row);to("back");more=true;continue;}
       if(dispatched==="lost"){claim.release();to("wait","team");continue;}
       started.add(team);to("leave");

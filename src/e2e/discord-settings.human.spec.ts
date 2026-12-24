@@ -41,10 +41,11 @@ test("secure save, explicit pairing, lock, copy, retry and revoke are visible an
   await page.route("**/api/discord/revoke", route => { revokes++; state = { ...state, requiresRevoke: false, enabled: false, paired: false, state: "idle", error: null }; return route.fulfill({ json: {} }); });
   await page.route("**/api/discord/resume", route => { retries++; if (fail) return route.fulfill({ status: 503, json: { error: "private-secret-canary" } }); state = { ...state, state: "connected", paired: true, enabled: true }; return route.fulfill({ json: state }); });
   await page.setViewportSize({ width: 390, height: 844 }); await page.goto(`${origin}/__discord`); await page.waitForLoadState("networkidle");
-  await expect(page.getByText("Save your Discord credentials", { exact: true })).toBeVisible();
+  // SU09's key controls use the reviewed keys wording on the Discord card.
+  await expect(page.getByRole("heading", { name: "1. Save your app keys", exact: true })).toBeVisible();
   await page.getByLabel("Bot token", { exact: true }).fill("fake-bot-private");
   state = { ...state, configured: true, botConfigured: true };
-  await page.getByRole("button", { name: "Save credentials", exact: true }).click(); await expect(page.getByText("Credentials saved. Pairing has not started.")).toBeVisible(); expect(pairs).toBe(0);
+  await page.getByRole("button", { name: "Save keys", exact: true }).click(); await expect(page.getByText("Keys saved. Pairing has not started.")).toBeVisible(); expect(pairs).toBe(0);
   await expect(page.getByLabel("Bot token (saved)", { exact: true })).toHaveValue("");
   expect(await page.evaluate(() => (window as any).__credentialCalls)).toEqual([{ name: "discordBotToken" }]);
   await page.getByLabel("Application ID", { exact: true }).fill("11"); await page.getByLabel("Owner user ID", { exact: true }).fill("13");
@@ -103,5 +104,5 @@ test("expired challenges and missing secure storage have a visible next action",
   await expect(page.getByText("/pair " + "b".repeat(64))).toHaveCount(0); await expect(page.getByText("The code expired.", { exact: false })).toBeVisible();
   state = { ...empty };
   await page.evaluate(() => { (window as any).muragebox = {}; }); await page.getByRole("button", { name: "Refresh status" }).click();
-  await expect(page.getByText("Secure storage is unavailable", { exact: false })).toBeVisible(); await expect(page.getByRole("button", { name: "Save credentials", exact: true })).toBeDisabled();
+  await expect(page.getByText("Saving keys needs the Murage desktop app.", { exact: true })).toBeVisible(); await expect(page.getByRole("button", { name: "Save keys", exact: true })).toBeDisabled();
 });

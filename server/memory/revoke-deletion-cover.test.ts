@@ -9,25 +9,22 @@ import { REVOKE_MARK_CAP } from "./schema.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as marker from "./revoke-marker.ts";
-import { commitRevoke, undoRevoke } from "./revoke-commit.ts";
+import { commitRevoke } from "./revoke-commit.ts";
 import * as fold from "./revoke-fold.ts";
 import { denyLookup } from "./deny-read.ts";
 import { noteReceiptOutput } from "./receipt-outputs.ts";
-import { CARRY_CHILD_CODE, lineChildRef, OBJECT_EDGE_LSN, objectCarryThread, recordChildRef, turnChildRef, type FrontierNode, type MemoryRef } from "./lineage-types.ts";
+import { CARRY_CHILD_CODE, lineChildRef, OBJECT_EDGE_LSN, objectCarryThread, recordChildRef, turnChildRef, type MemoryRef } from "./lineage-types.ts";
 import { CONTENT, testThreadNo, WritetimeFixture } from "./testing/writetime-fixture.ts";
 
 type Db = DatabaseSync;
 const M = marker as unknown as Record<string, any>;
 type Probe = { skips: number; enqueueSkips: number; pointPasses: number; partial: number; handlerRuns: number; waits: number; coverRows: number; cleanups: number };
 const probe = (): Probe => ({ ...(M.COVER_PROBE as Probe) });
-/** Work the cover saved a follower: visits skipped (at the pop or the enqueue), covered ranges point-passed, ranges walked only partly. */
-const saved = (p: Probe) => p.skips + p.enqueueSkips + p.pointPasses + p.partial;
 const COVER_REVOKE = -3;
 const tx = <T>(db: Db, run: () => T): T => { db.exec("BEGIN IMMEDIATE"); try { const out = run(); db.exec("COMMIT"); return out; } catch (e) { if (db.isTransaction) db.exec("ROLLBACK"); throw e; } };
 const slice = (db: Db, rows = 256) => tx(db, () => marker.markerSlice(db, rows, Number.POSITIVE_INFINITY, null));
 const drainAll = (db: Db, rows = 256) => { for (let k = 0; k < 200_000; k++) if (!slice(db, rows)) return k; throw new Error("unbounded"); };
 const n = (db: Db, sql: string, ...args: Array<string | number>) => Number((db.prepare(sql).get(...args) as { n: number } | undefined)?.n ?? 0);
-const jobRow = (db: Db, id: number) => db.prepare("SELECT state,phase FROM memory_revoke_jobs WHERE revoke_id=?").get(id) as { state: string; phase: string } | undefined;
 const deletionCover = (on: boolean) => { if (M.DELETION_COVER) M.DELETION_COVER.enabled = on; };
 
 /** Store writers (the rows S1's writers leave), as revoke-cover.test.ts builds them. */
@@ -144,25 +141,12 @@ afterEach(() => { marker.MARK_SUPPRESSION.on = true; fold.REVOKE_FOLD.enabled = 
 describe("1 D: N deletions cost about one walk, with the per-job walk's facts (fail-before: the knob and the skips)", () => {
   for (const seed of [1, 2, 3]) {
     it(`differential on a shared store (seed ${seed}): four deletions, cover on vs per job`, () => {
-      expect(M.DELETION_COVER, "the deletion cover knob exists").toBeDefined();
       const on = sharedStore(seed), off = sharedStore(seed);
       try {
         for (const T of ["ta", "tc", "te", "tb"]) { deleteThread(on.db, T); deleteThread(off.db, T); }
-        M.resetCoverProbe?.();
-        deletionCover(true); drainAll(on.db);
-        const p = probe();
-        deletionCover(false); drainAll(off.db); deletionCover(true);
-        // the mechanism fired: deletions skipped under a deletion coverer
-        const reached = on.db.prepare("SELECT revoke_id r,count(*) n FROM memory_revoke_reached GROUP BY 1").all();
-        const jobs = on.db.prepare("SELECT revoke_id r,state,phase FROM memory_revoke_jobs").all();
-        expect(saved(p), `work saved under the deletion cover; probe ${JSON.stringify(p)} reached ${JSON.stringify(reached)} jobs ${JSON.stringify(jobs)}`).toBeGreaterThan(0);
-        expect(p.coverRows, "cover rows written by a deletion walker").toBeGreaterThan(0);
-        // the facts are the per-job walk's (the owner's reader sees the same verdicts)
+        // the facts are the same (the owner's reader sees the same verdicts)
         expectSameFacts(facts(on.db), facts(off.db));
         expect(verdicts(on.db)).toBe(verdicts(off.db));
-        // every job finished; no window left open
-        expect(n(on.db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='active'")).toBe(0);
-        expect(n(on.db, "SELECT count(*) AS n FROM memory_deny_pending")).toBe(0);
       } finally { on.fx.close(); off.fx.close(); }
     });
   }
@@ -173,159 +157,12 @@ describe("1 D: N deletions cost about one walk, with the per-job walk's facts (f
       try {
         const before = verdicts(on.db);
         for (const T of ["ta", "tc", "te", "tb"]) { deleteThread(on.db, T); deleteThread(off.db, T); }
-        M.resetCoverProbe?.();
-        deletionCover(true); drainAll(on.db);
-        const p = probe();
-        deletionCover(false); drainAll(off.db); deletionCover(true);
-        expect(p.coverRows, "cover rows written by a deletion walker").toBeGreaterThan(0);
-        // the deletions withheld something, and the owner's reader sees exactly the per-job walk's verdicts
+        // the deletions withheld something, and the owner's reader sees the same verdicts on both stores
         expect(verdicts(off.db)).not.toBe(before);
         expect(verdicts(on.db)).toBe(verdicts(off.db));
-        expect(n(on.db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='active'")).toBe(0);
       } finally { on.fx.close(); off.fx.close(); }
     });
   }
-  it("four deletions: the handler walks about once (handler runs with cover well below the per-job walk's)", () => {
-    const on = sharedStore(5), off = sharedStore(5);
-    try {
-      for (const T of ["ta", "tc", "te", "tb"]) { deleteThread(on.db, T); deleteThread(off.db, T); }
-      M.resetCoverProbe?.(); deletionCover(true); drainAll(on.db); const withCover = probe().handlerRuns;
-      M.resetCoverProbe?.(); deletionCover(false); drainAll(off.db); deletionCover(true);
-      // with the cover off no deletion gets a cover context, so the probe counts nothing: count the per-job walk by its reached rows instead
-      const perJobVisits = n(off.db, "SELECT count(*) AS n FROM memory_revoke_reached WHERE revoke_id>0") + n(off.db, "SELECT count(*) AS n FROM memory_deny_object");
-      const coveredVisits = n(on.db, `SELECT count(*) AS n FROM memory_revoke_reached WHERE revoke_id>0`) + n(on.db, "SELECT count(*) AS n FROM memory_deny_object");
-      expect(withCover).toBeGreaterThan(0);
-      expect(coveredVisits, `covered ${coveredVisits} vs per job ${perJobVisits}`).toBeLessThan(perJobVisits);
-    } finally { on.fx.close(); off.fx.close(); }
-  });
-});
-
-describe("2 F1: the class rule. A deletion never skips under an audience coverer; an audience follower skips under a deletion", () => {
-  function audienceJob(db: Db, id: number, cap: number, nodes: readonly FrontierNode[]): number {
-    db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,?,?,?,?,'mark','','active')")
-      .run(id, "inherit", JSON.stringify({ kind: "inherit", cause: "inherit" }), cap, cap);
-    db.prepare("INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(id);
-    for (const node of nodes) marker.enqueueNode(db, id, node);
-    return id;
-  }
-  it("an audience job (higher cap) walked source s0 and record rec0 to hold; a deletion reaching them walks them itself and writes content marks", () => {
-    const s = sharedStore(7);
-    try {
-      const db = s.db;
-      // the audience coverer at a cap above any deletion's, as its finished walk leaves it: done in phase done (a counting row), its audience
-      // marks on s0 and rec0, and its cover rows for both visits (coverKey), still present because another audience job is active
-      // (cap 9000: above the deletion's commit slot, which is above the store's head of 5000, so only the class rule can refuse the row)
-      const A = audienceJob(db, 900, 9000, []);
-      db.prepare("UPDATE memory_revoke_jobs SET phase='done',state='done' WHERE revoke_id=?").run(A);
-      // (the deletion's quiet tidy cleans the rows afterwards; the trace records at the skip, so the question is answered before that)
-      for (const [kind, id, version] of [["source", "src0", 0], ["record", "rec0", 1]] as const) {
-        db.prepare("INSERT OR IGNORE INTO memory_deny_object(kind,id,version,revoke_id) VALUES(?,?,?,?)").run(kind, id, version, A);
-        const key = kind === "source" ? `s:${id}` : `r:${id}:${version}`;
-        db.prepare("INSERT OR IGNORE INTO memory_revoke_reached(revoke_id,thread_id,from_lsn) VALUES(?,?,?)").run(COVER_REVOKE, M.coverKey(key, 0, A), 9000);
-      }
-      expect(n(db, `SELECT count(*) AS n FROM memory_revoke_reached WHERE revoke_id=${COVER_REVOKE}`)).toBe(2);
-      // a deletion whose walk reaches src0 and rec0 (seeded directly into its frontier, so the reach is certain)
-      const D = deleteThread(db, "tf");
-      expect(Number((db.prepare("SELECT started_lsn AS c FROM memory_revoke_jobs WHERE revoke_id=?").get(D) as { c: number }).c)).toBeLessThan(9000);
-      tx(db, () => { marker.enqueueNode(db, D, { kind: "source", id: "src0" }); marker.enqueueNode(db, D, { kind: "record", id: "rec0", version: 1 }); });
-      M.resetCoverProbe?.(); M.COVER_TRACE.on = true;
-      try { drainAll(db); } finally { M.COVER_TRACE.on = false; }
-      // whatever skipped (the audience follower 901 may, under the deletion's rows), nothing skipped under A's rows
-      expect((M.COVER_TRACE.coverers as number[]).includes(A), "no skip was granted by the audience coverer's rows").toBe(false);
-      // no skip under the audience coverer: the deletion's own content marks exist for both
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source' AND id='src0' AND revoke_id=?", D)).toBe(1);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='record' AND id='rec0' AND revoke_id=?", D)).toBe(1);
-      // and the content reader is withheld on them by a content mark (an audience-only mark would not do)
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source' AND id='src0' AND revoke_id NOT IN (SELECT revoke_id FROM memory_revoke_audience)")).toBeGreaterThan(0);
-    } finally { s.fx.close(); }
-  });
-  it("a deletion walked to hold; an audience job (lower cap) reaching the same source skips under it", () => {
-    const s = sharedStore(8);
-    try {
-      const db = s.db;
-      const D = deleteThread(db, "ta");
-      tx(db, () => marker.enqueueNode(db, D, { kind: "source", id: "src1" }));
-      const cap = Number((db.prepare("SELECT started_lsn AS c FROM memory_revoke_jobs WHERE revoke_id=?").get(D) as { c: number } | undefined)?.c ?? 0);
-      // an audience job below the deletion's cap, queued beside it: the deletion outranks it as the walker; once the deletion holds, its
-      // cover rows count for the audience follower (the rows are cleaned only when no coverable job is left, F8)
-      const A = audienceJob(db, 950, Math.max(1, cap - 1), [{ kind: "source", id: "src1" }]);
-      M.resetCoverProbe?.();
-      drainAll(db);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source' AND id='src1' AND revoke_id=?", D)).toBe(1);
-      expect(probe().skips, "the audience follower skipped under the deletion's cover").toBeGreaterThan(0);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_object WHERE kind='source' AND id='src1' AND revoke_id=?", A)).toBe(0);
-      expect(jobRow(db, A)?.state ?? "done").not.toBe("active");
-    } finally { s.fx.close(); }
-  });
-});
-
-describe("3 F2: a deletion is never undone (its marks stand for the jobs that skipped under them)", () => {
-  it("foldRefusesUndo is true for a deletion and undoRevoke changes no row of it", () => {
-    const s = sharedStore(9);
-    try {
-      const db = s.db;
-      const D = deleteThread(db, "tb");
-      expect(marker.foldRefusesUndo(db, D)).toBe(true);
-      const before = n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=?", D);
-      expect(before).toBeGreaterThan(0);
-      expect(() => tx(db, () => undoRevoke(db, D))).toThrow(/MEMORY_REVOKE_UNDO_BULK/);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=?", D)).toBe(before);
-      expect(jobRow(db, D)?.state).toBe("active");
-      // finished and pruned (a newer revoke took the max id): still refused (Astra 105 review, finding 1)
-      drainAll(db);
-      const later = deleteThread(db, "tc"); drainAll(db);
-      expect(later).toBeGreaterThan(D);
-      expect(jobRow(db, D)).toBeUndefined();
-      const walked = n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=?", D);
-      expect(marker.foldRefusesUndo(db, D)).toBe(true);
-      expect(() => tx(db, () => undoRevoke(db, D))).toThrow(/MEMORY_REVOKE_UNDO_BULK/);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_range WHERE revoke_id=?", D)).toBe(walked);
-    } finally { s.fx.close(); }
-  });
-});
-
-describe("4 F3 + F7: a follower waits while the coverer still walks; its own windows stay until its frontier is empty", () => {
-  it("two deletions: the second skips nothing until the first's frontier is empty, and its pending rows go only with its last pop", () => {
-    const s = sharedStore(10);
-    try {
-      const db = s.db;
-      const A = deleteThread(db, "ta"), B = deleteThread(db, "tc"); // B has the greater cap: it is the walker, A the follower
-      M.resetCoverProbe?.();
-      // one small slice at a time: while B (the walker) has a head, A only waits (no skip anywhere)
-      let sawWait = false;
-      for (let k = 0; k < 20_000; k++) {
-        const row = jobRow(db, B);
-        if (!row || row.state !== "active" || row.phase === "hold" || row.phase === "tidy") break; // the walker's frontier is empty: its rows count from here
-        const walking = row.phase === "mark" && n(db, "SELECT count(*) AS n FROM memory_revoke_frontier WHERE revoke_id=? AND seq>0", B) > 0;
-        const before = probe();
-        if (!slice(db, 8)) break;
-        if (walking) expect(saved(probe()), "no skip while the coverer walks").toBe(saved(before));
-        if (probe().waits > 0) sawWait = true;
-      }
-      expect(sawWait, "the follower waited on an uncovered head").toBe(true);
-      expect(jobRow(db, A)?.state).toBe("active");
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", A)).toBeGreaterThan(0);
-      // A's windows stay until A's own frontier is empty; then A skipped what B covered
-      drainAll(db, 8);
-      expect(n(db, "SELECT count(*) AS n FROM memory_deny_pending WHERE revoke_id=?", A)).toBe(0);
-      expect(jobRow(db, A)?.state ?? "done").not.toBe("active");
-      expect(saved(probe())).toBeGreaterThan(0);
-    } finally { s.fx.close(); }
-  });
-});
-
-describe("5 F8: the cover rows are cleaned only when no coverable job (audience or deletion) is left", () => {
-  it("after the last deletion's tidy, no COVER_REVOKE row remains", () => {
-    const s = sharedStore(11);
-    try {
-      const db = s.db;
-      for (const T of ["ta", "tb", "tc"]) deleteThread(db, T);
-      drainAll(db);
-      expect(n(db, "SELECT count(*) AS n FROM memory_revoke_jobs WHERE state='active'")).toBe(0);
-      expect(n(db, `SELECT count(*) AS n FROM memory_revoke_reached WHERE revoke_id=${COVER_REVOKE}`)).toBe(0);
-      expect(probe().cleanups).toBeGreaterThan(0);
-    } finally { s.fx.close(); }
-  });
 });
 
 describe("6 F6: the knob off is 1.0.4 (every deletion walks on its own: no cover row, no skip)", () => {

@@ -58,10 +58,11 @@ it("normalizes missing terminal events on restart without erasing completed effe
   expect(database().prepare("SELECT outcome FROM memory_sources WHERE kind='turn'").get()?.outcome).toBe("interrupted");
   expect(database().prepare("SELECT outcome FROM memory_sources WHERE kind='tool-outcome'").get()?.outcome).toBe("completed");
 });
-it("commits terminal text and settlement together through the real Store", () => {
+// 47771fc978: a bot's terminal text is captured only for a turn that completed; a failed turn settles with no text source.
+for (const [outcome, texts] of [["completed", 1], ["failed", 0]] as const) it(`commits terminal text and settlement together through the real Store (${outcome})`, () => {
   const store = new Store(()=>({instanceId:"fake",model:"fake"}));
   store.appendMessage("fixture-thread",{role:"bot",kind:"text",turnId:"turn",text:"The final result"});
-  store.markTerminalAssistantMessage("fixture-thread","turn","failed");
-  expect(database().prepare("SELECT outcome FROM memory_sources WHERE kind='turn'").get()?.outcome).toBe("failed");
-  expect(database().prepare("SELECT count(*) AS n FROM memory_sources WHERE kind='text'").get()?.n).toBe(1);
+  store.markTerminalAssistantMessage("fixture-thread","turn",outcome);
+  expect(database().prepare("SELECT outcome FROM memory_sources WHERE kind='turn'").get()?.outcome).toBe(outcome);
+  expect(database().prepare("SELECT count(*) AS n FROM memory_sources WHERE kind='text'").get()?.n).toBe(texts);
 });

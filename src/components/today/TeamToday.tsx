@@ -60,14 +60,16 @@ export function TeamToday({ bots, routines, runs, now, onOpen, onHire, children 
   );
 }
 
-export function DoneDetailed({ rows, runs, bots, instances, onOpen, onOpenResults }: {
+export function DoneDetailed({ rows, runs, bots, instances, onOpen, onOpenResults, loaded = true }: {
   rows: readonly DoneRow[]; runs: readonly RoutineRun[]; bots: readonly Bot[]; instances: readonly Pick<InstanceInfo, "instanceId" | "displayName">[];
   onOpen: (row: DoneRow) => void; onOpenResults: () => void;
+  /** H105: the routines read has answered once (absent = answered) */
+  loaded?: boolean;
 }) {
   const byId = new Map(runs.map((run) => [run.id, run]));
   const detailFor = (row: DoneRow): string => {
     const run = byId.get(row.runId);
     return run ? doneMeta(run, row, bots, instances).map(say).join(" · ") : "";
   };
-  return <DoneTodayCard rows={rows} onOpen={onOpen} onOpenResults={onOpenResults} limit={Number.POSITIVE_INFINITY} detailFor={detailFor} />;
+  return <DoneTodayCard rows={rows} onOpen={onOpen} onOpenResults={onOpenResults} limit={Number.POSITIVE_INFINITY} detailFor={detailFor} loaded={loaded} />;
 }

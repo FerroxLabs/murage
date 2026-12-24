@@ -34,14 +34,16 @@ scripts/fetch-build-input.mjs	Build input redirect requires HTTPS	maintainer CLI
 scripts/fetch-build-input.mjs	Build input bytes limit exceeded	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch-build-input.mjs	Build input verification failed: bytes mismatch	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch-build-input.mjs	Build input verification failed: sha256 (SHA-256) mismatch	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
-scripts/fetch-build-input.mjs	Build input download failed: ${last?.message ?? "no sources"}	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
+scripts/fetch-build-input.mjs	Build input ${input}: try ${round} of ${tries} failed, ${reason}	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
+scripts/fetch-build-input.mjs	Build input download failed: ${input} (${failures})	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch-build-input.mjs	usage: node scripts/fetch-build-input.mjs INPUT_ID OUTPUT	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch_build_input.py	Input has no matching reviewed sha256 pin	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch_build_input.py	Build inputs require HTTPS	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch_build_input.py	Build input redirect requires HTTPS	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch_build_input.py	Build input bytes limit exceeded	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/fetch_build_input.py	Build input size or sha256 mismatch	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
-scripts/fetch_build_input.py	Build input download failed: {last}	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
+scripts/fetch_build_input.py	Build input {label}: try {attempt} of {tries} failed, {reason}	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
+scripts/fetch_build_input.py	Build input download failed: {label} ({failures})	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/install-browser-rust.mjs	Unsupported pinned Rust host/target	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/install-browser-rust.mjs	Fresh Rust toolchain directory required	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required
 scripts/install-browser-rust.mjs	Pinned Rust ${component.key} installation failed	maintainer CLI/build stderr	English; no renderer/channel exposure; no locale key required

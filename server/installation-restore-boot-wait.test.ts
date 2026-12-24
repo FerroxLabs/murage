@@ -65,23 +65,34 @@ it("P5b interrupted installation rollback keeps the outgoing notice", async () =
   await expect(restoreInstallation(f.target,f.archive,f.sha,{checkpoint: p => {if(p === "candidate-renamed") throw Error("cut");}})).rejects.toThrow();
   expect(rollbackInstallationRestore(f.target).status).toBe("rolled-back"); restored(f,true);
 });
-it("P5c undo refused, fault removed, retry succeeds without the old notice", async () => {
+// A held conversations file is met first by the Forget carry, whose first write is a fresh stamp there (H211, memcore/restore-forgets.ts
+// carryCoreForgets). The notice step's own refusal needs a fault only that step meets: its table cannot be dropped.
+const UNDO_FAULTS = [
+  { name: "conversations file held", path: "memcore.db",
+    line: "Murage couldn't carry the list of forgotten memories. Nothing was moved. Close any other Murage windows and try again. If this keeps happening, contact support.",
+    fault: (db: DatabaseSync) => db.exec("BEGIN IMMEDIATE"), heal: (db: DatabaseSync) => db.exec("ROLLBACK") },
+  { name: "old notice cannot be dropped", path: "messages.db",
+    line: "Murage couldn't finish undoing the restore because it couldn't update its conversations file, and nothing was changed. Close every other Murage window and anything else using Murage's data folder, then choose Undo a restore again.",
+    fault: (db: DatabaseSync) => db.exec("ALTER TABLE restore_boot_wait RENAME TO held_boot_wait; CREATE VIEW restore_boot_wait AS SELECT * FROM held_boot_wait"),
+    heal: (db: DatabaseSync) => db.exec("DROP VIEW restore_boot_wait; ALTER TABLE held_boot_wait RENAME TO restore_boot_wait") },
+];
+it.each(UNDO_FAULTS)("P5c undo refused, fault removed, retry succeeds without the old notice: $name", async ({ path, line: expected, fault, heal }) => {
   const f = await fixture(), r = await restoreInstallation(f.target,f.archive,f.sha);
   const previous = r.previousDataDir!, receipt = r.receipt, journal = `${dataDirLeasePaths(f.target).leasePath}.restore.json`;
   const retained = previous.replace(/\.previous$/, ".retained");
   const before = {receipt: readFileSync(receipt), root: identity(f.target), previous: identity(previous), db:identity(join(previous,"messages.db"))};
-  const db = new DatabaseSync(join(previous,"messages.db")); db.exec("BEGIN IMMEDIATE");
+  const db = new DatabaseSync(join(previous,"messages.db")); fault(db);
   try {
     const counts = [count(db,"restore_boot_wait"),count(db,"restore_job_marks")];
     let error: any; try {await installationRecoveryCommand(["rollback","--data-dir",f.target]);} catch(e) {error=e;}
     expect(error).toBeInstanceOf(InstallationSnapshotError); expect(error.code).toBe("RESTORE_ROLLBACK_FAILED");
-    expect(error.path).toBe("messages.db"); expect(captureFailurePath(error.path)).toBe("messages.db");
+    expect(error.path).toBe(path); expect(captureFailurePath(error.path)).toBe(path);
     const context: any = {}; context.globalThis=context;
     vm.runInNewContext(readFileSync(new URL("../electron/recovery/messages.js",import.meta.url),"utf8"),context);
     const {sentence}=context.murageRecoveryMessages;
     const line=sentence(error.code,{action:"rollback",path:error.path});
-    expect(line).toBe("Murage couldn't finish undoing the restore because it couldn't update its conversations file, and nothing was changed. Close every other Murage window and anything else using Murage's data folder, then choose Undo a restore again.");
-    expect(line).not.toContain("The item is"); expect(line).toContain("Undo a restore");
+    expect(line).toBe(expected);
+    expect(line).not.toContain("The item is");
     expect(line).not.toMatch(/[A-Z]{2,}_[A-Z_]+|age-keygen|fidelity|\u2013|\u2014|\bsaf(?:e|ely)\b/i);
     expect(sentence("RESTORE_ROLLBACK_FAILED",{action:"rollback"})).toBe("The restore couldn't be undone, and your files were kept as they are. Open the diagnostics folder and contact support.");
     expect(sentence("RESTORE_ROLLBACK_FAILED",{action:"rollback",path:"other.db"})).toBe("The restore couldn't be undone, and your files were kept as they are. Open the diagnostics folder and contact support. The item is other.db in Murage's data folder.");
@@ -93,6 +104,6 @@ it("P5c undo refused, fault removed, retry succeeds without the old notice", asy
     expect(existsSync(join(f.target,RESTORE_REVIEW_FILE))).toBe(true);
     expect([count(db,"restore_boot_wait"),count(db,"restore_job_marks")]).toEqual(counts);
     expect(store(f.target).bootWaitLine()).toBeNull();
-  } finally {db.exec("ROLLBACK");db.close();}
+  } finally {heal(db);db.close();}
   expect(rollbackInstallationRestore(f.target).status).toBe("rolled-back"); restored(f,false);
 });

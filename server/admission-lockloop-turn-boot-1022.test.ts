@@ -3,7 +3,9 @@
 // its other holder (the checkpointer worker) = scperf-p1; the turn.started handler (index.ts foldRuntimeEvent) = MAIN train.
 // IDLECPU-1022 cause 3, W-TURN on the real path: a booted verification server runs a real fake-engine turn, so ioBudget.noteForegroundActivity
 // is called by the turn.started case of foldRuntimeEvent (server/index.ts). Inside the server child a commit storm holds the real ledger word
-// (150 commits a minute, 120 ms copy holds, the background loops' idleQuiet every 100 ms), then the turn begins inside a held window.
+// (150 commits a minute, 120 ms copy holds, the background loops' admissionIdle reading every 100 ms), then the turn begins inside a held window.
+// 918340aea0 deleted IoBudget.idleQuiet (it was admissionIdle() plus in-memory checks); the background loops now take the same locked reading
+// through admissionIdle directly (memory/worker-controller.ts recoverCaptureOwedCheckpoints and the idle tick), so the storm calls that.
 // The fixture only plants the lock's other holder and observes; the miss, the backoff, the reset and the republish are the server's own.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,7 +28,7 @@ const tick=setInterval(()=>{
   if(mode==='off'){if(lockloopFs.existsSync(dir+'/lockloop-storm')){mode='storm';t0=Date.now();stormMisses0=ioBudget.admissionHealth().lockTimeouts;}return;}
   if(mode!=='storm')return;
   if((Date.now()-t0)%400<120)hold();else release();
-  if(Date.now()-lastQuiet>=100){lastQuiet=Date.now();ioBudget.idleQuiet();}
+  if(Date.now()-lastQuiet>=100){lastQuiet=Date.now();ioBudget.admissionIdle();}
 },5);
 tick.unref();
 const real=ioBudget.noteForegroundActivity.bind(ioBudget);

@@ -14,6 +14,12 @@ import { installFluxStartGate } from "../flux-start-gate.ts";
 import type { ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import { recordEvents } from "../testing/events.ts";
 import { createOpenAIChatRuntime as unboundRuntime, appendBounded } from "./openai-chat.ts";
+import { readFileSync } from "node:fs";
+import type { Decision } from "../../shared/flux-busyloop.ts";
+import { FLUX_SERVICE_HOLD_COPY } from "../../shared/provider-error.ts";
+import { FLUX_REFUSAL_CODES, type FluxRefusalCode } from "../flux-refusal.ts";
+import { gatewayBusy, gatewayBusyLine } from "../limit-continuation.ts";
+const KEY_BUDGET_FIXTURE = JSON.parse(readFileSync(new URL("../__fixtures__/flux-refusals/prod-00000000/12-402-key_budget_reached.json", import.meta.url), "utf8")) as { body: unknown };
 const boundFixture = await import("../testing/bound-openai-fixture.ts").catch(() => null);
 const createOpenAIChatRuntime = (options: Parameters<typeof unboundRuntime>[0], ownerTurn = false) => {
   expect(boundFixture, "T-UPSTREAM-BUDGET: provider turns need generation-owned upstream accounting").not.toBeNull();
@@ -586,6 +592,35 @@ describe("createOpenAIChatRuntime stream contract", () => {
     } finally { installFluxStartGate(null); }
     expect(reported.length).toBeGreaterThanOrEqual(1);
     expect(reported[0]).toMatchObject({ key: SECRET, body: { error: "key_budget_reached", limit: "monthly_spend" } });
+  });
+
+  // q1026-fluxbudget (MAIN-RULING r183): Flux's key_budget_reached 402 also carries X-Flux-Hold-Reason. The body's code wins over the
+  // header: the person reads their own key's limit and where to raise it, never the Flux on-hold line. The real recorded chat body.
+  const KEY_BUDGET_WORDS = "This key has reached its spending limit. Raise it in your Flux dashboard, or switch keys in Settings.";
+  const budgetWithHold = () => new Response(JSON.stringify(KEY_BUDGET_FIXTURE.body), { status: 402, headers: { "content-type": "application/json", "x-flux-hold-reason": "key_budget_reached" } });
+  const shownLine = (event: RuntimeEvent | undefined) => {
+    const error = event as { message: string; gatewayCode?: string; fluxDecision?: Decision } | undefined;
+    const gatewayCode = typeof error?.gatewayCode === "string" && FLUX_REFUSAL_CODES.has(error.gatewayCode) ? error.gatewayCode as FluxRefusalCode : undefined;
+    const reason = gatewayBusy({ driverKind: "openai-chat-test", viaGateway: true, errorText: error?.message, gatewayCode, fluxDecision: error?.fluxDecision }, { resetsAt: null });
+    return reason ? gatewayBusyLine("Flux", reason) : error?.message;
+  };
+  it("q1026-fluxbudget r183: a Flux 402 key_budget_reached with the hold header shows the key's spending limit, not the on-hold line", async () => {
+    const { completed, events } = await runTurn("t-flux-budget-hold", [budgetWithHold, budgetWithHold, budgetWithHold], { retryScale: 0.001, apiUrl: FLUX_URL });
+    expect(completed).toMatchObject({ ok: false });
+    expect(calls).toBe(1);
+    const error = events.find((event) => event.type === "runtime.error");
+    expect(shownLine(error)).toBe(KEY_BUDGET_WORDS);
+    expect(error).not.toMatchObject({ gatewayCode: "hold" });
+  });
+  it("q1026-fluxbudget r183: on a Cloud home the same 402 is this home's used credits, never the service-hold line", async () => {
+    vi.stubEnv("MURAGE_CLOUD_ROLE", "home");
+    try {
+      const { completed, events } = await runTurn("t-flux-budget-hold-cloud", [budgetWithHold, budgetWithHold, budgetWithHold], { retryScale: 0.001, apiUrl: FLUX_URL });
+      expect(completed).toMatchObject({ ok: false });
+      const error = events.find((event) => event.type === "runtime.error");
+      expect(error?.message).toMatch(/^You've used this month's credits\. They come back on December 1\./);
+      expect(error?.message).not.toBe(FLUX_SERVICE_HOLD_COPY);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("1.0.18 (f, Astra r5): a header-only Flux hold retries exactly once and reaches the error as the hold", async () => {
