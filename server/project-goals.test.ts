@@ -231,7 +231,7 @@ describe("plan approval (5.3)", () => {
       VALUES ('old-req','old-req','grp','assign','bot','server','t','owner',0,0,'assign:lead-req:c1','expired',?,?)`).run(NOW, card.card.id);
     db.prepare("UPDATE project_settings SET lead_bot_id=NULL WHERE group_id='grp'").run();
     const refused = approveProjectPlan(db, { goalId: goal.id, now: NOW + 2, memberIds: MEMBERS });
-    expect(refused).toMatchObject({ ok: false, error: "not_allowed", reason: "Pick a lead first." });
+    expect(refused).toMatchObject({ ok: false, error: "not_allowed", reason: "This goal's lead is not in this project, so its work can't go on." });
     expect(projectGoalById(db, goal.id)!.state).toBe("awaiting_plan_ok");
     expect(db.prepare("SELECT COUNT(*) AS n FROM room_requests WHERE work_item_id=? AND state='queued'").get(card.card.id)).toEqual({ n: 0 });
     db.close();
@@ -260,7 +260,7 @@ describe("plan approval (5.3)", () => {
     db.prepare(`INSERT INTO room_requests (id, root_id, group_id, verb, from_kind, origin, root_thread_id, audience_fingerprint, not_owner_audience, unattended, admission_key, state, created_at, work_item_id)
       VALUES ('old-req','old-req','grp','assign','bot','server','t','owner',0,0,'assign:lead-req:c1','expired',?,?)`).run(NOW, card.card.id);
     const refused = approveProjectPlan(db, { goalId: goal.id, now: NOW + 2, memberIds: ["dax", "ivy"] });
-    expect(refused).toMatchObject({ ok: false, error: "not_allowed", reason: "Pick a lead first." });
+    expect(refused).toMatchObject({ ok: false, error: "not_allowed", reason: "This goal's lead is not in this project, so its work can't go on." });
     expect(projectGoalById(db, goal.id)!.state).toBe("awaiting_plan_ok");
     expect(db.prepare("SELECT COUNT(*) AS n FROM room_requests WHERE work_item_id=? AND state='queued'").get(card.card.id)).toEqual({ n: 0 });
     db.close();

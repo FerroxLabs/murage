@@ -40,7 +40,7 @@ const pack = (extra: Partial<DelegationPack> = {}): DelegationPack => ({
   destination_thread_id: "destination", refs: ["lent"], prepared: [], cut_at: 1000, created_at: 1000, ...extra,
 });
 function save(p = pack()) {
-  db().prepare("INSERT OR REPLACE INTO delegation_packs VALUES(?,?,?,?,?,?,?,?,?,?)").run(
+  db().prepare("INSERT OR REPLACE INTO delegation_packs(id,delegation_id,source_thread_id,source_bot_id,target_bot_id,destination_thread_id,refs,prepared,cut_at,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)").run(
     p.id, p.delegation_id, p.source_thread_id, p.source_bot_id, p.target_bot_id, p.destination_thread_id,
     JSON.stringify(p.refs), JSON.stringify(p.prepared), p.cut_at, p.created_at);
 }
@@ -111,6 +111,16 @@ describe("delegation loan and release", () => {
     r.state.released.set("lent", "source");
     expect((await r.call("thread_read", { message_id: "lent", direction: "around" })).body).toEqual({ rows: [], status: "not-reachable" });
     expect(db().prepare("SELECT prepared FROM delegation_packs WHERE id='pack'").get()!.prepared).toBe("[]");
+  });
+
+  it("F2 S3 W8c: a picture on a row read through thread_read reads [picture not shown], never its stored path", async () => {
+    const r = rig();
+    put("destination", "own-pic", 'Look at this.\n<attached-image path="uploads/fixture-picture.png" />', "own");
+    r.state.released.set("own-pic", "destination");
+    const rows = (await r.call("thread_read", { message_id: "own-pic", direction: "around" })).body.rows as Array<{ messageId: string; text: string }>;
+    const read = rows.find(row => row.messageId === "own-pic");
+    expect(read?.text).toContain("[picture not shown]");
+    expect(read?.text).not.toContain("fixture-picture.png");
   });
 
   it.each([
@@ -317,6 +327,33 @@ describe("delegation loan and release", () => {
     r.host.memoryLastResort = true;
     expect(r.render()).toBeNull();
   });
+
+  // DESIGN-MEMRAW-1025 section 6 (q1025-memforget2, OPUS 6ab5e9001e H3): the first page is lent at dispatch for delegation and continuation
+  // turns alike (one call, server/index.ts); off, paused and capture only lend nothing, seal nothing and prepare nothing; on lends again.
+  it.each(["off", "paused", "capture"] as const)("section 6: memory %s lends no first page, and memory on lends it again", (mode) => {
+    const r = rig();
+    setMemoryMode(mode);
+    expect(r.render(), `memory ${mode}: a pack page was lent`).toBeNull();
+    expect(r.host.seal).not.toHaveBeenCalled();
+    expect(prepared()).toEqual([]);
+    setMemoryMode("active");
+    expect(r.render()?.lines).toBe(1);
+  });
+
+  // Q-PACK (MAIN-RULING :12395, q1025-memraw-forget): with the 1.0.25 core on and memory paused, the lines a source bot lent the job still
+  // reach its prompt (the job's hand-off, not recall), and thread_search in the same turn still answers MEMORY_NOT_ACTIVE with no content.
+  it("Q-PACK: memory paused on the 1.0.25 core still releases the lent pack, and thread_search in the same turn answers MEMORY_NOT_ACTIVE", async () => {
+    const r = rig(), was = process.env.MURAGE_MEMCORE;
+    process.env.MURAGE_MEMCORE = "1";
+    try {
+      setMemoryMode("paused");
+      const released = r.render();
+      const search = await r.call("thread_search", { query: "Juniper" });
+      // calls: the route refuses before it counts or reads (thread-recall.ts rule 14 comes after the mode check)
+      expect({ lines: released?.lines, lent: [...(released?.released.values() ?? [])], search: [search.status, search.body], calls: r.state.calls })
+        .toEqual({ lines: 1, lent: [["lent"]], search: [409, { error: "MEMORY_NOT_ACTIVE" }], calls: 0 });
+    } finally { setMemoryMode("active"); if (was === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = was; }
+  });
 });
 
 
@@ -439,6 +476,16 @@ describe("older delegation context", () => {
     expect(await r.page()).toEqual({ status: 409, body: LEDGER_REFUSAL_LINE });
   });
 
+  // q1025-memforget2 (DESIGN-MEMRAW-1025 section 6; ASTRA pre-check 645dca5653 High): a pause committed while the older-page read waits in
+  // its yield closes the door at release: no line, binding or prepared write. Mode is reset by the fixture's setMemoryMode("active").
+  it("section 6: a pause committed during the older-page yield releases, binds and prepares nothing", async () => {
+    const r = older();
+    db().prepare("UPDATE delegation_packs SET prepared='[]'").run();
+    const n = r.state.pack!.bindings.length;
+    const result = await r.page(undefined, undefined, () => { setMemoryMode("paused"); });
+    expect(result).toMatchObject({ status: 409, body: { error: expect.stringMatching(/paused or off/) } });
+    expect(r.state.pack!.bindings).toHaveLength(n); expect(prepared()).toEqual([]);
+  });
   it.each(["stop", "replacement", "state replacement", "seal", "reads"])("T-OLDER-RACE: %s during yield appends and prepares nothing", async failure => {
     const r = older();
     expect(pageIds((await r.page(undefined, 1)).body)).toEqual([r.all[159]]);
@@ -454,6 +501,21 @@ describe("older delegation context", () => {
     // MAIN RULING INT-CONFLICT-DEFAULT 606983d07d2 / 2c440094fe5: attribution failure uses fixed context-free control.
     expect(result).toEqual({ status: 409, body: failure === "seal" || failure === "reads" ? LEDGER_REFUSAL_LINE : { error: NOT_ACTIVE_LINE } });
     expect(r.state.pack!.bindings).toHaveLength(n); expect(prepared()).toEqual([]);
+  });
+
+  // r19 (Astra :12081, q1025-memraw-forget): with the 1.0.25 core on, memory paused while a lent-page read waits at its last await. The route gate
+  // passed before the pause; after the await the page is not answered, bound or prepared. Control: the same read before the pause answers its line.
+  it("T-OLDER-RACE: memory paused during yield on the 1.0.25 core answers MEMORY_NOT_ACTIVE and appends and prepares nothing", async () => {
+    const r = older(), was = process.env.MURAGE_MEMCORE;
+    process.env.MURAGE_MEMCORE = "1";
+    try {
+      const control = pageIds((await r.page(undefined, 1)).body);
+      db().prepare("UPDATE delegation_packs SET prepared='[]'").run();
+      const n = r.state.pack!.bindings.length;
+      const result = await r.page(undefined, undefined, () => setMemoryMode("paused"));
+      expect({ control, result, bindings: r.state.pack!.bindings.length - n, prepared: prepared() })
+        .toEqual({ control: [r.all[159]], result: { status: 409, body: { error: "MEMORY_NOT_ACTIVE" } }, bindings: 0, prepared: [] });
+    } finally { if (was === undefined) delete process.env.MURAGE_MEMCORE; else process.env.MURAGE_MEMCORE = was; }
   });
 
   it("T-OLDER-RACE: prepared write failure warns but sends the already released page", async () => {

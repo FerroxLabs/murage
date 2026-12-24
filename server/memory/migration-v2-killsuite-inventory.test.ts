@@ -16,6 +16,31 @@ import { designRows, EXTRACTOR_QUERIES, EXTRACTOR_REVIEWED, forcedCuts, harnessS
 
 const lines = (file: string) => readFileSync(file, "utf8").split("\n");
 
+// The train routinely moves the server bootstrap without changing these statements.
+const indexAnchors = new Map([
+  [564, 'import { createSelfHealGate, startSelfHeal1021 } from "./memory/selfheal-1021.ts";'],
+  [567, 'import { startMigrationV2 } from "./memory/migration-v2.ts";'],
+  [568, 'import { armStartupWork, drainRevokeMarkerBounded, onRevocationIdle, revocationWorkPending, revokeHealthNotices, startupIndexEnded, startupIndexProgress, stopMemoryRevocation, wakeMemoryRevocation } from "./memory/memory-revocation.ts";'],
+  [45987, 'try { startMigrationV2(ownerTurnLive); }'],
+  [46000, 'void startSelfHeal1021(database(), DATA_DIR, {'],
+  [46022, 'drain: file => drainRevokeMarkerBounded(file, { rows: 4096, ms: 250 }, { background: true }),'],
+  [46049, 'try { wakeMemoryRevocation(database, { admit: awaitWriterGate, busy: () => workAdmission.liveTurns({}).length > 0, catchup: true }); }'],
+]);
+const indexSource = lines("server/index.ts").map(text => text.trim());
+const movedAnchors = new Map([
+  ["server/database.ts:720", '} catch (error) { try { if(db.isTransaction)db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK"); } finally { txScopeEnd(false); } throw error; }'],
+  ["server/memory/upgrade-background.ts:255", 'try { drainRevokeMarkerBounded(db, { rows: 512, ms: sliceMs }, { background: true }); } catch { /* the revocation runner carries on with what is left */ }'],
+]);
+function sourceLine(file: string, line: number): number | undefined {
+  const isIndex = file === "server/index.ts";
+  const text = isIndex ? indexAnchors.get(line) : movedAnchors.get(`${file}:${line}`);
+  if (text === undefined) return isIndex ? undefined : line;
+  const source = isIndex ? indexSource : lines(file).map(value => value.trim());
+  const position = source.indexOf(text);
+  return position >= 0 && position === source.lastIndexOf(text) ? position + 1 : undefined;
+}
+
+
 it("every KILLSUITE.md row has exactly one reviewed disposition, and every reviewed row is a design row", () => {
   const design = designRows().map(row => row.id), reviewed = Object.keys(REVIEWED);
   expect(design.length).toBeGreaterThan(0);
@@ -32,7 +57,8 @@ it("every design source line exists in this tree; a source on a picked pin (`fil
       if (!(anchor.pin && disposition?.s === "pin" && disposition.pin === anchor.pin)) pinMismatch.push(`${row.id} ${anchor.pin ?? "no pin in design"}`);
       continue;
     }
-    if (!existsSync(anchor.file) || (lines(anchor.file)[anchor.line - 1] ?? "").trim() === "") missing.push(`${row.id} ${anchor.file}:${anchor.line}`);
+    const line = sourceLine(anchor.file, anchor.line);
+    if (line === undefined || !existsSync(anchor.file) || (lines(anchor.file)[line - 1] ?? "").trim() === "") missing.push(`${row.id} ${anchor.file}:${anchor.line}`);
   }
   expect(missing).toEqual([]);
   expect(pinMismatch).toEqual([]);
@@ -52,19 +78,27 @@ function productionFiles(): string[] {
 }
 
 it("the independent extractor's hits are exactly the design rows' source lines plus the reviewed non-row hits", () => {
-  const anchors = new Set(designRows().map(row => sourceAnchor(row.source)).filter(a => a && !a.pin).map(a => `${a!.file}:${a!.line}`));
+  const anchors = new Set(designRows().flatMap(row => {
+    const anchor = sourceAnchor(row.source);
+    return anchor && !anchor.pin ? [`${anchor.file}:${sourceLine(anchor.file, anchor.line)}`] : [];
+  }));
+  const reviewed = new Map<string, (typeof EXTRACTOR_REVIEWED)[string]>(Object.entries(EXTRACTOR_REVIEWED).map(([key, disposition]) => {
+    const [file, line] = key.split(":");
+    return [`${file}:${sourceLine(file, Number(line))}`, disposition] as const;
+  }));
   const hits = new Map<string, string>();
   for (const file of productionFiles()) {
     lines(file).forEach((text, index) => {
       if (EXTRACTOR_QUERIES.symbols.test(text) || (file.startsWith("server/memory/") && EXTRACTOR_QUERIES.jobInserts.test(text))) hits.set(`${file}:${index + 1}`, text);
     });
   }
-  const unreviewed = [...hits.keys()].filter(key => !anchors.has(key) && !(key in EXTRACTOR_REVIEWED));
-  const stale = Object.entries(EXTRACTOR_REVIEWED).filter(([key, [, symbol]]) => !hits.get(key)?.includes(symbol)).map(([key]) => key);
+  const unreviewed = [...hits.keys()].filter(key => !anchors.has(key) && !reviewed.has(key));
+  const stale = [...reviewed].filter(([key, [, symbol]]) => !hits.get(key)?.includes(symbol)).map(([key]) => key);
   expect(unreviewed).toEqual([]);
   expect(stale).toEqual([]);
   // the design rows the extractor reaches directly (the runner and lap entry points) stay design rows, not reviewed exceptions
-  expect(Object.keys(EXTRACTOR_REVIEWED).filter(key => anchors.has(key))).toEqual([]);
+  expect(reviewed.size).toBe(Object.keys(EXTRACTOR_REVIEWED).length);
+  expect([...reviewed.keys()].filter(key => anchors.has(key))).toEqual([]);
 });
 
 it("the kill harness's sites are generated from the reviewed rows, each a task:kind key driving at least one named row; open gaps are named", () => {
@@ -124,4 +158,15 @@ it("every WRITER_ALLOWLIST row names production functions that exist, and no row
     return row.fns.filter(fn => !new RegExp(`(?:^|\\n)(?:export )?(?:async )?function ${fn}\\(`).test(text)).map(fn => `${row.file}:${fn}`);
   });
   expect([missing, WRITER_ALLOWLIST.filter(row => /test|testing|\*|any|harness/.test(`${row.file} ${row.fns.join(" ")}`)).map(row => row.file)], "WRITER_ALLOWLIST").toEqual([[], []]);
+});
+
+it("the historical sources retain their audited row, file, line and revision", async () => {
+  const { createHash } = await import("node:crypto");
+  const coordinates = designRows().flatMap(({ id, source }) => {
+    const anchor = sourceAnchor(source);
+    return anchor?.pin ? [`${id}\t${anchor.pin}\t${anchor.file}:${anchor.line}`] : [];
+  }).sort();
+  // The coordinate digest also checks shallow and offline checkouts. The gate resolves the coordinates against Git.
+  const digest = createHash("sha256").update(coordinates.join("\n")).digest("hex");
+  expect([coordinates.length, digest], "historical source coordinates").toEqual([94, "0c313027402346042b4c077ab054e071b1a05136b3f261f79715ae3cfa27d08e"]);
 });

@@ -579,7 +579,8 @@ const checkOsRun = (os, row, folder, want, stop, seen) => {
     if (!reusable.has(file) && seen.shas.has(digest)) stop(`${file} is the same bytes as ${seen.shas.get(digest)}`);
     if (!reusable.has(file)) seen.shas.set(digest, `${os}/${file}`);
   }
-  for (const file of folder.keys()) if (!listed.includes(file)) stop(`unlisted file ${file}`);
+  // A schema-3 SEAL hashes this row, so the row can never list it; checkTrustV3 checks it (DESIGN-TRUSTEMIT-OPEN2-1026).
+  for (const file of folder.keys()) if (!listed.includes(file) && !(row.schema === 3 && file === "SEAL")) stop(`unlisted file ${file}`);
   const parseJson = (file) => { try { return JSON.parse(folder.get(file).toString("utf8")); } catch { return undefined; } };
   const driver = (folder.get(list.driver) && parseJson(list.driver)) || null;
   if (!driver) { stop("driver.json unreadable"); return null; }

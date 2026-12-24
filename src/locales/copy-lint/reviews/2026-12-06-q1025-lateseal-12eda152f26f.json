@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1025-lateseal-copyrev",
+    "account": "claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)"
+  },
+  "author": "claude-opus-5-5",
+  "date": "2026-12-06",
+  "base": "ef452ec9cf",
+  "scope": "q1025-lateseal stage 3 sendNotice.savedForRestart",
+  "strings": {
+    "en:sendNotice.savedForRestart": {
+      "text": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Fixed owner text; clear, no dashes or banned words."
+    },
+    "de:sendNotice.savedForRestart": {
+      "text": "Murage startet neu. Deine Nachricht ist gespeichert und wird ausgeführt, sobald Murage wieder da ist. Du musst sie also nicht erneut senden.",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Accurate and natural, du-form matches neighbours."
+    },
+    "es:sendNotice.savedForRestart": {
+      "text": "Murage se está reiniciando. Tu mensaje está guardado y se ejecutará cuando Murage vuelva, así que no hace falta enviarlo de nuevo.",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Accurate and natural, tú-form matches neighbours."
+    },
+    "fr:sendNotice.savedForRestart": {
+      "text": "Murage redémarre. Ton message est enregistré et sera exécuté quand Murage sera de retour, donc pas besoin de le renvoyer.",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Accurate, tu-form; \"donc pas besoin de le renvoyer\" is natural casual French."
+    },
+    "hi:sendNotice.savedForRestart": {
+      "text": "Murage फिर से शुरू हो रहा है। आपका संदेश सहेजा गया है और Murage के वापस आने पर चलेगा, इसलिए इसे दोबारा भेजने की ज़रूरत नहीं है।",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Accurate and natural, आप-form matches neighbours."
+    },
+    "ja:sendNotice.savedForRestart": {
+      "text": "Murage は再起動中です。メッセージは保存されており、Murage が復帰したら実行されるため、もう一度送信する必要はありません。",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "second independent check: conveys restarting, saved, runs when Murage is back, no resend needed, nothing added or dropped; natural です/ます matching other sendNotice strings; no dashes or banned words."
+    },
+    "pt-br:sendNotice.savedForRestart": {
+      "text": "O Murage está reiniciando. Sua mensagem está salva e vai rodar quando o Murage voltar, então não precisa enviá-la de novo.",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Accurate and natural, você-implicit; \"vai rodar\" is idiomatic PT-BR."
+    },
+    "zh:sendNotice.savedForRestart": {
+      "text": "Murage 正在重启。你的消息已保存，Murage 恢复后就会运行，因此无需再次发送。",
+      "en": "Murage is restarting. Your message is saved and will run when Murage is back, so there is no need to send it again.",
+      "verdict": "pass",
+      "note": "Accurate and natural, 你 matches neighbours."
+    }
+  },
+  "files": {}
+}

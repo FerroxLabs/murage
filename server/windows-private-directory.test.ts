@@ -11,14 +11,14 @@ import type { SecurityRunner } from './channels/signal/windows-security-runner.t
 const roots:string[]=[],sid='S-1-5-21-1-2-3-1001';
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();for(const root of roots.splice(0))removeTempDirSync(root);});
 function fixture(){const root=fs.mkdtempSync(join(tmpdir(),'windows-private-dir-'));roots.push(root);return root;}
-test('fresh install root, events and native directories share one protection batch before content',()=>{
- const parent=fixture(),root=join(parent,'profile'),events=join(root,'events'),native=join(root,'native');let batches=0;
- const run:SecurityRunner=(_file,_args,opts)=>{
-  batches++;expect(JSON.parse(opts.env.MURAGE_SIGNAL_NEW!)).toEqual([{path:root,directory:true},{path:events,directory:true},{path:native,directory:true}]);
-  expect(fs.readdirSync(events)).toEqual([]);expect(fs.readdirSync(native)).toEqual([]);return 'MURAGE_SIGNAL_PROTECTED';
+test('fresh install root, events and native directories are each protected by icacls before content',()=>{
+ const parent=fixture(),root=join(parent,'profile'),events=join(root,'events'),native=join(root,'native');const protectedPaths:string[]=[];
+ const run:SecurityRunner=(file,args)=>{
+  expect(file).toMatch(/icacls.exe$/);protectedPaths.push(args[0]!);
+  expect(fs.readdirSync(events)).toEqual([]);expect(fs.readdirSync(native)).toEqual([]);return '';
  };
- createPrivateWindowsDirectories([root,events,native],{run,sid:()=>sid});expect(batches).toBe(1);
- createPrivateWindowsDirectories([root,events,native],{run,sid:()=>sid});expect(batches).toBe(1);
+ createPrivateWindowsDirectories([root,events,native],{run,sid:()=>sid});expect(protectedPaths).toEqual([root,events,native]);
+ createPrivateWindowsDirectories([root,events,native],{run,sid:()=>sid});expect(protectedPaths).toEqual([root,events,native]);
 });
 test('failed creation cannot leave empty unprotected directories as an existing-path bypass',()=>{
  const parent=fixture(),root=join(parent,'profile');let attempts=0;
@@ -39,18 +39,16 @@ test('a replaced directory refuses and cleanup preserves the replacement and its
 test('a later mkdir failure cleans earlier empty allocations and retry protects them',()=>{
  const parent=fixture(),root=join(parent,'profile'),events=join(root,'events');
  const builtin=createRequire(import.meta.url)('node:fs') as typeof fs,mkdir=builtin.mkdirSync;
- const failure=Object.assign(new Error('mkdir denied'),{code:'EACCES'});let batches=0;
+ const failure=Object.assign(new Error('mkdir denied'),{code:'EACCES'});const protectedPaths:string[]=[];
  builtin.mkdirSync=((path,...args)=>{if(String(path)===events)throw failure;return Reflect.apply(mkdir,builtin,[path,...args]);}) as typeof fs.mkdirSync;syncBuiltinESMExports();
  try{expect(()=>createPrivateWindowsDirectories([root,events],{sid:()=>sid})).toThrow(failure);}
  finally{builtin.mkdirSync=mkdir;syncBuiltinESMExports();}
  expect(fs.existsSync(root)).toBe(false);
- createPrivateWindowsDirectories([root,events],{sid:()=>sid,run:(_exe,_args,opts)=>{
-  batches++;expect(JSON.parse(opts.env.MURAGE_SIGNAL_NEW!).map((row:{path:string})=>row.path)).toEqual([root,events]);return 'MURAGE_SIGNAL_PROTECTED';
- }});
- expect(batches).toBe(1);
+ createPrivateWindowsDirectories([root,events],{sid:()=>sid,run:(_exe,args)=>{protectedPaths.push(args[0]!);return '';}});
+ expect(protectedPaths).toEqual([root,events]);
 });
 
-for (const failure of ['whoami', 'powershell'] as const) test(`startup preserves data and logs once when ${failure} fails, then retries`, async () => {
+for (const failure of ['whoami', 'icacls'] as const) test(`startup preserves data and logs once when ${failure} fails, then retries`, async () => {
  const parent=fixture(),root=join(parent,'profile'),events=join(root,'events'),native=join(root,'native');
  let fail=true, calls=0;
  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
@@ -73,12 +71,11 @@ for (const failure of ['whoami', 'powershell'] as const) test(`startup preserves
  expect(fs.readFileSync(join(events,'history'),'utf8')).toBe('RETAIN');
  expect(warn).toHaveBeenCalledTimes(1);
 });
-test('restricted PowerShell falls back to icacls without reapplying a successful ACL',async ()=>{
+test('startup protects with icacls only and never reapplies a successful ACL',async ()=>{
  const parent=fixture(),root=join(parent,'profile'),events=join(root,'events');
  const calls:string[]=[];
  const run:SecurityRunner=(file,args)=>{
   calls.push(file);
-  if(file.endsWith('powershell.exe'))throw Error('PowerShell disabled');
   expect(file).toMatch(/icacls.exe$/);
   expect(args).toContain('/inheritance:r');
   return '';
@@ -86,7 +83,7 @@ test('restricted PowerShell falls back to icacls without reapplying a successful
  await createPrivateWindowsDirectories([root,events],{run,sid:()=>sid,retryProtection:true});
  expect(calls.filter(file=>file.endsWith('icacls.exe'))).toHaveLength(2);
  await createPrivateWindowsDirectories([root,events],{run,sid:()=>sid,retryProtection:true});
- expect(calls).toHaveLength(3);
+ expect(calls).toHaveLength(2);
 });
 
 

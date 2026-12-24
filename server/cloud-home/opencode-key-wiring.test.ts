@@ -21,7 +21,9 @@ it("keeps the key in the home turn env (the driver's credential grant) with upda
   const driver = readFileSync(new URL("../drivers/acp/opencode-go.ts", import.meta.url), "utf8");
   expect(driver).toContain('credentialEnv: ["OPENCODE_API_KEY"]');
   // 1b4f75f181 enables owned provider error logs; this does not change the key grant.
-  expect(driver).toContain('spawnArgs: () => ["acp", "--print-logs"]');
+  // 90343b9b49 (No limits rows) moved the args into a body that only sets the No limits permission on the env; the args are unchanged.
+  expect(driver).toMatch(/spawnArgs: \(_config, turn, ctx\) => \{\n[^\n]*applyOpenCodeTurnPermission\(ctx\.env, true\);\n\s*return \["acp", "--print-logs"\];\n\s*\}/);
+  expect(driver).toContain('return ["acp", "--print-logs"];');
   const env = cloudTurnEnvironment("opencodeGo", { ...map.opencodeGo.environment }, ["OPENCODE_API_KEY"]);
   expect(env).toMatchObject({ OPENCODE_API_KEY: KEY, OPENCODE_DISABLE_AUTOUPDATE: "1", HOME: "/data/engine-homes/opencodeGo", PATH: "/opt/murage/bin:/usr/local/bin:/usr/bin:/bin" });
 });

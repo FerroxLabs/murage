@@ -19,7 +19,9 @@ const cleanups=[];
 afterEach(async()=>{vi.unstubAllGlobals();for(const cleanup of cleanups.splice(0).reverse())await cleanup();});
 async function fixture(level='unlimited', initiator={k:'owner-typed'}, extra={}) {
  const decision=decisionFixture(level,initiator);cleanups.push(async()=>decision.dispose());
- if(initiator.k==='routine-run')d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',botId:'b',threadId:'t',principal:'owner',roomOwnerOnly:true,at:1,initiator}),live:()=>({botId:'b',turnId:'turn',providerInstanceId:'p',principal:'owner',owner:true,level,routine:{owner:true,sourceRunId:initiator.sourceRunId,sourceBotId:initiator.sourceBotId,recipientGeneration:'g'}})});
+ // The routine reader follows decision.setLevel, as the owner-turn reader in server/decision/fixture.ts does.
+ let routineLevel=level;if(initiator.k==='routine-run'){const set=decision.setLevel;decision.setLevel=l=>{routineLevel=l;set(l);};}
+ if(initiator.k==='routine-run')d.installProvenanceReader({turnGenerationFor:()=> 'g',provenance:()=>({generation:'g',botId:'b',threadId:'t',principal:'owner',roomOwnerOnly:true,at:1,initiator}),live:()=>({botId:'b',turnId:'turn',providerInstanceId:'p',principal:'owner',owner:true,level:routineLevel,routine:{owner:true,sourceRunId:initiator.sourceRunId,sourceBotId:initiator.sourceBotId,recipientGeneration:'g'}})});
  const authority={claim:decision.claim,proof:'trusted',identity:{threadId:'t',generation:'g'}};
  const {root,directory}=await privateTestDirectory(path.resolve('.gnl-browser-'));cleanups.push(()=>removeTempDir(root));
  const chrome=chromeFixture({},extra.runtimeOptions);await chrome.runtime.initialize();const hello=await chrome.runtime.connection(true);
@@ -207,7 +209,9 @@ it('F4 No limits renews a task whose idle timer ran between automation turns',as
  await expect(f.call('get_title')).resolves.toBeDefined();
 });
 it('F5 unredacted saved ranges cannot cross a permission downgrade',async()=>{
- const f=await fixture();await f.onSite();f.setText('<p>password: fixture-secret</p>');
+ // OVERREACH #4: the owner's own turn reads its pages unredacted at every level, so only a turn whose unredacted read rests on No limits
+ // alone (a routine run) has a downgrade to cross.
+ const f=await fixture('unlimited',{k:'routine-run',form:'run',sourceRunId:'routine',sourceBotId:'b',recipientGeneration:'g',trigger:'schedule'});await f.onSite();f.setText('<p>password: fixture-secret</p>');
  const result=await f.call('read');const item=result.content.find(item=>item.text?.startsWith('{'));
  const metadata=JSON.parse(item.text.slice(0,item.text.indexOf('\n')));expect(item.text).toContain('fixture-secret');
  f.decision.setLevel('full');await expect(f.call('read',{handle:metadata.handle})).rejects.toThrow(/missing|expired/);

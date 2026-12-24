@@ -113,7 +113,8 @@ describe("pickerModels fills what the engine never sent", () => {
         connection([{ ...fluxModel("flux-pinned-gemini-4-argon"),
           pricing: { inputPerMillion: 3, outputPerMillion: 15, source: "fixture", updatedAt: 1 } }]),
       ]);
-      expect(pinned[0]?.pricing).toEqual({ inputPerMillion: 3, outputPerMillion: 15, source: "fixture", updatedAt: 1 });
+      const matching = pinned.filter(row => row.selection.model === "flux-pinned-gemini-4-argon");
+      expect(matching.map(row => row.pricing)).toEqual([{ inputPerMillion: 3, outputPerMillion: 15, source: "fixture", updatedAt: 1 }]);
     } finally {
       vi.useRealTimers();
     }
@@ -239,22 +240,28 @@ describe("pickerModels fills what the engine never sent", () => {
   it("labels the Flux connection's bare ids instead of showing them raw", () => {
     // Sean's screenshot: the Flux connection's /v1/models rows carry no name,
     // so `flux-auto` sat in the list beside the engine catalog's "Flux Auto".
-    const rows = pickerModels(engine([]), [connection([fluxModel("flux-auto"), fluxModel("flux-pinned-deepseek-flash-max")])]);
+    // H145: a Flux connection also offers every shipped tier and pin; these are the two rows its list named.
+    const all = pickerModels(engine([]), [connection([fluxModel("flux-auto"), fluxModel("flux-pinned-deepseek-flash-max")])]);
+    const rows = all.filter(row => ["flux-auto", "flux-pinned-deepseek-flash-max"].includes(row.selection.model));
+    expect(rows.map(row => row.selection.model)).toEqual(["flux-auto", "flux-pinned-deepseek-flash-max"]);
     expect(rows.map((row) => row.label)).toEqual(["Flux Auto", "Flux Pinned DeepSeek Flash Max"]);
   });
 });
 
 describe("Flux catalog rows the snapshot alone cannot label or price (1.0.1)", () => {
   it("labels and prices Haiku 5.5 and the dated Opus 4.1 id", () => {
-    const rows = pickerModels(
+    // The shipped pin leads the two extra rows in the provider catalog.
+    const all = pickerModels(
       engine([]),
       [connection([fluxModel("claude-haiku-5-5"), fluxModel("claude-opus-4-1-20250805"), fluxModel("flux-pinned-claude-haiku-5-5")])],
     );
-    expect(rows.map((row) => row.label)).toEqual(["Claude Haiku 5.5", "Claude Opus 4.1", "Claude Haiku 5.5"]);
+    const rows = all.filter(row => ["claude-haiku-5-5", "claude-opus-4-1-20250805", "flux-pinned-claude-haiku-5-5"].includes(row.selection.model));
+    expect(rows.map(row => row.selection.model)).toEqual(["flux-pinned-claude-haiku-5-5", "claude-haiku-5-5", "claude-opus-4-1-20250805"]);
+    expect(rows.map((row) => row.label)).toEqual(["Claude Haiku 5.5", "Claude Haiku 5.5", "Claude Opus 4.1"]);
     for (const row of rows) expect(isPriceUnknown(row)).toBe(false);
-    expect(rows[0]!.pricing).toMatchObject({ inputPerMillion: 0.1, outputPerMillion: 0.5 });
-    expect(rows[0]!.contextWindow).toBe(1_000_000);
-    expect(rows[1]!.pricing).toMatchObject({ inputPerMillion: 15, outputPerMillion: 75 });
+    expect(rows[1]!.pricing).toMatchObject({ inputPerMillion: 0.1, outputPerMillion: 0.5 });
+    expect(rows[1]!.contextWindow).toBe(1_000_000);
+    expect(rows[2]!.pricing).toMatchObject({ inputPerMillion: 15, outputPerMillion: 75 });
   });
 });
 

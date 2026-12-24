@@ -9,7 +9,7 @@ import { parseConfigPatch } from "./config.ts";
 import { TURN_ENGINE_FLAGS, turnEngineFlag, turnEngineFlagProjection } from "./turn-engine-flags.ts";
 
 describe("turn-engine flags", () => {
-  it("default on, and off only when explicitly false", () => {
+  it("apply the shipped defaults", () => {
     for (const flag of TURN_ENGINE_FLAGS) {
       expect(turnEngineFlag({}, flag)).toBe(true);
       expect(turnEngineFlag({ features: {} }, flag)).toBe(true);
@@ -38,4 +38,10 @@ describe("turn-engine flags", () => {
 
 it("keeps the parallel cards kill switch through parsing", () => {
   expect(parseConfigPatch({ features: { projectsParallelCards: false } })).toEqual({ features: { projectsParallelCards: false } });
+});
+
+// 1.0.26 P01bs (Sean :33223): several threads at once has no switch, so an older build's stored value is dropped, never a flag
+it("drops the retired projectsConcurrentThreads setting on parse and serves no such flag", () => {
+  expect(parseConfigPatch({ features: { projectsConcurrentThreads: false } })).toEqual({ features: {} });
+  expect(Object.keys(turnEngineFlagProjection({ features: { projectsConcurrentThreads: false } } as never))).not.toContain("projectsConcurrentThreads");
 });

@@ -17,8 +17,13 @@
 // The post is made here, in the server process, never by the renderer, and
 // the app ships no key: the endpoint is public and does its own checks.
 //
-// Single opt-in (Sean, 10-26): the site adds the contact at once and sends
-// the getting set up guide. Any 2xx is success, whatever its body says.
+// Opt-in: Sean approved double opt-in on 11-06 (Consent v3), but the site
+// has not built it. Its endpoint (MurageSite main 9757e537,
+// apps/web/app/api/news/subscribe/route.ts:12-13) still adds the contact at
+// once and sends the getting set up guide, with no confirm step. The card's
+// words (src/lib/news-consent.ts:22-23, MAIN-RULING :20332) hold either way.
+// MurageSite owns the endpoint and the confirm mail. For this side any 2xx is
+// success (the site took the address), whatever its body says.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";

@@ -137,9 +137,10 @@ export class IncrementalRoutineRollup {
     this.connectionDays.set(key, leaf(entry));
     this.connectionKeys.set(routine, key);
   }
-  needsConnection(now: number): boolean {
+  /** `after`: the owner's Got it on Connections to restore; only a newer connection failure asks again. */
+  needsConnection(now: number, after = -Infinity): boolean {
     const latest = this.connectionDays.summary?.latest;
-    return latest !== undefined && latest.at >= now - ROUTINE_WINDOW_MS;
+    return latest !== undefined && latest.at >= now - ROUTINE_WINDOW_MS && latest.at > after;
   }
   /** A small work seam; tests also instrument collection operations so a
    * hidden scan cannot pass merely by omitting an increment here. */

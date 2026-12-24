@@ -12,7 +12,7 @@
 // off). Words come from shared/email-copy.ts verbatim; the stub lines from SettingsStub.tsx.
 import { useEffect, useMemo, useState } from "react";
 import { Mail } from "lucide-react";
-import { Card, Switch } from "./SettingsPrimitives";
+import { AdvancedSection, Card, Switch } from "./SettingsPrimitives";
 import { SETTINGS_STUB_COPY, SettingsStub, chiefName } from "./SettingsStub";
 import { useBotSettingsNavigation } from "./bot-settings-drafts";
 import { api, useStore, type ConfigStatus } from "@/state/store";
@@ -20,12 +20,12 @@ import { configAfterFluxKeyChange } from "@/lib/spend-meter";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { CloudEmailSigninCard } from "./CloudEmailSigninCard";
 import { isCloudHome, isCloudOrigin } from "@/lib/cloud-workspace";
-import { inNativeShell } from "@/lib/native-shell";
+import { inNativeShell, storeSafeText } from "@/lib/native-shell";
 import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
 import { t } from "@/lib/i18n";
-import { emailOwnerAct, emailSectionActions, priceLine, readBotEmail, readEmailStatus, removeOtherSetup, setEmailAccount, signInEmailOwner, signInFluxAgain, useEmailStatus, type EmailStatusState } from "@/lib/bot-email";
+import { changeBotMailbox, emailOwnerAct, emailSectionActions, readBotMailbox, type BotMailbox, priceLine, readBotEmail, readEmailStatus, removeOtherSetup, setEmailAccount, signInEmailOwner, signInFluxAgain, useEmailStatus, type EmailStatusState } from "@/lib/bot-email";
 import { UnsupportedViewError, actionOf, canAct, createHttpEmailKeepRemoveClient, hasRejectedPath, parseView, refusalText, type EmailActionKind, type EmailRow } from "@/lib/email-keep-remove-client";
-import { EMAIL_FILTERED_COPY, EMAIL_OWNER_COPY, EMAIL_POLICY_COPY, EMAIL_SETUP_COPY, EMAIL_STATUS_COPY, type EmailBotView, type EmailOwnerAction, type EmailStatusView } from "../../shared/email-copy.ts";
+import { EMAIL_FILTERED_COPY, EMAIL_OWNER_COPY, MAILBOX_SETTINGS_COPY, EMAIL_POLICY_COPY, EMAIL_SETUP_COPY, EMAIL_STATUS_COPY, type EmailBotView, type EmailOwnerAction, type EmailStatusView } from "../../shared/email-copy.ts";
 
 const SETUP_REREAD_MS = 15_000;
 const button = "min-h-9 rounded-lg px-3 text-[13px] font-medium disabled:opacity-60";
@@ -66,11 +66,13 @@ export function BotEmailStub({ status, testId, onStatus }: { status: EmailStatus
   const flux = state.config?.flux;
   const fluxReady = state.config == null ? undefined : flux?.configured === true && (flux.keyState === undefined || flux.keyState === "ok");
   const gate = emailGate(status, fluxReady) ?? "checking";
-  const line = gate === "checking" ? SETTINGS_STUB_COPY.checking(SETTINGS_STUB_COPY.botEmail)
+  // SU11(c): a server "checking" answer keeps its own words, in the stub with Check again
+  const line = status.kind === "checking" ? status.note ?? EMAIL_STATUS_COPY.checking
+    : gate === "checking" ? SETTINGS_STUB_COPY.checking(SETTINGS_STUB_COPY.botEmail)
     : gate === "could-not-check" ? SETTINGS_STUB_COPY.couldNotCheck(SETTINGS_STUB_COPY.botEmail)
       : gate === "not-yet" && status.kind !== "flux-line" ? SETTINGS_STUB_COPY.notYet
         // section 8: the server's own line for an install that had email and lost its Flux key
-        : status.kind === "flux-off" || status.kind === "flux-refused" || status.kind === "flux-sign-in" || status.kind === "flux-line" ? status.line
+        : status.kind === "flux-off" || status.kind === "flux-refused" || status.kind === "flux-sign-in" || status.kind === "flux-line" ? storeSafeText(status.line, "")
           : SETTINGS_STUB_COPY.needsAccount(chiefName(state.bots));
   const onComputer = desktop === true && !isCloudOrigin();
   const openModels = { label: SETTINGS_STUB_COPY.openModels, onClick: () => navigate(() => dispatch({ type: "toggleAppSettings", open: true, section: "models" })) };
@@ -103,12 +105,18 @@ export function BotEmailStub({ status, testId, onStatus }: { status: EmailStatus
   // "Ask {Chief}" is the next step
   // key-refused and needs-account both get the real Sign in with Flux row on this computer (the Models & engines flow); Open Models &
   // engines only when the switch is explicitly off or the shell has no sign-in bridge
+  // SU11(c): "Checking", "could not check" and "not on for your account yet" each read the status again on a press, never a line with no action
+  const recheck = async () => {
+    setBusy(true); setError(null);
+    try { onStatus?.(await readEmailStatus(undefined, true)); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+  };
+  const checkAgain = { label: busy ? t("botEmail.checkAgain") + "…" : t("botEmail.checkAgain"), onClick: () => { if (!busy) void recheck(); } };
   const signInAction = { label: busy ? EMAIL_SETUP_COPY.fluxSignIn + "…" : EMAIL_SETUP_COPY.fluxSignIn, onClick: () => { if (!busy) void signIn(); } };
   const emailSignInAction = { label: busy ? EMAIL_SETUP_COPY.fluxSignIn + "…" : EMAIL_SETUP_COPY.fluxSignIn, onClick: () => { if (!busy) void signInEmail(); } };
   const action = gate === "key-refused" || gate === "needs-account"
     ? canSignInFlux ? signInAction : onComputer ? openModels : undefined
     : gate === "needs-email-scope" ? canSignInEmail ? emailSignInAction : onComputer ? openModels : undefined
-      : undefined;
+      : gate === "checking" || gate === "could-not-check" || gate === "not-yet" ? checkAgain : undefined;
   if (isCloudHome()) return <CloudEmailSigninCard />;
   return <>
     <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state={gate === "key-refused" || gate === "needs-email-scope" ? "needs-account" : gate} line={line} action={action} testId={testId} />
@@ -206,7 +214,6 @@ export function BotEmailAccountCard({ status: given }: { status?: EmailStatusSta
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   useEffect(() => { if (!given) setStatus(read); }, [read, given]);
   if (isCloudHome() && (status.kind !== "on" || !status.view.ownerSignedIn)) return <CloudEmailSigninCard />;
-  if (status.kind === "checking") return <Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-[13px] text-ink-secondary" data-testid="bot-email-checking">{status.note ?? EMAIL_STATUS_COPY.checking}</p></Card>;
   if (status.kind !== "on") return <BotEmailStub status={status} testId="bot-email-account-stub" onStatus={setStatus} />;
   const view = status.view;
   // r4 section 1 (Cloud home, no shell, key store unreadable): no durable store for email keys, so no switch, just the plain line
@@ -243,7 +250,7 @@ export function BotEmailAccountCard({ status: given }: { status?: EmailStatusSta
       {price && <p className="mt-2 text-[12.5px] text-ink-secondary" data-testid="bot-email-price">{price}</p>}
       {view.staleNote && <p className="mt-2 text-[12.5px] text-ink-secondary" data-testid="bot-email-stale">{view.staleNote}</p>}
       {view.ownerKeyLine && <p className="mt-2 text-[12.5px] text-ink-secondary" data-testid="bot-email-owner-key">{view.ownerKeyLine}</p>}
-      {view.reasonLine && <p className="mt-2 text-[12.5px] text-ink-secondary" data-testid="bot-email-reason">{view.reasonLine}</p>}
+      {storeSafeText(view.reasonLine, null) && <p className="mt-2 text-[12.5px] text-ink-secondary" data-testid="bot-email-reason">{storeSafeText(view.reasonLine, null)}</p>}
       {on && canSignIn && (view.ownerKeyLine || !view.ownerSignedIn) && <button type="button" className={`${button} mt-2 bg-control text-ink`} disabled={busy} onClick={() => void signIn()}>{EMAIL_SETUP_COPY.signInAction}</button>}
       {view.accountSends && <p className="mt-2 text-[12.5px] text-ink-secondary" data-testid="bot-email-account-sends">{EMAIL_OWNER_COPY.accountSentToday(view.accountSends.today, view.accountSends.perDay)}</p>}
       {view.removing.filter(item => !(Array.isArray(view.rows) && view.rows.some(row => row.section === "removing" && row.botId === item.botId))).map(item => <p key={item.botId} className="mt-2 text-[12.5px] text-ink-secondary">{EMAIL_OWNER_COPY.removingLine(item.address ?? "an address")}</p>)}
@@ -274,6 +281,8 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
   const [username, setUsername] = useState(""), [displayName, setDisplayName] = useState(bot.name);
   const [note, setNote] = useState(""), [trustDraft, setTrustDraft] = useState(""), [blockDraft, setBlockDraft] = useState("");
   const [setupOpen, setSetupOpen] = useState(false);
+  // H34 (MAIN-RULING :20078 (a)): the inbox switch is the Advanced override under the bot's level, inside this page's one fold, closed by default
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   useEffect(() => {
     if (status.kind !== "on") return;
@@ -289,23 +298,25 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
     const timer = setTimeout(() => { void readBotEmail(bot.id).then(next => { if (live && next) setView(next); }); }, SETUP_REREAD_MS);
     return () => { live = false; clearTimeout(timer); };
   }, [bot.id, status.kind, view]);
-  if (status.kind === "checking") return <div data-testid="bot-email-section"><Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-[13px] text-ink-secondary" data-testid="bot-email-checking">{status.note ?? EMAIL_STATUS_COPY.checking}</p></Card></div>;
   if (status.kind !== "on") return <BotEmailStub status={status} testId="bot-email-section-stub" onStatus={setFresh} />;
   if (status.view.unavailable) return <div data-testid="bot-email-section"><Card title={EMAIL_OWNER_COPY.sectionTitle}><p className="text-[13px] text-ink-secondary" data-testid="bot-email-unavailable">{status.view.unavailable.line}</p></Card></div>;
+  // SU11(c): a failed read of the bot's email reads it again on a press
+  const reread = () => { setReadFailed(false); void readBotEmail(bot.id).then(next => { setView(next); setReadFailed(next === null); }); };
   if (!view) return readFailed
-    ? <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state="could-not-check" line={SETTINGS_STUB_COPY.couldNotRead(bot.name)} testId="bot-email-section-stub" />
+    ? <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state="could-not-check" line={SETTINGS_STUB_COPY.couldNotRead(bot.name)} action={{ label: t("botEmail.checkAgain"), onClick: reread }} testId="bot-email-section-stub" />
     : <SettingsStub title={SETTINGS_STUB_COPY.botEmailTitle} state="checking" line={SETTINGS_STUB_COPY.readingBot(bot.name)} testId="bot-email-section-stub" />;
   const act = async (action: EmailOwnerAction, body: Record<string, unknown> = {}) => {
     setBusy(true); setError(null);
     try { setView(await emailOwnerAct(bot.id, bot.threadId, action, body)); return true; } catch (caught) { setError(message(caught)); return false; } finally { setBusy(false); }
   };
-  const actions = emailSectionActions(view);
+  const own = "mailbox" in view;
+  const actions = own ? [] : emailSectionActions(view);
   const price = priceLine(status.view, inNativeShell());
   return (
     <div className="space-y-4" data-testid="bot-email-section">
-      <Card title={view.address ?? EMAIL_SETUP_COPY.give}>
+      {!own && <Card title={view.address ?? EMAIL_SETUP_COPY.give}>
         {view.chip && <span className="inline-flex items-center gap-1 rounded-full bg-control px-2 py-0.5 text-[12px] text-ink" data-testid="bot-email-chip"><Mail size={12} aria-hidden />{view.chip}</span>}
-        {view.panelLine && <p className="mt-2 text-[13px] text-ink-secondary" data-testid="bot-email-line">{view.panelLine}</p>}
+        {storeSafeText(view.panelLine, null) && <p className="mt-2 text-[13px] text-ink-secondary" data-testid="bot-email-line">{storeSafeText(view.panelLine, null)}</p>}
         {view.held && <p className="mt-2 text-[13px] text-ink-secondary" data-testid="bot-email-held">{t("email.inbox.held")}</p>}
         {view.keyLine && <p className="mt-2 text-[13px] text-ink-secondary" data-testid="bot-email-key">{view.keyLine}</p>}
         {view.importOffer && actions.includes("give") && <p className="mt-2 text-[13px] text-ink" data-testid="bot-email-import-offer">{view.importOffer}</p>}
@@ -331,19 +342,9 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
           {actions.includes("remove") && <button type="button" disabled={busy} className={`${button} bg-control text-ink`} onClick={() => { if (window.confirm(EMAIL_SETUP_COPY.removeConfirm(view.address ?? "this address", bot.name))) void act("remove", { confirm: true }); }}>{EMAIL_OWNER_COPY.remove}</button>}
         </div>
         {error && <p role="alert" className="mt-2 text-[13px] text-warning">{error}</p>}
-      </Card>
-      {view.address && (
+      </Card>}
+      {view.address && !own && (
         <>
-          <Card title={EMAIL_POLICY_COPY.title(bot.name)} subtitle={EMAIL_POLICY_COPY.always}>
-            <div role="radiogroup" aria-label={EMAIL_POLICY_COPY.title(bot.name)} className="space-y-2">
-              {(["ask", "auto"] as const).map(policy => (
-                <label key={policy} className="flex items-start gap-2 text-[13px]">
-                  <input type="radio" name={`email-policy-${bot.id}`} checked={view.policy === policy} disabled={busy} onChange={() => void act("policy", { policy })} className="mt-1" />
-                  <span><span className="font-medium text-ink">{EMAIL_POLICY_COPY[policy].label}</span><span className="block text-ink-secondary">{EMAIL_POLICY_COPY[policy].detail(bot.name)}</span></span>
-                </label>
-              ))}
-            </div>
-          </Card>
           <EntryList title={EMAIL_POLICY_COPY.trustedTitle(bot.name)} hint={EMAIL_POLICY_COPY.domainAllowNotAvailable(bot.name)} entries={view.trusted} draft={trustDraft} setDraft={setTrustDraft} busy={busy}
             add={() => void act("trust_add", { entry: trustDraft.trim() }).then(ok => { if (ok) setTrustDraft(""); })} remove={entry => void act("trust_remove", { entry })} testId="bot-email-trusted" />
           <EntryList title={EMAIL_POLICY_COPY.neverEmail} hint={EMAIL_OWNER_COPY.neverEmailHint} entries={view.blocked} draft={blockDraft} setDraft={setBlockDraft} busy={busy}
@@ -361,6 +362,21 @@ export function BotEmailSection({ bot, status: given }: { bot: { id: string; nam
           <ul className="space-y-1 text-[13px]" data-testid="bot-email-filtered">{view.filtered.map(item => <li key={item.id} className="flex justify-between gap-3"><span className="text-ink">{item.from}</span><span className="shrink-0 text-ink-secondary">{EMAIL_FILTERED_COPY.reasons[item.reason]}</span></li>)}</ul>
         </Card>
       ) : null}
+      {view.address && !own && (
+        <AdvancedSection section="bots" summary={EMAIL_POLICY_COPY.title(bot.name)} open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <Card title={EMAIL_POLICY_COPY.title(bot.name)} subtitle={EMAIL_POLICY_COPY.always}>
+            <p className="mb-2 text-[13px] text-ink-secondary" data-testid="bot-email-level-first">{EMAIL_POLICY_COPY.levelFirst}</p>
+            <div role="radiogroup" aria-label={EMAIL_POLICY_COPY.title(bot.name)} className="space-y-2">
+              {(["ask", "auto"] as const).map(policy => (
+                <label key={policy} className="flex items-start gap-2 text-[13px]">
+                  <input type="radio" name={`email-policy-${bot.id}`} checked={view.policy === policy} disabled={busy} onChange={() => void act("policy", { policy })} className="mt-1" />
+                  <span><span className="font-medium text-ink">{EMAIL_POLICY_COPY[policy].label}</span><span className="block text-ink-secondary">{EMAIL_POLICY_COPY[policy].detail(bot.name)}</span></span>
+                </label>
+              ))}
+            </div>
+          </Card>
+        </AdvancedSection>
+      )}
     </div>
   );
 }
@@ -386,10 +402,79 @@ function EntryList({ title, hint, entries, draft, setDraft, busy, add, remove, t
   );
 }
 
+type Endpoint = { host: string; port: string; security: "tls" | "starttls" };
+const mailboxError = (error: unknown) => MAILBOX_SETTINGS_COPY.failures[String((error as { body?: { code?: unknown } })?.body?.code)] ?? message(error);
+const field = "mt-1 block w-full rounded-lg border border-hairline/50 bg-inset px-3 py-2";
+
+/** H41: connect the owner's own mailbox (server, port, TLS, password), with Flux on or off. Writes only on the computer. */
+export function BotMailboxCard({ bot }: { bot: { id: string; name: string } }) {
+  const desktop = useDesktopSurface() === true && !isCloudOrigin();
+  const [box, setBox] = useState<BotMailbox | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [address, setAddress] = useState(""), [username, setUsername] = useState(""), [password, setPassword] = useState("");
+  const [imap, setImap] = useState<Endpoint>({ host: "", port: "993", security: "tls" });
+  const [smtp, setSmtp] = useState<Endpoint>({ host: "", port: "465", security: "tls" });
+  const [read, setRead] = useState(true);
+  useEffect(() => {
+    let live = true;
+    void readBotMailbox(bot.id).then(next => { if (live) setBox(next); }, () => { if (live) setBox(undefined); });
+    return () => { live = false; };
+  }, [bot.id]);
+  if (box === undefined) return null;
+  const run = async (action: "connect" | "password" | "read" | "disconnect", body: Record<string, unknown>) => {
+    setBusy(true); setError(null);
+    try { setBox(await changeBotMailbox(bot.id, action, body)); setPassword(""); } catch (caught) { setError(mailboxError(caught)); } finally { setBusy(false); }
+  };
+  const server = (title: string, value: Endpoint, set: (next: Endpoint) => void, name: string) => (
+    <fieldset className="space-y-1" data-testid={`bot-mailbox-${name}`}>
+      <legend className="text-[13px] font-medium">{title}</legend>
+      <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.host}<input value={value.host} maxLength={253} onChange={event => set({ ...value, host: event.target.value })} className={field} /></label>
+      <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.port}<input value={value.port} inputMode="numeric" maxLength={5} onChange={event => set({ ...value, port: event.target.value })} className={field} /></label>
+      <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.security}<select value={value.security} onChange={event => set({ ...value, security: event.target.value as Endpoint["security"] })} className={field}>
+        <option value="tls">{MAILBOX_SETTINGS_COPY.tls}</option><option value="starttls">{MAILBOX_SETTINGS_COPY.starttls}</option>
+      </select></label>
+    </fieldset>
+  );
+  const endpoint = (value: Endpoint) => ({ host: value.host.trim(), port: Number(value.port), security: value.security });
+  const passwordInput = <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.password}<input type="password" autoComplete="off" value={password} onChange={event => setPassword(event.target.value)} className={field} /></label>;
+  return (
+    <Card title={MAILBOX_SETTINGS_COPY.title} subtitle={MAILBOX_SETTINGS_COPY.hint(bot.name)}>
+      <div data-testid="bot-mailbox">
+        {box ? (
+          <div className="space-y-2">
+            <p className="text-[13px] text-ink" data-testid="bot-mailbox-state">{box.state === "needs_password" ? MAILBOX_SETTINGS_COPY.needsPassword
+              : box.state === "unreachable" ? MAILBOX_SETTINGS_COPY.unreachable : MAILBOX_SETTINGS_COPY.connected(box.address)}</p>
+            {desktop && <>
+              <label className="flex items-center justify-between gap-3 text-[13px]">{MAILBOX_SETTINGS_COPY.read(bot.name)}<Switch checked={box.read} disabled={busy} aria-label={MAILBOX_SETTINGS_COPY.read(bot.name)} onClick={() => void run("read", { inboxId: box.inboxId, read: !box.read })} /></label>
+              {box.state === "needs_password" && <form className="space-y-2" onSubmit={event => { event.preventDefault(); void run("password", { inboxId: box.inboxId, password }); }}>
+                {passwordInput}
+                <button type="submit" disabled={busy || !password} className={`${button} bg-accent text-white`}>{MAILBOX_SETTINGS_COPY.savePassword}</button>
+              </form>}
+              <button type="button" disabled={busy} className={`${button} bg-control text-ink`} onClick={() => { if (window.confirm(MAILBOX_SETTINGS_COPY.disconnectConfirm(box.address, bot.name))) void run("disconnect", { inboxId: box.inboxId }); }}>{MAILBOX_SETTINGS_COPY.disconnect}</button>
+            </>}
+          </div>
+        ) : !desktop ? <p className="text-[13px] text-ink-secondary">{MAILBOX_SETTINGS_COPY.computerOnly}</p> : (
+          <form className="space-y-2" onSubmit={event => { event.preventDefault(); void run("connect", {
+            address: address.trim(), ...(username.trim() ? { username: username.trim() } : {}), password, read, imap: endpoint(imap), smtp: endpoint(smtp) }); }}>
+            <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.address}<input type="email" value={address} maxLength={254} onChange={event => setAddress(event.target.value)} className={field} /></label>
+            <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.username}<input value={username} maxLength={320} onChange={event => setUsername(event.target.value)} className={field} /></label>
+            {passwordInput}
+            {server(MAILBOX_SETTINGS_COPY.incoming, imap, setImap, "imap")}
+            {server(MAILBOX_SETTINGS_COPY.outgoing, smtp, setSmtp, "smtp")}
+            <label className="flex items-center justify-between gap-3 text-[13px]">{MAILBOX_SETTINGS_COPY.read(bot.name)}<Switch checked={read} disabled={busy} aria-label={MAILBOX_SETTINGS_COPY.read(bot.name)} onClick={() => setRead(!read)} /></label>
+            <button type="submit" disabled={busy || !address.trim() || !password || !imap.host.trim() || !smtp.host.trim()} className={`${button} bg-accent text-white`}>{MAILBOX_SETTINGS_COPY.connect}</button>
+          </form>
+        )}
+        {error && <p role="alert" className="mt-2 text-[13px] text-warning">{error}</p>}
+      </div>
+    </Card>
+  );
+}
+
 /** The bot settings `email` section body: reads the status when it mounts; the stub while off. */
 export function BotEmailSectionHost({ bot }: { bot: { id: string; name: string; threadId: string } }) {
   const status = useEmailStatus();
-  return <BotEmailSection bot={bot} status={status} />;
+  return <div className="space-y-4"><BotMailboxCard bot={bot} /><BotEmailSection bot={bot} status={status} /></div>;
 }
 
 /** The Access section's section 8 line. */

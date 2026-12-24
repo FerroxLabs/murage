@@ -155,6 +155,13 @@ export function hasZstd(): boolean {
   return typeof (zlib as unknown as { zstdCompressSync?: unknown }).zstdCompressSync === "function";
 }
 
+/** The name Claude Code gives a working folder under `projects/`: over 200 characters it is cut and a hash follows (engine-keys.ts
+ * claudeProjectKey). A fixture under a long temp folder (macOS) must have the name Claude would write, not the uncut one. */
+export function claudeProjectName(folder: string): string {
+  const key = folder.replace(/[^a-zA-Z0-9]/g, "-");
+  return key.length <= 200 ? key : `${key.slice(0, 200)}-${createHash("sha256").update(folder).digest("hex").slice(0, 8)}`;
+}
+
 export function buildFixture(engine: DeletionEngine, base: string): Fixture {
   const root = mkdtempSync(join(base, `fx-${engine}-`));
   const folder = join(root, "data", "workspaces", BOT, "threads", THREAD);
@@ -213,7 +220,7 @@ export function buildFixture(engine: DeletionEngine, base: string): Fixture {
     }
     case "claude": {
       const h = join(home, ".claude");
-      const key = folder.replace(/[^a-zA-Z0-9]/g, "-");
+      const key = claudeProjectName(folder);
       const hash = "ab12cd34ef56ab12", shared = "1122334455667788", others = "ffeeddccbbaa9988";
       write(join(h, "projects", key, "sess-claude-1.jsonl"), dump({ type: "user", cwd: folder, sessionId: "sess-claude-1", slug: "cool-slug", message: C }) + dump({ type: "assistant", message: "more" }));
       gone.push(join(h, "projects", key));

@@ -49,7 +49,10 @@ beforeEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear(); setSettingsMode("simple");
   state = { ...initialState, bots, selectedId: bots[0].id, settingsBotId: bots[0].id, settingsOpen: true, botSettingsIntent: { section: "memory" } };
-  bridge.api.mockReset(); bridge.api.mockImplementation(async (path: string) => path.endsWith("/memory") ? { text: "saved notes", revision: "r1", topics: [], truncated: false } : {});
+  bridge.api.mockReset(); // The bot's app-access card (BotAccessSettings) renders in this pane since 4054b107bc (What it can reach first): it gets the server's view shape.
+  bridge.api.mockImplementation(async (path: string) => path.endsWith("/memory") ? { text: "saved notes", revision: "r1", topics: [], truncated: false }
+    : path === "/api/browser-choice/setup-list" ? { bots: [] } // the server lists no bot waiting for browser setup
+    : path.endsWith("/access") ? { enabled: false, policy: { revision: 0, roleBinding: "fixture", mode: "restricted", allowWrites: false, grants: [], denials: [] }, catalog: [], accounts: [], pending: [] } : {});
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   vi.stubGlobal("CSS", { escape: (s: string) => s });
   HTMLElement.prototype.scrollIntoView = vi.fn(); HTMLElement.prototype.scrollTo = vi.fn();

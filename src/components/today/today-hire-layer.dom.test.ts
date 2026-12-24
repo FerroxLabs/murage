@@ -35,6 +35,8 @@ function chiefMovedToday(firstRun: boolean) {
   });
   fixture.state = {
     ...initialState,
+    // a home whose /api/routines read has answered (empty): Your day speaks only after that answer (H105)
+    routinesLoaded: true,
     bots: [
       { ...bot('first', 'Ember'), hidden: true, chiefOfStaff: false },
       { ...bot('current', 'Atlas'), chiefOfStaff: true, chiefScope: 'workspace' },

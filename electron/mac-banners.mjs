@@ -111,7 +111,7 @@ export function createMacBanners({ platform = process.platform, loadAddon, mint,
      * Show one card. Returns the banner ids, or null when nothing was shown here (no addon, the OS refused): the caller then keeps the
      * existing path. `record` is the server's attention record for this card ({display, outsideOk, digest}) or null.
      */
-    async show({ entry, record, actionsOn, silent = false, plain, transport, identity, cancelled = () => false }) {
+    async show({ entry, record, actionsOn, silent = false, plain, transport, identity, cancelled = () => false, posting = () => {} }) {
       try { if (cancelled() === true) return null; } catch { return null; } // settled before it began: nothing is minted or posted
       let bridge;
       try { bridge = ensureReady(); } catch (error) { log(`mac-banners: setup failed ${error?.message ?? error}`); return null; }
@@ -136,6 +136,9 @@ export function createMacBanners({ platform = process.platform, loadAddon, mint,
         ? { title: `${display.botName}: ${display.title}`, body: display.willRun, category: CATEGORY }
         : { title: display ? `${display.botName}: ${display.title}` : plain.title, body: display ? display.botName : plain.body, category: null };
       remember(id, { token, route, home: entry.home }); // the home travels with the route: a click opens the card in the home that offered it
+      // The id is the caller's before the bridge may queue the post (banners.mm waits for the first category merge): a close while it
+      // waits removes the queued post, so a card that came on screen or settled meanwhile is never shown.
+      try { posting([id]); } catch { /* the caller withdraws after the post instead */ }
       try {
         const posted = await bridge.post({ id, title: shown.title, body: shown.body, category: shown.category, silent: silent === true });
         if (posted !== true) { routes.delete(id); return null; }

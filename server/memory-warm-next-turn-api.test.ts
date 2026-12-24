@@ -46,19 +46,54 @@ it('Claude context witness rejects a current prompt missing prior transcript', (
   expect(() => assertClaudeContext({systemPrompt:persona,mcpConfig:{mcpServers:{agents:{}}},prompt:'current owner'},'current owner',['earlier owner','earlier reply'])).toThrow();
 });
 
-it('a real foreground turn still refuses capture publication when its BG byte pool is reserved', async () => {
-  const w = await world('claude');
+it('an owner reply and its capture complete while the WAL half gate is closed', async () => {
+  const w = await world('claude', true);
+  let reader: DatabaseSync | undefined;
   try {
     const bot = await w.bot();
-    await w.api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: '__fixture_hold_authority__ admission control' });
-    await expect.poll(() => existsSync(w.fixture.fixtureDumpPath), { timeout: 45_000 }).toBe(true);
-    expect((await w.api('GET', '/api/bots?messages=0')).bots.find((b: any) => b.id === bot.id)?.busy).toBe(true);
-    writeFileSync(join(w.fixture.info.dataDir, 'capture-admission-probe'), 'request');
-    const resultFile = join(w.fixture.info.dataDir, 'capture-admission-result');
-    await expect.poll(() => existsSync(resultFile), { timeout: 10_000 }).toBe(true);
-    expect(JSON.parse(readFileSync(resultFile, 'utf8'))).toMatchObject({ active: true, reserved: true, refused: true, nativeRefused: true, unchanged: true });
-  } finally { await w.fixture.close(); }
-}, 90_000);
+    w.write(db => db.exec("CREATE TABLE fixture_wal_pressure(body BLOB)"));
+    reader = new DatabaseSync(join(w.fixture.info.dataDir, 'messages.db'), { readOnly: true });
+    reader.exec('BEGIN');
+    reader.prepare("SELECT count(*) FROM fixture_wal_pressure").get();
+    w.write(db => {
+      const insert = db.prepare("INSERT INTO fixture_wal_pressure VALUES(zeroblob(1048576))");
+      for (let mib = 0; mib < 272; mib++) insert.run();
+    });
+
+    const checkHalfGate = async () => {
+      const result = join(w.fixture.info.dataDir, 'capture-admission-result');
+      writeFileSync(join(w.fixture.info.dataDir, 'capture-admission-probe'), 'request');
+      await expect.poll(() => existsSync(result), { timeout: 10_000 }).toBe(true);
+      expect(JSON.parse(readFileSync(result, 'utf8'))).toEqual({ blocked: true, unchanged: true });
+      unlinkSync(result);
+    };
+    await checkHalfGate();
+    // H234 A and 918340aea0: the reply arrives while the capture is held and the real WAL stays pinned.
+    await w.turn(bot, 'The fixture garden answers while the half WAL is pinned.');
+    const job = w.read(db => db.prepare(`
+      SELECT j.id,j.status,octet_length(json_extract(v.payload,'$.text')) AS bytes
+        FROM memory_jobs j JOIN memory_sources s ON s.id=j.source_id AND s.revision=j.source_revision
+        JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision
+       WHERE j.stage='capture' AND s.thread_id=? AND s.message_id=(
+         SELECT id FROM messages WHERE thread_id=? AND role='bot' AND kind='text' AND text!='' ORDER BY rowid DESC LIMIT 1
+       )
+    `).get(bot.threadId, bot.threadId));
+    expect(job, 'the delivered reply has its own still-pending capture').toMatchObject({ status: 'pending', bytes: expect.any(Number) });
+    const bytes = Number(job!.bytes);
+    expect(bytes).toBeGreaterThan(0);
+
+    w.release();
+    await expect.poll(() => w.log().includes(`warm capture publish attempted ${job!.id}`), { timeout: 45_000 }).toBe(true);
+    const published = w.read(db => db.prepare(`
+      SELECT status,cursor,lease_owner,lease_until,error,json_extract(coverage,'$.throughByte') AS through
+        FROM memory_jobs WHERE id=?
+    `).get(job!.id));
+    expect(published, 'the reply capture publishes under WAL pressure and releases its lease').toEqual({
+      status: 'complete', cursor: bytes, lease_owner: null, lease_until: 0, error: null, through: bytes,
+    });
+    await checkHalfGate();
+  } finally { reader?.close(); await w.fixture.close(); }
+}, 120_000);
 
 it('owed capture completes after foreground credit expires with no further owner activity', async () => {
   const w = await world('claude');
@@ -182,7 +217,7 @@ for (const engine of ['claude', 'acp'] as const) {
 }
 
 
-async function world(engine: 'claude' | 'acp') {
+async function world(engine: 'claude' | 'acp', observePublication = false) {
   const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
   const fixture: VerificationServer = await launchMemoryVerificationServer(process.env, undefined, { dumpLog: true, instrumentationSource: `${POWER_BLOCK_UNWRAP_SOURCE}
     await import(${url('server/testing/fake-engine-env-preload.mjs')});
@@ -212,10 +247,14 @@ async function world(engine: 'claude' | 'acp') {
       const claim='claimMemoryJob(this.owner)';
       if(!source.includes(claim))throw new Error('capture claim fixture boundary moved');
       source='import {existsSync as captureGateExists} from "node:fs";\\n'+source.replaceAll(claim, '(captureGateExists(process.env.MURAGE_DATA_DIR+"/capture-held")?null:claimMemoryJob(this.owner))');
+      if (${observePublication}) {
+        const publish='heldStep("memory.publish",()=>ioBudget.withSource("memory-capture",()=>publishMemoryWork(work,this.owner,result)));';
+        if(!source.includes(publish))throw new Error('capture publication observer boundary moved');
+        source=source.replace(publish,'try { '+publish+' } finally { console.log("warm capture publish attempted",work.id); }');
+      }
       return {...loaded,source};
     }});
     const {ioBudget}=await import(${url('server/io-budget.ts')});
-    const {database:fixtureDatabase}=await import(${url('server/database.ts')});
     const fsIdle=await import('node:fs');
     fsIdle.writeFileSync(process.env.MURAGE_DATA_DIR+'/capture-held','held');
     let lastIdle;
@@ -223,19 +262,17 @@ async function world(engine: 'claude' | 'acp') {
       const idle=Reflect.get(ioBudget,'isIdle')()&&!Reflect.get(ioBudget,'foregroundActivity');
       if(idle!==lastIdle){lastIdle=idle;fsIdle.writeFileSync(process.env.MURAGE_DATA_DIR+'/capture-idle',String(idle));}
       const request=process.env.MURAGE_DATA_DIR+'/capture-admission-probe';
-      if(fsIdle.existsSync(request)&&Date.now()%60000<54000){
+      if(fsIdle.existsSync(request)){
         fsIdle.unlinkSync(request);
-        const before=ioBudget.admissionState(),room=ioBudget.backgroundRoom();
-        const pool=ioBudget.admit('BG',room);
-        const commit=ioBudget.withSource('memory-capture',()=>ioBudget.admit('BG',61440,61440));
-        let nativeRefused=false;
-        try{ioBudget.withSource('memory-capture',()=>fixtureDatabase().prepare('UPDATE memory_jobs SET retry_at=retry_at WHERE rowid=(SELECT min(rowid) FROM memory_jobs)').run());}
-        catch(error){if(error?.message!=='BG_DEFERRED')throw error;nativeRefused=true;}
-        if(commit)ioBudget.settle(commit,0);if(pool)ioBudget.settle(pool,0);
+        const before=ioBudget.admissionState(),refusals=ioBudget.halfGateRefusals;
+        const ticket=ioBudget.admit('BG',61440,61440);
+        if(ticket)ioBudget.settle(ticket,0);
         const after=ioBudget.admissionState();
-        fsIdle.writeFileSync(process.env.MURAGE_DATA_DIR+'/capture-admission-result',JSON.stringify({
-          active:!idle,reserved:pool!==null,refused:commit===null,nativeRefused,
+        const result=process.env.MURAGE_DATA_DIR+'/capture-admission-result';
+        fsIdle.writeFileSync(result+'.tmp',JSON.stringify({
+          blocked:ticket===null&&ioBudget.halfGateRefusals===refusals+1,
           unchanged:before.bg===after.bg&&before.debt===after.debt&&before.reserved===after.reserved}));
+        fsIdle.renameSync(result+'.tmp',result);
       }
     },250).unref();
 

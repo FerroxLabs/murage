@@ -3,15 +3,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
-import {join} from 'node:path';
+import {join,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as boundary from './mounted-tools.mjs';
 import {mountStructure} from './mount-structure-r10.mjs';
 const root=fileURLToPath(new URL('./fakes/',import.meta.url));
 test('mount structure enumerates every fake and every import with no forbidden dependencies',()=>{
- const audit=mountStructure();assert.equal(audit.catalogue.length,24);assert.ok(audit.imports.length>0);
+ const audit=mountStructure();assert.equal(audit.catalogue.length,28);assert.ok(audit.imports.length>0);
  assert.deepEqual(audit.errors,[]);
- const enumerate=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?enumerate(join(dir,e.name)):[join(dir,e.name).slice(root.length)]).sort();
+ const enumerate=dir=>readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?enumerate(join(dir,e.name)):[join(dir,e.name).slice(root.length).split(sep).join('/')]).sort();
  assert.deepEqual(audit.files,enumerate(root));
  assert.deepEqual(Object.keys(boundary).sort(),['acpLaunchMounts','codexMounts','createMountedTools','environmentMounts']);
  console.log('GNL_IMPORT_BOUNDARY '+JSON.stringify(audit));
@@ -59,4 +59,10 @@ test('mount structure raw mount parameter cannot enter a fake',async()=>{
   try{await runWithGatedHandle(appPrompt,options);assert.equal(f.deliveries().length,1);}
   finally{if(previous===undefined)delete process.env.NOLIM_RELEASE_FAKE;else process.env.NOLIM_RELEASE_FAKE=previous;}
  }finally{f.close();}
+});
+test('no gate script uses URL.pathname as a file path',()=>{
+ // On Windows it is '/D:/...', which node resolves to 'D:\\D:\\...'; anywhere, a space in the checkout path becomes %20.
+ const folder=fileURLToPath(new URL('./',import.meta.url)),bad=[];
+ for(const file of readdirSync(folder,{recursive:true}))if(/\.[cm]?[jt]s$/.test(file)&&/import\.meta\.url\)\.pathname/.test(readFileSync(join(folder,file),'utf8')))bad.push(file);
+ assert.deepEqual(bad,[]);
 });

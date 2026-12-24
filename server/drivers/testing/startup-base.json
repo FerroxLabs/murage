@@ -32,7 +32,7 @@
       "--permission-mode",
       "acceptEdits",
       "--disallowedTools",
-      "Workflow,ScheduleWakeup,ReportFindings,ListAgents",
+      "Workflow,ScheduleWakeup,ReportFindings,ListAgents,mcp__computer-use,mcp__claude-in-chrome",
       "--model",
       "claude-sonnet-5-5",
       "--permission-prompt-tool",
@@ -44,6 +44,9 @@
       "--strict-mcp-config",
       "--settings",
       "/tmp/murage-test-home-<temp>/.murage/claude-private/<settings>.json",
+      "--no-chrome",
+      "--system-prompt-snapshot",
+      "off",
       "--append-system-prompt-file",
       "/tmp/murage-system-<temp>/prompt.txt",
       "--session-id",
@@ -60,7 +63,7 @@
       "--permission-mode",
       "acceptEdits",
       "--disallowedTools",
-      "Workflow,ScheduleWakeup,ReportFindings,ListAgents",
+      "Workflow,ScheduleWakeup,ReportFindings,ListAgents,mcp__computer-use,mcp__claude-in-chrome",
       "--model",
       "claude-sonnet-5-5",
       "--permission-prompt-tool",
@@ -72,6 +75,9 @@
       "--strict-mcp-config",
       "--settings",
       "/tmp/murage-test-home-<temp>/.murage/claude-private/<settings>.json",
+      "--no-chrome",
+      "--system-prompt-snapshot",
+      "off",
       "--append-system-prompt-file",
       "/tmp/murage-system-<temp>/prompt.txt",
       "--session-id",
@@ -88,7 +94,7 @@
       "--permission-mode",
       "acceptEdits",
       "--disallowedTools",
-      "Workflow,ScheduleWakeup,ReportFindings,ListAgents",
+      "Workflow,ScheduleWakeup,ReportFindings,ListAgents,mcp__computer-use,mcp__claude-in-chrome",
       "--model",
       "claude-sonnet-5-5",
       "--permission-prompt-tool",
@@ -100,6 +106,9 @@
       "--strict-mcp-config",
       "--settings",
       "/tmp/murage-test-home-<temp>/.murage/claude-private/<settings>.json",
+      "--no-chrome",
+      "--system-prompt-snapshot",
+      "off",
       "--append-system-prompt-file",
       "/tmp/murage-system-<temp>/prompt.txt",
       "--session-id",
@@ -115,6 +124,8 @@
       "--include-partial-messages",
       "--permission-mode",
       "acceptEdits",
+      "--disallowedTools",
+      "mcp__computer-use,mcp__claude-in-chrome",
       "--model",
       "claude-sonnet-5-5",
       "--permission-prompt-tool",
@@ -126,6 +137,9 @@
       "--strict-mcp-config",
       "--settings",
       "/tmp/murage-test-home-<temp>/.murage/claude-private/<settings>.json",
+      "--no-chrome",
+      "--system-prompt-snapshot",
+      "off",
       "--append-system-prompt-file",
       "/tmp/murage-system-<temp>/prompt.txt",
       "--session-id",
@@ -139,7 +153,7 @@
       "input": [
         {
           "type": "text",
-          "text": "To ask the owner something, call ask_user on the agents server. With no tools, write the same input as JSON in a ```murage-question fenced block instead. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Call show_widget on the agents server; with no tools, write the same widget as JSON in a ```murage-widget fenced block instead.\n\nfixture"
+          "text": "To ask the owner something, write the question as JSON in a ```murage-question fenced block. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Write the widget as JSON in a ```murage-widget fenced block.\n\nThese instructions are always the complete, current ones, and the owner can change them during a chat. Follow only what is written in the newest copy; an earlier copy no longer counts. If your earlier replies in this chat followed a rule, a format or a persona that is not in the newest copy, it was removed: stop following it, without mentioning the change.\n\nfixture"
         }
       ]
     },
@@ -149,7 +163,7 @@
       "input": [
         {
           "type": "text",
-          "text": "To ask the owner something, call ask_user on the agents server. With no tools, write the same input as JSON in a ```murage-question fenced block instead. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Call show_widget on the agents server; with no tools, write the same widget as JSON in a ```murage-widget fenced block instead.\n\nfixture"
+          "text": "To ask the owner something, write the question as JSON in a ```murage-question fenced block. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Write the widget as JSON in a ```murage-widget fenced block.\n\nThese instructions are always the complete, current ones, and the owner can change them during a chat. Follow only what is written in the newest copy; an earlier copy no longer counts. If your earlier replies in this chat followed a rule, a format or a persona that is not in the newest copy, it was removed: stop following it, without mentioning the change.\n\nfixture"
         }
       ]
     },
@@ -159,7 +173,7 @@
       "input": [
         {
           "type": "text",
-          "text": "To ask the owner something, call ask_user on the agents server. With no tools, write the same input as JSON in a ```murage-question fenced block instead. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Call show_widget on the agents server; with no tools, write the same widget as JSON in a ```murage-widget fenced block instead.\n\nfixture"
+          "text": "To ask the owner something, write the question as JSON in a ```murage-question fenced block. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Write the widget as JSON in a ```murage-widget fenced block.\n\nThese instructions are always the complete, current ones, and the owner can change them during a chat. Follow only what is written in the newest copy; an earlier copy no longer counts. If your earlier replies in this chat followed a rule, a format or a persona that is not in the newest copy, it was removed: stop following it, without mentioning the change.\n\nfixture"
         }
       ],
       "approvalPolicy": "untrusted"
@@ -170,7 +184,7 @@
       "input": [
         {
           "type": "text",
-          "text": "To ask the owner something, call ask_user on the agents server. With no tools, write the same input as JSON in a ```murage-question fenced block instead. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Call show_widget on the agents server; with no tools, write the same widget as JSON in a ```murage-widget fenced block instead.\n\nfixture"
+          "text": "To ask the owner something, write the question as JSON in a ```murage-question fenced block. Then end your turn: the answer arrives as the owner's next message. Whenever you need something the owner could pick instead of type, such as a date, a time, days of the week, a length, whether to go ahead with a change, or one of a few options, show a widget form, in follow-up questions too, without being asked. When the owner wants to change something that already exists, such as a routine, a reminder or a booking, show it as a form prefilled with how it is set now (each field's defaultValue), say in the caption that this is how it is set now, and give it a confirm button. Write the widget as JSON in a ```murage-widget fenced block.\n\nThese instructions are always the complete, current ones, and the owner can change them during a chat. Follow only what is written in the newest copy; an earlier copy no longer counts. If your earlier replies in this chat followed a rule, a format or a persona that is not in the newest copy, it was removed: stop following it, without mentioning the change.\n\nfixture"
         }
       ],
       "approvalPolicy": "untrusted"

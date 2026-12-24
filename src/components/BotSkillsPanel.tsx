@@ -1,9 +1,11 @@
 import { SkillVersionHistory } from "./ProcedureVersionHistory";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { BookOpen, ChevronLeft, Plus, RotateCw, Search, Trash2 } from "lucide-react";
+import { BookOpen, ChevronLeft, Plus, RotateCw, Search, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, useStore, type Bot } from "@/state/store";
-import { skillRecorderEnabled } from "@/lib/feature-flags";
+import { skillRecorderAvailable, skillRecorderEnabled } from "@/lib/feature-flags";
+import { isCloudOrigin } from "@/lib/cloud-workspace";
+import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { cn } from "@/lib/cn";
 import { botRole } from "@/lib/bot-role";
 import { invalidateSkillCount } from "@/lib/bot-skill-count";
@@ -11,7 +13,7 @@ import { ChatMarkdown } from "./ChatMarkdown";
 import { SkillPicker } from "./skills/SkillPicker";
 import { SkillReader } from "./skills/SkillReader";
 import { ChiefGuideCard } from "./skills/ChiefGuideCard";
-import { CHIEF_GUIDE_REF } from "@/lib/skills-api";
+import { CHIEF_GUIDE_REF, skillIndexPreview, type SkillIndexPreview } from "@/lib/skills-api";
 import { Switch } from "./SettingsPrimitives";
 
 /** Mirrors SkillListing in server/skills.ts — the exact shape
@@ -51,6 +53,20 @@ export function filterSkills(skills: readonly BotSkill[], query: string): BotSki
     const haystack = `${skill.name} ${skill.description}`.toLowerCase();
     return terms.every((term) => haystack.includes(term));
   });
+}
+
+/** Settings v10 B6: the skills that ride in every message come first, then the ones looked up when needed, then the ones
+ *  that are off, each group in its own order. With no preview (it did not load) the order is unchanged and no row claims either. */
+export function orderByIndex(skills: readonly BotSkill[], index: SkillIndexPreview | null | undefined): BotSkill[] {
+  if (!index) return [...skills];
+  const inEvery = new Set(index.inEveryMessage.map((entry) => entry.name));
+  const rank = (skill: BotSkill) => (!skill.enabled ? 2 : inEvery.has(skill.name) ? 0 : 1);
+  return skills.map((skill, position) => ({ skill, position })).sort((a, b) => rank(a.skill) - rank(b.skill) || a.position - b.position).map((entry) => entry.skill);
+}
+
+export function indexTag(skill: Pick<BotSkill, "name" | "enabled">, index: SkillIndexPreview | null | undefined): "In every message" | "Looked up when needed" | null {
+  if (!index || !skill.enabled) return null;
+  return index.inEveryMessage.some((entry) => entry.name === skill.name) ? "In every message" : "Looked up when needed";
 }
 
 export function applySkillEnabled(skills: readonly BotSkill[], name: string, enabled: boolean): BotSkill[] {
@@ -110,7 +126,7 @@ export function skillFindingLines(scan: { findings: Array<{ message: string }> }
   return [...new Set(scan.findings.map((finding) => finding.message))];
 }
 
-type SkillRefusal = { status?: number; body?: { code?: string; scan?: { contentHash?: string; findings?: Array<{ message: string }> } } };
+type SkillRefusal = { status?: number; body?: { code?: string; error?: string; scan?: { contentHash?: string; findings?: Array<{ message: string }> } } };
 /** A skill Skill Guard says needs a look: what to show, and the content the
  *  owner's yes will cover. */
 export type NeedsLook = { lines: string[]; contentHash: string };
@@ -152,6 +168,10 @@ export async function toggleSkillEnabled({
     const refusal = (cause as SkillRefusal)?.body;
     if (enabled && (cause as SkillRefusal)?.status === 409 && refusal?.code === "needs-review" && refusal.scan?.contentHash) {
       return { ok: false, needsLook: { lines: skillFindingLines({ findings: refusal.scan.findings ?? [] }), contentHash: refusal.scan.contentHash } };
+    }
+    // Settings v10 B6: the ceiling's own sentence is the whole answer, shown on the row that was refused.
+    if (enabled && (cause as SkillRefusal)?.status === 409 && refusal?.code === "SKILL_CEILING") {
+      return { ok: false, error: (refusal.error ?? skillErrorDetail(cause)) || `“${name}” was not turned on: this bot has too many skills on.` };
     }
     return { ok: false, error: skillErrorMessage(cause, `Could not ${enabled ? "enable" : "disable"} “${name}”.`) };
   }
@@ -405,6 +425,8 @@ export interface SkillsBodyProps {
   onRetry: () => void;
   onToggle: (skill: BotSkill) => void;
   onRemove: (skill: BotSkill) => void;
+  /** What a new chat carries for this bot (K4); absent when it did not load. */
+  index?: SkillIndexPreview | null;
   /** A skill waiting on "Use it anyway", and the answer. */
   confirming?: SkillConfirmation | null;
   onConfirm?: (yes: boolean) => void;
@@ -413,6 +435,8 @@ export interface SkillsBodyProps {
    *  pre-fills the agent, the library's own row action pre-fills the skill.
    *  Optional so the body still renders in a suite with no store. */
   onBrowse?: () => void;
+  /** TEACH-ENTRY D3: "Teach {bot} a skill", passed only where the recorder is available. */
+  onTeach?: () => void;
 }
 
 const ALERT = "mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger";
@@ -447,6 +471,20 @@ function AddSkillButton({
     >
       <Plus size={13} />
       Add a skill
+    </button>
+  );
+}
+
+/** TEACH-ENTRY D3: record a skill for THIS bot ("Only {bot}" preselected in the recorder). */
+function TeachSkillButton({ botName, onTeach, className }: { botName: string; onTeach: () => void; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onTeach}
+      className={cn("inline-flex items-center gap-1.5 rounded-lg bg-control px-2.5 py-1.5 text-[12px] text-ink hover:bg-control/70", className)}
+    >
+      <Sparkles size={13} />
+      Teach {botName} a skill
     </button>
   );
 }
@@ -592,7 +630,12 @@ export function SkillsBody(props: SkillsBodyProps) {
             : ""}{" "}
           Everything that lands here can be read, switched off, or removed.
         </div>
-        {props.onBrowse && <AddSkillButton botName={botName} onBrowse={props.onBrowse} className="mt-2.5" />}
+        {(props.onBrowse || props.onTeach) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            {props.onBrowse && <AddSkillButton botName={botName} onBrowse={props.onBrowse} />}
+            {props.onTeach && <TeachSkillButton botName={botName} onTeach={props.onTeach} />}
+          </div>
+        )}
         {staged > 0 && (
           <div className="mt-2 text-[11.5px] text-warning">
             {staged} proposal{staged === 1 ? " is" : "s are"} waiting for a decision in chat.
@@ -602,7 +645,7 @@ export function SkillsBody(props: SkillsBodyProps) {
     );
   }
 
-  const matches = filterSkills(skills, props.query);
+  const matches = filterSkills(orderByIndex(skills, props.index), props.query);
   const shown = matches.slice(0, props.visible);
   return (
     <div className="mt-3">
@@ -616,7 +659,12 @@ export function SkillsBody(props: SkillsBodyProps) {
           </span>
         )}
       </div>
-      {props.onBrowse && <AddSkillButton botName={botName} onBrowse={props.onBrowse} className="mt-2" />}
+      {(props.onBrowse || props.onTeach) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {props.onBrowse && <AddSkillButton botName={botName} onBrowse={props.onBrowse} />}
+          {props.onTeach && <TeachSkillButton botName={botName} onTeach={props.onTeach} />}
+        </div>
+      )}
       {skills.length > 8 && (
         <div className="mt-2 flex items-center gap-2 rounded-lg bg-inset px-2.5 py-1.5">
           <Search size={13} className="shrink-0 text-ink-secondary" />
@@ -648,6 +696,9 @@ export function SkillsBody(props: SkillsBodyProps) {
                   <div className="mt-0.5 line-clamp-2 text-[11.5px] text-ink-secondary">
                     {skillDescriptionLine(skill)}
                   </div>
+                  {indexTag(skill, props.index) && (
+                    <div data-skill-index={indexTag(skill, props.index) === "In every message" ? "every" : "lookup"} className="mt-0.5 text-[11px] text-ink-secondary">{indexTag(skill, props.index)}</div>
+                  )}
                 </button>
                 {skill.enabled ? (
                   <Switch
@@ -734,8 +785,12 @@ export function BotSkillsPanel({ bot }: { bot: Bot }) {
     if (intent.addSkill) setAdding(true);
     dispatch({ type: "clearBotSettingsIntent" });
   }, [state.botSettingsIntent, dispatch]);
+  // The "teach in chat" sentence is about /learn, true on every platform; only the recorder button needs the full gate (D3).
   const authoringEnabled = skillRecorderEnabled(state.config);
-  const canEditHistory = useDesktopSurface() === true;
+  const desktop = useDesktopSurface();
+  const canEditHistory = desktop === true;
+  const { capabilities } = useDesktopCapabilities();
+  const teachAvailable = skillRecorderAvailable(state.config, desktop, isCloudOrigin(), capabilities.host?.platform);
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(SKILL_PAGE_SIZE);
   // The Chief of Staff guide belongs to the workspace Chief only.
@@ -753,6 +808,16 @@ export function BotSkillsPanel({ bot }: { bot: Bot }) {
     setVisible(SKILL_PAGE_SIZE);
     void store.load();
   }, [store]);
+
+  // B6: which skills a new chat carries. Read again whenever the set of skills that are on changes; a failed read shows no tag.
+  const [index, setIndex] = useState<SkillIndexPreview | null>(null);
+  const onKey = snapshot.skills.filter((skill) => skill.enabled).map((skill) => skill.name).join("\n");
+  useEffect(() => {
+    let current = true;
+    setIndex(null);
+    if (snapshot.phase === "ready") skillIndexPreview(bot.id).then((next) => { if (current) setIndex(next); }, () => { if (current) setIndex(null); });
+    return () => { current = false; };
+  }, [bot.id, snapshot.phase, onKey]);
 
   return (
     <div className="rounded-xl bg-card p-4">
@@ -787,6 +852,7 @@ export function BotSkillsPanel({ bot }: { bot: Bot }) {
         authoringEnabled={authoringEnabled}
         builtInSkills={isChief ? 1 : 0}
         onBrowse={() => setAdding(true)}
+        onTeach={teachAvailable ? () => dispatch({ type: "showSkillRecorder", via: "entry", forBotId: bot.id }) : undefined}
         query={query}
         onQuery={(value) => {
           setQuery(value);
@@ -801,6 +867,7 @@ export function BotSkillsPanel({ bot }: { bot: Bot }) {
         onBack={() => store.back()}
         onRetry={() => void store.load()}
         onToggle={(skill) => void store.toggle(skill)}
+        index={index}
         confirming={snapshot.confirming}
         onConfirm={(yes) => void store.confirm(yes)}
         // NO NATIVE CONFIRM DIALOG HERE, and that is the fix, not an

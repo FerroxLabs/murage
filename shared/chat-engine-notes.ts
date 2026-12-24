@@ -7,38 +7,66 @@
 
 import type { MessageEngine } from "./engine-switch.ts";
 import type { ActionCheck, CheckedClaim } from "./reply-action-claims.ts";
+import { catalogModelLabel } from "./catalog-model-label.ts";
+import { FOLDER_TRUST_PROCESS_NAME } from "./folder-trust.ts";
 
 /** The server's stamp on a bot row (MessageEngine), as far as the notes read it. */
-export type RowEngine = Pick<MessageEngine, "instanceId"> & Partial<Pick<MessageEngine, "driverKind" | "model" | "connectionId" | "capabilityHash">>;
-export interface EngineRow { id: string; role: "bot" | "user"; engine?: RowEngine; murage?: unknown }
+export type RowEngine = Pick<MessageEngine, "instanceId"> & Partial<Pick<MessageEngine, "driverKind" | "model" | "connectionId" | "capabilityHash" | "asked">>;
+export interface EngineRow { id: string; role: "bot" | "user"; engine?: RowEngine; murage?: unknown; kind?: string; tool?: { name?: string } }
 
 export const ENGINE_LABEL_NOTICE = "Replies will be labelled with the engine that wrote them.";
 
 export const engineChangedLine = (label: string): string =>
   `Engine changed: ${label}. The record carries over. Engines differ in tools, context size and what they will do, so the voice and the answers may differ.`;
 
-export const engineHoverLabel = (engine: RowEngine, labelFor: (engine: RowEngine) => string = (e) => e.instanceId): string =>
-  engine.model ? `${labelFor(engine)}, ${engine.model}` : labelFor(engine);
+/** The model name a Fuigo turn on the owner's Connection is started with and reports back (server/provider-routing.ts). */
+export const FUIGO_ROUTE_ALIAS = "murage_selected";
+
+/** H109: a Fuigo answer that ran on the owner's Connection, whose stored model is the route alias. Any other engine, or a Fuigo
+ * answer without a Connection, keeps its stored model in the hover, even a model really called murage_selected. */
+export const isRoutedAliasStamp = (engine: RowEngine): boolean =>
+  engine.driverKind === "fuigoAgent" && Boolean(engine.connectionId) && engine.model === FUIGO_ROUTE_ALIAS;
+
+/** The hover's words for a routed alias stamp, given by the caller (translated): the model that was asked for, never one that
+ * answered, and never the Connection's name. */
+export interface RoutedHoverWords {
+  asked: (engine: string, model: string) => string;
+}
+const ROUTED_WORDS_EN: RoutedHoverWords = {
+  asked: (engine, model) => `${engine}, asked for ${model}`,
+};
+
+/** H109 / MC63 allowlist: the model part of the hover is always catalogModelLabel (a catalog name or "Custom model"), whatever the
+ * row stored. A Connection's name is never shown. */
+export const engineHoverLabel = (
+  engine: RowEngine,
+  labelFor: (engine: RowEngine) => string = (e) => e.instanceId,
+  words: RoutedHoverWords = ROUTED_WORDS_EN,
+): string => {
+  if (isRoutedAliasStamp(engine)) {
+    return engine.asked?.model ? words.asked(labelFor(engine), catalogModelLabel(engine.asked.model)) : labelFor(engine);
+  }
+  return engine.model ? `${labelFor(engine)}, ${catalogModelLabel(engine.model, engine.driverKind)}` : labelFor(engine);
+};
 
 export const HELD_QUEUE_OPEN = "Open now";
 
 /** Divider text keyed by the id of the bot row that starts a new engine run:
- * between two labelled bot rows whose instances differ, and before the first
- * labelled row that follows unlabelled ones. */
+ * only between two labelled bot rows whose instances differ. Unlabelled rows
+ * (a greeting, older replies) say nothing about the engine, so the first
+ * labelled reply after them is not a change. */
 export function engineDividers(
   rows: readonly EngineRow[],
   labelFor: (engine: RowEngine) => string,
 ): Map<string, string> {
   const out = new Map<string, string>();
   let prev: RowEngine | undefined;
-  let sawBotRow = false;
   for (const row of rows) {
-    if (row.role !== "bot" || row.murage) continue;
+    if (row.role !== "bot" || row.murage || (row.kind === "activity" && row.tool?.name === FOLDER_TRUST_PROCESS_NAME)) continue;
     if (row.engine) {
-      if (!prev ? sawBotRow : prev.instanceId !== row.engine.instanceId) out.set(row.id, engineChangedLine(labelFor(row.engine)));
+      if (prev && prev.instanceId !== row.engine.instanceId) out.set(row.id, engineChangedLine(labelFor(row.engine)));
       prev = row.engine;
     }
-    sawBotRow = true;
   }
   return out;
 }

@@ -12,7 +12,6 @@ import { Store, type BotRecord, type StoreChange } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { memoryAccess, backgroundMemoryScopes, ensureScope, reconcileMemoryRoster, inMemoryAccessPass, type MemoryRoster } from "./memory/policy.ts";
 import { setMemoryMode } from "./memory/repository.ts";
-import { prepareRecallContextSync } from "./memory/recall-view.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
 import { threadHumanPrincipal } from "./human-principals.ts";
 import { downgradeInstallationMemorySchema } from "./installation-memory-downgrade.ts";
@@ -53,10 +52,11 @@ it("A3: soleTask deltas are fenced by thread, task count and checkpoint generati
     expect(loaded.unread, mode).toBe(mode === "generation" ? false : true);
   }
 });
-it("A3 strict shape: soleTask accepts exactly a string threadId and boolean unread", () => {
+// SR12 (MAIN-RULING 2026-12-10): a key this build does not know is dropped on read; a permission name in soleTask still refuses.
+it("A3 strict shape: soleTask needs a string threadId and boolean unread and never carries a permission name", () => {
   const store = new Store(selection), bot = store.createBot({ name: "Speaker" }, { seedMessages: false });
   const base = JSON.parse(checkpoint())[0].turnStateBase;
-  for (const soleTask of [null, [], {}, { threadId: 1, unread: true }, { threadId: bot.threadId, unread: 1 }, { threadId: bot.threadId, unread: true, extra: true }]) {
+  for (const soleTask of [null, [], {}, { threadId: 1, unread: true }, { threadId: bot.threadId, unread: 1 }, { threadId: bot.threadId, unread: true, autoApprove: true }]) {
     writeFileSync(join(DATA_DIR, "bot-turn-state.json"), JSON.stringify({ version: 1, bots: { [bot.id]: { base, state: { soleTask } } } }));
     expect(() => readBotRecords(DATA_DIR)).toThrow(expect.objectContaining({ reason: "invalid-shape" }));
   }
@@ -74,7 +74,6 @@ function access(roster: MemoryRoster, botId: string, threadId: string) {
   // Explicit offline maintenance: a plain fixture must publish its roster before preparing a view.
   if(!(roster instanceof Store))reconcileMemoryRoster(roster);
   const oracle=[...new Set(backgroundMemoryScopes(botId,threadId,roster))].sort();
-  prepareRecallContextSync(botId,threadId,roster);
   const registry = new InternalCapabilities(); registry.begin(botId, threadId, "fixture");
   const claim = registry.resolve(`Bearer ${registry.mint({ botId, threadId, generation: "fixture", depth: 0, kind: "memory", skillAuthoring: false })}`)!;
   const issued=memoryAccess(registry, claim, () => roster);
@@ -151,10 +150,18 @@ it("A7 compute-write: scopes created during computation are not cached under the
   access(store, bot.id, bot.threadId); expect(spy.mock.calls.length).toBe(calls + 1);
 });
 it("A8: unread and coalesced usage retain the frozen answer across accesses and passes", () => {
-  const { store, bot, get } = memoryWorld(); get(); const first = get(), spy = vi.spyOn(store, "threadIdsForBot");
+  const { store, bot, get } = memoryWorld(); get();
+  // ONEINDEX (699677b5ec) issues a fresh scope vector per capability. The background eligibility answer still shares its frozen cache.
+  const cachedScopes = () => backgroundMemoryScopes(bot.id, bot.threadId, store);
+  const accessScopes = get(), first = cachedScopes(), spy = vi.spyOn(store, "threadIdsForBot");
   store.patchBot(bot.id, { unread: true }); store.addRoomTurnUsage(bot.id, { input: 3 }, "fixture-usage"); flushCoalesced();
-  expect(get()).toBe(first); expect(spy).not.toHaveBeenCalled(); expect(Object.isFrozen(first)).toBe(true);
-  inMemoryAccessPass(() => { expect(backgroundMemoryScopes(bot.id, bot.threadId, store)).toBe(first); expect(backgroundMemoryScopes(bot.id, bot.threadId, store)).toBe(first); });
+  expect(cachedScopes()).toBe(first); expect(Object.isFrozen(first)).toBe(true);
+  const freshAccessScopes = get();
+  expect(freshAccessScopes).toEqual(accessScopes);
+  expect(freshAccessScopes).not.toBe(accessScopes);
+  expect(Object.isFrozen(freshAccessScopes)).toBe(true);
+  inMemoryAccessPass(() => { expect(cachedScopes()).toBe(first); expect(cachedScopes()).toBe(first); });
+  expect(spy).not.toHaveBeenCalled();
 });
 it("A6: one eligibility miss does not rescan 1,000 room tasks per own thread", () => {
   const samples = [50, 5_000].map(count => {
@@ -214,7 +221,7 @@ it("A7.3 person: revoking a linked person's grant removes it from the next acces
   binding("fixture-person-grant", "person", principal.personId, {}, project);
   const registry = new InternalCapabilities(); registry.begin(bot.id, bot.threadId, "fixture", principal);
   const claim = registry.resolve(`Bearer ${registry.mint({ botId: bot.id, threadId: bot.threadId, generation: "fixture", depth: 0, kind: "memory", skillAuthoring: false, humanPrincipal: principal })}`)!;
-  const get = () => {prepareRecallContextSync(bot.id,bot.threadId,store);return memoryAccess(registry, claim, () => store).scopeIds;};
+  const get = () => {return memoryAccess(registry, claim, () => store).scopeIds;};
   expect(threadHumanPrincipal(bot.threadId)).toEqual(principal);
   get(); expect(get()).toContain(project);
   db.prepare("UPDATE memory_scope_bindings SET state='revoked' WHERE id='fixture-person-grant'").run();

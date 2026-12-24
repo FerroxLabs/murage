@@ -33,6 +33,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, parse, resolve } from "node:path";
 
 import { samePath } from "../shared/path-identity.mjs";
+import { FOLDER_PATH_TOO_LONG, folderStartsPrograms } from "./bot-folder.ts";
 import { DATA_DIR } from "./config.ts";
 import { cachedProtectedFolders, volumeRootReason } from "./protected-folders.ts";
 
@@ -175,6 +176,7 @@ export function refusalReason(cwd: string): string | null {
     return "the working folder does not exist";
   }
   if (!stat.isDirectory()) return "the working folder is not a folder";
+  if (!folderStartsPrograms(dir)) return FOLDER_PATH_TOO_LONG; // git runs in it, not in a shorter link to it
   // Compare canonical paths too: otherwise /tmp/home-link -> $HOME bypasses
   // the refusal while git still follows the symlink into the protected tree.
   if (samePath(dir, parse(dir).root)) return "checkpoints are not taken at the filesystem root";

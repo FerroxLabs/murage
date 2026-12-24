@@ -12,22 +12,28 @@ export interface ProjectUsageRun { request: RoomRequest; generation: string; bot
   /** Stops this run's own turn (never the next turn on the desk thread). */
   stop?: (reason?: ServerStop) => void; budgetStopped?: boolean }
 
-/** Card work: an assignment, a review, or a lead wake that works a card. It
- * has no clock (SPEC-P 5.4 as revised 2026-09-29: the 30-minute active-work
- * cap is gone). It stops on silence (the stall watchdog), the owner's Stop,
- * or its project or goal budget; room replies stop on silence or Stop. */
-export function budgetStopsRun(request: Pick<RoomRequest, "verb" | "workItemId">): boolean {
-  return request.verb === "assign" || request.verb === "review" || (request.verb === "wake" && Boolean(request.workItemId));
+/** What a budget stops: card work (an assignment, a review, or a lead wake
+ * that works a card) and every other bot-started run. Card work has no clock
+ * (SPEC-P 5.4 as revised 2026-09-29: the 30-minute active-work cap is gone).
+ * The owner's own turn is never stopped: the same turns admission step 14
+ * lets past a budget (work-admission.ts:276 through room-dispatcher.ts
+ * admissionFor), so a run the budget would refuse is the run it stops
+ * (MAIN-RULING :23911 (4)). */
+export function budgetStopsRun(request: Pick<RoomRequest, "verb" | "workItemId" | "fromKind" | "priority">): boolean {
+  if (request.verb === "assign" || request.verb === "review" || (request.verb === "wake" && Boolean(request.workItemId))) return true;
+  const roomTurn = request.verb !== "wake" && request.verb !== "routine";
+  return !(roomTurn && ((request.verb === "room_turn" && request.fromKind === "owner") || request.priority === "owner"));
 }
 
-/** A budget is used up: stop the card work running in its scope, once each.
+/** A budget is used up: stop the bot-started work running in its scope, once each.
  * A run parked on the owner's decision spends nothing and is left to finish
  * deciding; the next evaluation stops it once the decision is made. */
 export function stopRunsOverBudget(runs: Iterable<ProjectUsageRun>, groupId: string, goalId: string | null): number {
   let stopped = 0;
   for (const run of new Set(runs)) {
     if (run.settled || run.budgetStopped || !run.stop || run.request.groupId !== groupId || !budgetStopsRun(run.request)) continue;
-    if (goalId !== null && run.request.projectGoalId !== goalId) continue;
+    // a goal's budget also stops the project's bot-started work with no goal (MAIN-RULING :23911 (4))
+    if (goalId !== null && run.request.projectGoalId && run.request.projectGoalId !== goalId) continue;
     if (run.asks?.size) continue;
     run.budgetStopped = true;
     stopped += 1;

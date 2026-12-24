@@ -1,6 +1,7 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it, vi } from 'vitest';
+import { realpathSync } from 'node:fs';
 import * as archives from './no-limits-archives.ts';
 import { noLimitsProtectedWrite } from './no-limits-protected.ts';
 import { readExecutableOwnerNl as readExecutable } from './no-limits-code.ts';
@@ -9,7 +10,9 @@ import { canonicalPath } from './decision/action.ts';
 import { rows } from './testing/no-limits-archive-cases.ts';
 
 const classifier = vi.spyOn(archives, 'archiveWrites');
-const normalized = (paths: string[], cwd: string) => [...new Set(paths.map(path => canonicalPath(path, cwd)))].sort();
+// One reader names the working folder as written, the other its real folder. They differ where /etc is a link (macOS).
+const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
+const normalized = (paths: string[], cwd: string) => [...new Set(paths.map(path => canonicalPath(path, cwd).replace(/^\/etc(?=\/|$)/, etc)))].sort();
 
 describe('both production readers use one archive role classifier', () => {
   it.each(rows)('identical write classifications: %s', (command, _held, cwd = '/w') => {

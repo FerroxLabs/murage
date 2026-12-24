@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fixturePlatformEnv } from "./testing/platform-fixtures.ts";
 import { describe, expect, it } from "vitest";
-import { attachGitBash, execEnvNow } from "./engine-env.ts";
+import { attachGitBash, execEnvNow, powerShellEnvProbe } from "./engine-env.ts";
 import { envGeneration, invalidateEnvCapture } from "./env-path.ts";
 import { isExecEnv, envInfoOf, type ExecEnv } from "../shared/mount-identity.ts";
 
@@ -69,4 +69,16 @@ describe("WIN-PWSH-1018 H1: the F12 record's Git Bash", () => {
       expect(found).not.toHaveProperty("gitBash");
     }
   });
+});
+
+// The real run is in full-access-env-win-108.test.ts (Windows). A command name makes PowerShell search every module folder of the user's
+// before the card can open, so the check names none: no Verb-Noun command, no pipeline, no alias of one.
+it("the PowerShell environment check names no command that PowerShell would look for in the user's modules", () => {
+  const script = powerShellEnvProbe("a".repeat(32)), code = script.replace(/'(?:[^']|'')*'/g, "''");
+  expect(code.match(/\b[A-Za-z]+-[A-Z][A-Za-z]+\b/g) ?? []).toEqual([]);
+  expect(code).not.toContain("|");
+  expect(code, "a bare command name, such as an alias, after an equals sign").not.toMatch(/=\s*[A-Za-z]/);
+  // every statement is an assignment, a loop or test, a method call on a value, or the one local script block
+  const statements = code.split(/[;{}]/).map(part => part.trim()).filter(Boolean);
+  expect(statements.filter(part => !/^(?:[$[(+)'&]|param\(|for\(|if\(|\$i)/.test(part))).toEqual([]);
 });

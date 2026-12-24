@@ -190,7 +190,15 @@ for (const via of ["undo", "startup"]) test(`undoing a separate restore hands st
   // Refused while the selected installation is still there.
   assert.throws(() => retireUndoneInstallationSelection(userData, original, selected.dataDirectory), { code: "INSTALLATION_SELECTION_INVALID" });
   lease = acquireDataDirLease(selected.dataDirectory);
-  try { assert.equal(run(["rollback", "--data-dir", selected.dataDirectory], lease.utilityServerLeaseEnvironment()).status, "rolled-back"); }
+  try {
+    // MC63: the packaged command refuses to undo a separate installation (its Forgets would stay behind); the desktop Undo carries them first
+    // and then passes forgetsCarried, as the child below does.
+    assert.throws(() => run(["rollback", "--data-dir", selected.dataDirectory], lease.utilityServerLeaseEnvironment()), error => JSON.parse(String(error.stderr).trim()).error === "SEPARATE_RESTORE_UNDO_IN_MURAGE");
+    assert.equal(existsSync(selected.dataDirectory), true);
+    const undo = `import { rollbackInstallationRestore } from ${JSON.stringify(new URL("../server/installation-restore.ts", import.meta.url).href)};
+      process.stdout.write(JSON.stringify(rollbackInstallationRestore(${JSON.stringify(selected.dataDirectory)}, { forgetsCarried: true })));`;
+    assert.equal(JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", undo], { windowsHide: true, env: { ...env, ...lease.utilityServerLeaseEnvironment() }, timeout: 30_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).status, "rolled-back");
+  }
   finally { lease.release(); }
   assert.equal(existsSync(selected.dataDirectory), false);
   if (via === "undo") assert.equal(retireUndoneInstallationSelection(userData, original, selected.dataDirectory), true);
@@ -201,4 +209,76 @@ for (const via of ["undo", "startup"]) test(`undoing a separate restore hands st
   assert.equal(readdirSync(userData).some(name => /^installation-selection-[a-f0-9]{64}\.json$/.test(name)), false);
   // The original is untouched and opens.
   assert.equal(JSON.parse(readFileSync(path.join(original, "config.json"), "utf8")).profile.name, "Undo fixture");
+});
+
+// MC63 n1c (rv-restoreforget1-n1b-opus notes 1 and 2). A selected separate installation (hadOriginal=false), restored by the real command.
+function selectedSeparate(prefix) {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), prefix))); roots.push(root);
+  const original = path.join(root, "original"), userData = path.join(root, "desktop"), archive = path.join(root, "snapshot.zip"); mkdirSync(original); mkdirSync(userData);
+  const env = { PATH: path.dirname(process.execPath), HOME: root, USERPROFILE: root, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) };
+  const run = (args, delegated = {}) => JSON.parse(execFileSync(process.execPath, [cli, ...args], { windowsHide: true, env: { ...env, ...delegated }, timeout: 30_000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }));
+  writeFileSync(path.join(original, "config.json"), JSON.stringify({ profile: { name: "Undo fixture" }, instances: {} }));
+  writeFileSync(path.join(original, "bots.json"), "[]"); writeFileSync(path.join(original, "groups.json"), "[]");
+  const db = new DatabaseSync(path.join(original, "messages.db"));
+  db.exec("CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL,text TEXT,json TEXT NOT NULL,PRIMARY KEY(thread_id,id)); CREATE INDEX messages_thread ON messages(thread_id); CREATE TABLE thread_state(thread_id TEXT PRIMARY KEY, active_leaf_id TEXT);");
+  migrateMemorySchema(db, "active"); db.close();
+  const saved = run(["backup", "--data-dir", original, "--output", archive]);
+  const plan = allocateSeparateInstallation(planSeparateInstallation(userData, original, original));
+  const lease = acquireDataDirLease(plan.dataDirectory);
+  try { publishInstallationSelection(plan, run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", saved.sha256], lease.utilityServerLeaseEnvironment())); }
+  finally { lease.release(); }
+  assert.equal(resolveInstallationSelection(userData, original).dataDirectory, plan.dataDirectory);
+  return { root, original, userData, archive, saved, plan, env, run };
+}
+
+// Note 1: the desktop Undo (it carried the copy's Forgets, so it passes forgetsCarried) stops after the copy was moved aside and before the
+// receipt rename. The copy is gone, its journal is still the startup barrier and there is no `.rolled-back` receipt: on 65000b5993 the
+// command refused (SEPARATE_RESTORE_UNDO_IN_MURAGE) and every start failed to pick an owner (INSTALLATION_SELECTION_INVALID). Now both
+// finish it and the original opens. A fresh Undo, from the receipt, is still refused without the proof.
+for (const via of ["command", "startup"]) test(`an Undo of a separate restore stopped after the copy was moved aside can be finished (${via})`, () => {
+  const { original, userData, plan, env, run } = selectedSeparate("murage-separate-stopped-");
+  const transactionId = JSON.parse(readFileSync(path.join(path.dirname(plan.dataDirectory), "selection-record.json"), "utf8")).transactionId;
+  const journal = `${dataDirLeasePaths(plan.dataDirectory).leasePath}.restore.json`;
+  const rolledBack = path.join(path.dirname(plan.dataDirectory), `.data.restore-${transactionId}.receipt.json.rolled-back`);
+  let lease = acquireDataDirLease(plan.dataDirectory);
+  try {
+    assert.throws(() => run(["rollback", "--data-dir", plan.dataDirectory], lease.utilityServerLeaseEnvironment()), error => JSON.parse(String(error.stderr).trim()).error === "SEPARATE_RESTORE_UNDO_IN_MURAGE", "a fresh Undo from the command is refused");
+    const stopped = `import { rollbackInstallationRestore } from ${JSON.stringify(new URL("../server/installation-restore.ts", import.meta.url).href)};
+      rollbackInstallationRestore(${JSON.stringify(plan.dataDirectory)}, { forgetsCarried: true, checkpoint: phase => { if (phase === "candidate-retained") throw new Error("power lost"); } });`;
+    assert.throws(() => execFileSync(process.execPath, ["--input-type=module", "-e", stopped], { windowsHide: true, env: { ...env, ...lease.utilityServerLeaseEnvironment() }, timeout: 30_000, stdio: "pipe" }));
+  } finally { lease.release(); }
+  assert.equal(existsSync(plan.dataDirectory), false, "precondition: the copy was moved aside");
+  assert.equal(existsSync(journal), true, "precondition: its journal is still the startup barrier");
+  assert.equal(existsSync(rolledBack), false, "precondition: no .rolled-back receipt");
+  if (via === "command") {
+    lease = acquireDataDirLease(plan.dataDirectory);
+    try { assert.equal(run(["rollback", "--data-dir", plan.dataDirectory], lease.utilityServerLeaseEnvironment()).status, "rolled-back", "the command finishes the Undo"); }
+    finally { lease.release(); }
+  }
+  assert.deepEqual(resolveInstallationSelection(userData, original), { dataDirectory: dataDirLeasePaths(original).canonicalDataDir, selected: false }, "the original opens");
+  assert.equal(existsSync(rolledBack), true);
+  assert.equal(existsSync(journal), false);
+  assert.equal(readdirSync(userData).filter(name => name.endsWith(`.${plan.id}.retired`)).length, 1, "the selection is retired");
+  assert.equal(existsSync(path.join(path.dirname(plan.dataDirectory), `.data.restore-${transactionId}.retained`)), true, "the copy is kept");
+});
+
+// Note 2: a second restore in place inside the selected copy (hadOriginal=true), then Undo. The Undo undid only that inner restore, so the
+// copy is back as it was and stays the installation: "kept", not INSTALLATION_SELECTION_INVALID (65000b5993), which showed the Undo as failed.
+test("undoing a restore made inside the selected copy keeps the selection", () => {
+  const { original, userData, archive, saved, plan, run } = selectedSeparate("murage-separate-inner-");
+  const lease = acquireDataDirLease(plan.dataDirectory);
+  let inner;
+  try {
+    // The copy was approved and used, then the same backup restored into it in place.
+    run(["activate", "--data-dir", plan.dataDirectory, "--review-hash", run(["review", "--data-dir", plan.dataDirectory], lease.utilityServerLeaseEnvironment()).reviewHash], lease.utilityServerLeaseEnvironment());
+    assert.equal(run(["restore", "--data-dir", plan.dataDirectory, "--archive", archive, "--sha256", saved.sha256], lease.utilityServerLeaseEnvironment()).status, "restored-review-required");
+    inner = run(["rollback", "--data-dir", plan.dataDirectory], lease.utilityServerLeaseEnvironment());
+  } finally { lease.release(); }
+  assert.equal(inner.status, "rolled-back");
+  assert.equal(existsSync(plan.dataDirectory), true, "precondition: the copy is back");
+  assert.equal(retireUndoneInstallationSelection(userData, original, plan.dataDirectory, inner.receipt), "kept");
+  assert.equal(resolveInstallationSelection(userData, original).dataDirectory, plan.dataDirectory, "the copy still opens");
+  // Without that inner receipt the copy's presence is still refused.
+  assert.throws(() => retireUndoneInstallationSelection(userData, original, plan.dataDirectory), { code: "INSTALLATION_SELECTION_INVALID" });
+  assert.throws(() => retireUndoneInstallationSelection(userData, original, plan.dataDirectory, inner.receipt.replace(/restore-[a-f0-9-]{36}/, `restore-${randomUUID()}`)), { code: "INSTALLATION_SELECTION_INVALID" });
 });

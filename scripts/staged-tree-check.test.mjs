@@ -131,3 +131,10 @@ it("finding r2-2: a numeric suffix after * does not turn the backreference into 
   const problems = stageAndCheck(manifest, { "features/a/__snapshots__/a1.js": "", "features/b/__snapshots__/b1.js": "" }, [], { remove: ["p/features/a/__snapshots__/a1.js"] });
   expect(problems.join("\n")).toMatch(/features\/a\/__snapshots__\/a1\.js is missing/);
 });
+
+it("winpack Step 1: a type declaration the package drops is not a missing export, but a dropped .js under the same pattern is", () => {
+  const manifest = { exports: { ".": { types: "./index.d.ts", default: "./index.js" }, "./locales/*": "./locales/*" } };
+  const files = { "index.js": "", "index.d.ts": "", "locales/en.js": "", "locales/en.d.cts": "" };
+  expect(stageAndCheck(manifest, files, [], { remove: ["p/index.d.ts", "p/locales/en.d.cts"] })).toEqual([]);
+  expect(stageAndCheck(manifest, files, [], { remove: ["p/index.d.ts", "p/locales/en.d.cts", "p/locales/en.js"] }).join("\n")).toMatch(/locales\/en\.js is missing \(removed by pruning\)/);
+});

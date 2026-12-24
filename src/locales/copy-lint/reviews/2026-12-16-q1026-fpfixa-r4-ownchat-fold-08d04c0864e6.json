@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-fpfixA-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them"
+  },
+  "author": "q1026-ownchat",
+  "date": "2026-12-16",
+  "base": "e7fd53a63d5528221579e02fad0188bcf11aef24",
+  "scope": "inherited ownchat status line never reviewed",
+  "strings": {
+    "en:helpers.status.stopped": {
+      "text": "stopped",
+      "en": "stopped",
+      "verdict": "pass"
+    },
+    "de:helpers.status.stopped": {
+      "text": "gestoppt",
+      "en": "stopped",
+      "verdict": "pass"
+    },
+    "es:helpers.status.stopped": {
+      "text": "detenido",
+      "en": "stopped",
+      "verdict": "pass",
+      "note": "Masculine matches listo."
+    },
+    "fr:helpers.status.stopped": {
+      "text": "arrêté",
+      "en": "stopped",
+      "verdict": "pass",
+      "note": "Matches terminé."
+    },
+    "hi:helpers.status.stopped": {
+      "text": "रोका गया",
+      "en": "stopped",
+      "verdict": "pass"
+    },
+    "ja:helpers.status.stopped": {
+      "text": "停止",
+      "en": "stopped",
+      "verdict": "pass"
+    },
+    "pt-br:helpers.status.stopped": {
+      "text": "interrompido",
+      "en": "stopped",
+      "verdict": "pass",
+      "note": "Matches concluído."
+    },
+    "zh:helpers.status.stopped": {
+      "text": "已停止",
+      "en": "stopped",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

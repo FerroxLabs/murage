@@ -12,6 +12,7 @@ import { t } from "@/lib/i18n";
 import { engineErrorCategory, isWordedLocalFailure, type ProviderErrorInfo } from "../../shared/provider-error";
 import { serviceIdentity, type ServiceIdentity } from "../../shared/provider-service";
 import { isProviderSafetyBlock } from "../../shared/provider-safety";
+import { localizedEngineClose } from "./plain-error";
 import { plainTurnError } from "../../shared/turn-error-code";
 
 const PROVIDER_CATEGORIES = ["credits", "spend-cap", "payment", "authentication", "permission", "rate-limit", "unavailable"] as const;
@@ -61,6 +62,8 @@ export function errorPreview(tool: { name: string; setup?: boolean; errorKind?: 
   if (category) return t(`runtimeError.engineKind.${category}`);
   // an internal code reads as its plain sentence, never as the code
   const coded = plainTurnError(message);
+  const close = localizedEngineClose(tool.name, true);
+  if (close) return close;
   if (coded) return coded.split(/(?<=\.)\s/)[0];
   return "This request hit a problem.";
 }

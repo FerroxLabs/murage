@@ -100,7 +100,7 @@ const verdictFor = (event: { tool: string; summary: string; filePaths?: string[]
   autoVerdict({}, event.tool, event.summary, {
     unattended,
     automated: unattended,
-    ownWorkspace: isOwnWorkspaceBookkeeping({ dataDir, botId: BOT, threadId: THREAD, tool: event.tool, paths: event.filePaths }),
+    ownWorkspace: isOwnWorkspaceBookkeeping({ ownerTurn: true, dataDir, botId: BOT, threadId: THREAD, tool: event.tool, paths: event.filePaths }),
   });
 
 describe("a bot's own bookkeeping never reaches the owner", () => {

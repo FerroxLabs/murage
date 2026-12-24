@@ -46,7 +46,7 @@ test.beforeAll(async () => {
         else if (path === "/api/desktop-secret") json({ error: "Not found" }, 404);
         else if (path === "/api/events") { res.statusCode = 204; res.end(); }
         else if (path === "/api/bots") json({ bots: [bot], groups: [] });
-        else if (path === "/api/config") json({ surface: "remote", features: {}, flux: { configured }, composio: { configured: false }, rooms: { turnTimeoutMinutes: 5 } });
+        else if (path === "/api/config") json({ surface: "remote", profile: { subject: "audio-owner", name: "Audio fixture", email: "" }, features: {}, flux: { configured }, composio: { configured: false }, rooms: { turnTimeoutMinutes: 5 } });
         else if (path === "/api/instances") json({ instances: [{ instanceId: "fixture", driverKind: "fixture", displayName: "Fixture", snapshot: { state: "available", authenticated: true }, models: { default: "text-model", options: [{ id: "text-model", label: "Text model" }] }, capabilities: { images: true } }] });
         else if (path === "/api/routines") json({ routines: [], runs: [] });
         else if (path === "/api/webhooks") json({ webhooks: [], attempts: [] });
@@ -58,8 +58,14 @@ test.beforeAll(async () => {
 test.beforeEach(() => { configured = true; mode = "success"; calls.length = 0; unexpectedPosts.length = 0; budget = createVoiceBudget(); release = () => {}; });
 test.afterEach(() => release());
 test.afterAll(async () => { release(); await server?.close(); safeWipeSync(cache); });
-async function open(page: Page, skin = "dark") { await page.goto(origin + "/__audio?skin=" + skin); await expect(page.locator("output")).toHaveText("fixture/text-model"); }
-async function pick(page: Page) { await page.locator('input[type="file"]').setInputFiles({ name: "voice.wav", mimeType: "audio/wav", buffer: audio }); }
+async function open(page: Page, skin = "dark") {
+  await page.goto(origin + "/__audio?skin=" + skin);
+  await expect(page.locator("output")).toHaveText("fixture/text-model");
+  await expect(page.getByRole("textbox")).toBeEditable();
+}
+async function pick(page: Page, file = { name: "voice.wav", mimeType: "audio/wav", buffer: audio }) {
+  await page.locator('input[type="file"]:not([accept])').setInputFiles(file);
+}
 const transcribe = (page: Page) => page.getByRole("button", { name: "Transcribe with Flux (uses credits)", exact: true });
 
 test("pick asks before real route upload, pins the alias, edits transcript and preserves the chosen engine/draft", async ({ page }, info) => {
@@ -81,18 +87,19 @@ test("drop queues locally and cancellation never retries or adds an attachment",
   await transcribe(page).evaluate(button => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
   await expect.poll(() => calls.length).toBe(1); await page.getByRole("button", { name: "Cancel transcription" }).click();
   await expect(page.getByRole("alert")).toContainText("Cancelled locally"); await expect(transcribe(page)).toBeEnabled();
+  await expect(page.getByRole("button", { name: /^Remove (file|pasted text)$/ })).toHaveCount(0);
   expect(calls).toHaveLength(1); expect(unexpectedPosts).toEqual([]); release();
 });
 test("missing key and plan refusal remain actionable without retries", async ({ page }) => {
   configured = false; await open(page); await pick(page); await expect(transcribe(page)).toBeDisabled();
   await expect(page.getByRole("button", { name: "Open engine settings" })).toBeVisible(); expect(calls).toHaveLength(0);
-  configured = true; mode = "error"; await page.reload(); await pick(page); await transcribe(page).click();
+  configured = true; mode = "error"; await open(page); await pick(page); await transcribe(page).click();
   await expect(page.getByRole("alert")).toContainText("not included in your Flux Router plan"); expect(calls).toHaveLength(1); await expect(page.getByRole("textbox", { name: "Review transcript" })).toHaveCount(0);
 });
 test("oversized or unsupported audio is refused before upload", async ({ page }) => {
-  await open(page); await page.locator('input[type="file"]').setInputFiles({ name: "large.wav", mimeType: "audio/wav", buffer: Buffer.alloc(4 * 1024 * 1024 + 1) });
+  await open(page); await pick(page, { name: "large.wav", mimeType: "audio/wav", buffer: Buffer.alloc(4 * 1024 * 1024 + 1) });
   await expect(page.getByText(/Audio transcription accepts files up to 4 MiB/)).toBeVisible(); expect(calls).toHaveLength(0);
-  await page.locator('input[type="file"]').setInputFiles({ name: "unsupported.aac", mimeType: "audio/aac", buffer: audio });
+  await pick(page, { name: "unsupported.aac", mimeType: "audio/aac", buffer: audio });
   await expect(page.getByText(/Audio transcription accepts Ogg/)).toBeVisible(); await expect(transcribe(page)).toHaveCount(0); expect(unexpectedPosts).toEqual([]);
 });
 test("mobile light consent remains readable before any paid request", async ({ page }, info) => {

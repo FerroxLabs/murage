@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import type { VerificationServer } from "../scripts/control-murage.ts";
+import { launchMemoryVerificationServer, waitForMemoryFixtureWindow } from "./testing/memory-verification-fixture.ts";
 
 // q1023-leftout W-PACE (MAIN-RULING 2026-11-26T23:34:31Z; owner of both sides: q1023-leftout, rulings: MAIN).
 // Banner run 12d08fbe19, turns t2/t3: the owner's turn was refused once at its send, and its rebuild then asked for its own built recall
@@ -23,14 +24,18 @@ const api = async (method: string, path: string, body?: unknown) => {
 const rows = () => existsSync(dump) ? readFileSync(dump, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
 describe.skipIf(process.platform === "win32")("an owner turn's rebuild never waits on a recall view's build pace (q1023-leftout)", () => {
   beforeAll(async () => {
-    fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    fixture = await launchMemoryVerificationServer(process.env, undefined, {
+      env: { MURAGE_MEMORY_MODEL_DIR: resolve(process.env.MURAGE_MEMORY_MODEL_DIR ?? ".planning/memory-evidence/model") },
+      instrumentationSource: `
       const fs=await import('node:fs'); const path=await import('node:path');
       const {BUILT_IN_DRIVERS}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/drivers/builtIn.ts")).href)});
       const {makeLateTerminalDriver}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/testing/fake-late-terminal-driver.ts")).href)});
       BUILT_IN_DRIVERS.push(makeLateTerminalDriver({ fencedDefaults: true }));
-      // The store of the banner run in one line: the view build pace has no room, so a queued view build publishes nothing.
-      const views=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/memory/recall-view.ts")).href)});
-      views.setRecallBuildPaceForTest(-1e15);
+      const {MemoryWorkerController}=await import(${JSON.stringify(pathToFileURL(join(process.cwd(), "server/memory/worker-controller.ts")).href)});
+      const status=MemoryWorkerController.prototype.status;
+      MemoryWorkerController.prototype.status=function(){return {...status.call(this),modelWarm:this.modelWarm};};
+      // The banner run's store had no view build pace left. bd84cb51eb (1.0.25 del-recallview) deleted the per-thread view build and its
+      // pace hook (setRecallBuildPaceForTest), so no built view can be published at all here either: the same state, nothing to close.
       const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       cfg.instances.twofence={driver:'fakeLateTerminal',environment:{FAKE_LATE_TWO_FENCES:'1',FAKE_LATE_SESSION_GATE:path.join(process.env.MURAGE_DATA_DIR,'leftout-gate'),FAKE_LATE_DUMP:path.join(process.env.MURAGE_DATA_DIR,'leftout-dump')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
@@ -42,6 +47,12 @@ describe.skipIf(process.platform === "win32")("an owner turn's rebuild never wai
   afterAll(async () => { await fixture?.close(); });
   it("W-PACE direct owner turn: refused once at its send, rebuilt with its recall while no view can be built; never the last resort", async () => {
     for (const file of [gate, `${gate}.waiting`, dump]) rmSync(file, { force: true });
+    await waitForMemoryFixtureWindow();
+    await api("POST", "/api/memory/action", { action: "configure", mode: "active" });
+    await expect.poll(async () => {
+      const { model, runtime } = await api("GET", "/api/memory/status");
+      return model?.state === "ready" && runtime?.modelWarm === true;
+    }, { timeout: 15_000 }).toBe(true);
     const bot = (await api("POST", "/api/bots", { name: "Pace closed", modelSelection: { instanceId: "twofence", model: "late-1" } })).bot;
     await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", browser: false, composio: false });
     const threadId = bot.threadId;
@@ -62,7 +73,7 @@ describe.skipIf(process.platform === "win32")("an owner turn's rebuild never wai
     const dispatched = served.flatMap(line => /turn dispatch recall=(\S+)/.exec(line)?.[1] ?? []);
     const messages = (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).messages as any[];
     const notes = messages.map(message => String(message.tool?.name ?? "")).filter(name => name === MESSAGE_ONLY_NOTE);
-    // THE WITNESS: the rebuilt owner turn went out with its recall, never from the message alone
+    // The owner turn still went out with its recall after the between-fences revoke.
     expect({ dispatched, notes, viewWait: served.filter(line => line.includes("recall view not ready")).length })
       .toEqual({ dispatched: ["full"], notes: [], viewWait: 0 });
     expect(messages.filter(message => String(message.text ?? message.content ?? "").includes("Hello from late"))).toHaveLength(1);
