@@ -200,7 +200,7 @@ describe("the card's first paint", () => {
       { kind: "text" as const, filename: "notes.md" }, { kind: "text" as const, filename: "data.json" },
       { kind: "other" as const, filename: "narration.wav" }, { kind: "other" as const, filename: "demo.mp4" },
     ]) {
-      const markup = render(createElement(InlineArtifactCard, { artifact: artifact(overrides), busy: false, onDownload: () => {}, onOpenHere: () => {} }));
+      const markup = render(createElement(InlineArtifactCard, { artifact: artifact(overrides), start: "full", busy: false, onDownload: () => {}, onOpenHere: () => {} }));
       expect(markup, overrides.filename).toContain('data-artifact-inline="loading"');
       expect(markup, overrides.filename).toContain("Loading preview…");
       expect(markup, overrides.filename).not.toContain(">Preview</button>");
@@ -208,24 +208,24 @@ describe("the card's first paint", () => {
     }
   });
 
-  it("a chat card for a format with no inline preview keeps today's buttons and note", () => {
-    const pdf = render(createElement(InlineArtifactCard, { artifact: artifact({ kind: "other", filename: "deck.pdf" }), busy: false, onDownload: () => {}, onOpenHere: () => {} }));
+  it("a chat card for a format with no inline preview still offers Open and Download", () => {
+    const pdf = render(createElement(InlineArtifactCard, { artifact: artifact({ kind: "other", filename: "deck.pdf" }), start: "summary", busy: false, onDownload: () => {}, onOpenHere: () => {} }));
     expect(pdf).not.toContain("data-artifact-inline=");
     expect(pdf).not.toContain(">Preview</button>");
-    expect(pdf).toContain("Preview is unavailable for this format. Download to review it.");
+    expect(pdf).toContain(">Open</button>");
     expect(pdf).toContain(">Download</button>");
-    // a saved copy that is gone: the disabled Preview of today, no loading
-    const gone = render(createElement(InlineArtifactCard, { artifact: artifact({ kind: "image", filename: "chart.png", savedState: "missing" }), busy: false, onDownload: () => {}, onOpenHere: () => {} }));
+    // A missing copy keeps its disabled Open and Download actions and its warning.
+    const gone = render(createElement(InlineArtifactCard, { artifact: artifact({ kind: "image", filename: "chart.png", savedState: "missing" }), start: "full", busy: false, onDownload: () => {}, onOpenHere: () => {} }));
     expect(gone).not.toContain("Loading preview…");
-    expect(gone).toContain('disabled="">Preview</button>');
+    expect(gone).toContain('disabled="">Open</button>');
+    expect(gone).toMatch(/disabled="">.*Download<\/button>/);
     expect(gone).toContain("Saved copy is unavailable.");
   });
 });
 
 describe("wiring the browser proof depends on", () => {
-  it("the chat card opens Files only as the fallback for a preview that could not be shown", () => {
-    expect(cards).toContain('const previewFallback = inline.status === "failed" && (kind === "image" || kind === "html" || kind === "markdown" || kind === "code");');
-    expect(cards).toContain('onPreview={previewFallback || (kind === "none" && artifact.kind !== "other") ? () => openFiles({ artifactId: artifact.id, botId: artifact.botId }) : undefined}');
+  it("the chat card opens the exact saved version when the working file is not current", () => {
+    expect(cards).toContain('onPreview={() => openFiles({ artifactId: artifact.id, botId: artifact.botId })}');
     expect(cards.match(/openFiles\(/g)).toHaveLength(1);
   });
 

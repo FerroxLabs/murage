@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // MEMW r3.2.8 H.1 / H.2, controller side (worker-controller.ts). Rows: H1, H2, H2b, H3, H4, H4b, H4c, H5, H5b, H6, G1, G4, G6, G7, G7b, G-stop.
 // The helper is scripted (a fork mock speaking the helper's messages), so every row runs on the real controller with a fake clock.
-// Each row also runs at `startHoldMs: 0` where the design names a control. The probe (index-quarantine.ts probeIndexFile, WP2a) is
+// MAIN :25558, 918340aea0 and b15fd9d34f retired grant holds and the minute ceiling. Valid charges are acknowledged once per identity.
+// The live reset start and failure ladder stay. The probe (index-quarantine.ts probeIndexFile, WP2a) is
 // mocked here to a chosen answer; its own rows belong to WP2a.
 import { EventEmitter } from "node:events";
 import { fork } from "node:child_process";
@@ -14,7 +15,7 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 import { captureSource } from "./capture.ts";
 import { setMemoryMode } from "./repository.ts";
 import { OVERRUN_K_UNKNOWN } from "./memw-steps.ts";
-import { CHARGE_START_HOLD_MS, OPEN_RESERVE_MIN_AGE_MS, OPEN_START_RESERVE, MemoryWorkerController, requestIndexOpenReset } from "./worker-controller.ts";
+import { CHARGE_START_HOLD_MS, OPEN_RESERVE_MIN_AGE_MS, MemoryWorkerController, requestIndexOpenReset } from "./worker-controller.ts";
 
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(), fork: vi.fn() }));
 const probe = vi.hoisted(() => ({ result: "damaged", calls: 0 }));
@@ -24,25 +25,40 @@ vi.mock("./index-quarantine.ts", async importOriginal => ({
 }));
 
 const MiB = 1_048_576;
-type Internals = { child: unknown; ready: boolean; onWorkerMessage(child: unknown, message: unknown): void; workerBytes: number; initFailures: number; openExitStreak: number };
+type Internals = { workerBytes: number; initFailures: number; openExitStreak: number };
 const CLOCK = { toFake: ["Date", "performance", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate"] as Array<"Date" | "performance" | "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval" | "setImmediate" | "clearImmediate"> };
 const HOLDS = [{ name: "real hold", hold: CHARGE_START_HOLD_MS }, { name: "hold 0 (control)", hold: 0 }];
 
-// ---- charge-rule rig: a controller whose current helper is a stub ----
-function rig(startHoldMs?: number) {
-  const sent: Array<Record<string, unknown>> = [];
-  const controller = new MemoryWorkerController(startHoldMs === undefined ? {} : { startHoldMs });
+// Send the charge over the child endpoint registered at controller startup.
+async function rig(startHoldMs?: number) {
+  setMemoryMode("active");
+  boot(helper => helper.say({ type: "initialised" }), undefined, startHoldMs);
+  const started = controller, state = internals(), spawned = helpers;
   const created = performance.now();
-  const internals = controller as unknown as Internals;
-  const stub = () => ({ kill() {}, on() {}, send: (message: Record<string, unknown>) => { sent.push(message); return true; } });
-  internals.child = stub();
+  started.start();
+  started.warmForIntent();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(spawned).toHaveLength(1);
   let attempt = 0;
-  const charge = (bytes: number, opening: boolean | undefined, child: unknown = internals.child, run = "r1") => {
-    internals.onWorkerMessage(child, { type: "charge", fileId: "f1", attempt: ++attempt, bytes, helperRunId: run, ...opening === undefined ? {} : { opening } });
-    return sent.at(-1)!.granted === true;
+  let helper = spawned[0]!;
+  const charge = (bytes: number, opening: boolean | undefined, chargeAttempt = ++attempt) => {
+    const identity = { fileId: "f1", attempt: chargeAttempt, helperRunId: `run-${helper.index}` };
+    const previous = helper.send.mock.calls.length;
+    helper.say({ type: "charge", ...identity, bytes, ...opening === undefined ? {} : { opening } });
+    const ack = helper.send.mock.calls.slice(previous).map(([message]) => message).find(message => message.type === "charge-ack");
+    expect(ack).toEqual({ type: "charge-ack", ...identity, granted: expect.any(Boolean) });
+    return ack?.granted;
   };
-  const age = () => performance.now() - created;
-  return { controller, internals, stub, charge, age, sent };
+  const restart = async () => {
+    // The helper exited; the same controller spawns its replacement on the next owner intent.
+    helper.exit(0);
+    await vi.advanceTimersByTimeAsync(30_001);
+    started.warmForIntent();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spawned.length).toBe(helper.index + 2);
+    helper = spawned.at(-1)!;
+  };
+  return { controller: started, internals: state, charge, restart, age: () => performance.now() - created };
 }
 
 beforeEach(() => {
@@ -52,106 +68,94 @@ beforeEach(() => {
 });
 afterEach(async () => { vi.useRealTimers(); closeDatabase(); vi.mocked(fork).mockReset(); });
 
-describe("reserve rule (H.1 1, H.2 4)", () => {
-  it("H2: opening charges in the hold: 1 MiB + 1 B refused, 1 MiB at 10 s granted, a second helper's 1 B refused, a 0 B grant debits 0", () => {
-    const r = rig();
+describe("charge rule (H.1 1, H.2 4)", () => {
+  it("H2: a valid opening charge is granted across the former reserve, including a new helper and zero bytes", async () => {
+    const r = await rig();
     vi.advanceTimersByTime(OPEN_RESERVE_MIN_AGE_MS);
-    expect(r.charge(MiB + 1, true)).toBe(false);
+    expect(r.charge(MiB + 1, true)).toBe(true);
     expect(r.charge(MiB, true)).toBe(true);
-    expect(r.internals.workerBytes).toBe(MiB);
-    const second = r.stub(); r.internals.child = second;
-    expect(r.charge(1, true, second, "r2")).toBe(false);
-    expect(r.charge(0, true, second, "r2")).toBe(true);
-    expect(r.internals.workerBytes).toBe(MiB);
-    expect(OPEN_START_RESERVE).toBe(MiB);
-    void r.controller.stop().catch(() => {});
+    expect(r.internals.workerBytes).toBe(2 * MiB + 1);
+    await r.restart();
+    expect(r.charge(1, true)).toBe(true);
+    expect(r.charge(0, true)).toBe(true);
+    expect(r.internals.workerBytes).toBe(2 * MiB + 2);
+    await r.controller.stop();
   });
-  it("H2b: 1 MiB at 5 s is refused (no grant before the controller is 10 s old), 0 B is granted at once", () => {
-    const r = rig();
+  it("H2b: valid zero and nonzero opening charges are granted inside the first 10 seconds", async () => {
+    const r = await rig();
     expect(r.charge(0, true)).toBe(true);
     vi.advanceTimersByTime(5000);
-    expect(r.charge(MiB, true)).toBe(false);
-    expect(r.internals.workerBytes).toBe(0);
-    void r.controller.stop().catch(() => {});
+    expect(r.charge(MiB, true)).toBe(true);
+    expect(r.internals.workerBytes).toBe(MiB);
+    await r.controller.stop();
   });
-  it("H3: a charge that is not an opening one (a write's check) is refused for the whole hold and granted from 60 s; a restart gets its own reserve", () => {
-    const r = rig();
+  it("H3: valid ordinary charges are granted before and after the retired hold, and a fresh controller starts its own tally", async () => {
+    const r = await rig();
     vi.advanceTimersByTime(15_000);
-    expect(r.charge(4096, false)).toBe(false);
-    expect(r.charge(4096, undefined)).toBe(false);
+    expect(r.charge(4096, false)).toBe(true);
+    expect(r.charge(4096, undefined)).toBe(true);
     vi.advanceTimersByTime(CHARGE_START_HOLD_MS - 15_000 - 1);
-    expect(r.charge(4096, false)).toBe(false);
+    expect(r.charge(4096, false)).toBe(true);
     vi.advanceTimersByTime(1);
     expect(r.charge(4096, false)).toBe(true);
-    // kill both, restart: a new controller instance, its own hold, at most 1 MiB of reserve
-    const next = rig();
-    vi.advanceTimersByTime(OPEN_RESERVE_MIN_AGE_MS);
+    expect(r.internals.workerBytes).toBe(4 * 4096);
+    await r.controller.stop();
+    const next = await rig();
+    expect(next.internals.workerBytes).toBe(0);
     expect(next.charge(MiB, true)).toBe(true);
-    expect(next.charge(1, true)).toBe(false);
-    void r.controller.stop().catch(() => {}); void next.controller.stop().catch(() => {});
+    expect(next.charge(1, true)).toBe(true);
+    expect(next.internals.workerBytes).toBe(MiB + 1);
+    await next.controller.stop();
   });
-  it("H5b: a helper that is already ready (a non-R start sends `initialised` with its open pending) gets its 512 KiB opening charge at 10 s", () => {
-    const r = rig();
-    r.internals.ready = true;
+  it("H5b: a helper that is already ready still gets its 512 KiB opening charge", async () => {
+    const r = await rig();
     vi.advanceTimersByTime(OPEN_RESERVE_MIN_AGE_MS);
     expect(r.charge(512 * 1024, true)).toBe(true);
-    void r.controller.stop().catch(() => {});
+    await r.controller.stop();
   });
-  it.each(HOLDS)("H2/H3 invariants over the hold interval ($name): sum granted <= 1 MiB, no nonzero grant before 10 s, no grant without `opening`", ({ hold }) => {
-    const r = rig(hold);
-    const log: Array<{ age: number; bytes: number; opening: boolean; granted: boolean; child: number }> = [];
-    let child: unknown = r.internals.child, who = 0;
-    const go = (at: number, bytes: number, opening: boolean) => {
+  it.each(HOLDS)("H2/H3 valid charges never wait for the old age or opening flag ($name)", async ({ hold }) => {
+    const r = await rig(hold);
+    const checks = [[0, 0, true], [1000, 4096, false], [5000, MiB, true], [10_000, MiB + 1, true], [10_000, MiB, true],
+      [12_000, 1, true], [15_000, 4096, false], [59_900, 4096, false], [60_100, 4096, false]] as const;
+    for (const [at, bytes, opening] of checks) {
       vi.advanceTimersByTime(Math.max(0, at - r.age()));
-      const age = r.age();
-      log.push({ age, bytes, opening, granted: r.charge(bytes, opening, child, `r${who}`), child: who });
-    };
-    go(0, 0, true); go(1000, 4096, false); go(5000, MiB, true); go(10_000, MiB + 1, true); go(10_000, MiB, true);
-    child = r.stub(); r.internals.child = child; who = 1;
-    go(12_000, 1, true); go(15_000, 4096, false); go(59_900, 4096, false); go(60_100, 4096, false);
-    const inHold = log.filter(entry => entry.age < hold);
-    expect(inHold.filter(entry => entry.granted).reduce((sum, entry) => sum + entry.bytes, 0)).toBeLessThanOrEqual(MiB);
-    expect(inHold.filter(entry => entry.granted && entry.bytes > 0 && entry.age < OPEN_RESERVE_MIN_AGE_MS)).toEqual([]);
-    expect(inHold.filter(entry => entry.granted && !entry.opening)).toEqual([]);
-    void r.controller.stop().catch(() => {});
+      expect(r.charge(bytes, opening)).toBe(true);
+    }
+    expect(r.internals.workerBytes).toBe(checks.reduce((sum, [, bytes]) => sum + bytes, 0));
+    await r.controller.stop();
   });
 });
 
-// ---- crash-loop bound (H.1 2, H4/H4b/H4c): controllers one after another; each lives `interval`, its helper charges at the last moment ----
-function loop(hold: number, intervalMs: number, perStart: number, bytes: number, horizonMs = 300_000) {
+// Each valid charge is accounted for once even when rapid restarts crossed the retired rate window.
+async function loop(hold: number, intervalMs: number, perStart: number, bytes: number) {
   const grants: Array<{ at: number; bytes: number }> = [];
-  for (let elapsed = 0; elapsed < horizonMs; elapsed += intervalMs) {
-    const r = rig(hold);
-    vi.advanceTimersByTime(intervalMs - 1);
-    for (let k = 0; k < perStart; k++) {
-      const age = r.age();
-      if (r.charge(bytes, true) && age < hold) grants.push({ at: performance.now(), bytes });
+  for (let elapsed = 0; elapsed < 300_000; elapsed += intervalMs) {
+    const r = await rig(hold);
+    vi.advanceTimersByTime(intervalMs - 2);
+    for (let attempt = 1; attempt <= perStart; attempt++) {
+      expect(r.charge(bytes, true, attempt)).toBe(true);
+      expect(r.charge(bytes, true, attempt)).toBe(true);
+      grants.push({ at: performance.now(), bytes });
     }
+    expect(r.internals.workerBytes).toBe(bytes * perStart);
     vi.advanceTimersByTime(1);
-    void r.controller.stop().catch(() => {});
+    await r.controller.stop();
   }
   let max = 0;
   for (const grant of grants) max = Math.max(max, grants.filter(other => other.at <= grant.at && other.at > grant.at - 60_000).reduce((sum, other) => sum + other.bytes, 0));
   return max;
 }
-describe.each(HOLDS)("crash-loop bound ($name)", ({ hold }) => {
-  it("H4: a crash loop at or under 10 s with a log near C each start grants no reserve byte; any loop stays <= 7 MiB per 60 s", () => {
-    let worst = 0;
+describe.each(HOLDS)("rapid restart charging ($name)", ({ hold }) => {
+  it("H4: an opening charge near C is counted on every restart, even under the old 10 s hold", async () => {
     for (const interval of [5000, 9900, 10_000, 10_100, 12_000, 20_000]) {
-      const max = loop(hold, interval, 1, 28 * MiB);
-      if (interval <= 10_000) expect(max).toBe(0);
-      worst = Math.max(worst, max);
+      expect(await loop(hold, interval, 1, 28 * MiB)).toBe(Math.ceil(60_000 / interval) * 28 * MiB);
     }
-    console.info(`H4 reserve bytes per 60 s window, worst over loops: ${worst} (line ${7 * MiB}, T11 ${50 * MiB})`);
-    expect(worst).toBeLessThanOrEqual(7 * MiB);
   });
-  it("H4c: a 1 s loop with 1 MiB opening charges: reserve bytes per window <= 7 MiB", () => {
-    expect(loop(hold, 1000, 1, MiB)).toBeLessThanOrEqual(7 * MiB);
+  it("H4c: a 1 s restart loop acknowledges and counts each 1 MiB charge", async () => {
+    expect(await loop(hold, 1000, 1, MiB)).toBe(60 * MiB);
   });
-  it("H4b: a 12 s loop, three 1 MiB opening charges each start: the window holds at most 5 MiB (< 50 MiB)", () => {
-    const max = loop(hold, 12_000, 3, MiB);
-    expect(max).toBeLessThanOrEqual(5 * MiB);
-    expect(max).toBeLessThan(50 * MiB);
+  it("H4b: a 12 s restart loop acknowledges and counts all three distinct charges", async () => {
+    expect(await loop(hold, 12_000, 3, MiB)).toBe(15 * MiB);
   });
 });
 
@@ -190,7 +194,7 @@ const finishR = (helper: Helper, init: Init) => { helper.say({ type: "index-open
 const openExit = (helper: Helper) => { helper.say({ type: "index-opening" }); helper.exit(1); };
 
 describe.each(HOLDS)("launch and R start ($name)", ({ hold }) => {
-  it("H1: a clean launch: `initialised` at once, the open's opening charge granted at 10 s (at once at hold 0), 0 failed starts", async () => {
+  it("H1: a clean active launch acknowledges its opening charge at once with no failed start", async () => {
     let refused = 0;
     boot((helper, init) => {
       helper.say({ type: "index-opening" }); helper.say({ type: "initialised" });
@@ -198,12 +202,12 @@ describe.each(HOLDS)("launch and R start ($name)", ({ hold }) => {
       helper.poll = setInterval(() => helper.say({ type: "charge", fileId: "f1", attempt: ++attempt, bytes: 512 * 1024, helperRunId: `h${helper.index}`, opening: true }), 50);
       void init;
     }, (helper, granted) => { if (granted) { if (helper.poll) clearInterval(helper.poll); helper.poll = null; helper.grantedAt = performance.now() - created; } else refused++; }, hold);
-    owedJob(); controller.start();
+    setMemoryMode("active"); controller.start(); controller.warmForIntent();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(helpers.length).toBeGreaterThanOrEqual(1);
     expect(helpers[0]!.grantedAt).not.toBeNull();
-    if (hold === 0) { expect(helpers[0]!.grantedAt!).toBeLessThan(2000); expect(refused).toBe(0); }
-    else { expect(helpers[0]!.grantedAt!).toBeGreaterThanOrEqual(OPEN_RESERVE_MIN_AGE_MS); expect(helpers[0]!.grantedAt!).toBeLessThan(OPEN_RESERVE_MIN_AGE_MS + 1000); }
+    expect(helpers[0]!.grantedAt!).toBeLessThan(2000);
+    expect(refused).toBe(0);
     expect(internals().initFailures).toBe(0);
     expect(controller.error).toBeNull();
     await controller.stop();
@@ -219,23 +223,19 @@ describe.each(HOLDS)("launch and R start ($name)", ({ hold }) => {
     expect(internals().initFailures).toBe(0);
     await controller.stop();
   });
-  it("H5: an R start whose open needs 4 MiB (> the reserve): refused, failed, respawned at controller start + 60 s with no doubling, status names the reason", async () => {
+  it("H5: an R start completes after its valid 4 MiB charge, without the retired reserve refusal or respawn", async () => {
     requestIndexOpenReset();
+    let reset: Init;
     boot((helper, init) => {
-      if (helper.index > 0) { finishR(helper, init); return; }
+      reset = init;
       helper.say({ type: "index-opening" });
       helper.say({ type: "charge", fileId: "f1", attempt: 1, bytes: 4 * MiB, helperRunId: "h0", opening: true });
-      helper.say({ type: "initialised", resetDone: undefined });
-    }, () => {}, hold);
+    }, (helper, granted) => { if (granted) finishR(helper, reset); }, hold);
     controller.start();
     await vi.advanceTimersByTimeAsync(CHARGE_START_HOLD_MS + 3000);
-    if (hold === 0) { expect(starts[0]!).toBeLessThan(1000); return; }
-    expect(helpers).toHaveLength(2);
-    expect(starts[0]!).toBeGreaterThanOrEqual(OPEN_RESERVE_MIN_AGE_MS);
-    expect(starts[1]!).toBeGreaterThanOrEqual(CHARGE_START_HOLD_MS);
-    expect(starts[1]!).toBeLessThan(CHARGE_START_HOLD_MS + 2000);
-    expect(internals().initFailures).toBe(0);
     expect(overrun().map(row => row.state)).toEqual(["complete"]);
+    expect(helpers).toHaveLength(1);
+    expect(internals().initFailures).toBe(0);
     await controller.stop();
   });
 });

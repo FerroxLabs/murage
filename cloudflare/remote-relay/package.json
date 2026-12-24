@@ -1,0 +1,13 @@
+{
+  "name": "murage-remote-relay",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:workerd": "node --test test/workerd.integration.js"
+  },
+  "devDependencies": {
+    "@cloudflare/workerd-linux-64": "1.20251118.0"
+  }
+}

@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { PushStore, initializeMobilePush, type PushEventRow } from "./mobile-push-store.ts";
-import { GONE_AFTER_MS, MAX_BACKOFF_MS, PushOutbox, type OutboxWorld, type PushSender, type SendResult } from "./mobile-push-outbox.ts";
+import { doneDropGate, GONE_AFTER_MS, MAX_BACKOFF_MS, PushOutbox, type OutboxWorld, type PushSender, type SendResult } from "./mobile-push-outbox.ts";
 import { collapseKey } from "./mobile-push-keys.ts";
 import { parseRelayEvent } from "../shared/mobile-push.ts";
 import { PUSH_TOKEN_TTL_MS } from "../companion/src/devices.ts";
@@ -532,4 +532,16 @@ describe("PushOutbox ask turn done (S39)", () => {
     t.outbox.enqueue({ ...done, askDeviceId: "d1" });
     expect(t.store.due(t.now(), 10)[0]!.phoneUsed).toBe(true);
   });
+});
+
+describe("doneDropGate (q1026-askpush): the gate a done that queued nothing names, in enqueue's order", () => {
+  const keyedDevices = ["d1", "d2"];
+  it.each([
+    ["present, no asking device", { present: true, visible: true, keyedDevices }, "present"],
+    ["present beats visible", { present: true, visible: false, keyedDevices }, "present"],
+    ["away, thread not visible to the phone", { present: false, visible: false, keyedDevices }, "visible"],
+    ["present, asking device has no keyed binding", { present: true, visible: true, askDeviceId: "d-gone", keyedDevices }, "askOnly-mismatch"],
+    ["away, no keyed binding at all", { present: false, visible: true, keyedDevices: [] }, "no-binding"],
+    ["present with an asking device and no keyed binding at all", { present: true, visible: true, askDeviceId: "d1", keyedDevices: [] }, "no-binding"],
+  ] as const)("%s", (_name, facts, gate) => { expect(doneDropGate(facts)).toBe(gate); });
 });

@@ -5,7 +5,7 @@
 import { useState } from "react";
 
 import { BrowserSignInDialog, runOfferSignIn, type BrowserSignInTarget } from "@/components/cloud/BotSignInOffer";
-import { BROWSER_SIGNIN_ENGINES, canSignInHere } from "@/lib/cloud-signin-status";
+import { BROWSER_SIGNIN_ENGINES, canSignInHere, LAUNCH_HIDDEN_ENGINES } from "@/lib/cloud-signin-status";
 import { onCloudHomePage } from "@/lib/owner-code";
 
 export type SignInAgainEnv = { homePage: boolean; bridge: boolean };
@@ -16,6 +16,7 @@ export const signInAgainEnv = (): SignInAgainEnv => ({ homePage: onCloudHomePage
 /** The Murage app on a computer offers the sign-in (Connect panel) for these engines, so a browser with no route of its own points there. */
 export function signInAgainPlan(engine: string, env: SignInAgainEnv): SignInAgainPlan {
   // The Cloud window can hand the sign-in to the local window only for the engines that window signs in.
+  if ((env.homePage || env.bridge) && LAUNCH_HIDDEN_ENGINES.includes(engine)) return "none";
   if (env.bridge) return canSignInHere(engine) ? "button" : "none";
   if (!env.homePage) return "button";
   if (BROWSER_SIGNIN_ENGINES.includes(engine)) return "button";

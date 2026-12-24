@@ -16,8 +16,7 @@ export function BrowserRecoveryAction({botId,code}:{botId:string;code:string}){
     const act=async(action:string)=>api(base,{method:'POST',body:JSON.stringify({action,...browserOwnerFields(status),generation:status.generation,control:status.control})});
     if(code==='builtin_page_locked'&&!status.held)status=await act('take');
     await act(code==='builtin_page_locked'?'reopen':'restart');
-   }else if(code==='chrome_closed'||code==='host_offline'||code==='allow_not_given')await api(`/api/bots/${encodeURIComponent(botId)}/browser-choice/open-chrome`,{method:'POST',body:'{}'});
-   else if(code==='debugging_off')await navigator.clipboard.writeText('chrome://inspect/#remote-debugging');
+   }else if(code==='chrome_closed'||code==='host_offline'||code==='allow_not_given'||code==='debugging_off')await api(`/api/bots/${encodeURIComponent(botId)}/browser-choice/open-chrome`,{method:'POST',body:'{}'});
    else{writeComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}
   }catch(error){setError(error instanceof Error?error.message:String(error));}finally{setPending(false);}
  };

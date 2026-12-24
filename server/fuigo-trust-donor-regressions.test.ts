@@ -12,6 +12,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { FolderTrustStore } from './folder-trust.ts';
+import { folderTrustNoLimitsOwner, folderTrustOwner } from './decision/trust-origin.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 
 const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
@@ -50,7 +51,7 @@ it.each([10, 10_000, 100_000])('T-TRUST-F09-%i: turn assembly does not enumerate
 
 it.each(['ineligible', 'owner-direct', 'owner-routine-manual', 'owner-routine-scheduled'] as const)('T-TRUST-F02-producer-%s: the adapter consumes only the authenticated origin and revokes on account changes', kind => {
   let account = 'fixture-account';
-  const context = { createHash, cfg: {}, instanceConfigs: () => ({ fixture: { account } }),
+  const context = { createHash, folderTrustNoLimitsOwner, folderTrustOwner, cfg: {}, instanceConfigs: () => ({ fixture: { account } }),
     trustOriginNow: () => ({ kind, noLimits: kind !== 'ineligible', authorityGeneration: 'fixture-generation', level: 'unlimited' }),
     store: { bot: () => ({ cwd: '/fixture/workspace', modelSelection: { instanceId: 'fixture' } }), taskByThread: () => undefined },
     folderTrust: { snapshot: () => ({ revision: 'fixture-revision' }) } };

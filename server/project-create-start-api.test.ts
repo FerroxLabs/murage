@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 //
-// Lane N round 6, task C: New project's "Start now". Create also starts the
-// goal through the goal route's own Start (transition and lead wake together),
-// once per clientId; a refused Start keeps the draft and says why.
+// A stale Create leaves a draft. The explicit goal action still transitions and
+// wakes the lead together, and retrying Create never queues another wake.
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -31,30 +30,41 @@ afterAll(async () => { await fixture?.close(); });
 
 const goalBody = (clientId: string, extra: Record<string, unknown> = {}) => ({ clientId, purpose: "Ship the report", mode: "goal", members: [leadId], leadBotId: leadId, goal: { title: "Ship the report" }, startGoal: true, ...extra });
 
-it("C creates and starts the goal in one action: planning, a lead wake, a goal budget, plan-first off", async () => {
+// MAIN-RULING :31925 (design r4 8.2, :31675, :31739): goal writes are retired in 1.0.26. An explicit Start of a draft goal answers 409 with
+// "Boards were replaced by threads in this version" and changes nothing: the goal stays a draft at the same revision, no lead wake, no goal
+// budget change. Ended with goals: "explicit Start queues one lead wake and budget". Kept: a retried Create answers the same project and queues nothing.
+it("C creates a draft; an explicit Start is the retired-goal refusal and queues no lead wake or budget", async () => {
   const made = await api("POST", "/api/projects", goalBody("start-now"));
   expect(made.status, JSON.stringify(made.body)).toBe(200);
-  expect(made.body).not.toHaveProperty("startReason");
-  const project = (await api("GET", "/api/groups/start-now/project")).body;
-  expect(project.goal).toMatchObject({ title: "Ship the report", state: "planning" });
-  const [goal] = read<{ id: string; plan_first: number }>("SELECT id,plan_first FROM project_goals WHERE group_id='start-now'");
-  expect(goal!.plan_first).toBe(0);
-  expect(read("SELECT id FROM room_requests WHERE group_id='start-now' AND verb='wake' AND admission_key=?", `wake:goal-start:${goal!.id}`)).toHaveLength(1);
-  expect(read("SELECT id FROM project_budgets WHERE group_id='start-now' AND period='goal' AND goal_id=?", goal!.id)).toHaveLength(1);
-  // a retried Create answers the same project and never starts it twice
+  expect(made.body.startReason).toBe("Boards were replaced by threads in this version");
+  const draft = (await api("GET", "/api/groups/start-now/project")).body.goal;
+  expect(draft.state).toBe("draft");
+  expect(read("SELECT id FROM room_requests WHERE group_id='start-now'")).toHaveLength(0);
+  const budgets = read("SELECT * FROM project_budgets WHERE group_id='start-now'");
+  expect(await api("PATCH", `/api/groups/start-now/project/goals/${draft.id}`, { action: "start", expectedRevision: draft.revision }))
+    .toMatchObject({ status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } });
+  expect((await api("GET", "/api/groups/start-now/project")).body.goal).toMatchObject({ id: draft.id, state: "draft", revision: draft.revision });
+  expect(read("SELECT id FROM room_requests WHERE group_id='start-now'")).toHaveLength(0);
+  expect(read("SELECT * FROM project_budgets WHERE group_id='start-now'"), "the refused Start adds or changes no budget").toEqual(budgets);
+  // a retried Create answers the same project and never starts it
   const again = await api("POST", "/api/projects", goalBody("start-now"));
   expect(again.status).toBe(200);
   expect(again.body.group.id).toBe("start-now");
-  expect(again.body).not.toHaveProperty("startReason");
-  expect(read("SELECT id FROM room_requests WHERE group_id='start-now' AND verb='wake'")).toHaveLength(1);
-  expect(read("SELECT id FROM project_activity WHERE group_id='start-now' AND kind='goal_state' AND json_extract(detail,'$.to')='planning'")).toHaveLength(1);
+  expect(again.body.startReason).toBe("Boards were replaced by threads in this version");
+  expect(read("SELECT id FROM room_requests WHERE group_id='start-now' AND verb='wake'")).toHaveLength(0);
+  expect(read("SELECT id FROM project_activity WHERE group_id='start-now' AND kind='goal_state' AND json_extract(detail,'$.to')='planning'")).toHaveLength(0);
 }, 30000);
 
-it("C a Start that is not allowed keeps the draft goal and says why", async () => {
+// MAIN-RULING :31925: with no lead the Start is refused by the same retired-goal line (it no longer reaches "Pick a lead first."); the draft stays.
+it("C a Start without a lead is the retired-goal refusal and keeps the draft goal", async () => {
   const made = await api("POST", "/api/projects", goalBody("start-refused", { leadBotId: null }));
   expect(made.status, JSON.stringify(made.body)).toBe(200);
-  expect(made.body.startReason).toBe("Pick a lead first.");
-  expect((await api("GET", "/api/groups/start-refused/project")).body.goal).toMatchObject({ state: "draft" });
+  expect(made.body.startReason).toBe("Boards were replaced by threads in this version");
+  const draft = (await api("GET", "/api/groups/start-refused/project")).body.goal;
+  expect(draft.state).toBe("draft");
+  expect(await api("PATCH", `/api/groups/start-refused/project/goals/${draft.id}`, { action: "start", expectedRevision: draft.revision }))
+    .toMatchObject({ status: 409, body: { error: "not_allowed", reason: "Boards were replaced by threads in this version" } });
+  expect((await api("GET", "/api/groups/start-refused/project")).body.goal).toMatchObject({ state: "draft", revision: draft.revision });
   expect(read("SELECT id FROM room_requests WHERE group_id='start-refused'")).toHaveLength(0);
 }, 30000);
 

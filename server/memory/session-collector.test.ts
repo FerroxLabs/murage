@@ -15,15 +15,14 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { removeTempDirSync } from '../testing/cleanup.ts';
 import { DATA_DIR } from '../config.ts';
 import { closeDatabase, database } from '../database.ts';
-import { stopRecallViewMaintenance } from './recall-view.ts';
 import { LineageAllowance } from './lineage-allowance.ts';
 import { collectSessionChecksSlice, deleteSessionChecks, sessionCollector } from './session-proof-schema.ts';
 import { proofModule, setupProofFixture, receipts } from './session-proof-fixture.ts';
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 
 const DAY = 24 * 60 * 60 * 1000;
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
-afterEach(() => { stopRecallViewMaintenance(); closeDatabase(); });
+afterEach(() => { closeDatabase(); });
 
 /** Counts every statement the connection is asked to prepare or exec while `run` is going. */
 function statements(db: DatabaseSync, run: () => void): number {
@@ -300,8 +299,10 @@ it('H-PROVE-UNCHANGED: the proof (proveRetainedSession and everything it calls i
   expect(from).toBeGreaterThan(0);
   expect(to).toBeGreaterThan(from);
   const region = source.slice(from, to);
-  // sha256 of the same region of f6ae52c670 (rewriting any line of the proof, including its comments, changes it; lane H never edits it)
-  expect(createHash('sha256').update(region).digest('hex')).toBe('649cc6ad9e4aff92e509ae04d9054320412b21e3eeca4418884e7306b55d4a30');
+  // MAIN :23326 (2): group F folded the reviewed L07 proof changes in 36018e4e54.
+  // Train 8 aaf87a7d4d folded the later reviewed ones: room isolation, message identity (H219), recallleak1h's held derivation evidence and v4
+  // checks, then eef220e5ef7's primary-key seeks (plan witnesses W1-W11).
+  expect(createHash('sha256').update(region).digest('hex')).toBe('d44a2c520fab6ffd8c464243c342bc0be06dd77f0d2dec661497e920ddee23d6');
 });
 
 /** A real process that opens the store, ends two sessions' checks and one reader's check of a third, and runs the collector, killed (SIGKILL) right after its `kill`-th committed write (1 = the checks' delete);

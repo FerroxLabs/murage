@@ -2,7 +2,7 @@ import { CURRENT_CHECKPOINT_SQL } from './checkpoint-sql.ts';
 import { RecallPreparationPending } from './recall-recovery.ts';
 import { eligibleViewPage, lexicalViewPage, RecallWorkBudget } from './recall-view-index.ts';
 import { assertRecallView, type RecallViewHandle, type RecallViewBinding } from './recall-view.ts';
-import { DatabaseSync } from "../sqlite-open.ts";
+import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { MemoryQueryCache } from "./cache.ts";
 import { PIP_ALL_KINDS_SQL } from "./pip-kinds.ts";
 import { DENIED_RECORD_SCOPE, DENIED_SOURCE } from "./deny.ts";
@@ -44,7 +44,7 @@ export function eligibleAfter(db:DatabaseSync,scopeIds:readonly string[],histori
 export class MemoryEligibility {
   private db:DatabaseSync;
   private cache=new MemoryQueryCache<Array<{id:string;version:number}>>();
-  constructor(path:string){this.db=new DatabaseSync(path,{readOnly:true});}
+  constructor(path:string){this.db=openSqlite(path,{readOnly:true});}
   warm(scopeIds:string[]){
     if(!scopeIds.length)return;
     const meta=this.db.prepare("SELECT policy_revision,deletion_epoch FROM memory_meta WHERE id=1").get()!;
@@ -59,7 +59,7 @@ export class MemoryEligibility {
       const chunk=Math.min(eligibleLimits.chunk,4096,Math.max(0,budget.remaining-1));
       // MAIN-RULING 2026-11-26T21:32Z short page = cut: a page the raw budget ended is capacity, continued from the last key it examined;
       // it is never reported as the end of the eligible set.
-      const cut:{next?:string}={},rows=eligibleViewPage(this.db,input.view,input.cursor,chunk+1,budget,cut),over=rows.length>chunk;
+      const cut:{next?:string}={},rows=eligibleViewPage(this.db,input.view,input.cursor,chunk+1,budget,cut,!input.historical),over=rows.length>chunk;
       if(!over&&cut.next!==undefined)return {allowed:rows.map(({id,version})=>({id,version})),capacity:true,nextCursor:cut.next};
       return {allowed:rows.slice(0,chunk).map(({id,version})=>({id,version})),capacity:over,nextCursor:over?(chunk?encodeEligibleCursor(rows[chunk-1]):input.cursor):undefined};
     }

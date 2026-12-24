@@ -2,14 +2,15 @@
 // Copyright 2026 Ferrox Labs
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { scopedTx } from "./tx-scope.ts";
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from "node:sqlite";
 import { activeProjectGoal, closeRecordCache, currentProjectClose, insertProjectActivity, projectCardsForGroup, projectSettingsFor } from './project-records.ts';
 import { cancelProjectCard } from './project-cards.ts';
 import { stopProjectGoal } from './project-goals.ts';
 import { setProjectClosed, setProjectReopened, setProjectRunState } from './project-settings.ts';
-import { releaseRestoreHold } from './restore-fence.ts';
+import { holdForRestore, releaseRestoreHold } from './restore-fence.ts';
 import { goalCloseHeld, projectCloseHeld, releaseHeldCloseForClose } from './project-restore-hold.ts';
 import { completeRequest, insertRoomRequest, isTerminalRoomRequestState, roomRequest, type RoomRequest, type RoomRequestLineage, type CompletionHooks } from './room-requests.ts';
+import { PROJECT_CLOSE_SAVE_LEAD } from "./murage-tool-surface.ts";
 
 export class ProjectLifecycleError extends Error {
   // Plain field, not a parameter property: the dev server runs Node's strip-only TypeScript.
@@ -83,11 +84,10 @@ export function startProjectClose(db: DatabaseSync, deps: ProjectCloseDeps): {su
     // sequence keys the summary request and its durable message.
     const closeSeq = Math.max(deps.now,...steps(db,deps.groupId).map(step=>step.closeSeq + 1));
     const goalId = goal?.id ?? db.prepare("SELECT id FROM project_goals WHERE group_id=? AND state IN ('done','stopped','failed') ORDER BY created_at DESC,rowid DESC LIMIT 1").get(deps.groupId)?.id as string | undefined;
-    const summaryRequestId = settings.leadBotId ? insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:settings.leadBotId,
-      targetThreadId:deps.threadId,projectGoalId:goalId,lineage:deps.lineage,admissionKey:`close:${deps.groupId}:${closeSeq}`,priority:'coordinator',now:deps.now,
-      payloadText:'Write a close summary of what was done, what remains open, and the deliverables. Do not start new work.'}).request.id : null;
-    record(db,deps,{closeSeq,step:1,summaryRequestId,goalId,stopGoal:deps.stopGoal === true});
-    return {summaryRequestId};
+    // 1.0.26 Archive (design r4 :304/:470): no summary or lesson turn. Step 2 at once, so the resume posts
+    // the fallback line and closes. A 1.0.25 close left at step 1 still resumes through step 1.
+    record(db,deps,{closeSeq,step:2,summaryRequestId:null,goalId,stopGoal:deps.stopGoal === true});
+    return {summaryRequestId:null};
   });
 }
 /** Validate without effects, interrupt the group's live work, then commit step 1. */
@@ -137,7 +137,7 @@ export function resumeProjectCloses(db: DatabaseSync, deps: ProjectCloseDeps): v
       for (const botId of deps.memberIds) insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:botId,targetThreadId:deps.threadId,
         ...(step!.summaryRequestId ? {parentId:step!.summaryRequestId} : {lineage:deps.lineage,projectGoalId:step!.goalId}),
         admissionKey:`close-lesson:${deps.groupId}:${step!.closeSeq}:${botId}`,priority:'coordinator',now:deps.now,
-        payloadText:`Use memory_save to save "Project closed: what I learned" as a candidate in your own bot:${botId} scope. Cite evidence from project ${deps.groupId}. Do not start other work.`});
+        payloadText:`${PROJECT_CLOSE_SAVE_LEAD} "Project closed: what I learned" as a candidate in your own bot:${botId} scope. Cite evidence from project ${deps.groupId}. Do not start other work.`});
       record(db,deps,{...step!,step:2});
     });
     step = {...step,step:2};
@@ -164,6 +164,40 @@ export function finishProjectClose(db: DatabaseSync, deps: ProjectCloseDeps): vo
     record(db,deps,{...step,step:3});
   });
   deps.sync();
+}
+/** 1.0.26 step 0 item 5 (design r4 :304): a close still unfinished runs no more close turn. Archive sets the closed state, Keep open
+ * (the reopen route) drops the close; either cancels the close's own open requests in the same transaction and returns the running
+ * ones for the caller to interrupt. Owner sends and other work are not touched. Null when the project is not mid-close. */
+export function endUnfinishedClose(db: DatabaseSync, deps: Pick<ProjectCloseDeps,'groupId'|'now'|'completionHooks'>, archive: boolean): RoomRequest[] | null {
+  return tx(db, () => {
+    const step = currentProjectClose(db,deps.groupId);
+    const settings = projectSettingsFor(db,deps.groupId);
+    if (!step || step.step >= 3 || !settings || settings.endedAt !== null || settings.closedAt !== null) return null;
+    releaseHeldCloseForClose(db,deps.groupId);
+    const open = cancelOpenCloseRequests(db,deps,step.closeSeq,archive ? 'Archived' : 'Kept open');
+    if (archive) { setProjectClosed(db,{groupId:deps.groupId,at:deps.now}); insertProjectActivity(db,{groupId:deps.groupId,kind:'close',actor:'owner',at:deps.now,detail:{...step,step:3}}); }
+    else setProjectReopened(db,{groupId:deps.groupId,at:deps.now});
+    return open.filter(request => request.state === 'running' || request.state === 'waiting_owner');
+  });
+}
+function cancelOpenCloseRequests(db: DatabaseSync, deps: Pick<ProjectCloseDeps,'groupId'|'now'|'completionHooks'>, closeSeq: number, outcomeNote: string): RoomRequest[] {
+  const open = (db.prepare("SELECT id FROM room_requests WHERE group_id=? AND (admission_key=? OR admission_key LIKE ?)").all(deps.groupId,`close:${deps.groupId}:${closeSeq}`,`close-lesson:${deps.groupId}:${closeSeq}:%`) as Array<{id:string}>)
+    .map(row => roomRequest(db,String(row.id))).filter((request): request is RoomRequest => !!request && !isTerminalRoomRequestState(request.state));
+  for (const request of open) completeRequest(db,request.id,{state:'cancelled',now:deps.now,outcomeNote},deps.completionHooks,{continuation:false});
+  return open;
+}
+/** 1.0.26 step 0 item 5 (design r4 :304, :404, P5): an owner message to a project still closing runs; it never waits behind a close turn.
+ * The close is held the way a restore holds one (no close turn runs again, the project stays closing, "Archiving did not finish"),
+ * and its open requests are cancelled in the same transaction; Archive or Keep open then end it as above. Returns the running ones
+ * for the caller to interrupt; null when the project is not mid-close. */
+export function holdUnfinishedCloseForOwnerSend(db: DatabaseSync, deps: Pick<ProjectCloseDeps,'groupId'|'now'|'completionHooks'>): RoomRequest[] | null {
+  return tx(db, () => {
+    const step = currentProjectClose(db,deps.groupId);
+    const settings = projectSettingsFor(db,deps.groupId);
+    if (!step || step.step >= 3 || !settings || settings.endedAt !== null || settings.closedAt !== null) return null;
+    holdForRestore(db,'project_close',`${deps.groupId}:${step.closeSeq}`,'owner-send');
+    return cancelOpenCloseRequests(db,deps,step.closeSeq,'The owner sent a message').filter(request => request.state === 'running' || request.state === 'waiting_owner');
+  });
 }
 export function reopenProject(db: DatabaseSync, deps: Pick<ProjectCloseDeps,'groupId'|'now'|'sync'> & Partial<Pick<ProjectCloseDeps,'routineNames'|'pausedRoutineNames'|'post'>>) {
   const settings = projectSettingsFor(db,deps.groupId);
@@ -230,7 +264,7 @@ export function resumeGoalCloseSummaries(db:DatabaseSync,deps:ProjectCloseDeps):
       if(request&&!isTerminalRoomRequestState(request.state))continue;
       tx(db,()=>{
         // Lessons ride an owner conversation: the summary's own, or this pass's.
-        if(request||!deps.lineage.notOwnerAudience)for(const botId of deps.memberIds)insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:botId,targetThreadId:deps.threadId,projectGoalId:step.goalSummary,...(request?{parentId:request.id}:{lineage:deps.lineage}),admissionKey:`goal-close-lesson:${deps.groupId}:${step.goalSummary}:${botId}`,priority:'coordinator',now:deps.now,payloadText:`Use memory_save to save what you learned from the signed-off goal ${step.goalSummary} as a candidate in your own bot:${botId} scope. Cite project ${deps.groupId}. Do not start other work.`});
+        if(request||!deps.lineage.notOwnerAudience)for(const botId of deps.memberIds)insertRoomRequest(db,{groupId:deps.groupId,verb:'wake',fromKind:'murage',toBotId:botId,targetThreadId:deps.threadId,projectGoalId:step.goalSummary,...(request?{parentId:request.id}:{lineage:deps.lineage}),admissionKey:`goal-close-lesson:${deps.groupId}:${step.goalSummary}:${botId}`,priority:'coordinator',now:deps.now,payloadText:`${PROJECT_CLOSE_SAVE_LEAD} what you learned from the signed-off goal ${step.goalSummary} as a candidate in your own bot:${botId} scope. Cite project ${deps.groupId}. Do not start other work.`});
         insertProjectActivity(db,{groupId:deps.groupId,kind:'close',actor:'server',goalId:step.goalSummary,at:deps.now,detail:{...step,step:2}});
       });
     }

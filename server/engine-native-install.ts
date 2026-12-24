@@ -79,11 +79,30 @@ async function boundedText(response: Response, maximum: number): Promise<string>
   return Buffer.concat(chunks, size).toString("utf8");
 }
 
+const mismatch = (message: string) => Object.assign(new Error(message), { code: "ENGINE_DOWNLOAD_MISMATCH" });
+const noBuild = (message: string) => Object.assign(new Error(message), { code: "ENGINE_NO_BUILD" });
+
+/** One owner sentence per install failure cause (SWEEP-1210 SE23): a full
+ * disk, a refused write, a download that failed its checksum and a computer
+ * the release does not cover each get their own line; only the rest keep
+ * `fallback`, the connection line. Reads codes only, never vendor text. */
+export function engineInstallFailure(engine: string, error: unknown, fallback: string, unchanged = ""): string {
+  const tail = unchanged ? ` ${unchanged}` : "";
+  for (let cause = error, depth = 0; cause && typeof cause === "object" && depth < 4; cause = (cause as { cause?: unknown }).cause, depth++) {
+    const code = (cause as { code?: unknown }).code;
+    if (code === "ENOSPC") return `${engine} could not be installed because this computer's disk is full.${tail} Free up some space, then try again.`;
+    if (code === "EACCES" || code === "EPERM") return `${engine} could not be installed because Murage was not allowed to write or run its files.${tail} If security software blocked the download, allow Murage there, then try again.`;
+    if (code === "ENGINE_DOWNLOAD_MISMATCH") return `${engine} could not be installed because the download did not match its published checksum, so Murage did not run it.${tail} Security software or a network proxy can change downloads: try again, and if this keeps happening, check that software.`;
+    if (code === "ENGINE_NO_BUILD") return `${engine} has no release for this computer, so Murage can't install it here.${tail} Use the engine's own setup guide instead.`;
+  }
+  return fallback;
+}
+
 /** Writes the body to a new owner-only file while hashing it. Refuses a wrong size at the first byte past it. */
 async function saveVerified(response: Response, file: string, expected: { size: number; sha256: string }, stall: () => void, onBytes: (received: number) => void): Promise<void> {
   if (!response.ok || !response.body) throw new Error("The engine download was unavailable.");
   const announced = response.headers.get("content-length");
-  if (announced !== null && Number(announced) !== expected.size) throw new Error("The engine download has the wrong size.");
+  if (announced !== null && Number(announced) !== expected.size) throw mismatch("The engine download has the wrong size.");
   const hash = createHash("sha256");
   const output = await open(file, "wx", 0o600);
   let received = 0;
@@ -93,15 +112,15 @@ async function saveVerified(response: Response, file: string, expected: { size: 
       const { done, value } = await reader.read(); if (done) break;
       stall();
       received += value.byteLength;
-      if (received > expected.size) throw new Error("The engine download has the wrong size.");
+      if (received > expected.size) throw mismatch("The engine download has the wrong size.");
       hash.update(value);
       await output.writeFile(value);
       onBytes(received);
     }
   } catch (error) { await reader.cancel().catch(() => {}); throw error; }
   finally { reader.releaseLock(); await output.close(); }
-  if (received !== expected.size) throw new Error("The engine download has the wrong size.");
-  if (hash.digest("hex") !== expected.sha256) throw new Error("The engine download failed its checksum.");
+  if (received !== expected.size) throw mismatch("The engine download has the wrong size.");
+  if (hash.digest("hex") !== expected.sha256) throw mismatch("The engine download failed its checksum.");
 }
 
 /** One download with a stall limit around both the request and the body. */
@@ -141,13 +160,14 @@ export function claudeNativeTarget(platform: NodeJS.Platform, arch: string, musl
 export async function installClaudeNative(options: NativeInstallOptions): Promise<string> {
   const { root, platform, arch, fetcher, run } = options;
   const target = claudeNativeTarget(platform, arch);
-  if (!target) throw new Error("Claude Code has no native build for this computer.");
+  if (!target) throw noBuild("Claude Code has no native build for this computer.");
   const metadata = (url: string, maximum: number) => fetcher(https(url), { redirect: "error", signal: AbortSignal.timeout(METADATA_TIMEOUT_MS) }).then(response => boundedText(response, maximum));
   const version = (await metadata(`${CLAUDE_RELEASES}/latest`, 256)).trim();
   if (!CLAUDE_VERSION.test(version)) throw new Error("The release service named an unsupported version.");
   const manifest = JSON.parse(await metadata(`${CLAUDE_RELEASES}/${version}/manifest.json`, 1024 * 1024)) as { version?: unknown; platforms?: Record<string, { checksum?: unknown; size?: unknown } | undefined> };
   const row = manifest.platforms && Object.hasOwn(manifest.platforms, target) ? manifest.platforms[target] : undefined;
   const sha256 = row?.checksum, size = row?.size;
+  if (manifest.version === version && !row) throw noBuild("The release manifest does not list this computer.");
   if (manifest.version !== version || typeof sha256 !== "string" || !SHA256.test(sha256) || !Number.isSafeInteger(size) || (size as number) <= 0 || (size as number) > MAX_DOWNLOAD)
     throw new Error("The release manifest does not list this computer.");
   const total = size as number, windows = platform === "win32";
@@ -181,8 +201,10 @@ async function codexAsset(version: string, name: string, fetcher: typeof fetch):
   const found = (release.assets as Array<{ name?: unknown; size?: unknown; digest?: unknown; browser_download_url?: unknown }>).filter(asset => asset?.name === name);
   const url = `${CODEX_DOWNLOADS}/${tag}/${name}`, asset = found[0];
   const digest = typeof asset?.digest === "string" ? /^sha256:([a-f0-9]{64})$/.exec(asset.digest)?.[1] : undefined;
+  // Only a release with no asset for this computer is "no build"; a malformed or doubled row is a release Murage cannot verify.
+  if (found.length === 0) throw noBuild("The Codex release does not list this computer.");
   if (found.length !== 1 || asset!.browser_download_url !== url || !digest || !Number.isSafeInteger(asset!.size) || (asset!.size as number) <= 0 || (asset!.size as number) > MAX_DOWNLOAD)
-    throw new Error("The Codex release does not list this computer.");
+    throw new Error("The Codex release could not be verified.");
   return { url, size: asset!.size as number, sha256: digest };
 }
 
@@ -294,7 +316,7 @@ async function packageEntrypoint(candidate: string, version: string, target: str
 export async function stageCodexNative(options: NativeInstallOptions & { version: string }): Promise<{ cli: string; candidate: string }> {
   const { root, version, platform, arch, fetcher, run } = options;
   const target = codexNativeTarget(platform, arch);
-  if (!target) throw new Error("Codex has no native build for this computer.");
+  if (!target) throw noBuild("Codex has no native build for this computer.");
   const windows = platform === "win32", name = windows ? `codex-${target}.exe.zip` : `codex-package-${target}.tar.gz`;
   const asset = await codexAsset(version, name, fetcher);
   return withDownloadFolder(root, async (folder) => {

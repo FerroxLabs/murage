@@ -13,7 +13,8 @@ it('R2 M9 raw-writer and per-file producer inventory pins all existing sites',()
  // of this count so a new bypass still fails.
  const snapshot=JSON.parse(readFileSync('server/decision/producer-inventory.json','utf8'));const counts:Record<string,unknown>={};
  // MAIN RULING INT-CONFLICT-DEFAULT d67df5e6dff / 5b51448693: inventory the reviewed own-writer and send-custody restore projections; reject other raw writers.
- const allowed=new Set(['server/send-attempt-compat.ts','server/own-write-holds.ts','server/decision/records.ts','server/message-db.ts','server/restore-prep-core.ts','server/memory/lineage-backfill.ts','server/installation-database-snapshot.ts','server/transcript-backfill.ts','server/memory/lineage-warm-surface.ts']);
+ // stepsettled-history.ts writes an older build's file for two stepsettled tests; no product file imports it.
+ const allowed=new Set(['server/test-support/stepsettled-history.ts','server/send-attempt-compat.ts','server/own-write-holds.ts','server/decision/records.ts','server/message-db.ts','server/restore-prep-core.ts','server/memory/lineage-backfill.ts','server/installation-database-snapshot.ts','server/transcript-backfill.ts','server/memory/lineage-warm-surface.ts']);
  for(const file of production()){const report=inventory(readFileSync(file,'utf8'));if(Object.keys(report.kinds).length)counts[file]=report.kinds;if(report.rawWriter)expect(allowed.has(file),file).toBe(true);expect(report.credentialCard,file).toBe(false);}
  // MAIN RULING INT-CONFLICT-DEFAULT c33d9c2544 / ee7826ac02: typed literal inventory includes the reviewed card-list metadata; credential-card and raw-writer checks above stay unchanged.
  expect(counts).toEqual(snapshot);

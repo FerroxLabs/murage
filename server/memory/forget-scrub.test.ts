@@ -3,7 +3,6 @@
 // Forget scrubs the words (r3 C3): every record a forget ends loses its text in
 // the step that marks it deleted, on every live forget path (a Settings forget
 // of a record or a source, a job resumed after a restart, an owner identity delete).
-import { prepareRecallContextSync } from "./recall-view.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -40,7 +39,6 @@ function ownerMemory(text: string): string {
 function access() {
   const registry = new InternalCapabilities(); registry.begin("bot", "thread", "generation");
   const token = registry.mint({ botId: "bot", threadId: "thread", generation: "generation", depth: 99, kind: "memory", skillAuthoring: false });
-  prepareRecallContextSync("bot", "thread", roster);
   return memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
 }
 const readable = (id: string, version = 1) => { try { return typeof readableMemoryRecord(id, version, access(), { allowance: LineageAllowance.tool() }) !== "string"; } catch { return false; } };

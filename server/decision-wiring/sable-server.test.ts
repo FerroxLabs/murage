@@ -10,7 +10,7 @@ import { strictFakeAdapterInstrumentation } from './sable-runtime-fixture.ts';
 // decisions, SQL persistence and CLI permission transport. Only the CLI and
 // its strict acknowledgement adapter are fake; outside marks are fixture inputs.
 const commands = ["cat <<'EOF' > /tmp/fixture.txt\nfixture body\nEOF", 'cat <<EOF > /tmp/fixture.txt\nfixture body\nEOF', 'printf x > "$DEST"', "printf '%s' 'fixture' >> /tmp/fixture.txt", 'cat <<EOF > "$DEST"\nfixture\nEOF', 'printf x > /tmp/fixture.txt', 'cat <<"EOF" > /tmp/fixture.txt\nfixture\nEOF', 'cat > /tmp/fixture.txt <<EOF\nfixture\nEOF'];
-const tools = [['Bash', {command:'git status; printf fixture > /tmp/fixture.txt'}], ['Write', {file_path:'/tmp/fixture.txt', content:'fixture'}], ['mcp__murage__register_artifact', {path:'/tmp/fixture.txt'}], ['mcp__tvcontrol__quote_batch', {quotes:['fixture']}], ['mcp__browser__open', {url:'https://example.test'}], ['mcp__browser__screenshot', {}], ['mcp__browser__title', {}], ['mcp__thrivecart__lookup', {id:'fixture'}], ['mcp__connectors__list', {}]] as const;
+const tools = [['Bash', {command:'git status; printf fixture > /tmp/fixture.txt'}], ['Write', {file_path:'/tmp/fixture.txt', content:'fixture'}], ['mcp__murage__register_artifact', {path:'/tmp/fixture.txt'}], ['mcp__market_fixture__quote_batch', {quotes:['fixture']}], ['mcp__browser__open', {url:'https://example.test'}], ['mcp__browser__screenshot', {}], ['mcp__browser__title', {}], ['mcp__thrivecart__lookup', {id:'fixture'}], ['mcp__connectors__list', {}]] as const;
 const requests = [...tools, ...commands.map(command => ['Bash', {command}] as const)].map(([tool,input]) => ({tool,input}));
 const root = new URL('../../', import.meta.url);
 const moduleUrl = (path: string) => new URL(path, root).href;

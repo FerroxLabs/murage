@@ -131,9 +131,9 @@ it("index-stop is reported once per fileId and seq", async () => withWorker(asyn
   state.stop = { ...state.stop, seq: 2 }; await vi.advanceTimersByTimeAsync(51); await vi.advanceTimersByTimeAsync(51);
   state.stop = { ...state.stop, fileId: "b" }; await vi.advanceTimersByTimeAsync(51); await vi.advanceTimersByTimeAsync(51);
   expect(sent.filter(m => m.type === "index-stop")).toEqual([
-    { type: "index-stop", fileId: "a", seq: 1, kind: "merge", reason: "fixture" },
-    { type: "index-stop", fileId: "a", seq: 2, kind: "merge", reason: "fixture" },
-    { type: "index-stop", fileId: "b", seq: 2, kind: "merge", reason: "fixture" },
+    { type: "index-stop", stop: { fileId: "a", seq: 1, kind: "merge", reason: "fixture" } },
+    { type: "index-stop", stop: { fileId: "a", seq: 2, kind: "merge", reason: "fixture" } },
+    { type: "index-stop", stop: { fileId: "b", seq: 2, kind: "merge", reason: "fixture" } },
   ]);
 }, true));
 it("init carries R into MemoryIndex.create({charge, reset}); an init without R passes no reset (r3.2.8 3.2)", async () => {

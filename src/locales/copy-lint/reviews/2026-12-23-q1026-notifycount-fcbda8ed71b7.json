@@ -1,0 +1,303 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "q1026-notifycount-copyrev",
+    "account": "claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them"
+  },
+  "author": "q1026-notifycount",
+  "date": "2026-12-23",
+  "base": "2ae4b746df5f1d2b1a21d2ae1becaac805776c11",
+  "scope": "MAIN r196 item 5: Dock menu header and Resume line, Chief at the notch switch",
+  "strings": {
+    "en:notifyMe.chiefHome": {
+      "text": "Chief at the notch",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Matches context; consistent with 'notch' wording in notifyMe.trayHidden."
+    },
+    "en:notifyMe.chiefHome.help": {
+      "text": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "pass",
+      "note": "Clear; Dictate/Call match the pill button words."
+    },
+    "en:badgeSurfaces.resumeAutomations": {
+      "text": "Resume automations",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with 'Pause automations'."
+    },
+    "en:badgeSurfaces.paused": {
+      "text": "Automations paused",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "en:badgeSurfaces.needsYouOne": {
+      "text": "1 needs you",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Singular correct."
+    },
+    "en:badgeSurfaces.needsYouMany": {
+      "text": "{count} need you",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "Plural correct; {count} kept."
+    },
+    "de:notifyMe.chiefHome": {
+      "text": "Chief an der Notch",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Consistent with 'Notch-Pille'/'unter der Notch'."
+    },
+    "de:notifyMe.chiefHome.help": {
+      "text": "Zeigt den Namen deines Chief, Diktieren und Anrufen in der Pille, wenn nichts auf dich wartet.",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "fail",
+      "note": "Genitive error: 'deines Chief' must be 'deines Chiefs'; also use the established 'braucht dich' term instead of 'wartet auf dich'. Corrected: \"Zeigt den Namen deines Chiefs, Diktieren und Anrufen in der Pille, wenn dich nichts braucht.\""
+    },
+    "de:badgeSurfaces.resumeAutomations": {
+      "text": "Automatisierungen fortsetzen",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with 'Automatisierungen pausieren'."
+    },
+    "de:badgeSurfaces.paused": {
+      "text": "Automatisierungen pausiert",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "de:badgeSurfaces.needsYouOne": {
+      "text": "1 braucht dich",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Singular correct; matches 'Braucht dich'."
+    },
+    "de:badgeSurfaces.needsYouMany": {
+      "text": "{count} brauchen dich",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "Plural correct; {count} kept."
+    },
+    "es:notifyMe.chiefHome": {
+      "text": "Chief en el notch",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Consistent with 'Píldora del notch'."
+    },
+    "es:notifyMe.chiefHome.help": {
+      "text": "Muestra el nombre de tu Chief, Dictar y Llamar en la píldora cuando nada te necesita.",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "pass",
+      "note": "Dictar/Llamar match pill.dictate/pill.call; 'píldora' matches notifyChooser.pill."
+    },
+    "es:badgeSurfaces.resumeAutomations": {
+      "text": "Reanudar automatizaciones",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with 'Pausar automatizaciones'."
+    },
+    "es:badgeSurfaces.paused": {
+      "text": "Automatizaciones en pausa",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "es:badgeSurfaces.needsYouOne": {
+      "text": "1 te necesita",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Singular correct."
+    },
+    "es:badgeSurfaces.needsYouMany": {
+      "text": "{count} te necesitan",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "Plural correct; {count} kept."
+    },
+    "fr:notifyMe.chiefHome": {
+      "text": "Chief à l’encoche",
+      "en": "Chief at the notch",
+      "verdict": "fail",
+      "note": "'à l’encoche' is unidiomatic French for a location; catalogue says 'la pastille sous l’encoche' (notifyMe.trayHidden). Corrected: \"Chief sous l’encoche\""
+    },
+    "fr:notifyMe.chiefHome.help": {
+      "text": "Garde le nom de ton Chief, Dicter et Appeler dans la pastille quand rien n’a besoin de toi.",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "pass",
+      "note": "Dicter/Appeler match pill; 'pastille' matches catalogue. Style: curly ’ used while some neighbours use straight '; harmless."
+    },
+    "fr:badgeSurfaces.resumeAutomations": {
+      "text": "Reprendre les automatisations",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with 'Mettre les automatisations en pause'."
+    },
+    "fr:badgeSurfaces.paused": {
+      "text": "Automatisations en pause",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "fr:badgeSurfaces.needsYouOne": {
+      "text": "1 a besoin de toi",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Singular correct."
+    },
+    "fr:badgeSurfaces.needsYouMany": {
+      "text": "{count} ont besoin de toi",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "Plural correct; {count} kept."
+    },
+    "hi:notifyMe.chiefHome": {
+      "text": "नॉच पर Chief",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Consistent with 'नॉच पिल'."
+    },
+    "hi:notifyMe.chiefHome.help": {
+      "text": "जब किसी चीज़ को आपकी ज़रूरत न हो, तब पिल में आपके Chief का नाम, बोलकर लिखें और कॉल दिखाए।",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "fail",
+      "note": "Dictate word inconsistent with pill.dictate ('बोलकर लिखवाएँ', not 'बोलकर लिखें'), and 'दिखाए' has no subject/is ungrammatical here. Corrected: \"जब किसी चीज़ को आपकी ज़रूरत न हो, तब भी पिल में आपके Chief का नाम, बोलकर लिखवाएँ और कॉल दिखते रहते हैं।\""
+    },
+    "hi:badgeSurfaces.resumeAutomations": {
+      "text": "ऑटोमेशन फिर शुरू करें",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with 'ऑटोमेशन रोकें'."
+    },
+    "hi:badgeSurfaces.paused": {
+      "text": "ऑटोमेशन रुके हुए हैं",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "hi:badgeSurfaces.needsYouOne": {
+      "text": "1 को आपकी ज़रूरत है",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Matches 'आपकी ज़रूरत है'."
+    },
+    "hi:badgeSurfaces.needsYouMany": {
+      "text": "{count} को आपकी ज़रूरत है",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "Hindi verb does not change with count here; {count} kept."
+    },
+    "ja:notifyMe.chiefHome": {
+      "text": "ノッチにChief",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Acceptable label. Style: 'ノッチのChief' or 'ノッチにChiefを表示' reads slightly smoother; Chief spacing varies across catalogue."
+    },
+    "ja:notifyMe.chiefHome.help": {
+      "text": "対応待ちがないときも、ピルにChiefの名前、音声入力、通話を表示します。",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "fail",
+      "note": "Call word inconsistent with pill.call/calls.call ('発信', not '通話'). Corrected: \"対応待ちがないときも、ピルにChiefの名前、音声入力、発信を表示します。\""
+    },
+    "ja:badgeSurfaces.resumeAutomations": {
+      "text": "自動処理を再開",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with '自動処理を一時停止'."
+    },
+    "ja:badgeSurfaces.paused": {
+      "text": "自動処理は一時停止中",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "ja:badgeSurfaces.needsYouOne": {
+      "text": "対応待ち 1件",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Matches '対応待ち' term."
+    },
+    "ja:badgeSurfaces.needsYouMany": {
+      "text": "対応待ち {count}件",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "{count} kept."
+    },
+    "pt-br:notifyMe.chiefHome": {
+      "text": "Chief no notch",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Consistent with 'Pílula do notch'."
+    },
+    "pt-br:notifyMe.chiefHome.help": {
+      "text": "Mostra o nome do seu Chief, Ditar e Ligar na pílula quando nada precisa de você.",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "pass",
+      "note": "Ditar/Ligar match pill.dictate/pill.call; 'pílula' matches catalogue."
+    },
+    "pt-br:badgeSurfaces.resumeAutomations": {
+      "text": "Retomar automações",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with 'Pausar automações'."
+    },
+    "pt-br:badgeSurfaces.paused": {
+      "text": "Automações pausadas",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "pt-br:badgeSurfaces.needsYouOne": {
+      "text": "1 precisa de você",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Singular correct."
+    },
+    "pt-br:badgeSurfaces.needsYouMany": {
+      "text": "{count} precisam de você",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "Plural correct; {count} kept."
+    },
+    "zh:notifyMe.chiefHome": {
+      "text": "刘海处的Chief",
+      "en": "Chief at the notch",
+      "verdict": "pass",
+      "note": "Acceptable; matches '刘海' term. Style: catalogue mixes 'Chief' with/without spaces."
+    },
+    "zh:notifyMe.chiefHome.help": {
+      "text": "没有事情需要你处理时，在胶囊中显示你的Chief名称、听写和通话。",
+      "en": "Keep your Chief's name, Dictate and Call in the pill when nothing needs you.",
+      "verdict": "fail",
+      "note": "Dictate/Call words inconsistent with pill.dictate '口述' and pill.call '呼叫' (text uses '听写'/'通话'). Corrected: \"没有事情需要你处理时，在胶囊中显示你的Chief名称、口述和呼叫。\""
+    },
+    "zh:badgeSurfaces.resumeAutomations": {
+      "text": "恢复自动化",
+      "en": "Resume automations",
+      "verdict": "pass",
+      "note": "Pairs with '暂停自动化'."
+    },
+    "zh:badgeSurfaces.paused": {
+      "text": "自动化已暂停",
+      "en": "Automations paused",
+      "verdict": "pass",
+      "note": "OK."
+    },
+    "zh:badgeSurfaces.needsYouOne": {
+      "text": "1 项需要你处理",
+      "en": "1 needs you",
+      "verdict": "pass",
+      "note": "Matches '需要你处理' term."
+    },
+    "zh:badgeSurfaces.needsYouMany": {
+      "text": "{count} 项需要你处理",
+      "en": "{count} need you",
+      "verdict": "pass",
+      "note": "{count} kept."
+    }
+  },
+  "files": {}
+}

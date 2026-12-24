@@ -1,0 +1,318 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "unstick1-1026-copyrev",
+    "account": "claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)"
+  },
+  "author": "q1026-fix-unstick1-r6",
+  "date": "2026-12-10",
+  "base": "c833f5ea6be01ad4d88e8176c94cccc7b36daa9d",
+  "scope": "SR22 Settings > Memory forget card (DESIGN-FORGETSTART-1026 e, Sean YES :21626) + reviewers.json entry",
+  "strings": {
+    "en:memorySettings.forgetHeld.title": {
+      "text": "A forget isn't finished",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "en:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.forgetHeld.reasonOther": {
+      "text": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.forgetHeld.retry": {
+      "text": "Try again",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "en:memorySettings.forgetHeld.finished": {
+      "text": "Forget finished.",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.forgetHeld.title": {
+      "text": "Ein Vergessen ist nicht abgeschlossen",
+      "en": "A forget isn't finished",
+      "verdict": "pass",
+      "note": "Literal but acceptable; mirrors the approved English."
+    },
+    "de:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage konnte etwas für {names} nicht vollständig vergessen. Bis das erledigt ist, kann dieser Bot nicht chatten, damit nichts darauf zugreifen oder es erneut speichern kann. Deine anderen Bots, deine Chats, die Einstellungen und Backups funktionieren wie gewohnt.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Natural German, meaning matches, {names} intact."
+    },
+    "de:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage konnte etwas für {names} nicht vollständig vergessen. Bis das erledigt ist, können diese Bots nicht chatten, damit nichts darauf zugreifen oder es erneut speichern kann. Deine anderen Bots, deine Chats, die Einstellungen und Backups funktionieren wie gewohnt.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Natural German, plural matches, {names} intact."
+    },
+    "de:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "Die Notizdatei von {bot} ist ein Link oder kann nicht geändert werden. Ersetze sie durch eine normale Datei und wähle dann Erneut versuchen.",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.forgetHeld.reasonOther": {
+      "text": "Die Gedächtnisdatei von Murage ist belegt oder kann nicht geändert werden. Schließe andere Apps, die diesen Ordner nutzen, und wähle dann Erneut versuchen.",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.forgetHeld.retry": {
+      "text": "Erneut versuchen",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "de:memorySettings.forgetHeld.finished": {
+      "text": "Vergessen abgeschlossen.",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.title": {
+      "text": "Un olvido no ha terminado",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage no pudo terminar de olvidar algo para {names}. Hasta que termine, ese bot no puede chatear, así que nada puede leerlo ni volver a guardarlo. Tus otros bots, tus chats, la Configuración y las copias de seguridad funcionan como siempre.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage no pudo terminar de olvidar algo para {names}. Hasta que termine, esos bots no pueden chatear, así que nada puede leerlo ni volver a guardarlo. Tus otros bots, tus chats, la Configuración y las copias de seguridad funcionan como siempre.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "El archivo de notas de {bot} es un enlace o no se puede cambiar. Cámbialo por un archivo normal y luego elige Intentar de nuevo.",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.reasonOther": {
+      "text": "El archivo de memoria de Murage está ocupado o no se puede cambiar. Cierra otras apps que usen esta carpeta y luego elige Intentar de nuevo.",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.retry": {
+      "text": "Intentar de nuevo",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "es:memorySettings.forgetHeld.finished": {
+      "text": "Olvido terminado.",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.forgetHeld.title": {
+      "text": "Un oubli n'est pas terminé",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage n'a pas pu finir d'oublier quelque chose pour {names}. Tant que ce n'est pas fait, ce bot ne peut pas discuter, pour que rien ne puisse le lire ni l'enregistrer à nouveau. Vos autres bots, vos discussions, les Réglages et les sauvegardes fonctionnent comme d'habitude.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Réglages fits macOS; Windows would say Paramètres. Keep whichever the app uses elsewhere."
+    },
+    "fr:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage n'a pas pu finir d'oublier quelque chose pour {names}. Tant que ce n'est pas fait, ces bots ne peuvent pas discuter, pour que rien ne puisse le lire ni l'enregistrer à nouveau. Vos autres bots, vos discussions, les Réglages et les sauvegardes fonctionnent comme d'habitude.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Same Réglages/Paramètres remark as bodyOne."
+    },
+    "fr:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "Le fichier de notes de {bot} est un lien ou ne peut pas être modifié. Remplacez-le par un fichier normal, puis choisissez Réessayer.",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.forgetHeld.reasonOther": {
+      "text": "Le fichier de mémoire de Murage est occupé ou ne peut pas être modifié. Fermez les autres apps qui utilisent ce dossier, puis choisissez Réessayer.",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.forgetHeld.retry": {
+      "text": "Réessayer",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.forgetHeld.finished": {
+      "text": "Oubli terminé.",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.forgetHeld.title": {
+      "text": "भूलने का काम पूरा नहीं हुआ",
+      "en": "A forget isn't finished",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Grammatical and plain."
+    },
+    "hi:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage {names} के लिए कुछ भूलना पूरा नहीं कर सका। जब तक यह पूरा नहीं होता, यह बॉट चैट नहीं कर सकता, ताकि कोई इसे पढ़ या फिर से सेव न कर सके। आपके दूसरे बॉट, आपकी चैट, सेटिंग्स और बैकअप पहले की तरह काम करते हैं।",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "\"कुछ भूलना पूरा नहीं कर सका\" is a bit stiff but clear."
+    },
+    "hi:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage {names} के लिए कुछ भूलना पूरा नहीं कर सका। जब तक यह पूरा नहीं होता, ये बॉट चैट नहीं कर सकते, ताकि कोई इसे पढ़ या फिर से सेव न कर सके। आपके दूसरे बॉट, आपकी चैट, सेटिंग्स और बैकअप पहले की तरह काम करते हैं।",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Same stiffness as bodyOne; acceptable."
+    },
+    "hi:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "{bot} की नोट्स फ़ाइल एक लिंक है या बदली नहीं जा सकती। इसे एक सामान्य फ़ाइल से बदलें, इसके बाद \"फिर से कोशिश करें\" चुनें।",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Quoted button name exactly matches retry text."
+    },
+    "hi:memorySettings.forgetHeld.reasonOther": {
+      "text": "Murage की मेमोरी फ़ाइल व्यस्त है या बदली नहीं जा सकती। इस फ़ोल्डर का उपयोग करने वाले दूसरे ऐप बंद करें, इसके बाद \"फिर से कोशिश करें\" चुनें।",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Quoted button name exactly matches retry text."
+    },
+    "hi:memorySettings.forgetHeld.retry": {
+      "text": "फिर से कोशिश करें",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.forgetHeld.finished": {
+      "text": "भूलना पूरा हुआ।",
+      "en": "Forget finished.",
+      "verdict": "pass",
+      "note": "Stiff but acceptable; \"भूलने का काम पूरा हुआ।\" would match the fixed title."
+    },
+    "ja:memorySettings.forgetHeld.title": {
+      "text": "忘れる処理が終わっていません",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage は {names} について、何かを忘れる処理を終えられませんでした。終わるまでこのボットはチャットできないため、その内容が読み込まれたり再び保存されたりすることはありません。ほかのボット、チャット、設定、バックアップはいつもどおり使えます。",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Meaning matches (nothing reads or re-saves it), {names} intact."
+    },
+    "ja:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage は {names} について、何かを忘れる処理を終えられませんでした。終わるまでこれらのボットはチャットできないため、その内容が読み込まれたり再び保存されたりすることはありません。ほかのボット、チャット、設定、バックアップはいつもどおり使えます。",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Meaning matches, plural これらのボット correct, {names} intact."
+    },
+    "ja:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "{bot} のノートファイルがリンクになっているか、変更できません。通常のファイルに置き換えてから、「もう一度試す」を選んでください。",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.forgetHeld.reasonOther": {
+      "text": "Murage のメモリファイルが使用中か、変更できません。このフォルダーを使うほかのアプリを閉じてから、「もう一度試す」を選んでください。",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.forgetHeld.retry": {
+      "text": "もう一度試す",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.forgetHeld.finished": {
+      "text": "忘れる処理が終わりました。",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.title": {
+      "text": "Um esquecimento não terminou",
+      "en": "A forget isn't finished",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.bodyOne": {
+      "text": "O Murage não conseguiu terminar de esquecer algo para {names}. Até terminar, esse bot não pode conversar, para que nada possa ler isso nem salvar de novo. Seus outros bots, suas conversas, as Configurações e os backups funcionam normalmente.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.bodyMany": {
+      "text": "O Murage não conseguiu terminar de esquecer algo para {names}. Até terminar, esses bots não podem conversar, para que nada possa ler isso nem salvar de novo. Seus outros bots, suas conversas, as Configurações e os backups funcionam normalmente.",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "O arquivo de notas de {bot} é um link ou não pode ser alterado. Substitua-o por um arquivo normal e depois escolha Tentar novamente.",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.reasonOther": {
+      "text": "O arquivo de memória do Murage está ocupado ou não pode ser alterado. Feche outros apps que usam esta pasta e depois escolha Tentar novamente.",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.retry": {
+      "text": "Tentar novamente",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.forgetHeld.finished": {
+      "text": "Esquecimento concluído.",
+      "en": "Forget finished.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.forgetHeld.title": {
+      "text": "有一项遗忘尚未完成",
+      "en": "A forget isn't finished",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. 遗忘 as a noun is slightly formal but clear and fine for a card title."
+    },
+    "zh:memorySettings.forgetHeld.bodyOne": {
+      "text": "Murage 没能为 {names} 完成忘记某些内容。在完成之前，这个机器人无法聊天，因此没有任何东西能读取或再次保存它。你的其他机器人、聊天、设置和备份照常可用。",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, it can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "\"完成忘记某些内容\" is slightly clumsy but clear."
+    },
+    "zh:memorySettings.forgetHeld.bodyMany": {
+      "text": "Murage 没能为 {names} 完成忘记某些内容。在完成之前，这些机器人无法聊天，因此没有任何东西能读取或再次保存它。你的其他机器人、聊天、设置和备份照常可用。",
+      "en": "Murage couldn't finish forgetting something for {names}. Until it's done, they can't chat, so nothing can read it or save it again. Your other bots, your chats, Settings and backups work as usual.",
+      "verdict": "pass",
+      "note": "Same remark as bodyOne."
+    },
+    "zh:memorySettings.forgetHeld.reasonNotebook": {
+      "text": "{bot} 的笔记文件是一个链接，或者无法更改。请把它换成普通文件，然后选择“重试”。",
+      "en": "{bot}'s notes file is a link or can't be changed. Replace it with a normal file, then choose Try again.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.forgetHeld.reasonOther": {
+      "text": "Murage 的记忆文件正被占用，或者无法更改。请关闭使用此文件夹的其他应用，然后选择“重试”。",
+      "en": "Murage's memory file is busy or can't be changed. Close other apps that use this folder, then choose Try again.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. 正被占用 is standard UI wording; button name 重试 matches."
+    },
+    "zh:memorySettings.forgetHeld.retry": {
+      "text": "重试",
+      "en": "Try again",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.forgetHeld.finished": {
+      "text": "遗忘已完成。",
+      "en": "Forget finished.",
+      "verdict": "pass",
+      "note": "Re-checked: this text is my own correction. Matches the title noun."
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

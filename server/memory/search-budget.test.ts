@@ -8,7 +8,7 @@ import { closeDatabase } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
 import { reconcileMemoryRoster } from "./policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "../testing/recall-access-fixture.ts";
-import { searchMemory, SEARCH_BUDGET_MS, type MemorySearchBridge } from "./search.ts";
+import { searchMemory, TOOL_SEARCH_BUDGET_MS as SEARCH_BUDGET_MS, type MemorySearchBridge } from "./search.ts"; // memremove-b R4 (MAIN-RULING simplify): one deadline for every search
 import type { MemorySearchInput } from "./worker-protocol.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -33,7 +33,8 @@ function access() {
 }
 
 it("a bridge busy on a long job and deaf to the abort cannot hold the turn past its budget", async () => {
-  const slow: MemorySearchBridge = { search: () => new Promise(resolve => setTimeout(() => resolve({ hits: [], vectorRows: 0, coverageComplete: true }), 2500)) };
+  // memremove-b R4: the one budget is 2.5 s, so the deaf bridge answers at 5 s (it answered at 2.5 s against the deleted 500 ms turn tier)
+  const slow: MemorySearchBridge = { search: () => new Promise(resolve => setTimeout(() => resolve({ hits: [], vectorRows: 0, coverageComplete: true }), 5000)) };
   // The roster and its fresh database are set up before the clock starts: the budget is the search's, not the fixture's.
   const memory = access();
   const started = performance.now();

@@ -11,6 +11,14 @@ export function requestFailedSentence(status: number): string {
   return "Murage couldn't do that. Try again.";
 }
 
+/** The server's own sentence for a refusal: routes answer `{ error: "<code>", reason: "<sentence>" }` (server/project-routes.ts refused,
+ * the project brief PATCH). The code is for callers; the person reads the sentence (SE11, SE12: rows and banners showed "not_allowed").
+ * A reason with no space in it is a code, not a sentence, and is not shown. */
+export function refusalSentence(body: unknown): string | undefined {
+  const reason = (body as { reason?: unknown } | null | undefined)?.reason;
+  return typeof reason === "string" && /\s/.test(reason.trim()) ? reason.trim() : undefined;
+}
+
 /** What a desktop request says while the answer comes from anything but this
  * launch's engine (src/lib/live-events.ts responderIsOurs). The window follows
  * the engine on its own; nothing here asks the person to do anything. */

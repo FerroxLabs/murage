@@ -153,8 +153,8 @@ export const PINS = {
   loadHandedIoMeter: "2a29cc9d35d74114cf8ec22a3cc28d4502e36d7c423af2a8e29ec94534af654c", // METERDL: the worker's re-check of the handed copy (canonical file, dev/ino/size/sha256) before require
   privateCopy: "2211e345986d71f230ed459eda02cbe5002ec5cb1cc4a597dcc53d9f765809d4",
   loadExclusionAddon: "cbfcc9594d5846c3d1f4de32f1a8b75f13d78bf526e63a06d3e79b5c67d2f058",
-  ensureIoMeter: "d143eff95191a0309976397ef9ed8ae229bbae4dde643537d7af6286ebc406d8",
-  ioMeterNativePath: "5b7ad4c0169959994279c0228b263a500eee230658f7179911e568e667f6dfb7",
+  ensureIoMeter: "ac06991d0e5adcee32a853af58d00cb512e788ce1dedeea26cbcf6c340dca306",
+  ioMeterNativePath: "ebbde84e8abee6eaf2350be41b1d8418d7da32f42e6750a0554cf998347d4735",
   loadNativeMeter: "2916598ff02e989c5ff5bd9dd8c436fe58131309757886892753635654902ae6",
 };
 
@@ -172,7 +172,7 @@ export function walGuard(src: GuardSources): string[] {
     walk(sfs[f], n => { if (ts.isVariableDeclaration(n) || ts.isFunctionDeclaration(n)) { const nm = (n as { name?: ts.Node }).name; if (nm && ts.isIdentifier(nm) && /TestHooks|Seam|ForFixture/.test(nm.text)) v.push(`seam: ${f} declares "${nm.text}"`); } });
   }
   if (/workerData\.(barrier|trace|admissionClockOffsetMs)\b/.test(bare[WM])) v.push("seam: wal-maintenance.ts reads a workerData field only tests set");
-  for (const k of spawnProps(sfs[WM]).keys()) if (!["file", "shared", "copied", "admission", "admissionSource", "nativeMeterPath", "nativeMeterId", "osPageSize", "stepBytes", "pollMs", "dueMs", "debtBytes", "debtFd", "notice", "idleCheckMs"].includes(k)) v.push(`seam: workerData field "${k}" is not on the production list`);
+  for (const k of spawnProps(sfs[WM]).keys()) if (!["file", "openUri", "shared", "copied", "admission", "admissionSource", "nativeMeterPath", "nativeMeterId", "osPageSize", "stepBytes", "pollMs", "dueMs", "debtBytes", "debtFd", "notice", "idleCheckMs", "quietMs", "quietMaxMs", "fallbackPollMs"].includes(k)) v.push(`seam: workerData field "${k}" is not on the production list`);
   const rap = findFn(sfs[IB], "readAdmissionProcess");
   if (rap.length !== 1 || rap[0]!.parameters.length !== 0) v.push("seam: readAdmissionProcess takes a parameter (a dependency override only tests pass)");
   // ---- P3: exactly one eval-family call, the (0,eval) at the admission site; none anywhere else in the five files
@@ -230,7 +230,7 @@ export function walGuard(src: GuardSources): string[] {
     if (norm(a.right, sfs[IM]) !== "path" || k < 2 || !stmts[k - 2]!.startsWith('db.loadExtension(path,"sqlite3_muragemeter_init")') || stmts[k - 1] !== "db.enableLoadExtension(false);" || !a.getFullText(sfs[IM]) || !(ens[0]!.pos <= a.pos && a.end <= ens[0]!.end)) v.push("P5b: nativeMeterPath is not published only after loadExtension and enableLoadExtension(false), from the loader's path");
   }
   const inp = findFn(sfs[IM], "ioMeterNativePath")[0];
-  if (inp) { const rs: ts.ReturnStatement[] = []; walk(inp, n => { if (ts.isReturnStatement(n)) rs.push(n); }); if (rs.length !== 1 || !rs[0]!.expression || norm(rs[0]!.expression, sfs[IM]) !== "nativeMeterPath") v.push("P4: ioMeterNativePath returns something other than nativeMeterPath"); }
+  if (inp) { const rs: ts.ReturnStatement[] = []; walk(inp, n => { if (ts.isReturnStatement(n)) rs.push(n); }); if (rs.length !== 1 || !rs[0]!.expression || norm(rs[0]!.expression, sfs[IM]) !== "meter.nativeMeterPath") v.push("P4: ioMeterNativePath returns something other than the shared nativeMeterPath"); }
   // ---- P5c-P5g: exact pins on the loader chain (hash of the printed function) and the worker's own check
   const eeTexts: Record<string, string | null> = {};
   for (const n of ["overrideAllowed", "explicitOverride", "moduleFile", "candidates", "loadIoMeterAddon", "privateCopy", "loadExclusionAddon", "loadHandedIoMeter"]) eeTexts[n] = fnText(sfs[EE], n);

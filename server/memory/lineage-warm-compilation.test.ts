@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-fix-g. Consumer owner: MAIN (native preparation work).
-import { DatabaseSync } from '../sqlite-open.ts';
+import { DatabaseSync } from '../testing/sqlite-metered.ts';
 import { expect, it, vi } from 'vitest';
 import { database } from '../database.ts';
 import { buildOptionalIndexOffThread } from './optional-index.ts';

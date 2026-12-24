@@ -20,7 +20,9 @@ import { claimMinter, isDispatchToken, isLiveTicket } from "./handoff-capability
 import { assertHandoffStartable, configureHandoffDispatch, dispatchHandoff, type HandoffTurnOptions } from "./handoff-dispatch.ts";
 import { handoffOutputExists, OLD_OWNER_HANDOFF_GROUP, _resetOwnerMigration } from "./pending-delegations-schema.ts";
 import { noteHandoffEvidence } from "./handoff-evidence.ts";
+import { isMemoryProvenanceEcho } from "./memory/provenance-echo.ts";
 import { recordOwnerDeletion } from "./owner-deletions.ts";
+import { ownerMaskedReplyText, ownerStoredReplyText, REPLY_WITHHELD, sharedReplyText } from "./owner-display.ts";
 import { initializeProjectTables } from "./project-tables.ts";
 import { isProviderReply, providerReplyOf, type ProviderReply } from "./provider-reply.ts";
 import { handoffRequest, markRequestDispatched, roomRequest } from "./room-requests.ts";
@@ -179,7 +181,8 @@ describe("1. only an engine's own reply proves a hand-off ran", () => {
     expect(index.match(/providerReplyOf\(event\)/g)).toHaveLength(1);
     // the two rows that carry it: the engine's reply text and a tool the engine started
     // MAIN RULING 1115-PMSENDS-R2 item 3: store the public display projection; behavior is checked independently below.
-    expect(index).toContain("pushMessage({ role: \"bot\", kind: \"text\", text: itemText, turnId: event.turnId }, before, reply);");
+    const replyWrite = 'pushMessage({ role: "bot", kind: "text", text: itemText, turnId: event.turnId, ...(ownerMasked !== undefined || storedMasked !== undefined ? { ownerMasked: true as const, ownerRaw: text, ownerShown: ownerMasked ?? text } : {}) }, before, reply);';
+    expect(index.split(replyWrite)).toHaveLength(2);
     expect(index.match(/\}, undefined, reply\);/g)).toHaveLength(1);
   });
   it("stores the masked public display of a provider reply without its secret-shaped value", () => {
@@ -192,32 +195,41 @@ describe("1. only an engine's own reply proves a hand-off ran", () => {
     const event = { ...base(w.target.threadId, "display-turn"), type: "item.completed", itemType: "assistant_text", origin: "engine", text: `Visible reply: ${secret}` } as RuntimeEvent;
     bus.publish(event, bus.admitNewTurn("fixture", w.target.threadId));
     const display = bus.audienceFor(event).map(value => value.event).find(value => value.type === event.type) as unknown as { text: string };
-    expect(display.text).toContain("«redacted»");
+    expect(display.text.trim()).toBe("«redacted»");
     expect(display.text).not.toContain(secret);
     // Select the production assistant-text branch structurally; no copy of its masking/storage decision lives in this test.
     const source = ts.createSourceFile("index.ts", readFileSync(join(serverDir, "index.ts"), "utf8"), ts.ScriptTarget.Latest, true);
     const branches: ts.IfStatement[] = [];
+    const forgetProjections: ts.VariableDeclaration[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isIfStatement(node) && node.expression.getText(source) === 'event.itemType === "assistant_text"' && node.thenStatement.getText(source).includes("const itemText")) branches.push(node);
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === "forgetReply") forgetProjections.push(node);
       ts.forEachChild(node, visit);
     };
     visit(source);
     expect(branches).toHaveLength(1);
-    const code = ts.transpileModule(`switch (event.type) { case "item.completed": ${branches[0]!.thenStatement.getText(source)} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    expect(forgetProjections).toHaveLength(1);
+    const code = ts.transpileModule(`const ${forgetProjections[0]!.getText(source)}; switch (event.type) { case "item.completed": ${branches[0]!.thenStatement.getText(source)} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     runInNewContext(code, {
       event, store: w.store, bot: w.target, group: undefined, speaker: undefined,
       displayField: (field: string) => Object.getOwnPropertyDescriptor(display, field)?.value,
       reply: providerReplyOf(event), toolRowByItem: new Map(), lastReply: new Map(), memoryEchoReplies: new Map(),
-      isMemoryProvenanceEcho: () => false, materialiseQuestionFences: () => {},
+      // This case runs the branch that writes the projection at once: no open admission (whose replies are held until the turn ends),
+      // no lineage and no kept Forget words (f0fae36a7e1).
+      lineage: undefined, kept: undefined, admission: undefined,
+      forgotten: undefined, ownerReplyThread: () => false, ownerDisplayFailedThread: () => "fixture-public-audience",
+      maskedValues: () => bus.audienceMaskedValuesFor(event),
+      ownerMaskedReplyText, ownerStoredReplyText, REPLY_WITHHELD, sharedReplyText,
+      isMemoryProvenanceEcho, materialiseQuestionFences: () => {},
       pushMessage: (raw: Parameters<typeof w.store.appendMessage>[1], _before: string | undefined, proof: ProviderReply) => w.store.appendMessage(w.target.threadId, raw, "display-reply", undefined, proof),
     });
-    expect(w.store.messageById(w.target.threadId, "display-reply")!.text).toBe(display.text);
+    expect(w.store.messageById(w.target.threadId, "display-reply")!.text).toBe(REPLY_WITHHELD);
     expect(JSON.stringify(w.store.messagesFor(w.target.threadId))).not.toContain(secret);
     expect((event as { text: string }).text).toContain(secret);
   });
   it("every emit of an engine reply or tool start in a driver chooses its origin, and the choice is the table's", () => {
     const expected: Record<string, { engine: number; murage: number }> = {
-      "drivers/claude.ts": { engine: 4, murage: 5 } /* + the LINE_FITTED_NOTICE told once per turn when an engine stdout line past the V8 string limit is fitted (cause22 group B R2, cause22-eng-design3-fable B: "the owner gets once per turn \"One engine message was too large to hold\"", built per MAIN-RULING 2026-11-22T21:15:56Z groupB-left: "Both groups build to its design when posted"), Murage-authored, never engine text; + the marks-durability record of an engine permission ask, here and in codex.ts (NLINT-FIX4 B3 2e749c0d5: recordOutsideInstallChange input labels the engine tool call, emits nothing) */, "drivers/codex.ts": { engine: 4, murage: 7 } /* + the LINE_FITTED_NOTICE told once per turn when an engine stdout line past the V8 string limit is fitted (cause22 group B R2, cause22-eng-design3-fable B: "the owner gets once per turn \"One engine message was too large to hold\"", built per MAIN-RULING 2026-11-22T21:15:56Z groupB-left: "Both groups build to its design when posted"), Murage-authored, never engine text; + the slow-hooks wait line (B13 41c9ed743), Murage's own status, never engine text; + the unsupported tool calls notice (U14 a12fb20e9), Murage's own, read from the rollout */, "drivers/acp/core.ts": { engine: 5, murage: 12 } /* + the Copilot "no longer offers <model>, using <fallback>" notice (9db0e93f4): Murage-authored, no engine reply; + the provider tool-budget omission notice: Murage-authored, never an engine reply; + design-1022-grokwarm B3 denied row (a reused prompt-scoped process asked with no or a null prompt id: the request is cancelled and the owner sees it did not run, Murage-authored) */ /* + the AcpOutsideCall type and the object acpOutsideCall builds (NOLIMITS v1 0d74c2cf0, handed to the server's outside rules, no item emitted) and the NLINT-FIX4 record input (2e749c0d5) */ /* + the Ask stop notice (d612d17e0), Murage's own; + the 1.0.8 #19 notice when the engine stops before an approval's delivery is confirmed (1d0085e06), Murage's own; + the Grok pin models-wait line (09cf10fa5), Murage's own; + S5 site 26: the same fresh-session notice from the data-root-moved renewal (9cdca5ad4), Murage's own */,
+      "drivers/claude.ts": { engine: 4, murage: 6 } /* + the trustquiet F13 sign-in-settings-skipped notice (243f8364e7, CLAUDE_SIGNIN_SKIPPED, toolKind notice), Murage-authored, never engine text; + the LINE_FITTED_NOTICE told once per turn when an engine stdout line past the V8 string limit is fitted (cause22 group B R2, cause22-eng-design3-fable B: "the owner gets once per turn \"One engine message was too large to hold\"", built per MAIN-RULING 2026-11-22T21:15:56Z groupB-left: "Both groups build to its design when posted"), Murage-authored, never engine text; + the marks-durability record of an engine permission ask, here and in codex.ts (NLINT-FIX4 B3 2e749c0d5: recordOutsideInstallChange input labels the engine tool call, emits nothing) */, "drivers/codex.ts": { engine: 4, murage: 7 } /* + the LINE_FITTED_NOTICE told once per turn when an engine stdout line past the V8 string limit is fitted (cause22 group B R2, cause22-eng-design3-fable B: "the owner gets once per turn \"One engine message was too large to hold\"", built per MAIN-RULING 2026-11-22T21:15:56Z groupB-left: "Both groups build to its design when posted"), Murage-authored, never engine text; + the slow-hooks wait line (B13 41c9ed743), Murage's own status, never engine text; + the unsupported tool calls notice (U14 a12fb20e9), Murage's own, read from the rollout */, "drivers/acp/core.ts": { engine: 5, murage: 12 } /* + the Copilot "no longer offers <model>, using <fallback>" notice (9db0e93f4): Murage-authored, no engine reply; + the provider tool-budget omission notice: Murage-authored, never an engine reply; + design-1022-grokwarm B3 denied row (a reused prompt-scoped process asked with no or a null prompt id: the request is cancelled and the owner sees it did not run, Murage-authored) */ /* + the AcpOutsideCall type and the object acpOutsideCall builds (NOLIMITS v1 0d74c2cf0, handed to the server's outside rules, no item emitted) and the NLINT-FIX4 record input (2e749c0d5) */ /* + the Ask stop notice (d612d17e0), Murage's own; + the 1.0.8 #19 notice when the engine stops before an approval's delivery is confirmed (1d0085e06), Murage's own; + the Grok pin models-wait line (09cf10fa5), Murage's own; + S5 site 26: the same fresh-session notice from the data-root-moved renewal (9cdca5ad4), Murage's own */,
       // MAIN RULING 1115-PMSENDS-R2 item 5: exact notice producers are enumerated in REPORT.md.
       "drivers/pi.ts": { engine: 2, murage: 4 } /* + the LINE_FITTED_NOTICE told once per turn when an engine stdout line past the V8 string limit is fitted (cause22 group B R2, cause22-eng-design3-fable B: "the owner gets once per turn \"One engine message was too large to hold\"", built per MAIN-RULING 2026-11-22T21:15:56Z groupB-left: "Both groups build to its design when posted"), Murage-authored, never engine text; + the macOS power-protection fallback notice (host-power.ts), Murage-authored; the compaction row (PI-SETTLE): Murage opens it, no engine tool started; + the slow session-start wait line (U14), Murage's own */, "drivers/antigravity.ts": { engine: 2, murage: 7 } /* seven Murage notices: + the macOS power-protection fallback and missing-wipe-check notices, both Murage-authored; five existing Murage-written lines (never engine text), each on its own condition: the Ask stop note (d612d17e0); the line for a command accept-edits denied with no reply (94f51f40e); a tool that ran without the relay's check, turn stopped (ec5c4749a); the relay hook not loaded or a foreign hooks file, turn refused before its prompt (ec5c4749a, reworded 130d2c5f8 and 2b206b8db); the folder's own hooks file, turn runs as at Ask (2b206b8db) */, "drivers/boxagent.ts": { engine: 2, murage: 1 }, "drivers/openai-chat.ts": { engine: 4, murage: 0 } /* 1.0.9 tools: + the text a model writes before its tool calls, and the tool start the model asked for; both are the engine's own */,
     };
@@ -253,7 +265,9 @@ describe("2. a hand-off's request is found by its id, and the pair is never spli
       if (rel.startsWith("testing/")) continue;
       const text = readFileSync(file, "utf8");
       text.split("\n").forEach((line, index) => {
-        if (/\.slice\("ask:delegation:"\.length\)/.test(line) && !(rel === "index.ts" && /\.\.\.\(admissionKey\.startsWith/.test(line))) offenders.push(`${rel}:${index + 1}`);
+        // the one spelling allowed is the id given to the request where it is created (index.ts: the creation spread, or the handoffId
+        // the Projects port names for its two creation sites, both "{ id: handoffId }"), never a lookup
+        if (/\.slice\("ask:delegation:"\.length\)/.test(line) && !(rel === "index.ts" && /\.\.\.\(admissionKey\.startsWith|^  const handoffId = deferred\?\.handoffId \?\? \(admissionKey\.startsWith/.test(line))) offenders.push(`${rel}:${index + 1}`);
         if (/roomRequestByKey\([^)]*`ask:delegation:\$\{/.test(line)) offenders.push(`${rel}:${index + 1} (by key)`);
         if (/export const HANDOFF_KEY/.test(line)) offenders.push(`${rel}:${index + 1} (HANDOFF_KEY)`);
       });
@@ -481,6 +495,8 @@ describe("4. the start is a runtime capability, so the static analysis only has 
   });
   it("the memory redispatch literals in index.ts carry the turn's own prompt by value (the lint's reading, checked here against the source)", () => {
     const index = readFileSync(join(serverDir, "index.ts"), "utf8");
-    expect(index.match(/\{ \.\.\.opts, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, \.\.\.\(packRefusedHere \? \{ packSuppressed: true as const \} : \{\}\) \}/g)).toHaveLength(2);
+    // d9582218e8 (bind retries to prior steering) adds retrySteer and the setup/floor/recall flags; the prompt is still passed by value
+    // the two literals exactly (no wildcard, so no later userMessage override can slip in), each once
+    for (const literal of ["{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, ...(\"setupRetry\" in rebuild ? { setupRetried: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}), ...(\"floor\" in rebuild ? { memoryFloor: true as const } : {}) }, principal)", "{ ...opts, retrySteer, threadId, userMessage, memoryRedispatch: attempt, rebuildOf, recallReadiness, ...(heldRecall ? {recallHeld:true as const} : {}), ...(\"setupRetry\" in rebuild ? { setupRetried: true as const } : {}), ...(\"floor\" in rebuild ? { memoryFloor: true as const } : {}), ...(packRefusedHere ? { packSuppressed: true as const } : {}) }, principal)"]) expect(index.split(literal)).toHaveLength(2);
   });
 });

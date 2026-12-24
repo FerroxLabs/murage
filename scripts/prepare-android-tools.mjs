@@ -1,11 +1,13 @@
 // Stage Google's official Android Platform Tools beside the packaged app so
 // USB phone support works on a clean machine without Homebrew or an SDK.
-import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
+import { cacheFileFor } from "./download-retry.mjs";
 import { BUILD_INPUTS, fetchBuildInput } from "./fetch-build-input.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -25,13 +27,19 @@ try {
     }
     cpSync(override, staged, { recursive: true });
   } else {
-    // Platform Tools 37.0.1, including Google's "win" archive spelling.
+    // Platform Tools 37.0.3, including Google's "win" archive spelling.
     const pin = BUILD_INPUTS[{ darwin: "D074", linux: "D075", win32: "D076" }[process.platform]];
     const url = pin.urls[0];
-    const response = await fetchBuildInput(url, pin);
-    if (!response.ok) throw new Error(`could not download Android Platform Tools: HTTP ${response.status}`);
+    // The release staged this archive in the tool cache (scripts/mac-build-inputs.mjs). Any other bytes are a miss.
+    const cached = cacheFileFor(pin.sha256);
+    let bytes = cached && existsSync(cached) ? readFileSync(cached) : null;
+    if (!bytes || createHash("sha256").update(bytes).digest("hex") !== pin.sha256) {
+      const response = await fetchBuildInput(url, pin);
+      if (!response.ok) throw new Error(`could not download Android Platform Tools: HTTP ${response.status}`);
+      bytes = Buffer.from(await response.arrayBuffer());
+    }
     const zip = join(temporary, basename(new URL(url).pathname));
-    writeFileSync(zip, Buffer.from(await response.arrayBuffer()));
+    writeFileSync(zip, bytes);
     const extraction = join(temporary, "extracted");
     mkdirSync(extraction);
     // A bare "tar" is Windows' bundled bsdtar (zip-capable) in cmd/PowerShell

@@ -2,12 +2,13 @@ import { createHash } from "node:crypto";
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Antigravity (agy) on a Cloud home: the launcher's argv grammar, pinned environment, rendered
 // config, sign-in command and token persistence. Drives the real launcher Python.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ANTIGRAVITY_ASK_HOOK_SOURCE } from "../drivers/antigravity.ts";
 import { ANTIGRAVITY_RELAY_SCRIPT, ANTIGRAVITY_WORKSPACE_ROOTS } from "../drivers/antigravity-relay.ts";
 import { HOOK_TIMEOUT_SEC } from "../drivers/codex-hook.ts";
+import { AGY_CONTROL_FRAMES } from "../drivers/hook-control.ts";
 import { MINIMAL_ARGV, launcher, launcherRig, signinStore, type Rig } from "./engine-launch-fixture.ts";
 
 let rig: Rig;
@@ -60,6 +61,23 @@ describe("agy Auto and Full: the relay hook profile and the project-config masks
     expect(plan.files[`${home}/.gemini/config/murage-agy-relay.env`]).toBe(`SOCKET=${RELAY.socket}\nTOKEN=${RELAY.token}\nMODE=bound\n`);
     expect(Object.keys(plan.files).some(path => !path.startsWith(`${home}/`))).toBe(false);
   });
+  it("runs the rendered relay and returns the fixed refusal if its environment bytes changed", () => {
+    const config = `${rig.home("antigravity")}/.gemini/config`;
+    const plan = ok(rig.request("antigravity", { args: relayArgs(), render: { hooks: { ...RELAY, mode: "open" } } }));
+    const envPath = `${config}/murage-agy-relay.env`;
+    const envText = plan.files[envPath];
+    const hooks = JSON.parse(plan.files[`${config}/hooks.json`]);
+    const command = hooks["murage-relay"].PreToolUse[0].hooks[0].command;
+    mkdirSync(config, { recursive: true });
+    writeFileSync(`${config}/murage-agy-relay.cjs`, plan.files[`${config}/murage-agy-relay.cjs`]);
+    writeFileSync(envPath, envText);
+    const run = () => execFileSync("/bin/sh", ["-c", command], {
+      input: "{", encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 3000,
+    });
+    expect(JSON.parse(run())).toEqual({ decision: "deny", reason: "Murage did not allow this call: the call could not be read" });
+    writeFileSync(envPath, `${envText}\n`);
+    expect(run()).toBe(AGY_CONTROL_FRAMES["deny.unchecked"]);
+  });
   it("refuses a relay profile with any other key, a socket outside /data/broker, or a short token; the Ask profile is unchanged", () => {
     for (const bad of [{ ...RELAY, extra: 1 }, { ...RELAY, socket: "/data/broker/perm-abcd1234.sock" }, { ...RELAY, socket: "/tmp/agyr-0123456789ab.sock" }, { ...RELAY, token: "short" }, { ...RELAY, profile: "ask" }, { socket: RELAY.socket, token: RELAY.token }]) {
       expect(rig.plan(rig.request("antigravity", { args: BASE, render: { hooks: bad } })).error).toBe("Cloud turn render hooks is not allowed");
@@ -83,6 +101,29 @@ describe("agy Auto and Full: the relay hook profile and the project-config masks
   it("masks the same four roots the server's hook-load check scans, in step with ANTIGRAVITY_WORKSPACE_ROOTS", () => {
     expect(ROOTS).toEqual([...ANTIGRAVITY_WORKSPACE_ROOTS]);
     expect(JSON.parse(rig.py(`print(json.dumps([list(m.AGY_ROOTS), list(m.AGY_PROJECT_FILE_MASKS), list(m.AGY_PROJECT_DIR_MASKS)]))`))).toEqual([ROOTS, MASK_FILES, MASK_DIRS]);
+  });
+  it("recovers all four existing customization roots after a launcher exits before releasing its freezes", () => {
+    const cwd = `${rig.workspaces}/ws/proj`;
+    for (const root of ROOTS) {
+      mkdirSync(`${cwd}/${root}`);
+      writeFileSync(`${cwd}/${root}/owner.md`, "keep");
+    }
+    // Pre-create writable roots so the ledger recovery can run without the launcher UID.
+    const held = rig.py(`
+m.set_immutable = lambda fd: None
+print(len(m.ensure_placeholders([sys.argv[2]], (), "antigravity")))
+`, cwd);
+    expect(Number(held)).toBe(ROOTS.length);
+    for (const path of MASK_FILES) expect(readFileSync(`${cwd}/${path}`, "utf8")).toBe("");
+    const recovered = rig.py(`
+m.clear_immutable = lambda fd: None
+print(m.agy_sweep())
+`);
+    expect(Number(recovered)).toBe(ROOTS.length);
+    for (const root of ROOTS) {
+      expect(readdirSync(`${cwd}/${root}`)).toEqual(["owner.md"]);
+      expect(readFileSync(`${cwd}/${root}/owner.md`, "utf8")).toBe("keep");
+    }
   });
   it("masks only the files and directories agy reads hooks from in <cwd>/.agents and each --add-dir's, so a repository cannot add or replace a hook", () => {
     const cwd = `${rig.workspaces}/ws/proj`, extra = `${rig.workspaces}/other`;
@@ -187,4 +228,4 @@ describe("agy token persistence", () => {
     expect(readFileSync(new URL("../../deploy/cloud-home/backup-excludes.txt", import.meta.url), "utf8")).toMatch(/^\.gemini$/m);
   });
 });
-void execFileSync; void launcher;
+void launcher;

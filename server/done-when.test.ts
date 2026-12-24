@@ -58,9 +58,10 @@ describe("wiring", () => {
   });
   it("shows a hand-off row with a done-when line while Tool calls is off, in both transcripts", () => {
     const chat = readFileSync(new URL("../src/components/ChatView.tsx", import.meta.url), "utf8");
-    expect(chat).toContain("if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen)) return null;");
+    // b27ba93025 (F2 S4 W14): hand-off and continuation rows now also stay visible with Tool calls off; the done-when line still does
+    expect(chat).toContain("if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen) && !m.tool?.handoff && !m.tool?.continuation) return null;");
     const room = readFileSync(new URL("../src/components/GroupView.tsx", import.meta.url), "utf8");
-    expect(room).toContain("|| showToolCalls || hasDoneWhenLine(m.tool.doneWhen) ? (");
+    expect(room).toContain("|| showToolCalls || hasDoneWhenLine(m.tool.doneWhen) || m.tool.handoff || m.tool.continuation ? (");
   });
 });
 

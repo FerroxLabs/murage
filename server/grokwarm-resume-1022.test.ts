@@ -17,7 +17,8 @@ const instrumentationSource = `
         }
       }
     \`+dispatch);
-    const needle='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence) {';
+    // 70b46e7413 (Projects) gave the provider send its room Stop: the anchor is the merged signature
+    const needle='async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSendTurnInput, fence: EngineFence,\\n  stopRoom?: (note?: string) => Promise<ProviderStopResult>) {';
     // Refuse the marked owner message twice. Later prompts can replay the marker without triggering another refusal.
     swap(needle,needle+\`
      if(!built.prewarm){
@@ -71,9 +72,9 @@ it('control: an ordinary second turn resumes the first turn\'s session', async (
   } finally { await w.fixture.close(); }
 }, 120_000);
 
-// The retries here are at the dispatch boundary. They leave the memory check
-// settled, so the next owner turn must rebuild with the full authorized history.
-it.each(['active', 'off'])('WM-D5 refreshes a settled partial replay with memory %s and resumes the replacement', async mode => {
+// MAIN :8085 keeps an owner's active-memory session after a partial replay.
+// The memory-off branch still resets it. Both carry the authorized history.
+it.each(['active', 'off'])('WM-D5 sends authorized history after a settled partial replay with memory %s', async mode => {
   const w = await world();
   try {
     await w.configureMemory(mode);
@@ -86,9 +87,10 @@ it.each(['active', 'off'])('WM-D5 refreshes a settled partial replay with memory
     lastRebuild(sent[1]!, log);
     expect(carried(sent[1]!), 'the last rebuild replayed the recent conversation').toContain('Historical fixture line 59');
     expect(carried(sent[1]!), 'the last resort kept only its recent window').not.toContain('Historical fixture line 00');
-    expect(log, 'the partial replay cursor took the settled reset').toContain('reason=partial-replay-settled');
-    expect(sent[2]!.resumed, 'the settled session was rebuilt').toBe(false);
-    expect(carried(sent[2]!), 'the rebuilt session recovered history outside the last-resort window').toContain('Historical fixture line 00');
+    if (mode === 'active') expect(log, 'the owner keeps the active-memory session').not.toContain('reason=partial-replay-settled');
+    else expect(log, 'the memory-off cursor took the settled reset').toContain('reason=partial-replay-settled');
+    expect(sent[2]!.resumed, 'the cursor follows the active or off rule').toBe(mode === 'active');
+    expect(carried(sent[2]!), 'the next turn carried history outside the last-resort window').toContain('Historical fixture line 00');
     expect(sent[3]!.resumed, log.split('\n').filter(line => /continuation |fence recovery|fixture refused|claude dispatch/.test(line)).join('\n')).toBe(true);
   } finally { await w.fixture.close(); }
 }, 180_000);

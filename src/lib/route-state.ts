@@ -7,11 +7,12 @@
 // First match wins, in the table's order. The words live in the Settings lazy pack (settings.route.*) and are read with sw().
 import { sw } from "./settings-words";
 import { homeSetUpLine } from "./cloud-signin-status";
+import { opensPurchasePages } from "./native-shell";
 import type { InstanceInfo, ModelSelection } from "@/state/store";
 
 export type RouteStateName = "off" | "install" | "repair" | "renew" | "signIn" | "checking" | "creditUnknown" | "noKey" | "keyProblem" | "addCredit" | "lowCredit" | "ready";
 export type RouteTone = "muted" | "blocked" | "warning" | "ready";
-export type RouteFixAction = "turnOn" | "install" | "repair" | "renew" | "signIn" | "addCredit";
+export type RouteFixAction = "turnOn" | "install" | "repair" | "renew" | "signIn" | "addCredit" | "addKey";
 
 /** What the route runs on. Absent means the engine's own sign-in. */
 export interface RouteConnection {
@@ -56,6 +57,10 @@ const fixFor = (action: RouteFixAction, engine: string): NonNullable<RouteState[
 /** Codex can also be used through a ChatGPT account added under Accounts and keys, so its sign-in line says so. */
 const isCodex = (instance: RouteInstance) => instance.driverKind === "codex";
 
+/** murage-releases#17 (MAIN-RULING 2026-12-02T09:45:03Z): an OpenAI-compatible engine only calls an API, so there is
+ *  nothing to install. Its key is its own or a Models connection's; with neither it needs a key, never an install. */
+export const isNetworkOnly = (instance: Pick<RouteInstance, "driverKind">) => instance.driverKind === "openai-compat";
+
 /** Whether this route spends Flux credit: the connection says so, or the engine is our own Fuigo with no key of its own. */
 export function isFluxRouted(instance: RouteInstance, connection?: RouteConnection | null): boolean {
   if (connection) return connection.kind === "flux";
@@ -78,7 +83,12 @@ export function routeState(
   if (instance.enabled === false) {
     return { state: "off", selectable: false, tone: "muted", line: sw("settings.route.off", { engine }), fix: fixFor("turnOn", engine) };
   }
-  if (snap.state === "unavailable" && snap.setupAction !== "repair") {
+  if (snap.state === "unavailable" && snap.setupAction !== "repair" && isNetworkOnly(instance)) {
+    // A Models connection that serves this engine is its key: the route is ready on it (`connection` kind "key").
+    if (connection?.kind !== "key") {
+      return { state: "noKey", selectable: false, tone: "blocked", line: sw("settings.route.noApiKey", { engine }), fix: fixFor("addKey", engine) };
+    }
+  } else if (snap.state === "unavailable" && snap.setupAction !== "repair") {
     return { state: "install", selectable: false, tone: "blocked", line: sw("settings.route.install", { engine }), fix: fixFor("install", engine) };
   }
   if (snap.setupAction === "repair") {
@@ -113,10 +123,11 @@ export function routeState(
   if (flux && creditState === "out") {
     const base = sw(credit?.kind === "included" ? "settings.route.creditOutIncluded" : "settings.route.creditOut");
     const line = credit?.balance ? `${base} ${sw("settings.route.balance", { balance: credit.balance })}` : base;
-    return { state: "addCredit", selectable: false, tone: "blocked", line, fix: fixFor("addCredit", engine) };
+    return { state: "addCredit", selectable: false, tone: "blocked", line, fix: opensPurchasePages() ? fixFor("addCredit", engine) : null };
   }
+  // H116: in the store apps no Add credit fix (it opened a Flux page); the line says what happened.
   if (flux && creditState === "low") {
-    return { state: "lowCredit", selectable: true, tone: "warning", line: sw("settings.route.creditLow", { engine }), fix: fixFor("addCredit", engine) };
+    return { state: "lowCredit", selectable: true, tone: "warning", line: sw("settings.route.creditLow", { engine }), fix: opensPurchasePages() ? fixFor("addCredit", engine) : null };
   }
 
   let line: string;

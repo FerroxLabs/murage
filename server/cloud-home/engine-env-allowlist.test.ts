@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MINIMAL_ARGV, fixtureEngineBytes } from "./engine-launch-fixture.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { applyOpenCodeTurnPermission, openCodeTurnPermission } from "../drivers/acp/opencode-go.ts";
+import { fuigoTransformEnv } from "../drivers/acp/fuigo.ts";
 
 const launcher = fileURLToPath(new URL("../../deploy/cloud-home/murage-turn-launch.py", import.meta.url));
 const ENGINES = ["claudeAgent", "codex", "grokAgent", "kimiAgent", "opencodeGo"] as const;
@@ -172,6 +173,39 @@ it("gives a routed Fuigo turn the launcher's own scratch home, never the request
   // The 19 compat gates are pinned to "0" (CLOUD-ENGINES-DESIGN.md 5.1): a request "1" is ignored.
   expect(run(request("fuigoAgent", { FUIGO_CLAUDE_MCPS_ENABLED: "1", FUIGO_CODEX_HOOKS_ENABLED: "1" })).env).toMatchObject({ FUIGO_CLAUDE_MCPS_ENABLED: "0", FUIGO_CODEX_HOOKS_ENABLED: "0", FUIGO_AGENTS_SKILLS_ENABLED: "0" });
   expect(run(request("fuigoAgent", env)).env.FUIGO_HOME).toBe(`${h}/.fuigo`);
+});
+
+// H96 ADDITION: the launcher rebuilds the engine's environment and drops FUIGO_ names off its allowlist, so the desktop
+// default alone never reaches a Cloud engine. The pin goes in after the scrub: a request's own value never wins.
+it.each([["absent", {}], ["the driver's 0", { FUIGO_TURN_SUMMARY: "0" }], ["a request 1", { FUIGO_TURN_SUMMARY: "1" }], ["a request empty", { FUIGO_TURN_SUMMARY: "" }]])(
+  "a fuigoAgent turn's final environment carries FUIGO_TURN_SUMMARY=0 with %s", (_label, env: Record<string, string>) => {
+    expect(run(request("fuigoAgent", env)).env.FUIGO_TURN_SUMMARY).toBe("0");
+  });
+
+const launcherFuigoPin = (): Record<string, string> => JSON.parse(execFileSync("python3", ["-c", `import importlib.util,json,sys
+spec=importlib.util.spec_from_file_location("launcher_fixture",sys.argv[1])
+m=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+print(json.dumps(m.ENGINE_ENV_PIN["fuigoAgent"]))`, launcher], { encoding: "utf8" }));
+
+it("the Cloud launcher pin and the desktop driver's Fuigo env agree on FUIGO_TURN_SUMMARY", () => {
+  const pin = launcherFuigoPin();
+  const driver: Record<string, string | undefined> = {};
+  fuigoTransformEnv(driver);
+  expect([pin.FUIGO_TURN_SUMMARY, driver.FUIGO_TURN_SUMMARY]).toEqual(["0", "0"]);
+});
+
+// H96 (MAIN 22:05Z): Fuigo's own title-refresh switch is pinned on Cloud too (trigger not reproduced: final env row),
+// and the launcher and the desktop driver agree on it.
+it.each([["absent", {}], ["a request 1", { FUIGO_TITLE_REFRESH: "1" }]])("a fuigoAgent turn's final environment carries FUIGO_TITLE_REFRESH=0 with %s", (_label, env: Record<string, string>) => {
+  const driver: Record<string, string | undefined> = {};
+  fuigoTransformEnv(driver);
+  expect([run(request("fuigoAgent", env)).env.FUIGO_TITLE_REFRESH, launcherFuigoPin().FUIGO_TITLE_REFRESH, driver.FUIGO_TITLE_REFRESH]).toEqual(["0", "0", "0"]);
+});
+
+// H96 ADDITION 2: the tool that messages a running sub-agent stays off on Cloud too, whatever the request says.
+it.each([["absent", {}], ["a request 1", { FUIGO_ACTIVE_AGENT_MESSAGES: "1" }]])("a fuigoAgent turn's final environment carries FUIGO_ACTIVE_AGENT_MESSAGES=0 with %s", (_label, env: Record<string, string>) => {
+  expect(run(request("fuigoAgent", env)).env.FUIGO_ACTIVE_AGENT_MESSAGES).toBe("0");
 });
 
 it.each(["codex", "claudeAgent", "grokAgent", "kimiAgent"])("keeps a %s sign-in on its pinned home", engine => {

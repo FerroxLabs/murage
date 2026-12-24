@@ -68,7 +68,7 @@ async function onCloudHome(drive: () => Promise<void>, engine?: string): Promise
   const realExec = procs.execCli;
   const execSpy = vi.spyOn(procs, "execCli").mockImplementation((cli, args, opts, cb) => {
     vi.stubEnv("MURAGE_CLOUD_ROLE", "");
-    try { realExec(cli, args, { ...opts, env: { ...process.env, ...(cli === FAKE_CODEX ? { FAKE_CODEX_VERSION: "codex-cli 0.162.1" } : {}), ...(probeVersion ? { FAKE_ACP_VERSION: probeVersion } : {}) } }, cb); }
+    try { realExec(cli, args, { ...opts, env: { ...process.env, ...(cli === FAKE_CODEX ? { FAKE_CODEX_VERSION: "codex-cli 0.177.3" } : {}), ...(probeVersion ? { FAKE_ACP_VERSION: probeVersion } : {}) } }, cb); }
     finally { vi.stubEnv("MURAGE_CLOUD_ROLE", engine ? "" : "home"); }
   });
   vi.stubEnv("MURAGE_CLOUD_ROLE", engine ? "" : "home");

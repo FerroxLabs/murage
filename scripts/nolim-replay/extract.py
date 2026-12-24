@@ -62,6 +62,37 @@ def private_dir(path):
     path.mkdir(mode=0o700)
     return path
 
+def windows_owner_only(path):
+    # Windows has no mode bits: st_mode always reads 0o777/0o666. mkdir(mode=0o700) writes a real
+    # owner-only ACL there (Python 3.12.4+), which the files inside inherit, so read that ACL back.
+    import ctypes
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL('advapi32', use_last_error=True); kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    advapi.GetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD] + [ctypes.c_void_p] * 5
+    advapi.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]; kernel.LocalFree.restype = ctypes.c_void_p
+    descriptor, text, parts = ctypes.c_void_p(), ctypes.c_void_p(), 0x1 | 0x4  # owner and DACL
+    if advapi.GetNamedSecurityInfoW(str(path), 1, parts, None, None, None, None, ctypes.byref(descriptor)): raise PrivacyError('ACL')
+    try:
+        if not advapi.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, parts, ctypes.byref(text), None): raise PrivacyError('ACL')
+        try: sddl = ctypes.wstring_at(text.value)
+        finally: kernel.LocalFree(text)
+    finally: kernel.LocalFree(descriptor)
+    return sddl_owner_only(sddl)
+
+def sddl_owner_only(sddl):
+    # Only the owner, SYSTEM and Administrators may appear, and only in plain allow entries.
+    # A missing or empty DACL, or anything this cannot parse, is not private.
+    match = re.fullmatch(r'O:([A-Z]{2}|S-[0-9-]+)D:[A-Z]*((?:\([^()]*\))+)', sddl)
+    if not match: return False
+    entries = [entry.split(';') for entry in re.findall(r'\(([^()]*)\)', match[2])]
+    return all(len(entry) == 6 and entry[0] == 'A' and entry[5] in {match[1], 'OW', 'S-1-3-4', 'SY', 'BA'} for entry in entries)
+
+def owner_only(path, mode):
+    path = Path(path)
+    return windows_owner_only(path) if os.name == 'nt' else path.lstat().st_mode & 0o777 == mode
+
 def write(path, data):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'wb') as handle: handle.write(data); handle.flush(); os.fsync(handle.fileno())
