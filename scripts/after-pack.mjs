@@ -182,7 +182,8 @@ async function validateFuigo(resources, platform, required) {
   }
   // Byte-for-byte against the pinned digest, before platform signing
   // rewrites the signature — this is the last point the upstream bytes exist
-  // unmodified inside the app.
+  // unmodified inside the app. The verifier also runs the folder-trust gate
+  // for engines the build host can execute.
   verifyFuigoExecutable(executable, target);
 
   const licenses = path.join(resources, "licenses");

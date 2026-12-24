@@ -36,6 +36,7 @@ export function McpOwnAppForm({ name, save }: { name: string; save: McpBridge["u
           <code className="select-all">{app.redirectUri}</code>
         </div>
       )}
+      <p data-testid="mcp-own-app-undo" className="mt-2">{t("mcp.ownApp.undoHint")}</p>
       <form onSubmit={(event) => void submit(event)} className="mt-2 space-y-2" autoComplete="off">
         <label className="block">
           <span className="block">{t("mcp.ownApp.clientId")}</span>

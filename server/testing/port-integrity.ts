@@ -25,8 +25,9 @@ function baseline(value:object,name:string):Baseline {
   const entries=ownKeys(value).map(key=>{const descriptor=getDescriptor(value,key)!;return [key,descriptor,typeof descriptor.value==="function"||!!descriptor.get||!!descriptor.set] as [PropertyKey,PropertyDescriptor,boolean];});
   return {value,name,prototype:getPrototype(value),frozen:isFrozen(value),descriptors:new Map(entries.map(([key,descriptor])=>[key,descriptor])),entries};
 }
-// Captured before case hooks run. A preflight patch cannot redefine "fresh".
-const pristine=[Map.prototype,Set.prototype,WeakMap.prototype,WeakSet.prototype,Object.prototype,Array.prototype,Function.prototype,getPrototype(async()=>{}),getPrototype(function*(){}),getPrototype(async function*(){})].map(value=>baseline(value,"shared prototype"));
+// Captured before case hooks run. A preflight patch cannot redefine "fresh". process.env has its own built-in prototype: it is
+// workspace-secrets.ts credentialEnv in process, which the busy-resend digest (index.ts readFluxConnectionState) reaches.
+const pristine=[Map.prototype,Set.prototype,WeakMap.prototype,WeakSet.prototype,Object.prototype,getPrototype(process.env),Array.prototype,Function.prototype,getPrototype(async()=>{}),getPrototype(function*(){}),getPrototype(async function*(){})].map(value=>baseline(value,"shared prototype"));
 const sharedPristine=[...pristine];
 for(const row of pristine){weakSet.call(snapshots,row.value,row);pristineValues.add(row.value);}
 // Built-in superclass constructors are also prototype edges of imported

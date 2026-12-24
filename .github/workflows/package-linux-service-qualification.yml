@@ -67,7 +67,7 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: electron-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: electron-toolchain-${{ runner.os }}-${{ runner.arch }}-
-      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
+      - uses: ./.github/actions/setup-pnpm
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24

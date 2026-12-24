@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { notOwnersTurn } from "../outsider-turn.ts";
 import { C1_DEFAULT, HERMES_C2, HERMES_VERSION_PIN } from "../../../shared/tool-identity.ts";
 import { HOOK_LOADER, type CanonSet } from "../../hook-canon.ts";
 import { shellArg } from "../../hook-shell-arg.ts";
@@ -103,6 +104,9 @@ function murageRoutedHome(env: Record<string, string | undefined> | undefined): 
  * Murage's computer service asks for per action (hostComputerAskedByMurage).
  */
 export const HERMES_ASK_FREE_TOOLS = C1_DEFAULT;
+/** Hermes's own tools that open a file by path. They are ask-free for the owner only: on a turn that
+ *  answers someone else (outsider-turn.ts) they ask. */
+export const HERMES_FILE_READS: readonly string[] = ["read_file", "search_files", "vision_analyze"];
 
 /** Murage's own tools that run with no card on every engine (shared/own-servers.ts OWN_UNASKED), as the exact
  *  names Hermes gives them: `mcp__<server, - as _>__<tool>`. Each is one whole name, so a third-party server
@@ -118,10 +122,11 @@ const regexLiteral = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&
 export function hermesOwnUnasked(phoneJobs = false, emailMode?: string, highlevel = false): string[] {
   return HERMES_OWN_UNASKED_TOOLS.filter((name) => (phoneJobs || !name.startsWith("mcp__phoneJobs__")) && (highlevel || !name.startsWith("mcp__highlevel__")) && ownToolListedOnTurn(name.slice(name.lastIndexOf("__") + 2), emailMode));
 }
-export function hermesAskMatcher(hostComputer: boolean, phoneJobs = false, emailMode?: string, highlevel = false): string {
+export function hermesAskMatcher(hostComputer: boolean, phoneJobs = false, emailMode?: string, highlevel = false, notOwners = false): string {
+  const reads = notOwners ? HERMES_ASK_FREE_TOOLS.filter((name) => !HERMES_FILE_READS.includes(name)) : HERMES_ASK_FREE_TOOLS;
   // the email tools are ask-free only on a turn whose email mount listed them (dark launch: no mode, the matcher of the build without email)
   const own = hermesOwnUnasked(phoneJobs, emailMode, highlevel).map(regexLiteral);
-  const free = hostComputer ? [...HERMES_ASK_FREE_TOOLS, ...HERMES_C2, ...own, "mcp__computer__[A-Za-z0-9_]+"] : [...HERMES_ASK_FREE_TOOLS, ...HERMES_C2, ...own];
+  const free = hostComputer ? [...reads, ...HERMES_C2, ...own, "mcp__computer__[A-Za-z0-9_]+"] : [...reads, ...HERMES_C2, ...own];
   return `(?!(?:${free.join("|")})$).+`;
 }
 
@@ -242,7 +247,7 @@ function hermesAskDir(env: Record<string, string | undefined>): string {
 export const HERMES_AUTO_APPROVE_ENV = ["HERMES_YOLO_MODE", "HERMES_ACP_AUTO_APPROVE"] as const;
 
 export const HERMES_D5_POLICY: "drop" | "refuse" = "drop";
-export function applyHermesAskHook(env: Record<string, string | undefined>, opts: { hostComputer: boolean; phoneJobs?: boolean; emailMode?: string; highlevel?: boolean; bound?: boolean; webRead?: boolean; d5Policy?: "drop" | "refuse" }): CanonSet {
+export function applyHermesAskHook(env: Record<string, string | undefined>, opts: { hostComputer: boolean; phoneJobs?: boolean; emailMode?: string; highlevel?: boolean; notOwners?: boolean; bound?: boolean; webRead?: boolean; d5Policy?: "drop" | "refuse" }): CanonSet {
   for (const name of HERMES_AUTO_APPROVE_ENV) delete env[name];
   const dir = hermesAskDir(env);
   const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -279,7 +284,7 @@ export function applyHermesAskHook(env: Record<string, string | undefined>, opts
     ...held,
     ...Object.fromEntries(HERMES_OWNER_HOOK_EVENTS.map((event) => [event, []])),
     // r1.2 D5: bot turns drop administrator pre_tool_call hooks.
-    pre_tool_call: [{ matcher: hermesAskMatcher(opts.hostComputer, opts.phoneJobs === true, opts.emailMode, opts.highlevel === true), command, timeout: 10, fail_closed: true }],
+    pre_tool_call: [{ matcher: hermesAskMatcher(opts.hostComputer, opts.phoneJobs === true, opts.emailMode, opts.highlevel === true, opts.notOwners === true), command, timeout: 10, fail_closed: true }],
   };
   // Page readers use the saved Murage transport; the managed config wins over
   // platform toolsets, including ACP. Keep hook/card policy exactly as before.
@@ -991,6 +996,7 @@ const support: AcpSupport = {
   // U05: Hermes reads its provider base_url from HERMES_HOME (or ~/.hermes) config.yaml and the managed config.
   fluxReach: (env) => engineReach(env, { configFiles: hermesHostConfigFiles(env), compiledDefault: "https://openrouter.ai/api/v1" }),
   displayName: "Hermes",
+  asksBeforeReads: true,
   access: "custom",
   models: EMPTY,
   resolveModels: (env: Record<string, string | undefined>, config: any) => resolveModels(env, config),
@@ -1062,7 +1068,7 @@ const support: AcpSupport = {
     host_computer: turn.integrations?.localComputer?.scope === "local-computer",
     d5_policy: HERMES_D5_POLICY,
   }),
-  toolTripwireMatcher: (turn) => hermesAskMatcher(turn.integrations?.localComputer?.scope === "local-computer", Boolean(turn.integrations?.phoneJobs), turn.integrations?.agents?.env?.[EMAIL_TOOLS_ENV]),
+  toolTripwireMatcher: (turn) => hermesAskMatcher(turn.integrations?.localComputer?.scope === "local-computer", Boolean(turn.integrations?.phoneJobs), turn.integrations?.agents?.env?.[EMAIL_TOOLS_ENV], false, notOwnersTurn(turn)),
   // An ask the ask hook escalated is read from the hook's message: the real command, whole (normalizeHermesAsk).
   normalizeAsk: (rawInput) => {
     const normal = normalizeHermesAsk(rawInput);
@@ -1076,7 +1082,7 @@ const support: AcpSupport = {
   spawnArgs: (config, turn, ctx) => {
     // held pending addendum, MurageMain
     try {
-      if (ctx?.env) ctx.hookCanon = applyHermesAskHook(ctx.env, { webRead: Boolean(turn?.integrations?.agents), bound: (turn?.releaseBinding ?? null) !== null, hostComputer: turn?.integrations?.localComputer?.scope === "local-computer", phoneJobs: Boolean(turn?.integrations?.phoneJobs), emailMode: turn?.integrations?.agents?.env?.[EMAIL_TOOLS_ENV] });
+      if (ctx?.env) ctx.hookCanon = applyHermesAskHook(ctx.env, { notOwners: notOwnersTurn(turn), webRead: Boolean(turn?.integrations?.agents), bound: (turn?.releaseBinding ?? null) !== null, hostComputer: turn?.integrations?.localComputer?.scope === "local-computer", phoneJobs: Boolean(turn?.integrations?.phoneJobs), emailMode: turn?.integrations?.agents?.env?.[EMAIL_TOOLS_ENV] });
     } catch (error) {
       if ((error as Error)?.message === HERMES_ADMIN_HOOK_REFUSAL) turn?.admissionNotLaunched?.("toolTurnRefused");
       throw error;

@@ -143,7 +143,7 @@ describe("forgetting a message (P1-1)", () => {
     expect(after.entries.map(e => (e.data as { text?: string }).text)).toEqual(["unrelated reply"]);
   });
 
-  it("a forget interrupted by a crash resumes at the next start, and a failed rewrite stays pending, is reported and retried", async () => {
+  it.each([true, false])("a forget interrupted by a crash stays hidden through startup and a failed rewrite (inventory readable: %s)", async (readableAtStart) => {
     const dir = fresh("forget-crash");
     const t = "crash-forget";
     writeFileSync(join(dir, `${t}.ndjson`), line(ev(t, { type: "item.completed", itemType: "assistant_text", turnId: "gone-turn", text: SECRET })) + line(ev(t, { type: "turn.completed", turnId: "kept", ok: true })));
@@ -158,9 +158,18 @@ describe("forgetting a message (P1-1)", () => {
     let failures = 0;
     L.eventLogIo.rename = (from: string, to: string) => { if (failures++ === 0) throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" }); renameSync(from, to); };
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    L.startEventLogForgets({ dir, database: () => db, retryMs: 20 });
-    // gated from the moment the start has read the record
+    let readable = readableAtStart, releaseStartup = () => {};
+    const ready = new Promise<void>(resolve => { releaseStartup = resolve; });
+    L.startEventLogForgets({ dir, database: () => {
+      if (!readable) throw new Error("database is locked");
+      return db;
+    }, retryMs: 20 }, ready);
     expect(L.eventLogForgetPending(t)).toBe(true);
+    expect(readThreadEvents({ eventsDir: dir, nativeDir: join(dir, "no-native"), threadId: t })).toMatchObject({ entries: [], withheld: "forgetting" });
+    await L.eventLogJobsSettled();
+    expect(failures).toBe(0);
+    readable = true;
+    releaseStartup();
     await vi.waitFor(() => expect(L.eventLogForgetPending(t)).toBe(false), { timeout: 10_000, interval: 10 });
     await L.eventLogJobsSettled();
     expect(failures).toBeGreaterThan(1);

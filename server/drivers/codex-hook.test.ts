@@ -866,6 +866,25 @@ describe("T86 and T103: a Codex delivery as a decision", () => {
     expect(routeDelivery(delivery("mcp__agents__publish_site", undefined), ctx())).toMatchObject({ route: "ask", toolInputMissing: "tool_input" });
   });
 
+  // H126 (MAIN-RULING :24706): on a gated Codex turn the hook is the ask, so with the MURAGE_MEMCORE switch off memory_forget is asked
+  it("H126 (Codex hook): memory_forget is asked while the MURAGE_MEMCORE switch is off and runs unasked while it is on", () => {
+    const forget = () => routeDelivery(delivery("mcp__murage-memory__memory_forget", { words: ["fixture"] }), ctx());
+    try {
+      vi.stubEnv("MURAGE_MEMCORE", "");
+      expect(forget()).toMatchObject({ route: "ask", toolCall: { name: "mcp__murage-memory__memory_forget" } });
+      vi.stubEnv("MURAGE_MEMCORE", "1");
+      expect(forget()).toEqual({ route: "allow", final: true, why: "own-unasked" });
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("1.0.24 engines row (Codex): the bot saving to its own memory is never carded, the hook allows the write under both server spellings", () => {
+    for (const name of ["mcp__murage-memory__memory_save", "mcp__murage_memory__memory_save", "mcp__murage_memory__memory_propose_correction"]) {
+      expect(routeDelivery(delivery(name, { text: "the launch is Friday" }), ctx()), name).toEqual({ route: "allow", final: true, why: "own-unasked" });
+    }
+    // a memory tool outside the own-write rows keeps asking
+    expect(routeDelivery(delivery("mcp__murage_memory__memory_delete", { id: "m-1" }), ctx())).toMatchObject({ route: "ask" });
+  });
+
   it("matches the server name the way Codex writes it in a tool name (real codex: a hyphen becomes an underscore)", () => {
     // Real-engine gate (Linux, d612d17e0): the hook got `mcp__murage_memory__memory_search` for the
     // `murage-memory` mount; no record matched, the read was asked as unproven and the turn waited on the card.

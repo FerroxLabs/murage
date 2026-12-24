@@ -5,8 +5,10 @@ import { maskFinancialIdentifiers } from '../../shared/financial-ids.ts';
 import type { RuntimeEvent } from '../contracts.ts';
 
 const uuid = 'ee89b347-ede8-442c-8ee2-35b598b2467a';
-const directory = `/tmp/session/${uuid}/tool-results`; // displayed path text, not the fixed host form
-const resultDirectory = `/tmp/cfg/projects/k/${uuid}/tool-results`;
+// MAIN M301 (:25325): a UUID is outside the financial rule. Use a valid grouped card to test the financial latch.
+const session = ['4111', '1111', '1111', '1111'].join('-');
+const directory = `/tmp/session/${session}/tool-results`; // displayed path text, not the fixed host form
+const resultDirectory = `/tmp/cfg/projects/k/${session}/tool-results`;
 
 function fixture(threadId: string) {
   const collector = new RuntimeAudienceCollector();
@@ -19,14 +21,13 @@ function fixture(threadId: string) {
 
 it('internal tool-result directories cannot latch the owner routine completion', () => {
   const { collector, source, event } = fixture('owner-routine');
-  // A valid session UUID also passes the IBAN checksum by coincidence.
   expect(maskFinancialIdentifiers(resultDirectory)).not.toBe(resultDirectory);
   const request = event({ type: 'request.opened', requestType: 'permission', tool: 'Bash',
     summary: 'fixture command', toolResultDirs: [resultDirectory] });
   const opened = collector.intake(request, source);
   expect(opened.execution).toBe(request);
   expect(request).toMatchObject({ toolResultDirs: [resultDirectory] });
-  expect(JSON.stringify(opened.audience)).not.toContain(uuid);
+  expect(JSON.stringify(opened.audience)).not.toContain(session);
   const completion = collector.intake(event({ type: 'item.completed', itemType: 'assistant_text',
     text: 's4 batch complete: cloned folder: 17' }), source);
   expect(completion.audience.some(row => 'text' in row.event && row.event.text === 's4 batch complete: cloned folder: 17')).toBe(true);
@@ -72,16 +73,19 @@ function run(requestType: 'permission' | 'question', toolResultDirs: string[], t
 
 // W1/W1b: the raw session segment of a fixed-form entry never reaches the latch or the audience.
 it.each([
-  `/tmp/cfg/projects/k/${uuid}/tool-results`,
-  `/tmp/h/sessions/k/${uuid}/mcp`,
-  `C:\\cfg\\projects\\k\\${uuid}\\tool-results`,
+  `/tmp/cfg/projects/k/${session}/tool-results`,
+  `/tmp/h/sessions/k/${session}/mcp`,
+  `C:\\cfg\\projects\\k\\${session}\\tool-results`,
 ])('fixed-form result folder %s delivers the completion without the raw session id', dir => {
   expect(maskFinancialIdentifiers(dir)).not.toBe(dir);
-  for (const requestType of ['permission', 'question'] as const) {
-    const out = run(requestType, [dir]);
-    expect(out.delivered).toBe(true);
-    expect(out.bytes).not.toContain(uuid);
-    expect(out.bytes).toContain('{session}');
+  for (const rawSession of [session, uuid]) {
+    const path = dir.replace(session, rawSession);
+    for (const requestType of ['permission', 'question'] as const) {
+      const out = run(requestType, [path]);
+      expect(out.delivered).toBe(true);
+      expect(out.bytes).not.toContain(rawSession);
+      expect(out.bytes).toContain('{session}');
+    }
   }
 });
 
@@ -95,7 +99,7 @@ it.each(['permission', 'question'] as const)('M23/M24 %s: a secret only in toolR
 
 // W3: a secret in the scanned part of a fixed-form path latches.
 it.each(['permission', 'question'] as const)('M23/M24 %s: a secret in the prefix of a fixed-form folder latches', requestType => {
-  const out = run(requestType, [`/tmp/${secret}/projects/k/${uuid}/tool-results`]);
+  const out = run(requestType, [`/tmp/${secret}/projects/k/${session}/tool-results`]);
   expect(out.bytes).not.toContain('fixture private value');
   expect(out.delivered).toBe(false);
   expect(out.bytes).toContain('«redacted»');
@@ -103,15 +107,15 @@ it.each(['permission', 'question'] as const)('M23/M24 %s: a secret in the prefix
 
 // W4: the exemption is by position only; any other shape is scanned whole.
 it.each([
-  `/tmp/session/${uuid}/tool-results`,
-  `/tmp/cfg/projects/k/${uuid}/notes`,
-  `/tmp/cfg/sessions/k/${uuid}/tool-results`,
-  `/projects/k/${uuid}/tool-results`,
-  `/tmp/cfg/projects//${uuid}/tool-results`,
+  `/tmp/session/${session}/tool-results`,
+  `/tmp/cfg/projects/k/${session}/notes`,
+  `/tmp/cfg/sessions/k/${session}/tool-results`,
+  `/projects/k/${session}/tool-results`,
+  `/tmp/cfg/projects//${session}/tool-results`,
 ])('non-fixed folder %s is scanned whole', dir => {
   const out = run('permission', [dir]);
   expect(out.delivered).toBe(false);
-  expect(out.bytes).not.toContain(uuid);
+  expect(out.bytes).not.toContain(session);
 });
 
 // W5/C3: execution keeps the original paths.

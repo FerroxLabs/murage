@@ -9,6 +9,7 @@ import { readBotRecords } from "../bot-turn-state.ts";
 import { COMMAND_STOP_FIXTURE_SOURCE, finishCommandStopRace } from "../testing/command-stop-fixture.ts";
 import { LEDGER_REFUSAL_LINE } from "../ledger-refusal-line.ts";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
+import { W1_LINE } from "../testing/sr11-words.ts";
 
 describe.skipIf(process.platform === "win32")("Codex command session identity", () => {
   let fixture: VerificationServer;
@@ -156,7 +157,7 @@ describe.skipIf(process.platform === "win32")("Codex command session identity", 
     expect(reason).toBe("command_needs_session");
     const rows = (await stats(bot.id)).messages.slice(before);
     expect(rows.filter((message: any) => message.role === "bot").map((message: any) => message.tool?.name)).toEqual([
-      ...(stage === "rejected" ? [expect.stringMatching(/^error: provider stop is unconfirmed;/)] : []),
+      ...(stage === "rejected" ? [W1_LINE] : []),
       stage === "confirmed" ? expect.stringMatching(/Stopped by you/) : "send-notice:compactNeedsSession",
     ]);
     if (stage === "rejected") expect(rows[1]).not.toHaveProperty("turnId");

@@ -7,9 +7,12 @@ export const OWNED_WORK_TIMEOUT_MS = 10_000;
  * kill() there is TerminateProcess, so no handler runs and the harness never
  * writes "Stopped: Murage closed while this was running" (G12). */
 export const GRACEFUL_CLOSE_MESSAGE = Object.freeze({ type: "murage:close" });
-/** The harness's own shutdown gives up after 6 s (server/graceful-shutdown.ts);
- * past this, main stops waiting for it and kills it. */
-export const GRACEFUL_CLOSE_TIMEOUT_MS = 7_000;
+/** The harness's own shutdown gives up after 6 s (server/graceful-shutdown.ts),
+ * but closing its data files may take 7.5 s on paper (file workers 3 s,
+ * server/shutdown-seal.ts; the WAL checkpointer 3 + 1.5 s, wal-maintenance.ts).
+ * Past this, main stops waiting for it and kills it. A harness that exits
+ * sooner ends the wait at once, so a normal quit is not slower. */
+export const GRACEFUL_CLOSE_TIMEOUT_MS = 10_000;
 /** The longest a graceful stop can take: the grace period, then the kill wait.
  * A caller's own deadline for stop() must be at least this. */
 export const SERVER_CHILD_STOP_TIMEOUT_MS = GRACEFUL_CLOSE_TIMEOUT_MS + OWNED_WORK_TIMEOUT_MS;

@@ -246,7 +246,7 @@ describe("the owner's actual morning, end to end", () => {
         routineKey: "reviews", routineName: "Trustpilot sweep", botLabel: "Petra (Rep Management)",
         at: T0 + index * 3600_000, failed: index < 3, detail: index < 3 ? OVERLOAD : null,
       })),
-      run({ routineKey: "brief", routineName: "TC-TIDE morning brief", botLabel: "Bruce (Smart Trader)", at: T0 + 7 * HOUR }),
+      run({ routineKey: "brief", routineName: "TC-TIDE morning brief", botLabel: "Bruce (Market Fixture)", at: T0 + 7 * HOUR }),
       run({ routineKey: "triage", routineName: "Gmail triage", botLabel: "Moss (Secretary)", at: T0 + 6 * HOUR, failed: true, detail: DEAD_TOKEN }),
     ];
     expect(runs.length, "the pile he was shown").toBe(36);

@@ -1,18 +1,21 @@
 import { expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { refuseQualificationAssets } from './qualsign-release-exclusion.mjs';
+import { writeReceipts } from './release-canary/receipts-fixture.mjs';
 
 const guard=readFileSync(new URL('./release-guard.mjs',import.meta.url),'utf8');
+const ciGate=readFileSync(new URL('./release-ci-gate.mjs',import.meta.url),'utf8');
 const exclusion=readFileSync(new URL('./qualsign-release-exclusion.mjs',import.meta.url),'utf8');
+const receipts=readFileSync(new URL('./release-canary/real-engine-receipts.mjs',import.meta.url),'utf8');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 function fixture(run) { const dir=mkdtempSync(join(tmpdir(),'qualsign-release-')); try{return run(dir);}finally{rmSync(dir,{recursive:true,force:true});} }
 function put(dir,path,bytes) {mkdirSync(dirname(join(dir,path)),{recursive:true}); writeFileSync(join(dir,path),bytes);}
 const commands=['stage','upload','upload-prepared','publish','publish-prepared'];
-const badAssets=[['name','nested/WITNESS-COLLECTOR.EXE','neutral'],['artifact','nested/qualsign-collector-012345abcdef-2/asset.bin','neutral'],['schema','nested/renamed.json',JSON.stringify({schema:'qualsign-collector-v1'})],['digest','renamed-installer.exe','qualification bytes']];
+const badAssets=[['name','nested/WITNESS-COLLECTOR.EXE','neutral'],['artifact','nested/qualsign-collector-012345abcdef-2/asset.bin','neutral'],['schema','nested/renamed.json',JSON.stringify({schema:'qualsign-collector-v1'})],['digest','renamed-installer-setup.exe','qualification bytes']];
 // Option A (Sean 2026-11-18T06:42Z): 1.0.19 signs as 1.0.18 shipped; controller-admitted signing + SAC
 // qualification are the first post-release item. The SAC promotion that used to follow the exclusion is gone,
 // so the "next gate" is what really follows now: `stage` admits the set and exits 0 with no network, and every
@@ -20,15 +23,21 @@ const badAssets=[['name','nested/WITNESS-COLLECTOR.EXE','neutral'],['artifact','
 // that throws proves no command loads it any more.
 function cli(dir,command,source=guard) {
  put(dir,'scripts/release-guard.mjs',source);
+ put(dir,'scripts/release-ci-gate.mjs',ciGate);
  put(dir,'scripts/qualsign-release-exclusion.mjs',exclusion);
  put(dir,'infra/windows-signing/qualsign/refused-sha256.txt',`# fixture digest\n${hash('qualification bytes')}\n`);
  put(dir,'scripts/signal-release-prerequisites.mjs','export function assertSignalReleaseReady() {}');
  put(dir,'scripts/windows-sac-promotion.mjs',`throw Error('SAC_PROMOTION_LOADED');`);
  put(dir,'scripts/windows-sac-stage-gate.mjs',`throw Error('SAC_PROMOTION_LOADED');`);
+ // MAIN-RULING R13E (q1026-realengine): publish first checks five real-engine receipts for the staged bytes; give them
+ // receipts for the first flat installer so the next gate is still the first GitHub call.
+ put(dir,'scripts/release-canary/real-engine-receipts.mjs',receipts);
+ const asset=existsSync(join(dir,'assets'))&&readdirSync(join(dir,'assets'),{withFileTypes:true}).find(entry=>entry.isFile()&&entry.name.endsWith("-setup.exe"));
+ if(asset) writeReceipts(join(dir,'real-engine-receipts'),{sha:'a'.repeat(40),packageName:asset.name,packageBytes:readFileSync(join(dir,'assets',asset.name))});
  put(dir,'bin/gh',`#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(join(dir,'network-calls'))},JSON.stringify(process.argv.slice(2))+'\\n');process.exit(1);\n`);
  chmodSync(join(dir,'bin/gh'),0o755);
  const args=command==='upload'?['1.0.19','assets']:command==='publish'?['1.0.19','71','assets']:[];
- return spawnSync(process.execPath,['scripts/release-guard.mjs',command,...args],{cwd:dir,encoding:'utf8',env:{PATH:join(dir,'bin'),RUNNER_TEMP:join(dir,'temp'),VERSION:'1.0.19',RELEASE_ID:'71'}});
+ return spawnSync(process.execPath,['scripts/release-guard.mjs',command,...args],{cwd:dir,encoding:'utf8',env:{PATH:join(dir,'bin'),RUNNER_TEMP:join(dir,'temp'),VERSION:'1.0.19',RELEASE_ID:'71',SHA:'a'.repeat(40),GITHUB_REPOSITORY:'fixture/release'}});
 }
 const network=dir=>existsSync(join(dir,'network-calls'));
 // Past the exclusion: stage is complete (exit 0, no network); the others have made their first GitHub call.

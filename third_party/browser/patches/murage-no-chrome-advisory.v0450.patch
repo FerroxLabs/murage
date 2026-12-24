@@ -1,0 +1,45 @@
+diff --git a/cli/src/browser_security.rs b/cli/src/browser_security.rs
+index dea61d93..b683932f 100644
+--- a/cli/src/browser_security.rs
++++ b/cli/src/browser_security.rs
+@@ -11,7 +11,9 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
+ /// Returns a warning when `product` is a Chrome build older than the current stable release
+ /// and the Stable releases after it fixed CVEs; `None` means current, safe, unknown, or not Chrome.
+ pub async fn outdated_warning(product: &str) -> Option<String> {
+-    if cfg!(test) {
++    // Murage patch: the advisory fetches a Google feed on every browser launch. The embedding app pins and audits
++    // its own Chrome, so the engine makes no such request unless AGENT_BROWSER_CHROME_ADVISORY=1 opts in.
++    if cfg!(test) || !advisory_enabled(std::env::var_os("AGENT_BROWSER_CHROME_ADVISORY").as_deref()) {
+         return None;
+     }
+     let lower = product.to_ascii_lowercase();
+@@ -26,6 +28,11 @@ pub async fn outdated_warning(product: &str) -> Option<String> {
+     warning_from_feed(installed, &feed)
+ }
+ 
++/// Murage patch: only an explicit "1" turns the launch-time advisory fetch on.
++fn advisory_enabled(value: Option<&std::ffi::OsStr>) -> bool {
++    value.is_some_and(|v| v == "1")
++}
++
+ async fn fetch_feed() -> Option<String> {
+     let client = reqwest::Client::builder()
+         .https_only(true)
+@@ -136,6 +143,17 @@ fn warning_from_feed(installed: Version, feed: &str) -> Option<String> {
+ 
+ #[cfg(test)]
+ mod tests {
++    // Murage patch: the launch-time advisory fetch is opt-in.
++    #[test]
++    fn advisory_fetch_is_off_unless_explicitly_enabled() {
++        use std::ffi::OsStr;
++        assert!(!super::advisory_enabled(None));
++        for off in ["", "0", "true", "yes", " 1"] {
++            assert!(!super::advisory_enabled(Some(OsStr::new(off))), "{off:?}");
++        }
++        assert!(super::advisory_enabled(Some(OsStr::new("1"))));
++    }
++
+     use super::*;
+     use serde_json::json;
+ 

@@ -15,5 +15,7 @@ it.each([["ChatView.tsx", "bot.id"], ["GroupView.tsx", "group.id"]])("%s re-arms
   const source = read(file);
   expect(source).toContain("useEffect(() => setBottomFollow(true), [transcriptKey, setBottomFollow]);");
   expect(source).not.toContain(`setBottomFollow(true), [${owner}, setBottomFollow]`);
-  expect(source).toMatch(/\[transcriptKey, (messages|roomMessages)\.length, streaming/);
+  // The follow effect's deps: transcript key and row count first, streaming among
+  // the rest (ChatView also tracks the newest row so a setup card can hold it).
+  expect(source).toMatch(/\[transcriptKey, (messages|roomMessages)\.length, [^\]]*\bstreaming\b/);
 });

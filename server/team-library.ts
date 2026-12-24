@@ -231,6 +231,7 @@ async function fetchText(url: string, maxBytes: number, fetcher: Fetcher): Promi
   return raw;
 }
 
+export const RETIRED_LIBRARY_TEAM = "smart-trader";
 const SAFE_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
 /** The two shipped trees a slug's document can live in. Passed rather than read
@@ -242,6 +243,7 @@ export interface LocalLibraryRoots {
 export const DEFAULT_ROOTS: LocalLibraryRoots = { library: LIBRARY_ROOT, botLibrary: BOT_LIBRARY_ROOT };
 
 export interface LocalCatalogOptions {
+  cacheOnly?: boolean;
   catalogFile?: string;
   cacheFile?: string;
 }
@@ -260,7 +262,7 @@ export function loadLocalCatalog(file = LOCAL_CATALOG_FILE): TeamCatalog | null 
   try {
     // The local catalog goes through exactly the gate a remote one does. A
     // shipped file is more trusted than a download, not differently validated.
-    return parseTeamCatalog(parseJson(readFileSync(file, "utf8")));
+    return parseAvailableCatalog(parseJson(readFileSync(file, "utf8")));
   } catch (error) {
     report("local team catalog could not be read", error);
     return null;
@@ -282,19 +284,25 @@ function localTeamCandidates(slug: string, roots: LocalLibraryRoots): string[] {
 /** The importable document for a slug, read from the shipped tree. Null when
  *  this build does not carry it — the caller falls back to the network, and
  *  offline that becomes an honest error rather than a half-installed bot. */
-export function loadLocalTeam(slug: string, roots: LocalLibraryRoots = DEFAULT_ROOTS): ParsedShareableTeam | null {
+export function loadLocalTeam(
+  slug: string,
+  roots: LocalLibraryRoots = DEFAULT_ROOTS,
+  inspect?: (source: unknown, kind: "team" | "profile") => void,
+): ParsedShareableTeam | null {
   // The same traversal gate the route applies, re-applied here so no caller can
   // hand this a slug that names a path instead of an entry.
-  if (!SAFE_SLUG.test(slug)) return null;
-  for (const file of localTeamCandidates(slug, roots)) {
+  if (!SAFE_SLUG.test(slug) || slug === RETIRED_LIBRARY_TEAM) return null;
+  for (const [index, file] of localTeamCandidates(slug, roots).entries()) {
     if (!existsSync(file)) continue;
     try {
       const raw = readFileSync(file, "utf8");
-      const parsed = file.endsWith(".md") ? parseBotPackage(raw) : parseShareable(parseJson(raw));
+      const source = file.endsWith(".md") ? raw : parseJson(raw);
+      const parsed = parseShareable(source);
       const id = parsed.format === "murage.package" ? parsed.package.id : slug;
       // A file that names a different package than its filename would let one
       // catalog entry install another entry's bots. Refuse rather than repair.
       if (id !== slug) throw new Error(`${file} declares ${JSON.stringify(id)}`);
+      inspect?.(source, index < 2 ? "team" : "profile");
       return parsed;
     } catch (error) {
       report("local library package could not be read", error);
@@ -302,6 +310,12 @@ export function loadLocalTeam(slug: string, roots: LocalLibraryRoots = DEFAULT_R
     }
   }
   return null;
+}
+
+// A retained catalog can still advertise the retired template after an upgrade.
+function parseAvailableCatalog(value: unknown): TeamCatalog {
+  const catalog = parseTeamCatalog(value);
+  return { ...catalog, teams: catalog.teams.filter((team) => team.slug !== RETIRED_LIBRARY_TEAM) };
 }
 
 interface CachedCatalog {
@@ -318,7 +332,7 @@ function readCachedCatalog(file = REMOTE_CATALOG_CACHE_FILE): CachedCatalog | nu
     }
     // Re-validated on read, not just on write: the cache lives in a directory
     // the user (and anything running as the user) can edit.
-    return { fetchedAt: raw.fetchedAt, catalog: parseTeamCatalog(raw.catalog) };
+    return { fetchedAt: raw.fetchedAt, catalog: parseAvailableCatalog(raw.catalog) };
   } catch (error) {
     report("cached team catalog was rejected", error);
     return null;
@@ -370,7 +384,7 @@ export async function refreshRemoteCatalog(
 /** One validated download, no cache write. Reading a single entry must not have
  *  the side effect of replacing everyone's cached index. */
 function downloadCatalog(fetcher: Fetcher): Promise<TeamCatalog> {
-  return fetchJson(TEAM_LIBRARY_CATALOG_URL, MAX_CATALOG_BYTES, fetcher).then(parseTeamCatalog);
+  return fetchJson(TEAM_LIBRARY_CATALOG_URL, MAX_CATALOG_BYTES, fetcher).then(parseAvailableCatalog);
 }
 
 function scheduleCatalogRefresh(cached: CachedCatalog | null, file: string): void {
@@ -391,9 +405,13 @@ function scheduleCatalogRefresh(cached: CachedCatalog | null, file: string): voi
  *  to the old behaviour of requiring the network. */
 export async function fetchTeamCatalog(
   fetcher: Fetcher = fetch,
-  { catalogFile = LOCAL_CATALOG_FILE, cacheFile = REMOTE_CATALOG_CACHE_FILE }: LocalCatalogOptions = {},
+  { catalogFile = LOCAL_CATALOG_FILE, cacheFile = REMOTE_CATALOG_CACHE_FILE, cacheOnly = false }: LocalCatalogOptions = {},
 ): Promise<TeamCatalog> {
   const local = loadLocalCatalog(catalogFile);
+  if (cacheOnly) {
+    const cached = readCachedCatalog(cacheFile)?.catalog ?? null;
+    return local ? mergeCatalogs(local, cached) : cached ?? parseTeamCatalog({ format: "murage.catalog", version: 1, teams: [] });
+  }
   if (!local) return downloadCatalog(fetcher);
   const cached = readCachedCatalog(cacheFile);
   if (fetcher === fetch) scheduleCatalogRefresh(cached, cacheFile);
@@ -424,6 +442,7 @@ export async function fetchLibraryTeam(
   options: LocalCatalogOptions & { roots?: LocalLibraryRoots } = {},
 ): Promise<ParsedShareableTeam> {
   if (!SAFE_SLUG.test(slug)) throw new Error("That team name is invalid");
+  if (slug === RETIRED_LIBRARY_TEAM) throw Object.assign(new Error("That library team was not found"), { status: 404 });
   const local = loadLocalTeam(slug, options.roots ?? DEFAULT_ROOTS);
   if (local) return local;
   // Not in the shipped tree, so this slug can only have come from a refresh.

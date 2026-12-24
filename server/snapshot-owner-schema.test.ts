@@ -36,3 +36,22 @@ it.each(['proof', 'phone'] as const)('snapshot: the real %s downgrade is accepte
     expect(() => inspectInstallationDatabase(db)).toThrow(expect.objectContaining({ code: 'DATABASE_SCHEMA_UNSUPPORTED' }));
   } finally { db.close(); }
 });
+
+// q1026-stepsettled (imgCHS5 port): the step back now drops isolated and late_refused on a settled queue too. Builds before it kept both
+// there: a backup written right after that step back, or after the next open, still passes today's backup check (keptFlags in the snapshot).
+// The rest is 1.0.18's layout (fc3782abe834bb0a62c96437bff78ac4dbd96eeb:server/send-store.ts).
+const OWNER_SENDS_117_118 = ['seq', 'kind', 'owner_id', 'thread_id', 'send_id', 'queue_id', 'fingerprint', 'text', 'prompt', 'reply_to_id', 'origin', 'mode',
+  'responder_id', 'existing_message_id', 'message_id', 'status', 'dispatched', 'created_at', 'updated_at', 'notice', 'restore_held', 'restore_gen', 'stopped',
+  'stop_gen', 'action_id', 'turn_id', 'via', 'queue_only', 'via_device', 'attachments'];
+const ownerSendColumns = (db: DatabaseSync) => (db.prepare('PRAGMA table_info(owner_sends)').all() as Array<{ name: string }>).map(column => column.name);
+it('stepsettled: the step-back layout older builds left on a settled queue (flags kept) is still accepted', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    initializeMessageTables(db); initializeOwnerSends(db);
+    db.exec('ALTER TABLE owner_sends DROP COLUMN via_proof');
+    expect(ownerSendColumns(db)).toEqual([...OWNER_SENDS_117_118, 'isolated', 'late_refused']);
+    expect(() => inspectInstallationDatabase(db)).not.toThrow();
+    initializeOwnerSends(db);
+    expect(() => inspectInstallationDatabase(db)).not.toThrow();
+  } finally { db.close(); }
+});

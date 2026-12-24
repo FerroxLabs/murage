@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { ios } from "../contract/store-versions.json";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (path: string) => readFileSync(root + path, "utf8");
@@ -172,5 +173,32 @@ describe("review minors: gate and cover wiring", () => {
     const record = coordinator.indexOf("names[origin] = name");
     expect(gate).toBeGreaterThan(-1);
     expect(record).toBeGreaterThan(gate);
+  });
+});
+
+describe("App Store submission: iPhone-only, encryption declaration, build number", () => {
+  const project = read("ios/App/App.xcodeproj/project.pbxproj");
+  it("targets the iPhone family only, in every configuration", () => {
+    // The app and its notification service (4 configurations). The 1.0.9 share and ask extensions declare their own families.
+    const blocks = project.split("buildSettings = {").slice(1).map((b) => b.slice(0, b.indexOf("};")));
+    const mine = blocks.filter((b) => /PRODUCT_BUNDLE_IDENTIFIER = com\.murage\.mobile(\.NotificationService)?;/.test(b));
+    const families = mine.map((b) => /TARGETED_DEVICE_FAMILY = ([^;]+);/.exec(b)?.[1]);
+    expect(families).toHaveLength(4);
+    expect(new Set(families)).toEqual(new Set(["1"]));
+  });
+  it("carries no iPad-only Info.plist keys and keeps the iPhone orientations", () => {
+    for (const path of ["ios/App/App/Info.plist", "ios/App/NotificationService/Info.plist"]) {
+      expect(Object.keys(plist(path)).filter((k) => k.endsWith("~ipad"))).toEqual([]);
+    }
+    expect(plist("ios/App/App/Info.plist").UISupportedInterfaceOrientations).toEqual([
+      "UIInterfaceOrientationPortrait", "UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight",
+    ]);
+  });
+  it("declares exempt-only encryption in the App Info.plist", () => {
+    expect(plist("ios/App/App/Info.plist").ITSAppUsesNonExemptEncryption).toBe(false);
+  });
+  it("pins the live build and version in every configuration", () => {
+    expect([...project.matchAll(/CURRENT_PROJECT_VERSION = ([^;]+);/g)].map((m) => m[1])).toEqual(Array(8).fill(String(ios.CURRENT_PROJECT_VERSION)));
+    expect(new Set([...project.matchAll(/MARKETING_VERSION = ([^;]+);/g)].map((m) => m[1]))).toEqual(new Set([ios.MARKETING_VERSION]));
   });
 });

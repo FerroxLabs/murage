@@ -40,7 +40,8 @@ const KIMI = engine("kimi", "kimiAgent", "Kimi", ["k2"]);
 instances.list = [FUIGO, KIMI];
 
 const BOT = { id: "b1", name: "Sable", autoApprove: true, threadId: "t1", modelSelection: { instanceId: "kimi", model: "k2" }, engineRev: 3 } as unknown as Bot;
-const LINE = "Kimi doesn't show Murage which tools it uses, so No limits still asks here. Fuigo, Claude, Codex, Gemini and Grok don't.";
+// 5dc0491c8f: the line covers Murage's wipe exception without promising how the engine handles its own tools.
+const LINE = "{engine} uses its own tools and settings. At No limits, Murage adds no permission cards except for a likely wipe or catastrophe in requests it receives. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on.";
 const OUTSIDE_CLASS = { reason: "outside-turn", unattended: false, automated: false, keys: [] };
 const WHY = { key: "ux.l1.why.outsideContent", params: {} };
 
@@ -59,25 +60,25 @@ const KIMI_CARD = { cardClass: OUTSIDE_CLASS, why: WHY, held: outsideTurnNote("o
 describe("the uncovered-engine card", () => {
   it("shows the owner line, with the engine's name, and Switch to Fuigo", () => {
     const html = panel(KIMI_CARD);
-    expect(html).toContain(LINE);
+    expect(html).toContain(LINE.replace("{engine}", "Kimi"));
     expect(html).toContain("data-outside-engine");
     expect(html).toMatch(/<button[^>]*data-switch-fuigo[^>]*>Switch to Fuigo<\/button>/);
   });
 
   it("names the engine the card carries", () => {
     const html = panel({ ...KIMI_CARD, outsideEngine: { driver: "customAcp", name: "My Agent" } });
-    expect(html).toContain("My Agent doesn't show Murage which tools it uses, so No limits still asks here.");
+    expect(html).toContain(LINE.replace("{engine}", "My Agent"));
   });
 
   it("keeps the line but offers no switch when Fuigo cannot answer now, or off the desktop", () => {
     instances.list = [KIMI];
     let html = panel(KIMI_CARD);
-    expect(html).toContain(LINE);
+    expect(html).toContain(LINE.replace("{engine}", "Kimi"));
     expect(html).not.toContain("data-switch-fuigo");
     instances.list = [FUIGO, KIMI];
     surface.desktop = false;
     html = panel(KIMI_CARD);
-    expect(html).toContain(LINE);
+    expect(html).toContain(LINE.replace("{engine}", "Kimi"));
     expect(html).not.toContain("data-switch-fuigo");
   });
 
@@ -89,6 +90,7 @@ describe("the uncovered-engine card", () => {
     ]) {
       const html = panel(card);
       expect(html).not.toContain("doesn't show Murage which tools it uses");
+      expect(html).not.toContain("uses its own tools and settings");
       expect(html).not.toContain("data-outside-engine");
       expect(html).not.toContain("Switch to Fuigo");
     }
@@ -113,10 +115,10 @@ describe("the line and the button in every pack", () => {
   const load = (code: string) => JSON.parse(readFileSync(join(DIR, `${code}.json`), "utf8")) as Record<string, string>;
   it("English carries the ruled words", () => {
     const en = load("en");
-    expect(en["noLimits.v1.engineAsks"]).toBe("{engine} doesn't show Murage which tools it uses, so No limits still asks here. Fuigo, Claude, Codex, Gemini and Grok don't.");
+    expect(en["noLimits.v1.engineAsks"]).toBe(LINE);
     expect(en["noLimits.v1.switchToFuigo"]).toBe("Switch to Fuigo");
   });
-  it("all 8 packs have both, keep {engine} and the product names, and use plain words", () => {
+  it("all 8 packs have both, name the engine and Murage, and keep the Fuigo switch", () => {
     expect(codes).toEqual(["de", "en", "es", "fr", "hi", "ja", "pt-br", "zh"]);
     for (const code of codes) {
       const pack = load(code);
@@ -124,7 +126,8 @@ describe("the line and the button in every pack", () => {
       expect(line, code).toBeTruthy();
       expect(button, code).toBeTruthy();
       expect(line).toContain("{engine}");
-      for (const name of ["Murage", "Fuigo", "Claude", "Codex", "Gemini", "Grok"]) expect(line, `${code}:${name}`).toContain(name);
+      expect(line, code).toContain("Murage");
+      for (const name of ["Fuigo", "Claude", "Codex", "Gemini", "Grok"]) expect(line, `${code}:${name}`).not.toContain(name);
       expect(button).toContain("Fuigo");
       for (const text of [line, button]) expect(text, code).not.toMatch(/—|\bsafe\b|\bfree\b|\bForge\b/i);
     }

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createBackgroundLifecycle } from "./background-lifecycle.mjs";
-import { parseMurageTask, routeMurageTask } from "./badge-surfaces.mjs";
+import { createBadgeSurfaces, parseMurageTask, routeMurageTask } from "./badge-surfaces.mjs";
 import windowState from "./window-state.cjs";
 import { notifyCapabilities } from "./notify-capabilities.mjs";
 
@@ -183,4 +183,33 @@ test("the Notify me IPC reports the real Mac status item frame, including an ite
   assert.equal((await read()).trayHidden, false);
   bounds = { ...bounds, x: 1512 };
   assert.equal((await read()).trayHidden, true);
+});
+
+// MAIN r196 / design item 5, through main's own badgeMenuState and dispatchBadgeTask and the real lifecycle: once automations
+// are paused the Dock menu says so, and its Resume line resumes them.
+test("r196: a pause shows Automations paused in the Dock menu and its Resume line resumes", async () => {
+  const f = lifecycleFixture();
+  await f.lifecycle.start();
+  const dock = [];
+  const scope = { backgroundLifecycle: f.lifecycle, desktopStartup: Promise.resolve(), desktopRecoveryMode: false, desktopShutdownStarted: false,
+    notifySurfaces: { get: () => ({ surfaces: { badge: true } }) }, routeMurageTask, slog: () => {} };
+  vm.createContext(scope);
+  // Before r196 main refreshed the menu with no state at all; that is what this stands for where badgeMenuState is absent.
+  const stateSource = main.includes("function badgeMenuState(") ? mainFunction("badgeMenuState") : "function badgeMenuState() { return undefined; }";
+  vm.runInContext(`${stateSource}\n${mainFunction("dispatchBadgeTask")}`, scope);
+  const surfaces = createBadgeSurfaces({ app: { dock: { setMenu: menu => dock.push(menu) } }, Menu: { buildFromTemplate: items => items },
+    platform: "darwin", prefs: () => ({ surfaces: { badge: true } }), onTask: task => scope.dispatchBadgeTask(task) });
+  surfaces.refreshMenu(scope.badgeMenuState());
+  assert.equal(dock.at(-1)[0].label, "2 need you");
+  await f.lifecycle.pauseAutomations();
+  surfaces.refreshMenu(scope.badgeMenuState());
+  assert.deepEqual(dock.at(-1).map(item => item.label), ["Automations paused", "Resume automations", "New task for Chief"]);
+  f.calls.length = 0;
+  dock.at(-1)[1].click();
+  await tick(); await tick();
+  assert.deepEqual(f.calls, [["paused", false]], "Resume asks the admission setter to resume");
+  assert.equal(f.lifecycle.status().automationsPaused, false);
+  assert.match(main, /onChange:state=>\{applyUnreadBadge\(\);badgeSurfaces\?\.refreshMenu\(badgeMenuState\(\)\);/,
+    "the menu follows each tray change");
+  f.lifecycle.dispose();
 });

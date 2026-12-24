@@ -20,7 +20,7 @@ const FAKE_CLAUDE = join(SERVER_DIR, "testing", "fake-claude-cli.ts");
 const MARKER = "attention-race-fixture";
 
 interface MessageView { id: string; card?: { requestId?: string; requestHandle?: string; tool?: string; answered?: string } }
-interface BotView { id: string; threadId: string; busy: boolean; activity?: string }
+interface BotView { id: string; name: string; threadId: string; busy: boolean; activity?: string }
 
 describe("a card settled while the enforced review is still thinking", () => {
   let child: ChildProcess | undefined;
@@ -48,8 +48,11 @@ describe("a card settled while the enforced review is still thinking", () => {
     (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: BotView) => bot.id === id);
   const messagesOf = async (threadId: string): Promise<MessageView[]> =>
     (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages as MessageView[];
-  const reviewPids = (): number[] => existsSync(seen)
-    ? readFileSync(seen, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { pid: number; prompt: string }).filter(entry => entry.prompt.includes(MARKER)).map(entry => entry.pid)
+  // `bot`: only the reviews that bot asked for (the review prompt names its asker, auto-review.ts buildReviewPrompt). The file
+  // is shared by every case, so a review another case's bot starts late is not one of this case's reviews (H88 W10).
+  const reviewPids = (bot?: BotView): number[] => existsSync(seen)
+    ? readFileSync(seen, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { pid: number; prompt: string })
+      .filter(entry => entry.prompt.includes(MARKER) && (!bot || entry.prompt.includes(`"bot":${JSON.stringify(bot.name)}`))).map(entry => entry.pid)
     : [];
   const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -302,7 +305,7 @@ describe("a card settled while the enforced review is still thinking", () => {
     writeFileSync(gate, "go");
     writeFileSync(afterGate, "go");
     expect(await attentionCounts(), "attention left by an earlier case").toEqual(NONE);
-    const reviewsBefore = reviewPids().length;
+    const reviewsBefore = reviewPids(bot).length;
     const openCards = async () => (await messagesOf(bot.threadId)).filter(message => message.card?.requestHandle && !message.card.answered);
 
     writeFileSync(holdFile, "hold");
@@ -314,7 +317,7 @@ describe("a card settled while the enforced review is still thinking", () => {
     const held = await attentionCounts();
     expect([held.scopes, held.cards]).toEqual([1, 1]);
     expect((await botView(bot.id))?.activity).not.toBe("waiting-on-you");
-    expect(reviewPids().length, "a review started before the card was promoted").toBe(reviewsBefore);
+    expect(reviewPids(bot).length, "a review started before the card was promoted").toBe(reviewsBefore);
 
     // The owner's Stop retires the generation while the presentation is still held: nothing of it is retained.
     expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
@@ -331,8 +334,8 @@ describe("a card settled while the enforced review is still thinking", () => {
       successor = (await openCards()).find(message => message.id !== heldCard.id);
       return Boolean(successor);
     }, { timeout: 30_000 }).toBe(true);
-    await expect.poll(() => reviewPids().length, { timeout: 20_000 }).toBe(reviewsBefore + 1);
-    const reviewer = reviewPids().at(-1)!;
+    await expect.poll(() => reviewPids(bot).length, { timeout: 20_000 }).toBe(reviewsBefore + 1);
+    const reviewer = reviewPids(bot).at(-1)!;
     const shown = await attentionCounts();
     expect([shown.scopes, shown.cards, shown.requests]).toEqual([1, 1, 1]);
 
@@ -344,7 +347,7 @@ describe("a card settled while the enforced review is still thinking", () => {
       expect(await attentionCounts(), "the returned presentation changed retained attention").toEqual(shown);
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    expect(reviewPids().length, "the retired generation's card was promoted and reviewed").toBe(reviewsBefore + 1);
+    expect(reviewPids(bot).length, "the retired generation's card was promoted and reviewed").toBe(reviewsBefore + 1);
     expect(alive(reviewer)).toBe(true);
     expect((await openCards()).map(message => message.id)).toContain(successor!.id);
 

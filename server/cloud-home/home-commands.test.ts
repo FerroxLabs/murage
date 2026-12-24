@@ -3,10 +3,13 @@
 // (home-commands.fixture.py). restic, openssl, age and zstd run for real where the scenario needs them; the reset/undo
 // round trip runs once on a plain directory and once on a loopback ext4 volume (root only: a privileged test container).
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
+import { resticApplies, resticRealBin } from "./restic-real-bin.ts";
 import { CloudSessions } from "../cloud-sessions.ts";
 import { HomeExecutionGate } from "./b1b-execution.ts";
 import { HOME_SERVER_ENV_KEYS, HOME_SERVER_OPTIONAL_ENV_KEYS, homeBootContract, homeServerEnvironment } from "./boot.ts";
@@ -15,14 +18,20 @@ const deploy = (name: string) => fileURLToPath(new URL(`../../deploy/cloud-home/
 const fixture = fileURLToPath(new URL("./home-commands.fixture.py", import.meta.url));
 const contract = fileURLToPath(new URL("../../shared/self-service-contract.json", import.meta.url));
 const has = (tool: string) => spawnSync("sh", ["-c", `command -v ${tool}`], { windowsHide: true }).status === 0;
+// ROUND 9 G: the restic witnesses run the pinned restic 0.16.4 and never skip on Linux x64; without it they fail (resticRealBin throws).
+function pinnedRestic(): NodeJS.ProcessEnv {
+  const bin = mkdtempSync(join(tmpdir(), "restic-pinned-"));
+  symlinkSync(resticRealBin(), join(bin, "restic"));
+  return { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` };
+}
 const root = process.getuid?.() === 0;
 // Release signatures are Ed25519 over raw bytes (openssl pkeyutl -rawin): OpenSSL 3 has it, the LibreSSL that macOS ships as
 // /usr/bin/openssl does not. The fixture signs and verifies with the real openssl where both the PATH's and /usr/bin's are OpenSSL 3
 // and otherwise models the signature behind the same verify seam (its "immutable" and signer modes are reported in its result).
 
-function scenario(name: string): Record<string, unknown> {
+function scenario(name: string, env?: NodeJS.ProcessEnv): Record<string, unknown> {
   const result = spawnSync("python3", ["-I", fixture, deploy("murage-commands"), deploy("murage-backup"), deploy("backup-excludes.txt"), name, contract],
-    { windowsHide: true, encoding: "utf8", timeout: 240_000 });
+    { windowsHide: true, encoding: "utf8", timeout: 240_000, env: env ?? process.env });
   expect(result.stderr, `${name} stderr`).not.toMatch(/CHECK FAILED|Traceback/u);
   expect(result.status, result.stderr).toBe(0);
   return JSON.parse(result.stdout.trim().split("\n").pop()!) as Record<string, unknown>;
@@ -31,6 +40,33 @@ function scenario(name: string): Record<string, unknown> {
 describe("self-service command runner (home side)", () => {
   it("restart: runs once per command id, acknowledges done, never re-runs a replayed id", () => {
     expect(scenario("restart")).toMatchObject({ ok: true, restart: [["restart", "murage-home.service"], ["is-active", "--quiet", "murage-home.service"]] });
+  });
+  it("backup now (E4): one verified run through the nightly's own unit, run id = command id, ack done, one path-free owner-log entry", () => {
+    expect(scenario("backup-now").ok).toBe(true);
+  });
+  it("backup now: a failed unit, no new complete snapshot, a stale stamp and a failing repository check are each reported failed with the verify result", () => {
+    expect(scenario("backup-now-failures").ok).toBe(true);
+  });
+  it("backup now: one run at a time; a request during or before the end of a run joins it (same run id, no second start), a later one starts a new run", () => {
+    expect(scenario("backup-now-join").ok).toBe(true);
+  });
+  it("backup now: a malformed or expired trigger starts nothing and is still on the owner log", () => {
+    expect(scenario("backup-now-refusals").ok).toBe(true);
+  });
+  it("backup now: a refused request never stands in for a run, an interrupted trigger is still logged, an old snapshot never verifies a partial run", () => {
+    expect(scenario("backup-now-review").ok).toBe(true);
+  });
+  it("backup now: a join entry never extends the window of a finished run, and a nightly that ended before the start is not reported as joined", () => {
+    expect(scenario("backup-now-race").ok).toBe(true);
+  });
+  it("backup now: the Cloud's real payload {runId == command id, verify: true} is the only accepted shape; acks carry the verify word", () => {
+    expect(scenario("backup-now-wire").ok).toBe(true);
+  });
+  it("backup now: no backup starts after its run deadline, and start-up recovery reports an interrupted run failed with verify not_run", () => {
+    expect(scenario("backup-now-deadline-restart").ok).toBe(true);
+  });
+  it("backup now: a nightly that began and ended between the request stamp and the unit probe never verifies the request's own partial run", () => {
+    expect(scenario("backup-now-probe-race").ok).toBe(true);
   });
   it("safe mode: one flagged start, failed when the home does not come back, cleared by a normal restart", () => {
     expect(scenario("safe-mode").ok).toBe(true);
@@ -136,9 +172,60 @@ describe("self-service command runner (home side)", () => {
   it.skipIf(!has("age") || !has("zstd"))("the export run deadline stops production independently of output (Astra SELFSERVICE3 #5)", () => {
     expect(scenario("export-deadline").ok).toBe(true);
   });
-  it.skipIf(!has("restic"))("reset then undo round trip with real restic (sign-ins kept locally, snapshot kept 9 days from completion)", () => {
-    expect(scenario("reset").resetAcks).toEqual(["done", "done", "failed"]);
+  it.skipIf(!resticApplies)("reset then undo round trip with real restic (sign-ins kept locally, snapshot kept 9 days from completion)", () => {
+    expect(scenario("reset", pinnedRestic()).resetAcks).toEqual(["done", "done", "failed"]);
   }, 120_000);
+  it.skipIf(!resticApplies)("ARB-BKIMG2 F6: a nightly's stage left by a crash is not in the pre-reset snapshot, so undo keeps the live rows", () => {
+    expect(scenario("stale-stage", pinnedRestic())).toMatchObject({ ok: true, undoRows: [11, 11] });
+  }, 120_000);
+  it.skipIf(!resticApplies)("ds-restore1 end to end with real restic: backup, change a file and a chat, reset brings the night's back, undo the new ones; the own-server connection stays through both (I2), website logins do not come back (G2)", () => {
+    expect(scenario("reset-own-server", pinnedRestic())).toMatchObject({ ok: true, ownServerAfterReset: true, ownServerAfterUndo: true });
+  }, 120_000);
+  it("restorehome1 D3: a reset to a nightly older than this image (sign-in tables without the columns added since) runs and carries every current column", () => {
+    expect(scenario("reset-old-schema")).toMatchObject({ ok: true, oldSchemaReset: [["reset_from_backup", "done"]] });
+  });
+  it("restorehome1 D1: a pre-reset snapshot restic stored but the run could not verify has a keep record and is forgotten at keepUntil", () => {
+    expect(scenario("reset-keep-orphan")).toMatchObject({ ok: true, orphanKeepRecord: true });
+  });
+  it("restorehome1 D2: a damaged keep record never stops the prune of the expired ones after it", () => {
+    expect(scenario("prune-damaged")).toMatchObject({ ok: true, prunedPastDamaged: [["d".repeat(64)]] });
+  });
+  it.skipIf(!resticApplies)("restorehome2 (1): a pre-reset snapshot that is present but cannot be read back in full (a damaged older pack) fails the reset with nothing changed", () => {
+    expect(scenario("reset-unreadable-pin", pinnedRestic())).toMatchObject({ ok: true, unreadablePin: [["reset_from_backup", "failed"]], liveKept: true });
+  }, 120_000);
+  it("restorehome2 (2): an exclusion list missing a required entry refuses the reset before anything is stopped or backed up", () => {
+    expect(scenario("reset-excludes")).toMatchObject({ ok: true, excludesReset: [["reset_from_backup", "failed"]], excludesBackups: 0 });
+  });
+  it("restorehome2 (3): at every power cut point after the carry is recorded, every carry rename is already on the data volume", () => {
+    expect(scenario("carry-power-cut")).toMatchObject({ ok: true, carryLostAtCut: [] });
+  });
+  it("restorehome2 (4a): a restored volume without this machine's marker is refused before the swap, nothing changed", () => {
+    expect(scenario("reset-no-marker")).toMatchObject({ ok: true, noMarkerReset: [["reset_from_backup", "failed"]] });
+  });
+  it("restorehome2 (4b): a restored Cloud that never answers its health check is put back by itself and reported failed, also after a power cut at any step of the way back", () => {
+    expect(scenario("reset-unhealthy")).toMatchObject({ ok: true, unhealthyReset: [["reset_from_backup", "failed"]] });
+  });
+  it("restorehome2 (5): a keep record with a missing or damaged date is kept with one log line, and the sweep goes on", () => {
+    expect(scenario("prune-dates")).toMatchObject({ ok: true, datesKept: [true, true, true, true, false], datesLogLines: 4 });
+  });
+  it("arb-restorehome1 (1): the old files are deleted only after one plain look finds no path that is never in a backup left in them", () => {
+    expect(scenario("arb-look")).toMatchObject({ ok: true, lookKeyCopies: 1 });
+  });
+  it("arb-restorehome1 (2): a temporary record left by a crash never holds the home and is removed at start", () => {
+    expect(scenario("arb-tmp")).toMatchObject({ ok: true, tmpHolds: false, tmpLeft: [] });
+  });
+  it("arb-restorehome1 (3): the tunnel stays closed during the check and opens only after the result is recorded", () => {
+    expect(scenario("arb-door").ok).toBe(true);
+  });
+  it("arb-restorehome1 (4): Reset runs Undo's own check on its pin and fails with nothing changed when Undo would refuse it", () => {
+    expect(scenario("arb-pin")).toMatchObject({ ok: true, pinAcks: [["reset_from_backup", "failed"]] });
+  });
+  it("arb-restorehome1 (7): the check runs on the clock; a migration that reports progress is not a failure", () => {
+    expect(scenario("arb-clock")).toMatchObject({ ok: true });
+  });
+  it("arb-restorehome1 (7, 8): room on the data volume is checked before anything stops; an unfinished check holds other commands", () => {
+    expect(scenario("arb-room")).toMatchObject({ ok: true, roomAcks: [["reset_from_backup", "failed"]], checkingHolds: [["restart_service", "failed"]] });
+  });
   it.skipIf(!root || !has("restic") || !has("losetup"))("reset then undo round trip on a loopback ext4 volume", () => {
     expect(scenario("reset-loop")).toMatchObject({ ok: true, resetAcks: ["done", "done", "failed"] });
   }, 120_000);
@@ -184,5 +271,25 @@ describe("safe mode in the app", () => {
     const image = readFileSync(deploy("build-image.sh"), "utf8");
     expect(image).toContain("systemctl enable murage-commands.service");
     expect(image).toContain("install -o root -g root -m 0755 deploy/cloud-home/murage-commands /usr/local/libexec/murage-commands");
+  });
+});
+
+// ARB-IMG1024BK L2 (F3): murage-commands makes a sign-in table the restored database lacks from its checked-in AUTH_SCHEMA, never from
+// sql read out of the live database. That schema must stay the tables as the server leaves them (columns, types, defaults, keys).
+describe("the reset's sign-in schema", () => {
+  it("is exactly what CloudSessions makes, for every carried table", () => {
+    const code = `import importlib.machinery, importlib.util, json, sys
+loader = importlib.machinery.SourceFileLoader("mc", sys.argv[1]); spec = importlib.util.spec_from_loader(loader.name, loader)
+m = importlib.util.module_from_spec(spec); loader.exec_module(m)
+print(json.dumps({"tables": list(m.AUTH_TABLES), "schema": m.AUTH_SCHEMA}))`;
+    const run = spawnSync("python3", ["-I", "-c", code, deploy("murage-commands")], { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    const { tables, schema } = JSON.parse(run.stdout) as { tables: string[]; schema: Record<string, string> };
+    expect(Object.keys(schema).sort()).toEqual([...tables].sort());
+    const server = new DatabaseSync(":memory:"); new CloudSessions(server);
+    const checkedIn = new DatabaseSync(":memory:");
+    for (const table of tables) checkedIn.exec(schema[table]);
+    const columns = (db: DatabaseSync, table: string) => db.prepare(`PRAGMA table_info("${table}")`).all();
+    for (const table of tables) expect(columns(checkedIn, table), table).toEqual(columns(server, table));
   });
 });

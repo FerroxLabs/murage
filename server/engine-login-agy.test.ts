@@ -85,7 +85,7 @@ const connect = (port: number, who: { cookie: Record<string, string> }, query: s
 const AGY = { engine: "antigravityAgent", action: "login", bot: "atlas" };
 const CODE = "4/0AfJohXn_abcdefghijklmnopqrstuvwxyz0123456789-ABC";
 const tick = (ms = 80) => new Promise(resolve => setTimeout(resolve, ms));
-const closing = (ws: WebSocket) => new Promise<{ code: number; text: string }>(resolve => { let text = ""; ws.on("message", d => { text += String(d); }); ws.once("close", code => resolve({ code, text })); });
+const closing = (ws: WebSocket) => new Promise<{ code: number; reason: string; text: string }>(resolve => { let text = ""; ws.on("message", d => { text += String(d); }); ws.once("close", (code, reason) => resolve({ code, reason: reason.toString(), text })); });
 const opened = async (port: number, who: { cookie: Record<string, string> }) => { proof = true; const { body } = await ticketFor(port, who, AGY); proof = false; return connect(port, who, `action=login&bot=atlas&loginTicket=${encodeURIComponent(body.ticket)}`); };
 
 describe("Antigravity ticket: the tier and the bot", () => {
@@ -147,6 +147,7 @@ describe("Antigravity relay: one code, checked once more, never echoed, and the 
       fake.exit(0);
       const end = await done;
       expect(end.code).toBe(1000);
+      expect(end.reason).toBe(read === true && commit ? "done" : "ended");
       expect(end.text).toContain(expected);
       expect(end.text).not.toContain(CODE);
       await tick(120);
@@ -161,6 +162,7 @@ describe("Antigravity relay: one code, checked once more, never echoed, and the 
     const end = await done;
     expect(end.text).toContain("We could not confirm the sign-in. Check Connect.");
     expect(end.text).not.toContain("is signed in for atlas");
+    expect(end.reason).toBe("ended");
   });
   it("Astra r2 #2: an unrelated token refresh moves the generation but not the login epoch; a replacement that failed to publish is not Done (base: Done)", async () => {
     const port = await start(), who = owner();

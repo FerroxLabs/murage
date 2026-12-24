@@ -18,7 +18,7 @@ const refuse = (): never => { throw new ReadRefused("refused"); };
 /** Validate table and assignment ownership, which the driver's tolerant scan
  * deliberately does not enforce. Only single-line strings, booleans, string
  * arrays and string tables can become MCP fields. */
-function readToml(text: string, check: () => void): Table {
+function readToml(text: string, check: () => void, keepMultiline = false): Table {
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   if (/[\x00-\x08\x0b-\x1f\x7f]/.test(source)) refuse();
   let at = 0;
@@ -116,8 +116,8 @@ function readToml(text: string, check: () => void): Table {
   };
   const value = (depth: number): Value => {
     if (depth > MAX_JSON_DEPTH) throw new ReadRefused("budget");
-    if (take('"""')) { quoted('"""', true); return OTHER; }
-    if (take("'''")) { quoted("'''", true); return OTHER; }
+    if (take('"""')) { const text = quoted('"""', true); return keepMultiline ? text : OTHER; }
+    if (take("'''")) { const text = quoted("'''", true); return keepMultiline ? text : OTHER; }
     if (take('"')) return quoted('"', false);
     if (take("'")) return quoted("'", false);
     if (take("[")) {
@@ -177,6 +177,13 @@ function readToml(text: string, check: () => void): Table {
     gap();
   }
   return root;
+}
+
+export function readTomlModelId(text: string, pick: string): string | undefined {
+  const models = readToml(text, () => {}, true).get("model");
+  const entry = models instanceof Table ? models.get(pick) : undefined;
+  const model = entry instanceof Table ? entry.get("model") : undefined;
+  return model === undefined || typeof model === "string" ? model : refuse();
 }
 
 export function readTomlServers(text: string, check: () => void): Map<string, Record<string, unknown> | null> {

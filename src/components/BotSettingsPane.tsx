@@ -56,7 +56,7 @@ function ActiveBotSettingsPane({ bot, onClose, leaveRef }: { bot: Bot; onClose: 
   const [section, setSection] = useState<BotSettingsSection>(() =>
     state.botSettingsIntent?.section
     ?? lastBotSection(BOT_SETTINGS_SECTIONS.map(item => item.id).filter(id => desktop === true || !DESKTOP_ONLY_BOT_SETTINGS.has(id)), [LEARNING_BADGE_SECTION])
-    ?? "overview");
+    ?? BOT_SETTINGS_SECTIONS[0].id);
   useEffect(() => registerBotSettingsLocation(bot.id, section), [bot.id, section]);
   useEffect(() => { if (!state.settingsOpen && !state.appSettingsOpen) clearBotSettingsReturn(); }, [state.settingsOpen, state.appSettingsOpen]);
   const [query, setQuery] = useState("");

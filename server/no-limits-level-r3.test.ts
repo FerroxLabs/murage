@@ -10,7 +10,8 @@ it.each(['ask','auto','full','no-limits',undefined])('R3-3 lead No limits wins o
  expect(read({bots:[{autoApprove:true,fullAccess:false,noLimits:false}]},{newBots:{permissionLevel}},()=>true)).toBe(permissionLevel==='no-limits');
 });
 it.each([true,false])('R3-4 terms accepted=%s never downgrade a per-call permission',accepted=>{
- const block=source.match(/const judged = ([\s\S]*?);\n\s*const inheritedRoutine/)?.[1];
+ // One statement only: adb4e60c76 added an earlier `const judged =` that a lazy [\s\S] match ran on from.
+ const block=source.match(/\n\s*const judged = ([^;\n]*);\n\s*const inheritedRoutine/)?.[1];
  expect(block).toBeTruthy();
  const judged={autoApprove:true,fullAccess:true,noLimits:true};
  expect(new Function('judgedLevel','cfg','noLimitsTermsAccepted','return '+block)(judged,{},()=>accepted)).toEqual(judged);

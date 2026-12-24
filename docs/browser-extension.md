@@ -64,7 +64,7 @@ Removal must target the exact owned registration. macOS dragging the app to Tras
 
 ## External MCP
 
-External browser clients are disabled by default and need their own paired, revocable credential while Murage is running. The packaged entry point is `Resources/browser-extension/browser-extension-mcp.mjs`. Its launcher uses `ELECTRON_RUN_AS_NODE=1` and `MURAGE_BROWSER_MCP_CONFIG` pointing to an owner-restricted file containing the paired endpoint/client credential. Use the owner-generated configuration; do not put Murage's master token into a snippet or command argument. The external route uses the same binding, site, action-approval, and Stop policies.
+External browser clients are disabled by default and need their own paired, revocable credential while Murage is running. The packaged entry point is `Resources/browser-extension/browser-extension-mcp.mjs`. Its launcher uses `ELECTRON_RUN_AS_NODE=1` and `MURAGE_BROWSER_MCP_CONFIG` pointing to an owner-restricted file containing the paired endpoint/client credential. Use the owner-generated configuration; do not put Murage's master token into a snippet or command argument. The external route uses the same binding, site, action-approval, and Stop policies. The process has no bot turn, so each answer needs a single-use release opened with that client's own credential; an answer whose client was revoked, switched off or whose release expired is never written.
 
 ## Known qualification limits
 

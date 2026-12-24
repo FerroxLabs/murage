@@ -16,7 +16,7 @@ it('keeps premium multipliers and discovers live per-model effort without a star
   expect(discoverAcpModels).not.toHaveBeenCalled();
   expect(await resolveCopilotModels({ HOME: '/isolated-models' }, { cli: 'fake' })).toEqual(catalog);
   expect(copilotModelLabel({ id: 'deep', label: 'Deep' }, { configOptions: [{ id: 'model', type: 'select', options: [{ value: 'deep', _meta: { copilotUsage: '2x' } }] }] })).toBe('Deep · 2x');
-  expect(copilotSupport.install?.command).toBeUndefined();
+  expect(copilotSupport.install?.command?.linux).toBe("curl -fsSL https://gh.io/copilot-install | bash");
 });
 it('uses an empty discovery for explicit sign-in checks, sharing its result', async () => {
   vi.mocked(discoverAcpModels).mockClear().mockResolvedValue({ default: 'auto', options: [{ id: 'auto', label: 'Auto' }] });
@@ -47,4 +47,28 @@ it('keeps premium annotations inside the shared ACP label bound', () => {
   expect(copilotModelLabel(boundary, session('2x'))).toBe(boundary.label);
   expect(copilotModelLabel({ id: 'deep', label: 'Deep' }, session('9'.repeat(256) + 'x'))).toBe('Deep');
   expect(copilotModelLabel({ id: 'deep', label: 'x'.repeat(251) }, session('2x'))).toHaveLength(256);
+});
+
+// H19 (carried-17 COPILOT-ACP-IDENTITY, Sean 11-16; DESIGN-1020 C1): the remembered sign-in belongs to the Copilot file a path
+// runs, not to the path text. Through the driver's own hooks: a catalog refresh on one path answers isAuthenticated on a second
+// path to the same file, and a file replaced behind the first path (an upgrade, another install) is not reported signed in.
+it('H19 shares one sign-in across two paths to the same Copilot and withdraws it when the file is replaced', async () => {
+  const { mkdtempSync, renameSync, symlinkSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'h19-copilot-'));
+  const real = join(dir, 'copilot'), linked = join(dir, 'copilot-link');
+  writeFileSync(real, '#!/bin/sh\necho fixture-1\n', { mode: 0o755 });
+  symlinkSync(real, linked);
+  const env = { HOME: join(dir, 'home'), PATH: dir };
+  vi.mocked(discoverAcpModels).mockClear().mockResolvedValue({ default: 'auto', options: [{ id: 'auto', label: 'Auto' }] });
+  await copilotSupport.resolveModels!(env, { cli: real } as never);
+  await new Promise((r) => setTimeout(r, 0));
+  expect(copilotSupport.isAuthenticated!(env, { cli: real } as never)).toBe(true);
+  expect(copilotSupport.isAuthenticated!(env, { cli: linked } as never)).toBe(true);
+  expect(copilotSupport.isAuthenticated!(env, { cli: 'copilot' } as never)).toBe(true);
+  writeFileSync(join(dir, 'copilot.new'), '#!/bin/sh\necho fixture-2 upgraded\n', { mode: 0o755 });
+  renameSync(join(dir, 'copilot.new'), real);
+  expect(copilotSupport.isAuthenticated!(env, { cli: real } as never)).toBeUndefined();
+  expect(copilotSupport.isAuthenticated!(env, { cli: linked } as never)).toBeUndefined();
 });

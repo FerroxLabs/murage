@@ -26,12 +26,10 @@ import { continuationMemoryRevoked, filterDirectReplay, resetSessionHolds } from
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { markSessionKnown } from "./testing/legacy-file-model.ts";
 import { authorityParts, softChangedSince } from "./authority-epoch.ts";
-import { prepareRecallContextSync, maintainRecallViewSlice } from "./recall-view.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
-import * as searchCompatibility from "../testing/search-index-compat.ts";
 
-beforeEach(async () => { closeDatabase(); await searchCompatibility.stopSearchIndex?.(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
+beforeEach(async () => { closeDatabase(); await stopWalMaintenance(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest(); thawRootSetWritesForTest(true); resetSessionHolds(); });
 afterEach(() => { thawRootSetWritesForTest(false); vi.restoreAllMocks(); });
 
 const receiptState = (bundleId: string) => database().prepare("SELECT state FROM memory_disclosures WHERE bundle_id=?").get(bundleId)?.state;
@@ -56,9 +54,7 @@ function world(engine = "claude") {
   const access = (botId: string, threadId: string) => {
     const generation = registry.begin(botId, threadId);
     const token = registry.mint({ botId, threadId, generation, depth: 0, kind: "memory", skillAuthoring: false });
-    prepareRecallContextSync(botId, threadId, store);
     const a = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, roster);
-    while (!maintainRecallViewSlice(a.view)) { /* fixture preparation */ }
     return a;
   };
   const receipts = new Map<string, string[]>();

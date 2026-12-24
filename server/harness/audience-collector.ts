@@ -129,7 +129,7 @@ try {
 // cause22-E (b) (MAIN-RULING 2026-11-22T17:47:36Z, designs/REDACT-AUDIENCE-1021.md C1-C4, C6, C10, C11): no item, stream, live-turn,
 // shown-text or event-size count decides what a turn shows; only the turn text policy's scan does.
 
-type AdmissionRecord = { host: TrustedSendContext; generation: number; active: boolean; masked: boolean; secret: boolean; withheld: boolean; items: Map<string, string>; regions: Set<string>; snapshotScalars: number; snapshots: Map<string, { text: string; regionId: string; revision: number; speech: 'append' | 'none' }>; streamed: Set<string>; anonymousAssistant: number; values: MaskedValueRecorder | undefined; retiredValues?: MaskedValueView };
+type AdmissionRecord = { host: TrustedSendContext; generation: number; active: boolean; masked: boolean; secret: boolean; withheld: boolean; items: Map<string, string>; subtaskIds: Map<string, string>; regions: Set<string>; snapshotScalars: number; snapshots: Map<string, { text: string; regionId: string; revision: number; speech: 'append' | 'none' }>; streamed: Set<string>; anonymousAssistant: number; values: MaskedValueRecorder | undefined; retiredValues?: MaskedValueView; finalValues?: MaskedValueView };
 type AttachmentRecord = { instanceId: string; active: boolean; admissions: Set<TurnAdmission> };
 const variants: Record<ExecutionEvent['type'], ManifestVariant | ((event: ExecutionEvent) => ManifestVariant)> = {
   'turn.diagnostic': 'M01', 'session.started': 'M02', 'turn.subtask': 'M03', 'session.exited': 'M04', 'turn.started': 'M05', 'turn.retrying': 'M06', 'turn.completed': 'M07',
@@ -138,7 +138,7 @@ const variants: Record<ExecutionEvent['type'], ManifestVariant | ((event: Execut
   'item.completed': e => own(e, 'itemType') === 'tool' ? 'M12' : own(e, 'itemType') === 'assistant_text' ? 'M13' : own(e, 'itemType') === 'assistant_image' ? 'M14' : 'M29',
   'content.delta': e => own(e, 'streamKind') === 'assistant_text' ? 'M15' : own(e, 'streamKind') === 'reasoning_text' ? 'M16' : 'M29',
   'content.reset': e => own(e, 'streamKind') === 'assistant_text' ? 'M17' : own(e, 'streamKind') === 'reasoning_text' ? 'M18' : 'M29',
-  'plan.updated': 'M19', 'engine.commands': 'M20', 'steer.confirmed': 'M21', 'question.async': 'M22',
+  'plan.updated': 'M19', 'engine.commands': 'M20', 'steer.confirmed': 'M21', 'steer.unread': 'M21', 'question.async': 'M22',
   'request.opened': e => own(e, 'requestType') === 'permission' ? 'M23' : own(e, 'requestType') === 'question' ? 'M24' : 'M29',
   'request.resolved': 'M25', 'thread.token-usage.updated': 'M26', 'turn.served-model': 'M27', 'runtime.error': 'M28',
 };
@@ -166,7 +166,7 @@ export const PREVIEW_TOO_DEEP = '[nested too deep to show]';
 /** Explicit manifest extractor. Fixed schema reads never evaluate an accessor
  * or walk an unknown subtree. Tool previews are the only arbitrary maps, and
  * output their keys as scanned values in fixed {key,value} slots. */
-function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string): { batch: ManifestBatch; shape: Record<string, unknown>; folds: (() => void)[] } {
+function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string, subtaskIds: Map<string, string>): { batch: ManifestBatch; shape: Record<string, unknown>; folds: (() => void)[] } {
   const carriers: TextCarrier[] = [];
   // cause22-E (b) C6: no text-size or node count; the walk ends by the depth guard (preview) and the fixed schema reads.
   const charge = (_n: number) => {};
@@ -187,6 +187,9 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
     carriers.push({ path, stream: mode === 'whole' ? `${stream}:${path}` : stream, mode, text: display ? display(raw) : raw });
     target[key] = ''; // filled only from a policy decision after the entire batch
   };
+  // q1026-ownerverb S13 (MAIN-RULING :35815): a text field the contract types `string | null` (contracts.ts:127 model, :154 stopReason) reads
+  // null as absent; every other non-string still throws text_shape. A successful turn ends with stopReason null on most drivers.
+  const nullableText = (object: unknown, key: string, target: Record<string, unknown>) => { if (value(object, key) !== null) text(object, key, target); };
   const num = (object: unknown, key: string, target: Record<string, unknown>) => { const n = value(object, key); if (typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= Number.MAX_SAFE_INTEGER) target[key] = n; };
   const bool = (object: unknown, key: string, target: Record<string, unknown>) => { const b = value(object, key); if (typeof b === 'boolean') target[key] = b; };
   const enumeration = (object: unknown, key: string, target: Record<string, unknown>, allowed: readonly string[]) => { const s = value(object, key); if (typeof s === 'string' && allowed.includes(s)) target[key] = s; };
@@ -255,13 +258,22 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
   };
   switch (type) {
     case 'turn.diagnostic': num(event, 'quietMs', shape); break;
-    case 'session.started': text(event, 'model', shape); bool(event, 'replayPending', shape); num(event, 'sessionContract', shape); break;
+    case 'session.started': nullableText(event, 'model', shape); bool(event, 'replayPending', shape); num(event, 'sessionContract', shape); break;
     case 'turn.subtask': {
       const one = value(event, 'subtask');
-      const source = one === undefined ? event : { subtasks: [one] };
+      const change = one !== undefined && value(event, 'subtasks') === undefined;
+      if (change) shape.subtaskChange = true;
+      const source = change ? { subtasks: [one] } : event;
       shape.subtasks = array(source, 'subtasks', undefined, (sub, i) => {
-        const out: Record<string, unknown> = { id: `${envelope.eventId}-${i}` };
-        text(sub, 'label', out, `subtasks.${i}.label`); enumeration(sub, 'status', out, ['started', 'running', 'done', 'failed']);
+        // Keep provider ids inside this admission, including when a snapshot changes order.
+        const nativeId = value(sub, 'id');
+        let id = `${envelope.eventId}-${i}`;
+        if (typeof nativeId === 'string') {
+          id = subtaskIds.get(nativeId) ?? id;
+          subtaskIds.set(nativeId, id);
+        }
+        const out: Record<string, unknown> = { id };
+        text(sub, 'label', out, `subtasks.${i}.label`); enumeration(sub, 'status', out, ['started', 'running', 'done', 'failed', 'stopped']);
         for (const key of ['startedAt', 'endedAt', 'toolCount']) num(sub, key, out); return out;
       }) ?? []; break;
     }
@@ -269,7 +281,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
     case 'turn.started': break;
     case 'turn.retrying': text(event, 'reason', shape); for (const key of ['attempt', 'delayMs', 'maxAttempts']) num(event, key, shape); break;
     case 'turn.completed': {
-      text(event, 'stopReason', shape); strings('denials'); strings('toolsUnavailable'); bool(event, 'ok', shape); bool(event, 'chargePartial', shape);
+      nullableText(event, 'stopReason', shape); strings('denials'); strings('toolsUnavailable'); bool(event, 'ok', shape); bool(event, 'chargePartial', shape);
       for (const key of ['cost', 'charge']) num(event, key, shape);
       const raw = value(event, 'usage'); if (raw) { const usage = {}; for (const key of ['input', 'output', 'cachedInput']) num(raw, key, usage); shape.usage = usage; } break;
     }
@@ -300,7 +312,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string):
       array(event, 'commands', undefined, command => { for (const key of ['name', 'description', 'hint']) { const raw = value(command, key); if (raw !== undefined && typeof raw !== 'string') throw new Error('text_shape'); } });
       shape.commands = []; break;
     }
-    case 'steer.confirmed': break;
+    case 'steer.confirmed': case 'steer.unread': break;
     case 'question.async': questions(); break;
     case 'request.opened': {
       shape.requestType = value(event, 'requestType');
@@ -373,6 +385,12 @@ export class RuntimeAudienceCollector implements AudienceCollector {
     if (!state) return undefined;
     try { return state.values?.view(); } catch { return undefined; }
   }
+  /** q1026-ownerverb F1 R2: the admission's list after its LAST intake (its terminal's own carriers included), kept when it retires.
+   * Undefined while the turn runs, or when the list could not be read: the host then releases nothing. */
+  finalValues(source: SourceContext | undefined): MaskedValueView | undefined {
+    const state = source?.admission ? this.admissions.get(source.admission) : undefined;
+    return state && !state.active ? state.finalValues : undefined;
+  }
   admitNewTurn(host: TrustedSendContext, carried?: MaskedValueView): TurnAdmission {
     const attachment = this.attachments.get(host.attachment);
     if (!attachment?.active || attachment.instanceId !== host.instanceId) throw new Error('invalid_attachment');
@@ -382,7 +400,7 @@ export class RuntimeAudienceCollector implements AudienceCollector {
     try { values = createMaskedValueRecorder({ scan: valueScanner }); if (carried) values.carryFrom(carried); } catch { values = undefined; }
     // a re-dispatch after a latch starts latched with the earlier attempt's values: its policy is never admitted, so every reply of
     // the new attempt is judged against that list (owner-display.ts ownerLatchedReplyText) and every other audience keeps the mask
-    this.admissions.set(cap, { host: Object.freeze({ ...host }), generation: ++this.generation, active, masked: Boolean(carried), secret: Boolean(carried), withheld: false, items: new Map(), regions: new Set(), snapshotScalars: 0, snapshots: new Map(), streamed: new Set(), anonymousAssistant: 0, values });
+    this.admissions.set(cap, { host: Object.freeze({ ...host }), generation: ++this.generation, active, masked: Boolean(carried), secret: Boolean(carried), withheld: false, items: new Map(), subtaskIds: new Map(), regions: new Set(), snapshotScalars: 0, snapshots: new Map(), streamed: new Set(), anonymousAssistant: 0, values });
     if (active) { this.liveAdmissions++; attachment.admissions.add(cap); if (!carried) this.policy.admit(cap); }
     return cap;
   }
@@ -393,9 +411,11 @@ export class RuntimeAudienceCollector implements AudienceCollector {
   private retire(cap: TurnAdmission) {
     const state = this.admissions.get(cap); if (!state) return;
     if (state.active) this.liveAdmissions--;
-    state.active = false; state.items.clear(); state.regions.clear(); state.snapshotScalars = 0; state.snapshots.clear(); state.streamed.clear();
-    // derived forms only (no raw text), and only of a secret-latched turn: read once more by a re-dispatch (carriedValues)
-    if (state.values) { try { state.retiredValues = state.secret ? state.values.view() : undefined; } catch { state.retiredValues = undefined; } }
+    state.active = false; state.items.clear(); state.subtaskIds.clear(); state.regions.clear(); state.snapshotScalars = 0; state.snapshots.clear(); state.streamed.clear();
+    // derived forms only (no raw text): the last view of EVERY admission is its FINAL list (q1026-ownerverb F1 R2, read by the bus for
+    // the terminal event, finalValues); a re-dispatch still reads it only for a secret-latched turn (carriedValues)
+    if (state.values) { try { state.finalValues = state.values.view(); } catch { state.finalValues = undefined; } }
+    state.retiredValues = state.secret ? state.finalValues : undefined;
     state.values = undefined; this.attachments.get(state.host.attachment)?.admissions.delete(cap); this.policy.retire(cap);
   }
   masked(source: SourceContext | undefined): boolean { return source?.admission ? this.admissions.get(source.admission)?.masked ?? true : true; }
@@ -473,7 +493,7 @@ export class RuntimeAudienceCollector implements AudienceCollector {
       // shared assistant context across items and retains its turn limits.
       const anonymous = kind === 'assistant_text' ? `anonymous-${admitted!.anonymousAssistant}` : 'anonymous';
       const stream = `${item || anonymous}:${kind === 'reasoning_text' || kind === 'reasoning' ? 'reasoning' : kind === 'assistant_text' ? 'assistant' : 'other'}`;
-      const { batch, shape, folds } = extract(event, envelope, stream);
+      const { batch, shape, folds } = extract(event, envelope, stream, admitted!.subtaskIds);
       // 1.0.22 cause B: the recorder reads every carrier of the admission, also after the latch retired the policy (a value a tool
       // prints AFTER the latch, a reply that repeats one): the harvest runs before the early return below. Any failure of the
       // recorder makes the list unproven (every later reply keeps the 1.0.21 outcome); it never changes what the policy decides.

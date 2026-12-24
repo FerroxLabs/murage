@@ -61,6 +61,11 @@ posixOnly("memory off: a room member is never handed a line revoked during its s
     // X: something the owner told the bot
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "remember: the garden gate is green" })).status).toBeLessThan(300);
     await expect.poll(async () => (await botReplies(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    // No waiting job can also mean that none is written yet (a loaded box): X itself must be saved and findable before the room asks for it.
+    const savedX = () => Number(query<{ n: number }>(`SELECT count(*) AS n FROM memory_records r JOIN memory_evidence e ON e.record_id=r.id AND e.record_version=r.version
+      JOIN memory_projection_receipts p ON p.record_id=r.id AND p.record_version=r.version
+      WHERE r.state='active' AND p.lexical_status='indexed' AND e.source_id LIKE ?`, `message:${bot.threadId}:%`)[0]!.n);
+    await expect.poll(savedX, { timeout: 30000 }).toBeGreaterThan(0);
     await expect.poll(pendingJobs, { timeout: 30000 }).toBe(0);
 
     const room = (await api("POST", "/api/groups", { name: "Gate room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).body.group as { id: string; threadId: string };

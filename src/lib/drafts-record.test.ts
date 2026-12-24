@@ -52,13 +52,14 @@ async function openTab(storage: SharedStorage, locks: SharedLocks | null): Promi
   vi.stubGlobal("localStorage", storage);
   vi.stubGlobal("navigator", locks ? { locks } : {});
   const mod = await import("./drafts");
-  const hear = (draftId: string) => win.dispatchEvent(Object.assign(new Event("storage"), { key: `murage-draft:${draftId}` }));
+  mod.setDraftSubject("owner");
+  const hear = (draftId: string) => win.dispatchEvent(Object.assign(new Event("storage"), { key: `murage-dr2:owner:${draftId}` }));
   return { mod, win, hear };
 }
 
 const flush = async (rounds = 6) => { for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
 const D = "bot:b1:t1";
-const record = (storage: SharedStorage, id = D) => JSON.parse(storage.getItem(`murage-draft:${id}`) ?? "null");
+const record = (storage: SharedStorage, id = D) => JSON.parse(storage.getItem(`murage-dr2:owner:${id}`) ?? "null");
 const build = (sendId: string, content: { text: string; reply?: string }) => ({
   sendId, kind: "bot" as const, botId: "b1", threadId: "t1", text: content.text, ...(content.reply ? { replyToId: content.reply } : {}), at: Date.now(), attempts: 0,
 });
@@ -168,11 +169,11 @@ describe("U36 draft and send state", () => {
     const begun = await sent(a, "mid send");
     const reloaded = await openTab(storage, locks);
     expect(reloaded.mod.isDraftHeld(D)).toBe(true);
-    expect(reloaded.mod.draftJournal.entries()).toEqual([expect.objectContaining({ sendId: begun.sendId, draft: expect.objectContaining({ draftId: D, attemptId: begun.attemptId }) })]);
+    expect(reloaded.mod.draftJournal.entries()).toEqual([expect.objectContaining({ sendId: begun.sendId, draft: expect.objectContaining({ draftId: "owner:" + D, attemptId: begun.attemptId }) })]);
     const { createOutbox, createSendDelivery } = await import("../state/send-delivery");
     const post = vi.fn(async () => ({ ok: true }));
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, reloaded.mod.draftJournal), post, now: () => Date.now(), setTimer: () => 0,
+      outbox: createOutbox(storage, reloaded.mod.draftJournal, () => "owner"), post, now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
     });
     // hydrate shows the committed row: reconcile is the acknowledgement, nothing is posted again
@@ -194,7 +195,7 @@ describe("U36 draft and send state", () => {
     const posts: string[] = [];
     const timers: Array<() => void> = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: async (entry) => { posts.push(entry.sendId); if (posts.length === 1) throw Object.assign(new Error("restarting"), { status: 503 }); return { ok: true }; },
       now: () => Date.now(), setTimer: (fn) => { timers.push(fn); return 0; },
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
@@ -228,7 +229,7 @@ describe("U36 draft and send state", () => {
     const a = await openTab(storage, locks);
     a.mod.setComposerDraftText(D, "crash words");
     await flush();
-    storage.state.refuse = (key) => key === `murage-draft:${D}`;
+    storage.state.refuse = (key) => key === `murage-dr2:owner:${D}`;
     expect(await press(a)).toEqual({ ok: false, reason: "notSaved" });
     storage.state.refuse = false;
     let reloaded = await openTab(storage, locks);
@@ -272,7 +273,7 @@ describe("U36 draft and send state", () => {
     if (!again.ok) throw new Error("refused");
     storage.state.writes.length = 0;
     await a.mod.settleDraftSend(D, again.sendId, undefined, "acked");
-    expect(storage.state.writes.filter((key) => key === `murage-draft:${D}`)).toHaveLength(1);
+    expect(storage.state.writes.filter((key) => key === `murage-dr2:owner:${D}`)).toHaveLength(1);
     expect(record(storage)).toMatchObject({ text: "" });
     expect(record(storage).out).toBeUndefined();
     expect(record(storage).pin).toBeUndefined();
@@ -324,7 +325,7 @@ describe("U36 draft and send state", () => {
     expect(record(storage)).toMatchObject({ reply: "m1", mode: "chat" });
   });
 
-  it("F14 an upgrade from 1.0.4 with sends in flight: a matching snapshot becomes H with its reply; a non-matching one delivers undrafted", async () => {
+  it("F14 both matching and edited unsigned snapshots stay dormant, including replies", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     const D2 = "bot:b1:t2";
     const legacy = (sendId: string, draftId: string, text: string, threadId: string, replyToId?: string) => ({
@@ -334,22 +335,19 @@ describe("U36 draft and send state", () => {
     storage.setItem("murage-drafts", JSON.stringify({ [D]: "hello", [D2]: "hello world" }));
     storage.setItem("murage-send-outbox", JSON.stringify([legacy("s-old", D, "hello", "t1", "m1"), legacy("s-two", D2, "hello", "t2")]));
     const a = await openTab(storage, locks);
-    expect(a.mod.readComposerDraft(D)).toMatchObject({ text: "hello", reply: "m1", held: true });
-    await a.mod.migrateLegacyDrafts();
-    expect(record(storage)).toMatchObject({ text: "hello", reply: "m1", pin: { s: "s-old" }, out: { a: "legacy", entry: { sendId: "s-old" } } });
-    expect(record(storage, D2)).toMatchObject({ text: "hello world", pin: { s: "s-two", fp: "legacy" } });
-    expect(record(storage, D2).out).toBeUndefined();
-    const outbox = JSON.parse(storage.getItem("murage-send-outbox")!);
-    expect(outbox.map((entry: { sendId: string }) => entry.sendId)).toEqual(["s-two"]);
-    expect(outbox[0].draft).toBeUndefined();
-    expect(JSON.parse(storage.getItem("murage-drafts") ?? "{}")).toEqual({});
+    const before = [...storage.values];
+    for (const id of [D, D2]) {
+      expect(a.mod.readComposerDraft(id)).toMatchObject({ text: "", held: false });
+      expect(a.mod.readComposerDraft(id).reply).toBeUndefined();
+      expect(record(storage, id)).toBeNull();
+    }
+
     const { createOutbox } = await import("../state/send-delivery");
-    const listed = createOutbox(storage, a.mod.draftJournal).list();
-    expect(listed.map((entry) => entry.sendId).sort()).toEqual(["s-old", "s-two"]);
-    expect(listed.find((entry) => entry.sendId === "s-two")?.draft).toBeUndefined();
-    // the late ack of the edited draft's old send never clears the edit
-    await a.mod.settleDraftSend(undefined, "s-two", undefined, "acked");
-    expect(record(storage, D2).text).toBe("hello world");
+    const listed = createOutbox(storage, a.mod.draftJournal, () => "owner").list();
+    expect(listed).toEqual([]);
+    expect(await a.mod.settleDraftSend(undefined, "s-two", undefined, "acked")).toBe(false);
+    expect([...storage.values]).toEqual(before);
+
   });
 
   it("F15 a confirmed refused chip settles refused(s): the matching words go (the chip owns them) and the pin retires", async () => {
@@ -375,13 +373,13 @@ describe("U36 draft and send state", () => {
     const seen: string[] = [];
     a.mod.watchDraftSend(D, begun.sendId, begun.attemptId, (outcome) => seen.push(outcome));
     a.mod.forgetDeletedDrafts({ threadId: "t1" });
-    expect(storage.getItem(`murage-draft:${D}`)).toBeNull();
+    expect(storage.getItem(`murage-dr2:owner:${D}`)).toBeNull();
     expect(seen).toEqual(["gone"]);
     expect(a.mod.draftJournal.entries()).toEqual([]);
     expect(await a.mod.settleDraftSend(D, begun.sendId, begun.attemptId, "failed")).toBe(false);
     expect(a.mod.setComposerDraftText(D, "typed after delete")).toBe(false);
     await flush();
-    expect(storage.getItem(`murage-draft:${D}`)).toBeNull();
+    expect(storage.getItem(`murage-dr2:owner:${D}`)).toBeNull();
   });
 
   it("F17 (A8) a keystroke queued behind the lock is in the snapshot Send writes; from the click the press holds the draft", async () => {
@@ -447,12 +445,15 @@ describe("U36 draft and send state", () => {
     expect(again.ok && again.sendId).toBe(first.sendId);
   });
 
-  it("F21 after a 1.0.4 upgrade with edited words, a late ack of the old id never clears them, and the next Send checks it first", async () => {
+  it("F21 a late ack never clears edited words, and only an owned stale pin is checked", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.setItem("murage-drafts", JSON.stringify({ [D]: "edited words" }));
     storage.setItem("murage-draft-send-ids", JSON.stringify({ [D]: "s-legacy" }));
     const a = await openTab(storage, locks);
-    await a.mod.migrateLegacyDrafts();
+    expect(a.mod.readComposerDraft(D).text).toBe("");
+    expect(record(storage)).toBeNull();
+    storage.setItem(`murage-dr2:owner:${D}`, JSON.stringify({ v: 3, n: 1, text: "edited words", att: [], mode: "chat", pin: { s: "s-legacy", fp: "legacy", at: 1 } }));
+    a.hear(D);
     expect(record(storage).pin).toMatchObject({ s: "s-legacy", fp: "legacy" });
     const asked: string[] = [];
     a.mod.setDraftSendLookup(async (_t, sendId) => { asked.push(sendId); return "ack"; });
@@ -476,7 +477,7 @@ describe("U36 draft and send state", () => {
     let rejectFirst!: (error: unknown) => void;
     const posts: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: (entry) => { posts.push(`${entry.sendId}/${entry.draft?.attemptId}`); return posts.length === 1 ? new Promise((_, reject) => { rejectFirst = reject; }) : Promise.resolve({ ok: true }); },
       now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
@@ -517,7 +518,7 @@ describe("U36 draft and send state", () => {
     const { createOutbox, createSendDelivery } = await import("../state/send-delivery");
     const posts: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: async (entry) => { posts.push(entry.sendId); return { ok: true }; },
       now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
@@ -554,7 +555,7 @@ describe("U36 draft and send state", () => {
     const { createOutbox, createSendDelivery } = await import("../state/send-delivery");
     const first = await sent(a, "cancelled words");
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: async () => ({ ok: true, cancelled: true }),
       now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
@@ -590,7 +591,7 @@ describe("U36 draft and send state", () => {
     const begun = await sent(a, "switched");
     const recovered: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: async () => { throw Object.assign(new Error("This channel switched tasks."), { status: 409 }); },
       now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: (entry) => recovered.push(entry.sendId),
@@ -602,20 +603,23 @@ describe("U36 draft and send state", () => {
     expect(recovered).toEqual([]);
   });
 
-  it("F29 a 1.0.4 upgrade with edited words and an outbox entry but no saved send id: the entry's id is a legacy pin", async () => {
+  it("F29 an unsigned outbox send never pins or consumes a new edit", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.setItem("murage-drafts", JSON.stringify({ [D]: "edited after send" }));
     storage.setItem("murage-send-outbox", JSON.stringify([{ sendId: "s-x", kind: "bot", botId: "b1", threadId: "t1", text: "original", at: 1, attempts: 0, draft: { draftId: D, text: "original", requestText: "original", attachments: [] } }]));
     const a = await openTab(storage, locks);
-    await a.mod.migrateLegacyDrafts();
-    expect(record(storage)).toMatchObject({ text: "edited after send", pin: { s: "s-x", fp: "legacy" } });
-    // the outbox entry delivers once, undrafted; its id never clears the edit
-    expect(JSON.parse(storage.getItem("murage-send-outbox")!)).toEqual([expect.objectContaining({ sendId: "s-x" })]);
-    expect(JSON.parse(storage.getItem("murage-send-outbox")!)[0].draft).toBeUndefined();
+    const old = storage.getItem("murage-send-outbox");
+    expect(a.mod.readComposerDraft(D).text).toBe("");
+    expect(record(storage)).toBeNull();
+    expect(a.mod.setComposerDraftText(D, "edited after send")).toBe(true);
+    await flush();
+    expect(record(storage).pin).toBeUndefined();
+    expect(storage.getItem("murage-send-outbox")).toBe(old);
+
     const asked: string[] = [];
     a.mod.setDraftSendLookup(async (_t, sendId) => { asked.push(sendId); return "none"; });
     const begun = await press(a);
-    expect(asked).toEqual(["s-x"]);
+    expect(asked).toEqual([]);
     expect(begun.ok && begun.sendId !== "s-x").toBe(true);
     expect(record(storage).text).toBe("edited after send");
     // and a late ack of the old id, in another tab, finds no record that holds it
@@ -645,7 +649,7 @@ describe("U36 draft and send state", () => {
 // Code review round 1 (design section 12). Each case names its finding and F row. Unless it says "fails on base", a case
 // fails on 68b9631b1 (the first build of this lane): the finding was a gap in that build.
 describe("U36 code review round 1", () => {
-  const key = `murage-draft:${D}`;
+  const key = `murage-dr2:owner:${D}`;
   const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
   it("F32 (A1) without Web Locks a W1 another tab overwrote inside the verify window is a lost press: nothing posts from here", async () => {
@@ -653,6 +657,7 @@ describe("U36 code review round 1", () => {
     const a = await openTab(storage, null);
     a.mod.setComposerDraftText(D, "racing");
     await flush();
+    await new Promise(resolve => setTimeout(resolve, a.mod.DRAFT_VERIFY_WINDOW_MS));
     const pressed = press(a);
     await flush(1);
     const ours = record(storage);
@@ -758,31 +763,37 @@ describe("U36 code review round 1", () => {
     expect(record(storage)).toMatchObject({ text: "", att: [file("held.png")] });
     // a chip only in this tab's unsaved edits (its persist was refused) is written by the append, never assumed stored
     const D2 = "bot:b1:t2";
-    storage.state.refuse = (k) => k === `murage-draft:${D2}`;
+    storage.state.refuse = (k) => k === `murage-dr2:owner:${D2}`;
     a.mod.setComposerDraftAttachments(D2, [file("pending.png")]);
     await flush();
-    expect(storage.getItem(`murage-draft:${D2}`)).toBeNull();
+    expect(storage.getItem(`murage-dr2:owner:${D2}`)).toBeNull();
     storage.state.refuse = false;
     expect(await a.mod.appendComposerDraftAttachments(D2, [file("pending.png")])).toBe(true);
     expect(record(storage, D2).att).toEqual([file("pending.png")]);
   });
 
-  it("F36 (A5) a refused migration write leaves the legacy entry with delivery, refuses Send with notSaved, and is retried on online", async () => {
+  it("F36 a refused owned write is retried on online without admitting legacy work", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.setItem("murage-drafts", JSON.stringify({ [D]: "hello" }));
     storage.setItem("murage-send-outbox", JSON.stringify([{ sendId: "s-old", kind: "bot", botId: "b1", threadId: "t1", text: "hello", at: 1, attempts: 0, draft: { draftId: D, text: "hello", requestText: "hello", attachments: [] } }]));
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     const a = await openTab(storage, locks);
-    await a.mod.migrateLegacyDrafts();
+    const before = [...storage.values];
+    expect(a.mod.readComposerDraft(D).text).toBe("");
+    a.mod.setComposerDraftText(D, "new words");
+    await flush();
     expect(record(storage)).toBeNull();
     const { createOutbox } = await import("../state/send-delivery");
-    // delivery still owns it: it is listed, so it is delivered (once, the server dedupes s-old)
-    expect(createOutbox(storage, a.mod.draftJournal).list().map((entry) => entry.sendId)).toEqual(["s-old"]);
+    expect(createOutbox(storage, a.mod.draftJournal, () => "owner").list()).toEqual([]);
+    expect([...storage.values]).toEqual(before);
+
     expect(await press(a)).toEqual({ ok: false, reason: "notSaved" });
     storage.state.refuse = false;
     a.win.dispatchEvent(new Event("online"));
     await flush();
-    expect(record(storage)).toMatchObject({ text: "hello", out: { a: "legacy", entry: { sendId: "s-old" } } });
+    expect(record(storage)).toMatchObject({ text: "new words" });
+    expect(record(storage).out).toBeUndefined();
+    for (const [k, value] of before) expect(storage.getItem(k)).toBe(value);
   });
 
   it("F37 (A6) the press reservation lives in drafts: while a press waits on its lookup, edits are refused and an append waits in `later`", async () => {
@@ -835,7 +846,7 @@ describe("U36 code review round 1", () => {
     const timers: Array<() => void> = [];
     const settledSending: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: () => new Promise((_, reject) => { rejectPost = reject; }),
       now: () => Date.now(), setTimer: (fn) => { timers.push(fn); return 0; },
       showSending: () => {}, settleSending: (entry) => settledSending.push(entry.sendId), receipt: () => {}, recover: () => {},
@@ -920,7 +931,9 @@ describe("U36 code review round 1", () => {
     const a = await openTab(storage, locks);
     a.mod.setComposerDraftText(D, "very old send");
     await flush();
-    const begun = await a.mod.beginDraftSend(D, { text: "very old send", att: [], mode: "chat" }, (sendId, content) => ({ ...build(sendId, content), at: 1 }));
+    const now = vi.spyOn(Date, "now").mockReturnValue(1);
+    const begun = await a.mod.beginDraftSend(D, { text: "very old send", att: [], mode: "chat" }, build);
+    now.mockRestore();
     if (!begun.ok) throw new Error(`press refused: ${begun.reason}`);
     const reloaded = await openTab(storage, locks);
     const asked: string[] = [];
@@ -928,7 +941,7 @@ describe("U36 code review round 1", () => {
     const { createOutbox, createSendDelivery } = await import("../state/send-delivery");
     const post = vi.fn(async () => ({ ok: true }));
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, reloaded.mod.draftJournal), post, now: () => Date.now(), setTimer: () => 0,
+      outbox: createOutbox(storage, reloaded.mod.draftJournal, () => "owner"), post, now: () => Date.now(), setTimer: () => 0,
       showSending: () => {}, settleSending: () => {}, receipt: () => {}, recover: () => {},
     });
     delivery.reconcile({ messageSendIds: new Set(), pendingSendIds: new Set() });
@@ -950,7 +963,7 @@ describe("U36 code review round 1", () => {
     const timers: Array<() => void> = [];
     const recovered: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, a.mod.draftJournal),
+      outbox: createOutbox(storage, a.mod.draftJournal, () => "owner"),
       post: () => new Promise(() => {}),
       now: () => clock.now,
       setTimer: (fn) => { timers.push(fn); return 0; },
@@ -992,7 +1005,7 @@ describe("U36 code review round 1", () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.setItem("murage-draft-send-ids", JSON.stringify({ [D]: "s-empty" }));
     const a = await openTab(storage, locks);
-    await a.mod.migrateLegacyDrafts();
+    expect(a.mod.readComposerDraft(D).text).toBe("");
     expect(record(storage)?.pin).toBeUndefined();
     const asked: string[] = [];
     a.mod.setDraftSendLookup(async (_t, sendId) => { asked.push(sendId); return "ack"; });
@@ -1003,31 +1016,30 @@ describe("U36 code review round 1", () => {
 });
 
 describe("U36 code review round 2", () => {
-  const key = `murage-draft:${D}`;
+  const key = `murage-dr2:owner:${D}`;
   const legacyOutbox = () => JSON.stringify([{ sendId: "s-old", kind: "bot", botId: "b1", threadId: "t1", text: "hello", at: 1, attempts: 0, draft: { draftId: D, text: "hello", requestText: "hello", attachments: [] } }]);
 
-  it("F41 (C1) a 1.0.4 entry delivered undrafted while its migration is refused keeps its draft: the ack waits, then clears the words on disk (fails on base)", async () => {
+  it("F41 a legacy attempt cannot settle an unsigned draft even after a write refusal ends", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.setItem("murage-drafts", JSON.stringify({ [D]: "hello" }));
     storage.setItem("murage-send-outbox", legacyOutbox());
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     const a = await openTab(storage, locks);
-    await a.mod.migrateLegacyDrafts();
+    const before = [...storage.values];
     const { createOutbox } = await import("../state/send-delivery");
-    const outbox = createOutbox(storage, a.mod.draftJournal);
-    const [entry] = outbox.list();
-    expect(entry).toMatchObject({ sendId: "s-old", legacyDraft: { draftId: D } });
-    expect(entry.draft).toBeUndefined();
-    outbox.settle(entry, "acked");
+    const outbox = createOutbox(storage, a.mod.draftJournal, () => "owner");
+    expect(outbox.list()).toEqual([]);
+    expect(await a.mod.settleDraftSend(D, "s-old", undefined, "acked")).toBe(false);
     await flush();
-    // its record is not on disk yet: the entry (the sendId -> draft link) stays, and nothing is cleared
-    expect(outbox.has("s-old")).toBe(true);
+    expect(outbox.has("s-old")).toBe(false);
+
     expect(record(storage)).toBeNull();
     storage.state.refuse = false;
     a.win.dispatchEvent(new Event("online"));
     await flush();
-    expect(record(storage)).toMatchObject({ text: "", last: { s: "s-old", o: "acked" } });
-    expect(record(storage).pin).toBeUndefined();
+    expect(record(storage)).toBeNull();
+    expect([...storage.values]).toEqual(before);
+
     expect(outbox.has("s-old")).toBe(false);
   });
 
@@ -1063,6 +1075,7 @@ describe("U36 code review round 2", () => {
     const a = await openTab(storage, null);
     a.mod.setComposerDraftText(D, "racing");
     await flush();
+    await new Promise(resolve => setTimeout(resolve, a.mod.DRAFT_VERIFY_WINDOW_MS));
     const pressed = press(a);
     await flush(1);
     const ours = record(storage);
@@ -1085,7 +1098,7 @@ describe("U36 code review round 2", () => {
     const timers: Array<() => void> = [];
     const shown: string[] = [], settled: string[] = [];
     const delivery = createSendDelivery({
-      outbox: createOutbox(storage, reloaded.mod.draftJournal),
+      outbox: createOutbox(storage, reloaded.mod.draftJournal, () => "owner"),
       post: () => new Promise((_, reject) => { rejectPost = reject; }),
       now: () => Date.now(), setTimer: (fn) => { timers.push(fn); return 0; },
       showSending: (entry) => shown.push(entry.sendId), settleSending: (entry) => settled.push(entry.sendId), receipt: () => {}, recover: () => {},
@@ -1110,12 +1123,12 @@ describe("U36 code review round 2", () => {
     await flush();
     storage.setItem(key, JSON.stringify({ ...record(storage), later: [file("orphan.png")] }));
     const reloaded = await openTab(storage, locks);
-    await reloaded.mod.migrateLegacyDrafts();
+    await reloaded.mod.foldOrphanAttachments();
     expect(record(storage)).toMatchObject({ text: "crashed mid press", att: [file("orphan.png")] });
     expect(record(storage).later).toBeUndefined();
     storage.setItem(key, JSON.stringify({ ...record(storage), later: [file("second.png")] }));
     storage.state.refuse = (k) => k === key;
-    await reloaded.mod.migrateLegacyDrafts();
+    await reloaded.mod.foldOrphanAttachments();
     expect(record(storage).later).toEqual([file("second.png")]);
     storage.state.refuse = false;
     reloaded.win.dispatchEvent(new Event("online"));
@@ -1126,36 +1139,40 @@ describe("U36 code review round 2", () => {
 });
 
 describe("U36 code review round 3", () => {
-  const key = `murage-draft:${D}`;
+  const key = `murage-dr2:owner:${D}`;
 
-  it("F46 a 1.0.4 attempt's failure never settles a newer Send again of the same id: that attempt stays out and posts", async () => {
+  it("F46 a previous attempt never fails a newer Send again of the same id, even with an unsigned sibling", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.setItem("murage-drafts", JSON.stringify({ [D]: "hello" }));
     storage.setItem("murage-send-outbox", JSON.stringify([{ sendId: "s-old", kind: "bot", botId: "b1", threadId: "t1", text: "hello", at: 1, attempts: 0, draft: { draftId: D, text: "hello", requestText: "hello", attachments: [] } }]));
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     const a = await openTab(storage, locks);
-    await a.mod.migrateLegacyDrafts();
+    const before = storage.getItem("murage-send-outbox");
     const { createOutbox } = await import("../state/send-delivery");
-    const outbox = createOutbox(storage, a.mod.draftJournal);
-    const [legacy] = outbox.list(); // delivered undrafted, its POST still out
-    expect(legacy).toMatchObject({ sendId: "s-old", legacyDraft: { draftId: D } });
+    const outbox = createOutbox(storage, a.mod.draftJournal, () => "owner");
+    expect(outbox.list()).toEqual([]);
     storage.state.refuse = false;
-    await a.mod.migrateLegacyDrafts();
-    expect(record(storage)).toMatchObject({ text: "hello", out: { a: "legacy", entry: { sendId: "s-old" } } });
-    // another tab fails the migrated attempt; the person presses Send again: same send id, a new attempt
-    await a.mod.settleDraftSend(D, "s-old", "legacy", "failed");
+    const first = await sent(a, "hello");
+    const [legacy] = outbox.list();
+    expect(legacy.sendId).toBe(first.sendId);
+    await a.mod.settleDraftSend(D, first.sendId, first.attemptId, "failed");
     const again = await press(a);
     if (!again.ok) throw new Error(`press refused: ${again.reason}`);
-    expect(again.sendId).toBe("s-old");
-    // now the 1.0.4 POST fails: it is about the "legacy" attempt only
+    expect(again.sendId).toBe(first.sendId);
+
+    // A previous failure applies only to its attempt.
     outbox.settle(legacy, "failed");
     await flush();
     expect(record(storage)).toMatchObject({ text: "hello", out: { a: again.attemptId } });
     expect(a.mod.draftJournal.entries().map((entry) => entry.draft?.attemptId)).toEqual([again.attemptId]);
-    // and its ack (the server has s-old) still settles whatever holds the send id
     outbox.settle(legacy, "acked");
     await flush();
-    expect(record(storage)).toMatchObject({ text: "", last: { s: "s-old", o: "acked" } });
+    expect(record(storage).out.a).toBe(again.attemptId);
+    // Only the retry's acknowledgement can consume it.
+    outbox.settle(outbox.list()[0], "acked");
+    await flush();
+    expect(record(storage)).toMatchObject({ text: "", last: { s: first.sendId, o: "acked" } });
+    expect(storage.getItem("murage-send-outbox")).toBe(before);
   });
 
   it("a known record whose read throws is not a deletion: the edit stays and lands once storage reads again", async () => {
@@ -1182,7 +1199,7 @@ describe("composer uploads when storage refuses the write (keepInTab)", () => {
     a.mod.setComposerDraftAttachments(D, [file("prior.png")]);
     await flush();
     expect(record(storage).att).toEqual([file("prior.png")]);
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     expect(await a.mod.appendComposerDraftAttachments(D, [file("first.png")], { keepInTab: true })).toBe(true);
     expect(await a.mod.appendComposerDraftAttachments(D, [file("second.png")], { keepInTab: true })).toBe(true);
     expect(a.mod.readComposerDraft(D).att.map((item) => item.id)).toEqual(["prior.png", "first.png", "second.png"]);
@@ -1204,13 +1221,13 @@ describe("composer uploads when storage refuses the write (keepInTab)", () => {
     const a = await openTab(storage, locks);
     a.mod.setComposerDraftText(D, "hello");
     await flush();
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     expect(await a.mod.appendComposerDraftAttachments(D, [file("ref.png")])).toBe(false);
     expect(a.mod.readComposerDraft(D).att).toEqual([]);
     storage.state.refuse = false;
     await sent(a, "hello");
     expect(record(storage).out).toBeDefined();
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     expect(await a.mod.appendComposerDraftAttachments(D, [file("late.png")], { keepInTab: true })).toBe(false);
     expect(a.mod.readComposerDraft(D).att).toEqual([]);
   });
@@ -1226,7 +1243,7 @@ describe("composer uploads when storage refuses the write (keepInTab)", () => {
     await b.mod.settleDraftSend(D, begun.sendId, undefined, "acked");
     expect(record(storage)).toMatchObject({ text: "", n: 1 });
     expect(a.mod.readComposerDraft(D).text).toBe("hello"); // a has not heard the storage event yet
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     expect(await a.mod.appendComposerDraftAttachments(D, [file("up.png")], { keepInTab: true })).toBe(true);
     await flush();
     expect(a.mod.readComposerDraft(D)).toMatchObject({ text: "", att: [file("up.png")] });
@@ -1239,7 +1256,7 @@ describe("composer uploads when storage refuses the write (keepInTab)", () => {
   it("two attachments for the same file in one batch keep one chip; removing it leaves none behind (Astra L1)", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     const a = await openTab(storage, locks);
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     const twin = { ...file("same.png"), id: "same-2" };
     expect(await a.mod.appendComposerDraftAttachments(D, [file("same.png"), twin], { keepInTab: true })).toBe(true);
     expect(a.mod.readComposerDraft(D).att).toEqual([file("same.png")]);
@@ -1248,13 +1265,14 @@ describe("composer uploads when storage refuses the write (keepInTab)", () => {
     expect(a.mod.readComposerDraft(D).att).toEqual([]);
   });
 
-  it("a refused 1.0.4 migration write keeps the upload in the tab, like an edit", async () => {
+  it("a refused upload remains in this tab without adopting unsigned words", async () => {
     const storage = sharedStorage(), locks = sharedLocks();
     storage.values.set("murage-drafts", JSON.stringify({ [D]: "legacy words" }));
     const a = await openTab(storage, locks);
-    storage.state.refuse = (k) => k.startsWith("murage-draft:");
+    storage.state.refuse = (k) => k.startsWith("murage-dr2:owner:");
     expect(await a.mod.appendComposerDraftAttachments(D, [file("up.png")], { keepInTab: true })).toBe(true);
-    expect(a.mod.readComposerDraft(D)).toMatchObject({ text: "legacy words", att: [file("up.png")] });
-    expect(storage.getItem(`murage-draft:${D}`)).toBeNull();
+    expect(a.mod.readComposerDraft(D)).toMatchObject({ text: "", att: [file("up.png")] });
+    expect(JSON.parse(storage.getItem("murage-drafts")!)).toEqual({ [D]: "legacy words" });
+    expect(storage.getItem(`murage-dr2:owner:${D}`)).toBeNull();
   });
 });
