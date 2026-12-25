@@ -34,9 +34,9 @@ export class NarrowDenials {
 // Service producers share the queue protocol, never decision authority. Only
 // decision/index.ts can register a call, allocate a ref or authorize execution.
 import { mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, toNamespacedPath } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { writeFileAtomic, syncParentDirectoryStatus } from './atomic.ts';
+import { flushWindowsFolder, writeFileAtomic, syncParentDirectoryStatus } from './atomic.ts';
 import { OpenForgets, forgetHeldDelivery, forgetReaches, forgetRow, forgetStaged, trackForgetQueue } from './forget-queues.ts';
 import { parseSwitchMetadata, SWITCH_LIMITS } from './skill-switch-bounds.ts';
 import { automaticSettlement, SkillSwitchRefused, UNCONFIRMED_SKILL_SWITCH, type Settlement, type SkillDeliveryContext, type EffectAuthorization } from './skill-switch-settlement.ts';
@@ -63,6 +63,10 @@ export interface OpenProducerRequest {
 }
 type QueueEntry = { forgetMasked?: true; forgetHeld?: true; version?: 2; authorization?: EffectAuthorization; result?: string; code?: string; attemptId?: string; renewedFrom?: PendingQueueApproval; progress?:Record<string,unknown>; item: PendingQueueApproval; base: AutoVerdict; state: 'waiting' | 'pending' | 'accepted' | 'failed' | 'cancelled' | 'pending-before-effect' | 'effect-started' | 'unconfirmed' | 'not-run' | 'cancelled-before-effect'; answerId?: string; answer?: ApprovalAnswer };
 type Accept = (item: PendingQueueApproval, answer: ApprovalAnswer, delivery?: SkillDeliveryContext) => void | Promise<void>;
+/** The folder barrier of a skill change's saved state: a real flush on every system, on Windows through the native addon. */
+const queueFolderSaved = (path: string) => syncParentDirectoryStatus(path, process.platform, flushWindowsFolder);
+/** Whether what the queue file holds is confirmed on disk now; a flush that fails or is not there confirms nothing. */
+export function queueFolderConfirmed(path: string): boolean { try { return queueFolderSaved(path) === 'synced'; } catch { return false; } }
 const MAX_QUEUE_BYTES = 1024 * 1024;
 const MAX_WAITING_APPROVALS = 256;
 function copy<T>(value: T): T {
@@ -98,6 +102,8 @@ export class ProducerApprovalQueue {
   private switchCount=0;
   private waitingCount=0;
   private serializedBytes=0;
+  private folderProven=false;
+  private folderTop?: string;
   private byApproval = new Map<string, string>();
   private byProof = new Map<string,number>();
   private pendingKeys: string[] = [];
@@ -121,7 +127,7 @@ export class ProducerApprovalQueue {
         this.entries.set(item.ref, entry);
       }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    if([...this.entries.values()].some(entry=>entry.item.call.tool==='switch_skill')){try{if(syncParentDirectoryStatus(this.file)==='synced')for(const entry of this.entries.values())if(entry.item.call.tool==='switch_skill'&&entry.state==='accepted')this.confirmedAccepts.add(entry.item.ref);}catch{/* Existing fences still exclude execution. */}}
+    if([...this.entries.values()].some(entry=>entry.item.call.tool==='switch_skill')){try{if(queueFolderSaved(this.file)==='synced')for(const entry of this.entries.values())if(entry.item.call.tool==='switch_skill'&&entry.state==='accepted')this.confirmedAccepts.add(entry.item.ref);}catch{/* Existing fences still exclude execution. */}}
     this.reindex();
     if(this.switchCount>1024||this.waitingCount>MAX_WAITING_APPROVALS)throw new Error('approval-queue-capacity');
     trackProducerQueue(this);
@@ -170,14 +176,19 @@ export class ProducerApprovalQueue {
     }))});
     if (Buffer.byteLength(serialized) > MAX_QUEUE_BYTES) throw new Error('approval-queue-capacity');
     const created=mkdirSync(dirname(this.file), {recursive:true,mode:0o700});
-    if(created&&entries.some(entry=>entry.item.call.tool==='switch_skill')){
-      let directory=dirname(this.file);
-      for(;;){if(syncParentDirectoryStatus(directory)!=='synced')throw new Error('skill-switch-storage-unavailable');if(directory===created)break;const parent=dirname(directory);if(parent===directory)throw new Error('skill-switch-storage-unavailable');directory=parent;}
+    if(created){this.folderTop??=created;this.folderProven=false;}
+    // Once per process, and again until it succeeds: a folder made by a write whose flush failed, or by an earlier process, is not proven to
+    // be on disk just because it exists.
+    if(!this.folderProven&&entries.some(entry=>entry.item.call.tool==='switch_skill')){
+      // Windows names the created folder with its \\?\ prefix: compared raw, the walk went on up to the drive root, which refuses the flush.
+      let directory=dirname(this.file);const top=toNamespacedPath(this.folderTop??directory);
+      for(;;){if(queueFolderSaved(directory)!=='synced')throw new Error('skill-switch-storage-unavailable');if(toNamespacedPath(directory)===top)break;const parent=dirname(directory);if(parent===directory)throw new Error('skill-switch-storage-unavailable');directory=parent;}
+      this.folderProven=true;this.folderTop=undefined;
     }
     if (entries.some(entry => entry.item.call.tool === 'switch_skill')) {
-      if (syncParentDirectoryStatus(this.file) !== 'synced') throw new Error('skill-switch-storage-unavailable');
+      if (queueFolderSaved(this.file) !== 'synced') throw new Error('skill-switch-storage-unavailable');
       writeFileAtomic(this.file, serialized, {mode:0o600});
-      if (syncParentDirectoryStatus(this.file) !== 'synced') throw new Error('skill-switch-storage-unavailable');
+      if (queueFolderSaved(this.file) !== 'synced') throw new Error('skill-switch-storage-unavailable');
       for(const entry of entries)if(entry.item.call.tool==='switch_skill'&&entry.state==='accepted')this.confirmedAccepts.add(entry.item.ref);
     } else writeFileAtomic(this.file, serialized, {mode:0o600,syncDir:true});
     this.entries = new Map(entries.map(entry=>[entry.item.ref,entry]));
@@ -422,7 +433,7 @@ export class ProducerApprovalQueue {
     if (entry.state === 'accepted') {
       // An atomic rename may have landed before its directory barrier reported failure.
       // Obtain a positive barrier before projecting that accepted data; never overwrite it with failed.
-      try {if(this.confirmedAccepts.has(item.ref)||syncParentDirectoryStatus(this.file)==='synced'){this.confirmedAccepts.add(item.ref);return {state:'already',authorization:entry.authorization?.kind};}}catch{}
+      try {if(this.confirmedAccepts.has(item.ref)||queueFolderSaved(this.file)==='synced'){this.confirmedAccepts.add(item.ref);return {state:'already',authorization:entry.authorization?.kind};}}catch{}
       return {state:'unconfirmed',message:UNCONFIRMED_SKILL_SWITCH};
     }
     const uncertain = entry.state === 'effect-started' || entry.state === 'unconfirmed';
