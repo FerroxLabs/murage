@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dirname } from "node:path";
@@ -29,7 +29,7 @@ const parents: string[] = [];
 // Windows runs age.exe beside its signed helper only (backup-fixture.ts rawAgeHost): the raw-age rows skip there, as every raw-age suite.
 const keys = rawAgeHost ? testAgeKeys() : { ageExecutable: "", identity: "", recipient: "" };
 /** Test-only: a backup drive frozen at the fs layer (server/testing/frozen-drive-preload.mjs) in the server and its backup process. */
-const FROZEN = ["--import", join(dirname(fileURLToPath(import.meta.url)), "testing", "frozen-drive-preload.mjs")];
+const FROZEN = ["--import", new URL("./testing/frozen-drive-preload.mjs", import.meta.url).href];
 
 /** A non-empty install: 3 databases (messages.db with an unknown table and folder-trust rows, a channel ledger, the search index),
  *  ~200 plain files, and one top-level name Murage does not recognise. */
@@ -293,6 +293,74 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: snapshot while running, one prov
   }, 120_000);
 });
 
+describe.skipIf(!rawAgeHost)("backup run: rows SQLite recovered stay on this computer (GitHub #50)", () => {
+  it("the first and the repeat backup hold no recovered row, the status line and the file say so, and the live database keeps them", async () => {
+    const i = install(), words = "Recovered mail canary 6T1M", said = "Recovered database fragments were not included. They are still on this computer.";
+    const live = () => { const db = new DatabaseSync(join(i.data, "messages.db")); try { return db.prepare("SELECT c0 FROM lost_and_found").all().map(row => (row as { c0: string }).c0); } finally { db.close(); } };
+    { const db = new DatabaseSync(join(i.data, "messages.db"));
+      db.exec(`CREATE TABLE lost_and_found(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0); INSERT INTO lost_and_found VALUES(0,7,1,NULL,'${words}');`); db.close(); }
+    const s = await boot(i);
+    let previous: string | undefined;
+    for (const run of ["first", "repeat"]) {
+      expect((await s.api("/api/backup/run", {})).status, run).toBe(202);
+      const status = await until(async () => { const body = (await s.api("/api/backup/status")).body; return body?.lastRun && body.lastRun.id !== previous && !body.running ? body : undefined; });
+      expect(status?.lastRun.outcome, run).toBe("proven"); previous = status!.lastRun.id;
+      const entries = openArchive(join(i.dest, status!.lastRun.file), i.keyFile);
+      expect([...entries].filter(([, bytes]) => bytes.includes(words)).map(([name]) => name), run).toEqual([]);
+      expect(entries.get("messages.db")!.includes("WAL-visible transcript"), run).toBe(true);
+      expect((JSON.parse(entries.get("MURAGE-BACKUP-2.json")!.toString()) as { leftOut: string[] }).leftOut, run).toContain(said);
+      expect(status!.headline.line, run).toContain(said);
+    }
+    expect(live()).toEqual([words]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+});
+
+describe.skipIf(!rawAgeHost)("backup run: a database Murage knows by name is only ever copied as a database (GitHub #50)", () => {
+  const words = "Recovered mail canary 8K2W", chat = "Log-only chat canary 3J7Q", why = "Murage could not finish the backup while listing the files: a database could not be read";
+  /** Back up now, waited to its end. */
+  const backUp = async (s: Awaited<ReturnType<typeof boot>>, previous?: string) => {
+    expect((await s.api("/api/backup/run", {})).status).toBe(202);
+    return until(async () => { const b = (await s.api("/api/backup/status")).body; return b?.lastRun && b.lastRun.id !== previous && !b.running ? b : undefined; });
+  };
+  const holding = (i: ReturnType<typeof install>, text: string) => readdirSync(i.dest).flatMap(file => [...openArchive(join(i.dest, file), i.keyFile)].filter(([, bytes]) => bytes.includes(text)).map(([name]) => name));
+
+  it("one failed read of messages.db's header: the run fails with its reason and leaves no file; the next one has the chat that was only in the log, and no recovered mail", async () => {
+    const i = install(), file = join(i.data, "messages.db"), log = join(i.parent, "header-fault");
+    { const db = new DatabaseSync(file);
+      db.exec(`CREATE TABLE lost_and_found(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0); INSERT INTO lost_and_found VALUES(0,7,1,NULL,'${words}');`); db.close(); }
+    const s = await boot(i, { MURAGE_TEST_HEADER_FAULT: file, MURAGE_TEST_HEADER_FAULT_LOG: log }, FROZEN);
+    // A read left open from before the chat keeps every checkpoint short of it, so the chat stays in the log alone.
+    const pin = new DatabaseSync(file), writer = new DatabaseSync(file);
+    try {
+      pin.exec("BEGIN"); pin.prepare("SELECT count(*) FROM messages").get();
+      writer.exec("PRAGMA busy_timeout=10000; PRAGMA wal_autocheckpoint=0;");
+      writer.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('thread','log-only',2,'user','text',?,?)").run(chat, JSON.stringify({ id: "log-only", at: 2, role: "user", kind: "text", text: chat }));
+      const main = () => { const bytes = readFileSync(file); return [bytes.includes(words), bytes.includes(chat)]; };
+      expect(main()).toEqual([true, false]);
+      const first = await backUp(s);
+      expect(existsSync(log)).toBe(true); expect(main()).toEqual([true, false]);
+      const { outcome, step, code } = first!.lastRun;
+      expect({ outcome, step, code, mail: holding(i, words), files: readdirSync(i.dest).length }).toEqual({ outcome: "failed", step: "listing", code: "DATABASE_UNREADABLE:messages.db", mail: [], files: 0 });
+      expect(first?.headline.line).toContain(why);
+      const next = await backUp(s, first!.lastRun.id);
+      expect([next?.lastRun.outcome, holding(i, words), holding(i, chat)]).toEqual(["proven", [], ["messages.db"]]);
+    } finally { writer.close(); pin.close(); }
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+
+  it("a known database that is an ordinary file fails the run and is never copied; once it is gone the next run is proven", async () => {
+    const i = install(), s = await boot(i), file = join(i.data, "phone-calls.db");
+    writeFileSync(file, "an ordinary file, not a database");
+    const first = await backUp(s);
+    expect([first?.lastRun.outcome, first?.lastRun.code, readdirSync(i.dest)]).toEqual(["failed", "DATABASE_UNREADABLE:phone-calls.db", []]);
+    expect(first?.headline.line).toContain(why);
+    rmSync(file);
+    expect((await backUp(s, first!.lastRun.id))?.lastRun.outcome).toBe("proven");
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 180_000);
+});
+
 // H264 staged-copy sites (MAIN-RULING n4:36399 item 3; owners: these rows and the two fixed lines = q1026-forgetkill, the backup run =
 // q1026-backupbuild, rulings = MAIN; OPEN NO-OWNER none). A copy built at SQLite's default keeps, in the gap of every page that split
 // while it was built, an old image of rows that are live in the copy: a second image no later delete of that row reaches once a restore
@@ -363,7 +431,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: every way a run ends 
     await s.api("/api/backup/stop", {});
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("stopped-by-owner");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | W21 Stop during the copy to the drive stoppedbyowner no partial and no | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true);
     expect(count(s.log(), "backup run end")).toBe(count(s.log(), "backup run start"));
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
@@ -377,7 +445,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: every way a run ends 
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("died");
     expect(last?.code).toBe("SIGKILL");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | W21 the backup process killed from outside died with its signal no par | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true);
     expect(count(s.log(), "backup run end")).toBe(count(s.log(), "backup run start"));
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
@@ -423,7 +491,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: review Highs (Opus se
     expect(last?.outcome).toBe("died");
     expect(pid).toBeGreaterThan(0);
     expect(gone).toBe(true);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true); // the record is written before the partial is removed
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | H2 a backup process stuck in a synchronous step ends within 5 s of the | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true); // the record is written before the partial is removed
     await waitForExit(again.child, { signal: "SIGTERM" });
   }, 240_000);
 });
@@ -487,7 +555,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: slow drive floor (S1b
     expect(Date.now() - copyingAt).toBeLessThan(15_000);
     expect([last?.step, last?.code]).toEqual(["copying", "DRIVE_SLOW"]);
     expect(last?.rateMBs).toBeLessThan(5);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | W19 a drive taking about 2 MB/s while the writer waits on it the copy  | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true);
     expect((await fetch(`${s.base}/api/health`)).ok).toBe(true);
     expect(count(s.log(), "backup run end")).toBe(count(s.log(), "backup run start"));
     await waitForExit(s.child, { signal: "SIGTERM" });
@@ -677,7 +745,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: frozen drive never ha
     expect([last?.step, last?.code]).toEqual(["proof", "DRIVE_SLOW"]);
     expect(Date.now() - proofAt).toBeLessThan(20_000);
     expect((await fetch(`${s.base}/api/health`, { signal: AbortSignal.timeout(3_000) })).ok).toBe(true);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | A3H1b the drive freezes after the copy reading the file back for the p | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
 });
@@ -771,7 +839,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     await s.api("/api/backup/stop", {});
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("stopped-by-owner");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true);
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | A5 Stop after the run took its runid name and before it filled it the  | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true);
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
 
@@ -785,7 +853,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     await until(async () => (pid && !alive(pid)) || undefined, 10_000);
     const again = await boot(i);
     expect((await again.api("/api/backup/status")).body?.lastRun?.outcome).toBe("died");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true);
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | A5 the server killed after the run took its runid name the next start  | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true);
     await waitForExit(again.child, { signal: "SIGTERM" });
   }, 240_000);
 
@@ -950,7 +1018,7 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: progress is seen from outside; a
     await s.api("/api/backup/run", {});
     const last = await until(async () => (await statusOf(s))?.lastRun, 60_000);
     expect([last?.outcome, last?.step, last?.code]).toEqual(["stuck", "proof", "NO_PROGRESS"]);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true); // the record is written before the partial is removed
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | W16 quickcheck over its allowance 2 min per GB at least the stuck limi | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true); // the record is written before the partial is removed
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 120_000);
 
@@ -961,7 +1029,7 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: progress is seen from outside; a
     await s.api("/api/backup/run", {});
     const last = await until(async () => (await statusOf(s))?.lastRun, 150_000);
     expect([last?.outcome, last?.step, last?.code]).toEqual(["stuck", "proof", "NO_PROGRESS"]);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true); // the record is written before the partial is removed
+    expect(await (async () => { const at = Date.now(); let folder = 0, partial = 0; while (Date.now() - at < 60_000 && !folder) { try { const l = readdirSync(i.dest), t = Date.now() - at || 1; if (!partial && !l.some(x => x.endsWith(".partial"))) partial = t; if (!l.length) folder = t; } catch { /* again */ } await new Promise(r => setTimeout(r, 100)); } const left = readdirSync(i.dest); console.log(`MEASURE NEXT | W16 a stall in the proof after a quickcheck has ended closing and remo | partial gone ${partial ? (partial / 1000).toFixed(1) + " s" : "NOT in 60 s"} | folder empty ${folder ? (folder / 1000).toFixed(1) + " s" : "NOT in 60 s"} | left ${left.length}`); return folder > 0 && folder <= 5_000 ? true : left; })()).toBe(true); // the record is written before the partial is removed
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 240_000);
 
@@ -1308,6 +1376,27 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
+  it("GitHub #50 a not-proven file from an earlier version whose list calls messages.db an ordinary file is never proven later; the next try is a fresh backup", async () => {
+    const i = install(); renameSync(i.keyFile, `${i.keyFile}.away`);
+    const t0 = madrid(2, 10), s = await tickBoot(i, t0);
+    const first = await ended(s, 1);
+    expect([first?.outcome, first?.code]).toEqual(["not-proven", "key-missing"]);
+    // The same archive with that one word changed in its list, at the same length (the unread format number makes the room).
+    const f = join(i.dest, first!.file), tar = gunzipSync(execFileSync(keys.ageExecutable, ["--decrypt", "--identity", `${i.keyFile}.away`, f], { maxBuffer: 1 << 30 }));
+    const at = tar.lastIndexOf('{"format":2,"count"'), list = tar.subarray(at).toString("latin1"), was = '"name":"messages.db","kind":"db"';
+    expect(list.split(was).length).toBe(2);
+    const old = list.replace('"format":2,', " ".repeat(9)).replace(was, '"name":"messages.db","kind":"file"');
+    expect(old.length).toBe(list.length); tar.write(old, at, "latin1");
+    writeFileSync(f, execFileSync(keys.ageExecutable, ["--encrypt", "--recipient", keys.recipient], { input: gzipSync(tar), maxBuffer: 1 << 30 }));
+    clockAt(i, t0 + 2 * HOUR); renameSync(`${i.keyFile}.away`, i.keyFile);
+    const proved = await ended(s, 2);
+    expect([proved?.outcome, proved?.proof, proved?.code]).toEqual(["not-proven", true, "the entry messages.db was not copied as a database"]);
+    clockAt(i, t0 + 2 * HOUR + 61 * MIN);
+    const fresh = await ended(s, 3);
+    expect([fresh?.outcome, fresh?.proof]).toEqual(["proven", undefined]);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 300_000);
+
   it("W22 the key file returns while the drive is away: the proof-only run fails at the folder, is tried again after the hour, and the file is renamed proven", async () => {
     const i = install(); renameSync(i.keyFile, `${i.keyFile}.away`);
     const t0 = madrid(2, 10), s = await tickBoot(i, t0);
@@ -1338,6 +1427,18 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S3 the tick: due on today's local
     const proved = await ended(s, 2), name = first!.file.replace(" NOT PROVEN.age", ".age");
     expect([read, proved?.outcome, proved?.proof, proved?.file]).toEqual([true, "proven", true, name]);
     expect(sha(readFileSync(join(i.dest, name)))).toBe(proven);
+    await waitForExit(s.child, { signal: "SIGTERM" });
+  }, 300_000);
+
+  it("GitHub #50 a backup without the rows SQLite recovered says so while it is not proven, and still after its proof", async () => {
+    const i = install(), said = "Recovered database fragments were not included. They are still on this computer."; renameSync(i.keyFile, `${i.keyFile}.away`);
+    const db = new DatabaseSync(join(i.data, "messages.db")); db.exec("CREATE TABLE lost_and_found(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0)"); db.close();
+    const t0 = madrid(2, 10), s = await tickBoot(i, t0), line = async () => (await s.api("/api/backup/status")).body?.headline as { state: string; line: string };
+    expect((await ended(s, 1))?.code).toBe("key-missing");
+    expect(await line()).toMatchObject({ state: "NOT PROVEN", line: expect.stringContaining(said) });
+    clockAt(i, t0 + HOUR); renameSync(`${i.keyFile}.away`, i.keyFile);
+    expect((await ended(s, 2))?.outcome).toBe("proven");
+    expect(await line()).toMatchObject({ state: "GOOD", line: expect.stringContaining(said) });
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 300_000);
 
@@ -2039,6 +2140,10 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
   // MURAGE_TEST_KILL_LOST: the server's kill does not end it). The update still sees the run's end at the wait, while that process lives.
   // The wait is 8 s in these rows so a loaded host's process start (pid in the status) comes well before it.
   const FROZEN_WAIT = { ...HELD, MURAGE_TEST_BACKUP_UPDATE_WAIT_MS: "8000" };
+  // The rows after the wait need a process that stays: one still on its way when the wait ends finds its scratch folder gone and exits by
+  // itself, and then a next run is right. So the update asks only once the process is held (snapshot-rest is said just before the hold).
+  const heldPid = (s: Awaited<ReturnType<typeof boot>>) =>
+    until(async () => { const x = (await statusOf(s))?.running; return x?.step === "snapshot-rest" ? x.pid as number | undefined : undefined; }, 20_000);
   it("S8 a frozen drive: the stopped backup process does not exit, the run still ends at the wait as failed UPDATE_WAIT", async () => {
     const i = install(), s = await boot(i, { ...FROZEN_WAIT, MURAGE_TEST_KILL_LOST: "1" }, FROZEN), t0 = Date.now();
     const r = await s.api("/api/backup/before-update", {});
@@ -2078,8 +2183,9 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
   // until that one is gone, by every way a run starts: Back up now, the next update's before-update, the daily tick (backup-run.ts start, tick).
   it("S8 a frozen drive, after the wait: Back up now and the next update start nothing while the old process lives, and start once it is gone", async () => {
     const i = install(), s = await boot(i, { ...FROZEN_WAIT, MURAGE_TEST_KILL_LOST: "1" }, FROZEN);
-    const r = await s.api("/api/backup/before-update", {});
-    const pid = await until(async () => (await statusOf(s))?.running?.pid as number | undefined, 20_000);
+    await s.api("/api/backup/run", {});
+    const pid = await heldPid(s);
+    const r = await s.api("/api/backup/before-update", {}); // joins that run: the wait ends it
     await endOf(s, r.body?.id, 20_000);
     const now = await s.api("/api/backup/run", {}), upd = await s.api("/api/backup/before-update", {});
     expect([!!pid && alive(pid), now.status, now.body?.error, upd.body?.status, upd.body?.error, count(s.log(), "backup run start")]).toEqual([true, 409, "BACKUP_ALREADY_RUNNING", "not-run", "BACKUP_ALREADY_RUNNING", 1]);
@@ -2092,7 +2198,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
     const i = install(), clock = join(i.parent, "clock"), at = (ms: number) => { writeFileSync(`${clock}.next`, String(ms)); renameSync(`${clock}.next`, clock); };
     const t = Date.UTC(2026, 11, 4, 9); at(t);
     const s = await boot(i, { ...FROZEN_WAIT, MURAGE_TEST_KILL_LOST: "1", TZ: "Europe/Madrid", MURAGE_TEST_BACKUP_TICK_MS: "100", MURAGE_TEST_BACKUP_CLOCK: clock }, FROZEN);
-    const pid = await until(async () => (await statusOf(s))?.running?.pid as number | undefined, 20_000);
+    const pid = await heldPid(s);
     const r = await s.api("/api/backup/before-update", {}); // joins the tick's daily run (D193): the wait ends it
     await endOf(s, r.body?.id, 20_000);
     at(t + 2 * 60 * 60_000); await new Promise(res => setTimeout(res, 2000)); // past the 1 h retry wait: 20 ticks
@@ -2107,7 +2213,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
     const i = install(), clock = join(i.parent, "clock"), at = (ms: number) => { writeFileSync(`${clock}.next`, String(ms)); renameSync(`${clock}.next`, clock); };
     const t = Date.UTC(2026, 11, 4, 9); at(t);
     const s = await boot(i, { ...FROZEN_WAIT, MURAGE_TEST_KILL_LOST: "1", TZ: "Europe/Madrid", MURAGE_TEST_BACKUP_TICK_MS: "100", MURAGE_TEST_BACKUP_CLOCK: clock }, FROZEN);
-    const pid = await until(async () => (await statusOf(s))?.running?.pid as number | undefined, 20_000);
+    const pid = await heldPid(s);
     const r = await s.api("/api/backup/before-update", {});
     await endOf(s, r.body?.id, 20_000);
     at(t + 3 * 24 * 60 * 60_000); await new Promise(res => setTimeout(res, 2000));
@@ -2121,8 +2227,9 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
   it("S8 a frozen drive, after the wait: a master backup starts nothing while the old process lives, and starts once it is gone", async () => {
     const i = install(), folder = join(i.parent, "master-folder"); mkdirSync(folder);
     const s = await boot(i, { ...FROZEN_WAIT, MURAGE_TEST_KILL_LOST: "1" }, FROZEN);
-    const r = await s.api("/api/backup/before-update", {});
-    const pid = await until(async () => (await statusOf(s))?.running?.pid as number | undefined, 20_000);
+    await s.api("/api/backup/run", {});
+    const pid = await heldPid(s);
+    const r = await s.api("/api/backup/before-update", {}); // joins that run: the wait ends it
     await endOf(s, r.body?.id, 20_000);
     const m = await s.api("/api/backup/run", { reason: "master", folder });
     expect([!!pid && alive(pid), m.status, m.body?.error, count(s.log(), "backup run start"), count(s.log(), "reason=master")]).toEqual([true, 409, "BACKUP_ALREADY_RUNNING", 1, 0]);
@@ -2132,13 +2239,13 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 S8 the update's backup first: tod
   }, 240_000);
 
   it("S8 a frozen drive, after the wait ended a proof-only run: the key-back proof retry an hour later starts nothing while the old process lives, and starts once it is gone", async () => {
-    const i = install(), clock = join(i.parent, "clock"), at = (ms: number) => { writeFileSync(`${clock}.next`, String(ms)); renameSync(`${clock}.next`, clock); };
+    const i = install(), work = join(i.control, "work"), clock = join(i.parent, "clock"), at = (ms: number) => { writeFileSync(`${clock}.next`, String(ms)); renameSync(`${clock}.next`, clock); };
     renameSync(i.keyFile, `${i.keyFile}.away`);
     const t = Date.UTC(2026, 11, 4, 9); at(t);
     const s = await boot(i, { ...WAIT, MURAGE_TEST_BACKUP_UPDATE_WAIT_MS: "8000", MURAGE_TEST_BACKUP_HOLD_STEP: "proved", MURAGE_TEST_BACKUP_HOLD_MS: "120000", MURAGE_TEST_KILL_LOST: "1", TZ: "Europe/Madrid", MURAGE_TEST_BACKUP_TICK_MS: "100", MURAGE_TEST_BACKUP_CLOCK: clock }, FROZEN);
     const first = await until(async () => { const l = (await statusOf(s))?.lastRun; return l?.code === "key-missing" ? l : undefined; }, 60_000);
     renameSync(`${i.keyFile}.away`, i.keyFile);
-    const pid = await until(async () => { const x = (await statusOf(s))?.running; return x?.proof && x.pid as number | undefined; }, 20_000);
+    const pid = await until(async () => { const x = (await statusOf(s))?.running; return x?.proof && existsSync(join(work, "proved.age")) && !existsSync(join(work, "proof")) ? x.pid as number | undefined : undefined; }, 20_000); // held at "proved"
     const r = await s.api("/api/backup/before-update", {}); // joins the proof-only run: the wait ends it, its process lives on
     const ended = await endOf(s, r.body?.id, 20_000);
     expect([first?.outcome, ended?.proof, ended?.outcome, ended?.code]).toEqual(["not-proven", true, "failed", "UPDATE_WAIT"]);

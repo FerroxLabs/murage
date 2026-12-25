@@ -7,8 +7,11 @@ import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 // else it lives too: its captured chunk in recall and memory search, the
 // room checkpoint built from it, and every copy of it mirrored into a pair
 // room or back into the room that asked.
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { ensureRecallViewSchema, setRecallCopyWaitForTest } from "./memory/recall-view-schema.ts";
 import { join } from "node:path";
+import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { afterEach as thawAfterEach, beforeEach as thawBeforeEach } from "vitest";
 import { thawRootSetWritesForTest } from "./memory/replay-lineage.ts";
@@ -18,7 +21,7 @@ thawBeforeEach(() => thawRootSetWritesForTest(true));
 thawAfterEach(() => thawRootSetWritesForTest(false));
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database, memoryHoldCode, transaction } from "./database.ts";
-import { MEMORY_OPEN_HOLD, RESCUE_MARKER } from "./memory/open-set-aside.ts";
+import { MEMORY_OPEN_HOLD, MEMORY_OPEN_HOLD_MESSAGE, MEMORY_OPEN_HOLD_MESSAGE_HELD, memoryOpenHoldMessage, RESCUE_MARKER } from "./memory/open-set-aside.ts";
 import { DatabaseBusyError, DiskFloorRefusal } from "./db-busy.ts";
 import { setIntegrityFlags } from "./memory/integrity-flags.ts";
 import { memoryState } from "./memory/repository.ts";
@@ -813,6 +816,48 @@ it("M18d W-T6b-F3: a failed settle makes the rescue copy, the Memory page stays 
   await expect(memoryOwnerRoute("/api/memory/action", { action: "forget", kind: "source", id: source }, ownerMemoryTicket(), roster)).resolves.toBeDefined();
   expect(database().prepare("SELECT count(*) AS n FROM memory_tombstones WHERE target_type='source' AND target_id=?").get(source)).toEqual({ n: 1 });
   rmSync(String((JSON.parse(readFileSync(marker, "utf8")) as { path?: string }).path || join(DATA_DIR, "no-rescue-copy")), { recursive: true, force: true });
+});
+// RESCUEWORDS-1027 (Astra on 31d660c020): the 13 -> 16 migration deletes the leftover views itself and SUCCEEDS, and
+// its erased pages stand only in the log when the settle fails. The rescue copy is the raw file: it is made only once that log is folded in.
+// With another program reading the file the fold cannot end: no copy, the copy is owed, and the next good start (memory on) makes it.
+it.each(["free", "held"] as const)("W-RESCUE-SETTLE a format 13 file with a forgotten word in its leftover views, migrated, then the settle fails (file %s): no rescue copy holds the word", async other => {
+  const ghost = "zimtquarkel", file = join(DATA_DIR, "messages.db"), marker = join(DATA_DIR, RESCUE_MARKER), folders: string[] = [];
+  const copy = () => { const path = (JSON.parse(readFileSync(marker, "utf8")) as { path: string | null }).path; if (path && !folders.includes(path)) folders.push(path); return path; };
+  const holding = (dir: string) => readdirSync(dir).filter(name => readFileSync(join(dir, name)).includes(ghost));
+  const version = () => Number(database().prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()!.v), now = (seedStoppedInStepZero(STEP0_SEED_PHASES[0][1]), version());
+  const chats = Number(database().prepare("SELECT count(*) AS n FROM messages").get()!.n);
+  downgradeMemorySchema(database(), 13);
+  closeDatabase(); await stopWalMaintenance(); closeDatabase();
+  const raw = new DatabaseSync(file, { timeout: 10_000 });
+  ensureRecallViewSchema(raw, { purge: false }); // this build's step back takes the view tables along, a 1.0.22 file has them
+  raw.exec("INSERT INTO memory_recall_views(view_id,generation,authority_epoch,roster_revision,state,scope_count,digest,room_reader,watermark) VALUES('fixture-view','g1',0,0,'ready',1,'d',0,0)");
+  raw.prepare("INSERT INTO memory_recall_view_terms(view_id,generation,term,sequence,record_id,version) VALUES('fixture-view','g1',?,1,'fixture-gone',1)").run(ghost);
+  raw.exec("DELETE FROM transcript_index_state WHERE name='recall_views_1022'; PRAGMA wal_checkpoint(TRUNCATE)"); raw.close();
+  expect(readFileSync(file).includes(ghost), "fixture: the word is in the file before the start").toBe(true);
+  const reader = other === "held" ? new DatabaseSync(file, { readOnly: true }) : null;
+  reader?.exec("BEGIN"); reader?.prepare("SELECT count(*) FROM memory_meta").get();
+  settleFails(true); setRecallCopyWaitForTest(50);
+  try {
+    try { database(); } finally { reader?.close(); }
+    expect({ version: version(), hold: memoryHoldCode() }, "fixture: the migration succeeded, the settle set memory aside").toEqual({ version: now, hold: MEMORY_OPEN_HOLD });
+    if (other === "held") {
+      expect(copy(), "W-RESCUE-SETTLE held: no copy in this start").toBeNull();
+      expect(JSON.parse(readFileSync(marker, "utf8")), "W-RESCUE-SETTLE held: the copy is owed").toMatchObject({ owed: true });
+      expect(memoryOpenHoldMessage(), "W-RESCUE-SETTLE held: the true reason").toBe(MEMORY_OPEN_HOLD_MESSAGE_HELD);
+      settleFails(false);
+      closeDatabase(); await stopWalMaintenance(); closeDatabase(); database();
+      expect(memoryHoldCode(), "fixture: a good start").toBeNull();
+    } else expect(memoryOpenHoldMessage()).toBe(MEMORY_OPEN_HOLD_MESSAGE);
+    const made = copy();
+    expect(made, "W-RESCUE-SETTLE the copy is made").not.toBeNull();
+    expect(JSON.parse(readFileSync(marker, "utf8")), "W-RESCUE-SETTLE the copy is complete").toMatchObject({ state: "complete" });
+    expect(holding(made!), "W-RESCUE-SETTLE files of the rescue copy that hold the forgotten word").toEqual([]);
+    const kept = new DatabaseSync(join(made!, "messages.db"));
+    try { expect(kept.prepare("SELECT count(*) AS n FROM messages").get()!.n, "W-RESCUE-SETTLE the chats are in it").toBe(chats); } finally { kept.close(); }
+    settleFails(false);
+    closeDatabase(); database();
+    expect(copy(), "W-RESCUE-SETTLE made once").toBe(made);
+  } finally { setRecallCopyWaitForTest(); closeDatabase(); for (const path of folders) removeTempDirSync(path); }
 });
 /** W1's file: a 1.0.25 U2 step-0 seed with a clean later reply and its copy, through a real downgrade to 13 (the re-upgrade runs at the next open). */
 /** The W1 file as 1.0.25 left it: a U2 seed's bulk R holding the forgotten record's root, its walk queued, no row for any copy in the other

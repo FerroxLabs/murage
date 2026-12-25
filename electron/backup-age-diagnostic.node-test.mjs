@@ -64,7 +64,7 @@ test('actual encryption assertion binds encrypt versus decrypt without changing 
 });
 test('actual worker catch emits only validated finite attestation on matching errors',()=>{
  const source=readFileSync(new URL('../scripts/installation-recovery-worker.ts',import.meta.url),'utf8').replace(/\r\n/g,'\n'),start=source.indexOf('} catch (error) {')+'} catch (error) {'.length,end=source.indexOf('\n}\nif (parentPort)',start);
- const run=new Function('error','normalizeBackupAgeDiagnostic','process','let reply,exitCode;'+source.slice(start,end)+';return {reply,exitCode};');
+ const run=new Function('error','normalizeBackupAgeDiagnostic','process','let reply,exitCode;const notebooksCleaned=()=>false;'+stripTypeScriptTypes(source.slice(start,end))+';return {reply,exitCode};');
  const goodError={code:'AGE_TOOL_UNVERIFIED',backupAgeAttestation:diagnostic(),message:'SECRET',stack:'SECRET'};assert.deepEqual(run(goodError,normalizeBackupAgeDiagnostic,{platform:'darwin'}),{reply:{ok:false,error:'AGE_TOOL_UNVERIFIED',backupAgeAttestation:diagnostic()},exitCode:1});
  for(const error of [{code:'OTHER',backupAgeAttestation:diagnostic()},{code:'AGE_TOOL_UNVERIFIED',backupAgeAttestation:{...diagnostic(),stderr:'SECRET'}},{code:'AGE_TOOL_UNVERIFIED',get backupAgeAttestation(){throw Error('SECRET');}}]){const result=run(error,normalizeBackupAgeDiagnostic,{platform:'darwin'});assert.equal(result.reply.backupAgeAttestation,undefined);assert.equal(result.exitCode,1);assert(!JSON.stringify(result).includes('SECRET'));}
 });

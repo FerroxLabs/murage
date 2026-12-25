@@ -12,7 +12,7 @@
 //   W5 the copy is inspected whole before each write that can fire a trigger (one row per write and per branch that copies on, SITES.md).
 // On the base (07e0b38f40) W1 fails at the backup assertion (DATABASE_SCHEMA_UNSUPPORTED), W2 at the named-object assertion and W3 at
 // the trigger-text assertion.
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,9 +23,15 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 import { removeTempDir, removeTempDirSync, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { powerBlockTestEnv } from "./testing/power-block-test.ts";
-import { backupFixture } from "./testing/backup-fixture.ts";
+import { backupFixture, rawAgeHost, testAgeKeys } from "./testing/backup-fixture.ts";
+import { captureFailureSentence } from "../shared/backup-capture-failure.mjs";
+import { backupSkippedLines } from "../shared/backup-skipped.mjs";
+import { captureFailureDiagnostic } from "../electron/backup-schedule-host.mjs";
+import { backupFailureNotice } from "../electron/backup-failure-notice.mjs";
+import { BackupCoordinator } from "./backup-coordinator.ts";
 import * as encryption from "./installation-backup-encryption.ts";
-import { restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
+import { inspectInstallationArchive } from "./installation-archive.ts";
+import { inspectEncryptedInstallationBackup, restoreEncryptedInstallationNew, writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { inspectInstallationDatabase, memoryProofFailure } from "./installation-database-snapshot.ts";
 import { initializeReplySchema } from "./tts/reply-schema.ts";
 import { initializeInbox } from "./inbox.ts";
@@ -108,6 +114,99 @@ async function boot(parent: string, data: string) {
 afterAll(async () => {
   for (const child of children) await waitForExit(child, { signal: "SIGTERM" });
   for (const parent of parents) await removeTempDir(parent);
+});
+
+const recoveryTable = "CREATE TABLE lost_and_found(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0, c1, c2)";
+const mailWords = "Recovered mail canary 6T1M", forgottenWords = "Forgotten words canary 8R4K";
+const notIncluded = "Recovered database fragments were not included. They are still on this computer.";
+/** Every file under a folder that holds the words (UTF-8, as SQLite stores them). */
+const holding = (folder: string, words: string) => readdirSync(folder, { recursive: true, withFileTypes: true })
+  .filter(entry => entry.isFile() && readFileSync(join(entry.parentPath, entry.name)).includes(words)).map(entry => join(entry.parentPath, entry.name));
+
+function recoveryWorker(args: string[], input?: string) {
+  const result = spawnSync(process.execPath, [join(SERVER_DIR, "../scripts/installation-recovery-worker.ts"), ...args], { encoding: "utf8", input, windowsHide: true });
+  if (result.error) throw result.error;
+  return JSON.parse(result.stdout) as { ok: boolean; error?: string; path?: string; sha256: string; object?: unknown; skipped?: unknown };
+}
+
+describe("GitHub #50: a SQLite-recovered conversation database", () => {
+  it.each([
+    ["the plain ZIP", ["lost_and_found"]], ["the plain ZIP", ["lost_and_found", "lost_and_found_0"]],
+    ...(rawAgeHost ? [["the encrypted backup", ["lost_and_found"]], ["the encrypted backup", ["lost_and_found", "lost_and_found_0"]]] as [string, string[]][] : []),
+  ] as [string, string[]][])("leaves the recovered rows out of %s (%j), first and repeat, says so, and keeps them in the live database", async (form, tables) => {
+    // SQLite takes the next free name when the first is in use. The rows hold the words an email body and a forgotten message left.
+    const { parent, data, before } = folder1023(db => { for (const name of tables) db.exec(`${recoveryTable.replace("lost_and_found", name)};
+      INSERT INTO ${name} VALUES(0, 7, 3, 9223372036854775807, '${mailWords}', x'0001ff', NULL), (2, 8, 3, -1, 25, 0.25, '${forgottenWords}');`); }, "this build");
+    const databasePath = join(data, "messages.db"), source = readFileSync(databasePath);
+    // precondition (not the witness): the words are in the file the backup reads
+    for (const words of [mailWords, forgottenWords]) expect(source.includes(words)).toBe(true);
+    const keys = form === "the encrypted backup" ? testAgeKeys() : undefined;
+    const save = (from: string, name: string) => {
+      const archive = join(parent, name);
+      const saved = recoveryWorker(keys
+        ? ["backup-encrypted", "--data-dir", from, "--output", archive, "--age-tool", keys.ageExecutable, "--recipient", keys.recipient, "--credential-policy", "preserve-in-encrypted-fidelity"]
+        : ["backup", "--data-dir", from, "--output", archive], keys?.identity);
+      expect(saved, saved.error).toMatchObject({ ok: true });
+      return { archive, saved };
+    };
+    const open = async (archive: string) => {
+      const opened = keys ? await inspectEncryptedInstallationBackup(archive, parent, { ageExecutable: keys.ageExecutable, identity: keys.identity }) : await inspectInstallationArchive(archive, parent);
+      return { directory: opened.directory, manifest: (keys ? (opened.manifest as { recovery: unknown }).recovery : opened.manifest) as { omitted: { path: string; reason: string }[] } };
+    };
+    const first = save(data, "first.backup");
+    for (const { archive, saved } of [first, save(data, "repeat.backup")]) {
+      const { directory, manifest } = await open(archive);
+      expect(holding(directory, "WAL-visible transcript").length, "the conversation is in the backup").toBeGreaterThan(0);
+      for (const words of [mailWords, forgottenWords]) expect(holding(directory, words)).toEqual([]);
+      expect(manifest.omitted.filter(item => item.reason === notIncluded).map(item => item.path)).toEqual(tables.map(name => `messages.db/${name}`));
+      expect(backupSkippedLines(saved.skipped)).toEqual([notIncluded, "Everything else was backed up."]);
+    }
+    expect(readFileSync(databasePath).equals(source), "the live database is untouched").toBe(true);
+
+    const restored = join(parent, "sqlite-restored");
+    expect(recoveryWorker(keys
+      ? ["restore-encrypted-new", "--data-dir", restored, "--archive", first.archive, "--sha256", first.saved.sha256, "--age-tool", keys.ageExecutable]
+      : ["restore", "--data-dir", restored, "--archive", first.archive, "--sha256", first.saved.sha256], keys?.identity)).toMatchObject({ ok: true });
+    for (const words of [mailWords, forgottenWords]) expect(holding(restored, words)).toEqual([]);
+    const copy = new DatabaseSync(join(restored, "messages.db"), { readOnly: true });
+    try { expect(rows(copy)).toBe(before); } finally { copy.close(); }
+    // a backup of the restored copy has nothing to leave out, and says nothing
+    const again = save(restored, "of-the-copy.backup");
+    expect(JSON.stringify(again.saved.skipped ?? null)).not.toContain("recovered");
+    for (const words of [mailWords, forgottenWords]) expect(holding((await open(again.archive)).directory, words)).toEqual([]);
+  }, 120_000);
+
+  it.each([
+    ["an older release's trigger text", ""],
+    ["memory this build cannot read", "CREATE INDEX memory_stranger ON memory_lessons(text)"],
+  ])("leaves the recovered rows out when the same database also holds %s", async (_label, sql) => {
+    const { parent, data } = folder1023(db => db.exec(`${recoveryTable}; INSERT INTO lost_and_found VALUES(0, 7, 3, 1, '${mailWords}', NULL, NULL); ${sql}`));
+    const archive = join(parent, "both.zip"), saved = recoveryWorker(["backup", "--data-dir", data, "--output", archive]);
+    expect(saved, saved.error).toMatchObject({ ok: true });
+    expect(holding((await inspectInstallationArchive(archive, parent)).directory, mailWords)).toEqual([]);
+    expect(backupSkippedLines(saved.skipped)).toContain(notIncluded);
+  });
+
+  it.each([
+    ["table", "fixture_extra", "CREATE TABLE fixture_extra(x TEXT DEFAULT 'private fixture value')"],
+    ["trigger", "fixture_extra", "CREATE TRIGGER fixture_extra AFTER INSERT ON lost_and_found BEGIN SELECT 'private fixture value'; END"],
+    ["table", "lost_and_found", "DROP TABLE lost_and_found; CREATE TABLE lost_and_found(x TEXT DEFAULT 'private fixture value')"],
+    // SQLite numbers the value columns c0, c1, … with none missing; any other numbering is not its table.
+    ["table", "lost_and_found", "DROP TABLE lost_and_found; CREATE TABLE lost_and_found(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c7, c2)"],
+    ["table", "lost_and_found_0", "CREATE TABLE lost_and_found_0(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c1, c2)"],
+    ["table", "lost_and_found_notes", "CREATE TABLE lost_and_found_notes(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0)"],
+  ])("names the refused %s %s in the backup notice", (type, name, sql) => {
+    const { parent, data } = folder1023(db => db.exec(`${recoveryTable}; ${sql}`), "this build");
+    const archive = join(parent, "refused.zip");
+    const saved = recoveryWorker(["backup", "--data-dir", data, "--output", archive]);
+    expect(saved).toMatchObject({ ok: false, error: "DATABASE_SCHEMA_UNSUPPORTED" });
+    const coordinator = new BackupCoordinator({ stateDirectory: join(parent, "control"), acquire: () => ({ release() {} }) });
+    coordinator.recordCaptureFailure(captureFailureDiagnostic("capture", { ...saved, code: saved.error }));
+    const notice = captureFailureSentence(backupFailureNotice(coordinator.status(), null)?.body);
+    expect(notice).toContain(`the ${type} ${name} in your conversation database`);
+    expect(notice).not.toContain("private fixture value");
+    expect(existsSync(archive)).toBe(false);
+  });
 });
 
 describe("GitHub #50: a 1.0.23 install first used with 1.0.20 backs up", () => {

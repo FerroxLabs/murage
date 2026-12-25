@@ -12,6 +12,7 @@ import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
 import { captureUpdateCandidate } from "./updater-candidate.mjs";
 import { resumeBackedUpInstall } from "./preupgrade-continuation.mjs";
 import { RING_PAUSED_MESSAGE } from "./updater-rings.mjs";
+import { startUpdatedApp } from "./spawn-own-fds.mjs";
 
 const source=readFileSync(new URL("./updater.mjs",import.meta.url),"utf8");
 const file=ts.createSourceFile("updater.mjs",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
@@ -27,7 +28,7 @@ function initialize(platform,env={},startOptions,profile={}){
     queueMicrotask,
     updateNotificationsEnabled,
     updaterCoordinator:null,launchPause:null,checksScheduled:false,autoUpdater:null,join,app:{isPackaged:profile.packaged ?? true,getPath:()=>profile.userData ?? "/unused-fixture"},process:{platform,env,mas:profile.mas,windowsStore:profile.windowsStore},
-    require:()=>({autoUpdater:updater}),updaterLogger:()=>({}),
+    require:()=>({autoUpdater:updater}),updaterLogger:()=>({}),startUpdatedApp,
     linuxPackageType:()=>null,HAND_OFF_TYPES:new Set(),createUpdateDownloadVerifier:()=>async()=>({recheck:async()=>{}}),createGithubFallbackFeed:()=>({activate:async()=>false,reset(){}}),createDesktopRingFeed:()=>profile.ringFeed ?? null,installWindowsUpdateVerifier:()=>false,runningVersion:()=>"1.0.0",
     setState:patch=>{state={...state,...patch};},
     createUpdaterCoordinator:(instance,setState,passed)=>{options=passed;return createUpdaterCoordinator(instance,setState,{...passed,windowsProcessOutput:profile.windowsProcessOutput});},
@@ -58,6 +59,7 @@ test("actual startup disables eager staging on Mac, Windows, Linux and custom pr
       assert.equal(h.updater.autoInstallOnAppQuit,false);
       assert.equal(h.options.nativeUpdater,null);
       assert.equal(h.nativeChecks(),0);
+      assert.equal(h.updater.spawnLog,platform==="linux"?startUpdatedApp:undefined,"Linux starts the updated app without this one's descriptors");
     }
   }
 });

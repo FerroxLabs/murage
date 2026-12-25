@@ -82,7 +82,7 @@ export class PhoneChallenges {
 }
 
 export interface PhoneDoorDevices {
-  deviceByApprovalKeyId(keyId: string): { ok: true; deviceId: string; point: string } | { ok: false; reason: string };
+  deviceByApprovalKeyId(keyId: string): { ok: true; deviceId: string; point: string; demo?: true } | { ok: false; reason: string };
   issuePhoneJobsToken(deviceId: string): string | null;
   /** S5b: the device record still holds this token (a fresh mint is only answered while it does). */
   authenticatePhoneJobs?(token: string | undefined): { deviceId: string } | null;
@@ -189,6 +189,8 @@ export async function handlePhoneBootstrap(
   const message = scope === "ask" ? phoneAskMessage(fields) : phoneJobsMessage(fields);
   if (!verifyPhoneJobsSignature(found.point, message, b.signature)) return refused();
   const ask = scope === "ask";
+  // Phone tools serve the owner's turns only (server/phones/rpc.ts), so a phone paired with the demo code is never one of the phones they run on.
+  if (!ask && found.demo) return refused();
   let token: string | null;
   try {
     if (ask) {
@@ -261,7 +263,7 @@ export function phoneForwardHeaders(deviceId: string, doorToken: string): Record
 }
 
 export interface PhoneBearerDevices {
-  authenticatePhoneJobs(token: string | undefined): { deviceId: string } | null;
+  authenticatePhoneJobs(token: string | undefined): { deviceId: string; demo?: true } | null;
   /** Drops the device's token. Optional so a store without it cannot switch off (the route then answers 500). */
   clearPhoneJobsToken?(deviceId: string): boolean;
 }
@@ -290,7 +292,7 @@ export async function handlePhoneBearer(
   o: { devices: PhoneBearerDevices; harness: HarnessCall; jobsHarness: HarnessCall; doorToken: string | undefined },
 ): Promise<{ status: number; body: unknown }> {
   const route = phoneJobRoute(req.method, req.path);
-  let auth: { deviceId: string } | null = null;
+  let auth: { deviceId: string; demo?: true } | null = null;
   // A share-and-ask bearer carries no job authority: refused by shape, before any registry read.
   const presented = bearerToken(req.authorization);
   const askShaped = presented !== undefined && PHONE_ASK_TOKEN.test(presented);
@@ -302,7 +304,8 @@ export async function handlePhoneBearer(
   // Master switch off on the phone: harness first, then the door token, then 200. A harness failure
   // answers 502 and leaves the token, so the phone retries. A failure after the harness write leaves a
   // token the harness refuses on every job route (S14), and the retry deletes it.
-  if (req.method === "DELETE") {
+  // A phone paired with the demo code that an earlier version let in is switched off the same way by whatever it asks.
+  if (req.method === "DELETE" || auth.demo) {
     if (!(await phoneHarnessRevoke(o.harness, o.doorToken, auth.deviceId, "switch-off"))) {
       return { status: 502, body: { error: "Could not reach Murage. Try again." } };
     }
@@ -310,7 +313,7 @@ export async function handlePhoneBearer(
       if (!o.devices.clearPhoneJobsToken) throw new Error("no store");
       o.devices.clearPhoneJobsToken(auth.deviceId);
     } catch { return { status: 500, body: { error: "Could not switch phone tools off. Try again." } }; }
-    return { status: 200, body: { ok: true } };
+    return req.method === "DELETE" ? { status: 200, body: { ok: true } } : { status: 403, body: { error: "forbidden" } };
   }
   // Only the job poll takes a query, and only a well-formed eventRef; nothing else is forwarded.
   let path = req.path;
