@@ -3889,14 +3889,14 @@ async function prepareForPreviousVersion(version = "1.0.18") {
     try { const result = await runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : release === "1.0.24" ? "14" : release === "1.0.25" ? "15" : "13" }); phoneCallsPreservedAt = result?.phoneCallsPreservedAt; applicationDataPreservedAt = result?.applicationDataPreservedAt; if (result?.operation === "memory-step-back") stepBack = result; } catch (error) { if (error?.code !== "MEMORY_DATABASE_MISSING" && error?.message !== "MEMORY_DATABASE_MISSING") failure = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : "RECOVERY_OPERATION_FAILED"; failureReason = error?.reason; }
     // work that is still owed is named in plain words, with nothing to look up
     const language = (() => { try { return desktopStepUpLanguage({ system: systemLanguage(), readDesktopConfig: () => fs.readFileSync(path.join(ownedDesktopDataDir(), "config.json"), "utf8") }); } catch { return "en"; } })();
-    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", DOWNGRADE_MEMORY_CHECKPOINTS: "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", STEP_BACK_MAILBOX_CONNECTED: `A bot mailbox is connected, and Murage ${release} can't keep it. Disconnect each bot's mailbox in this version, then try again.` };
+    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", DOWNGRADE_MEMORY_CHECKPOINTS: "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", MEMORY_FORGET_UNFINISHED: "A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it.", STEP_BACK_MAILBOX_CONNECTED: `A bot mailbox is connected, and Murage ${release} can't keep it. Disconnect each bot's mailbox in this version, then try again.` };
     // a refusal no waiting ends: by its code, or a work-pending refusal by its reason (a failover row is kept for good, prepare-work-pending.mjs)
     const PREPARE_NEVER = new Set(["DOWNGRADE_MEMORY_CHECKPOINTS", "limit-failover", "send-record", "send-unknown", "send-forgotten", "send-unsent", "folder-forget"]);
     // a voice reply still finishing: the minutes left, in the app's language (prepare-voice-finishing.mjs)
     const finishing = voiceFinishingDialog(failure, language);
     // a step back that stopped may have done part of its work: never "as they were"; the next start of this version takes it back out
-    // the 1.0.25 step back stops on a connected mailbox before any change (stepBackMemoryFormatTo15); any other stop may come after its first write
-    const asTheyWere = release === "1.0.24" ? "The step back may have done part of its work. Open this version of Murage again before installing 1.0.24; it puts back what the step back began." : release === "1.0.25" && failure !== "STEP_BACK_MAILBOX_CONNECTED" ? STEP_BACK_1025_STOPPED : "Your chats and memories are as they were.";
+    // the 1.0.25 step back stops on a connected mailbox or an unfinished forget before any change (stepBackMemoryFormatTo15); any other stop may come after its first write
+    const asTheyWere = release === "1.0.24" ? "The step back may have done part of its work. Open this version of Murage again before installing 1.0.24; it puts back what the step back began." : release === "1.0.25" && failure !== "STEP_BACK_MAILBOX_CONNECTED" && failure !== "MEMORY_FORGET_UNFINISHED" ? STEP_BACK_1025_STOPPED : "Your chats and memories are as they were.";
     // a Forget the older build cannot keep: refused in the step back's read-only preflight before any change, and no start ends it
     // (installation-memory-downgrade.ts FORGOTTEN_CORE_IDS_UNKEPT, the same approved words; 1.0.24 and 1.0.25 step back elsewhere)
     const forgetUnkept = (release === "1.0.2" || release === "1.0.18") && (failure === "MEMORY_PROJECT_FORGET_CUT_UNKEPT" || failure === "MEMORY_FORGOTTEN_IDS_UNKEPT");
@@ -3915,12 +3915,12 @@ async function prepareForPreviousVersion(version = "1.0.18") {
 // The renderer reports the ready notice it is showing; gated here like every main.mjs channel.
 ipcMain.handle("update:notice-report", (_event, value) => reportUpdateNotice(value));
 
-// Settings > About & updates: the same step back as the Help menu item. No arguments; refused while recovery
-// or shutdown is under way. Answers at once; the native confirm dialog does the rest.
+// Settings > About & updates: the same step back as the Help menu item for 1.0.25, the version before this
+// one. No arguments; refused while recovery or shutdown is under way. Answers at once; the native confirm dialog does the rest.
 ipcMain.handle("update:prepare-previous-version", (_event, ...args) => {
   if (args.length) throw new Error("INVALID_REQUEST");
   if (!app.isPackaged || desktopRecoveryMode || desktopShutdownStarted || prepareForPreviousVersion.running) return { started: false };
-  void prepareForPreviousVersion().catch(() => {});
+  void prepareForPreviousVersion("1.0.25").catch(() => {});
   return { started: true };
 });
 
@@ -4285,7 +4285,7 @@ async function harnessResponse(route,body){
 async function harnessJson(route,body){
   const response=await harnessResponse(route,body);
   const value=await response.json().catch(()=>null);
-  if(!response.ok)throw new Error(typeof value?.error==="string"?value.error:"Murage could not do that.");
+  if(!response.ok)throw Object.assign(new Error(typeof value?.error==="string"?value.error:"Murage could not do that."),{status:response.status});
   return value;
 }
 // The tray's Inbox change watcher (electron/inbox-watch.mjs), bound to this

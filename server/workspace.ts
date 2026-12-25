@@ -97,7 +97,7 @@ export function opensWorkspaces(folder: string): boolean {
     return at.some(a => base.some(b => workspacePathWithin(a, b) || workspacePathWithin(b, a)));
   } catch { return true; }
 }
-/** Conversations whose current turn works in the conversation's own folder, whatever folder the owner chose for it (chooseTurnFolder). */
+/** Conversations whose current turn works in the conversation's own folder, whatever folder the owner chose for it (chooseTurnFolder, chooseRoomTurnFolder). */
 const ownFolderTurns = new Set<string>();
 /** Decides one direct turn's folder: true = this conversation's own. A turn not proven the owner's never works in a chosen folder that opens the
  * bot's notes or other conversations. The stored choice is not touched, so the owner's next turn has it again; until the next
@@ -109,10 +109,18 @@ export function chooseTurnFolder(store: Pick<Store, "bot" | "taskByThread">, bot
   if (ownerProven || !bot || !task || task.channelProjectDesk || task.sharedWork) return false;
   // as store.pinTaskCwd will pin it; a conversation pinned to nothing works in the home folder
   const chosen = task.cwd === undefined && Object.keys(task.resumeCursors).length === 0 ? bot.cwd : task.cwd ?? homedir();
+  return takeOwnFolder(botId, threadId, chosen);
+}
+/** The same decision for one bot's turn in a room, whose folder (the room's or the project's) the owner may have pointed at the bot's notes. */
+export function chooseRoomTurnFolder(botId: string, threadId: string, chosen: string | null, ownerProven: boolean): boolean {
+  ownFolderTurns.delete(`${botId}\n${threadId}`);
+  return !ownerProven && takeOwnFolder(botId, threadId, chosen ?? undefined);
+}
+function takeOwnFolder(botId: string, threadId: string, chosen: string | undefined): boolean {
   if (!chosen || !opensWorkspaces(chosen)) return false;
   const own = [taskWorkspacePath(DATA_DIR, botId, threadId), join(botWorkspacePath(DATA_DIR, botId), "threads", threadId)];
   try { if (own.some(dir => workspacePathWithin(artifactWorkspaceIdentity(chosen), artifactWorkspaceIdentity(dir)))) return false; } catch { /* not known to be its own */ }
-  ownFolderTurns.add(key);
+  ownFolderTurns.add(`${botId}\n${threadId}`);
   return true;
 }
 
@@ -129,7 +137,7 @@ export function selectFileWorkspace(dataDir: string, store: Pick<Store, "bots" |
   const indexed = store as Partial<Store>;
   const task = bot.tasks && indexed.taskByThread ? indexed.taskByThread(botId, threadId) : tasks.find(item => item.threadId === threadId);
   if (task?.channelProjectDesk) return selection(admitLocal || existsSync(managedRoot) ? managedRoot : taskWorkspacePath(dataDir, botId, threadId, true));
-  if (task && ownFolderTurns.has(`${botId}\n${threadId}`)) return { root: managedRoot, managed: true };
+  if (ownFolderTurns.has(`${botId}\n${threadId}`)) return { root: managedRoot, managed: true };
   if (bot.partitionedAt !== undefined && !isHomePartition(partition)) {
     const room = store.groups.find(item => item.memberIds.includes(botId) && (item.threadId === threadId || item.tasks?.some(t => t.threadId === threadId)));
     const pinned = task ? task.cwd : room?.tasks?.find(t => t.threadId === threadId)?.pinnedCwd ?? room?.pinnedCwd ?? room?.cwd;
@@ -402,7 +410,7 @@ export function writeMemoryFile(botId: string, text: string, partition: Partitio
 }
 
 /** A line as compared for Forget: no list marker, checkbox, emphasis, case, repeated spaces or closing punctuation. */
-const forgetForm = (line: string): string => line.toLowerCase().replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\]\s*)?/, "")
+export const forgetForm = (line: string): string => line.toLowerCase().replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\]\s*)?/, "")
   .replace(/[*_`]/g, "").replace(/\s+/g, " ").replace(/[\s.!;,:]+$/, "").trim();
 
 /** GAPCHECK row 5: the owner forgot a memory, so its words leave each bot's own notebook (MEMORY.md, GENERAL.md and their memory/<topic>.md notes), which rides into

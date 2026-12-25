@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { FAKE_FLUX_BROKER_INSTRUMENTATION } from "./testing/fake-flux-broker.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { plainMentions } from "./drivers/outsider-turn.ts";
 import { TURN_SECRET_ENV } from "./drivers/turn-credentials.ts";
 import { senderSubjectOf } from "./sender-subject-store.ts";
 
@@ -106,8 +107,9 @@ const transcript = async () => (await messages(legacy.threadId)).map((m) => `${m
 const roomRun = async (text: string, proven: boolean | Record<string, string>, options: { hold?: boolean } = {}): Promise<{ lead: Turn[]; second: Turn[] }> => {
   // A turn words nobody proved started mounts no agents tools (MAIN-RULING :32646 row 2, :33813(b)), so the fixture cannot read its
   // bot and thread from the agents env; such a turn is Second's in this room when its prompt carries these words and answers as Second.
+  // A mention in words nobody proved are the owner's reaches the engine as plain text (drivers/outsider-turn.ts plainMentions).
   const ofSecond = (turn: Turn) => turn.botId === null
-    ? turn.prompt.includes(text) && turn.prompt.includes("(Reply to the conversation above as Second.)")
+    ? turn.prompt.includes(plainMentions(text)) && turn.prompt.includes("(Reply to the conversation above as Second.)")
     : turn.botId === second.id && turn.threadId === legacy.threadId;
   const release = options.hold ? await holdSecond() : undefined;
   const from = turns().length;

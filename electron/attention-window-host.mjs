@@ -108,7 +108,13 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
       // A read that is no longer current changes nothing: no tokens, no card ids.
       if (windows.get(info.windowId) !== record) return refused("discarded");
       if (record.seq !== mySeq) return refused("superseded");
-      let floatState = floating ? floatWindows?.readState(info) : null;
+      const readFloatState = () => {
+        const view = floatWindows?.readState(info);
+        return view && data?.floatBotIds
+          ? { ...view, bots: view.bots.filter(bot => data.floatBotIds.has(bot.botId)) }
+          : view;
+      };
+      let floatState = floating ? readFloatState() : null;
       if (floating && !floatState) { invalidateWindow(info.windowId); return refused("hidden"); }
       const photos = new Map();
       const pillFaces = new Set();
@@ -139,7 +145,7 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
           if (windows.get(info.windowId) !== record) return refused("discarded");
           if (record.seq !== mySeq) return refused("superseded");
           if (floating) {
-            floatState = floatWindows.readState(info);
+            floatState = readFloatState();
             if (!floatState) { invalidateWindow(info.windowId); return refused("hidden"); }
           }
         }

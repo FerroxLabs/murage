@@ -3646,6 +3646,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         fence.check("auth"); // G2: one gate for the refusal and for the route/model/turn-env hooks below
         if (authRefused) {
           fence.release(); // a completion listener may send again from the emits below
+          teardowns.launchedNothing(threadId, turnId);
           emit({ ...base(threadId, turnId), type: "turn.started" });
           emit({ ...base(threadId, turnId), type: "runtime.error", ...ownSignIn(support), setup: true });
           emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required", cost: null });
@@ -4818,7 +4819,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // FUIGOTRUST2 (1): a per-turn FUIGO_HOME is removed
           // on the child's close — but a turn that never spawned (its card
           // timed out, was stopped, or its launch threw) has no child.
-          if (!child) releaseHome();
+          if (!child) { releaseHome(); teardowns.launchedNothing(threadId, turnId); }
           // Native ask retirement writes and commits asynchronously. In particular,
           // a late folder-trust reject marks the process unfit for reuse. Wait
           // for those receipts before parking it or emitting turn.completed.
@@ -9550,6 +9551,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const turnId = fence.turnId;
         fence.end();
         if (turn.prewarm) { if (prewarmChildren.get(threadId)?.fence === fence) prewarmChildren.delete(threadId); prewarming.end(threadId, fence.gate); prewarmTurnIds.delete(turnId); return { turnId }; }
+        // No child was ever spawned, so its close is proven here, before the completion: the listener asks for this exact turn's close at once.
+        teardowns.launchedNothing(threadId, turnId);
         emit({ ...base(threadId, turnId), type: "turn.started" });
         emit({ ...base(threadId, turnId), type: "turn.completed", ok: true, stopReason: "cancelled", cost: null });
         return { turnId };

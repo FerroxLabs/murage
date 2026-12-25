@@ -6,14 +6,15 @@
 // W1 the Memory screen's Forget (POST /api/memory/action on the booted server) takes the forgotten line out of the notebook, every other
 //    byte kept (q1026-forgetnote, MAIN :32584 withdrew :17234 (1) on the notebook sweep: "it leaves their notebooks", Sean :16940).
 // W1b (MAIN :17281) the same Forget with the notebook folder unwritable stores no forgotten words in notebook_forget_owed (RED on 790750854f).
-// W3 the real server's start (index.ts bootStep memory.notebookForgets) deletes a row an earlier build left and reads no notebook.
+// W1c, W1d (FORGETNOTEKILL, MAIN r356 (1)) a Forget killed right after its commit: the next start runs its one notebook pass, before any turn.
+// W3 the real server's start (index.ts bootStep memory.notebookForgets) deletes a row an earlier build left and, with no Forget cut off, reads no notebook.
 // W5 Settings inspect (POST /api/memory/action on the booted server) on a project copy a Forget ended, by the server's own runner, shows no evidence.
 // W6 the copy: memoryReview.forgetNote is the ruling's sentence and learnAboutMe.forgotten claims nothing about words, in all 8 packs.
 // G4 guard: nothing outside tests writes an owed row, and the Forget answer has one caller (no bot tool forget exists on v6a).
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -21,6 +22,7 @@ import { resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
 import { channelToProjectRows } from "../project-settings.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { desktopHeaders, healthOk, startServer, waitExited } from "../testing/strict-fs.ts";
@@ -73,19 +75,19 @@ type Answer = { status: number; body: Record<string, unknown> };
 type Action = (body: Record<string, unknown>) => Promise<Answer>;
 /** Closes this test's database, boots the real server on the same home (bots.json/groups.json from the roster) and hands `use` a caller of
  * POST /api/memory/action with the desktop's headers; the server is stopped before this returns. */
-async function onServer<T>(use: (action: Action) => Promise<T>): Promise<T> {
+async function onServer<T>(use: (action: Action, run: ReturnType<typeof startServer>) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
   closeDatabase(); await stopWalMaintenance();
   writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: {} }));
   writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(roster.bots.map(bot => ({ ...bot, name: "Fixture bot", tasks: [] }))));
   writeFileSync(join(DATA_DIR, "groups.json"), JSON.stringify(roster.groups.map(group => ({ ...group, name: "Launch", defaultResponder: { kind: "member", botId: "finch" }, bulletin: "", unread: false, createdAt: NOW }))));
-  const port = await freePortBlock([0, 1], 19_961, 200), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR });
+  const port = await freePortBlock([0, 1], 19_961, 200), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR, ...env });
   try {
     expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);
     return await use(async body => {
       const response = await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() as Record<string, unknown> };
-    });
+    }, run);
   } finally {
     run.child.kill("SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
@@ -133,6 +135,40 @@ it.skipIf(process.platform === "win32")("W1b a Forget whose notebook cannot be r
   const words = look(db => owedTable(db) ? Number(db.prepare("SELECT count(*) AS n FROM notebook_forget_owed WHERE instr(lower(words),'juniper')>0").get()!.n) : 0);
   // the behavioural assertion: no stored row keeps the forgotten words
   expect(words).toBe(0);
+});
+
+const marks = () => look(db => (db.prepare("SELECT reason FROM memory_tombstones WHERE target_type='import' AND reason LIKE 'notebook-%'").all() as Array<{ reason: string }>).map(row => row.reason));
+/** The Memory screen's Forget on the booted server, killed right after its own COMMIT (forgetblank-1025-preload.mjs): memory gone, notebook not yet cleaned. */
+async function forgetCutOff() {
+  writeMemoryFile("finch", NOTEBOOK);
+  fact("fixture-juniper", "Juniper is the spare-room code.", say("m-juniper", "Juniper is the spare-room code."), 0, 31);
+  const killed = await onServer(async (action, run) => {
+    await action({ action: "forget", kind: "record", id: "fixture-juniper" }).catch(() => null);
+    expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
+    return { signal: crashSignal(run.child.signalCode, run.child.exitCode, run.out()), out: run.out() };
+  }, { NODE_OPTIONS: `--import ${pathToFileURL(join(SERVER, "testing", "forgetblank-1025-preload.mjs")).href}`, FORGETBLANK_AT: "after:0" });
+  // preconditions (not the witness): the kill landed between the Forget's commit and its notebook pass
+  expect(killed.signal, killed.out.slice(-4000)).toBe("SIGKILL");
+  expect({ notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ notebook: NOTEBOOK, marks: ["notebook-pending"] });
+}
+
+it("W1c a Forget killed right after its commit: the next start takes the forgotten line out of the notebook, once (FORGETNOTEKILL, MAIN r356 (1))", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  // the behavioural assertion: at the first health answer the line is gone, every other byte kept
+  expect(await onServer(async () => notebookBytes())).toBe(WITHOUT);
+  expect([...new Set(marks())]).toEqual(["notebook-complete"]);
+  // once: a line the owner writes again later is the owner's, and no later start takes it
+  writeMemoryFile("finch", NOTEBOOK);
+  expect(await onServer(async () => notebookBytes())).toBe(NOTEBOOK);
+});
+
+it.skipIf(process.platform === "win32")("W1d a notebook that cannot be written at that start: Murage still starts and the mark stays for the next start, which cleans it", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  chmodSync(notebookRoot("finch"), 0o500);
+  let started: string;
+  try { started = await onServer(async () => notebookBytes()); } finally { chmodSync(notebookRoot("finch"), 0o700); }
+  expect({ started, marks: [...new Set(marks())] }).toEqual({ started: NOTEBOOK, marks: ["notebook-pending"] });
+  expect(await onServer(async () => notebookBytes())).toBe(WITHOUT);
 });
 
 it("W3 the real server's start deletes a notebook row an earlier build left and leaves the notebook as it was", { timeout: 240_000 }, async () => {

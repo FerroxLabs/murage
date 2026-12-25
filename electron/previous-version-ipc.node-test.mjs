@@ -24,7 +24,7 @@ function handler(state) {
   const node = tree.statements.find(n => ts.isExpressionStatement(n) && n.getText(tree).startsWith('ipcMain.handle("update:prepare-previous-version"'));
   assert.ok(node, "handler present");
   const handlers = new Map();
-  const prepare = async () => { state.calls += 1; };
+  const prepare = async (...versions) => { state.calls += 1; state.versions = versions; };
   prepare.running = state.running;
   const sandbox = vm.createContext({
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
@@ -40,6 +40,20 @@ test("starts the step back and answers only {started:true}", () => {
   const state = { calls: 0 };
   assert.equal(JSON.stringify(handler(state)({})), '{"started":true}');
   assert.equal(state.calls, 1);
+  // MAIN-RULING r261 (3): the version before this one, never the 1.0.18 default of the older Help item
+  assert.deepEqual(state.versions, ["1.0.25"], "SETTINGS VERSION the button asks for 1.0.25");
+});
+
+// The button must name the release right before this app's own version: the row goes red at a version bump until the button follows.
+// Follow it with a real step back for that release in prepareForPreviousVersion, which prepares 1.0.18 for a version it does not know.
+test("asks for the release right before this app's own version, and the step back knows it", () => {
+  const [major, minor, patch] = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version.split(/[.-]/).map(Number);
+  const previous = `${major}.${minor}.${patch - 1}`;
+  const state = { calls: 0 };
+  handler(state)({});
+  assert.deepEqual(state.versions, [previous], "PREVIOUS VERSION the button names the release before this one");
+  const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  assert.ok(source.includes(`version === "${previous}" ? "${previous}"`), "PREVIOUS VERSION prepareForPreviousVersion has its own step back for it");
 });
 
 test("is refused while recovery mode is active", () => {

@@ -5310,6 +5310,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Detailed shows every line in Needs you, a Reported routine cost card, a line about the routines that ran, every run in Done today with how long it took and the engine it ran on, and Your team today in place of the team chips.\n\nThe switch is not shown in first run. If saving your choice does not go through, Today says \"That did not save. Try again.\""
   },
   {
+    "id": "features/today#answer-a-card-on-today",
+    "title": "Today",
+    "description": "Your day at a glance, with a Calm view for a short summary and a Detailed view for the full list.",
+    "heading": "Answer a card on Today",
+    "breadcrumb": "Murage docs → Features → Today",
+    "where": "Murage docs → Features → Today",
+    "url": "https://murage.ai/docs/features/today#answer-a-card-on-today",
+    "text": "After you answer a card in Needs you on Today, it stays in place as Answered while you use the list. The remaining cards move up when you leave the list."
+  },
+  {
     "id": "features/usage-and-limits#plan-usage",
     "title": "Plan usage and the monthly limit",
     "description": "See what your AI plan last reported, and set a monthly dollar limit that gives you a heads-up on Today.",
@@ -5427,7 +5437,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Settings → General",
     "url": "https://murage.ai/docs/features/voice-and-memory#where-murage-reaches-you",
-    "text": "The Notify me card, right below Notifications in Settings → General, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.\n\nEach bot also has Notifications under Bot settings → Voice & alerts."
+    "text": "The Notify me card, right below Notifications in Settings → General, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.\n\nIf a card in the pinned bot bubble or edge dock briefly loses its connection, Murage tries the read again. You can continue your draft if the same card returns and you still have access to it.\n\nEach bot also has Notifications under Bot settings → Voice & alerts."
   },
   {
     "id": "features/voice-and-memory#dictation",

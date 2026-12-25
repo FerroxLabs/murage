@@ -450,6 +450,14 @@ export function roomRequestByKey(db: DatabaseSync, admissionKey: string): RoomRe
   return row ? fromRow(row, db) : null;
 }
 
+/** The request whose turn this bot was running in the conversation at a moment: the newest one started by then. Null when that is not known:
+ * after the retention time its record may be pruned, and an older one still kept would speak for the wrong turn. */
+export function roomRequestRunningAt(db: DatabaseSync, threadId: string, botId: string, at: number): RoomRequest | null {
+  if (at < Date.now() - ROOM_REQUEST_RETENTION_MS) return null;
+  const row = db.prepare("SELECT * FROM room_requests WHERE to_bot_id=? AND target_thread_id=? AND dispatched_at<=? ORDER BY dispatched_at DESC, rowid DESC LIMIT 1").get(botId, threadId, at) as Record<string, unknown> | undefined;
+  return row ? fromRow(row, db) : null;
+}
+
 /** Insert a request, or return the one already holding its admission key
  * (an HTTP retry, a repeated tool call or envelope: SPEC-P 5.2). */
 export function insertRoomRequest(db: DatabaseSync, input: NewRoomRequest): { request: RoomRequest; created: boolean } {

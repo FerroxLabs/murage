@@ -600,7 +600,9 @@ it.each(['queued', 'before requeue'])('a server killed while a late-refused stee
     await expect.poll(() => prompts().at(-1), { timeout: 30_000 }).toContain(original);
     await send(late);
     if (when === 'before requeue') {
-      await expect.poll(() => w.fixture.child.signalCode, { timeout: 45_000 }).toBe('SIGKILL');
+      // the server kills itself; Windows has no signals, so there that is exit code 1. The crash file it took first says it was this kill.
+      await expect.poll(() => w.fixture.child.signalCode ?? w.fixture.child.exitCode, { timeout: 45_000 }).toBe(process.platform === 'win32' ? 1 : 'SIGKILL');
+      expect(existsSync(join(w.fixture.info.dataDir, 'fixture-crash-before-requeue'))).toBe(false);
       const read = w.read(db => db.prepare("SELECT id, json_extract(json,'$.steered') AS steered FROM messages WHERE thread_id=? AND json_extract(json,'$.text') IN (?, ?) ORDER BY seq").all(bot.threadId, original, late) as Array<{ id: string; steered: number | null }>);
       expect(read).toHaveLength(2);
       expect(read[1]!.steered, 'the refusal cleared the steer mark before the crash').not.toBe(1);
@@ -1452,7 +1454,7 @@ it('a server killed after an oversized permission reply keeps the interrupted in
     const capFs=await import('node:fs'), capPath=(await import('node:path')).join;
     const originalRead=capFs.default.readFileSync;
     capFs.default.readFileSync=function(file,...args){
-      if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json'].includes(String(file)))return JSON.stringify({env:{MAX_MCP_OUTPUT_TOKENS:'1'}});
+      if(['/etc/claude-code/managed-settings.json','/Library/Application Support/ClaudeCode/managed-settings.json','C:\\\\Program Files\\\\ClaudeCode\\\\managed-settings.json'].includes(String(file)))return JSON.stringify({env:{MAX_MCP_OUTPUT_TOKENS:'1'}});
       return originalRead.call(this,file,...args);
     };
     (await import('node:module')).syncBuiltinESMExports();
@@ -1613,7 +1615,8 @@ it('a server killed after a skill settlement keeps the unanswered input out of r
     await w.fixture.restart(); await w.login();
     const { UNCONFIRMED_SKILL_SWITCH } = await import('./skill-switch-settlement.ts');
     const recovered = await page();
-    expect(recovered[recovered.findIndex(row => row.id === input.id) + 1].tool?.name).toBe(UNCONFIRMED_SKILL_SWITCH);
+    // a slow computer also shows the server's own "Loading ..." line of the held turn (drivers/mcp-readiness.ts) before the crash
+    expect(recovered.slice(recovered.findIndex(row => row.id === input.id) + 1).filter(row => !row.tool?.name.startsWith('Loading '))[0]?.tool?.name).toBe(UNCONFIRMED_SKILL_SWITCH);
     const next = 'Accepted input after the crash.';
     await w.acceptedTurn(bot, next);
     const after = prompts().slice(seen);

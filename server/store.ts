@@ -710,6 +710,8 @@ export interface GroupTaskRecord {
   heldQueueRowId?: string;
   unreadCount?: number;
   procedurePins?: Record<string, ProcedurePin>;
+  /** This conversation began after rooms got folders of their own, so its bots never move to their whole folder. Set with its first pin. */
+  ownRoomFolders?: true;
   threadId: ThreadId;
   title: string;
   createdAt: number;
@@ -739,6 +741,8 @@ export interface GroupRecord {
   dmAudience?: { kind: "team"; teamId: string } | { kind: "project"; groupId: string } | { kind: "room"; groupId: string } | { kind: "isolated" };
   partitionedFor?: Record<string, { kind: "team"; teamId: string } | { kind: "room" } | { kind: "isolated" }>;
   procedurePins?: Record<string, ProcedurePin>;
+  /** As GroupTaskRecord.ownRoomFolders, for a direct-message channel. */
+  ownRoomFolders?: true;
   id: string;
   /** The active task's thread. Direct-message channels remain single-threaded. */
   threadId: ThreadId;
@@ -6716,18 +6720,22 @@ export class Store {
     const holder=group?.dm&&group.threadId===threadId?group:this.groupTaskByThread(groupId,threadId);
     if(!group?.memberIds.includes(botId)||!holder)throw new Error("PROCEDURE_TASK_UNAVAILABLE");
     if(holder.procedurePins?.[botId])return holder.procedurePins[botId];
-    const prior=holder.procedurePins;
+    const prior=holder.procedurePins, priorOwn=holder.ownRoomFolders;
+    // no turn has settled this conversation's folder yet (pinGroupCwd): it is new
+    if(holder.pinnedCwd===undefined&&!prior)holder.ownRoomFolders=true;
     holder.procedurePins={...prior,[botId]:structuredClone(pin)};
-    try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}
+    try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}
     return holder.procedurePins[botId]!;
   }
 
   releaseGroupProcedures(groupId:string, threadId:string, botId:string):void {
     const group=this.group(groupId),holder=group?.dm&&group.threadId===threadId?group:this.groupTaskByThread(groupId,threadId);
     if(!holder?.procedurePins?.[botId])return;
-    const prior=holder.procedurePins;
+    const prior=holder.procedurePins, priorOwn=holder.ownRoomFolders;
+    // with no bot marked as working in its whole folder here, the bots work in the room's own folders: kept, because the pin that says so goes
+    if(!Object.values(prior).some(pin=>pin.legacyRoomWorkspace))holder.ownRoomFolders=true;
     holder.procedurePins={...prior};delete holder.procedurePins[botId];
-    try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}
+    try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}
   }
 
   patchTask(botId:string,threadId:string,patch:Partial<Pick<TaskRecord,"title"|"modelSelection"|"autoApprove"|"fullAccess"|"noLimits"|"alwaysAllow"|"unread"|"rewound"|"pinnedMessageId"|"resumeCursors"|"cwd"|"cwdOwnerSet"|"link"|"linkAuto"|"effortSent"|"limitFailover">>&{pinned?:boolean}):TaskRecord|null {

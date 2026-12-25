@@ -2736,7 +2736,7 @@
   {
    "file": "server/engine-reply-check.ts",
    "fn": "<module>",
-   "anchor": "execFileSync(\"whoami\",[\"/user\",\"/fo\",\"csv\",\"/nh\"],{encoding:\"utf8\",windowsHide:true,timeout:10_000})",
+   "anchor": "execFileSync(windowsWhoamiPath(),[\"/user\",\"/fo\",\"csv\",\"/nh\"],{encoding:\"utf8\",windowsHide:true,timeout:10_000})",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -4730,6 +4730,14 @@
    "kind": "stream-write",
    "reason": "not-learning",
    "review": "Fixed bridge refusal diagnostic."
+  },
+  {
+   "file": "server/channels/delivery-kill-child.fixture.ts",
+   "fn": "die",
+   "anchor": "writeSync(4,\"kill\")",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Writes only the fixed word \"kill\" to the kill-test parent's pipe before the fixture ends itself."
   },
   {
    "file": "server/channels/delivery-kill-child.fixture.ts",

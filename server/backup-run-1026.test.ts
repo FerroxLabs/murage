@@ -29,7 +29,7 @@ const parents: string[] = [];
 // Windows runs age.exe beside its signed helper only (backup-fixture.ts rawAgeHost): the raw-age rows skip there, as every raw-age suite.
 const keys = rawAgeHost ? testAgeKeys() : { ageExecutable: "", identity: "", recipient: "" };
 /** Test-only: a backup drive frozen at the fs layer (server/testing/frozen-drive-preload.mjs) in the server and its backup process. */
-const FROZEN = ["--import", join(dirname(fileURLToPath(import.meta.url)), "testing", "frozen-drive-preload.mjs")];
+const FROZEN = ["--import", new URL("./testing/frozen-drive-preload.mjs", import.meta.url).href];
 
 /** A non-empty install: 3 databases (messages.db with an unknown table and folder-trust rows, a channel ledger, the search index),
  *  ~200 plain files, and one top-level name Murage does not recognise. */
