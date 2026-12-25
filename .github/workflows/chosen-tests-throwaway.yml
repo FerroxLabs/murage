@@ -1,0 +1,40 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-5c541a4634f1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Run the chosen files
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=verbose server/room-withheld-recall.test.ts

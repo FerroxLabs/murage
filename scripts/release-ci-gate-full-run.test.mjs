@@ -234,7 +234,7 @@ describe("the gate's job list is ci.yml's", () => {
       expect(ci.jobs.required.if).toContain(`!inputs.${input}`);
     }
     expect(ci.jobs.required.if).toContain("always()");
-    expect(ci.jobs.vitest.name).toContain("format('Vitest shard {0}/{1}', matrix.vitest_shard, matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 3 || 24) }} (${{ matrix.os }})");
+    expect(ci.jobs.vitest.name).toContain("format('Vitest shard {0}/{1}', matrix.vitest_shard, matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 5 || 24) }} (${{ matrix.os }})");
   });
   it("the gate reads the jobs of each run for its verdict and the waiver", () => {
     const source = readFileSync(join(here, "release-ci-gate.mjs"), "utf8");
