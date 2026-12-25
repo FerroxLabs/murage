@@ -18,7 +18,7 @@ import {backupStartupDispatch, explicitBackupReturn} from "./backup-startup.mjs"
 import { createSentinelHost } from "./sentinel-host.mjs";
 import { sentinelNames } from "./sentinel-schedule.mjs";
 import { createUpdateLaunchPause } from "./update-launch-pause.mjs";
-import { FluxSigninError, assertFluxDesktopSigninEnabled, cancelFluxDesktopSignin, readEmailOwnerToken, runFluxDesktopSignin } from "./flux-desktop-signin.mjs";
+import { FluxSigninError, assertFluxDesktopSigninEnabled, cancelFluxDesktopSignin, readEmailOwnerToken, runFluxDesktopSignin, unsavedKeyError } from "./flux-desktop-signin.mjs";
 import { writeCallTrace } from "./call-trace.mjs";
 import { createProviderBankReconciliation, fenceProviderDocumentUpdate, mutateProviderCredentials } from "./provider-connection-control.mjs";
 import { closedVolumeProblem } from "./backup-closed-volume.mjs";
@@ -42,6 +42,7 @@ import { channelClass } from "./ipc-channel-classes.mjs";
 import { writeClipboardText } from "./clipboard-write.mjs";
 import { COPY as CLOUD_COPY, createCloudHomeClient, createNativeStepUpConfirm } from "./cloud-home-client.mjs";
 import { desktopStepUpLanguage } from "./step-up-locale.mjs";
+import { helpStepBacks, previousRelease, stepBackTarget } from "./previous-release.mjs";
 import { voiceFinishingDialog } from "./prepare-voice-finishing.mjs";
 import { downgradeWorkPendingMessage } from "./prepare-work-pending.mjs";
 import { cloudHomesDirectoryName, createCloudHomeStore } from "./cloud-home-store.mjs";
@@ -75,7 +76,8 @@ import { downloadFolderShared, exportRemoteBackup } from "./backup-remote-export
 import { backupFolderRefusal } from "./backup-folder-check.mjs";
 import { remoteWorkDirectory,remoteSshDirectory,prepareRemoteFolder,remoteControlDirectory,localAppDataDirectory,ensureRemoteControlDirectory,forgetRemoteWorkDirectory,remoteControlSharedFolder } from "./backup-remote-runtime.mjs";
 import { packagedResticPath } from "./backup-restic-attestation.mjs";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { spawnOwnFds as spawn } from "./spawn-own-fds.mjs";
 import { createBackgroundLifecycle, linuxTrayHostAvailable } from "./background-lifecycle.mjs";
 import { createNotifySurfaces } from "./notify-surfaces.mjs";
 import { notifyCapabilities, linuxSessionType } from "./notify-capabilities.mjs";
@@ -100,7 +102,7 @@ import { createRendererSessions } from "./renderer-session.mjs";
 import { wirePresence } from "./presence-wiring.mjs";
 import { attachLoadFailureRecovery } from "./load-failure-recovery.mjs";
 import { recordedPreviousDataRoots } from "./data-root-history.mjs";
-import { applyLoginProfileArguments, createBackgroundLogin } from "./background-login.mjs";
+import { applyLoginProfileArguments, createBackgroundLogin, settleLoginProfile } from "./background-login.mjs";
 import { createStartupSplash, splashPage, splashMode, noteVersionStarted, showBootStep as showStartupBootStep } from "./startup-splash.mjs";
 import { readStartupPicture } from "./startup-picture.mjs";
 import { registerStartupIpc } from "./startup-ipc.mjs";
@@ -153,7 +155,7 @@ import { phoneKeyMessage, phoneSecretsEnv, withPhoneKey } from "./phone-secrets.
 import { assertIncidentExportSender, prepareSelectedIncidentReport, saveDiagnosticsReport, validateIncidentSelection } from "./incident-export.mjs";
 import { activateExistingWindow } from "./single-instance.mjs";
 import { pollServerIdentity } from "./server-boot-probe.mjs";
-import { clearMemoryUpgradeStatus, copiedBytes, describeBytes, isOneTimeIndexNote, MEMORY_INDEX_STOPPED, memoryUpgradeBlockedSentence, readMemoryUpgradeStatus, upgradeTimeoutCode, watchMemoryUpgrade } from "./memory-upgrade-status.mjs";
+import { clearMemoryUpgradeStatus, copiedBytes, isOneTimeIndexNote, MEMORY_INDEX_STOPPED, memoryUpgradeBlockedSentence, readMemoryUpgradeStatus, upgradeTimeoutCode, watchMemoryUpgrade } from "./memory-upgrade-status.mjs";
 import { watchBootProgress } from "./boot-progress-watch.mjs";
 import { bootStepLine } from "./boot-step-words.mjs";
 import { createUpgradeScreen } from "./upgrade-screen.mjs";
@@ -258,7 +260,7 @@ if(closedBackupRequested){
     writeClosedBackupResult("unavailable");process.exit(0);
   }
 }
-applyLoginProfileArguments(process.argv,process.env);
+const loginCopyDir=applyLoginProfileArguments(process.argv,process.env)?settleLoginProfile(process.env,{dataDir:path.join(app.getPath("home"),".murage"),userData:app.getPath("userData")}):null;
 if (process.env.MURAGE_USER_DATA !== undefined) {
   const userData = process.env.MURAGE_USER_DATA;
   const dataDir = process.env.MURAGE_DATA_DIR;
@@ -618,25 +620,41 @@ function attentionWindowUrl(kind){
   return pathToFileURL(path.join(root,...page.split("/"))).href;
 }
 /** The tray panel's and the pinned bubble's "send": one text to the Chief's or the pinned bot's direct thread, through the same route the composer uses. */
-async function sendDirectToBot(who,text){
-  if(!serverReady||!desktopSurfaceSecret||desktopShutdownStarted||desktopRecoveryMode||typeof text!=="string"||!text.trim())return {ok:false};
+// One send id is one draft: the panel keeps it while the same words stay in the box, so a repeat goes to the same bot and chat and the server
+// answers with what became of it. The words never go out again under a new id here; that takes an edit, or a press in the chat.
+const draftTargets=new Map();
+async function sendDirectToBot(who,text,sendId){
+  const unknown={ok:false,reason:"delivery-unknown"},earlier=draftTargets.get(sendId),notSent=earlier?unknown:{ok:false};
+  if(!serverReady||!desktopSurfaceSecret||desktopShutdownStarted||desktopRecoveryMode||typeof text!=="string"||!text.trim()||typeof sendId!=="string"||!sendId)return notSent;
   const owner=desktopDataOwner,proc=serverProc,secret=desktopSurfaceSecret,port=SERVER_PORT;
   const headers={"x-murage-surface":"desktop","x-murage-surface-secret":secret,"content-type":"application/json"};
   const origin=`http://127.0.0.1:${port}`;
   try{
-    let botId=null;
-    if(who==="pinned")botId=notifySurfaces?.get()?.pinnedBotId??null;
-    else if(typeof who?.botId==="string")botId=who.botId;
-    else{const tray=await harnessJson("/api/desktop/tray");botId=(tray?.bots??[]).find(bot=>bot?.chief===true)?.id??null;}
-    if(typeof botId!=="string"||!botId)return {ok:false};
-    const list=await fetch(`${origin}/api/bots?messages=0`,{headers,signal:AbortSignal.timeout(5000),redirect:"error"});
-    if(!list.ok)return {ok:false};
-    const bot=(await list.json())?.bots?.find(row=>row?.id===botId);
-    if(typeof bot?.threadId!=="string"||!bot.threadId)return {ok:false};
-    if(owner!==desktopDataOwner||proc!==serverProc||secret!==desktopSurfaceSecret||port!==SERVER_PORT||!serverReady||desktopShutdownStarted||desktopRecoveryMode)return {ok:false};
-    const sent=await fetch(`${origin}/api/bots/${encodeURIComponent(botId)}/messages`,{method:"POST",headers,body:JSON.stringify({text:text.trim(),threadId:bot.threadId,sendId:randomUUID(),mode:"chat"}),signal:AbortSignal.timeout(8000),redirect:"error"});
-    return {ok:sent.ok};
-  }catch{return {ok:false};}
+    let target=earlier;
+    if(!target){
+      let botId=null;
+      if(who==="pinned")botId=notifySurfaces?.get()?.pinnedBotId??null;
+      else if(typeof who?.botId==="string")botId=who.botId;
+      else{const tray=await harnessJson("/api/desktop/tray");botId=(tray?.bots??[]).find(bot=>bot?.chief===true)?.id??null;}
+      if(typeof botId!=="string"||!botId)return {ok:false};
+      const list=await fetch(`${origin}/api/bots?messages=0`,{headers,signal:AbortSignal.timeout(5000),redirect:"error"});
+      if(!list.ok)return {ok:false};
+      const bot=(await list.json())?.bots?.find(row=>row?.id===botId);
+      if(typeof bot?.threadId!=="string"||!bot.threadId)return {ok:false};
+      if(owner!==desktopDataOwner||proc!==serverProc||secret!==desktopSurfaceSecret||port!==SERVER_PORT||!serverReady||desktopShutdownStarted||desktopRecoveryMode)return {ok:false};
+      target={botId,threadId:bot.threadId};
+    }
+    draftTargets.set(sendId,target);
+    const sent=await fetch(`${origin}/api/bots/${encodeURIComponent(target.botId)}/messages`,{method:"POST",headers,body:JSON.stringify({text:text.trim(),threadId:target.threadId,sendId,mode:"chat"}),signal:AbortSignal.timeout(8000),redirect:"error"});
+    if(sent.status>=500)return unknown;
+    if(!sent.ok){if(!earlier)draftTargets.delete(sendId);return notSent;}
+    const answer=await sent.json();
+    if(answer?.receipt?.state==="unknown")return unknown;
+    // It arrived and is over or on hold (failed, stopped, taken back): the chat shows it, and the draft stays for the owner to decide.
+    if(answer?.cancelled||answer?.held||(answer?.existing&&answer.ok===false))return {ok:false,reason:"arrived"};
+    draftTargets.delete(sendId);
+    return {ok:true};
+  }catch{return draftTargets.has(sendId)?unknown:{ok:false};}
 }
 /** One message to the window that owns a home (the local window or that home's Cloud window): a show, a close or a previews change. */
 function attentionSend(home,message){
@@ -1529,15 +1547,26 @@ const sessionEnd = createSessionEndHandler({
 // Windows logoff, restart or shutdown reaches every window (main, viewers, Cloud, splash): whichever exist, the harness writes its
 // deferred saves before the OS callback returns (session-end.mjs); the committed end then quits.
 let sessionStandIn = null;
+/** The dock, bubble, pill and menu bar panel are no reason to stay open: once the last other window was closed, the rule for no windows at all decides. */
+function quitWithOnlyFloatsLeft() {
+  const left = BrowserWindow.getAllWindows().filter(window => !window.isDestroyed());
+  if (desktopShutdownStarted || quitRequested || !left.length || !left.every(window => attentionSurfaces?.owns(window))) return;
+  app.emit("window-all-closed");
+}
+const closingWindows = new WeakSet();
+function noteWindowClose(win) {
+  if (attentionSurfaces?.owns(win)) return;
+  if (!closingWindows.has(win)) win.once("closed", () => setImmediate(quitWithOnlyFloatsLeft));
+  closingWindows.add(win);
+  if (desktopShutdownStarted || startupSplashClosing) return;
+  if (BrowserWindow.getAllWindows().filter(window => !window.isDestroyed() && !attentionSurfaces?.owns(window)).length !== 1) return;
+  if (backgroundLifecycle?.keepAliveWithoutWindows()) return;
+  noteShutdownCause("owner");
+}
 app.on("browser-window-created", (_event, win) => {
   win.on("query-session-end", () => sessionEnd.query());
   win.on("session-end", () => sessionEnd.end());
-  win.on("close", () => {
-    if (desktopShutdownStarted || startupSplashClosing) return;
-    if (BrowserWindow.getAllWindows().filter(window => !window.isDestroyed()).length !== 1) return;
-    if (backgroundLifecycle?.keepAliveWithoutWindows()) return;
-    noteShutdownCause("owner");
-  });
+  win.on("close", () => noteWindowClose(win));
   // the first real window hears the session from now on; the hidden stand-in goes (after this event, so it is never the last window)
   const standIn = sessionStandIn;
   sessionStandIn = null;
@@ -1879,6 +1908,8 @@ async function loadSecureCredentials() {
  * person opted in. The throw reaches the panel that asked, which leaves the
  * feature needing the key off. */
 async function assertSecretStorageWritable() {
+  // A file this launch could not read is never written over (createSecureCredentialState), however well encryption works.
+  if (credentialStoreUnavailable) throw new Error("Murage could not keep the key on this computer.");
   const refusal = await secretWriteRefusal({ safeStorage });
   if (refusal) throw new Error(refusal);
 }
@@ -2714,9 +2745,9 @@ function showMemoryUpgradeProgress(status, percent) {
     if (!status && !upgradeScreen) return;
     if (status && !startupSplash) {
       // an unpackaged run, or one opened at login, has no splash: the upgrade still needs somewhere to be seen
-      startupSplash = createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, mode: "update", grace: 0 });
+      startupSplash = createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, mode: "update", grace: 0 });
     }
-    upgradeScreen ??= createUpgradeScreen({ language: systemLanguage(), describeBytes });
+    upgradeScreen ??= createUpgradeScreen({ language: systemLanguage() });
     const view = upgradeScreen.update(status, percent, { copiedBytes: status && desktopDataDir ? copiedBytes(status, desktopDataDir) : null });
     if (!view || !startupSplash) return;
     const json = JSON.stringify(view);
@@ -2729,7 +2760,7 @@ function showMemoryUpgradeProgress(status, percent) {
 function showRescueCopyStep(step) {
   if (desktopShutdownStarted) return;
   try {
-    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, mode: "update", grace: 0 }));
+    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, mode: "update", grace: 0 }));
   } catch { /* a screen glitch never blocks the start */ }
 }
 /** The upgrade is over. Keep its splash until the main window paints or
@@ -2958,8 +2989,8 @@ async function startServerOn(port) {
       if (message?.type === "murage:sentinel-io-ack") { if (sentinelIoServer === proc) sentinelHost?.acceptIo(message.event); return; }
       if (message?.type === "startup-stage") {
         const stage = String(message.stage);
-        // the server is listening: the upgrade window says the app is opening (it stays the one window)
-        if (upgradeScreen && startupSplash?.upgrading && (stage === "listen" || stage === "ready")) { const view = upgradeScreen.finishing({ ready: stage === "ready" }); if (view) { lastUpgradeView = JSON.stringify(view); startupSplash.set(view); } }
+        // the upgrade is over: its window goes on with the start's own milestones, and says the app is opening once the server listens
+        if (upgradeScreen && startupSplash?.upgrading) { const view = upgradeScreen.stage(stage); if (view) { lastUpgradeView = JSON.stringify(view); startupSplash.set(view); } }
         startupSplash?.stage(stage);
         return;
       }
@@ -3872,31 +3903,35 @@ function stepBack1024Done(summary) {
  * "as they were": open this version again (it takes the memory format back up) and prepare again. */
 const STEP_BACK_1025_DETAIL = "Murage will close. Your chats and memories stay. A saved prompt block that came from a reply you forgot leaves the image library. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install 1.0.25.";
 const STEP_BACK_1025_STOPPED = "The step back may have done part of its work. Open this version of Murage again and prepare again before installing 1.0.25.";
-async function prepareForPreviousVersion(version = "1.0.18") {
-  const release = version === "1.0.2" ? "1.0.2" : version === "1.0.24" ? "1.0.24" : version === "1.0.25" ? "1.0.25" : "1.0.18";
+// 1.0.26 reads this version's data as it is: its step back (--to 16, stepBackTo1026) only finishes a Forget 1.0.26 would leave unfinished and, on Windows, clears answered skill changes 1.0.26 cannot save.
+async function prepareForPreviousVersion(release) {
+  const to = stepBackTarget(release);
   if (!app.isPackaged || prepareForPreviousVersion.running || desktopRecoveryMode || desktopShutdownStarted || !desktopDataOwner || !desktopDataDir) return;
   prepareForPreviousVersion.running = true;
   try {
     const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
-    const confirm = await dialog.showMessageBox(...(parent ? [parent] : []), { type: "question", buttons: ["Prepare and quit", "Cancel"], defaultId: 0, cancelId: 1, title: `Prepare to reinstall Murage ${release}`, message: `Prepare to reinstall Murage ${release}?`, detail: release === "1.0.24" ? STEP_BACK_1024_DETAIL : release === "1.0.25" ? STEP_BACK_1025_DETAIL : `Murage will close. Your chats and memories stay. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install ${release}.` });
+    // a version with no step back of its own is refused, never prepared as another one
+    if (!to) { await dialog.showMessageBox(...(parent ? [parent] : []), { type: "warning", buttons: ["OK"], title: "Murage", message: `Murage can't go back to ${release ?? "the previous version"}.`, detail: "This version of Murage can't prepare your data for it. Nothing was changed." }); return; }
+    const confirm = await dialog.showMessageBox(...(parent ? [parent] : []), { type: "question", buttons: ["Prepare and quit", "Cancel"], defaultId: 0, cancelId: 1, title: `Prepare to reinstall Murage ${release}`, message: `Prepare to reinstall Murage ${release}?`, detail: release === "1.0.24" ? STEP_BACK_1024_DETAIL : release === "1.0.25" ? STEP_BACK_1025_DETAIL : release === "1.0.26" ? "Murage will close. Your chats and memories stay as they are. After Murage closes, install 1.0.26." : `Murage will close. Your chats and memories stay. Details that only this version uses are set aside, and the next start of this version brings them up to date again. After Murage closes, install ${release}.` });
     if (confirm.response !== 0 || desktopRecoveryMode || desktopShutdownStarted) return;
     desktopRecoveryMode = true;
     let failure = null;
-    let failureReason;
+    let failureReason, notebooksCleaned;
     let phoneCallsPreservedAt;
     let applicationDataPreservedAt;
     let stepBack;
-    try { const result = await runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : release === "1.0.24" ? "14" : release === "1.0.25" ? "15" : "13" }); phoneCallsPreservedAt = result?.phoneCallsPreservedAt; applicationDataPreservedAt = result?.applicationDataPreservedAt; if (result?.operation === "memory-step-back") stepBack = result; } catch (error) { if (error?.code !== "MEMORY_DATABASE_MISSING" && error?.message !== "MEMORY_DATABASE_MISSING") failure = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : "RECOVERY_OPERATION_FAILED"; failureReason = error?.reason; }
+    try { const result = await runDesktopRecovery("memory-downgrade", { to }); phoneCallsPreservedAt = result?.phoneCallsPreservedAt; applicationDataPreservedAt = result?.applicationDataPreservedAt; if (result?.operation === "memory-step-back") stepBack = result; } catch (error) { if (error?.code !== "MEMORY_DATABASE_MISSING" && error?.message !== "MEMORY_DATABASE_MISSING") failure = typeof error?.code === "string" && /^[A-Z][A-Z0-9_]{0,100}$/.test(error.code) ? error.code : "RECOVERY_OPERATION_FAILED"; failureReason = error?.reason; notebooksCleaned = error?.notebooksCleaned === true; }
     // work that is still owed is named in plain words, with nothing to look up
     const language = (() => { try { return desktopStepUpLanguage({ system: systemLanguage(), readDesktopConfig: () => fs.readFileSync(path.join(ownedDesktopDataDir(), "config.json"), "utf8") }); } catch { return "en"; } })();
-    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", DOWNGRADE_MEMORY_CHECKPOINTS: "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", STEP_BACK_MAILBOX_CONNECTED: `A bot mailbox is connected, and Murage ${release} can't keep it. Disconnect each bot's mailbox in this version, then try again.` };
+    const PREPARE_WAITING = { PHONE_CALLS_PENDING: "Some phone calls are unfinished or their status is unknown. Reopen this version of Murage, finish or cancel them in Phone calls settings, then try again.", PHONE_CALLS_UNREADABLE: "Murage could not read your phone call history. Keep this version installed and repair or restore the data before trying again.", DOWNGRADE_WORK_PENDING: downgradeWorkPendingMessage(language, failureReason), DOWNGRADE_RESTORE_OPEN: "A restore has not finished. Open this version of Murage to finish recovery, then try going back to the earlier version.", DOWNGRADE_CARD_DELIVERY_OWED: "Some card results have not reached their room yet. Reopen this version of Murage to retry delivery, then try again.", DOWNGRADE_MEMORY_CHECKPOINTS: "This version's memory keeps conversation summaries that 1.0.18 and earlier can't read, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.", MEMORY_STEP_BACK_TO_1024_FIRST: "This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", MEMORY_FORGET_UNFINISHED: "A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it." + (failureReason === "notebook-unreachable" ? " Murage could not open a bot's notebook. If your workspaces folder is on another disk, connect that disk first." : ""), STEP_BACK_SKILL_CARD_OPEN: "A bot asked to change a skill and is waiting for your answer. Reopen this version of Murage, answer its card, then try again.", STEP_BACK_SKILL_CHANGE_UNCONFIRMED: `Murage could not confirm whether a skill change a bot asked for was made, and Murage ${release} can't keep that record. Nothing was changed.`, STEP_BACK_SKILL_RECORD_UNSAVED: "Murage could not confirm that its record of a skill change is saved on disk. Close other programs that use Murage's data folder, then try again. Nothing was changed.", STEP_BACK_NOT_SENT: `Murage could not make sure that messages shown as Not sent stay unsent in ${release}. Free up some disk space, open this version of Murage again, then try again. Nothing was changed.`, STEP_BACK_MAILBOX_CONNECTED: `A bot mailbox is connected, and Murage ${release} can't keep it. Disconnect each bot's mailbox in this version, then try again.` };
     // a refusal no waiting ends: by its code, or a work-pending refusal by its reason (a failover row is kept for good, prepare-work-pending.mjs)
-    const PREPARE_NEVER = new Set(["DOWNGRADE_MEMORY_CHECKPOINTS", "limit-failover", "send-record", "send-unknown", "send-forgotten", "send-unsent", "folder-forget"]);
+    const PREPARE_NEVER = new Set(["DOWNGRADE_MEMORY_CHECKPOINTS", "STEP_BACK_SKILL_CHANGE_UNCONFIRMED", "limit-failover", "send-record", "send-unknown", "send-forgotten", "send-unsent", "folder-forget"]);
     // a voice reply still finishing: the minutes left, in the app's language (prepare-voice-finishing.mjs)
     const finishing = voiceFinishingDialog(failure, language);
     // a step back that stopped may have done part of its work: never "as they were"; the next start of this version takes it back out
-    // the 1.0.25 step back stops on a connected mailbox before any change (stepBackMemoryFormatTo15); any other stop may come after its first write
-    const asTheyWere = release === "1.0.24" ? "The step back may have done part of its work. Open this version of Murage again before installing 1.0.24; it puts back what the step back began." : release === "1.0.25" && failure !== "STEP_BACK_MAILBOX_CONNECTED" ? STEP_BACK_1025_STOPPED : "Your chats and memories are as they were.";
+    // the 1.0.25 step back stops on a connected mailbox, a refused message it could not hold, an open or unconfirmed skill change or an unfinished forget before any change (stepBackMemoryFormatTo15); any other stop may come after its first write
+    const earlyStop = failure === "STEP_BACK_NOT_SENT" || failure === "STEP_BACK_SKILL_CARD_OPEN" || failure === "STEP_BACK_SKILL_CHANGE_UNCONFIRMED" || failure === "STEP_BACK_SKILL_RECORD_UNSAVED"; // before any change, whatever the target
+    const asTheyWere = release === "1.0.24" && !earlyStop ? "The step back may have done part of its work. Open this version of Murage again before installing 1.0.24; it puts back what the step back began." : release === "1.0.25" && failure !== "STEP_BACK_MAILBOX_CONNECTED" && !earlyStop && failure !== "MEMORY_FORGET_UNFINISHED" ? STEP_BACK_1025_STOPPED : notebooksCleaned ? "Your chats stay. Lines you asked Murage to forget may already have left some bots' notebooks." : "Your chats and memories are as they were.";
     // a Forget the older build cannot keep: refused in the step back's read-only preflight before any change, and no start ends it
     // (installation-memory-downgrade.ts FORGOTTEN_CORE_IDS_UNKEPT, the same approved words; 1.0.24 and 1.0.25 step back elsewhere)
     const forgetUnkept = (release === "1.0.2" || release === "1.0.18") && (failure === "MEMORY_PROJECT_FORGET_CUT_UNKEPT" || failure === "MEMORY_FORGOTTEN_IDS_UNKEPT");
@@ -3915,12 +3950,12 @@ async function prepareForPreviousVersion(version = "1.0.18") {
 // The renderer reports the ready notice it is showing; gated here like every main.mjs channel.
 ipcMain.handle("update:notice-report", (_event, value) => reportUpdateNotice(value));
 
-// Settings > About & updates: the same step back as the Help menu item. No arguments; refused while recovery
-// or shutdown is under way. Answers at once; the native confirm dialog does the rest.
+// Settings > About & updates: the same step back as the Help menu's first item, the version before this
+// one. No arguments; refused while recovery or shutdown is under way. Answers at once; the native confirm dialog does the rest.
 ipcMain.handle("update:prepare-previous-version", (_event, ...args) => {
   if (args.length) throw new Error("INVALID_REQUEST");
   if (!app.isPackaged || desktopRecoveryMode || desktopShutdownStarted || prepareForPreviousVersion.running) return { started: false };
-  void prepareForPreviousVersion().catch(() => {});
+  void prepareForPreviousVersion(previousRelease(app.getVersion())).catch(() => {});
   return { started: true };
 });
 
@@ -4190,7 +4225,7 @@ async function runDesktopRecovery(operation, parameters, separate = null) {
     : operation === "backup" ? ["backup", "--data-dir", dataDirectory, "--output", parameters.output]
     : operation === "restore" ? ["restore", "--data-dir", dataDirectory, "--archive", parameters.archive, "--sha256", parameters.sha256]
     : operation === "rollback" ? ["rollback", "--data-dir", dataDirectory]
-    : operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to === "10" ? "10" : parameters.to === "14" ? "14" : parameters.to === "15" ? "15" : "13"] : null;
+    : operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to] : null;
   if (!args || args.some(value => typeof value !== "string" || !value)) throw Object.assign(new Error("Invalid recovery request"), { code: "INVALID_RECOVERY_REQUEST" });
   if(operation==="backup-encrypted"&&parameters.maxBytes!==undefined){
     if(!Number.isSafeInteger(parameters.maxBytes)||parameters.maxBytes<1||parameters.maxBytes>MAX_BACKUP_BYTES||!Number.isSafeInteger(parameters.maxDurationMs)||parameters.maxDurationMs<1000||parameters.maxDurationMs>MAX_BACKUP_DURATION_MS)throw new Error("INVALID_BACKUP_BUDGET");
@@ -4212,7 +4247,7 @@ async function runDesktopRecovery(operation, parameters, separate = null) {
   if (desktopShutdownStarted || (!archiveOnly && !owner) || (archiveOnly && !canRestoreSeparateInstallation())) throw Object.assign(new Error("Recovery unavailable"), { code: "RECOVERY_OWNERSHIP_REQUIRED" });
   // The writers of the selected copy have exited: its Forgets go to the folder the Undo hands the next start to, before anything moves.
   const forgetsCarried = operation === "rollback" && !separate && desktopSelectionActive ? await carryUndoneSelectionForgets(dataDirectory) : false;
-  const env = {};
+  const env = { MURAGE_RESOURCES_PATH: process.resourcesPath }; // where the packaged worker finds the native addon
   for (const key of ["PATH", "HOME", "USERPROFILE", "SystemRoot", "TMPDIR", "TEMP", "TMP"]) if (process.env[key] !== undefined) env[key] = process.env[key];
   if (operation !== "plan-restore") Object.assign(env, owner.utilityServerLeaseEnvironment());
   // The proof rollbackInstallationRestore asks of a separate installation's Undo (hadOriginal=false): its Forgets are in the original now.
@@ -4285,7 +4320,7 @@ async function harnessResponse(route,body){
 async function harnessJson(route,body){
   const response=await harnessResponse(route,body);
   const value=await response.json().catch(()=>null);
-  if(!response.ok)throw new Error(typeof value?.error==="string"?value.error:"Murage could not do that.");
+  if(!response.ok)throw Object.assign(new Error(typeof value?.error==="string"?value.error:"Murage could not do that."),{status:response.status});
   return value;
 }
 // The tray's Inbox change watcher (electron/inbox-watch.mjs), bound to this
@@ -4300,7 +4335,10 @@ function initializeBackgroundLifecycle(){
   const profileDir=desktopDataDir??(process.env.MURAGE_DATA_DIR&&process.env.MURAGE_USER_DATA?fs.realpathSync(process.env.MURAGE_DATA_DIR):null);
   const preferenceFile=profileDir?path.join(profileDir,"startup-background.json"):null;
   const primaryPath=path.join(app.getPath("home"),".murage");
-  const login=createBackgroundLogin({platform:process.platform,app,installed:app.isPackaged,previousProfileDirs:profileDir?recordedPreviousDataRoots(profileDir):[],primaryProfile:profileDir===(fs.existsSync(primaryPath)?fs.realpathSync(primaryPath):primaryPath),profileDir,userDataDir:app.getPath("userData"),executable:process.env.APPIMAGE??app.getPath("exe"),autostartDir:path.join(path.isAbsolute(process.env.XDG_CONFIG_HOME??"")?process.env.XDG_CONFIG_HOME:path.join(app.getPath("home"),".config"),"autostart")});
+  // A Mac sign-in item carries no folders, so only the installation in the default ones may register it.
+  // Sign-in startup asks for the folder this start was asked for: a restored copy opens through its selection, and an Undo leads back to the original.
+  const loginDir=desktopRequestedDataDir??profileDir;
+  const login=createBackgroundLogin({platform:process.platform,app,installed:app.isPackaged,previousProfileDirs:profileDir?[loginCopyDir,profileDir,...recordedPreviousDataRoots(profileDir)].filter(dir=>dir&&dir!==loginDir):[],primaryProfile:process.env.MURAGE_USER_DATA===undefined&&loginDir===(fs.existsSync(primaryPath)?fs.realpathSync(primaryPath):primaryPath),profileDir:loginDir,userDataDir:app.getPath("userData"),executable:process.env.APPIMAGE??app.getPath("exe"),autostartDir:path.join(path.isAbsolute(process.env.XDG_CONFIG_HOME??"")?process.env.XDG_CONFIG_HOME:path.join(app.getPath("home"),".config"),"autostart")});
   void login.reconcile().catch(()=>console.warn("Sign-in startup needs review after the data folder moved."));
   const automation=async(paused)=>{
     if(!serverReady||!desktopSurfaceSecret)throw new Error("Automatic-work controls are unavailable until the desktop server is ready.");
@@ -5320,10 +5358,26 @@ const providerBankReconciliation = createProviderBankReconciliation({
   },
 });
 
-async function mutateFluxConnectionInMain(input) {
-  const runComposioLifecycle = () => runComposioLifecyclePass({ trigger: "credentials" });
+/** What has to hold on this computer for a Flux key to be kept. */
+async function assertFluxKeyCanBeKept() {
   if (!(await ensureDesktopSurfaceSecret())) throw new Error("Desktop authorization is not ready. Try again shortly.");
   if (app.isPackaged) await assertSecretStorageWritable();
+}
+
+/** The browser sign-in asks this before a key is made: one refused afterwards, by the keyring or by the server, would exist
+ * on the person's Flux account and nowhere else. Answers the revision to save the key at, or null in a development
+ * window, whose server has no private route. */
+async function checkFluxSignin(action) {
+  await assertFluxKeyCanBeKept();
+  if (!app.isPackaged) return null;
+  // The save settles an unconfirmed model connection first; without that the check would refuse what the save repairs.
+  if (providerBankReconciliation.uncertain) await fenceProviderDocumentUpdate(updateSecureCredentialDocument, { reconciliation: providerBankReconciliation, post: postModelProviderCommit })((current) => current, undefined, { skipUnchanged: true });
+  return modelProviderCommitRequest("/api/flux-connection/replace", { body: { phase: "check", action }, failure: "Could not save Flux connection." });
+}
+
+async function mutateFluxConnectionInMain(input) {
+  const runComposioLifecycle = () => runComposioLifecyclePass({ trigger: "credentials" });
+  await assertFluxKeyCanBeKept();
   return mutateFluxCredentials(input, {
     packaged: app.isPackaged,
     // Flux also writes the provider bank, so it settles the same fence first.
@@ -5361,13 +5415,26 @@ ipcMain.handle("flux-connection:restart-app", (_event, ...args) => {
 // the SAME road a pasted key takes; it never reaches the renderer.
 ipcMain.handle("flux-signin:start", async (_event, input) => {
   const action = input?.action === "replace" ? "replace" : "connect";
-  const revision = typeof input?.revision === "string" ? input.revision : "";
+  let revision = typeof input?.revision === "string" ? input.revision : "", before = null;
+  const canKeep = async () => {
+    const now = await checkFluxSignin(action);
+    if (!now) return;
+    // First the page's own view has to be the current one; from then on only another Flux key stands in the way.
+    if (before ? now.flux !== before.flux : now.revision !== revision) throw new Error("Flux connections changed. Refresh before saving.");
+    ({ revision } = before = now);
+  };
   try {
     let config = null;
     try { config = JSON.parse(fs.readFileSync(path.join(ownedDesktopDataDir(), "config.json"), "utf8")); } catch { /* unreadable config follows the default (on) */ }
     assertFluxDesktopSigninEnabled(config);
-    const { key } = await runFluxDesktopSignin({ openExternal: (url) => osShell.openExternal(url) });
-    const status = await mutateFluxConnectionInMain({ action, revision, key });
+    const { key } = await runFluxDesktopSignin({ openExternal: (url) => osShell.openExternal(url), canKeep });
+    let status;
+    try { status = await mutateFluxConnectionInMain({ action, revision, key }); }
+    catch (error) {
+      if (secureCredentials.fluxApiKey === key) throw error; // saved; only what follows the save failed
+      slog(`flux sign-in: the new key was not saved: ${error?.message ?? error}`);
+      throw unsavedKeyError();
+    }
     return { ok: true, status };
   } catch (error) {
     if (error instanceof FluxSigninError) return { ok: false, code: error.code, message: error.message };
@@ -5975,7 +6042,7 @@ const desktopStartup = app.whenReady().then(async () => {
       let reducedMotion = false;
       try { reducedMotion = systemPreferences.getAnimationSettings?.().prefersReducedMotion === true; } catch { /* not supported here */ }
       // created hidden: it is drawn after the grace, and only if the window is not ready by then (splash.shown, splash.fade come from its own clock)
-      startupSplash = createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: app.getLocale?.(), onUserClose: requestOwnerQuit, mode, picture, version: splashVersion, reducedMotion, sinceLaunchMs: () => process.uptime() * 1000, onWhatsNew: () => startupIpc.requestWhatsNew(), onMark: desktopMark });
+      startupSplash = createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: app.getLocale?.(), onUserClose: requestOwnerQuit, mode, picture, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, version: splashVersion, reducedMotion, sinceLaunchMs: () => process.uptime() * 1000, onWhatsNew: () => startupIpc.requestWhatsNew(), onMark: desktopMark });
       desktopMark("splash.created");
     }
   }
@@ -5999,14 +6066,11 @@ const desktopStartup = app.whenReady().then(async () => {
     Menu.setApplicationMenu(applicationMenu);
   } else Menu.setApplicationMenu(serverMenu);
   if (app.isPackaged) {
-    const prepareStepBack25Item = { label: "Prepare to reinstall Murage 1.0.25…", click: () => { void prepareForPreviousVersion("1.0.25").catch(() => {}); } };
-    const prepareStepBackItem = { label: "Prepare to reinstall Murage 1.0.24…", click: () => { void prepareForPreviousVersion("1.0.24").catch(() => {}); } };
-    const prepareItem = { label: "Prepare to reinstall Murage 1.0.18…", click: () => { void prepareForPreviousVersion().catch(() => {}); } };
-    const prepareOlderItem = { label: "Prepare to reinstall Murage 1.0.2…", click: () => { void prepareForPreviousVersion("1.0.2").catch(() => {}); } };
+    const stepBackItems = helpStepBacks(app.getVersion()).map(release => ({ label: `Prepare to reinstall Murage ${release}…`, click: () => { void prepareForPreviousVersion(release).catch(() => {}); } }));
     const currentMenu = Menu.getApplicationMenu();
     const helpItem = currentMenu?.items.find(item => item.role === "help" || item.label === "Help");
-    if (helpItem?.submenu) { helpItem.submenu.append(new MenuItem(prepareStepBack25Item)); helpItem.submenu.append(new MenuItem(prepareStepBackItem)); helpItem.submenu.append(new MenuItem(prepareItem)); helpItem.submenu.append(new MenuItem(prepareOlderItem)); Menu.setApplicationMenu(currentMenu); }
-    else if (currentMenu) { currentMenu.append(new MenuItem({ label: "Help", submenu: [prepareStepBack25Item, prepareStepBackItem, prepareItem, prepareOlderItem] })); Menu.setApplicationMenu(currentMenu); }
+    if (helpItem?.submenu) { for (const item of stepBackItems) helpItem.submenu.append(new MenuItem(item)); Menu.setApplicationMenu(currentMenu); }
+    else if (currentMenu) { currentMenu.append(new MenuItem({ label: "Help", submenu: stepBackItems })); Menu.setApplicationMenu(currentMenu); }
   }
   if (app.isPackaged) acquireDesktopDataOwner();
   // Arbiter imgA F4: a sidecar a crashed launch left behind is stopped on every boot, before any route below can
@@ -6591,6 +6655,7 @@ function replaceMainWindow(reason, url = null) {
       swap.done = true;
       if (pendingSwap === swap) pendingSwap = null;
       if (!fresh.isDestroyed()) fresh.destroy();
+      noteWindowClose(old); // its own listener went with the others above
       return;
     }
     event.preventDefault();

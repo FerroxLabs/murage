@@ -9,5 +9,7 @@ export type PublishErrorCode =
  * an upstream response body or a credential. */
 export class PublishError extends Error {
   readonly code: PublishErrorCode;
-  constructor(code: PublishErrorCode, message: string) { super(message); this.name = "PublishError"; this.code = code; }
+  /** The request was sent, but nobody knows whether it was carried out: no answer, a server fault, or an answer that cannot be read. */
+  readonly unconfirmed: boolean;
+  constructor(code: PublishErrorCode, message: string, unconfirmed = false) { super(message); this.name = "PublishError"; this.code = code; this.unconfirmed = unconfirmed; }
 }

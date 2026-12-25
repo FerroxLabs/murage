@@ -32,6 +32,7 @@ const writers: Record<string, readonly string[]> = {
   "server/restore-prep-core.ts": ["pre-serving migration, no ReplaySession can exist: isolated staged restore"],
   "server/memory/lineage-warm-surface.ts": ["test fixture only: lineage warm surface", "test fixture only: lineage warm surface", "test fixture only: lineage warm surface", "test fixture only: lineage warm surface"],
   "server/testing/boot-fixture-recoveries.ts": ["test fixture only: seeds the isolated pre-boot database"],
+  "server/testing/phone-asking-device-fixture.ts": ["test fixture only: rewrites stored cards of its own isolated data folder"],
   "server/testing/redact-sink-witnesses.ts": ["test fixture only: seeds one isolated card", "test fixture only: seeds one isolated transcript row"],
   "server/memory/testing/site-drivers/g1.ts": ["test fixture only: seeds an isolated lineage row"],
   "server/memory/testing/site-drivers/g2.ts": ["test fixture only: seeds an isolated lineage row"],
