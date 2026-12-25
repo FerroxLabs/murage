@@ -1,0 +1,52 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-bb2decca41f10']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The shipped 1.0.26 beside it
+        shell: bash
+        run: |
+          r26=55fa93d213f3fd93f71f1581d7cc8a00401ba8a9
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r26"
+          R="$RUNNER_TEMP/shipped"; mkdir -p "$R" && git archive "$r26" | tar -x -C "$R"
+          pnpm --dir "$R" install --frozen-lockfile
+      - name: The owner power rows
+        shell: bash
+        run: node node_modules/vitest/vitest.mjs run --reporter=verbose server/drivers/power-owner-turn-engines-1024.test.ts
+      - name: Two timing rows four times on each, in turn
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          one() { (cd "$3" && node node_modules/vitest/vitest.mjs run --reporter=verbose server/s10-scan-linear-1018.test.ts -t 'Grok r7 #4: each folder|S8 adversarial sweeps') > "$RUNNER_TEMP/$2-$1.log" 2>&1 || true
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/$2-$1.log" > "$RUNNER_TEMP/c.log"; echo "R$1 $2 $(uptime) | $(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"; grep -aE '^AssertionError|^Error: Test timed|^ *(✓|×).*(r7 #4|S8 adv)' "$RUNNER_TEMP/c.log" | cut -c1-260 || true; }
+          O="$RUNNER_TEMP/shipped"; for i in 1 2 3 4; do if [ $((i % 2)) = 1 ]; then one $i next .; one $i shipped "$O"; else one $i shipped "$O"; one $i next .; fi; done

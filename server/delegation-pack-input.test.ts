@@ -30,6 +30,8 @@ import { forgottenMessageSources } from "./memory/replay-lineage.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { isCanaryOwnerRow, isCanaryTestText } from "./canary-test.ts";
 import { isLockBusy } from "./database.ts";
+import { isLowDisk } from "./db-busy.ts";
+import { clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends } from "./refused-sends.ts";
 import { steerDoor, steerProofState, steerStateHolds } from "./memory/steer-door.ts";
 import { PendingUnreadSteers } from "./steer-confirmation.ts";
 
@@ -84,6 +86,13 @@ function world() {
     // the drain holds a line the Forget recorded before it starts (42b3c9f01b5 FORGET FENCE SENDS-2/3/5): the real record reader on the real db
     database, forgottenForEngine,
   };
+  // 1.0.27 full disk: what a chat still owes the database is settled first, by index.ts's own code on the real store
+  Object.assign(env, { isLowDisk, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
+  for (const name of ["owedSendKey", "unconfirmedSendError", "notRecordedError"]) {
+    const node = find(n => ts.isVariableDeclaration(n) && n.name.getText(ast) === name) as ts.VariableDeclaration;
+    expect(node, name).toBeDefined(); env[name] = evaluate(`return (${node.initializer!.getText(ast)});`, env);
+  }
+  env.settleOwedSends = fn("settleOwedSends", env);
   const drain = fn("drainQueuedSends", env); env.drainQueuedSends = drain;
   const admit = fn("admitDirectSend", env);
   const run = async () => {
