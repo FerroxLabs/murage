@@ -65,6 +65,7 @@ files:
   - shared/rings-manifest.mjs
   - shared/kill-switch-ids.mjs
   - shared/backup-capture-failure.mjs
+  - shared/backup-skipped.mjs
   - shared/backup-progress.mjs
   - shared/backup-space.mjs
   - shared/backup-budget.mjs

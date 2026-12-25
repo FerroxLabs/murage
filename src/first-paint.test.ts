@@ -173,6 +173,15 @@ describe("the first paint", () => {
     expect(importsOf("src/components/today/TodayView.tsx").filter((edge) => edge.path === "src/components/today/FirstRunTodayCard.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
   });
 
+  it("loads Today's board and cards right after the first paint, with their styles (one look, 1.0.27)", () => {
+    const reached = staticallyReached(graph);
+    for (const path of ["src/components/today/board-parts.tsx", "src/components/today/TodayBoard.tsx", "src/components/today/NeedsBlock.tsx", "src/components/today/today-cards.css"]) {
+      expect(reached, path).not.toContain(path);
+      expect(graph.inputs[path], path).toBeDefined();
+    }
+    expect(importsOf("src/components/today/TodayView.tsx").filter((edge) => edge.path === "src/components/today/board-parts.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
   it("opens a group or project chat's room view and details panel on first open, not with Today (1.0.17)", () => {
     const reached = staticallyReached(graph);
     for (const path of ["src/components/GroupView.tsx", "src/components/ChannelDetailsPanel.tsx"]) {

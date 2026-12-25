@@ -24,6 +24,8 @@ Your recovery key is the only thing that can open your backups, and Murage never
 
 Once your backup folder and recovery key are chosen and you have allowed Murage to restart for backups, **Back up now** runs one backup straight away instead of waiting for the daily time. Murage closes its idle services, restarts to take the backup, then reopens. It will not start while a bot is working or another backup is in progress. The result shows as your latest verified backup, just like a scheduled one.
 
+If SQLite recovery left a `lost_and_found` table in your conversation database, your backups leave those rows out, because they can contain email text or words you deleted. The backup still completes with your conversations, and its result says "Recovered database fragments were not included. They are still on this computer." The rows stay in the database on this computer. If a backup stops on an unrecognized database object, the notice names it when the name can be shown safely.
+
 ## Keep an off-site copy
 
 A backup on the same computer, or on a drive next to it, is lost with it. Under **Off-site copy (optional)** in the Backups settings, Murage can keep a second encrypted copy somewhere else. Choose where:
