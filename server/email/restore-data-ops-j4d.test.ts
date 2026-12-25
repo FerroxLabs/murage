@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // r3.4d J4d: (1) the restore's hold of the Cloud data-ops lock is BOUNDED (a job armed and idle, or stuck, frees the lock at the deadline and raises restore.stuck);
 // (2) boot recovery takes the same exclusive lock before it prepares a swapped job, and releases it after. Real flock contenders (python, as murage-backup does).
+// The flock itself exists only in a Cloud home, which is Linux. Where there is no flock (Windows, macOS) the same cases run with separate processes
+// contending for an exclusively created file, so the restore job's own hold, wait and release order is still checked there.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -19,14 +21,30 @@ beforeEach(() => { root = mkdtempSync(join(tmpdir(), "murage-j4d-")); lock = joi
 afterEach(() => { for (const c of children.splice(0)) { try { c.kill("SIGKILL"); } catch { /* gone */ } } rmSync(root, { recursive: true, force: true }); });
 const exited = (c: ChildProcess) => new Promise<void>((resolve) => { if (c.exitCode !== null || c.signalCode !== null) resolve(); else c.once("exit", () => resolve()); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+/** Node reports no owner-only mode on Windows: there the record takes the owner-only access of the data folder it is in. */
+const OWNER_ONLY = process.platform === "win32" ? 0o666 : 0o600;
+const flock = process.platform === "linux" || existsSync("/usr/bin/flock"); // never the stand-in on Linux
+const held = () => `${lock}.held`;
+const pause = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+const nodeChild = (code: string, args: string[], stdout: "inherit" | "pipe") => { const c = spawn(process.execPath, ["-e", `const fs=require("node:fs"),[file,marker]=process.argv.slice(1);const take=()=>{try{fs.closeSync(fs.openSync(file,"wx"));return true;}catch{return false;}};${code}`, ...args], { stdio: ["ignore", stdout, "inherit"], windowsHide: true }); children.push(c); return c; };
+/** Another process that holds the lock until it is let go. */
+function holder(): ChildProcess {
+  if (!flock) return nodeChild(`if(!take())process.exit(1);console.log("held");setTimeout(()=>{},60000);`, [held()], "pipe");
+  const c = spawn("/bin/sh", ["-c", `exec 9>>"${lock}"; /usr/bin/flock -x 9; echo held; exec sleep 60`], { stdio: ["ignore", "pipe", "ignore"] });
+  children.push(c); return c;
+}
+/** The kernel drops a dead process's flock; the stand-in file has to be removed. */
+const letGo = (c: ChildProcess) => { c.kill("SIGKILL"); if (!flock) rmSync(held()); };
 function nightly(marker: string): ChildProcess {
+  if (!flock) return nodeChild(`const run=()=>{if(!take())return setTimeout(run,10);fs.writeFileSync(marker,"ran");fs.unlinkSync(file);};run();`, [held(), marker], "inherit");
   const code = `import fcntl,sys;h=open(sys.argv[1],"a");fcntl.flock(h.fileno(),fcntl.LOCK_EX);open(sys.argv[2],"w").write("ran")`;
   const c = spawn("python3", ["-c", code, lock, marker], { stdio: ["ignore", "inherit", "inherit"] });
   children.push(c); return c;
 }
 /** exit 0 = a contender got the exclusive lock at once; 1 = it would have had to wait. */
-const contenderGets = () => spawnSync("python3", ["-c", `import fcntl,sys;h=open(sys.argv[1],"a")\ntry:\n  fcntl.flock(h.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept OSError:\n  sys.exit(1)`, lock]).status === 0;
-const lockHook = () => { let hold: lockLib.DataOpsHold | null = null; return { acquire: () => { hold ??= lockLib.holdCloudDataOpsLock(lock); return hold !== null; }, release: () => { hold?.release(); hold = null; } }; };
+const contenderGets = () => !flock ? spawnSync(process.execPath, ["-e", `const fs=require("node:fs");try{fs.closeSync(fs.openSync(process.argv[1],"wx"));fs.unlinkSync(process.argv[1]);}catch{process.exit(1);}`, held()], { windowsHide: true }).status === 0 : spawnSync("python3", ["-c", `import fcntl,sys;h=open(sys.argv[1],"a")\ntry:\n  fcntl.flock(h.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)\nexcept OSError:\n  sys.exit(1)`, lock]).status === 0;
+const takeStandIn = (): lockLib.DataOpsHold | null => { try { closeSync(openSync(held(), "wx")); } catch { return null; } return { release: () => rmSync(held()) }; };
+const lockHook = () => { let hold: lockLib.DataOpsHold | null = null; return { acquire: () => { hold ??= flock ? lockLib.holdCloudDataOpsLock(lock) : takeStandIn(); return hold !== null; }, release: () => { hold?.release(); hold = null; } }; };
 const fx = () => {
   let marks = { swapped: null as string | null, prepared: null as string | null, blind: null as string | null };
   const calls: string[] = [];
@@ -141,19 +159,17 @@ describe("J4d boot recovery holds the lock", () => {
   });
   it("lock held by a backup at boot: recovery retries, then prepares once the backup lets go; no prepare ran while it was held", async () => {
     const f = swappedJob();
-    const holder = spawn("/bin/sh", ["-c", `exec 9>>"${lock}"; /usr/bin/flock -x 9; echo held; exec sleep 60`], { stdio: ["ignore", "pipe", "ignore"] });
-    children.push(holder); await new Promise<void>(r => holder.stdout!.once("data", () => r()));
+    const other = holder(); await new Promise<void>(r => other.stdout!.once("data", () => r()));
     let tries = 0;
-    const s = make({ dataOpsLock: lockHook(), effects: f.effects, recoverLockWaitMs: 20_000, sleepSync: () => { if (++tries === 3) { holder.kill("SIGKILL"); spawnSync("sleep", ["0.3"]); } } });
+    const s = make({ dataOpsLock: lockHook(), effects: f.effects, recoverLockWaitMs: 20_000, sleepSync: () => { if (++tries === 3) { letGo(other); pause(300); } } });
     expect(s.recover()).toEqual({ action: "prepared" });
     expect(tries).toBeGreaterThanOrEqual(3);
     expect(f.calls.filter(c => c === "prepare").length).toBe(1);
   });
   it("lock held for the whole wait: stuck, nothing prepared, the job stays swapped", async () => {
     const f = swappedJob();
-    const holder = spawn("/bin/sh", ["-c", `exec 9>>"${lock}"; /usr/bin/flock -x 9; echo held; exec sleep 60`], { stdio: ["ignore", "pipe", "ignore"] });
-    children.push(holder); await new Promise<void>(r => holder.stdout!.once("data", () => r()));
-    const s = make({ dataOpsLock: lockHook(), effects: f.effects, recoverLockWaitMs: 400, sleepSync: ms => { spawnSync("sleep", [String(ms / 1000)]); } });
+    const other = holder(); await new Promise<void>(r => other.stdout!.once("data", () => r()));
+    const s = make({ dataOpsLock: lockHook(), effects: f.effects, recoverLockWaitMs: 400, sleepSync: ms => { pause(ms); } });
     expect(s.recover()).toEqual({ action: "stuck" });
     expect(f.calls).not.toContain("prepare");
     expect(s.windowOpen()).toBe(true);
@@ -224,7 +240,7 @@ describe("J4d3 the boot wait record and the owner line", () => {
   it("R1-212 a completed boot wait records v2 and publishes the full row", async () => {
     const { r, clockBox } = await bootThatWaited(12);
     expect(r).toEqual({ action: "prepared" });
-    expect(statSync(waitFile()).mode & 0o777).toBe(0o600);
+    expect(statSync(waitFile()).mode & 0o777).toBe(OWNER_ONLY);
     expect(readdirSync(root).filter(n => n.includes("tmp") || n.endsWith(".tmp"))).toEqual([]);
     const after = reboot(clockBox); // a new process: nothing in memory
     const w = JSON.parse(readFileSync(waitFile(), "utf8"));
@@ -330,8 +346,9 @@ describe("J4d3 the boot wait record and the owner line", () => {
       expect({ label, status: r.status, out: r.stdout }).toEqual({ label, status: 0, out: "null" });
       const s = make({now:()=>clockBox.t}); const t=performance.now(); expect(s.bootWait()).toBeNull(); expect(s.homeLine()).toBeNull(); expect(performance.now()-t).toBeLessThan(50);
     };
-    rmSync(waitFile()); writeFileSync(join(root, "real.json"), good); symlinkSync(join(root, "real.json"), waitFile()); check("symlink");
-    rmSync(waitFile()); expect(spawnSync("mkfifo", [waitFile()]).status).toBe(0); check("fifo");
+    rmSync(waitFile()); writeFileSync(join(root, "real.json"), good); // Windows: a junction is the link an ordinary user can make there; a FIFO cannot exist in a Windows folder.
+    if (process.platform === "win32") { mkdirSync(join(root, "real")); symlinkSync(join(root, "real"), waitFile(), "junction"); check("junction"); }
+    else { symlinkSync(join(root, "real.json"), waitFile()); check("symlink"); rmSync(waitFile()); expect(spawnSync("mkfifo", [waitFile()]).status).toBe(0); check("fifo"); }
     rmSync(waitFile()); writeFileSync(waitFile(), good.trimEnd() + " ".repeat(64 * 1024) + "\n"); check("oversized");
     rmSync(waitFile()); mkdirSync(waitFile()); check("directory");
     rmSync(waitFile(), { recursive: true }); writeFileSync(waitFile(), good);
@@ -390,7 +407,7 @@ describe("J4d3 the boot wait record and the owner line", () => {
     await s.opsSettled();
     expect(seen.length).toBe(1);
     expect(seen[0].to).toBe(waitFile()); expect(seen[0].from).not.toBe(waitFile()); expect(seen[0].from.startsWith(waitFile())).toBe(true); expect(seen[0].from.endsWith(".tmp")).toBe(true);
-    expect(JSON.parse(seen[0].tmpText)).toMatchObject({ version: 2, outcome: "freed" }); expect(seen[0].tmpMode).toBe(0o600); expect(seen[0].targetThere).toBe(false);
+    expect(JSON.parse(seen[0].tmpText)).toMatchObject({ version: 2, outcome: "freed" }); expect(seen[0].tmpMode).toBe(OWNER_ONLY); expect(seen[0].targetThere).toBe(false);
     // crash cut: the rename never happens
     writeFileSync(waitFile(), "OLD");
     await expect(writeRecordAtomic(waitFile(), "NEW", { rename: async () => { throw new Error("cut"); } })).rejects.toThrow("cut");

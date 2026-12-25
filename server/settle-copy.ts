@@ -184,7 +184,8 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
     db.exec("PRAGMA temp_store=MEMORY");
     expectPragma(db, "PRAGMA temp_store", 2);
     expectPragma(db, "PRAGMA secure_delete=ON", 1);
-    if (options.check) expectPragma(db, "PRAGMA quick_check", "ok");
+    // a retired index that is still being emptied fails the check although it leaves the copy anyway: it goes first, the check reads the rest
+    if (options.check) { dropRetiredSearchTables(db); expectPragma(db, "PRAGMA quick_check", "ok"); }
     settleCopyIo.step("opened", partial);
     options.beforeAny?.(db);
     dropRetiredSearchTables(db);
