@@ -45,10 +45,14 @@ export function healthWithChecks(engines: HealthStatus, checks: HealthIssueLevel
 
 /** Failed or missed routine runs the owner has not opened (the Routines page's red count, unseenRoutineProblems)
  * raise an all-clear to "watch": the dot is never green beside a red routines count (1.0.20 owner walk: Routines
- * read 178 failures while the Health dot was green). Never "act": red needs a Needs you row, and these have none. */
-export function healthWithRoutines(status: HealthStatus, runs: readonly { status: string; seenAt?: number | null }[]): HealthStatus {
+ * read 178 failures while the Health dot was green). Never "act": red needs a Needs you row, and these have none.
+ * The line names what made it yellow: the routine, or how many runs. */
+export function healthWithRoutines(status: HealthStatus, runs: readonly { status: string; seenAt?: number | null; routineName?: string }[]): HealthStatus {
   if (status.level === "act" || status.level === "watch") return status;
-  return runs?.some(isUnseenRoutineProblem) ? { level: "watch", line: t("ux.l2b.health.lineWatch") } : status;
+  const problems = runs?.filter(isUnseenRoutineProblem) ?? [];
+  if (problems.length === 0) return status;
+  const name = problems[0]!.routineName?.trim();
+  return { level: "watch", line: problems.length > 1 ? t("ux.l2a.health.lookRoutines", { n: problems.length }) : name ? t("ux.l2a.health.lookRoutine", { name }) : t("ux.l2b.health.lineWatch") };
 }
 
 /** `checks`: the level from the owner's Inbox read (NeedsSummary.healthLevel); absent on a read that did not prove the owner. */
