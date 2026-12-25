@@ -1,6 +1,6 @@
 import { prepareSourceNative } from "./native-preflight.mjs";
 import { prepareLongThread } from "./long-thread.mjs";
-import { probeEngine, engineTurn } from "./real-engine.mjs";
+import { mustSteer, probeEngine, engineTurn } from "./real-engine.mjs";
 import { firstSendRecorder, allEldWindows } from "./smooth-config.mjs";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -1291,16 +1291,18 @@ await scenario("realEngine", async () => {
     console.error(`REAL-ENGINE: NOT RUN (${engine}: instance ${instances[engine]?.state ?? "absent"})`);
     return { engine, status: "NOT-RUN" };
   }
+  const state = (bot, sendId) => call("GET", `/api/bots/${bot.id}/turn-state?${new URLSearchParams({ threadId: bot.threadId, sendId })}`);
   const proof = await probeEngine({
+    mustSteer: mustSteer(engine), state,
     makeBot: () => makeBotOn(`Nightly ${engine}`, engine),
     setLevel: (bot, level) => setLevel(bot.id, level),
     turn: (bot, text) => engineTurn({ bot, text,
       send: (bot, text, sendId) => call("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId, sendId }),
-      state: (bot, sendId) => call("GET", `/api/bots/${bot.id}/turn-state?${new URLSearchParams({ threadId: bot.threadId, sendId })}`),
+      state,
     }),
     openCards: bot => openCardsOf(bot.threadId, { publicExecution: true }),
     respond: (bot, answer) => call("POST", `/api/bots/${bot.id}/respond`, answer),
-    send: (bot, text) => call("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId, sendId: randomBytes(16).toString("hex") }),
+    send: (bot, text, sendId) => call("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId, sendId }),
     busy: async bot => (await getBot(bot.id)).busy,
     stop: bot => settleBot(bot.id, bot.threadId),
     messages: bot => threadMessages(bot.threadId),

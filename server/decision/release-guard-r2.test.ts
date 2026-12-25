@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Payloads are inert; only links in the isolated scratch directory change.
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -13,6 +13,8 @@ import { installReleaseContextReader, inspectReleaseWipes, releaseGuard, type Re
 import type { ApprovalRef } from './types.ts';
 import { guardEngineRelease } from './provider-release.ts';
 import { fixture, d, baseCard } from './fixture.ts';
+// On a Mac /etc is itself a link, and a delete through a link to a link never empties the folder. One link to the real folder does, on every system.
+const ETC = process.platform === 'win32' ? '/etc' : realpathSync('/etc');
 let dispose = () => {};
 const roots: string[] = [];
 afterEach(async () => { dispose(); vi.restoreAllMocks(); for (const root of roots.splice(0)) await removeTempDir(root); });
@@ -28,11 +30,11 @@ it.each([
   const context={home:'/tmp',env:{HOME:'/etc'},cwd:'/tmp'};
   const r=request(tool,{code},context.cwd);
   expect(wipe.wipeBreaker(code,{...context,lang})?.rule).toBe('delete-system-folder');
-  expect(fingerprintReader.wipeFingerprint(r.exactOperation,'delete-system-folder',context).resolvedTargets).toEqual(['/etc']);
+  expect(fingerprintReader.wipeFingerprint(r.exactOperation,'delete-system-folder',context).resolvedTargets).toEqual([ETC]);
 });
 it.each(['delete_file', 'Bash', 'python'] as const)('H1 %s approval cannot follow the same-class /etc to /usr retarget', tool => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-')); roots.push(cwd);
-  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync('/etc', link);
+  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync(ETC, link);
   const input = tool === 'delete_file' ? { path: 'out/notes/' } : tool === 'Bash'
     ? { command: 'rm -rf out/notes/' } : { code: "import shutil; shutil.rmtree('out/notes/')" };
   const r = request(tool, input, cwd), ref = {} as ApprovalRef;
@@ -43,12 +45,23 @@ it.each(['delete_file', 'Bash', 'python'] as const)('H1 %s approval cannot follo
   // MAIN RULING WIPE-GATE-BAR / WIPE-V3 S6: native literal Python root deletion uses the same release guard.
   const scoped=true;
   expect(initial.wipes).toHaveLength(scoped?1:0);
-  if(scoped){expect(initial.wipes[0].hit.rule).toBe('delete-system-folder');expect(initial.wipes[0].resolvedTargets).toEqual(['/etc']);}
+  if(scoped){expect(initial.wipes[0].hit.rule).toBe('delete-system-folder');expect(initial.wipes[0].resolvedTargets).toEqual([ETC]);}
   expect(releaseGuard(r).kind).toBe(scoped?'hold':'release');
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('release');
   unlinkSync(link); symlinkSync('/usr', link);
   if(scoped){expect(inspectReleaseWipes(r.exactOperation)[0].hit.rule).toBe('delete-system-folder');expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual(['/usr']);}
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe(scoped?'hold':'release');
+});
+// The rows above use one link on every system. A link to a link: Linux follows both and the delete empties the system folder; a Mac follows
+// only the first, so nothing there is emptied and nothing asks.
+it.skipIf(process.platform === 'win32').each(['delete_file', 'Bash', 'python'] as const)('H1 %s through a link to a link is judged by what the system would empty', tool => {
+  const cwd = mkdtempSync(join(tmpdir(), 'release-r2-chain-')); roots.push(cwd);
+  const hop = join(cwd, 'hop'); symlinkSync(ETC, hop); symlinkSync(hop, join(cwd, 'notes'));
+  const r = request(tool, tool === 'delete_file' ? { path: 'notes/' } : tool === 'Bash' ? { command: 'rm -rf notes/' } : { code: "import shutil; shutil.rmtree('notes/')" }, cwd);
+  const found = () => inspectReleaseWipes(r.exactOperation).map(w => [w.hit.rule, w.resolvedTargets]);
+  expect(found()).toEqual(process.platform === 'darwin' ? [] : [['delete-system-folder', [ETC]]]);
+  unlinkSync(hop); symlinkSync('/usr', hop);
+  expect(found()).toEqual(process.platform === 'darwin' ? [] : [['delete-system-folder', ['/usr']]]);
 });
 const code = '('.repeat(201) + '0' + ')'.repeat(201);
 it('H2 the exact non-wipe Python cut releases after logging its diagnostic exception', () => {
@@ -83,7 +96,7 @@ it('H2 a wipe scan exception fails closed before protected diagnostics', () => {
 
 it.each(['delete_file', 'Bash'] as const)('H1 product %s delivery recards /etc to /usr before consuming approval', async tool => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-product-')); roots.push(cwd);
-  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync('/etc', link);
+  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync(ETC, link);
   const input = tool === 'delete_file' ? { path: 'out/notes/', cwd } : { command: 'rm -rf out/notes/', cwd };
   const f = fixture();
   try {
@@ -114,9 +127,9 @@ it.each(['delete_file', 'Bash'] as const)('H1 unchanged %s product wipe approval
 });
 it('H1 a shell wipe binds every resolved target in its canonical set', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-set-')); roots.push(cwd);
-  symlinkSync('/etc', join(cwd, 'a')); symlinkSync('/usr', join(cwd, 'b'));
+  symlinkSync(ETC, join(cwd, 'a')); symlinkSync('/usr', join(cwd, 'b'));
   const r = request('Bash', { command: 'rm -rf b/ a/ a/' }, cwd);
-  expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual(['/etc', '/usr']);
+  expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual([ETC, '/usr']);
 });
 it('H2 a failing wipe scan produces a product card and no allow reply', async () => {
   vi.spyOn(wipe, 'wipeBreaker').mockImplementation(() => { throw Error('wipe scan failed'); });
@@ -145,7 +158,7 @@ it('H2 protected-only targets never change coverage of an approved wipe', () => 
 
 it('H1 the native writer rechecks resolved targets after the approval delivery check', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-writer-')); roots.push(cwd);
-  const link = join(cwd, 'notes'); symlinkSync('/etc', link);
+  const link = join(cwd, 'notes'); symlinkSync(ETC, link);
   const input = { path: 'notes/', cwd }, f = fixture(); let released: boolean | undefined;
   try {
     const h = f.open('writer-retarget', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } });

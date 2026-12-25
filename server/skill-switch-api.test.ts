@@ -44,7 +44,7 @@ async function pairedSkillTranscript(bot: any, cardId: string) {
   return JSON.stringify(read.body);
 }
 async function startSkillFixture(){
-  fixture = await launchVerificationServer(process.env, undefined, { env: { MURAGE_COMPANION_TOKEN: companionToken }, instrumentationSource: `
+  fixture = await launchVerificationServer(process.env, undefined, { dumpLog: true, env: { MURAGE_COMPANION_TOKEN: companionToken }, instrumentationSource: `
     process.env.FAKE_CLAUDE_MODE='hang';
     process.env.MURAGE_SWITCH_COUNTS_FIXTURE='1';
     const fs=await import('node:fs'); const {registerHooks}=await import('node:module');
@@ -632,16 +632,27 @@ it('B03 real HTTP stale scans refuse instead of entering the unbudgeted scanner'
   expect(scans).toBe(0);expect(manifest(bot)).toBe(before);expect(response.status).toBe(409);expect(await switchCards(bot)).toHaveLength(0);
 });
 it('B04 real HTTP upgrade selects indexed candidates and releases proofs without population scans',async()=>{
-  const pending:any[]=[];
-  for(let i=0;i<40;i++){
-    const bot=await makeBot(),auth=await heldTurn(bot);await proposed(bot,auth,'turn_off');pending.push(bot);
-    const dump=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));if(i===39)break;
-    writeFileSync(join(fixture.fixtureFinishGateDir,String(dump.pid)),'finish-and-exit');
-    await expect.poll(()=>{try{process.kill(dump.pid,0);return false;}catch{return true;}},{timeout:20_000}).toBe(true);
-    await expect.poll(()=>countEvents().some(row=>row.kind==='retirement'&&row.botId===bot.id),{timeout:20_000}).toBe(true);
+  // Four turns start side by side, each read from its own line of the dump log: on Windows one engine start alone
+  // takes about 3 s. Still 40 bots, each with its own turn, card, exit and retirement; the last turn stays held.
+  const pending:any[]=[],pids:number[]=[];
+  const dumpOf=async(bot:any)=>{let dump:any;await expect.poll(()=>{try{
+    const line=readFileSync(fixture.fixtureDumpLogPath,'utf8').split('\n').find(row=>row.includes(bot.id)&&row.includes(bot.threadId));if(!line)return false;
+    const row=withTurnSecrets(JSON.parse(line)),env=row.mcpConfig?.mcpServers?.agents?.env;if(env?.MURAGE_BOT_ID!==bot.id||env?.MURAGE_THREAD_ID!==bot.threadId)return false;
+    dump=row;return true;}catch{return false;}},{timeout:30_000}).toBe(true);return dump;};
+  while(pending.length<40){
+    const group:any[]=[];for(let i=0;i<4;i++)group.push(await makeBot());
+    for(const sent of await Promise.all(group.map(bot=>api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:'Turn off your sample skill.'}))))expect(sent.status).toBe(202);
+    for(const bot of group){const dump=await dumpOf(bot);await proposed(bot,{authorization:`Bearer ${dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN}`},'turn_off');pending.push(bot);pids.push(dump.pid);}
+    const ending=group.filter(bot=>bot!==pending[39]);
+    for(const bot of ending)writeFileSync(join(fixture.fixtureFinishGateDir,String(pids[pending.indexOf(bot)])),'finish-and-exit');
+    for(const bot of ending){
+      await expect.poll(()=>{try{process.kill(pids[pending.indexOf(bot)]!,0);return false;}catch{return true;}},{timeout:20_000}).toBe(true);
+      await expect.poll(()=>countEvents().some(row=>row.kind==='retirement'&&row.botId===bot.id),{timeout:20_000}).toBe(true);
+    }
   }
+  expect(new Set(pids).size).toBe(40);
   const bot=pending[0],offset=countEvents().length;
-  const last=JSON.parse(readFileSync(fixture.fixtureDumpPath,'utf8'));writeFileSync(join(fixture.fixtureFinishGateDir,String(last.pid)),'finish-and-exit');
+  writeFileSync(join(fixture.fixtureFinishGateDir,String(pids[39])),'finish-and-exit');
   await expect.poll(()=>countEvents().slice(offset).some(row=>row.kind==='retirement'&&row.botId===pending[39].id),{timeout:20_000}).toBe(true);
   expect((await raiseLevel(api,bot.id,{noLimits:true,acknowledgeNoLimits:true})).status).toBe(200);
   await expect.poll(()=>countEvents().slice(offset).filter(row=>row.kind==='selection').length,{timeout:20_000}).toBeGreaterThan(0);
