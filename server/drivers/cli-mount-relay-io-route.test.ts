@@ -16,7 +16,7 @@ import { build } from "esbuild";
 import { windowsHideBundlePlugin } from "../../scripts/windows-hide-bundle-plugin.mjs";
 import { windowsHideImport } from "../../shared/win-hide-child-process.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -62,6 +62,10 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => { if (packaged) removeTempDirSync(packaged); });
 
+// An installed app finds its native byte counter beside its own program (sentinel/io-meter.ts); a bundle in a temp folder has none,
+// and off Linux nothing else counts, so the packaged route is given this checkout's, where one is built.
+const NATIVE = fileURLToPath(new URL(`../../dist-native/engine-exclusion/${process.platform}-${process.arch}`, import.meta.url));
+const RESOURCES: Record<string, string> = process.platform !== "linux" && existsSync(join(NATIVE, "engine-exclusion.node")) ? { MURAGE_RESOURCES_PATH: NATIVE } : {};
 type Route = "win32" | "win32-packaged" | "darwin";
 function launchPackaged(dir: string, mode: string): ChildProcess {
   // The packaged server's meter gives the launcher a fresh generation and the bundled io preload, then observes it.
@@ -69,7 +73,7 @@ function launchPackaged(dir: string, mode: string): ChildProcess {
   const child = spawn(process.execPath, [`--import=${pathToFileURL(join(packaged, "testing/relay-io-register.fixture.js")).href}`,
     `--import=${pathToFileURL(join(packaged, "io-child-bootstrap.js")).href}`, join(packaged, "job-launcher.js"),
     "--", process.execPath, join(packaged, "testing/relay-io-proxy.fixture.js"), dir, mode], {
-    cwd: dir, env: { ...launcherEnvironment(process.env), PATH: process.env.PATH ?? "", NODE_ENV: "test", MURAGE_IO_CHILD: "1", MURAGE_IO_GENERATION: generation },
+    cwd: dir, env: { ...launcherEnvironment(process.env), PATH: process.env.PATH ?? "", NODE_ENV: "test", MURAGE_IO_CHILD: "1", MURAGE_IO_GENERATION: generation, ...RESOURCES },
     stdio: ["pipe", "pipe", "pipe", "pipe", "ipc"],
   });
   observeChildIo(child, generation);
@@ -85,7 +89,7 @@ function launch(route: Route, dir: string, mode: string): ChildProcess {
     });
   if (route !== "darwin") {
     (child.stdio[3] as NodeJS.ReadableStream).resume();
-    child.stdin!.write(launcherFrame({ PATH: process.env.PATH ?? "", MURAGE_RELEASE_INSTANCE: "fixture" }, dir, true));
+    child.stdin!.write(launcherFrame({ PATH: process.env.PATH ?? "", MURAGE_RELEASE_INSTANCE: "fixture", ...(route === "win32-packaged" ? RESOURCES : {}) }, dir, true));
   }
   cleanups.push(() => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
   return child;

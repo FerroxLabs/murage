@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -720,6 +720,36 @@ it("revokes owner work before rejecting a contact-classified delivery", async ()
   w.results.delete(`run:${OWNER}:OWNER-PENDING`); await f.service.tick();
   expect(f.sendText).not.toHaveBeenCalled();
 });
+
+it.each(["stop", "unlink"] as const)("%s waits until the receipts of a chat it had just refused are really closed, so Windows can delete them", async action => {
+  const w = world(); w.settings.mode = "contacts"; w.settings.allowFrom = [OWNER];
+  const f = build(w, { realWipe: true }); await f.connect(); await f.toSelf("OWNER-FIRST");
+  const folder = join(w.dir, "channels", "whatsapp", connectionId(w)), log = join(folder, "delivery-ledger.db-wal");
+  await f.deliver({ messageId: "CONTACT-NEXT", chatJid: OWNER, fromMe: false });
+  expect(f.service.status().error).toBe("audience-mismatch"); expect(existsSync(log)).toBe(true); // refused, its file still open
+  await f.service[action]();
+  expect(existsSync(log)).toBe(false); // SQLite removes this file at the last close
+  expect(existsSync(folder)).toBe(action === "stop");
+  if (action === "unlink") expect(f.service.status()).toMatchObject({ state: "idle", error: null });
+});
+
+it.each(["stop", "unlink"] as const)("%s ends when the receipts file was damaged while open, so the closing worker can never start", async action => {
+  const w = world(), f = build(w, { realWipe: true }); await f.connect(); await f.toSelf("OWNER-FIRST");
+  const folder = join(w.dir, "channels", "whatsapp", connectionId(w)), db = join(folder, "delivery-ledger.db"), log = `${db}-wal`;
+  await vi.waitFor(() => expect(statSync(log).size).toBe(0), 5000); // folded: the only copy of page 1 is in the file
+  const whole = readFileSync(db); writeFileSync(db, Buffer.alloc(whole.length, 0x58), { flag: "r+" });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const acting = f.service[action]().then(() => "ended", error => `ended: ${error.message}`);
+  try {
+    expect(await Promise.race([acting, new Promise(resolve => { timer = setTimeout(resolve, 10_000, "still waiting"); })])).toBe(action === "stop" ? "ended"
+      : "ended: WhatsApp shutdown or saved revocation needs recovery."); // the damaged receipt could not be revoked, and Unlink says so
+    expect(existsSync(log)).toBe(false); // really closed, so Windows can delete it
+    if (action === "unlink") {
+      await f.service.unlink(); // pressed again, it finishes
+      expect(existsSync(folder)).toBe(false); expect(f.service.status()).toMatchObject({ state: "idle", error: null });
+    }
+  } finally { clearTimeout(timer); if (existsSync(db)) writeFileSync(db, whole, { flag: "r+" }); await acting; }
+}, 20_000);
 
 it("retains a LID principal when its PN becomes available after restart", async () => {
   const w = world(), lid = "222@lid"; w.settings.mode = "contacts"; w.settings.allowFrom = [lid];
