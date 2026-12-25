@@ -579,3 +579,109 @@ describe("W17: pagination is read to the end or fails closed", () => {
     await expect(readHealthIssuesAt("open", undefined, (async (path: string) => paged(HEALTH_ISSUE_PAGES + 1, (n) => [issue(n, NOTE_KEY)])(path)) as never)).rejects.toThrow("incomplete");
   });
 });
+
+// ---- 1.0.27: checks that are switched off, or not set up yet, are not a failure (owner's Mac, 1.0.26) ------------------
+describe("checks switched off on purpose raise no alarm; a real failure does, with a Try again that reads again", () => {
+  const route = (located: Record<string, unknown>, retired: boolean) => (path: string) => {
+    const [name, query = ""] = path.split("?");
+    const out = handleSentinelRead("GET", name!, new URLSearchParams(query), { owner: true, ...(retired ? { backgroundChecksRetired: true } : {}), locate: () => located as never })!;
+    if (out.status >= 400) throw fail(out.status);
+    return out.body;
+  };
+  const use = (located: Record<string, unknown>, retired: boolean) => { srv.summary = route(located, retired); srv.issues = route(located, retired); };
+  const backup = (status: () => Promise<unknown>) => vi.stubGlobal("muragebox", { backupSchedule: { status } });
+
+  it("packaged Mac, checks retired, descriptor set aside: no alert, and the page says what is and is not checked", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    const hour = 3_600_000;
+    fx.state = { ...fx.state, routinesLoaded: true };
+    backup(async () => ({ supported: true, enabled: true, phase: "idle", schedule: { time: "03:00" }, lastVerified: { verifiedAt: Date.now() - 5 * hour } }));
+    await mount();
+    expect(shot().alert).toBeNull();
+    expect(button("Try again")).toBeUndefined();
+    expect(shot().head).toBe("Background health checks have been retired.");
+    expect(button("Recently closed"), "there is no history to open").toBeUndefined();
+    expect(box.querySelector('[data-checked="routines"]')?.textContent).toBe("RoutinesNo new problems");
+    expect(box.querySelector('[data-checked="backups"]')?.textContent).toBe("BackupsOn, last checked backup 5 h ago");
+    expect(box.querySelector('[data-checked="off"]')?.textContent).toBe("Not checked on this computer: writing files, engine activity and memory learning.");
+  });
+  it.each(["descriptor-missing", "output-root"])("Windows, Linux or Cloud before the checker is set up (%s): its sentence, no alert", async (reason) => {
+    use({ ok: false, reason }, false);
+    await mount();
+    expect(shot().alert).toBeNull();
+    expect(shot().head).toBe(HEALTH_COPY.notSetUp);
+    expect(box.querySelector('[data-checked="off"]')).toBeNull();
+  });
+  it("packaged Mac with health files that cannot be read: the alert shows and Try again reads again", async () => {
+    use({ ok: false, reason: "foreign" }, true);
+    await mount();
+    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
+    const reads = count(SUM);
+    srv.summary = () => summaryOf(1); srv.issues = () => pageOf(1);
+    await click("Try again");
+    expect(count(SUM)).toBe(reads + 1);
+    expect(shot().alert).toBeNull();
+    expect(button("Try again")).toBeUndefined();
+  });
+  it("checks retired but the issues read broke for another reason: still an alert", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    srv.issues = () => { throw fail(500); };
+    await mount();
+    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
+  });
+  it("backups: off and unreadable are said as such", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    backup(async () => ({ supported: true, enabled: false, phase: "idle", schedule: {}, lastVerified: null }));
+    await mount();
+    expect(box.querySelector('[data-checked="backups"]')?.textContent).toBe("BackupsOff");
+    await unmount();
+    backup(async () => { throw new Error("no"); });
+    await mount();
+    expect(box.querySelector('[data-checked="backups"]')?.textContent).toBe("BackupsCould not be checked");
+  });
+  it.each([
+    ["stopped and paused until cleared", { phase: "needs-review" }, "BackupsNeeds a look: open Backups in Settings"],
+    ["waiting for space", { phase: "waiting" }, "BackupsNeeds a look: open Backups in Settings"],
+    ["last one refused", { error: "BACKUP_DESTINATION_UNAVAILABLE" }, "BackupsNeeds a look: open Backups in Settings"],
+    ["tool broken", { supported: false, unavailable: "tool" }, "BackupsNeeds a look: open Backups in Settings"],
+    ["tool still being checked", { supported: false, checking: true }, "BackupsChecking."],
+    ["running now", { phase: "capturing", pending: true }, "BackupsOn, last checked backup 5 h ago"],
+    ["none taken yet", { lastVerified: null }, "BackupsOn, waiting for the first one"],
+    ["three days old", { lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsLast checked backup 3 d ago"],
+    ["not for this app", { supported: false }, undefined],
+  ])("backups, %s: never read as fine", async (_name, over, said) => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 5 * 3_600_000 }, ...over }));
+    await mount();
+    expect(box.querySelector('[data-checked="backups"]')?.textContent).toBe(said);
+  });
+  it("routines that have not loaded yet are not called fine", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    fx.state = { ...fx.state, routinesLoaded: false };
+    await mount();
+    expect(box.querySelector('[data-checked="routines"]')).toBeNull();
+  });
+  it("Recently closed that cannot be read has its own Try again", async () => {
+    srv.summary = () => summaryOf(1);
+    srv.issues = (path) => { if (path.includes("resolved")) throw fail(500); return pageOf(1); };
+    await mount();
+    await click("Recently closed");
+    expect(button("Try again")).toBeDefined();
+    srv.issues = () => pageOf(1);
+    await click("Try again");
+    expect(box.textContent).toContain("Nothing has closed recently.");
+    expect(button("Try again")).toBeUndefined();
+  });
+  it("Worth a look names the routine run that made it yellow", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    fx.state = { ...fx.state, routinesLoaded: true };
+    const run = (id: string, status = "failed") => ({ id, status, routineName: `Routine ${id}`, seenAt: null, scheduledFor: 1 });
+    fx.state = { ...fx.state, routineRuns: [run("one")] };
+    await mount();
+    expect(shot().dot).toBe("watch");
+    expect(shot().head).toBe("Worth a look: Routine one did not finish.");
+    expect(box.querySelector('[data-checked="routines"]')?.textContent).toBe("Routines1 did not finish");
+    await setState({ routineRuns: [run("one"), run("two", "missed"), run("three", "completed")] });
+    expect(shot().head).toBe("Worth a look: 2 routine runs did not finish.");
+  });
+});

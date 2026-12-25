@@ -25,7 +25,9 @@
 //   leadLine({ ran, look, decide, next })  the lead line's parts, zero parts dropped
 //   routinesRanToday(runs, now)            completed runs today (the lead line's `ran`)
 //   doneToday(runs, botNames, now)         Done today rows: title = routine name, failed and missed first
+import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
+import { plainText } from "@/lib/plain-text";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { FLUX_NOT_READY_COPY } from "../../shared/provider-error";
 import type { Connectivity } from "@/lib/connectivity";
@@ -56,7 +58,8 @@ export interface TodayRow {
   routineId?: string;
   line: string;
   meta: string;
-  tone: "ok" | "bad" | "next";
+  /** "ran": it finished, and its record does not say whether the work was done */
+  tone: "ok" | "bad" | "next" | "ran";
 }
 
 export interface TodayInput {
@@ -110,10 +113,11 @@ export interface DoneRow {
   /** failed or missed: `run.error` (first line), else `ux.l2a.today.look.failedGeneric`; completed: the output's
    *  first line, or null when it left none */
   line: TodayText | null;
-  status: "completed" | "failed" | "missed";
-  tone: "ok" | "bad";
+  status: "completed" | "failed" | "missed" | "cancelled";
+  /** runTone: "ok" only when the record proves it */
+  tone: "ok" | "bad" | "ran" | "stopped";
   botName: string;
-  /** `finishedAt ?? scheduledFor`, epoch ms, and the same as HH:MM */
+  /** `finishedAt ?? scheduledFor`, epoch ms, and the same as a time of day (formatClock) */
   at: number;
   time: string;
 }
@@ -238,9 +242,17 @@ function sameDay(a: number, now: Date): boolean {
   return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
 }
 
-function clock(at: number): string {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const clock = (at: number): string => formatClock(at);
+
+/** What a settled run's record really knows. "completed" only means its last turn ended by itself: the bot may have said
+ *  it could not do the work, and its words are never read for that. Two records do prove it: a room goal's own outcome
+ *  (one only posted to the project chat keeps its `attention` and proves nothing) and a watch's finished check. */
+export function runTone(run: Pick<RoutineRun, "status" | "goalStatus" | "attention" | "watch">): DoneRow["tone"] {
+  if (run.status === "failed" || run.status === "missed") return "bad";
+  if (run.status === "cancelled") return "stopped";
+  if (run.goalStatus === "completed" && !run.attention) return "ok";
+  const check = run.watch?.outcome;
+  return check === "baseline" || check === "unchanged" || check === "changed" ? "ok" : "ran";
 }
 
 function took(run: RoutineRun): string {
@@ -261,7 +273,7 @@ export function routinesToday(routines: readonly Routine[], runs: readonly Routi
       const parts = [name(run.botId), ok ? t("ux.l2a.routines.ranAt", { time: at }) : t("ux.l2a.routines.needsLook")];
       const length = ok ? took(run) : "";
       if (length) parts.push(length);
-      return { id: run.id, botId: run.botId, routineId: run.routineId, threadId: run.threadId, line: run.routineName, meta: parts.filter(Boolean).join(" · "), tone: ok ? "ok" as const : "bad" as const };
+      return { id: run.id, botId: run.botId, routineId: run.routineId, threadId: run.threadId, line: run.routineName, meta: parts.filter(Boolean).join(" · "), tone: runTone(run) as TodayRow["tone"] };
     });
   // One row per routine: the newest run says how it went today.
   const seen = new Set<string>();
@@ -292,12 +304,19 @@ export function finishedInBackground(runs: readonly RoutineRun[], botNames: Read
       routineId: run.routineId,
       line: firstLine(run.output ?? "") || run.routineName,
       meta: [botNames[run.botId] ?? "", clock(run.finishedAt ?? run.scheduledFor)].filter(Boolean).join(" · "),
-      tone: "ok" as const,
+      tone: runTone(run) as TodayRow["tone"],
     }));
 }
 
 function firstLine(text: string): string {
-  const line = text.split(/\r?\n/).map((part) => part.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "";
+  // Plain text, as every other one-line preview. A bold run cut by the line break leaves a lone mark touching a word, and
+  // a table row reads as its cells.
+  const line = text.split(/\r?\n/).filter((part) => !part.trim().startsWith("```"))
+    .map((part) => {
+      const row = part.trim();
+      const cells = /^\|.*\|$/.test(row) ? row.slice(1, -1).split("|").map((cell) => cell.trim()).filter((cell) => cell && !/^:?-+:?$/.test(cell)).join(" · ") : part;
+      return plainText(cells).replace(/^[#>*\-\s]+/, "").replace(/(?<=^|[\s(])\*{2,}(?=\S)|(?<=\S)\*{2,}(?=\s|$)/g, "").trim();
+    }).find(Boolean) ?? "";
   return line.length > 90 ? `${line.slice(0, 89).trimEnd()}…` : line;
 }
 
@@ -330,25 +349,26 @@ export function routinesRanToday(runs: readonly RoutineRun[], now: Date): number
   return runs.filter((run) => run.status === "completed" && sameDay(run.finishedAt ?? run.scheduledFor, now)).length;
 }
 
-/** Done today (design section 2): runs `completed`, `failed` or `missed` whose `finishedAt ?? scheduledFor` is today.
+/** Done today (design section 2): runs `completed`, `failed`, `missed` or stopped after they started, whose `finishedAt ?? scheduledFor` is today.
  *  Title = the routine's name. Failed and missed first, then newest first. No cap: the view decides. */
 export function doneToday(runs: readonly RoutineRun[], botNames: Readonly<Record<string, string>>, now: Date): DoneRow[] {
   const rows: DoneRow[] = [];
   for (const run of runs) {
-    if (run.status !== "completed" && run.status !== "failed" && run.status !== "missed") continue;
+    // A watch check Murage itself sets aside never started, so it has no startedAt and is no stop.
+    if (run.status !== "completed" && run.status !== "failed" && run.status !== "missed" && !(run.status === "cancelled" && run.startedAt)) continue;
     const at = run.finishedAt ?? run.scheduledFor;
     if (!Number.isFinite(at) || !sameDay(at, now)) continue;
-    const ok = run.status === "completed";
+    const tone = runTone(run);
     const error = firstLine(routineErrorText(run.error) ?? "");
     const output = firstLine(run.output ?? "");
-    const line: TodayText | null = ok ? (output ? { raw: output } : null) : error ? { raw: error } : { key: "ux.l2a.today.look.failedGeneric" };
+    const line: TodayText | null = tone !== "bad" ? (output ? { raw: output } : tone === "stopped" && error ? { raw: error } : null) : error ? { raw: error } : { key: "ux.l2a.today.look.failedGeneric" };
     const threadId = run.executionThreadId ?? run.threadId;
     rows.push({
       id: `done:${run.id}`, runId: run.id, routineId: run.routineId, botId: run.botId, ...(threadId ? { threadId } : {}),
-      title: run.routineName, line, status: run.status, tone: ok ? "ok" : "bad", botName: botNames[run.botId] ?? "", at, time: clock(at),
+      title: run.routineName, line, status: run.status, tone, botName: botNames[run.botId] ?? "", at, time: clock(at),
     });
   }
-  return rows.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === "bad" ? -1 : 1) || b.at - a.at);
+  return rows.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad") || b.at - a.at);
 }
 
 export function todayModel(input: TodayInput): TodayModel {

@@ -19,7 +19,9 @@ import { YourDay, emptyDayLine } from "./YourDay";
 import { tellChief, todayChiefId } from "@/lib/today-tell";
 import { TellSentLine, tellReceiptShows } from "./TellSentLine";
 import { DoneTodayCard, TeamChips } from "./TodayCards";
-import { leadSentence } from "./say";
+import { clockLabel, leadSentence, whenLabel } from "./say";
+import { asOfLine } from "./MonthCardView";
+import { formatClock } from "@/lib/clock-format";
 import { todayViewController, type TodayView, type TodayViewState } from "./use-today-view";
 import { TodayViewSwitch } from "./TodayViewSwitch";
 import { RoutinesLine, SpendCard } from "./SpendCard";
@@ -305,7 +307,7 @@ describe("Your day", () => {
     const html = day([routine("r1", "Inbox brief", NOW + 3_600_000)]);
     expect(html).toContain("Your day");
     expect(html).toContain("Now");
-    expect(html).toContain("11:00");
+    expect(html).toContain(formatClock(NOW + 3_600_000));
     expect(html).toContain("Inbox brief");
     expect(html).toContain("Max");
     expect(html).toContain("Midnight");
@@ -340,11 +342,31 @@ describe("Done today, the lead line and the team", () => {
     expect(over).toContain("data-done-more");
     expect(over).toContain("and 2 more");
   });
+  it("a run that only finished says Ran with a neutral mark; a proven one has the tick, a stopped one says so", () => {
+    const card = (row: DoneRow, detailFor?: () => string) => renderToStaticMarkup(createElement(DoneTodayCard, { rows: [row], onOpen: vi.fn(), onOpenResults: vi.fn(), detailFor }));
+    const ran = done("completed", { tone: "ran", line: { raw: "I couldn't run today's sweep" } });
+    expect(card(ran)).toContain("Ran · I couldn&#x27;t run today&#x27;s sweep");
+    expect(card(ran, () => "Max")).toContain("Ran · Max<");
+    for (const html of [card(ran), card(ran, () => "Max")]) expect(html).not.toContain("text-success");
+    expect(card(done("completed", { tone: "ran" }))).toContain("Ran · Max · 10:00");
+    expect(card(done("completed", { tone: "ran" }), () => "Max · 10:00")).toContain("Ran · Max · 10:00");
+    expect(card(done("completed"))).toContain("text-success");
+    expect(card(done("cancelled", { tone: "stopped" }))).toContain("Stopped · Max · 10:00");
+  });
+  it("every time on the page is in the one format of the owner's system (23:30 stood beside 11:30 PM)", () => {
+    const late = new Date(2026, 10, 4, 23, 30).getTime(), tomorrow = late + 86_400_000;
+    expect(clockLabel(late)).toBe(formatClock(late));
+    expect(whenLabel(late, NOW)).toBe(formatClock(late));
+    expect(whenLabel(tomorrow, NOW).endsWith(formatClock(tomorrow))).toBe(true);
+    const early = new Date(2026, 10, 4, 8, 39);
+    expect(asOfLine({ asOf: early.toISOString(), resetsAt: new Date(2026, 11, 1).toISOString() })).toContain(`As of ${formatClock(early)},`);
+    for (const file of ["./TodayView.tsx", "./say.ts", "./MonthCardView.tsx", "../../lib/today-model.ts", "../../lib/today-needs.ts"]) expect(read(file), file).not.toMatch(/padStart\(2|hour: "2-digit"/);
+  });
   it("lead line: counts joined, zero parts dropped, the quiet line when nothing happened", () => {
     const at = new Date(2026, 10, 4, 14, 0).getTime();
-    expect(leadSentence(leadLine({ ran: 1, look: 2, decide: 0, next: { name: "Brief", at } }))).toBe("Today: 1 routine ran, 2 worth a look. Next: Brief at 14:00.");
+    expect(leadSentence(leadLine({ ran: 1, look: 2, decide: 0, next: { name: "Brief", at } }))).toBe(`Today: 1 routine ran, 2 worth a look. Next: Brief at ${formatClock(at)}.`);
     expect(leadSentence(leadLine({ ran: 3, look: 0, decide: 1, next: null }))).toBe("Today: 3 routines ran. 1 to decide.");
-    expect(leadSentence(leadLine({ ran: 4, look: 2, decide: 1, next: { name: "Brief", at } }))).toBe("Today: 4 routines ran, 2 worth a look. 1 to decide. Next: Brief at 14:00.");
+    expect(leadSentence(leadLine({ ran: 4, look: 2, decide: 1, next: { name: "Brief", at } }))).toBe(`Today: 4 routines ran, 2 worth a look. 1 to decide. Next: Brief at ${formatClock(at)}.`);
     expect(leadSentence(leadLine({ ran: 0, look: 0, decide: 2, next: null }))).toBe("Today: 2 to decide.");
     expect(leadSentence(leadLine({ ran: 0, look: 0, decide: 0, next: null }))).toBe("Your team is ready. Nothing ran yet today.");
   });
@@ -600,7 +622,7 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(team).toContain("Not responding");
     expect(team).toContain("Waiting for you");
     expect(team).not.toContain("Ghost");
-    expect(team).toContain("Last run 09:00");
+    expect(team).toContain(`Last run ${formatClock(new Date(2026, 10, 4, 9, 0))}`);
     expect(team).toContain("No runs yet");
     expect(team).toContain("Nothing scheduled");
     expect(team.indexOf("Ember")).toBeLessThan(team.indexOf("Max"));
