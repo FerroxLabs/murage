@@ -1,0 +1,55 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-475e2abb39f7']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The earlier releases, from their public copies
+        shell: bash
+        run: |
+          put() { git fetch -q --depth 1 origin "$2"; mkdir -p "$1"; git archive "$2" | tar -x -C "$1"; echo "$1 $(grep -m1 '"version"' "$1/package.json")"; }
+          put .memv2-compat-old-1011 f28a6bad8ecc9c370bd42d9aa9e6a7c361163d54
+          put .older-format-builds/1.0.17-2b388bae11 f28a6bad8ecc9c370bd42d9aa9e6a7c361163d54
+          put .older-format-builds/1.0.21-0c653f48e2 20ec41e4faca4b6572ff18e6b9764a5d8317645c
+          put .older-format-builds/1.0.25-ffc62f8bb9 ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          put .older-format-builds/1.0.18-6e4dda8afd fc3782abe834bb0a62c96437bff78ac4dbd96eeb
+          put .older-format-builds/1.0.19-f8f3a5a9c1 67dcc0cdab11667c6801bcac43b16aa68bd8ba31
+          put .older-format-builds/1.0.20-183ec9be4b 27bbcc10399850c782128741abc6a922533470b5
+          put .older-format-builds/1.0.21-435d038d9c 20ec41e4faca4b6572ff18e6b9764a5d8317645c
+          put .older-format-builds/1.0.22-d11e43d8c6 1b217b32712cf7297d95681be6b1224a383590f4
+          put .older-format-builds/1.0.23-66830a1238 585d6dc3915c212069d125a3a0233b812a00749f
+          put .older-format-builds/1.0.24-0b2ac81e51 565c22581cdab74378fa60f1e015f48c2319c43a
+          put .older-format-builds/1.0.25-685e4130ed ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
+          put .older-format-builds/1.0.26-8dc61e57d1 c970ad6377280e047db6edf625c501ae5e5a54da
+      - name: Run the chosen files
+        shell: bash
+        run: node node_modules/vitest/vitest.mjs run --reporter=verbose server/older-format-start-1026-api.test.ts

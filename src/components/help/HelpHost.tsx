@@ -7,13 +7,15 @@
 // panel itself (HelpPanel.tsx: tips, search, links and the feedback form,
 // with the screens index and the envelope) loads on first use, so the first
 // paint does not carry it (src/first-paint.test.ts, the bundle budget).
-import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
+import { CircleHelp, X } from "lucide-react";
 import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
 import { focusableWithin, type TrapContainer, type TrapElement } from "@/lib/focus-trap";
 import { wrapTabTarget } from "@/lib/focus-wrap";
 import { useRegisterHelpDock } from "@/lib/help-dock";
+import { orderedLayers, subscribeLayers } from "@/lib/layers";
+import { helpTabSlot } from "@/lib/slot";
 import { openModalWindow, watchModalWindow } from "@/lib/modal-window";
 import type { FeedbackSurface } from "@/lib/feedback-surface";
 import type { HelpScreenInput } from "@/lib/screen-envelope";
@@ -151,12 +153,14 @@ export function useHintsReset(): (() => void) | null {
  *  them instead (below). */
 export const HELP_LAYER = 80;
 
-/** The "?" tab on the right edge, drawn while the panel is closed. Not drawn
+/** The "?" tab, drawn while the panel is closed. It has its own place in the
+ *  sidebar's footer (docked), so it lies over nothing. Only while a window
+ *  covers the sidebar is it on the right edge, above that window. Not drawn
  *  below md: on a phone it sat over the transcript text; Help is a row in the
  *  You menu there (Sidebar.tsx). Inside a modal window (What's new, bot
  *  settings, ...) a phone gets a labelled button in the window's own flow
  *  instead, so the window keeps its contextual Help. */
-export function HelpLauncher({ onOpen, inModal = false }: { onOpen: () => void; inModal?: boolean }) {
+export function HelpLauncher({ onOpen, inModal = false, docked = false }: { onOpen: () => void; inModal?: boolean; docked?: boolean }) {
   return (
     <>
       <button
@@ -164,9 +168,11 @@ export function HelpLauncher({ onOpen, inModal = false }: { onOpen: () => void; 
         data-help-launcher
         aria-label={t("ux.l4a.panel.open")}
         onClick={onOpen}
-        className="fixed right-0 top-1/2 z-[80] flex size-11 max-md:hidden -translate-y-1/2 items-center justify-center rounded-l-lg border border-r-0 border-hairline/50 bg-panel text-[16px] font-semibold text-ink-secondary shadow-xl hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"
+        className={docked
+          ? "flex size-10 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink max-md:hidden"
+          : "fixed right-0 top-1/2 z-[80] flex size-11 max-md:hidden -translate-y-1/2 items-center justify-center rounded-l-lg border border-r-0 border-hairline/50 bg-panel text-[16px] font-semibold text-ink-secondary shadow-xl hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"}
       >
-        ?
+        {docked ? <CircleHelp size={18} aria-hidden /> : "?"}
       </button>
       {inModal && (
         <button
@@ -220,6 +226,9 @@ function useModalWindow(): HTMLElement | null {
   return host;
 }
 
+/** A window over the whole app (Settings, the library, a dialog): the sidebar is behind it. */
+const windowCoversApp = () => orderedLayers().some((layer) => layer.modalRoot !== null);
+
 // ── the host App.tsx mounts ──────────────────────────────────────────────
 
 /** The open panel, loaded only when help opens. Like every other lazy panel it
@@ -271,15 +280,20 @@ export interface HelpHostProps {
   noEngines: boolean;
   enginesOff: boolean;
   firstRun: HelpScreenInput["firstRun"];
+  /** The Cloud home view lies over the sidebar, so the "?" tab cannot be in it. */
+  railCovered?: boolean;
   /** Replaces the panel's Ask about this screen (the full in-panel answer, a later version). */
   askSlot?: ReactNode;
 }
 
 /** The panel, the "?" tab and the two keys, for every surface: desktop, the
  *  phone through the Door and the Cloud window. */
-export function HelpHost({ surface, noEngines, enginesOff, firstRun, askSlot }: HelpHostProps) {
+export function HelpHost({ surface, noEngines, enginesOff, firstRun, railCovered = false, askSlot }: HelpHostProps) {
   const [open, setOpen] = useState(false);
   const modalWindow = useModalWindow();
+  const windowOnTop = useSyncExternalStore(subscribeLayers, windowCoversApp, () => false);
+  const room = helpTabSlot.use();
+  const dock = modalWindow || windowOnTop || railCovered ? null : room;
   const returnTo = useRef<HTMLElement | null>(null);
   const returnAfterClose = useRef<{ target: HTMLElement | null } | null>(null);
   useLayoutEffect(() => {
@@ -309,6 +323,7 @@ export function HelpHost({ surface, noEngines, enginesOff, firstRun, askSlot }: 
   // No prefetch: the panel's chunk is fetched only when help opens, so a
   // closed help never asks for it and never triggers chunk-reload.ts.
 
+  if (!open && dock) return createPortal(<HelpLauncher onOpen={openPanel} docked />, dock);
   const entry = !open ? <HelpLauncher onOpen={openPanel} inModal={Boolean(modalWindow)} /> : (
     <LazyBoundary inline onRetry={HelpOpenChunk.retry} onDismiss={close} frame={(alert) => <HelpFrame onClose={close}>{alert}</HelpFrame>} {...helpBoundaryLabels()}>
       <Suspense fallback={<HelpFrame onClose={close}><p role="status" data-help-loading className="text-ink-secondary">{t("ux.l4a.panel.loading")}</p></HelpFrame>}>
