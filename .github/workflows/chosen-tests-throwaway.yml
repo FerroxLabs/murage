@@ -1,0 +1,45 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-475e2abb39f71']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The shipped 1.0.26 beside it
+        shell: bash
+        run: |
+          r26=55fa93d213f3fd93f71f1581d7cc8a00401ba8a9
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r26"
+          R="$RUNNER_TEMP/shipped"; mkdir -p "$R" && git archive "$r26" | tar -x -C "$R"
+          pnpm --dir "$R" install --frozen-lockfile
+      - name: Archive of the new build, restored by both
+        shell: bash
+        run: node scripts/cross-restore-throwaway.mjs . "$RUNNER_TEMP/shipped"

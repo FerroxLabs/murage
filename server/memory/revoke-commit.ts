@@ -133,21 +133,38 @@ const FORGET_SEED_SEEKS = 256, BULK_FORGET_SEED_SEEKS = 4096;
  * after it; none end after the commit, so an unbounded span reads only its own), one JSON read each, plus one lineage seek per original of
  * a copy (at most COPY_ORIGINS); the rows written are P1 targets, one per copy. `only`: a commit that hides single lines of the span and
  * no range (writeDeletedChatReplies) names them; a copy of another line in between is not touched. */
-function writeCopies(tx: DatabaseSync, R: number, threadId: string, from: number, until: number, reason: string, only?: ReadonlySet<number>): void {
+function writeCopies(tx: DatabaseSync, R: number, threadId: string, from: number, until: number, reason: string, only?: ReadonlySet<number>, chats?: Map<string, CopyCarry[]>): void {
   // copies first: one row per overlapping line carry, read once; a prefix carry (from FIRST_LSN, a position no line has: a routine card, a
   // hand-off) is never a copy's, so it is skipped by the key. A copy is hidden when one of its originals (at most COPY_ORIGINS) sits in the span,
   // or the span's range hides it by its turn (deny-read.ts:418-420: a bounded forget's until is a turn + 1, a later reply of that turn sits past it)
   const done = new Set<string>();
   // a line past `until` whose turn began before it is under the range too: the carries are read up to the last such line (lines after until only)
-  const upper = Math.max(until, Number(st(tx, "SELECT coalesce(max(lsn),0) AS m FROM memory_line_lineage WHERE thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND lsn>? AND turn_lsn<?").get(threadId, until, until)!.m));
-  for (const c of st(tx, "SELECT n.thread_id AS t,c.child_ref AS l,m.json AS j FROM memory_lineage_carry c JOIN memory_thread_no n ON n.no=c.child_thread_no JOIN memory_line_lineage cl ON cl.thread_no=c.child_thread_no AND cl.lsn=CAST(c.child_ref AS INTEGER) JOIN messages m ON m.thread_id=n.thread_id AND m.id=cl.message_id WHERE c.parent_thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND c.to_lsn>=? AND c.from_lsn<=? AND c.from_lsn>? AND c.child_kind=0 AND c.child_thread_no<>0").all(threadId, from, upper, FIRST_LSN) as { t: string; l: string; j: string }[]) {
-    const key = `${c.t}\u0000${c.l}`;
-    if (done.has(key)) continue;
+  const lastLine = () => Math.max(until, Number(st(tx, "SELECT coalesce(max(lsn),0) AS m FROM memory_line_lineage WHERE thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND lsn>? AND turn_lsn<?").get(threadId, until, until)!.m));
+  let upper = chats ? undefined : lastLine(), carries = chats?.get(threadId);
+  if (!carries) { carries = readCopyCarries(tx, threadId, chats ? FIRST_LSN : from, upper ?? Number.MAX_SAFE_INTEGER); chats?.set(threadId, carries); }
+  for (const c of carries) {
+    if (c.to < from || done.has(c.key)) continue;
+    if (!c.originals.some(line => (!only || only.has(line.lsn)) && line.lsn >= from && (line.lsn <= until || (!!line.generated && Number(line.turn_lsn ?? 0) < until)))) continue;
+    // a whole-chat read holds carries past the span too: the same bound as the range seek (asked only for a hidden copy's carry past `until`)
+    if (c.from > until && c.from > (upper ??= lastLine())) continue;
+    done.add(c.key);
+    if (!only || !markedReply(tx, c.thread, c.lsn)) writeLine(tx, R, c.thread, c.lsn, reason);
+  }
+}
+/** One line carry of a mirrored copy, with the lines its copyOf names (those that have a lineage row). */
+type CopyCarry = { key: string; thread: string; lsn: number; from: number; to: number; originals: NonNullable<ReturnType<typeof lineOf>>[] };
+/** The copy carries of a chat that end at or after `from` and begin at or before `upper`, in key order. The settle (settleIn) reads a chat's
+ * once, whole, for all the spans it hides there: it writes no line, carry or message, so one read holds for the transaction. */
+function readCopyCarries(tx: DatabaseSync, threadId: string, from: number, upper: number): CopyCarry[] {
+  const out: CopyCarry[] = [];
+  for (const c of st(tx, "SELECT n.thread_id AS t,c.child_ref AS l,c.from_lsn AS f,c.to_lsn AS e,m.json AS j FROM memory_lineage_carry c JOIN memory_thread_no n ON n.no=c.child_thread_no JOIN memory_line_lineage cl ON cl.thread_no=c.child_thread_no AND cl.lsn=CAST(c.child_ref AS INTEGER) JOIN messages m ON m.thread_id=n.thread_id AND m.id=cl.message_id WHERE c.parent_thread_no=(SELECT no FROM memory_thread_no WHERE thread_id=?) AND c.to_lsn>=? AND c.from_lsn<=? AND c.from_lsn>? AND c.child_kind=0 AND c.child_thread_no<>0").all(threadId, from, upper, FIRST_LSN) as { t: string; l: string; f: number; e: number; j: string }[]) {
     let copy: { threadId?: unknown; messageIds?: unknown } | undefined;
     try { copy = (rowToMessage({ json: c.j }) as { copyOf?: { threadId?: unknown; messageIds?: unknown } }).copyOf; } catch { copy = undefined; }
     if (copy?.threadId !== threadId || !Array.isArray(copy.messageIds)) continue;
-    if (copy.messageIds.some(id => { const line = typeof id === "string" ? lineOf(tx, threadId, id) : undefined; return !!line && (!only || only.has(Number(line.lsn))) && Number(line.lsn) >= from && (Number(line.lsn) <= until || (!!line.generated && Number(line.turn_lsn ?? 0) < until)); })) { done.add(key); if (!only || !markedReply(tx, c.t, Number(c.l))) writeLine(tx, R, c.t, Number(c.l), reason); }
+    const originals = copy.messageIds.flatMap(id => (typeof id === "string" && lineOf(tx, threadId, id)) || []);
+    out.push({ key: `${c.t}\u0000${c.l}`, thread: c.t, lsn: Number(c.l), from: Number(c.f), to: Number(c.e), originals });
   }
+  return out;
 }
 /** The flow seeds of a forgotten record's supporting sources (R1): every source's scope, and its capture thread from the capture line, under
  * the walker's own predicate (revoke-marker.ts sourceNode: a thread and a message, and a lineage row for the line; a source with no message
@@ -1089,12 +1106,13 @@ function settleIn(db: DatabaseSync): number {
   const now = takeCommitLsn(db);
   // a receipt's copies are sought once per chat of a revoke id, from its lowest first line (MAIN-RULING :21877 (3)), by `copiesOf` after its receipts
   const copies = new Map<string, number>();
+  const chats = new Map<string, CopyCarry[]>(); // each chat's copies, read once for every span below (SETTLECOPIES-1027: once per span before)
   const rows = (R: number, bundleId: string, until: number, reason: string) => {
     const start = receiptStart(db, bundleId);
     if (start?.session) writeSession(db, R, start.session.threadId, start.session.driverInstance, start.session.nativeSession);
     if (start) { writeLine(db, R, start.threadId, start.firstLsn, reason); writeRange(db, R, start.threadId, start.firstLsn, until, reason); copies.set(start.threadId, Math.min(copies.get(start.threadId) ?? start.firstLsn, start.firstLsn)); }
   };
-  const copiesOf = (R: number, until: number, reason: string) => { for (const [threadId, from] of copies) writeCopies(db, R, threadId, from, until, reason); copies.clear(); };
+  const copiesOf = (R: number, until: number, reason: string) => { for (const [threadId, from] of copies) writeCopies(db, R, threadId, from, until, reason, undefined, chats); copies.clear(); };
   // 5. FIRST: an undo under way finishes here: every row of its id goes (the runner's undoStep set), state 'undone'. Before step 0, whose
   // writeRange can merge a chat's rows at 64 into the sticky coalesced id and so keep an undone range (ASTRA 151a6c843d High)
   for (const job of st(db, "SELECT revoke_id AS r FROM memory_revoke_jobs WHERE state='undoing'").all()) {
@@ -1174,7 +1192,7 @@ function settleIn(db: DatabaseSync): number {
       st(db, "INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'bulk',?,?,?,'done','','done')").run(F, JSON.stringify({ kind: "bulk", cause: "upgrade-coalesced-audience" }), now, now);
       st(db, "INSERT OR IGNORE INTO memory_revoke_audience(revoke_id) VALUES(?)").run(F);
     }
-    writeCopies(db, Number(row.r) === AUDIENCE_COALESCED ? F : held.get(Number(row.r)) ?? Number(row.r), String(row.t), Number(row.f), Number(row.u), why.endsWith(BOUNDED_RANGE) ? why.slice(0, -BOUNDED_RANGE.length) : why);
+    writeCopies(db, Number(row.r) === AUDIENCE_COALESCED ? F : held.get(Number(row.r)) ?? Number(row.r), String(row.t), Number(row.f), Number(row.u), why.endsWith(BOUNDED_RANGE) ? why.slice(0, -BOUNDED_RANGE.length) : why, undefined, chats);
   }
   // the chat deletions and Forgets an older build saved and did not finish, read before step 1 ends them
   const cut = st(db, "SELECT revoke_id AS r,started_lsn AS s,kind,root FROM memory_revoke_jobs WHERE state IN ('active','quarantined','folded') AND kind IN ('thread','memory') ORDER BY revoke_id").all();

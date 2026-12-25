@@ -10,7 +10,7 @@
 // owner route (/api/memory/action); the step back is the recovery command; the 1.0.24 build opens the folder again at the end.
 // Extended tier: the 1.0.24 tree must be extracted at .memv2-compat-old-1024 inside this checkout (`git archive 70966297e2 server shared src/lib src/locales
 // electron package.json`; pnpm-lock.yaml and package.json are byte-identical, so the same node_modules resolve). Without it the row FAILS.
-import { existsSync, writeFileSync } from 'node:fs';
+import { rmSync, existsSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, expect, it } from 'vitest';
@@ -104,6 +104,8 @@ it('W12 row 2: with nothing forgotten in 1.0.25, the step back leaves the 1.0.24
   expect(created.status).toBe(201);
   const bot = created.body.bot as { id: string; threadId: string };
   await fixture.stop();
+  // 1.0.24 makes its own file, as a 1.0.24 owner has it: the file this build's first start made is a later format, which 1.0.24 rightly refuses
+  for (const name of ['messages.db', 'messages.db-wal', 'messages.db-shm']) rmSync(join(fixture.info.dataDir, name), { force: true });
   const old = await v1024();
   writeLegacy(old.db.database(), bot.id, bot.threadId);
   // 1.0.24's record index beside it (derived from the records, so it holds their words): the entries table and lexical index it keeps
