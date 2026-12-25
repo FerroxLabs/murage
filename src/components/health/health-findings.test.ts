@@ -106,6 +106,9 @@ describe("Flux Router findings", () => {
   it("the panel line says Checking until valid figures come in, never a stale number", () => {
     expect(fluxPanelLine("ok", null)).toBe(en["ux.l2a.health.flux.checking"]);
     expect(fluxPanelLine("ok", { spendPct: 42, expires: null })).toContain("42%");
+    // 1.0.27: an account with no monthly limit read "0% of the allowance used" with $311.90 spent: a rounded 0 says nothing true
+    expect(fluxPanelLine("ok", { spendPct: 0, expires: null })).toBe("Key working.");
+    expect(fluxPanelLine("ok", { spendPct: 1, expires: null })).toContain("1%");
     expect(fluxPanelLine("none", { spendPct: 42, expires: null })).toBe(en["ux.l2a.health.flux.none"]);
   });
 });

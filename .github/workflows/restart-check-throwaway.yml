@@ -1,0 +1,63 @@
+name: journeys-check-throwaway
+run-name: ${{ format('journeys check {0}', github.sha) }}
+# THROWAWAY: starts the published app twice on a clean machine. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n7-a9df3402e4r2']
+permissions:
+  contents: read
+jobs:
+  restart:
+    name: journeys check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      FROM: https://github.com/FerroxLabs/murage-releases/releases/download/v1.0.26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - name: Driver
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/rc"; cp ci/restart-check/*.mjs "$RUNNER_TEMP/rc/"; cd "$RUNNER_TEMP/rc"
+          echo '{"private":true,"type":"module"}' > package.json
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund --ignore-scripts @playwright/test@1.57.0
+      - name: Install the published app and check it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; Set-Location $env:RUNNER_TEMP
+          curl.exe -fsSL --retry 5 -O "$env:FROM/Murage-1.0.26-setup.exe"; curl.exe -fsSL --retry 5 -O "$env:FROM/SHA256SUMS"
+          $want = (Select-String -Path SHA256SUMS -Pattern '[ *]Murage-1\.0\.26-setup\.exe$').Line.Split(' ')[0]
+          if ((Get-FileHash Murage-1.0.26-setup.exe -Algorithm SHA256).Hash -ne $want) { throw 'wrong sum' }
+          "signature " + (Get-AuthenticodeSignature Murage-1.0.26-setup.exe).Status
+          $p = Start-Process -FilePath .\Murage-1.0.26-setup.exe -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(600000)) { throw 'the installer did not end' }
+          "installer exit " + $p.ExitCode
+          $exe = @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles) | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -Depth 2 -Filter Murage.exe -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if (-not $exe) { throw 'the installed app was not found' }
+          "installed"; Get-Process Murage -ErrorAction SilentlyContinue | ForEach-Object { "running after the install: " + $_.Id; Stop-Process -Id $_.Id -Force }
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue
+          node "$env:RUNNER_TEMP\rc\envcheck.mjs"
+          $env:CLAUDE_CONFIG_DIR = "$env:RUNNER_TEMP\trap"; $env:CODEX_HOME = $env:CLAUDE_CONFIG_DIR; $env:FUIGO_HOME = $env:CLAUDE_CONFIG_DIR
+          node "$env:RUNNER_TEMP\rc\journeys.mjs" --app $exe.FullName --out "$env:RUNNER_TEMP\restart-out" crash
+          "RESULT without a watcher, exit " + $LASTEXITCODE; "RESULT trap folder made: " + (Test-Path $env:CLAUDE_CONFIG_DIR)
+          Get-Content "$env:RUNNER_TEMP\restart-out\crash\notes.txt" -ErrorAction SilentlyContinue | ForEach-Object { "RESULT note " + $_ }
+          (Get-Content "$env:RUNNER_TEMP\rc\app.mjs" -Raw).Contains('madeUpEnv')
+          exit 0
+      - name: Keep the pictures and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: restart-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/restart-out/*/*.png
+            ${{ runner.temp }}/restart-out/*/*.log
+            ${{ runner.temp }}/restart-out/*/notes.txt
+          retention-days: 14

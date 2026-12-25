@@ -168,6 +168,8 @@ async function vendoredUpdater(state, dir) {
   const updater = new vendor.AppImageUpdater(null, app);
   updater.forceDevUpdateConfig = true; // AppImageUpdater is otherwise inactive outside an AppImage (no $APPIMAGE here)
   updater._testOnlyOptions = { platform: "linux" }; // electron-updater's own seam: its providers read latest-linux.yml on any host, as AppImageUpdater does in the field
+  // The same seam for the machine type: this origin serves the x64 file, whatever computer runs the test.
+  process.env.TEST_UPDATER_ARCH = "x64";
   updater.autoDownload = false;
   updater.logger = { info() {}, warn() {}, error() {}, debug() {} };
   const base = "https://github.com/FerroxLabs/murage-releases/releases";

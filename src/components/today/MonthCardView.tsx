@@ -9,6 +9,7 @@
 // limit is a notice only: nothing here holds or refuses work.
 import { SpendPauseCard } from "../SpendPauseCard";
 import { api } from "@/state/store";
+import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { useAction } from "@/lib/use-action";
@@ -32,7 +33,7 @@ function useLeave(state: SpendState) {
 /** "As of 14:05, resets 1 Dec", from Flux's own fields. */
 export function asOfLine(reading: { asOf: string; resetsAt: string }): string {
   return t("ux.l2c.month.asOf", {
-    time: new Date(reading.asOf).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatClock(new Date(reading.asOf)),
     date: new Date(reading.resetsAt).toLocaleDateString([], { day: "numeric", month: "short" }),
   });
 }
