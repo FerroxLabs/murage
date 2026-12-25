@@ -1,9 +1,50 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { capabilityFacts } from "./capability-facts.ts";
 import { HELP_INDEX } from "./help-index.ts";
-import { searchHelp, helpTopics, tokenize, stem, type HelpEntry } from "./help-search.ts";
+import { searchHelp, searchHelpForBot, helpResultForBot, helpTopics, tokenize, stem, type HelpEntry } from "./help-search.ts";
+
+const pairingQuestion = "pair phone Murage six digit code";
+
+function botHelp(question: string, id: string): string {
+  const result = searchHelpForBot(question).find((entry) => entry.id === id);
+  return result ? helpResultForBot(result).text ?? "" : "";
+}
+
+describe("pairing code copy", () => {
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "help-pairing-"));
+    vi.stubEnv("MURAGE_COMPANION_DIR", dir);
+    try {
+      const { DeviceRegistry } = await import("../companion/src/devices.ts");
+      vi.useFakeTimers({ toFake: ["Date"] });
+      expect(new DeviceRegistry().openPairing().expiresAt - Date.now()).toBe(10 * 60_000);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      rmdirSync(dir);
+    }
+  });
+
+  it.each([
+    ["the shipped help article", () => botHelp(pairingQuestion, "devices/phone-app#pair-a-phone")],
+    ["the shipped capability answer", () => botHelp(pairingQuestion, "cap:settings.phone-app")],
+    ["the capability facts for a turn without help tools", () => capabilityFacts(pairingQuestion)
+      .split("\n").find((line) => line.startsWith("- Set up Murage on your phone:")) ?? ""],
+    ["the phone app docs", () => readFileSync(new URL("../apps/docs/content/docs/devices/phone-app.mdx", import.meta.url), "utf8")
+      .split(/^## /m).find((section) => section.startsWith("Pair a phone\n")) ?? ""],
+    ["the Companion README", () => readFileSync(new URL("../companion/README.md", import.meta.url), "utf8")
+      .split("\n").find((line) => line.includes("**Pairing**")) ?? ""],
+  ] as const)("%s gives the one-use, ten-minute lifetime", (_label, copy) => {
+    const text = copy();
+    expect(text).toContain("works once and lasts ten minutes");
+    expect(text).not.toMatch(/two minutes/i);
+  });
+});
 
 const CORPUS: readonly HelpEntry[] = [
   {
@@ -149,6 +190,17 @@ describe("the shipped index", () => {
     expect(page.map((entry) => entry.where).join(" ")).toContain("Connected apps → Connected tools");
   });
 
+  it("names proxy and certificate settings as values to add to a command server", () => {
+    const [top] = searchHelp("my command server needs a proxy or certificate setting");
+    expect(top.id).toMatch(/^features\/mcp-servers#/);
+    expect(top.text).toMatch(/proxy/i);
+    expect(top.text).toMatch(/certificate/i);
+    expect(top.text).toContain("press Test");
+    // The advice about keys in arguments stays readable in full too.
+    expect(HELP_INDEX.some((entry) => entry.id.startsWith("features/mcp-servers#")
+      && entry.text.includes("offers to move it to an environment value."))).toBe(true);
+  });
+
   it("places the graduated browser and recorder in regular Settings with their defaults", () => {
     for (const [id, where] of [
       ["built-in-browser", "Settings → Computer & browser → Built-in browser"],
@@ -175,6 +227,43 @@ describe("the shipped index", () => {
     const local = HELP_INDEX.filter((entry) => entry.id.startsWith("changelog/v1-0-26#"))
       .flatMap((entry) => entry.text.split("\n").filter((line) => line.startsWith("- ")));
     expect(local).toEqual(bullets);
+  });
+
+  it("finds how floating controls follow the mouse and how many bots the edge dock shows", () => {
+    const text = searchHelp("notch pill bot bubble edge dock follow mouse six bots", { limit: 5 })
+      .filter((entry) => entry.id.startsWith("changelog/v1-0-26#")).map((entry) => entry.text).join("\n");
+    expect(text).toContain("follow your mouse to the screen you're working on");
+    expect(text).toContain("Pick up to six bots for the edge dock");
+  });
+
+  it("points phone users to the current project controls", () => {
+    const text = botHelp("what can I do in a project on the phone app", "devices/phone-app#what-the-phone-can-do");
+    expect(text).toContain("Main chat");
+    expect(text).toContain("thread picker");
+    expect(text).not.toMatch(/\bbrief\b|\bgoals\b|Board cards|Activity/);
+  });
+
+  it("finds the steps for an old project safety copy named by Forget", () => {
+    const text = botHelp("Forget isn't finished remove old project safety copy", "features/memory-and-learning#old-project-safety-copies");
+    expect(text).toContain("quit Murage");
+    expect(text).toContain("backups/projects-before-1.0.26");
+    expect(text).toContain("permanently delete only that folder");
+    expect(text).not.toContain("the file or folder Forget named");
+    expect(text).toContain("Try again");
+    // what is given up, and the warning about every other copy Forget names (forget-one.ts rescueReport)
+    expect(text).toContain("Once it's deleted, that record can't be brought back.");
+    expect(text).toContain("Any other file or folder Forget names may be the only copy of some notes or chats. Keep it until you're sure you don't need it.");
+    // whole, never clipped by the index
+    expect(text).not.toContain("…");
+  });
+
+  it.each([
+    ["what does Flux Router do in Models and engines", "providers#sign-in-with-flux"],
+    ["do I need Flux Router for connected apps and are app allowances separate", "connected-apps#flux-router-and-connected-apps"],
+  ])("answers %s in Help", (question, id) => {
+    const text = botHelp(question, id);
+    expect(text).toContain("Connected apps need Flux Router");
+    expect(text).toContain("App allowances and model charges are separate");
   });
 });
 

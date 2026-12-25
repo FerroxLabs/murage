@@ -6,6 +6,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { withBusyBudget } from "./database.ts";
 import { bootCaught } from "./read-only-start.ts";
+import { clearRefusedSend, refusedSends, renewRefusedSends } from "./refused-sends.ts";
 import { scrubOwnerSendsOfGoneThreads } from "./room-requests.ts";
 import { sendStore, type RecoveryIo } from "./send-store.ts";
 import { recoverAndSettleVenuePosts, type VenuePostHeldRow } from "./venue-post-held.ts";
@@ -27,7 +28,10 @@ export function recoverOwnerSends(deps: OwnerSendsRecovery): void {
     for (const threadId of gone) deps.broadcastSends(threadId);
   } catch (error) { bootCaught("sends.purge", error); console.error("orphan send purge failed", error); }
   try {
-    const { unresolved } = withBusyBudget(1000, "boot-sends", () => sendStore.recover());
+    const refused = refusedSends();
+    const { unresolved } = withBusyBudget(1000, "boot-sends", () => sendStore.recover(refused.ids, !refused.complete));
+    for (const queueId of refused.ids) clearRefusedSend(queueId);
+    renewRefusedSends();
     sendStore.completeUnresolved(unresolved, deps.io);
     if (deps.io.markUnboundSteer) sendStore.recoverUnboundSteers(deps.io.markUnboundSteer);
     void sendStore.pruneResolved().catch((error) => console.error("send ledger prune failed", error));

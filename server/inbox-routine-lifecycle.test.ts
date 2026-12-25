@@ -38,8 +38,8 @@ async function fixture(size: number) {
   writeFileSync(file, JSON.stringify({ version: 1, routines: [], runs }));
   const manager = new RoutineManager({ file, now: () => NOW, botState: () => "ready", createTask: () => ({ threadId: "thread" }), startTurn: async () => {} });
   cleanups.push(() => manager.stop());
-  const routine = manager.create({ name: "Active", prompt: "Fake only", botId: "bot", target: "bot", runOn: "ember", enabled: false,
-    schedule: { type: "interval", everyMinutes: 30, anchorAt: NOW }, attachments: [] });
+  const routine = manager.create({ name: "Active", prompt: "Fake only", botId: "bot", target: "bot", runOn: "ember", enabled: true,
+    schedule: { type: "interval", everyMinutes: 30, anchorAt: NOW + DAY }, attachments: [] });
   manager.runNow(routine.id);
   await manager.tick();
   const db = new DatabaseSync(":memory:"); cleanups.push(() => db.close());

@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 let fixture: VerificationServer, headers: Record<string, string>;
 const url = (file: string) => JSON.stringify(pathToFileURL(join(process.cwd(), file)).href);
@@ -90,7 +91,7 @@ describe.skipIf(process.platform === "win32")("memory off: an owner steer never 
           out={patched:patched?.text===ask.text,revokes:Number(db.prepare("SELECT count(*) AS n FROM memory_revoke_jobs").get().n),pending:count("SELECT count(*) AS n FROM memory_deny_pending WHERE thread_id IN (?,'*')"),range:count('SELECT count(*) AS n FROM memory_deny_range WHERE thread_id=?'),
             sessions:count('SELECT count(*) AS n FROM memory_deny_session WHERE thread_id=?'),lineage:count('SELECT count(*) AS n FROM memory_session_lineage WHERE thread_id=?'),ms:Date.now()-before};
         }catch(error){out={error:String(error&&error.stack||error)};}
-        fs.writeFileSync(file+'.done',JSON.stringify(out));
+        fs.writeFileSync(file+'.part',JSON.stringify(out));fs.renameSync(file+'.part',file+'.done');
       },20).unref();
       // revoke-line: {threadId, messageId} -> the server's commitRevoke of that line (cause edit, the words unchanged) in its own transaction
       setInterval(async()=>{
@@ -108,7 +109,7 @@ describe.skipIf(process.platform === "win32")("memory off: an owner steer never 
               sessions:count('SELECT count(*) AS n FROM memory_deny_session WHERE thread_id=?'),lineage:count('SELECT count(*) AS n FROM memory_session_lineage WHERE thread_id=?')};
           });
         }catch(error){out={error:String(error&&error.stack||error)};}
-        fs.writeFileSync(file+'.done',JSON.stringify(out));
+        fs.writeFileSync(file+'.part',JSON.stringify(out));fs.renameSync(file+'.part',file+'.done');
       },20).unref();
       const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       cfg.instances.offsteer={driver:'fakeLateTerminal',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_GATE_EACH:'1',FAKE_LATE_SESSION:'1',FAKE_LATE_SESSION_GATE:path.join(dir,'offsteer-gate'),FAKE_LATE_MEMORY_MCP:'1',FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_STEER:'1',FAKE_LATE_DUMP_FRAME:'1',FAKE_LATE_DUMP_CONTEXT:'1',FAKE_LATE_DUMP:path.join(dir,'offsteer-dump')}};
@@ -153,7 +154,7 @@ describe.skipIf(process.platform === "win32")("memory off: an owner steer never 
     // the revoke of the line turn 1's session holds, its walk pending
     writeFileSync(data("park-marker"), "");
     const ask = mode === "edit" ? { threadId: bot.threadId, messageId: line!.id, text: "the parcel goes to the front desk" } : { threadId: bot.threadId, messageId: line!.id };
-    writeFileSync(data(`${mode}-line`), JSON.stringify(ask));
+    writeWhole(data(`${mode}-line`), JSON.stringify(ask));
     await until(() => existsSync(data(`${mode}-line.done`)), "the revoke committed");
     const revoke = JSON.parse(readFileSync(data(`${mode}-line.done`), "utf8"));
     rmSync(data(`${mode}-line.done`));
