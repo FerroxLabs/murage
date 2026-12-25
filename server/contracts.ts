@@ -473,6 +473,10 @@ export interface SendTurnInput {
   /** Validate setup before spawning a process that must await readiness before its prompt write.
    * Releases no prompt and authorizes no later write: beforeSubmit still runs at that write. */
   beforePrepare?: () => void;
+  /** Server-only: told by the shared launcher (procs.ts spawnCli) right before an engine process of this turn can run. It books, durably, that
+   * this process must close before the chat goes on; when it throws, nothing is started. The launcher calls the answer when the start itself threw,
+   * so no process exists. A driver only hands it over with the spawn. */
+  processStarting?: () => () => void;
   /** Server-only synchronous submission fence, the one validation contract
    * every adapter honours: called immediately before EVERY engine prompt
    * write of this turn (a relaunch's write too), with no await between the

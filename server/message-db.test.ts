@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import {
+  anotherPersonWrote,
   closeMessageDb,
   deleteThread,
   insertMessage,
@@ -18,6 +19,7 @@ import {
 } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
 import type { ModelSelection } from "./contracts.ts";
+import { database } from "./database.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { settleTestHandles } from "./test-handle-registry.ts";
 
@@ -49,6 +51,40 @@ describe("message-db", () => {
     const thread = readThread("t1", legacy("t1"));
     expect(thread.messages.map((m) => m.text)).toEqual(["hello, edited", "world"]);
     expect(thread.activeLeafId).toBe("m2");
+  });
+
+  it("another person's line in a thread is found wherever it is, and lines already read are not read again", () => {
+    const owner = { origin: "desktop", senderSubject: "owner" } as const;
+    const raw = (sql: string, ...args: string[]) => expect(database().prepare(sql).run(...args).changes).toBe(1);
+    expect(anotherPersonWrote("o1")).toBe(false);
+    for (const [thread, other] of [["o1", owner], ["o2", { origin: "unproven" }], ["o3", { senderSubject: "" }]] as const) {
+      insertMessage(thread, msg("a", "first", other as Partial<Message>));
+      insertMessage(thread, msg("b", "second", owner));
+      insertMessage(thread, msg("c", "reply", { role: "bot", senderSubject: "" }));
+    }
+    raw("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES('o1',?,1,'user','text','x','{not json')", "damaged");
+    expect(["o1", "o2", "o3"].map(anotherPersonWrote)).toEqual([false, true, true]);
+    // a line already read is not read again; one written since is
+    raw("UPDATE messages SET json=json_set(json,'$.origin','unproven') WHERE thread_id='o1' AND id=?", "a");
+    expect(anotherPersonWrote("o1")).toBe(false);
+    insertMessage("o1", msg("d", "a guest's line", { origin: "unproven" }));
+    insertMessage("o1", msg("e", "the owner's again", owner));
+    expect([anotherPersonWrote("o1"), anotherPersonWrote("o1")]).toEqual([true, true]);
+  });
+
+  it("another person's line is found after the newest lines were deleted and their places used again, and in a file opened anew", () => {
+    insertMessage("p1", msg("a", "first", { origin: "desktop" }));
+    insertMessage("p1", msg("b", "second", { origin: "desktop" }));
+    expect(anotherPersonWrote("p1")).toBe(false);
+    database().prepare("DELETE FROM messages WHERE thread_id='p1'").run();
+    insertMessage("p1", msg("c", "a guest's line", { origin: "unproven" }));
+    insertMessage("p1", msg("d", "the owner's", { origin: "desktop" }));
+    expect(anotherPersonWrote("p1")).toBe(true);
+    database().prepare("DELETE FROM messages WHERE id='c'").run();
+    expect(anotherPersonWrote("p1")).toBe(false);
+    database().prepare("UPDATE messages SET json=json_set(json,'$.origin','unproven') WHERE id='d'").run();
+    closeMessageDb();
+    expect(anotherPersonWrote("p1")).toBe(true);
   });
 
   it("imports a legacy JSON thread file exactly once", () => {

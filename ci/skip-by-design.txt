@@ -1,5 +1,5 @@
 # GATE files that skip all their tests on an OS on purpose: path <TAB> OSes <TAB> why. The step "List GATE files whose
-# tests all skipped" (ci.yml, scripts/ci-test-tiers.mjs skipped) does not warn about them there.
+# tests all skipped" (ci.yml, scripts/ci-test-tiers.mjs skipped --error) allows these specific skips.
 # Not listed: electron/browser-closed-shadow.electron.test.mjs. Windows shards set MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE=1,
 # which skips only its real Electron fixture test (that runs in the non-blocking "Probe upstream Electron Windows sandbox
 # regression" step); its ACL command tests still run in the shard, so the file never reports all skipped, and an entry here
@@ -7,7 +7,7 @@
 # Linux entries come from the SC11b Linux list (board NOTE, collect-only pass over the full Linux GATE list). Each names
 # the input no CI vitest step provides. Files on that list whose input CI does provide are NOT entries: the engine-exclusion
 # files (.github/actions/vitest-runtime builds the addon), the two pm-sends boot101 files (.v101-ref from
-# prepare-historical-test-fixtures) and electron/updater-handoff (it needs only xvfb-run). If CI still skips any of them, the step warns.
+# prepare-historical-test-fixtures) and electron/updater-handoff (it needs only xvfb-run). If CI skips every test in any of them, the job fails.
 scripts/smoothness/s5-replay.test.mjs	linux	replays a recorded S5 run only when S5_REPLAY_RESULTS names its results (scripts/smoothness/README.md); no CI step records one
 server/backup-restic-loopback.test.ts	linux	needs the pinned restic binary in MURAGE_BACKUP_TEST_RESTIC; no CI step stages it
 server/backup-restic-retention-loopback.test.ts	linux	needs the pinned restic binary in MURAGE_BACKUP_TEST_RESTIC; no CI step stages it

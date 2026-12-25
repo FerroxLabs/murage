@@ -51,7 +51,7 @@ export function SweepTodayHarness() {
     <p data-sweep-badge>{count ?? "?"}</p>
     <NeedsBlock needs={lines} count={kept.count} mode="calm" expanded={expanded} onExpand={() => setExpanded(true)} onCollapse={() => setExpanded(false)}
       onOpenLine={(line: NeedsLine) => { window.opened = line.id; }} onOpenDoor={() => { window.opened = "door"; }}
-      quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
+      quickAnswer={todayQuickAnswer} answered={answered} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
       said={said} onSaid={(line, text) => setSaid((current) => ({ ...current, [line.id]: text }))} />
   </>;
 }

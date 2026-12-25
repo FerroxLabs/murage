@@ -1737,6 +1737,13 @@
  },
  {
   "file": "server/drivers/acp/fuigo.ts",
+  "function": "overlayNamesModel",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/fuigo.ts",
   "function": "writeFuigoConfig",
   "callee": "readFileSync",
   "root": "engine-home",
@@ -2455,6 +2462,14 @@
   "callee": "readFileSync",
   "root": "test-harness",
   "count": 1
+ },
+ {
+  "file": "server/earlier-engines.ts",
+  "function": "processPlaces",
+  "callee": "readFileSync",
+  "root": "kernel-settings",
+  "count": 1,
+  "reason": "reads /proc/<pid>/stat (Linux process group and terminal) of a listed process, no caller-supplied path, never an attachment path"
  },
  {
   "file": "server/email/caps-file.ts",
@@ -3201,9 +3216,16 @@
  {
   "file": "server/index.ts",
   "function": "handleRequest",
+  "callee": "readFile",
+  "root": "app-bundle",
+  "count": 2
+ },
+ {
+  "file": "server/index.ts",
+  "function": "handleRequest",
   "callee": "readFileSync",
   "root": "data-dir",
-  "count": 3
+  "count": 1
  },
  {
   "file": "server/index.ts",
@@ -4860,6 +4882,27 @@
   "function": "costSearch",
   "callee": "readFileSync",
   "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/refused-sends.ts",
+  "function": "create",
+  "callee": "openSync",
+  "root": "data-dir-parent",
+  "count": 1
+ },
+ {
+  "file": "server/refused-sends.ts",
+  "function": "openRefusedSends",
+  "callee": "readFileSync",
+  "root": "data-dir-parent",
+  "count": 1
+ },
+ {
+  "file": "server/refused-sends.ts",
+  "function": "writeSlot",
+  "callee": "openSync",
+  "root": "data-dir-parent",
   "count": 1
  },
  {

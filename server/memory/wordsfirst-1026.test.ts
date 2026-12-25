@@ -10,6 +10,7 @@ import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -41,8 +42,12 @@ it("M16: an older tidy job queued ahead of a source Forget killed after its comm
   captureSource(seedDb, { id: SOURCE, threadId: "thread-a", origin: { kind: "attended" }, kind: "text", speaker: "owner", outcome: "recorded", text: `The owner said ${WORD} once.` });
   seedDb.prepare("WITH RECURSIVE k(value) AS (SELECT 1 UNION ALL SELECT value+1 FROM k WHERE value<?) INSERT INTO memory_source_versions SELECT source_id,revision+value,content_hash||'-'||value,payload,created_at FROM memory_source_versions, k WHERE source_id=?").run(VERSIONS - 1, SOURCE);
   seedDb.prepare("UPDATE memory_sources SET revision=? WHERE id=?").run(VERSIONS - 1, SOURCE);
+  // the row createRevocationJob writes, taken out again and queued inside the Forget's transaction ahead of the Forget's own job (preload
+  // FORGETBLANK_OLDER): queued before the server's start, a slow box could run it to its end before the Forget was asked
   createRevocationJob(seedDb, TIDY);
   const seeded = tidyIntent(seedDb);
+  const olderRow = Object.values(seedDb.prepare("SELECT * FROM memory_scope_bindings WHERE id=?").get(TIDY_ROW)!);
+  seedDb.prepare("DELETE FROM memory_scope_bindings WHERE id=?").run(TIDY_ROW);
   expect(seeded).toBeDefined();
   closeDatabase(); await stopWalMaintenance();
 
@@ -50,8 +55,8 @@ it("M16: an older tidy job queued ahead of a source Forget killed after its comm
   const killed = await onServer(roster, async (action, run) => {
     await action({ action: "forget", kind: "source", id: SOURCE }).catch(() => null);
     for (const deadline = Date.now() + 60_000; run.exited() === undefined && Date.now() < deadline;) await sleep(50);
-    return { signal: run.child.signalCode, out: run.out() };
-  }, { NODE_OPTIONS: `--import ${pathToFileURL(PRELOAD).href}`, FORGETBLANK_AT: "after:0" });
+    return { signal: crashSignal(run.child.signalCode, run.child.exitCode, run.out()), out: run.out() };
+  }, { NODE_OPTIONS: `--import ${pathToFileURL(PRELOAD).href}`, FORGETBLANK_AT: "after:0", FORGETBLANK_OLDER: JSON.stringify(olderRow) });
   // preconditions (not the witness): the kill landed, versions past the Forget's page keep the words, the older job is still queued as seeded
   expect(killed.signal, killed.out.slice(-4000)).toBe("SIGKILL");
   const look = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });

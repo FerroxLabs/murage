@@ -1,4 +1,4 @@
-import { ensureExternalRecallEpoch, ensureRecallViewSchema, finishRecallPurge, forgetFromLeftoverViews, recallPendingDropped, recallPurgeOwed } from './memory/recall-view-schema.ts';
+import { ensureExternalRecallEpoch, ensureRecallViewSchema, finishRecallPurge, recallErasureUnfinished, forgetFromLeftoverViews, recallPendingDropped, recallPurgeOwed } from './memory/recall-view-schema.ts';
 import { prepareReclaimSchema } from "./memory/root-set-reclaim.ts";
 import { markForgetVacuumDone } from "./memory/root-set-compaction.ts";
 import { initializeForgetTables } from "./memory/forgotten-phrases.ts";
@@ -30,7 +30,7 @@ import { repairOwed, repairPage } from "./memory/s2rest-repair.ts";
 import type { BlockingHeartbeat } from "./memory/blocking-heartbeat.ts";
 import { writeLegacyForgetKeys } from "./memory/legacy-forget-keys.ts";
 import { applyStoredLineKeysAtStart } from "./memory/restore.ts";
-import { MEMORY_OPEN_HOLD, memoryOpenFailureCode, memoryOpenHoldMessage, noteRescueCopyKept, rescueCopyOnce, setsMemoryAside, standInForUnreadableMeta } from "./memory/open-set-aside.ts";
+import { MEMORY_OPEN_HOLD, memoryOpenFailureCode, memoryOpenHoldMessage, noteRescueCopyKept, noteRescueCopyOwed, rescueCopyOnce, rescueCopyOwed, type RescueResult, setsMemoryAside, standInForUnreadableMeta } from "./memory/open-set-aside.ts";
 import { setBootStep } from "./boot-progress.ts";
 import { buildEagerIndexesBeforeListen, buildPreListenIndexes, optionalIndexReady, preListenIndexDeferred, preListenIndexMissing } from "./memory/optional-index.ts";
 import { createProgressBoard, preListenHealthPort, setActivePreListenHealth, startPreListenHealth, type PreListenHealth, type ProgressBoard } from "./memory/upgrade-health.ts";
@@ -83,7 +83,7 @@ import { closeCountsRead, createCountsBlock, readCountsBlock, startExactCounts, 
 import { clearOverall, overallWriter, readOverallFloor, STARTING_SHARE } from "./memory/upgrade-overall.ts";
 import { backfillTurnSourceCopies, initializeTurnSourceHolds, turnSourceCopiesBackfilled } from "./turn-source-holds.ts";
 import { observeLine } from "./observe.ts";
-import { startWalMaintenance, stopWalMaintenance, assertWalWriteAdmission, diskFloorRefusing, STEP_BYTES } from "./wal-maintenance.ts";
+import { startWalMaintenance, stopWalMaintenance, assertWalWriteAdmission, checkedTruncate, diskFloorRefusing, STEP_BYTES } from "./wal-maintenance.ts";
 import { pathIsWithin, registerTestHandle } from "./test-handle-registry.ts";
 
 /** A random id per opened connection: every stamp, hold and verdict cache that rests on what a connection saw carries it, so nothing judged on one
@@ -400,7 +400,7 @@ export function database(): DatabaseSync {
       const counts = upgradeCounts(db, fileBytes(file)); // no figures yet: they are counted exactly by the thread below
       const overallFloor = readOverallFloor(DATA_DIR, MEMORY_SCHEMA_VERSION);
       const writer = overallWriter(DATA_DIR, MEMORY_SCHEMA_VERSION, Date.now, overallFloor);
-      const tracker = new UpgradeProgressTracker("starting", counts, [{ id: "checking", weight: 1, total: 0 }, ...(from! <= 3 ? [{ id: "copying", weight: 4 }] : []), { id: "migrating", weight: 3 }],
+      const tracker = new UpgradeProgressTracker("starting", counts, [{ id: "checking", weight: 1, total: 0 }, ...(from! <= 3 ? [{ id: "copying", weight: 4 }] : []), { id: "migrating", weight: 3 }, { id: "settling", weight: 4 }],
         Date.now, {}, { from: 0, to: STARTING_SHARE, floor: overallFloor, persist: writer });
       tracker.setCountsSource(() => readCountsBlock(countsBlock));
       (upgrade as { attach?: (tracker: UpgradeProgressTracker, board: ProgressBoard) => void }).attach?.(tracker, board);
@@ -435,10 +435,28 @@ export function database(): DatabaseSync {
       // start cannot fold: it ends as a read-only start that owes a migration ends. (a table the probe cannot read: the start goes on as before)
       // MAIN-RULING r264 (ii): damage the purge meets (a torn page in a leftover view) is thrown again inside the set-aside catch below, so memory
       // is set aside, the rescue copy is made and the chats open, as when the purge still ran inside the migration (1.0.25).
-      let purgeFailure: { error: unknown } | null = null, pendingDropped = false; // dropped: the migration puts the group back, then the purge asks
-      try { pendingDropped = !isReadOnly() && recallPendingDropped(db); } catch { /* damage: the probe below meets it */ } if (from === MEMORY_SCHEMA_VERSION && !pendingDropped) {
+      let purgeFailure: { error: unknown } | null = null, viewsHeld: false | "held" | "disk" = false; // what keeps the leftover views in the file: another program, or a full disk
+      const countsDoor = () => { if (launchCounts && !closeCountsRead(launchCounts)) launchCounts = null; };
+      // The rescue copy is the raw file, so it is not made while leftover views that may hold forgotten words stand in it, or their erased pages
+      // are only in the log (the purge's checked fold did not end). Another program or a full disk in the way: the copy is owed and the next
+      // start that can makes it (below). Damage alone does not hold it back (r264 (ii)).
+      const rescueCopy = (): RescueResult => {
+        if (!viewsHeld) {
+          // an older build marked its migration's erasure done at the commit, before the log was folded in: folded here if it can be. A file
+          // another program reads, with nothing known to be unfinished, is copied with its log as before.
+          let beat: BlockingHeartbeat | undefined;
+          try { beat = upgrade.blocking("committing", from ?? undefined); } catch { /* a status write never stops a start */ }
+          try { countsDoor(); checkedTruncate(db); } catch { /* copied as it is */ }
+          finally { try { beat?.end(); } catch { /* as above */ } }
+          return rescueCopyOnce(DATA_DIR);
+        }
+        noteRescueCopyOwed(DATA_DIR, viewsHeld);
+        return { status: "skipped", reason: viewsHeld === "disk" ? "disk-full, made at the next start that can" : "file-held-by-another-program, made at the next start that can" };
+      };
+      if (from === MEMORY_SCHEMA_VERSION) {
         let owed = false;
-        try { owed = recallPurgeOwed(db); }
+        // a file whose pending group is gone (a 1.0.20 candidate) is owed too: it gets the group back below, before the purge that reads it
+        try { owed = !isReadOnly() && recallPendingDropped(db) || recallPurgeOwed(db); }
         catch (error) { // Parked 9: on a read-only start the validator below decides
           if (!isReadOnly() && purgeMetDamage(error)) purgeFailure = { error };
           else owed = !isReadOnly(); // a lock or a full disk hid the answer: the purge asks again, so no view is left standing unseen
@@ -448,8 +466,8 @@ export function database(): DatabaseSync {
         // group it dropped comes back empty with the epoch moved (every view stale), as the migration's ensureRecallViewSchema does: the purge's
         // final step rebuilds the pending group, which would otherwise hide an out-of-shape group and keep the epoch where it was. A failure
         // here is left to the migration's own calls below, inside the set-aside catch.
-        if (owed) { try { if (repairDerivedAtOpen(db)) ensureRecallViewSchema(db, { purge: false }); } catch { /* decided below */ }
-          try { recallPurgeInOpen(db, upgrade, from); } catch (error) { if (!purgeMetDamage(error)) throw error; purgeFailure = { error }; } }
+        if (owed) { try { if (repairDerivedAtOpen(db) || recallPendingDropped(db)) ensureRecallViewSchema(db, { purge: false }); } catch { /* decided below */ }
+          try { viewsHeld = recallPurgeInOpen(db, upgrade, from) && "held"; } catch (error) { if (!purgeMetDamage(error)) throw error; purgeFailure = { error }; viewsHeld = purgeHeldBack(error); } }
       }
       try { setSetAsidePlaceDir(DATA_DIR, db);
         if (!isReadOnly()) settleSetAsideAtOpen(db);
@@ -462,18 +480,22 @@ export function database(): DatabaseSync {
         if (!setsMemoryAside(error, from, MEMORY_SCHEMA_VERSION)) throw error;
         try { if (db.isTransaction) db.exec("ROLLBACK"); } catch { /* the failed statement already rolled back */ }
         memoryAside = memoryOpenFailureCode(error);
+        // an older format: its leftover views wait for the purge after the migration, which did not come about. They go here, before the rescue
+        // copy; not removed (a held file, a full disk) holds the copy back as above, damage does not (r264 (ii))
+        if (migrating) try { viewsHeld = recallPurgeInOpen(db, upgrade, from, countsDoor) && "held"; } catch (error) { viewsHeld = purgeHeldBack(error); }
+        setConnectionHold(db, MEMORY_OPEN_HOLD); // held from here: the index builds below leave its tables as they are
         standInForUnreadableMeta(db, MEMORY_SCHEMA_VERSION);
-        const rescue: ReturnType<typeof rescueCopyOnce> = isReadOnly() || readOnlyEmpty ? (noteRescueCopyKept(DATA_DIR), { status: "skipped", reason: "read-only" }) : rescueCopyOnce(DATA_DIR);
+        const rescue: RescueResult = isReadOnly() || readOnlyEmpty ? (noteRescueCopyKept(DATA_DIR), { status: "skipped", reason: "read-only" }) : rescueCopy();
         console.error(`[startup] memory set aside: could not open memory (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
-      }
+      } if (migrating) upgrade.settling(0, 4); // the note: the migration is over, what follows is the rest of the wait
       // D-A2 on a migrated (or new) file: after the migration COMMIT, outside its set-aside catch, before the settle (whose failure path also
       // rescue-copies). The open's own counts thread is waited on first (THE SIGNAL, upgrade-counts.ts closeCountsRead).
-      if ((from !== MEMORY_SCHEMA_VERSION || pendingDropped) && !memoryAside && !isReadOnly()) {
-        try { recallPurgeInOpen(db, upgrade, from, () => { if (launchCounts && !closeCountsRead(launchCounts)) launchCounts = null; }); }
+      if (from !== MEMORY_SCHEMA_VERSION && !memoryAside && !isReadOnly()) {
+        try { viewsHeld = recallPurgeInOpen(db, upgrade, from, countsDoor) && "held"; }
         catch (error) { // r264 (ii), as above: damage sets memory aside, never ends the start
           if (!purgeMetDamage(error)) throw error;
-          memoryAside = memoryOpenFailureCode(error);
-          const rescue: ReturnType<typeof rescueCopyOnce> = rescueCopyOnce(DATA_DIR);
+          memoryAside = memoryOpenFailureCode(error); viewsHeld = purgeHeldBack(error);
+          const rescue = rescueCopy();
           console.error(`[startup] memory set aside: leftover recall views could not be removed (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
         }
       }
@@ -490,7 +512,7 @@ export function database(): DatabaseSync {
         catch (error) {
           if (!setsMemoryAside(error, null, MEMORY_SCHEMA_VERSION)) throw error;
           memoryAside = memoryOpenFailureCode(error);
-          const rescue: ReturnType<typeof rescueCopyOnce> = rescueCopyOnce(DATA_DIR);
+          const rescue = rescueCopy();
           console.error(`[startup] memory set aside: older revokes not settled (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
         }
       } else if (isReadOnly() && !readOnlyEmpty && !memoryAside) {
@@ -509,7 +531,7 @@ export function database(): DatabaseSync {
       // This release accepted the memory tables (and migrated them if it had to): the data folder records it as the newest writer, so an
       // older build that later refuses this data can name the version to install (shared/data-version-marker.mjs). Only ever raised; a
       // source run (no released MURAGE_APP_VERSION) and a read-only start write nothing.
-      if (!isReadOnly() && !memoryAside) noteDataVersion(DATA_DIR, process.env.MURAGE_APP_VERSION);
+      if (!isReadOnly() && !memoryAside) noteDataVersion(DATA_DIR, process.env.MURAGE_APP_VERSION); if (migrating) upgrade.settling(1, 4);
       // What the connection holds back until the background work has finished.
       // (memory set aside: what the background flags would read is the memory that failed; the hold refuses every use of it anyway)
       try { loadBackgroundFlags(db); } catch (error) { if (!memoryAside) throw error; } if (firstOpen) startupMark("database.flags");
@@ -529,7 +551,7 @@ export function database(): DatabaseSync {
         try { checkpointErased(); }
         finally { try { beat?.end(); } catch { /* as above */ } }
       }
-      if (migrating) { try { db.exec("PRAGMA cache_size=-32768"); } catch { /* as above */ } }
+      if (migrating) { try { db.exec("PRAGMA cache_size=-32768"); } catch { /* as above */ } upgrade.settling(2, 4); }
       // The room-request owed set (room-request-owed.ts) is seeded from an existing history HERE, in bounded batches under the same
       // start-up screen and extended boot clock, each batch refreshing the status note: a heavy 1.0.1 history shows progress and
       // never looks like a failed start. A failure leaves the marker at its cursor; the normal initializers below resume it.
@@ -550,7 +572,7 @@ export function database(): DatabaseSync {
       // The eager optional indexes (small partial ones readers wait on) are made here on an upgrade launch, under the same note: after listen
       // their CREATE INDEX held the write lock the serving thread then met (rc13 real-data run: 137, 179 and 302 ms). Any left over (a failure, a
       // file that was not migrating) is built after listen as before, off the serving thread.
-      if (migrating) {
+      if (migrating) { upgrade.settling(3, 4);
         let beat: BlockingHeartbeat | undefined;
         try { beat = upgrade.blocking("backfill", undefined, undefined, "indexing"); } catch { /* a status write never stops an upgrade */ }
         try { buildEagerIndexesBeforeListen(db, { log: firstOpen }); } finally { try { beat?.end(); } catch { /* as above */ } }
@@ -573,10 +595,17 @@ export function database(): DatabaseSync {
         catch (error) {
           if (!setsMemoryAside(error, null, MEMORY_SCHEMA_VERSION)) throw error;
           memoryAside = memoryOpenFailureCode(error);
-          const rescue: ReturnType<typeof rescueCopyOnce> = rescueCopyOnce(DATA_DIR);
+          const rescue = rescueCopy();
           console.error(`[startup] memory set aside: the forgets an earlier version left queued could not be finished (${memoryAside}); chats, bots and files open as usual; rescue copy ${rescue.status === "copied" ? `made (${rescue.method})` : rescue.status === "partial" ? `partial, no room for ${rescue.leftOut.length} file(s) (made again at the next start)` : `not made (${rescue.reason})`}`);
         }
         finally { try { beat?.end(); } catch { /* as above */ } }
+      }
+      // a rescue copy an earlier start left owed is made now that memory opened (set aside again, the catches above already asked for it)
+      // and once the log is folded in whole: what this start erased is then in no page of the copy; not possible now, it stays owed
+      if (!isReadOnly() && !memoryAside && rescueCopyOwed(DATA_DIR)) {
+        try { checkedTruncate(db); } catch (error) { viewsHeld ||= purgeHeldBack(error); }
+        const rescue = rescueCopy();
+        console.log(`[startup] the rescue copy an earlier start could not make: ${rescue.status === "skipped" ? `not made (${rescue.reason})` : rescue.status}`);
       }
       if (!isReadOnly()) removeDevTurnSpan(db);
       // The owner-pin index on every launch where it is missing (one scan, once per install): without it the first turn walked every active
@@ -791,16 +820,19 @@ function fileBytes(path: string) { try { return statSync(path).size; } catch { r
  * not end the start (MAIN-RULING r264 (iii), r280): the purge stays owed and the next start carries on. No reader takes a word from a leftover
  * view (every reader goes by scope: oneindex.ts), and while they stand any change of a record's words deletes that record's words from them,
  * those of records blank already going first (forgetFromLeftoverViews; too many of those: the start ends). Any other throw is the caller's:
- * damage sets memory aside (purgeMetDamage), the rest ends the start. */
-function recallPurgeInOpen(db: DatabaseSync, upgrade: ReturnType<typeof memoryUpgradeReporter>, from: number | null, beforeFirst?: () => void): void {
+ * damage sets memory aside (purgeMetDamage), the rest ends the start. True: views may still stand (a held file). */
+function recallPurgeInOpen(db: DatabaseSync, upgrade: ReturnType<typeof memoryUpgradeReporter>, from: number | null, beforeFirst?: () => void): boolean {
   let beat: BlockingHeartbeat | undefined;
   try { beat = upgrade.blocking("committing", from ?? undefined); } catch { /* a status write never stops an upgrade */ }
-  try { finishRecallPurge(db, { beforeFirst }); }
+  try { finishRecallPurge(db, { beforeFirst }); return false; }
   catch (error) {
     const held = error as { code?: unknown; cause?: unknown } | null;
     if (held?.code !== "WAL_CHECKPOINT_INCOMPLETE" || !(held.cause === undefined || isLockBusy(held.cause))) throw error;
-    if (!forgetFromLeftoverViews(db)) throw error;
+    let safe: boolean;
+    try { safe = forgetFromLeftoverViews(db); } catch (met) { throw Object.assign(met as Error, { fileHeld: recallErasureUnfinished(db) }); } // damage behind the lock
+    if (!safe) throw error;
     console.warn("[startup] leftover recall views not all removed: another program is using the database; the next start carries on");
+    return true;
   } finally { try { beat?.end(); } catch { /* as above */ } }
 }
 /** Whether a failed purge met damage (MAIN-RULING r264 (ii): memory is set aside and the chats open) and not a writer's lock or a full disk,
@@ -809,6 +841,11 @@ function recallPurgeInOpen(db: DatabaseSync, upgrade: ReturnType<typeof memoryUp
 function purgeMetDamage(error: unknown): boolean {
   const held = error as { code?: unknown; cause?: unknown } | null, met = held?.code === "WAL_CHECKPOINT_INCOMPLETE" ? held.cause : error;
   return met !== undefined && setsMemoryAside(met, null, MEMORY_SCHEMA_VERSION);
+}
+/** What holds the raw rescue copy back after a failed purge or fold: another program or a full disk, never damage alone (r264 (ii)). */
+function purgeHeldBack(error: unknown): false | "held" | "disk" {
+  if (purgeMetDamage(error)) return (error as { fileHeld?: boolean } | null)?.fileHeld ? "held" : false;
+  return isLowDisk(error) ? "disk" : "held";
 }
 function copyOpenLog(db: DatabaseSync, file: string): void {
   if (isReadOnly() || db.isTransaction || fileBytes(`${file}-wal`) <= STEP_BYTES) return;

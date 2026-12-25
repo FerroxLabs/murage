@@ -78,6 +78,9 @@ const MATCHERS: Record<string, Matcher> = {
   antigravity: { names: ["agy", "antigravity"], paths: [/antigravity[^\\/]*[\\/].*language_server[^\\/]*$/i], apps: [{ pattern: /[\\/]Antigravity\.app[\\/]/i, label: "Antigravity" }] },
 };
 
+/** Every engine processVerdict can recognise. */
+export const MATCHED_ENGINES: readonly string[] = Object.keys(MATCHERS);
+
 /** Programs that run another program's script, with or without a version (node-24, python3.12, bun1): when their arguments cannot be
  * read, what they run cannot be told. */
 const INTERPRETER = /^(node|nodejs|bun|deno|electron|python|pythonw|uv|uvx|npx|pnpm|tsx|ruby|perl)(-?\d+(\.\d+)*)?$/;

@@ -68,6 +68,10 @@ import { grandfatheredHostComputerConsent, isHostComputerConsent, migrateHostCon
 import { persistMemoryRoster, reconcileMemoryRoster, recallRosterMatchesPolicySteps } from "./memory/policy.ts";
 import { parseContinuityOptions, type ContinuityOptions } from "./memory/pip-types.ts";
 import { setMemoryCaptureRoster } from "./memory/capture-scope.ts";
+import { connectionHoldCode } from "./memory/integrity-flags.ts";
+import { MEMORY_OPEN_HOLD } from "./memory/open-set-aside.ts";
+import { MEMORY_SCHEMA_VERSION } from "./memory/schema.ts";
+import { DELETION_HELD_CODE, DELETION_HELD_MESSAGE } from "../shared/deletion-held.ts";
 import { database, databaseGeneration, transaction } from "./database.ts";
 import { forgottenForEngine } from "./forget-refs.ts";
 import { scrubSetAsideAtStart } from "./memory/set-aside.ts";
@@ -628,7 +632,7 @@ export interface Message {
    * presentation and prompt labelling only, never an authorisation input. */
   actorKind?: MessageActorKind;
   /** The room request this message became or was produced by (lineage for
-   * Retry, Reassign and the scorecard). */
+   * Retry, Reassign and the scorecard; for a room card, whose turn its answer goes on as). */
   requestId?: string;
   /** Bot ids this line is addressed to (asks, results, assignments). */
   to?: string[];
@@ -710,6 +714,8 @@ export interface GroupTaskRecord {
   heldQueueRowId?: string;
   unreadCount?: number;
   procedurePins?: Record<string, ProcedurePin>;
+  /** This conversation began after rooms got folders of their own, so its bots never move to their whole folder. Set with its first pin. */
+  ownRoomFolders?: true;
   threadId: ThreadId;
   title: string;
   createdAt: number;
@@ -739,6 +745,8 @@ export interface GroupRecord {
   dmAudience?: { kind: "team"; teamId: string } | { kind: "project"; groupId: string } | { kind: "room"; groupId: string } | { kind: "isolated" };
   partitionedFor?: Record<string, { kind: "team"; teamId: string } | { kind: "room" } | { kind: "isolated" }>;
   procedurePins?: Record<string, ProcedurePin>;
+  /** As GroupTaskRecord.ownRoomFolders, for a direct-message channel. */
+  ownRoomFolders?: true;
   id: string;
   /** The active task's thread. Direct-message channels remain single-threaded. */
   threadId: ThreadId;
@@ -2104,6 +2112,8 @@ export class Store {
   /** Deduplicated structural/boot scheduling; no roster walk runs in a caller or turn. */
   queueRecallRosterCertification(): void {
     if (this.recallRosterCertificate()) return;
+    // Memory set aside at this open (memory/open-set-aside.ts) serves no recall, so there is nothing to certify until the next start.
+    if (connectionHoldCode(database()) === MEMORY_OPEN_HOLD) return;
     const generation = databaseGeneration(), revision = this.memoryRosterRevision;
     const row = database().prepare('SELECT epoch FROM memory_recall_epoch WHERE id=1').get();
     if (!row) return;
@@ -3134,6 +3144,12 @@ export class Store {
         ...(skillChanged ? { skillRequest: skill } : {}) } as unknown as PermissionCard }) !== null);
   }
 
+  /** The one check of every deletion of a bot, a room or a chat, before anything of it is touched. An older folder whose memory update did not
+   * finish at this start lacks what a deletion writes, so it is refused whole; every other folder passes. */
+  assertCanDelete(): void {
+    if (olderFormatSetAside(database())) throw Object.assign(new Error(DELETION_HELD_MESSAGE), { status: 409, code: DELETION_HELD_CODE });
+  }
+
   /** A thread's durable record: DB rows plus any legacy JSON leftovers. */
   private deleteThreadRecord(threadId: string, options: { committed?: () => void } = {}) {
     this.threads.delete(threadId);
@@ -3150,6 +3166,7 @@ export class Store {
   deleteGroup(id: string, options: { committed?: () => void } = {}): boolean {
     const group = this.group(id);
     if (!group) return false;
+    this.assertCanDelete();
     // The owner's deletion is recorded durably BEFORE the registry forgets the channel: boot repair deletes a missing
     // channel's project rows (and the words in them) only against this record, never on mere absence from groups.json.
     // ...together with every conversation of it, so a crash before the per-thread cleanup below leaves proof for each
@@ -3619,6 +3636,7 @@ export class Store {
   deleteGroupTask(groupId: string, threadId: string, options: { committed?: () => void } = {}): GroupRecord | null {
     const group = this.group(groupId);
     if (!group || group.dm || !group.tasks?.some((task) => task.threadId === threadId)) return null;
+    this.assertCanDelete();
     // SR07 H2: the set-aside place first, before any change (a place that cannot commit leaves the chat listed)
     cleanThreadSetAside(database(), threadId);
     // A channel always has a conversation. Deleting the last one used to be
@@ -4673,6 +4691,12 @@ export class Store {
     this.messageRewrite = rewrite;
   }
 
+  /** The request a bot is running in a room conversation, for the cards its turn raises there (see setCardRequest). */
+  private cardRequest?: (threadId: string, botId: string) => string | undefined;
+  /** Every card a bot raises in a room names the request of the turn that raised it (Message.requestId), written with the card, so its answer
+   * goes on as that turn's also after a crash (room-requests.ts roomCardFromOtherTurn). */
+  setCardRequest(read: (threadId: string, botId: string) => string | undefined): void { this.cardRequest = read; }
+
   /** After an upgrade, a close resuming on Main may already have posted on another task. */
   appendProjectCloseMessage(threadId: string, key: string, text: string, tasks: readonly GroupTaskRecord[] = []): void {
     const messageId = (thread: string) => `project-${createHash('sha256').update(JSON.stringify([thread,key])).digest('hex')}`;
@@ -4707,6 +4731,10 @@ export class Store {
     input = this.boundPostTo(threadId, input);
     return this.writing(threadId, () => {
       input = this.withTurnSender(threadId, input);
+      if (input.role === "bot" && input.from && input.requestId === undefined && ["secret", "connector", "mcpSignIn", "options"].includes(input.kind)) {
+        const requestId = this.cardRequest?.(threadId, input.from.botId);
+        if (requestId !== undefined) input = { ...input, requestId };
+      }
       // A thread that is not loaded is not loaded to add one row (a screen
       // frame prunes the newest frames, read by index).
       if (!this.threads.has(threadId)) {
@@ -5332,6 +5360,7 @@ export class Store {
   deleteBot(id: string, options: { emailConfirm?: string; beforeRemoval?: () => void; committed?: () => void } = {}): boolean {
     const bot = this.bot(id);
     if (!bot) return false;
+    this.assertCanDelete();
     // Before any change: if the launcher still holds this bot's state the error propagates and the bot stays.
     this.releaseBotState?.(id);
     // SR07 H2: the set-aside place first, before any change of the deletion (the seats below, the deletion record): a place that cannot commit
@@ -6716,18 +6745,22 @@ export class Store {
     const holder=group?.dm&&group.threadId===threadId?group:this.groupTaskByThread(groupId,threadId);
     if(!group?.memberIds.includes(botId)||!holder)throw new Error("PROCEDURE_TASK_UNAVAILABLE");
     if(holder.procedurePins?.[botId])return holder.procedurePins[botId];
-    const prior=holder.procedurePins;
+    const prior=holder.procedurePins, priorOwn=holder.ownRoomFolders;
+    // no turn has settled this conversation's folder yet (pinGroupCwd): it is new
+    if(holder.pinnedCwd===undefined&&!prior)holder.ownRoomFolders=true;
     holder.procedurePins={...prior,[botId]:structuredClone(pin)};
-    try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}
+    try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}
     return holder.procedurePins[botId]!;
   }
 
   releaseGroupProcedures(groupId:string, threadId:string, botId:string):void {
     const group=this.group(groupId),holder=group?.dm&&group.threadId===threadId?group:this.groupTaskByThread(groupId,threadId);
     if(!holder?.procedurePins?.[botId])return;
-    const prior=holder.procedurePins;
+    const prior=holder.procedurePins, priorOwn=holder.ownRoomFolders;
+    // with no bot marked as working in its whole folder here, the bots work in the room's own folders: kept, because the pin that says so goes
+    if(!Object.values(prior).some(pin=>pin.legacyRoomWorkspace))holder.ownRoomFolders=true;
     holder.procedurePins={...prior};delete holder.procedurePins[botId];
-    try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}
+    try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}
   }
 
   patchTask(botId:string,threadId:string,patch:Partial<Pick<TaskRecord,"title"|"modelSelection"|"autoApprove"|"fullAccess"|"noLimits"|"alwaysAllow"|"unread"|"rewound"|"pinnedMessageId"|"resumeCursors"|"cwd"|"cwdOwnerSet"|"link"|"linkAuto"|"effortSent"|"limitFailover">>&{pinned?:boolean}):TaskRecord|null {
@@ -7001,6 +7034,7 @@ export class Store {
   deleteTask(botId: string, threadId: string, nextThreadId?: string, options: { committed?: () => void } = {}): BotRecord | null {
     const bot = this.bot(botId);
     if (!bot || !bot.tasks?.some((t) => t.threadId === threadId)) return null;
+    this.assertCanDelete();
     // SR07 H2: the set-aside place first, before any change (a place that cannot commit leaves the chat listed)
     cleanThreadSetAside(database(), threadId);
     if (bot.tasks.length < 2) this.createTask(botId, undefined, false);
@@ -7139,6 +7173,14 @@ export function migrateRetiredSelections(bot: BotRecord): boolean {
   return changed;
 }
 
+/** Memory set aside at this open in a folder still at an older memory format: its update did not finish. A folder at this build's format whose
+ * memory was set aside for another reason is not one of these. */
+function olderFormatSetAside(db: ReturnType<typeof database>): boolean {
+  if (connectionHoldCode(db) !== MEMORY_OPEN_HOLD) return false;
+  if (!db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='memory_recall_epoch'").get()) return true;
+  try { return Number(db.prepare("SELECT schema_version FROM main.memory_meta WHERE id=1").get()?.schema_version) < MEMORY_SCHEMA_VERSION; }
+  catch { return false; }
+}
 /** Whether groups.json on disk lists this room; unreadable or unparsable counts as yes (the deletion did not verifiably land). */
 function groupsFileLists(id: string): boolean {
   try { return (JSON.parse(readFileSync(GROUPS_FILE, "utf8")) as Array<{ id?: unknown }>).some((group) => group?.id === id); }
