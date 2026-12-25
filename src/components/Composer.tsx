@@ -13,6 +13,7 @@ import { POST_IN_LABEL, postInOffered, postInTooltip, postPickFields, type Venue
 import { useWarmIntent } from "@/hooks/use-warm-intent";
 import { SuggestedNext, useSuggestedNext } from "./SuggestedNext";
 import { api, olderOpenCards, openIntakeQuestion, useStore, visibleMessages, type Bot, type Group, type Message } from "@/state/store";
+import { isDiskFullRefusal } from "@/state/send-delivery";
 import { cn } from "@/lib/cn";
 import { ComposerAttachMenu } from "./ComposerAttachMenu";
 import { ComposerMenuRow } from "./ComposerMenuRow";
@@ -66,7 +67,7 @@ import {
   skillSlashRows,
   slashSkillMatches,
 } from "@/lib/composer-commands";
-import { openFirstRun } from "@/lib/first-run";
+import { firstStartCardShows, openFirstRun } from "@/lib/first-run";
 import { requestBotCommand } from "@/lib/bot-command-request";
 import { engineCommandPick, engineCommandsNote, matchEngineCommands, selectedCommandSend, commandLabel, type DisplayCommand, type DisplayCommandsView } from "@/lib/engine-commands-menu";
 import { LocalComputerAutoWarning } from "./LocalComputerAutoWarning";
@@ -104,6 +105,7 @@ import { autoMountsThisComputer, autoNeedsLocalComputerWarning, localAutoHostPla
 import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
 import { inPhoneSheet } from "@/components/phone/sheet-layer";
 import { ComposerReplyStrip } from "./ReplyQuote";
+import type { ReplyTarget } from "@/lib/held-message";
 import { escapeCancelsReply } from "@/lib/replies";
 import { t } from "@/lib/i18n";
 import { fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
@@ -112,6 +114,7 @@ import { ComposerInjectNow, composerCanInjectNow } from "./ComposerInjectNow";
 import { roomThreadWorking } from "@/lib/room-thread-work";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { AutomaticModeNotice } from "./AutomaticModeNotice";
+import { composerNoticeSlot } from "@/lib/slot";
 import { hasNativeUserAgent } from "@/lib/native-shell";
 import { PushToTalk, browserPushToTalkFacts } from "./PushToTalk";
 import {
@@ -415,7 +418,7 @@ function AccountComposer({
   group?: Group;
   members?: Bot[];
   onEditLast?: () => void;
-  replyTo?: Message | null;
+  replyTo?: ReplyTarget | null;
   onClearReply?: () => void;
   onConsumeReply?: () => void;
   onRestoreReply?: (message: Message, threadId: string) => void;
@@ -425,6 +428,7 @@ function AccountComposer({
   // A closed work thread is kept for reading (SPEC-X 10.1): nothing to send.
   const closedWork = !group && bot ? closedComposerLine(bot) : null;
   const locked = setupLocked || Boolean(bot?.awaitingThreadSnapshot) || closedWork !== null;
+  const firstStartAsking = firstStartCardShows(bot);
   const { state, dispatch, refreshAfterKey } = useStore();
   // TEACH-ENTRY D9.1: with no task in the words, the chat's own task title (never the default "New chat"), else empty.
   const teachTaskFromChat = (task: string): string => {
@@ -1002,6 +1006,15 @@ function AccountComposer({
     if (group) dispatch({ type: "cancelGroupQueued", groupId: group.id, threadId, queueId });
     else if (bot) dispatch({ type: "cancelQueued", botId: bot.id, queueId });
   };
+  // The server can never send this chip again (its answer says `fromBox`): its words go into the message box, once, and the owner sends them
+  // from there. The chip stays until it is dismissed.
+  const resendFromBox = (words: string) => (error: unknown): boolean => {
+    if ((error as { body?: { fromBox?: unknown } } | null)?.body?.fromBox !== true) return false;
+    const draft = inputRef.current?.value;
+    if (draft !== undefined && !draft.includes(words)) editText(appendToDraft(draft, words));
+    dispatch({ type: "error", message: t("sendNotice.sendAgainUsed") });
+    return true;
+  };
   const fileInput = useRef<HTMLInputElement>(null);
   // Android's native chooser ignores the capture attribute.
   const androidApp = hasNativeUserAgent() && navigator.userAgent.endsWith(" (android)");
@@ -1124,7 +1137,7 @@ function AccountComposer({
     }
   };
   const send = () => {
-    if (locked || sendingRef.current || isDraftHeld(draftId) || commandSending) return;
+    if (locked || sendingRef.current || isDraftHeld(draftId) || commandSending || replyTo?.unread) return;
     setShowCleanupNotice(false);
     // A typed "/delete" is the same request as picking it from the menu, never a message to the bot.
     const botCommand = bot && !group && !compact && !questionOpen ? botCommandFromComposer(text) : null;
@@ -1225,13 +1238,14 @@ function AccountComposer({
     if (!profile?.subject) return;
     const draftOwner = { account: profile.subject, at: Date.now() };
     const current = () => currentDraft(draftOwner.account, draftOwner.at);
-    const shown = { text, att: [...attachments], mode: channelMode };
+    const shown = { text, att: [...attachments], mode: channelMode, ...(replyTo === undefined ? {} : { reply: replyTo?.id ?? null }) };
     const requestText = t;
     const groupMode = effectiveChannelMode;
     const pickFields = !group ? postPickFields(postPickRef.current, replyTo ? { id: replyTo.id, fromBot: Boolean(replyTo.from?.botId) } : null) : {};
     const dispatchSend = (sendId: string, attemptId: string, replyToId: string | undefined) => {
     sendingRef.current = sendId;
     setSendingId(sendId);
+    setSendNotice((prev) => (prev?.kind === "disk-full" ? null : prev)); // this press asks again
     // UI only: the record is the state. Settled once, however the attempt ends (here, another tab, a reload).
     watchDraftSend(draftId, sendId, attemptId, (outcome) => {
       if (!current()) return;
@@ -1252,7 +1266,13 @@ function AccountComposer({
       setSendNotice({ kind: "fuigo-pending" });
       return true;
     };
-    const failedSend = (error: unknown) => refusedForSize(error) || refusedPending(error);
+    // Stays beside the words until they are edited or sent, unlike the passing error line.
+    const refusedForDisk = (error: unknown) => {
+      if (!isDiskFullRefusal(error)) return false;
+      setSendNotice({ kind: "disk-full" });
+      return true;
+    };
+    const failedSend = (error: unknown) => refusedForSize(error) || refusedPending(error) || refusedForDisk(error);
     const outboxDraft = {
       draftId,
       attemptId,
@@ -1540,7 +1560,9 @@ function AccountComposer({
       )}
       {/* F33 (MAIN RULINGS, Sean 11-27): a fresh install's one Automatic notice, inline directly above the message box; an
           upgraded install never has the mark. Today's small Tell box does not carry it. */}
-      {!compact && <AutomaticModeNotice />}
+      {!compact && <AutomaticModeNotice held={firstStartAsking} />}
+      {/* The late update line draws itself here (UpdateStaleNotice.tsx): in the flow, so it never lies over the box or a message. */}
+      {!compact && <div ref={composerNoticeSlot.ref} className="pointer-events-auto empty:hidden" />}
       <div className="pointer-events-auto relative w-full">
         {failedSends.map((failed) => (
           <div
@@ -1787,10 +1809,10 @@ function AccountComposer({
                 releaseRecoveredSend(sendId, { includeFrozen: true, account, legacyAccount: profile?.email });
                 const press = { resend: true as const, actionId: crypto.randomUUID(), ...(target.restoreGen ? { restoreGen: target.restoreGen } : {}), ...(target.stopGen ? { stopGen: target.stopGen } : {}) };
                 if (group) dispatch({ type: "sendGroup", groupId: group.id, text: again.text, sendId, ...press, threadId, mode: target.mode ?? "chat", ...(target.replyToId ? { replyToId: target.replyToId } : {}), ...(target.responderId ? { responderId: target.responderId } : {}) });
-                else if (bot) dispatch({ type: "send", botId: bot.id, text: again.text, sendId, ...press, threadId, ...(target.replyToId ? { replyToId: target.replyToId } : {}) });
+                else if (bot) dispatch({ type: "send", botId: bot.id, text: again.text, sendId, ...press, threadId, ...(target.replyToId ? { replyToId: target.replyToId } : {}), onError: resendFromBox(again.text) });
                 return;
               }
-              dispatch({ type: "resendSend", kind: group ? "group" : "bot", subjectId: group?.id ?? bot!.id, text: again.text,
+              dispatch({ type: "resendSend", kind: group ? "group" : "bot", subjectId: group?.id ?? bot!.id, text: again.text, onError: resendFromBox(again.text),
                 action: { contract: 1, actionId: crypto.randomUUID(), replacementSendId: crypto.randomUUID(),
                   threadId, sendId: again.sendId, attemptId: target.attemptId, receiptRevision: target.receiptRevision,
                   bindingEpoch: target.bindingEpoch, kind: "resend", confirmDuplicate: false,
@@ -2124,7 +2146,7 @@ function AccountComposer({
         {!compact && hasContent && !locked && (
           <button
             onClick={send}
-            disabled={sendPending}
+            disabled={sendPending || replyTo?.unread}
             aria-label={
               busy && canSteer
                   ? "Send into the running turn"

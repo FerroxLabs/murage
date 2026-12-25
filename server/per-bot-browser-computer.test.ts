@@ -185,6 +185,7 @@ ClaudeDriver.create = async function (input) {
 };
 fs.writeFileSync(file, JSON.stringify(cfg));
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
+process.env.MURAGE_ENGINE_STUCK_MS = '12000'; // the app's own floor (direct-late-close.ts), so A4c-2 meets the stuck timer
 `;
 
 let fixture: VerificationServer;
@@ -265,12 +266,13 @@ const browserRpc = (token: string, method = "tools/list") => fetch(`${fixture.in
 /** The computer RPC exactly as the bot's own proxy issues it, but without the
  * proxy's error flattening — the proxy turns every failure into one generic
  * isError string, and the point here is WHICH refusal came back. */
+const hostRequest = (token: string, tool: string) => fetch(`${fixture.info.url}/api/internal/host-computer`, {
+  method: "POST",
+  headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+  body: JSON.stringify({ method: "tools/call", params: { name: tool, arguments: {} } }),
+});
 const hostRpc = async (token: string, tool: string) => {
-  const response = await fetch(`${fixture.info.url}/api/internal/host-computer`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ method: "tools/call", params: { name: tool, arguments: {} } }),
-  });
+  const response = await hostRequest(token, tool);
   return { status: response.status, body: await response.json() as any };
 };
 
@@ -1027,7 +1029,15 @@ it.skipIf(browserEngineRefusesHost)("SR11 A4c-2: a run retained with no Stop kee
     expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "a4c2-first" })).status).toBe(202);
     await expect.poll(() => JSON.stringify(instanceDump("nostop")?.prompt ?? ""), { timeout: 15_000 }).toContain("a4c2-first");
     expect(mountedBrowser(instanceDump("nostop")), "the retained turn had the browser mounted").toBeTruthy();
-    await expect.poll(async () => JSON.stringify((await api("GET", `/api/threads/${bot.threadId}/messages`)).body), { timeout: 20_000 }).toContain(JSON.stringify(W1_LINE));
+    const shown = async () => (await api("GET", `/api/threads/${bot.threadId}/messages`)).body;
+    await expect.poll(async () => (await shown()).messages.some((m: any) => m.role === "bot" && m.kind === "text" && !m.murageLine), { timeout: 20_000 }).toBe(true);
+    // STOPCARD (index.ts settleDirect): a turn that ended by itself is held silently first; the line comes at the stuck timer.
+    expect(JSON.stringify(await shown())).not.toContain(JSON.stringify(W1_LINE));
+    expect((await task(bot.id, bot.threadId))?.busy).toBe(true);
+    await expect.poll(async () => JSON.stringify(await shown()), { timeout: 20_000 }).toContain(JSON.stringify(W1_LINE));
+    // By the app's own times the line came no sooner than the stuck timer after the reply: nothing was said at the settle.
+    const rows = (await shown()).messages, reply = rows.findLast((m: any) => m.role === "bot" && m.kind === "text" && !m.murageLine);
+    expect(rows.find((m: any) => JSON.stringify(m).includes(JSON.stringify(W1_LINE))).at - reply.at).toBeGreaterThanOrEqual(12_000);
     expect((await task(bot.id, bot.threadId))?.busy).toBe(true);
     const made = await api("POST", `/api/bots/${bot.id}/tasks`, {});
     expect(made.status, JSON.stringify(made.body)).toBe(201);
@@ -1036,10 +1046,9 @@ it.skipIf(browserEngineRefusesHost)("SR11 A4c-2: a run retained with no Stop kee
     await expect.poll(async () => (await task(bot.id, fresh))?.waitingFor?.resource, { timeout: 20_000 }).toBe("browser");
     expect(JSON.stringify(instanceDump("nostop")?.prompt ?? "")).not.toContain("a4c2-second");
     // Design row A4c-2 (corrected by MAIN-RULING n4:22770): the Stop answers; 409 only while the engine still has the turn.
-    // The engine has no turn in flight here (claude.ts ~:7595), so 200 is expected; [200, 409] is allowed only until the
-    // Windows run returns, then this pins the one status it shows. The pin is that the waiter runs.
+    // The engine has no turn in flight here (claude.ts ~:7595), so the Stop is confirmed. The pin is that the waiter runs.
     const stop = await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
-    expect([200, 409], JSON.stringify(stop.body)).toContain(stop.status);
+    expect(stop.status, JSON.stringify(stop.body)).toBe(200);
     await expect.poll(() => JSON.stringify(instanceDump("nostop")?.prompt ?? ""), { timeout: 20_000 }).toContain("a4c2-second");
     expect((await browserRpc(mountedBrowser(instanceDump("nostop")).env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
   } finally {
@@ -1059,10 +1068,20 @@ it.skipIf(browserEngineRefusesHost)("drops every browser and computer grant when
 
   await fixture.restart();
 
+  // The new process has a new desktop secret.
+  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   // Tokens minted for the old process are worthless, and no turn survives to
   // re-authorize them: the capability dies with the process that granted it.
-  expect([401, 403]).toContain((await browserRpc(browser.env.MURAGE_CONTROL_TOKEN)).status);
-  if (computer) expect([401, 403]).toContain((await hostRpc(computer.env.MURAGE_CONTROL_TOKEN, "get_screen_size")).status);
+  // So the new process answers them exactly as it answers a token nobody ever issued.
+  const refusal = async (response: Response) => ({ status: response.status, body: await response.text() });
+  const unknown = await refusal(await browserRpc("0".repeat(browser.env.MURAGE_CONTROL_TOKEN.length)));
+  expect(unknown.status).toBe(409);
+  expect(await refusal(await browserRpc(browser.env.MURAGE_CONTROL_TOKEN))).toEqual(unknown);
+  if (computer) {
+    const unknownHost = await refusal(await hostRequest("0".repeat(computer.env.MURAGE_CONTROL_TOKEN.length), "get_screen_size"));
+    expect(unknownHost.status).toBe(409);
+    expect(await refusal(await hostRequest(computer.env.MURAGE_CONTROL_TOKEN, "get_screen_size"))).toEqual(unknownHost);
+  }
   // And the task is not left claiming to be busy across the restart.
   await expect.poll(async () => (await task(bot.id, bot.threadId))?.busy, { timeout: 20_000 }).toBe(false);
 
