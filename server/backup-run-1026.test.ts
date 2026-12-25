@@ -363,7 +363,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: every way a run ends 
     await s.api("/api/backup/stop", {});
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("stopped-by-owner");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); }
     expect(count(s.log(), "backup run end")).toBe(count(s.log(), "backup run start"));
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
@@ -377,7 +377,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: every way a run ends 
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("died");
     expect(last?.code).toBe("SIGKILL");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); }
     expect(count(s.log(), "backup run end")).toBe(count(s.log(), "backup run start"));
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
@@ -423,7 +423,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: review Highs (Opus se
     expect(last?.outcome).toBe("died");
     expect(pid).toBeGreaterThan(0);
     expect(gone).toBe(true);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true); // the record is written before the partial is removed
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); } // the record is written before the partial is removed
     await waitForExit(again.child, { signal: "SIGTERM" });
   }, 240_000);
 });
@@ -487,7 +487,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: slow drive floor (S1b
     expect(Date.now() - copyingAt).toBeLessThan(15_000);
     expect([last?.step, last?.code]).toEqual(["copying", "DRIVE_SLOW"]);
     expect(last?.rateMBs).toBeLessThan(5);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); }
     expect((await fetch(`${s.base}/api/health`)).ok).toBe(true);
     expect(count(s.log(), "backup run end")).toBe(count(s.log(), "backup run start"));
     await waitForExit(s.child, { signal: "SIGTERM" });
@@ -677,7 +677,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: frozen drive never ha
     expect([last?.step, last?.code]).toEqual(["proof", "DRIVE_SLOW"]);
     expect(Date.now() - proofAt).toBeLessThan(20_000);
     expect((await fetch(`${s.base}/api/health`, { signal: AbortSignal.timeout(3_000) })).ok).toBe(true);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000)).toBe(true);
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); }
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
 });
@@ -771,7 +771,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     await s.api("/api/backup/stop", {});
     const last = await until(async () => (await s.api("/api/backup/status")).body?.lastRun, 30_000);
     expect(last?.outcome).toBe("stopped-by-owner");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true);
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); }
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 180_000);
 
@@ -785,7 +785,7 @@ describe.skipIf(!rawAgeHost).concurrent("q1026 backup run: the run-id name is ta
     await until(async () => (pid && !alive(pid)) || undefined, 10_000);
     const again = await boot(i);
     expect((await again.api("/api/backup/status")).body?.lastRun?.outcome).toBe("died");
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true);
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); }
     await waitForExit(again.child, { signal: "SIGTERM" });
   }, 240_000);
 
@@ -950,7 +950,7 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: progress is seen from outside; a
     await s.api("/api/backup/run", {});
     const last = await until(async () => (await statusOf(s))?.lastRun, 60_000);
     expect([last?.outcome, last?.step, last?.code]).toEqual(["stuck", "proof", "NO_PROGRESS"]);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true); // the record is written before the partial is removed
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); } // the record is written before the partial is removed
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 120_000);
 
@@ -961,7 +961,7 @@ describe.skipIf(!rawAgeHost)("q1026 backup run: progress is seen from outside; a
     await s.api("/api/backup/run", {});
     const last = await until(async () => (await statusOf(s))?.lastRun, 150_000);
     expect([last?.outcome, last?.step, last?.code]).toEqual(["stuck", "proof", "NO_PROGRESS"]);
-    expect(await until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000) ?? readdirSync(i.dest)).toBe(true); // the record is written before the partial is removed
+    { const empty = () => until(async () => readdirSync(i.dest).length === 0 || undefined, 5_000), at = Date.now(); const first = await empty() ?? readdirSync(i.dest); if (first !== true) { let late: unknown; for (let n = 0; n < 12 && !late; n++) late = await empty().catch(() => undefined); console.log(`LEFTOVERS ${expect.getState().currentTestName?.slice(-90)}: ${late ? "gone" : "STILL THERE"} after ${Math.round((Date.now() - at) / 1000)} s: ${JSON.stringify(readdirSync(i.dest))}`); } expect(first).toBe(true); } // the record is written before the partial is removed
     await waitForExit(s.child, { signal: "SIGTERM" });
   }, 240_000);
 
