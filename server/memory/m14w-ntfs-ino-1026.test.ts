@@ -7,8 +7,9 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { ForkOptions } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { holdingApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
@@ -49,16 +50,15 @@ afterEach(async () => {
 
 const WORD = "zentrolith", KEPT_WORD = "brightfennel";
 const indexPath = () => join(DATA_DIR, "memory-index.db"), recordPath = () => `${indexPath()}-resetaside`;
-const scan = () => readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db")).filter(name => {
-  try { return statSync(join(DATA_DIR, name)).isFile() && readFileSync(join(DATA_DIR, name)).includes(WORD); } catch { return false; }
-});
+const scan = () => holdingApart(readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db")).map(name => join(DATA_DIR, name))
+  .filter(file => statSync(file, { throwIfNoEntry: false })?.isFile()), WORD).map(file => basename(file));
 const listed = () => readdirSync(DATA_DIR).filter(name => /^memory-index\.db\.corrupt-/.test(name)).sort();
 const overrun = () => {
   const db = database();
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(INDEX_OVERRUN_TABLE)) return null;
   return (db.prepare(`SELECT state FROM ${INDEX_OVERRUN_TABLE} WHERE id=1`).get() as { state: string } | undefined) ?? null;
 };
-const keptInIndex = () => ["memory-index.db", "memory-index.db-wal"].some(name => { try { return readFileSync(join(DATA_DIR, name)).includes(KEPT_WORD); } catch { return false; } });
+const keptInIndex = () => holdingApart([indexPath(), `${indexPath()}-wal`], KEPT_WORD).length > 0;
 
 /** As m14-owncopy-1026 laidStop(n, poke): the kept record indexed by this build, then a retired word table holding a word forgotten
  * elsewhere, an ordinary stop with no overrun row (the reset is due at once), and a new capture that is work for a helper. */
