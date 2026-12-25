@@ -720,7 +720,7 @@
       "zone": "other",
       "code": "if (migrated) { saveConfig({ mcpServers: migrated }); cfg.mcpServers = migrated; }",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|const indexHtml = withCloudHomeId(readFileSync(join(STATIC_DIR, \"index.html\")));",
+        "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|const indexHtml = withCloudHomeId(await fsPromises.readFile(join(STATIC_DIR, \"index.html\")));",
         "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|if (safe === \"/index.html\") { data = withCloudHomeId(data); setupResponder?.served(); }"
       ]
     },
@@ -2244,9 +2244,9 @@
         "server/store.ts|patchGroup||other|this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => [\"busyBotId\", \"unread\"].includes(key)) });",
         "server/store.ts|pinGroupCwd||other|this.saveGroups();",
         "server/store.ts|pinGroupFolder||other|try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }",
-        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|rebaseGroupPinnedCwd||other|this.saveGroups();",
-        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|renameGroupTask||other|this.saveGroups();",
         "server/store.ts|setGroupProjectModel||other|this.saveGroups();",
         "server/store.ts|setTaskHeldQueueRow||other|this.saveBots(); this.saveGroups();",
@@ -5622,7 +5622,8 @@
       "zone": "other",
       "code": "this.saveGroups();",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteGroupTask(group.id, threadId, { committed: removeCopyAfterDelete });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteGroupTask(group.id, threadId, { committed: removeCopyAfterDelete });",
+        "server/store.ts|finishDeletedChats||other|for (const group of this.groups) if (!group.dm && !ownerDeletedThread(db, groupDeletionKey(group.id))) for (const task of group.tasks ?? []) listed.set(task.threadId, () => this.deleteGroupTask(group.id, task.threadId, options));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -5638,7 +5639,8 @@
       "code": "if (bot.tasks.length < 2) this.createTask(botId, undefined, false);",
       "callers": [
         "server/handoff-dispatch.ts|removeEmptyFreshTask||other|try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }",
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });",
+        "server/store.ts|finishDeletedChats||other|for (const bot of this.bots) if (!botDeleted(db, bot.id)) for (const task of bot.tasks ?? []) if (!task.sharedWork) listed.set(task.threadId, () => this.deleteTask(bot.id, task.threadId, undefined, options));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -5654,7 +5656,8 @@
       "code": "try{this.saveBots();}",
       "callers": [
         "server/handoff-dispatch.ts|removeEmptyFreshTask||other|try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }",
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });",
+        "server/store.ts|finishDeletedChats||other|for (const bot of this.bots) if (!botDeleted(db, bot.id)) for (const task of bot.tasks ?? []) if (!task.sharedWork) listed.set(task.threadId, () => this.deleteTask(bot.id, task.threadId, undefined, options));"
       ]
     },
     "classification": "narrowing",
@@ -6679,7 +6682,7 @@
       "zone": "other",
       "code": "this.saveGroups();",
       "callers": [
-        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(workspace ?? (instance.driverKind === \"grok\" ? ensureTaskWorkspace(bot.id, threadId) : undefined), () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
+        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(memberFolder, () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -6694,7 +6697,7 @@
       "zone": "other",
       "code": "this.saveGroups();",
       "callers": [
-        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(workspace ?? (instance.driverKind === \"grok\" ? ensureTaskWorkspace(bot.id, threadId) : undefined), () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
+        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(memberFolder, () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -6722,7 +6725,7 @@
       "fn": "pinGroupProcedures",
       "route": "",
       "zone": "other",
-      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
       "callers": [
         "server/index.ts|runGroupMemberTurnDispatch||other|const procedurePin = (oldPinFits ? oldProcedurePin : undefined) ?? store.pinGroupProcedures(group.id, threadId, bot.id,"
       ]
@@ -6848,7 +6851,7 @@
       "fn": "releaseGroupProcedures",
       "route": "",
       "zone": "other",
-      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
       "callers": [
         "server/index.ts|runGroupMemberTurnDispatch||other|if (oldProcedurePin && !oldPinFits) store.releaseGroupProcedures(group.id,threadId,bot.id);",
         "server/procedure-bundles.ts|releasePinsCarrying||other|if(holder.procedurePins?.[botId]&&carries(holder.procedurePins[botId],holder.threadId))store.releaseGroupProcedures(group.id,holder.threadId,botId);"
@@ -7169,9 +7172,9 @@
         "server/store.ts|patchGroup||other|this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => [\"busyBotId\", \"unread\"].includes(key)) });",
         "server/store.ts|pinGroupCwd||other|this.saveGroups();",
         "server/store.ts|pinGroupFolder||other|try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }",
-        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|rebaseGroupPinnedCwd||other|this.saveGroups();",
-        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|renameGroupTask||other|this.saveGroups();",
         "server/store.ts|setGroupProjectModel||other|this.saveGroups();",
         "server/store.ts|setTaskHeldQueueRow||other|this.saveBots(); this.saveGroups();",
@@ -7214,9 +7217,9 @@
         "server/store.ts|patchGroup||other|this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => [\"busyBotId\", \"unread\"].includes(key)) });",
         "server/store.ts|pinGroupCwd||other|this.saveGroups();",
         "server/store.ts|pinGroupFolder||other|try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }",
-        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|rebaseGroupPinnedCwd||other|this.saveGroups();",
-        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|renameGroupTask||other|this.saveGroups();",
         "server/store.ts|setGroupProjectModel||other|this.saveGroups();",
         "server/store.ts|setTaskHeldQueueRow||other|this.saveBots(); this.saveGroups();",

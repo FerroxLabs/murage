@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { backup, DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { afterAll, beforeAll, expect, it, type TestContext } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -104,8 +105,8 @@ function caseStore(slot: number, onTestFinished: TestContext["onTestFinished"]) 
 
 /** The owner's Forget of the source (or of one revision) through POST /api/memory/action on the real server, with the kill preload loaded,
  * then the server's runner until it owes nothing (or the kill); a clean run is stopped with SIGTERM. */
-async function forgetOnServer(at: string | null, revision: number | undefined, dataDir: string, portFrom: number) {
-  const env: Record<string, string> = { NODE_OPTIONS: `--import ${pathToFileURL(PRELOAD).href}`, ...(at ? { FORGETBLANK_AT: at } : {}) };
+async function forgetOnServer(at: string | null, revision: number | undefined, dataDir: string, portFrom: number, older?: unknown[]) {
+  const env: Record<string, string> = { NODE_OPTIONS: `--import ${pathToFileURL(PRELOAD).href}`, ...(at ? { FORGETBLANK_AT: at } : {}), ...(older ? { FORGETBLANK_OLDER: JSON.stringify(older) } : {}) };
   const run = await onServer(roster, async (action, run) => {
     // a kill inside the request drops the answer (the end state is checked after the restart); with no kill armed it must be 200
     const answer = await action({ action: "forget", kind: "source", id: SOURCE, ...(revision === undefined ? {} : { revision }) }).catch(() => null);
@@ -113,7 +114,7 @@ async function forgetOnServer(at: string | null, revision: number | undefined, d
     await runnerSettled(run, dataDir);
     return run;
   }, env, dataDir, portFrom);
-  return { out: run.out(), signal: run.child.signalCode, code: run.child.exitCode };
+  return { out: run.out(), signal: crashSignal(run.child.signalCode, run.child.exitCode, run.out()), code: run.child.exitCode };
 }
 /** Revocation jobs still owing their sourcework phase (a source's words past the Forget's own page). Other phases are not waited for: the
  * learning purge waits on the background budget at a start, and the words are not its. */
@@ -170,7 +171,7 @@ it.concurrent("an owner source Forget killed after each of its commits, then the
   reset();
   const whole = await forgetOnServer(null, undefined, dataDir, portFrom);
   expect(whole.code === 0 || whole.signal === "SIGTERM", whole.out.slice(-4000)).toBe(true);
-  const commits = Number(/FORGETBLANK-COMMITS (\d+)/.exec(whole.out)?.[1]);
+  const commits = commitsOf(whole.out);
   expect(commits, whole.out.slice(-4000)).toBeGreaterThan(0);
   const wholeIdle = await restartRealServer(dataDir, portFrom, expect);
   // every commit is a kill point (the cap only stops a runaway count)
@@ -189,7 +190,7 @@ it.concurrent("an owner source Forget killed after each of its commits, then the
     // The runner can finish with fewer commits than the control. Still restart and scan that point.
     if (killed.signal !== "SIGKILL") {
       expect(killed.code === 0 || killed.signal === "SIGTERM", killed.out.slice(-4000)).toBe(true);
-      expect(Number(/FORGETBLANK-COMMITS (\d+)/.exec(killed.out)?.[1]), killed.out.slice(-4000)).toBeLessThanOrEqual(Number(at.slice(6)));
+      expect(commitsOf(killed.out), killed.out.slice(-4000)).toBeLessThanOrEqual(Number(at.slice(6)));
     } else expect(killed.out).toContain(`FORGETBLANK-POINT ${at}`);
     const words = wordsAtKill(dataDir);
     const idle = await restartRealServer(dataDir, portFrom, expect);
@@ -260,15 +261,24 @@ it.concurrent("two queued jobs, an older tidy one ahead of a source Forget kille
   const { dataDir, portFrom, reset, readDisk } = caseStore(2, onTestFinished);
   reset();
   const writer = new DatabaseSync(join(dataDir, "messages.db"));
-  try { createRevocationJob(writer, TIDY); } finally { writer.close(); }
-  const seeded = readDisk(tidyIntent);
-  expect(seeded).toBeDefined();
-  const killed = await forgetOnServer("after:0", undefined, dataDir, portFrom);
+  // the row createRevocationJob writes, taken out again and queued inside the Forget's transaction ahead of the Forget's own job: queued
+  // before the server's start, a slow box ran it to its end before the Forget was asked
+  let olderRow: unknown[];
+  try {
+    createRevocationJob(writer, TIDY);
+    olderRow = Object.values(writer.prepare("SELECT * FROM memory_scope_bindings WHERE id=?").get(TIDY_ROW)!);
+    writer.prepare("DELETE FROM memory_scope_bindings WHERE id=?").run(TIDY_ROW);
+  } finally { writer.close(); }
+  const seeded = JSON.stringify(TIDY);
+  expect(olderRow).toContain(seeded);
+  const killed = await forgetOnServer("after:0", undefined, dataDir, portFrom, olderRow);
   // preconditions (not the witness): the Forget's commit is durable, versions past its page keep the words, and the older job is still queued as seeded
   expect(killed.signal, killed.out.slice(-4000)).toBe("SIGKILL");
   const atKill = readDisk(db => ({ words: versionsWithWords(db), tidy: tidyIntent(db) }));
   expect(atKill.words).toBeGreaterThan(0);
   expect(atKill.tidy).toBe(seeded);
+  expect(readDisk(queuedJobs).map(job => job.id)[0]).toBe(TIDY.id);
+  expect(readDisk(queuedJobs).length).toBeGreaterThan(1);
   // the real server's start on that folder, idle (no request at all)
   const result = await onServer(roster, async (_action, run) => {
     const db = new DatabaseSync(join(dataDir, "messages.db"), { readOnly: true });
@@ -302,9 +312,11 @@ async function deleteOnServer(thread: string, at: string | null, dataDir: string
     await runnerSettled(run, dataDir);
     return run;
   }, env, dataDir, portFrom);
-  return { out: run.out(), signal: run.child.signalCode };
+  return { out: run.out(), signal: crashSignal(run.child.signalCode, run.child.exitCode, run.out()) };
 }
 type Queued = { id: string; cause: string | null; p: number };
+/** The COMMIT count a run reported (forgetblank-1025-preload.mjs): its last line, NaN with none. */
+const commitsOf = (out: string): number => Number([...out.matchAll(/FORGETBLANK-COMMITS (\d+)/g)].at(-1)?.[1]);
 /** The revocation jobs queued now (each with its cause and its count of `P` targets: a forgotten source's version payloads still owed). */
 const queuedJobs = (db: DatabaseSync): Queued[] => (db.prepare(`SELECT json_extract(intent,'$.id') AS id, json_extract(intent,'$.cause') AS cause,
   (SELECT count(*) FROM memory_revocation_targets t WHERE t.job_id=json_extract(b.intent,'$.id') AND t.kind='P') AS p
@@ -316,7 +328,7 @@ async function killWhere(thread: string, wanted: (state: { words: number; jobs: 
   // the uninterrupted delete first (a precondition: it is answered 200), for its COMMIT count: every one of them is a kill point
   reset(template);
   const whole = await deleteOnServer(thread, null, dataDir, portFrom);
-  const commits = Number(/FORGETBLANK-COMMITS (\d+)/.exec(whole.out)?.[1]);
+  const commits = commitsOf(whole.out);
   expect(commits, whole.out.slice(-3000)).toBeGreaterThan(0);
   const tried: string[] = [];
   for (let n = 0; n < commits; n++) {

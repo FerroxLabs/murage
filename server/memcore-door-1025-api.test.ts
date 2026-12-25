@@ -7,6 +7,7 @@
 // No command text is executed.
 import { ownedByRow, sqlitePagePlaces } from './testing/sqlite-page-places.ts';
 import { deleteOwed, FORGET_OWED, FORGET_OWED_KEY, FORGET_VACUUM, FORGOTTEN_PHRASE_KEY, forgetRows, putOwed } from './memory/forgotten-phrases.ts';
+import { writeWhole } from "./testing/whole-file.ts";
 // H100 (q1026-stepback25): the Forget list and call rows are rows of transcript_index_state; a raw connection reads them through the same
 // plain sub-select as the server (forgetRows), and a fault is planted on main.transcript_index_state, which the server writes.
 const OWED_LOG = `${FORGET_OWED_KEY}["",`; // a log row: bot_id ''
@@ -18,6 +19,8 @@ import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, rea
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { userInfo } from 'node:os';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, test, vi, type TestContext } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
@@ -72,7 +75,8 @@ for (const [slot, group] of (['Tools', 'Threads', 'Turns', 'Forget', 'Switch', '
     try { await fixture.restart(); } finally { bootReceipts.push(fixture.info.logPath); }
   };
   const restartLog = (error: unknown) => {
-    expect(String(error).endsWith('see ' + fixture.info.logPath), 'the restart error names this fixture boot').toBe(true);
+    // The first line names the log; the fixture adds the log's last lines below it.
+    expect(String(error).split('\n')[0]!.endsWith('see ' + fixture.info.logPath), 'the restart error names this fixture boot').toBe(true);
     return readFileSync(fixture.info.logPath, 'utf8');
   };
 
@@ -146,7 +150,8 @@ launch = async () => {
     { const stat = fs.statfsSync, floor = path.join(process.env.MURAGE_DATA_DIR, 'disk-floor');
       fs.default.statfsSync = (dir, ...args) => {
         const space = stat(dir, ...args);
-        return dir === process.env.MURAGE_DATA_DIR && fs.existsSync(floor) ? { ...space, bavail: 0 } : space;
+        const same = process.platform === 'win32' ? String(dir).toLowerCase() === String(process.env.MURAGE_DATA_DIR).toLowerCase() : dir === process.env.MURAGE_DATA_DIR; // the server holds this folder in lower case on Windows
+        return same && fs.existsSync(floor) ? { ...space, bavail: 0 } : space;
       };
       (await import('node:module')).syncBuiltinESMExports(); }
     // r45 (QUESTION :15037): while the data folder holds clock-ahead, the server's clock runs that many ms ahead; removing it sets the clock
@@ -1657,6 +1662,8 @@ async function toolTurn(bot: Bot, plan: unknown[], post: () => Promise<number>):
   if (sent === 202) { await expect.poll(() => fluxSent().length, { timeout: 60000 }).toBeGreaterThan(before); for (const until = Date.now() + 60000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; }
   return { sent, requests: fluxSent().slice(before) as FluxRequest[] };
 }
+// the same place on disk: Windows names have no letter case, and the server holds its data folder in lower case there
+const placeOf = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
 const ownerLine = (bot: Bot) => async () => (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
 const fluxSave = async (bot: Bot, words: string, key: string) => (await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [save(`The fixture keeps ${words}.`, key)]))[0]?.calls[0];
 const fluxFind = async (bot: Bot, words: string) => texts((await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [find(words)]))[0]?.calls[0]);
@@ -2054,7 +2061,7 @@ it("GUARD-TOOL-FORGET-AUDIENCE a line with typed input that is not proven to be 
   const typed = handed((await run(bot, MOUNT))[0]);
   const before = results().length;
   writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify(MOUNT)); rmSync(`${start}.error`, { force: true });
-  writeFileSync(start, JSON.stringify({ botId: bot.id, text: `Door turn ${++turn}.`, opts: { threadId: bot.threadId, origin: 'unproven' } }));
+  writeWhole(start, JSON.stringify({ botId: bot.id, text: `Door turn ${++turn}.`, opts: { threadId: bot.threadId, origin: 'unproven' } }));
   await expect.poll(() => results().length > before || existsSync(`${start}.error`), { timeout: 60000 }).toBe(true);
   const unproven = handed(results()[before]?.calls[0]), failed = existsSync(`${start}.error`) ? readFileSync(`${start}.error`, 'utf8') : null;
   const busy = async () => (await api('GET', '/api/bots?messages=0')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
@@ -3167,6 +3174,11 @@ it('C3-THROW a Forget whose messages.db record is committed before the epoch fai
 
 // R1-settings: R1's safety-copy folder and marker, asked through Settings (memory/routes.ts reportForget on the action's answer); R1 itself
 // asks through the tool route, whose owner result is read from /api/memory/status (MAIN q1026-portmem r4)
+/** The data folder can be used but not listed (R6): the mode bit on Mac and Linux, a denied "list folder" right of this user on Windows. */
+const listable = (folder: string, mode: number, may: boolean) => {
+  if (process.platform !== 'win32') return chmodSync(folder, may ? mode : 0o311);
+  execFileSync('icacls', may ? [folder, '/remove:d', userInfo().username] : [folder, '/deny', `${userInfo().username}:(RD)`], { windowsHide: true });
+};
 for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phrase', 'tool-id', 'settings-id', 'settings-phrase', 'lines'] as const) {
   it(`H130-${row} reports every remaining safety copy and leaves the cleanup owed until manual removal`, async () => {
   // Sean (1.0.25 revokekeep, 12-09): “a Forget never stops the owner's own direct turn; the forgotten words stay out of what is stored.”
@@ -3225,21 +3237,21 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
         const status = await api('GET', '/api/memory/status');
         return { status: status.status, result: status.body.forget };
       };
-      if (row === 'R6') chmodSync(data, 0o311); // searchable and writable, but not listable
+      if (row === 'R6') listable(data, mode, false); // searchable and writable, but not listable
       const first = await send();
-      if (row === 'R6') chmodSync(data, mode);
+      if (row === 'R6') listable(data, mode, true);
       const reported = (answer: Call) => ({
         status: answer.status, pending: (answer.result?.pending ?? answer.result?.left ?? []).includes('rescue-copy'),
-        places: (answer.result?.rescueCopies ?? []).map((copy: { place: string }) => copy.place).sort(),
+        places: (answer.result?.rescueCopies ?? []).map((copy: { place: string }) => placeOf(copy.place)).sort(),
         owed: rescueOwed(), kept: digest(),
       });
-      const expected = { status: 200, pending: true, places: [...copies].sort(), owed: true, kept: before };
+      const expected = { status: 200, pending: true, places: copies.map(placeOf).sort(), owed: true, kept: before };
       const live = reported(first);
       if (row === 'R5') {
         fixture.child.kill('SIGKILL');
         await startWithSwitch(true);
         const restarted = { kept: digest(), owed: rescueOwed(),
-          places: ((await api('GET', '/api/memory/status')).body.forget.rescueCopies ?? []).map((copy: { place: string }) => copy.place).sort() };
+          places: ((await api('GET', '/api/memory/status')).body.forget.rescueCopies ?? []).map((copy: { place: string }) => placeOf(copy.place)).sort() };
         const reply = await api('POST', '/api/memory/action', { action: 'notes-forget', ...phrase });
         const again = reported({ status: reply.status, result: reply.body });
         expect({ live, restarted, again }, 'H130-R5').toEqual({ live: expected, restarted: { kept: before, owed: true, places: expected.places }, again: expected });
@@ -3252,7 +3264,7 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
         expect(live, `H130-${row}`).toEqual(expected);
       }
     } finally {
-      if (row === 'R6') chmodSync(data, mode);
+      if (row === 'R6') listable(data, mode, true);
       for (const path of copies) rmSync(path, { recursive: true, force: true });
       if (copies.some(path => path.startsWith(`${data}-rescue-`))) rmSync(marker, { force: true });
       await retryForget();
@@ -3821,7 +3833,7 @@ it('H117-FREE-PAGE after a words forget of a long line has answered, no page of 
   // memory_source_versions.payload still held the words) is done by the next start before it serves
   await startWithSwitch(true);
   const copies = (file: string): string[] => {
-    const name = file.split('/').pop()!, main = existsSync(file) ? readFileSync(file) : Buffer.alloc(0), log = existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`) : Buffer.alloc(0);
+    const name = basename(file), main = existsSync(file) ? readFileSync(file) : Buffer.alloc(0), log = existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`) : Buffer.alloc(0);
     // each copy is placed by a walk from sqlite_schema (server/testing/sqlite-page-places.ts): the table that owns the page is named
     const places = sqlitePagePlaces(main), found = places.find(words).map(copy => `${name} ${copy}`);
     for (let at = log.indexOf(words); at >= 0; at = log.indexOf(words, at + 1)) found.push(`${name}-wal frame ${Math.floor((at - 32) / (24 + places.size))}`);
@@ -4703,8 +4715,8 @@ for (const shape of ['no-bring-over', 'damaged'] as const) it(`W-OFF4 (${shape})
     const live = offLive(words), first = await offStepBack();
     if (shape === 'damaged') {
       const copies = damagedCores().filter(name => !priorCopies.includes(name)).map(name => join(offDir(), name));
-      expect({ first, owed: rescueOwed(), count: copies.length, named: status.rescueCopies }, 'H130 rebuilt core after a killed Forget')
-        .toEqual({ first: 'refused: MEMORY_FORGET_UNFINISHED', owed: true, count: 1, named: copies.map(place => ({ place })) });
+      expect({ first, owed: rescueOwed(), count: copies.length, named: (status.rescueCopies ?? []).map((copy: { place: string }) => ({ ...copy, place: placeOf(copy.place) })) }, 'H130 rebuilt core after a killed Forget')
+        .toEqual({ first: 'refused: MEMORY_FORGET_UNFINISHED', owed: true, count: 1, named: copies.map(place => ({ place: placeOf(place) })) });
       for (const file of copies) rmSync(file); // the owner removes the safety copy before trying again
     }
     let second: string | null = null;
