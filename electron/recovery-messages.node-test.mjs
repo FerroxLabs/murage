@@ -72,6 +72,19 @@ test("a sentence names the item in the data folder when the refusal has one, and
   for (const path of ["/Users/sam/.ssh/id_rsa", "C:\\Users\\sam", "../outside", "~/x", "a\nb"]) assert.doesNotMatch(sentence("UNSAFE_SNAPSHOT_ENTRY", { action: "backup", path }), /The item is/);
 });
 
+test("a refused database object is named on the recovery page, in the words of the backup notice", async () => {
+  const { captureFailureSentence } = await import("../shared/backup-capture-failure.mjs");
+  const object = { type: "table", name: "fixture_extra" };
+  for (const action of ["backup", "backup-encrypted"]) {
+    const shown = sentence("DATABASE_SCHEMA_UNSUPPORTED", { action, object });
+    assert.match(shown, /couldn't back up the table fixture_extra in your conversation database\./);
+    assert.ok(captureFailureSentence({ stage: "capture", code: "DATABASE_SCHEMA_UNSUPPORTED", object }).endsWith(shown));
+  }
+  // a restore keeps its own words, and an object that is not a plain name is never shown
+  assert.doesNotMatch(sentence("DATABASE_SCHEMA_UNSUPPORTED", { action: "restore", object }), /fixture_extra/);
+  assert.doesNotMatch(sentence("DATABASE_SCHEMA_UNSUPPORTED", { action: "backup", object: { type: "table", name: "a b" } }), /a b/);
+});
+
 // 0.1.60 audit IPC-L3: the retry button reads "Return to workspace" only in
 // Backup mode; the ordinary recovery window calls it "Retry startup".
 test("the ownership sentence names the button each window shows", () => {
@@ -95,9 +108,12 @@ test("skipped items read the same on the Backup mode page and the Backups page",
     { count: 1200, items: [{ path: "workspaces/b1/photos/a.jpg", reason: "file-limit" }], bots: {} },
     { count: 1, items: [{ path: "workspaces/b1/linked", reason: "linked-folder" }] },
     { count: 2, items: [{ path: "config.json.bak-20260918-openaicompat", reason: "unrecognised" }, { path: "env copy", reason: "unrecognised" }] },
+    { count: 2, items: [{ path: "messages.db", reason: "recovered-rows" }, { path: "attachments/x", reason: "special" }] },
     null, { count: 0, items: [] },
   ];
   for (const sample of samples) assert.deepEqual([...context.murageRecoveryMessages.skippedLines(sample)], backupSkippedLines(sample));
+  // GitHub #50: rows SQLite recovered stay on this computer, and the owner reads exactly that.
+  assert.deepEqual(backupSkippedLines(samples[4]), ["Recovered database fragments were not included. They are still on this computer.", "Skipped 1 item in Murage's data folder: attachments/x (not a regular file).", "Everything else was backed up."]);
   // 1.0.4: a name Murage does not recognise is left out, and the line says only that, and where it is.
   assert.deepEqual(backupSkippedLines(samples[3]), [
     "Skipped 2 items in Murage's data folder: config.json.bak-20260918-openaicompat (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters), env copy (not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters).",

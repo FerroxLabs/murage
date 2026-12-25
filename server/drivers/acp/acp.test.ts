@@ -25,6 +25,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { ensureDirs, NATIVE_DIR } from "../../config.ts";
+import { setFluxMemorySettings } from "../../flux-memory-headers.ts";
 import { scanFolderTrustSources } from "../../folder-trust.ts";
 import type { ProviderTurnRoute } from "../../provider-routing.ts";
 import type { ProviderInstance, SendTurnInput } from "../../contracts.ts";
@@ -5700,26 +5701,34 @@ it("c11-version-route: OpenCode respects failed-probe backoff while production D
 
 describe("C11 bounded tool-budget recovery", () => {
   const controls = ["murage_help", "tool_result_read", "allow_for_task", "ask_user", "show_widget", "update_widget", "request_credential", "list_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "get_permission_status", "propose_outcome", "get_bot"];
-  async function fixture(options: { native?: number; cached?: number; output?: object; replay?: boolean; loadNull?: boolean; limit?: number; refuseSecond?: boolean; hold?: "learn" | "margin"; failPersist?: "learn" | "margin"; ephemeral?: boolean; proposal?: boolean; renamed?: boolean; unknown?: boolean; growth?: "optional" | "agents" | "resources" | "shrink"; loadError?: object; stopAt?: "initialize" | "load" | "prompt"; holdCatalog?: boolean; optionalUnknown?: "browser" | "phoneJobs" | "localComputer" | "computer"; stopSecond?: boolean; crashReplacement?: boolean; nextTurn?: boolean; noStricter?: boolean; closeBarrier?: "stop" | "continue"; dirtyAfterOutput?: boolean; stopOnFailure?: boolean; proposalOnly?: boolean; boundedWait?: boolean } = {}) {
+  async function fixture(options: { native?: number; cached?: number; output?: object; replay?: boolean; loadNull?: boolean; limit?: number; refuseSecond?: boolean; hold?: "learn" | "margin"; failPersist?: "learn" | "margin"; ephemeral?: boolean; proposal?: boolean; renamed?: boolean; unknown?: boolean; growth?: "optional" | "agents" | "resources" | "shrink"; loadError?: object; stopAt?: "initialize" | "load" | "prompt"; holdCatalog?: boolean; optionalUnknown?: "browser" | "phoneJobs" | "localComputer" | "computer"; stopSecond?: boolean; crashReplacement?: boolean; nextTurn?: boolean; noStricter?: boolean; closeBarrier?: "stop" | "continue"; dirtyAfterOutput?: boolean; stopOnFailure?: boolean; proposalOnly?: boolean; boundedWait?: boolean; ownOpenCodeAt?: "ask" | "no-limits"; fluxMemory?: "on" | "off"; fluxFailsAt?: number } = {}) {
     const { createHash } = await import("node:crypto");
     const { ToolLimitStore } = await import("./opencode-tool-budget.ts");
-    const { classifyOpenCodeError } = await import("./opencode-go.ts");
+    const { classifyOpenCodeError, openCodeAcpSupport } = await import("./opencode-go.ts");
+    // OpenCode's own environment and launch arguments, as the product starts it
+    const ownOpenCode = options.ownOpenCodeAt ? openCodeAcpSupport(async () => { throw new Error("no catalog here"); }) : undefined;
+    // A Flux turn runs on OpenCode's whole support table: only the key its limit is remembered under is the fixture's
+    const flux = options.fluxMemory && ownOpenCode;
+    if (flux) { setFluxMemorySettings({ external: options.fluxMemory === "on" }); onTestFinished(() => setFluxMemorySettings({})); }
+    let fluxApplied = 0;
     const root = mkdtempSync(join(tmpdir(), "c11-recovery-")), log = join(root, "rpc.jsonl");
     const key = createHash("sha256").update(root).digest("hex");
     const store = new ToolLimitStore(join(NATIVE_DIR, "opencode-tool-limits.json"));
     if (options.cached) await store.learn(key, options.cached, "opencode/mock");
     const agentsName = options.renamed ? "chief.proposal" : "agents";
     const catalogs = { [agentsName]: options.unknown ? null : options.proposal ? ["project_propose"] : controls, "murage-memory": Array.from({ length: options.proposalOnly ? 0 : 8 }, (_, i) => `m${i}`), murage_connectors: Array.from({ length: options.proposalOnly ? 0 : 30 }, (_, i) => `c${String(i).padStart(2, "0")}`) };
-    const driver = createAcpDriver({ ...SELECT_MODEL_SUPPORT, driverKind: "c11BudgetFixture", mcpListedWait: true, classifyError: classifyOpenCodeError, models: { default: "opencode/mock", options: [] }, selectModel: undefined, toolBudget: { routeKey: () => options.ephemeral ? undefined : key }, transformEnv: env => { env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permission: { "*": "ask" } }); } });
+    const driver = createAcpDriver(flux ? { ...flux, toolBudget: { routeKey: () => key },
+      ...(options.fluxFailsAt ? { applyFluxMemory: (env, ctx) => { if (++fluxApplied === options.fluxFailsAt) throw new Error("fixture: the Flux headers could not be written"); flux.applyFluxMemory!(env, ctx); } } : {}),
+    } : { ...SELECT_MODEL_SUPPORT, driverKind: "c11BudgetFixture", mcpListedWait: true, classifyError: classifyOpenCodeError, models: { default: "opencode/mock", options: [] }, selectModel: undefined, toolBudget: { routeKey: () => options.ephemeral ? undefined : key }, transformEnv: env => { env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permission: { "*": "ask" } }); }, ...(ownOpenCode ? { transformEnv: ownOpenCode.transformEnv, spawnArgs: ownOpenCode.spawnArgs } : {}) });
     const c11Spec = { catalogs, awaitCatalogExit: !options.holdCatalog, dirtyAfterOutput: options.dirtyAfterOutput, forceReject: options.noStricter, crashReplacement: options.crashReplacement, native: options.native ?? 11, limit: options.limit ?? 40, output: options.output, replay: options.replay, loadNull: options.loadNull, loadError: options.loadError, markerGate: options.holdCatalog ? join(root, "catalog-gate") : undefined, heldMount: agentsName, skipMarker: options.optionalUnknown === "localComputer" ? "computer" : options.optionalUnknown, recoveryGate: options.stopAt === "initialize" ? join(root, "handshake-gate") : undefined, loadGate: options.stopAt === "load" ? join(root, "handshake-gate") : undefined, promptGate: options.stopAt === "prompt" ? join(root, "handshake-gate") : undefined, ...(options.growth ? { catalogVariants: [catalogs, { ...catalogs, ...(options.growth === "shrink" ? { murage_connectors: [] } : options.growth === "optional" ? { murage_connectors: [...catalogs.murage_connectors, "unseen"] } : options.growth === "agents" ? { [agentsName]: [...controls, "unseen"] } : {}) }], resourceVariants: [false, options.growth === "resources"] } : {}) };
-    const instance = await driver.create({ instanceId: key, displayName: "Fixture", enabled: true, config: { cli: FAKE_CLI, fullAuto: false }, environment: { HOME: root, FAKE_ACP_MODE: "c11-budget", FAKE_C11_LOG: log, FAKE_C11_SPEC: JSON.stringify(c11Spec) } });
+    const instance = await driver.create({ instanceId: key, displayName: "Fixture", enabled: true, config: { cli: FAKE_CLI, fullAuto: false }, environment: { HOME: root, FAKE_ACP_MODE: "c11-budget", FAKE_C11_LOG: log, FAKE_C11_SPEC: JSON.stringify(c11Spec), ...(flux ? { OPENCODE_API_KEY: "fixture-only-not-real", FAKE_ACP_MODELS: "flux/flux-auto" } : {}) } });
     const recorder = recordEvents(instance.adapter);
     let fences = 0, writes = 0, withdrawals = 0;
     let stopDuringFence: Promise<unknown> | undefined;
     const noticesAtWrite: number[] = [];
     const source = [{ id: "old", role: "user" as const, text: "owner text" }, { id: "current", role: "user" as const, text: "owner text" }];
     const mount = { command: process.execPath, args: [IDLE_MCP], env: {} };
-    const input: SendTurnInput = { threadId: key, text: "owner text", images: [{ mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }], cwd: root, ownerMessageId: "current", transcript: source, integrations: c11FixtureIntegrations({ agents: { ...mount, serverName: agentsName, env: options.proposal ? { MURAGE_PROJECT_ROLE: "proposal" } : {} }, memory: mount, composio: mount, ...(options.optionalUnknown ? { [options.optionalUnknown]: options.optionalUnknown === "computer" ? { boxId: "fixture-box", token: "fixture-only" } : mount } : {}) }, c11Spec, root), beforeSubmit: () => { fences++; if (fences === 2 && options.stopSecond) stopDuringFence = instance.adapter.interruptTurn(key); if (fences === 2 && options.refuseSecond) throw new Error("MEMORY_CONTEXT_REVOKED"); }, onEngineWrite: () => { writes++; noticesAtWrite.push(recorder.events.filter(e => e.type === "item.started" && e.itemId?.startsWith("tool-limit-")).length); }, notWritten: () => withdrawals++ };
+    const input: SendTurnInput = { threadId: key, text: "owner text", images: [{ mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }], cwd: root, ownerMessageId: "current", transcript: source, ...(options.ownOpenCodeAt === "no-limits" ? { permissionNow: () => ({ noLimits: true }) } : {}), ...(flux ? { model: "flux/flux-auto", warmIdentity: { botId: "b", audience: "owner" as const, decidedOwner: true } } : {}), integrations: c11FixtureIntegrations({ agents: { ...mount, serverName: agentsName, env: options.proposal ? { MURAGE_PROJECT_ROLE: "proposal" } : {} }, memory: mount, composio: mount, ...(options.optionalUnknown ? { [options.optionalUnknown]: options.optionalUnknown === "computer" ? { boxId: "fixture-box", token: "fixture-only" } : mount } : {}) }, c11Spec, root), beforeSubmit: () => { fences++; if (fences === 2 && options.stopSecond) stopDuringFence = instance.adapter.interruptTurn(key); if (fences === 2 && options.refuseSecond) throw new Error("MEMORY_CONTEXT_REVOKED"); }, onEngineWrite: () => { writes++; noticesAtWrite.push(recorder.events.filter(e => e.type === "item.started" && e.itemId?.startsWith("tool-limit-")).length); }, notWritten: () => withdrawals++ };
     let release!: () => void, reached!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; }), arrived = new Promise<void>(resolve => { reached = resolve; });
     const method = options.hold === "margin" || options.failPersist === "margin" ? "increaseMargin" : "learn";
@@ -5790,6 +5799,46 @@ describe("C11 bounded tool-budget recovery", () => {
       return { rows, terminal, events: recorder.events, record: await store.get(key), fences, writes, withdrawals, source, noticesAtWrite, lifecycle: readFileSync(join(NATIVE_DIR, `${key}.ndjson`), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(row => row.source === "murage.opencode-budget").map(row => row.msg) };
     } finally { release(); closeSpy?.mockRestore(); barrier?.mockRestore(); recorder.stop(); await instance.dispose(); }
   }
+  it.each(["ask", "no-limits"] as const)("OpenCode's own launch keeps the shortened tool list at %s, on the resend and on the next turn", async ownOpenCodeAt => {
+    const run = await fixture({ ownOpenCodeAt, nextTurn: true });
+    expect(run.events.filter(e => e.type === "runtime.error")).toEqual([]);
+    expect(run.terminal).toMatchObject({ ok: true });
+    expect(run.rows.filter(r => r.event === "prompt").map(r => r.count)).toEqual([64, 36, 36]);
+    const spawns = run.rows.filter(r => r.event === "spawn");
+    expect(spawns).toHaveLength(3);
+    for (const { overlay } of spawns) for (const holder of [overlay, ...Object.values(overlay.agent) as any[]]) {
+      expect(holder.permission).toMatchObject({ "*": "ask", bash: "ask", webfetch: ownOpenCodeAt === "no-limits" ? "ask" : "deny" });
+    }
+  });
+  // The owner's Flux memory choice reaches every process this turn writes a prompt to: after a refusal, and after a remembered limit.
+  it.each([
+    { way: "refusal", at: "no-limits", fluxMemory: "off", cached: undefined },
+    { way: "remembered limit", at: "no-limits", fluxMemory: "off", cached: 40 },
+    { way: "refusal", at: "ask", fluxMemory: "off", cached: undefined },
+    { way: "remembered limit", at: "ask", fluxMemory: "off", cached: 40 },
+    { way: "refusal", at: "no-limits", fluxMemory: "on", cached: undefined },
+  ] as const)("OpenCode's shortened tool list keeps Flux memory $fluxMemory after a $way at $at", async ({ at, fluxMemory, cached }) => {
+    const run = await fixture({ ownOpenCodeAt: at, fluxMemory, cached, nextTurn: true });
+    expect(run.events.filter(e => e.type === "runtime.error")).toEqual([]);
+    const spawns = run.rows.filter(r => r.event === "spawn"), prompts = run.rows.filter(r => r.event === "prompt");
+    // the replacement ran, and the turn after it starts on the shortened list
+    expect(spawns).toHaveLength(3);
+    expect(prompts).toHaveLength(cached ? 2 : 3);
+    expect(prompts.slice(-2).every(r => r.count <= 40)).toBe(true);
+    for (const { overlay } of spawns) {
+      const headers = overlay.provider?.flux?.options?.headers ?? {};
+      expect(Object.fromEntries(Object.entries(headers).filter(([name]) => name.startsWith("x-flux-memory")))).toEqual({
+        "x-flux-memory-app": "murage", "x-flux-memory-capture": "off", ...(fluxMemory === "off" ? { "x-flux-memory-inject": "off" } : {}),
+      });
+    }
+  });
+  it.each([undefined, 40])("OpenCode sends nothing more when the Flux memory choice cannot be put back, remembered limit=%s", async cached => {
+    const run = await fixture({ ownOpenCodeAt: "no-limits", fluxMemory: "off", fluxFailsAt: 2, cached });
+    expect(run.terminal).toMatchObject({ ok: false });
+    expect(run.rows.filter(r => r.event === "prompt")).toHaveLength(cached ? 0 : 1);
+    expect(run.rows.filter(r => r.event === "spawn")).toHaveLength(1);
+    expect(run.events.some(e => e.type === "runtime.error" && String((e as { message?: string }).message).includes("could not be written"))).toBe(true);
+  });
   it("c11-review-4 retired generation markers disappear after process teardown", async () => {
     const run = await fixture({ nextTurn: true });
     const markers = run.rows.filter(r => r.event === "catalog").map(r => r.marker);

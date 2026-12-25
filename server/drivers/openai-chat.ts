@@ -45,17 +45,17 @@ import { checkLocalServerUrl } from "../local-address-guard.ts";
 import { providerDispatcher } from "../provider-dispatcher.ts";
 import { httpTextOnlyTurn } from "./http-text-only.ts";
 import { createTodoBlockFilter, extractTodoBlocks } from "../../shared/todo-block.ts";
-import { ChatProtocolError, ChatReasoningDetails, ChatToolCalls, object, type ChatToolCall } from "./openai-chat-protocol.ts";
+import { argumentsCutOff, ChatProtocolError, ChatReasoningDetails, ChatToolCalls, endedAtLimit, endedBeforeDone, object, type ChatToolCall } from "./openai-chat-protocol.ts";
 import { buildMcpServers, piMountRecords } from "./mcp-mounts.ts";
 import { ChatMcpError, mountSecrets, openChatMcpServers, type ChatMcpSession } from "./chat-mcp-client.ts";
 import { ProviderStopUnconfirmedError, stopBudget } from "./child-teardown.ts";
-import { engineClosedLine } from "./stop-copy.ts";
+import { acpStopReasonMessage, engineClosedLine } from "./stop-copy.ts";
 import { CLI_TERM_GRACE_MS } from "../procs.ts";
 import { approvalSummary } from "../../shared/approval-summary.ts";
 import { phoneAskLine } from "./phone-tool-schemas.ts";
 import { boundedToolInput } from "../approval-text.ts";
 import {
-  announcesAction, callSignature, capUtf8, chatToolCatalog, FENCE_AFTER_TOOLS, isLocalModelUrl, MAX_ANNOUNCEMENT_NUDGES, MAX_SAME_CALL_RUN, parseTextToolCalls, STOPPED_REPEATING,
+  announcesAction, ANSWER_CUT, ARGUMENTS_CUT, callSignature, cutTextToolCall, missingFields, SMALLER_PARTS, MAX_CUT_ANSWERS, STEP_NOT_RUN, UNREADABLE_ARGUMENTS, capUtf8, chatToolCatalog, FENCE_AFTER_TOOLS, isLocalModelUrl, MAX_ANNOUNCEMENT_NUDGES, MAX_SAME_CALL_RUN, parseTextToolCalls, STOPPED_REPEATING,
   McpTurnTeardowns, NATIVE_TOOL_RESULT_MAX_BYTES, NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED,
   providerArguments, refusedToolCall, rejectsReasoningReplay, rejectsToolsParameter, SCREENSHOT_NOT_SHOWN, scrubKnown, scrubKnownLeaves,
   SecretStreamFilter, secretList,
@@ -94,6 +94,8 @@ interface Completion {
   finishReason: string | null;
   /** Structured tool calls of this reply, validated by ChatToolCalls.finish (never parsed from text). */
   toolCalls?: ChatToolCall[];
+  /** Set instead of `toolCalls` when the answer ended at the output limit with calls in it: their names. None of them runs. */
+  cutCalls?: string[];
   reasoningDetails?: Record<string, unknown>[];
 }
 
@@ -492,6 +494,8 @@ const wholeToolCalls = (message: NonNullable<CompletionJson["choices"]>[number][
   calls.add(message?.tool_calls, false);
   const details = new ChatReasoningDetails();
   details.add(message?.reasoning_details);
+  const cutCalls = calls.cutBy(finishReason);
+  if (cutCalls.length) return { cutCalls };
   return { toolCalls: calls.finish(finishReason, false), reasoningDetails: details.blocks };
 };
 
@@ -1255,6 +1259,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     if (sawToolDelta && cutTail) {
       throw failure("The connection to the model server dropped inside a tool call, so nothing ran.", "stream ended inside a frame of a tool-call reply", "incomplete");
     }
+    const cutCalls = toolCalls.cutBy(finishReason);
+    if (cutCalls.length) return { ...partial(), cutCalls };
     let calls: ChatToolCall[];
     try { calls = toolCalls.finish(finishReason, unreadableFrames > 0); } catch (error) {
       throw failure("The model server sent a tool call Murage could not read, so nothing ran.", `tool call refused: ${asError(error).message}`, "invalid_body", error);
@@ -1440,17 +1446,18 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     };
     /** CHARGE-UNKNOWN-1018: set once a finished step of this turn reported no charge, so the summed charge is a lower bound. */
     let chargeGap = false;
-    const completedEvent = (ok: boolean, stopReason: string | null, usage: Usage | null, denials: string[]): RuntimeEvent => {
+    /** `answered`: the provider answered and was paid, also when it ended the answer early; its usage and charge are counted. */
+    const completedEvent = (ok: boolean, stopReason: string | null, usage: Usage | null, denials: string[], answered = ok && stopReason === null): RuntimeEvent => {
       const completed: RuntimeEvent = {
         ...base(threadId, turnId),
         type: "turn.completed",
         ok,
         stopReason,
         cost: null,
-        ...(ok && stopReason === null ? turnCharge(usage, chargeGap) : {}),
+        ...(answered ? turnCharge(usage, chargeGap) : {}),
         ...(denials.length ? { denials } : {}),
       };
-      return options.includeUsageInCompleted && usage && ok && stopReason === null ? { ...completed, usage } : completed;
+      return options.includeUsageInCompleted && usage && answered ? { ...completed, usage } : completed;
     };
 
     void (async () => {
@@ -1466,6 +1473,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       let nudges = 0;
       let lastCall = "";
       let sameCall = 0;
+      let cutAnswers = 0;
       let deniedAny = false;
       let toolProgress = false;
       const fail = (message: string, details?: string) => {
@@ -1473,6 +1481,15 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         settle(completedEvent(false, "error", total, denials));
       };
       const cancelled = () => settle(completedEvent(true, "cancelled", total, denials));
+      /** The provider ended the answer early: the owner reads why, in the words every other engine uses, and the turn is not complete. */
+      const earlyLine = (stopReason: string) => {
+        const line = acpStopReasonMessage(input.displayName?.trim() || options.httpErrorLabel, stopReason);
+        return toolProgress ? `${line} ${STEPS_ALREADY_RAN}` : line;
+      };
+      const endedEarly = (stopReason: string) => {
+        notice(earlyLine(stopReason));
+        settle(completedEvent(false, stopReason, total, denials, true));
+      };
       // The turn's ONE settle for a refused turn (the composite runs it first): a turn refusal ends memory-refused; a submission refusal
       // keeps its terminal (nothing was written -> submission_refused; after tools the preserved FENCE_AFTER_TOOLS error, M9).
       state.settleFenced = async () => {
@@ -1662,8 +1679,29 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             total = addUsage(total, completion.usage ?? requestUsage(undefined, undefined, undefined));
             if (completion.usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...total });
           }
+          // An answer the provider ended early (its limit, its filter) with a call in it: the call may be half a file even when it parses, so none runs. The
+          // bot is told and may send smaller parts, a bounded number of times in a row.
+          const endedByProvider = endedBeforeDone(completion.finishReason);
+          const cutText = nudgeOn && toolsOn && endedByProvider && !completion.cutCalls ? cutTextToolCall(completion.text, catalog.routes) : null;
+          if (cutText) {
+            completion = { ...completion, text: cutText.text, cutCalls: [cutText.name] };
+            if (streamedText) emit({ ...base(threadId, turnId), type: "content.reset", streamKind: "assistant_text" });
+          }
+          if (completion.cutCalls) {
+            const kept = completion.text.trim() ? extractTodoBlocks(scrub(completion.text)).text : "";
+            if (kept.trim()) emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", origin: "engine", text: kept });
+            const itemId = `cut-${newId()}`;
+            // Murage's own line, not a step the engine started; `notRun` lets the chat show it as the quiet "not carried out" line
+            const notRun = { notRun: true as const };
+            emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", origin: "murage", itemId, title: STEP_NOT_RUN, toolKind: "notice" });
+            emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false, result: STEP_NOT_RUN, detail: STEP_NOT_RUN, ...notRun });
+            if (completion.finishReason === "content_filter") { endedEarly("refusal"); return; }
+            if (!toolsOn || ++cutAnswers >= MAX_CUT_ANSWERS) { endedEarly("max_tokens"); return; }
+            messages.push({ role: "assistant", content: forModel(completion.text.trim()) || "(This answer was cut off.)" }, { role: "user", content: ANSWER_CUT });
+            continue;
+          }
           // U11 G12: a tool call written as text runs like a structured one (local endpoints, a mounted tool only).
-          if (nudgeOn && toolsOn && !completion.toolCalls?.length) {
+          if (nudgeOn && toolsOn && !endedByProvider && !completion.toolCalls?.length) {
             const written = parseTextToolCalls(completion.text, catalog.routes);
             if (written) {
               completion = { ...completion, text: written.text, toolCalls: written.calls.map((call) => ({ id: `text-${newId()}`, type: "function" as const, function: call })) };
@@ -1689,6 +1727,8 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
 
           if (!calls.length) {
             const reply = completion.text.trim() ? completion.text : completion.reasoning;
+            const early = endedAtLimit(completion.finishReason) ? "max_tokens" : completion.finishReason === "content_filter" ? "refusal" : null;
+            if (!reply.trim() && early === "max_tokens") { endedEarly(early); return; }
             if (!reply.trim()) {
               const finish = completion.finishReason && completion.finishReason !== "stop" ? ` (finish_reason "${completion.finishReason}")` : "";
               emit({ ...base(threadId, turnId), type: "runtime.error", message: "The model returned an empty answer. Try sending the message again, or choose another model.", details: `${label} returned an empty reply${finish}` });
@@ -1699,14 +1739,16 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             // A steer that arrived while the model wrote this answer: the answer is kept and one more round runs (s5.3).
             const steered = state.steers.length > 0;
             // s5.4: announcement nudges, local endpoints only, after tool progress and no denial.
-            const nudge = !steered && nudgeOn && toolsOn && toolProgress && !deniedAny && nudges < MAX_ANNOUNCEMENT_NUDGES && announcesAction(completion.text);
+            const nudge = !steered && !early && nudgeOn && toolsOn && toolProgress && !deniedAny && nudges < MAX_ANNOUNCEMENT_NUDGES && announcesAction(completion.text);
             if (shown.trim()) emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", origin: "engine", text: shown });
+            if (steered && early) notice(earlyLine(early));
             if (steered || nudge) {
               messages.push({ role: "assistant", content: forModel(completion.text || completion.reasoning), ...reasoningReplay, ...detailsReplay });
               if (nudge) { nudges++; messages.push({ role: "user", content: NUDGE_ANNOUNCED_ACTION }); }
               continue;
             }
-            settle(completedEvent(true, null, total, denials));
+            if (early) endedEarly(early);
+            else settle(completedEvent(true, null, total, denials));
             return;
           }
 
@@ -1720,6 +1762,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             ...(call.extra_content ? { extra_content: forModel(call.extra_content) } : {}),
             function: { ...call.function, arguments: providerArguments(call.function.arguments, secrets) } }));
           messages.push({ role: "assistant", content: completion.text ? forModel(completion.text) : null, tool_calls: replayCalls, ...reasoningReplay, ...detailsReplay });
+          let unwhole = false;
           for (const call of calls) {
             if (abort.signal.aborted) {
               messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ ok: false, result: TOOL_INTERRUPTED }) });
@@ -1729,12 +1772,15 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             if (state.fenced) return;
             if (outcome.denied) { deniedAny = true; denials.push(outcome.name); }
             if (outcome.ran) toolProgress = true;
+            if (outcome.unwhole) unwhole = true;
             // a Stop that landed during the call ends the turn as Stop: the interrupted result is not appended (the append is a write the Stop's own
             // mount teardown refuses; a claim there would turn the user's Stop into memory-refused). A lease that won the abort attaches at settle (P1).
             if (abort.signal.aborted) { cancelled(); return; }
             try {
-              releaseNativeAnswer(turn.releaseBinding ?? null, "openai:tool-append", outcome.content,
-                () => { messages.push({ role: "tool", tool_call_id: call.id, content: outcome.content }); });
+              // s8: whatever a tool message is made of (a result, a name from a tool's own schema), the model gets the scrubbed copy
+              const content = forModel(outcome.content);
+              releaseNativeAnswer(turn.releaseBinding ?? null, "openai:tool-append", content,
+                () => { messages.push({ role: "tool", tool_call_id: call.id, content }); });
             } catch (value) {
               // OA3: the append's own claim; the rest of the batch is not run. Anything else goes to the backstop below.
               const refused = claimRefusal(state, value, "openai.append");
@@ -1745,6 +1791,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
             }
           }
           if (abort.signal.aborted) { cancelled(); return; }
+          // A call that did not arrive whole counts like a cut answer, whatever end the provider claimed: the same bound, never an endless loop.
+          cutAnswers = unwhole ? cutAnswers + 1 : 0;
+          if (cutAnswers >= MAX_CUT_ANSWERS) { endedEarly("incomplete"); return; }
         }
       } catch (value) {
         // Nothing above should throw; if it does, the turn still settles once and its children are still stopped.
@@ -1773,7 +1822,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
   const runToolCall = async (
     call: ChatToolCall, catalog: ChatToolCatalog, state: TurnState, servers: Record<string, unknown> | null, turn: SendTurnInput,
     scrub: <T>(value: T) => T,
-  ): Promise<{ content: string; denied: boolean; ran: boolean; name: string }> => {
+  ): Promise<{ content: string; denied: boolean; ran: boolean; name: string; /** the call did not arrive whole */ unwhole?: true }> => {
     const { threadId, turnId } = state;
     const route = catalog.routes.get(call.function.name);
     let args: unknown;
@@ -1781,8 +1830,13 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // s6.1: refused without running and without a card.
     if (!route) return { content: JSON.stringify({ ok: false, result: `No tool named ${call.function.name.slice(0, 64)} is available this turn; nothing ran.` }), denied: false, ran: false, name: call.function.name };
     const name = `mcp__${route.server}__${route.tool}`;
+    const unwhole = (result: string) => ({ content: JSON.stringify({ ok: false, result }), denied: false, ran: false, name, unwhole: true as const });
+    if (args === undefined && argumentsCutOff(call.function.arguments) || object(args) && Object.hasOwn(args as object, UNREADABLE_ARGUMENTS)) return unwhole(ARGUMENTS_CUT);
     if (!object(args)) return { content: JSON.stringify({ ok: false, result: "The tool arguments were not a JSON object, so nothing ran. Send the arguments as one JSON object." }), denied: false, ran: false, name };
     const input = args as Record<string, unknown>;
+    // A field the tool itself asks for holds no value: a file tool that trusts its input would write an empty file.
+    const missing = missingFields(route.session.tools.find((tool) => tool.name === route.tool)?.inputSchema, input);
+    if (missing.length) return unwhole(`The tool arguments arrived without ${missing.map((field) => `"${field}"`).join(", ")}, so nothing ran. Send every required field, and leave out an optional one you do not need instead of sending null. If the content is long: ${SMALLER_PARTS}`);
     const requestId = newId();
     // Pi's rule (pi.ts controlsHost): the host computer mount, scoped for its own card wording.
     const scoped = route.server === "computer" && !turn.integrations?.computer && turn.integrations?.localComputer?.scope === "local-computer";
@@ -1984,9 +2038,9 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     },
     generateText: async (prompt) => {
       const model = options.generateModel?.() ?? options.models().default;
-      const { text, reasoning, toolCalls } = await complete([{ role: "user", content: prompt }], model, false);
+      const { text, reasoning, toolCalls, cutCalls } = await complete([{ role: "user", content: prompt }], model, false);
       // s9: a helper never mounts and never sends tools; a reply carrying calls to it is an error.
-      if (toolCalls?.length) throw new ChatProtocolError(TOOL_CALLS_TO_HELPER);
+      if (toolCalls?.length || cutCalls) throw new ChatProtocolError(TOOL_CALLS_TO_HELPER);
       return text.trim() ? text : reasoning;
     },
     dispose: async () => {

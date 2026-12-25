@@ -6,7 +6,7 @@ import { dirname,join } from 'node:path';
 import {afterEach,expect,test} from 'vitest';
 import {removeTempDirSync} from '../../testing/cleanup.ts';
 import {ParkFs} from './park-fs.ts';
-import {parkSignalForDowngrade,recoverSignalPark} from './park.ts';
+import {parkSignalForDowngrade,recoverSignalPark, signalParkAtStart} from './park.ts';
 import {readControl,writeControl,excludeBundle} from './park-control.ts';
 import {setAsideConnectors} from '../../connector-set-aside.ts';
 const roots:string[]=[];afterEach(()=>roots.splice(0).forEach(root=>removeTempDirSync(root)));
@@ -37,4 +37,11 @@ test('RED22 full terminal ledger refuses a new exclusion without truncating old 
 test('RED22 connector destination cap retains every reservation and live source',()=>{
  const root=tmp(),namespace=join(root,'recovery-quarantine/connector-set-aside');for(let i=0;i<64;i++)mkdirSync(join(namespace,randomUUID()),{recursive:true,mode:0o700});put(join(root,'connector-health.json.journal'),{fake:true});
  expect(()=>setAsideConnectors(root)).toThrow('bound');expect(readdirSync(namespace)).toHaveLength(64);expect(readFileSync(join(root,'connector-health.json.journal'),'utf8')).toBe('{"fake":true}');
+});
+test('1.0.27 a read-only start moves no Signal file back and writes nothing; the next start with room does',()=>{
+ const root=seed();parkSignalForDowngrade(root,{...parkProtocolOptions,fence});
+ const key=join(root,'signal/auth/key'),bundle=join(root,'recovery-quarantine/signal-parked/one.g3'),journal=readFileSync(join(bundle,'park.json')),control=readFileSync(join(root,'recovery-quarantine/signal-park-control/control.json'));
+ expect(signalParkAtStart(root,true,{...parkProtocolOptions,fence})).toEqual({state:'held',reason:'busy',folder:join(root,'recovery-quarantine/signal-parked'),dualCopy:false,canKeepBoth:false});
+ expect([existsSync(key),readFileSync(join(bundle,'park.json')).equals(journal),readFileSync(join(root,'recovery-quarantine/signal-park-control/control.json')).equals(control)]).toEqual([false,true,true]);
+ expect(signalParkAtStart(root,false,{...parkProtocolOptions,fence})).toMatchObject({state:'ready'});expect(existsSync(key)).toBe(true);
 });

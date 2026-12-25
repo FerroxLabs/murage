@@ -24,7 +24,7 @@ export function TellChiefBox({ chief, onOpenChat }: { chief: Bot; onOpenChat: (b
   useEffect(() => setSentTo(null), [chiefId, threadId]);
   const sent = tellReceiptShows(sentTo, chiefId, threadId);
   return (
-    <section aria-label={t("ux.l2a.today.tell.placeholder", { chief: chief.name })} data-today="tell" className="rounded-xl border border-hairline/50 bg-panel pt-3">
+    <section aria-label={t("ux.l2a.today.tell.placeholder", { chief: chief.name })} data-today="tell" className="t-tell">
       <Composer
         key={`${chiefId}:${threadId}`}
         bot={chief}
