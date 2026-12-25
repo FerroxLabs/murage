@@ -10,12 +10,20 @@ import { closeDatabase, database, transaction } from "../database.ts";
 import { captureSource } from "./capture.ts";
 import { setMemoryMode } from "./repository.ts";
 import { IDENTITY_CHUNK_HI_SQL, IDENTITY_CHUNK_SQL, identityScanCount, identitySourceSet, warmIdentitySourceSet } from "./provenance-stamp.ts";
+import { IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX } from "./schema.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 const ONE_SHOT = "SELECT e.source_id,e.source_revision FROM memory_records r LEFT JOIN memory_record_details d ON d.record_id=r.id AND d.record_version=r.version CROSS JOIN memory_evidence e ON e.record_id=r.id AND e.record_version=r.version WHERE r.kind='character-canon' OR d.partition='identity'";
 const SOURCES = 40, TOTAL = 20_500;
 let scopeId = "";
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); seed(); });
+// A new install builds both identity indexes at its first open (database.ts, 1.0.27) and then has nothing to warm. These rows are about a
+// store that does not have them yet, as one an older build made: they are dropped, and the next open, no longer a first one, leaves them out.
+beforeEach(() => {
+  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
+  for (const index of [IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX]) database().exec(`DROP INDEX IF EXISTS ${index}`);
+  closeDatabase();
+  seed();
+});
 function seed() {
   for (let i = 0; i < SOURCES; i++) transaction(db => captureSource(db, { id: `source:s${i}`, threadId: `t${i}`, kind: "tool-outcome", speaker: "tool", outcome: "completed", text: `o${i}`, action: { label: "fixture-check", reportedOutcome: "completed", verification: "tool-reported" } }));
   scopeId = String(database().prepare("SELECT scope_id FROM memory_sources WHERE id='source:s0'").get()!.scope_id);
