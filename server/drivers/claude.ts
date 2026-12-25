@@ -100,7 +100,7 @@ import { writeFileSync } from "../counted-fs.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { parseDocument as parseYamlDocument } from "yaml";
 import { createConnection as createNetConnection, createServer as createNetServer } from "node:net";
-import { CLAUDE_UPDATE_MESSAGE, claudeExecutableIdentity, claudeLaunchRefusal, claudeLaunchRefusalError, ClaudeUpdateRequired, ClaudeProbeMissing, claudeVersionVerdict, knownClaudeCliVersion, requireClaudeCliVersion, type ClaudeLaunchRefusal } from "./claude-guards.ts";
+import { CLAUDE_UPDATE_MESSAGE, claudeExecutableIdentity, claudeLaunchRefusal, claudeLaunchRefusalError, ClaudeUpdateRequired, ClaudeNoAnswer, ClaudeProbeMissing, claudeVersionVerdict, knownClaudeCliVersion, requireClaudeCliVersion, type ClaudeLaunchRefusal } from "./claude-guards.ts";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, dirname, win32 } from "node:path";
 import { backgroundCapNote, backgroundWaitCapMs, SubtaskTracker } from "../subtasks.ts";
@@ -3870,6 +3870,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const isAgentTask = (taskType: unknown, subagentType: unknown) =>
       (typeof taskType === "string" && taskType.endsWith("_agent")) || typeof subagentType === "string";
 
+    /** A replaced engine and all it started are gone: true only on proof. One without a relay first gets the moment its closed stdin gives it. */
+    const engineGone = async (session: Session): Promise<boolean> => {
+      if (session.relay) return session.relay.finish(session.child);
+      await childExited(session.child, 5_000);
+      return awaitCliTreeStopped(session.child, undefined, CLI_CALLER_DEADLINE_MS);
+    };
     const stopSession = (session: Session) => {
       warmPool.release(session);
       session.relay?.retire();
@@ -4585,7 +4591,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // The Stop ended this setup before anything launched (no spawn made the entry live): the setup Stop's proof.
           if (!relaunch && !e.live && (error instanceof StoppedBeforeLaunch || error instanceof GateStopped)) setupEnds.get(turnId)?.end(true);
           const verdictKind = error instanceof StoppedBeforeLaunch || error instanceof GateStopped
-            || (!turn.prewarm && (error instanceof ClaudeProbeMissing || error instanceof ClaudeUpdateRequired || error instanceof ClaudeTurnRefused));
+            || (!turn.prewarm && (error instanceof ClaudeProbeMissing || error instanceof ClaudeNoAnswer || error instanceof ClaudeUpdateRequired || error instanceof ClaudeTurnRefused));
           if (verdictKind) {
             if (active.get(threadId)?.turnId === turnId) forgetActive(threadId);
             retryState.delete(threadId);
@@ -4615,6 +4621,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // Cloud's final-boundary Flux refusal (assertFinalEngineEnv above) is customer copy: the first launch and the relaunch both end the turn once with it.
         if (error instanceof Error && error.message === cloudHomeCopy.signInEnginesNoFlux) return { ok: false, stopReason: "refused", error: { message: error.message } };
         if (error instanceof ClaudeProbeMissing) return { ok: false, stopReason: "spawn_error", error: error.message };
+        if (error instanceof ClaudeNoAnswer) return { ok: false, stopReason: "no_answer", error: error.message };
         // A Claude Code older than the qualified minimum: the same update offer a refused model gets.
         if (error instanceof ClaudeUpdateRequired) return { ok: false, stopReason: "update_required", error: { message: error.message, setup: true, claudeUpdate: true } };
         // A turn refused before launch (macOS or Linux with no bash or zsh for the wrapper, or a settings file whose "env" Murage
@@ -5642,8 +5649,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       try {
         // q1024-steerquar: a held connector alone never refuses here (the session is already closed above). The relay stays in the
         // bot hold; the new relay only leaves out mounts whose held child is not gone. MAIN-RULING :30838: an unconfirmed kept ENGINE
-        // tree is refused after the bounded wait (admitAfterRetire), for every audience.
-        if (live?.relay && !(await live.relay.finish(live.child))) await admitAfterRetire(threadId, live, ctl);
+        // tree is refused after the bounded wait (admitAfterRetire), for every audience. An engine without a relay is waited for the same way.
+        if (live && !(await engineGone(live))) await admitAfterRetire(threadId, live, ctl);
         assertSoleDispatch();
         // Create the prompt file only for a new process. A compatible live
         // session has already consumed the same system prompt at launch.
@@ -5936,7 +5943,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           stdio: ["pipe", "pipe", "pipe"],
           // S4 power (design section 2): the Windows job and the privilege removal; no hostPower on Mac or Linux, where the
           // block does not nest with the CLI's own command sandbox.
-        }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
+        }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting }));
       } catch (error) {
         // no child exists: the gate read the entry live at the call, a failed or refused launch gives that back
         e.live = false;

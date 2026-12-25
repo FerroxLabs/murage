@@ -5,6 +5,7 @@
 // (engine first, then health, needs, month, clients, apps, quiet hours), the
 // first-run Today (one tag only), and the routine rows.
 import { describe, expect, it } from "vitest";
+import { formatClock } from "@/lib/clock-format";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { detailedOrder, doneToday, engineState, engineTag, finishedInBackground, greetingFor, healthEngine, leadLine, needsTag, primaryEngine, routinesRanToday, routinesToday, todayEngine, todayModel, type TodayInput } from "./today-model";
 
@@ -145,8 +146,8 @@ describe("Today's routines and Finished in the background", () => {
       { nova: "Nova", max: "Max" }, now,
     );
     expect(rows.map((row) => [row.line, row.meta, row.tone])).toEqual([
-      ["Morning brief", "Nova · ran 08:00 · took 40 s", "ok"],
-      ["Weekly digest", "Max · at 17:00", "next"],
+      ["Morning brief", `Nova · ran ${formatClock(at(8))} · took 40 s`, "ran"],
+      ["Weekly digest", `Max · at ${formatClock(at(17))}`, "next"],
     ]);
   });
 
@@ -163,7 +164,7 @@ describe("Today's routines and Finished in the background", () => {
       run({ id: "c", output: "", finishedAt: at(9) }),
       run({ id: "d", output: "old", finishedAt: at(9) - 2 * 86_400_000 }),
     ], { nova: "Nova" }, now);
-    expect(rows.map((row) => [row.line, row.meta])).toEqual([["Morning brief sent to you", "Nova · 08:02"], ["14 invoices filed in Drive", "Nova · 06:30"]]);
+    expect(rows.map((row) => [row.line, row.meta])).toEqual([["Morning brief sent to you", `Nova · ${formatClock(at(8, 2))}`], ["14 invoices filed in Drive", `Nova · ${formatClock(at(6, 30))}`]]);
   });
 });
 
@@ -248,11 +249,11 @@ describe("Today slice 1.0.18: head and Done today", () => {
       { key: "ux.l2a.today.lead.ran", params: { n: 4 } },
       { key: "ux.l2a.today.lead.look", params: { n: 2 } },
       { key: "ux.l2a.today.lead.decide", params: { n: 1 } },
-      { key: "ux.l2a.today.lead.next", params: { name: "Inbox sweep", time: "11:00" } },
+      { key: "ux.l2a.today.lead.next", params: { name: "Inbox sweep", time: formatClock(at(11)) } },
     ]);
     expect(leadLine({ ran: 3, look: 0, decide: 2, next: null }).map((part) => "key" in part && part.key)).toEqual(["ux.l2a.today.lead.ran", "ux.l2a.today.lead.decide"]);
     expect(leadLine({ ran: 0, look: 0, decide: 0, next: null })).toEqual([{ key: "ux.l2a.today.lead.quiet" }]);
-    expect(leadLine({ ran: 0, look: Number.NaN, decide: -1, next: { name: "Digest", at: at(17, 5) } })).toEqual([{ key: "ux.l2a.today.lead.quiet" }, { key: "ux.l2a.today.lead.next", params: { name: "Digest", time: "17:05" } }]);
+    expect(leadLine({ ran: 0, look: Number.NaN, decide: -1, next: { name: "Digest", at: at(17, 5) } })).toEqual([{ key: "ux.l2a.today.lead.quiet" }, { key: "ux.l2a.today.lead.next", params: { name: "Digest", time: formatClock(at(17, 5)) } }]);
     expect(routinesRanToday([run({ id: "a" }), run({ id: "b", status: "failed" }), run({ id: "c", finishedAt: at(8) - 86_400_000, scheduledFor: at(8) - 86_400_000 })], now)).toBe(1);
   });
 
@@ -271,8 +272,41 @@ describe("Today slice 1.0.18: head and Done today", () => {
       ["Morning brief", "completed", { raw: "14 invoices filed" }],
       ["Tidy", "completed", null],
     ]);
-    expect(rows[0]).toMatchObject({ tone: "bad", botName: "Nova", time: "07:00" });
+    expect(rows[0]).toMatchObject({ tone: "bad", botName: "Nova", time: formatClock(at(7)) });
     expect(todayModel(base({ runs: [run({ id: "ok", output: "Done" })] })).done.map((row) => row.title)).toEqual(["Morning brief"]);
     expect(todayModel(base({ firstRun: true, runs: [run({})] })).done).toEqual([]);
+  });
+
+  it("a finished run is only a success when its record proves it (1.0.27: a green tick stood beside \"I couldn't run today's sweep\")", () => {
+    const tone = (over: Partial<RoutineRun>) => doneToday([run(over)], {}, now)[0]?.tone;
+    expect(tone({ output: "I couldn't run today's sweep" })).toBe("ran");
+    expect(tone({ output: "All done, every review answered" }), "words prove nothing either way").toBe("ran");
+    expect(tone({ status: "failed" })).toBe("bad");
+    expect(tone({ status: "missed" })).toBe("bad");
+    // a room goal's own recorded outcome, and a watch's finished check
+    expect(tone({ target: "room-goal", goalStatus: "completed" })).toBe("ok");
+    expect(tone({ watch: { watchId: "w", ownerBotId: "nova", source: {} as never, outcome: "unchanged" } })).toBe("ok");
+    // posting a goal to the project chat is not the goal done
+    expect(tone({ target: "room-goal", goalStatus: "completed", attention: "Posted to the project chat" })).toBe("ran");
+    expect(doneToday([run({ status: "cancelled" })], {}, now)[0]).toMatchObject({ status: "cancelled", tone: "stopped" });
+    // a watch check stopped while it read (cancelRun marks it abandoned) is a stop; one Murage set aside never started
+    const watch = { watchId: "w", ownerBotId: "nova", source: {} as never, outcome: "abandoned" } as RoutineRun["watch"];
+    expect(tone({ status: "cancelled", watch })).toBe("stopped");
+    expect(tone({ status: "cancelled", watch, startedAt: undefined })).toBeUndefined();
+    expect(doneToday([run({ status: "cancelled", output: "", error: "Its bot was deleted." })], {}, now)[0]?.line).toEqual({ raw: "Its bot was deleted." });
+    // never started: nothing to report
+    expect(doneToday([run({ status: "cancelled", startedAt: undefined })], {}, now)).toEqual([]);
+    expect(finishedInBackground([run({ output: "x" })], {}, now)[0]?.tone).toBe("ran");
+  });
+
+  it("previews are plain text, without Markdown marks", () => {
+    const line = (output: string) => doneToday([run({ output })], {}, now)[0]?.line;
+    expect(line("**Desk refreshed, nothing needs you today.** The brief is right")).toEqual({ raw: "Desk refreshed, nothing needs you today. The brief is right" });
+    expect(line("# **Morning** [brief](https://example.com)\nmore")).toEqual({ raw: "Morning brief" });
+    expect(line("---\n\n**Bold that\nruns on** here")).toEqual({ raw: "Bold that" });
+    expect(line("Result: **All clear\nfor today**")).toEqual({ raw: "Result: All clear" });
+    expect(line("| --- | --- |\n| Name | **State** |")).toEqual({ raw: "Name · State" });
+    expect(line("2 ** 3 = 8")).toEqual({ raw: "2 ** 3 = 8" });
+    expect(line("2 * 3 * 4 = 24")).toEqual({ raw: "2 * 3 * 4 = 24" });
   });
 });

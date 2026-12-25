@@ -24,6 +24,7 @@ import { afterAll, describe, expect, it, onTestFailed } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { fakeEngineImportArgs, powerBlockTestEnv } from "./testing/power-block-test.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
@@ -46,7 +47,7 @@ setInterval(async () => {
   let reply;
   try { const body = await forgetOne(words, reach); reply = { status: 200, messages: body.messages }; }
   catch (error) { reply = { status: error.status ?? 500, message: String(error.message) }; }
-  fs.writeFileSync(result, JSON.stringify(reply));
+  fs.writeFileSync(result + ".part", JSON.stringify(reply)); fs.renameSync(result + ".part", result);
 }, 20).unref();
 `;
 
@@ -139,7 +140,7 @@ function storedWord(bot: Bot, word: string) {
 
 async function forgetWords(words: string[], bot: Bot) {
   rmSync(join(home, "forget-result.json"), { force: true });
-  writeFileSync(join(home, "forget-request.json"), JSON.stringify({ words, reach: { botId: bot.id, threadId: bot.threadId } }));
+  writeWhole(join(home, "forget-request.json"), JSON.stringify({ words, reach: { botId: bot.id, threadId: bot.threadId } }));
   await expect.poll(() => existsSync(join(home, "forget-result.json")), { timeout: 60_000 }).toBe(true);
   return JSON.parse(readFileSync(join(home, "forget-result.json"), "utf8")) as { status: number; message?: string };
 }
@@ -240,6 +241,8 @@ posixOnly("M15 owner_sends: the live word Forget and a held chip (SENDS-1, SENDS
     await expect.poll(() => b.busy(bot.id), { timeout: 10_000 }).toBe(true);
     const from = engineLines();
     const forgot = await forgetWords([word], bot);
+    // the Forget does not stop the running turn (DESIGN-FORGET-FENCE-1216): the owner presses Stop
+    expect((await b.request("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status, "Stop").toBe(200);
     await expect.poll(() => b.busy(bot.id), { timeout: 20_000 }).toBe(false);
     await noSend(2, 5_000, "the stopped Send again ran again after the Forget");
     const after = storedWord(bot, word);

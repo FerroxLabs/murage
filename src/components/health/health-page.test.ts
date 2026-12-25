@@ -46,7 +46,7 @@ const headline = (html: string) => html.match(/<p role="status"[^>]*>([^<]*)<\/p
 // Before the page's own reads answer (a static render runs no effect) there is no snapshot, so no all-clear (ALLCLEAR-V3):
 // the engine level's "Everything is working." waits for the read and says "Checking." until then.
 // SH07: the literal the owner reads (a copy of HEALTH_COPY.unavailable would follow any wording back to a dead end)
-const UNAVAILABLE = "Murage could not read its health checks. Your bots keep working. Close Health and open it again to try once more.";
+const UNAVAILABLE = "Murage could not read its health checks. Your bots keep working. Press Try again to read them once more.";
 const BEFORE_READS = "Checking.";
 
 beforeEach(() => { fixture.answer = answer(); });
@@ -96,7 +96,8 @@ describe("background checks in the mounted Health page", () => {
 
   it.each([
     ["saved partial summary", { ...partial, ...retired }, "Background health checks have been retired.", "en", null],
-    ["unavailable history", { status: "waiting", view: null, ...retired }, "Background health checks have been retired.", "en", UNAVAILABLE],
+    // 1.0.27: checks that are off have no history to read, so the refused issues read is not an alarm (it was a red line on every packaged Mac)
+    ["unavailable history", { status: "waiting", view: null, ...retired }, "Background health checks have been retired.", "en", null],
     // SH07: the Health route answers unavailable (foreign or unreadable checker files): the page says what and what to do, not "just now"
     ["unavailable summary and history", { status: "unavailable", view: null }, UNAVAILABLE, "en", UNAVAILABLE],
     ["German", { ...partial, ...retired }, "Die Zustandsprüfungen im Hintergrund wurden eingestellt.", "de", null],
@@ -109,7 +110,7 @@ describe("background checks in the mounted Health page", () => {
       if (path === "/api/engine-health") return fixture.answer;
       if (path === "/api/sentinel/summary") return summary;
       if (path.startsWith("/api/sentinel/issues?")) {
-        if (historyAlert) throw Object.assign(new Error("unavailable"), { status: 503 });
+        if (summary.view === null) throw Object.assign(new Error("unavailable"), { status: 503 });
         return { ok: true, items: [], next: null, storeRevision: 1 };
       }
       throw new Error(`Unexpected request: ${path}`);

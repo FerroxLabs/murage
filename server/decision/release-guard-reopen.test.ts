@@ -3,13 +3,15 @@
 // A refused release is not a delivery failure; an ordinary failed delivery still ends through the one failed-card path.
 // Payloads are inert; only links in the isolated scratch directory change.
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeTempDir } from '../testing/cleanup.ts';
 import { guardEngineRelease, holdEnginePermissionReply } from './provider-release.ts';
 import { PERMISSION_REPLY_TOO_LARGE } from '../permission-reply.ts';
 import { fixture, d, baseCard, card } from './fixture.ts';
+// On a Mac /etc is itself a link, and a delete through a link to a link never empties the folder. One link to the real folder does, on every system.
+const ETC = process.platform === 'win32' ? '/etc' : realpathSync('/etc');
 const FAILED = 'The tool permission could not be delivered. Nothing was confirmed.';
 const roots: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const root of roots.splice(0)) await removeTempDir(root); });
@@ -20,7 +22,7 @@ const endedSpy = (f: ReturnType<typeof fixture>) => { const deliveryEnded = vi.f
 
 it('H206 a refused wipe release keeps the card open with its new target and is not a delivery failure', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-reopen-')); roots.push(cwd);
-  const link = join(cwd, 'notes'); symlinkSync('/etc', link);
+  const link = join(cwd, 'notes'); symlinkSync(ETC, link);
   const input = { path: 'notes/', cwd }, f = fixture(); let released: boolean | undefined, native: Parameters<typeof guardEngineRelease>[0] | undefined;
   try {
     const ref = card(d.decide(f.open('reopen', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } }), baseCard));
@@ -47,10 +49,32 @@ it('H206 a refused wipe release keeps the card open with its new target and is n
   } finally { f.dispose(); }
 });
 
+it.skipIf(process.platform === 'win32')('H206 a refused wipe release through a link to a link keeps the card open with its new target; a Mac empties nothing there and does not ask', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'release-reopen-chain-')); roots.push(cwd);
+  const hop = join(cwd, 'hop'); symlinkSync(ETC, hop); symlinkSync(hop, join(cwd, 'notes'));
+  const input = { path: 'notes/', cwd }, f = fixture(); let released: boolean | undefined;
+  try {
+    const outcome = d.decide(f.open('chain', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } }), baseCard);
+    if (process.platform === 'darwin') { expect(outcome.kind).toBe('run'); return; }
+    const ref = card(outcome);
+    await d.presentApproval(ref, { title: 'Wipe', subtitle: 'Inert fixture' });
+    f.respond.mockImplementation(async target => {
+      unlinkSync(hop); symlinkSync('/usr', hop);
+      released = guardEngineRelease(target);
+      return { state: 'failed' };
+    });
+    await expect(d.answerApproval(ref, { behavior: 'allow' })).resolves.toBeUndefined();
+    expect(released).toBe(false);
+    const open = d.openApprovals('t'); expect(open).toHaveLength(1);
+    expect(f.store.messageById('t', open[0].chatMessageId)?.card?.held).toContain('/usr');
+    expect(failedRows(f)).toEqual([]);
+  } finally { f.dispose(); }
+});
+
 it('H206 the renewed card names the wipe destination in full and not an option value', async () => {
   // ASTRA r5 precheck: the fingerprint also probes option values; only the bound destination is the new target.
   const cwd = mkdtempSync(join(tmpdir(), 'release-reopen-dest-')); roots.push(cwd);
-  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync('/etc', link);
+  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync(ETC, link);
   writeFileSync(join(cwd, 'never'), 'inert');
   const input = { command: 'rm -rf --interactive=never out/notes/', cwd }, f = fixture();
   try {
@@ -70,7 +94,7 @@ it('H206 the renewed card names the wipe destination in full and not an option v
 it('H206 the renewed card lists every destination, the retargeted one after 21 ordinary ones included', async () => {
   // ASTRA r5 precheck pass 2: no count cap may hide the destination the owner must review.
   const cwd = mkdtempSync(join(tmpdir(), 'release-reopen-many-')); roots.push(cwd);
-  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync('/etc', link);
+  mkdirSync(join(cwd, 'out')); const link = join(cwd, 'out/notes'); symlinkSync(ETC, link);
   const plain = Array.from({ length: 21 }, (_, i) => `d${String(i).padStart(2, '0')}`); for (const dir of plain) mkdirSync(join(cwd, dir));
   const input = { command: `rm -rf ${plain.join(' ')} out/notes/`, cwd }, f = fixture();
   try {
@@ -117,7 +141,7 @@ it('H206 an ordinary failed delivery still ends through the failed-card path wit
 
 it('H206 a wipe release the guard lets through whose delivery fails still ends through the failed-card path', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-reopen-')); roots.push(cwd);
-  symlinkSync('/etc', join(cwd, 'notes'));
+  symlinkSync(ETC, join(cwd, 'notes'));
   const input = { path: 'notes/', cwd }, f = fixture(), deliveryEnded = endedSpy(f); let released: boolean | undefined;
   try {
     const ref = card(d.decide(f.open('released', input, { tool: 'delete_file', toolCall: { name: 'delete_file', input } }), baseCard));

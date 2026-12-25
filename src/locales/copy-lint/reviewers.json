@@ -520,6 +520,21 @@
       "kind": "agent",
       "name": "q1026-deadretry-copyrev2",
       "account": "claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-healthfix-copyrev",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-healthfix-copyrev2",
+      "account": "claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "noanswer1027-copyrev",
+      "account": "claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)"
     }
   ]
 }

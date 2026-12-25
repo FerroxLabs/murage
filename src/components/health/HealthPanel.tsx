@@ -4,7 +4,7 @@
 // "What was checked" (designs/HEALTH-DOCTOR.md section 5): Fuigo and Flux Router on top, always shown, then the
 // engines bots use, then Other engines folded away (grey, no dots), then a line for each background check area with
 // something open.
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useStore } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { useDesktopSurface } from "@/lib/use-surface";
@@ -13,6 +13,10 @@ import type { HealthFold } from "../../../shared/health-levels";
 import type { HealthIssue } from "../../../shared/sentinel-view";
 import { checkArea, engineStateWord, fluxPanelLine, otherEngines, usedEngines } from "./health-findings";
 import { settingsPagesHere } from "./health-guide";
+import { BACKUP_STALE_MS, type BackupScheduleBridge } from "@/components/backups-section-ui";
+import { isUnseenRoutineProblem } from "../../../shared/routine-problems";
+import { scheduleNeedsReview } from "@/components/backup-schedule-ui";
+import { activityTime } from "@/lib/project-activity";
 
 const quietLink = "rounded-md text-[12px] text-ink-secondary underline underline-offset-2 hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 const AREAS = [
@@ -30,10 +34,43 @@ export function fuigoCardTitle(version: string | null | undefined): string {
   return bare ? t("ux.l2a.health.fluxCardVersion", { version: bare }) : t("ux.l2a.health.fluxCard");
 }
 
-/** `affirm`: the page holds one finished snapshot (HealthPageBody), so a ready engine may carry its tick; the state word
+/** What the desktop says about this computer's backups. A backup that stopped, waits or cannot run is never read as fine:
+ * the reason and the way out are on the Backups page, so the line only points there. */
+function backupLine(status: BackupScheduleStatus, now: number): string | null {
+  if (!status.supported) return status.unavailable ? t("ux.l2a.health.backup.look") : status.checking ? t("ux.l2a.health.flux.checking") : null;
+  if (!status.pending && scheduleNeedsReview(status.phase)) return t("ux.l2a.health.backup.look");
+  if (!status.enabled) return t("ux.l2a.health.backup.off");
+  if (status.error || status.relaunchBlocked || status.heldBy || status.phase === "waiting" || status.phase === "skipped" || status.lastClosedResult?.status === "needs-review") return t("ux.l2a.health.backup.look");
+  const last = status.lastVerified?.verifiedAt;
+  if (!last) return t("ux.l2a.health.backup.first");
+  // At least a minute, so the age is always a phrase that fits inside the sentence.
+  return t(now - last > BACKUP_STALE_MS ? "ux.l2a.health.backup.stale" : "ux.l2a.health.backup.on", { age: activityTime(Math.min(last, now - 60_000), now) });
+}
+
+/** The backup line, asked when the page opens and again while the desktop still checks its backup tool; null where the
+ * desktop app does not answer for backups. */
+function useBackupLine(desktop: boolean | undefined): string | null {
+  const [line, setLine] = useState<string | null>(null);
+  useEffect(() => {
+    const bridge = desktop === true ? window.muragebox?.backupSchedule as BackupScheduleBridge | undefined : undefined;
+    if (!bridge) return;
+    let gone = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () => void (async () => bridge.status())().then((status) => {
+      if (gone) return;
+      setLine(backupLine(status, Date.now()));
+      if (!status.supported && status.checking && !status.unavailable) timer = setTimeout(ask, 5_000);
+    }, () => { if (!gone) setLine(t("ux.l2a.health.backup.failed")); });
+    ask();
+    return () => { gone = true; clearTimeout(timer); };
+  }, [desktop]);
+  return line;
+}
+
+/** `checksOff`: this computer runs no background checks (packaged Mac), so the card says what that leaves out.
+ * `affirm`: the page holds one finished snapshot (HealthPageBody), so a ready engine may carry its tick; the state word
  * is said either way. */
-export function HealthPanel({ answer, folds, affirm }: { answer: EngineHealthAnswer | null; folds: readonly HealthFold<HealthIssue>[]; affirm: boolean }) {
-  const { dispatch } = useStore();
+export function HealthPanel({ answer, folds, affirm, checksOff = false }: { answer: EngineHealthAnswer | null; folds: readonly HealthFold<HealthIssue>[]; affirm: boolean; checksOff?: boolean }) {
+  const { state, dispatch } = useStore();
   const desktop = useDesktopSurface();
   const [othersOpen, setOthersOpen] = useState(false);
   const othersId = useId();
@@ -50,6 +87,13 @@ export function HealthPanel({ answer, folds, affirm }: { answer: EngineHealthAns
     return open.length > 0 ? t("ux.l2a.health.area.watch") : null;
   };
   const areas = AREAS.map(({ area, label }) => ({ area, label, line: areaLine(area) })).filter((entry) => entry.line !== null);
+  const backup = useBackupLine(desktop);
+  const problems = state.routineRuns.filter(isUnseenRoutineProblem).length;
+  const own = [
+    { id: "routines", label: t("ux.l2a.door.routines"), line: state.routinesLoaded !== true ? null : problems ? t("ux.l2a.health.routinesLook", { n: problems }) : t("ux.l2a.health.routinesOk") },
+    // An open backup finding has its own line below.
+    { id: "backups", label: t("ux.l2a.health.area.backups"), line: areas.some((entry) => entry.area === 4) ? null : backup },
+  ].filter((entry) => entry.line !== null);
   const botsOf = (n: number | undefined) => (n ? ` (${n === 1 ? t("ux.l2a.health.botsOne") : t("ux.l2a.health.botsMany", { n })})` : "");
   return <section aria-labelledby="health-panel-title" className="rounded-xl border border-hairline/50 bg-panel text-[13px]">
     <h2 id="health-panel-title" className="px-4 pt-3 text-[13px] font-semibold text-ink-secondary">{t("ux.l2a.health.checked")}</h2>
@@ -76,6 +120,9 @@ export function HealthPanel({ answer, folds, affirm }: { answer: EngineHealthAns
         </button></>}</span>
       </li>)}</ul>
     </div>}
+    {own.length > 0 && <ul className="space-y-1 px-4 py-3">{own.map(({ id, label, line }) =>
+      <li key={id} data-checked={id} className="flex items-center justify-between gap-3"><span className="text-ink">{label}</span><span className="text-right text-ink-secondary">{line}</span></li>)}</ul>}
+    {checksOff && <p data-checked="off" className="border-t border-hairline/40 px-4 py-3 text-ink-secondary">{t("ux.l2a.health.notChecked")}</p>}
     {areas.length > 0 && <ul className="space-y-1 px-4 py-3">{areas.map(({ area, label, line }) =>
       <li key={area} className="flex items-center justify-between gap-3"><span className="text-ink">{t(label)}</span><span className="text-ink-secondary">{line}</span></li>)}</ul>}
   </section>;

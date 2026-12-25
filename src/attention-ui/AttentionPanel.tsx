@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { localeVersion, subscribeLocale, t } from "@/lib/i18n";
-import { AttentionCard, refusalMessage } from "./AttentionCard";
+import { AttentionCard, deliveryMessage, refusalMessage } from "./AttentionCard";
 import { cleanAttentionText, type AttentionResult } from "./bridge";
 import { useAttentionItems } from "./useAttentionItems";
 import { usePanelClickGuard } from "./usePanelClickGuard";
@@ -14,7 +14,8 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
   useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
   const { data, refreshing, failed, stalled, drafts, refresh, setDraft, clearDraft } = useAttentionItems("panel");
   const [error, setError] = useState("");
-  const [text, setText] = useState(""), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
+  const [{ text, sendId }, setChief] = useState({ text: "", sendId: "" }), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
+  const setText = (text: string) => setChief({ text, sendId: crypto.randomUUID() });
   const sending = useRef(false), needsSection = useRef<HTMLElement>(null);
   // MAIN-RULING r197 item 12: the global shortcut opens this panel with focus. When the window gains focus with nothing inside it
   // focused, the first request takes it (its section, never its Allow button).
@@ -36,7 +37,7 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
     sending.current = true; setBusy(true); setError(""); setStatus("");
     try {
       const result = await effect();
-      if (result.ok) done(); else setError(refusalMessage(result.reason));
+      if (result.ok) done(); else setError(deliveryMessage(result.reason) ?? refusalMessage(result.reason));
     } catch { setError(refusalMessage()); } finally { sending.current = false; setBusy(false); }
   };
   const guard = usePanelClickGuard(data?.items[0]?.cardId ?? "panel");
@@ -112,7 +113,7 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
       {trayControls && data!.chief && <form onSubmit={event => {
         event.preventDefault(); const bridge = window.attentionWindow;
         if (bridge && data?.chief && chiefText.length >= 1 && chiefText.length <= 4000)
-          void run(() => bridge.sendToChief(chiefText), () => { setText(""); setStatus(t("trayPanel.sent")); });
+          void run(() => bridge.sendToChief(chiefText, sendId), () => { setText(""); setStatus(t("trayPanel.sent")); });
       }}>
         <label htmlFor={chiefId}>{t("trayPanel.talkChief")}</label>
         <input id={chiefId} type="text" value={text} maxLength={4000} disabled={refreshing || busy} onChange={event => setText(event.target.value)} />

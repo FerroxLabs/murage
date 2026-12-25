@@ -31,6 +31,7 @@ import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import { useNarrowViewport } from "@/lib/media-query";
 import { useStore } from "@/state/store";
 import { tellChief, todayChiefId } from "@/lib/today-tell";
+import { CLOCK_OPTIONS, formatClockText } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import { cachedConnectorStatus, preloadConnectedApps } from "@/lib/connected-apps-preload";
 import { useConnectivity } from "@/lib/connectivity";
@@ -158,7 +159,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const prefs = state.config?.notifications;
   const quiet = useMemo(() => {
     const active = quietHoursActive(prefs, new Date(now));
-    return { active, until: active ? resolveNotificationPreferences(prefs).quietHours?.end ?? null : null };
+    const end = active ? resolveNotificationPreferences(prefs).quietHours?.end : undefined;
+    return { active, until: end ? formatClockText(end) : null };
   }, [prefs, now]);
 
   // Fuigo first: the engine tag names Fuigo on Flux Router when any visible bot runs on it.
@@ -174,7 +176,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const detailed = !firstRun && todayView.view === "detailed";
   // Calm caps at 3; Detailed shows every line (D1).
   const needsCap = detailed ? Number.POSITIVE_INFINITY : NEEDS_LINE_CAP;
-  // A row answered in one click (NEEDSYOU-INLINE-APPROVE) leaves at once; `said` is what each answerable row asks.
+  // Accepted answers leave the owed count at once; NeedsBlock holds their slots during interaction.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [said, setSaid] = useState<Readonly<Record<string, string>>>({});
   // the count comes from the same read as the rows while an answered row is still listed (one snapshot)
@@ -248,7 +250,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     .filter((routine) => routine.enabled && routine.nextRunAt !== null && routine.nextRunAt > now)
     .sort((a, b) => (a.nextRunAt ?? 0) - (b.nextRunAt ?? 0))[0];
   const nextLine = nextRoutine?.nextRunAt
-    ? t("ux.l2a.working.next", { name: nextRoutine.name, when: new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "2-digit", minute: "2-digit" }).format(nextRoutine.nextRunAt) })
+    ? t("ux.l2a.working.next", { name: nextRoutine.name, when: new Intl.DateTimeFormat(undefined, { weekday: "long", ...CLOCK_OPTIONS }).format(nextRoutine.nextRunAt) })
     : "";
   const botForThread = (threadId: string) => state.bots.find((bot) => bot.threadId === threadId || bot.tasks?.some((task) => task.threadId === threadId));
   const openLine = (line: NeedsLine) => {
@@ -275,7 +277,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const needsBlock = needsShown && (
     <NeedsBlock needs={lines} count={kept.count} stale={needs.stale} mode={detailed ? "all" : "calm"} expanded={needsExpanded} onExpand={() => setNeedsExpanded(true)} onCollapse={() => setNeedsExpanded(false)}
       onOpenLine={openLine} onOpenDoor={() => nav.showNeedsYou()}
-      quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
+      quickAnswer={todayQuickAnswer} answered={answered} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
       said={said} onSaid={(line, text) => setSaid((current) => (current[line.id] === text ? current : { ...current, [line.id]: text }))} />
   );
   const yourDay = <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={state.routinesLoaded === true} />;

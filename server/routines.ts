@@ -1,4 +1,4 @@
-import { onRunTerminal as inboxRollupOnRunTerminal, onRunRemoved as inboxRollupOnRunRemoved, onRunsReplaced as inboxRollupOnRunsReplaced } from "./inbox-routine-lifecycle.ts";
+import { onRoutineChanged as inboxRollupOnRoutineChanged, onRunTerminal as inboxRollupOnRunTerminal, onRunRemoved as inboxRollupOnRunRemoved, onRunsReplaced as inboxRollupOnRunsReplaced } from "./inbox-routine-lifecycle.ts";
 import { rebasedAttachmentLists } from "./scheduled-attachment-paths.ts";
 import { REQUIRED_MCP_SERVERS, startsWithNotDone, toolsUnavailableRunError } from "./drivers/mcp-readiness.ts";
 import { readOwnerTimeZone, nextOwnerDailyOccurrence } from "./cloud-home/timezone.ts";
@@ -2172,6 +2172,19 @@ export class RoutineManager {
     return routine ? cloneRoutine(routine) : null;
   }
 
+  /** Automatically finished routines can still ask for a reconnect. */
+  inboxRoutineLive(id: string): boolean {
+    const routine = this.routineById(id);
+    if (!routine) return false;
+    if (routine.enabled) return true;
+    const now = this.now(), watch = routine.watch?.state;
+    if (routine.schedule.type === "once") {
+      const { at } = routine.schedule;
+      return at <= now && this.indexes.lastScheduledByRoutine.get(id)?.latest(historyKey(at, Infinity))?.scheduledFor === at;
+    }
+    return !!watch && !watch.paused && (now >= watch.definition.expiresAt || watch.checks.length >= watch.definition.maxChecks);
+  }
+
   /** Approval copy needs only the stored name, without deriving health from retained runs. */
   routineName(id: string): string | undefined {
     return this.routines.find((routine) => routine.id === id)?.name;
@@ -2880,6 +2893,7 @@ export class RoutineManager {
     else this.commitMutation(mutate);
     this.watchReads.get(id)?.abort();
     for (const run of cancelledRuns) this.emitRun(run);
+    inboxRollupOnRoutineChanged(id, this);
     this.options.emit?.({ kind: "routine.deleted", routineId: id });
     return true;
   }
@@ -4890,6 +4904,7 @@ export class RoutineManager {
 
   private emitRoutine(routine: Routine) {
     this.fleetDueAt = null;
+    inboxRollupOnRoutineChanged(routine.id, this);
     this.options.emit?.({ kind: "routine", routine: this.routineWithHealth(routine) });
   }
 

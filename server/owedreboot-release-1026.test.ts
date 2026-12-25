@@ -10,6 +10,8 @@
 // computer is the one thing a test cannot do: the note the last start left (last-boot.json) and the crashed server's lease record are
 // made to name another boot, which is what an owner's data folder looks like after one. 1.0.25 never writes the note: after a crash of
 // 1.0.25 on this boot the note still names the boot 1.0.26 last ran on, and the lease record the crash left names this boot (r5).
+// 1.0.27: a start also frees such a chat once no engine of an earlier run is left (earlier-engines.ts; queue-jam-1027-api.test.ts). So one
+// such engine runs beside every row here: "held" stays what it was, and only another boot id frees.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -59,6 +61,8 @@ const diagnose = (label: string, threadId: string) => {
 };
 /** This computer's boot id, the one the server reads (Linux). Read only there: the file must still load, and skip, on macOS and Windows. */
 const BOOT = process.platform === "linux" ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() : "";
+/** An engine an earlier run left, in the process list the server under test reads (testing/engine-exclusion-stub.cjs): no such real pid. */
+const LEFT_ENGINE = JSON.stringify([{ pid: 2 ** 30, ppid: 1, mine: true, uid: process.getuid?.() ?? null, start: 1, comm: "claude", exe: "/usr/bin/claude", argv: ["claude", "-p"] }]);
 const OTHER_BOOT = "00000000-0000-4000-8000-000000000098";
 const storedBoot = () => { try { return JSON.parse(readFileSync(file("last-boot.json"), "utf8")).boot as string; } catch { return "none"; } };
 const leasePath = () => dataDirLeasePaths(fixture.info.dataDir).leasePath;
@@ -89,6 +93,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
     fixture = await launchVerificationServer(process.env, undefined, { turnLog: { replies: [] }, instrumentationSource: `
       const fs=await import('node:fs'), path=await import('node:path');
       const dir=process.env.MURAGE_DATA_DIR; ${delayRecovery}
+      process.env.MURAGE_TEST_EXTRA_PROCESSES=${JSON.stringify(LEFT_ENGINE)};
       // r6: started as the desktop app starts it, under the lease its parent holds (the capability the app hands its server child)
       if(fs.existsSync(path.join(dir,'${DELEGATE}')))process.env.MURAGE_INTERNAL_DATA_DIR_LEASE=fs.readFileSync(path.join(dir,'${DELEGATE}'),'utf8');
       { // Swap the crashed lease once, after the read that an old start uses as proof.

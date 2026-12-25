@@ -4,7 +4,7 @@
 // A row says what each option's value is for; `readHost` reads any argv against a row; `inspectHost`
 // acts on the result. No reader outside this file decides which argv word is source.
 import {known,type ProcOpts,type Script,type ShellState,type Value,type Word} from './types.ts';
-import {eitherTexts} from './expand.ts';
+import {eitherTexts,childText,lookup} from './expand.ts';
 export type Lang='sh'|'fish'|'csh'|'pwsh'|'cmd'|'py'|'js'|'perl'|'ruby'|'php';
 export type Role='flag'|'inert'|'source'|'code'|'file'|'program'|'cwd'|'env-unset'|'env-split'|'shell'|'user'|'noexec'|'set-opt'|'clear-opt';
 export interface Opt{short?:string;long?:string[];arity:0|1|'optional';role:Role;lang?:Lang;ends?:boolean;sets?:Partial<ProcOpts>;pat?:RegExp}
@@ -270,6 +270,9 @@ export function pagerCommands(args:readonly (string|undefined)[]):string[]{
  }
  return commands;
 }
+// cmd takes a switch glued to its own command name, where a command starts: `rd/s/q x`. It runs no line longer than CMD_LINE_MAX.
+const CMD_LINE_MAX=8191;
+const GLUED_SWITCH=/(^|[&|(@]|\b(?:call|do|else)\s|\bif\s+(?:not\s+)?exist\s+(?:"[^"]{0,300}"|[^\s"]{1,300})\s)(\s*)(rd|rmdir|del|erase)(?=\/[a-z](?![a-z0-9]))/gi;
 const quoteSh=(word:string)=>/^[\w@%+=:,./-]+$/.test(word)?word:"'"+word.replaceAll("'","'\\''")+"'";
 /**
  * Acts on one host invocation. Returns the argv (program word first) that the wrapper goes on to run, or
@@ -310,10 +313,17 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
    if(!read.cmd)return stdin(),undefined;
    const i=read.cmd.at;
    let source=argv.slice(i+1).map((value,j)=>{const s=x.st.dialect==='sh'?(str(value)??'').replace(/^\/\/(?=[a-z?]+(?::.*)?$)/i,'/'):str(value)??'';return j>0&&/[\s;&|<>]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;}).join(' ');
-   const quoted=raw[i+1]?.raw;if(argv.length===i+2&&child.platform==='win32'&&quoted?.startsWith('"')&&quoted.endsWith('"'))source=[quoted.slice(1,-1),...argv.slice(i+2).map(str)].join(' ');
-   const attached=read.cmd.attached;if(attached)source=attached+(source?' '+source:'');
-   if(source.startsWith('"')&&source.endsWith('"'))source=source.slice(1,-1);
-   x.run(source,host,child,read.setOpts);return undefined;
+   // PowerShell's doubled quote inside double quotes is not read, so what it hides is not known: only the plain reading
+   const quoted=raw[i+1]?.raw,doubled=x.st.dialect==='pwsh'&&!!quoted?.slice(1,-1).includes('""');if(argv.length===i+2&&child.platform==='win32'&&quoted?.startsWith('"')&&quoted.endsWith('"'))source=[quoted.slice(1,-1),...argv.slice(i+2).map(str)].join(' ');
+   const attached=read.cmd.attached,whole=(s:string)=>{if(attached)s=attached+(s?' '+s:'');return s.startsWith('"')&&s.endsWith('"')?s.slice(1,-1):s;};
+   const typed=whole(source);x.run(typed,host,child,read.setOpts);
+   // What cmd really gets is read beside the typed text, never instead of it: it can only add a question. A guessed shell adds none.
+   if(child.platform==='win32'&&!x.st.guessed&&typed.length<=CMD_LINE_MAX&&!doubled){
+    const given=whole(argv.length===i+2&&x.st.dialect!=='cmd'&&quoted?.startsWith('"')&&quoted.endsWith('"')?childText(argv[i+1]!,raw[i+1]!,x.st):source).replace(GLUED_SWITCH,'$1$2$3 ');
+    // cmd leaves a name it doesn't know as typed, so such a piece is no target here
+    if(given!==typed&&given.length<=CMD_LINE_MAX)x.run(given.replace(/%(\w+)%/g,(all,name:string)=>lookup({...child,dialect:'cmd'},name)===undefined?'unread-piece':all),host,child,read.setOpts);
+   }
+   return undefined;
   }
   if(host.style==='pwsh'){
    const command=(i:number,single=false)=>{
@@ -324,9 +334,15 @@ export function inspectHost(host:Host,input:Value[],x:HostCtx):{argv:Value[];raw
     const variable=raw[i+1]?.parts.find(p=>p.k==='var'),held=variable?.k==='var'?x.blocks(variable.name.toLowerCase()):undefined;if(held){for(const body of held)x.runBlock(body,host,child,cwd);return;}
     const source=(single?argv.slice(i+1,i+2):argv.slice(i+1)).map((value,j)=>{const s=str(value);if(s===undefined)return s;if(j>0&&/[\s;&|<>]/.test(s))return "'"+s.replaceAll("'","''")+"'";return s;});
     // The host's own argument reader turns backslash-quote into a quote (cmd, CreateProcess and Git Bash callers alike).
-    const quoted=raw[i+1]?.raw;if(argv.length===i+2&&quoted&&quoted.length>1&&(child.platform==='win32'||x.st.dialect==='cmd')&&quoted.includes('\\"')&&quoted.startsWith('"')&&quoted.endsWith('"'))source[0]=quoted.slice(1,-1).replace(/(\\+)"/g,(_,slashes:string)=>'\\'.repeat(slashes.length>>1)+'"');
+    let given:string|undefined;const quoted=raw[i+1]?.raw;if(argv.length===i+2&&quoted&&quoted.length>1&&(child.platform==='win32'||x.st.dialect==='cmd')&&quoted.includes('\\"')&&quoted.startsWith('"')&&quoted.endsWith('"')){
+     const typed=quoted.slice(1,-1).replace(/(?<!\\)(\\+)"/g,(_,slashes:string)=>'\\'.repeat(slashes.length>>1)+'"');
+     source[0]=typed;
+     // the outer shell has expanded the text: that is read beside the typed one, after it
+     if(child.platform==='win32'&&x.st.dialect!=='cmd'&&!x.st.guessed&&!(x.st.dialect==='pwsh'&&typed.includes('""')))given=childText(argv[i+1]!,raw[i+1]!,x.st);
+    }
     if(source[0]==='-'){stdin();return;}
     if(source.length&&source.every(v=>v!==undefined))x.run(source.join(' '),host,child,read.setOpts,undefined,cwd);
+    if(given!==undefined&&given!==source[0]&&given.length<=CMD_LINE_MAX)x.run(given,host,child,read.setOpts,undefined,cwd);
    };
    if(read.end?.name==='encodedcommand'){const value=str(argv[read.end.at+1]);if(value!==undefined)x.run(Buffer.from(value,'base64').toString('utf16le'),host,child,read.setOpts,undefined,cwd);return undefined;}
    if(read.end?.name==='file')return undefined;

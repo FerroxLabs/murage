@@ -208,6 +208,8 @@ interface Conn {
   buffered: () => number;
   /** Plan usage (server/plan-usage.ts): takes this process's account frames before any handler or log sees them. */
   account: CodexAccountChannel;
+  /** The process's stderr for its whole life, idle time included: what a crash card quotes. */
+  stderr: EngineStderrCapture;
 }
 
 /** The credential file's path, bound into already-serialized `-c` values:
@@ -684,7 +686,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         close: (reason) => void closeRetained(threadId, reason, r),
       });
     };
-    /** Between turns nobody reads the app-server: drain it, refuse anything
+    /** Between turns nobody reads the app-server's lines: refuse anything
      * that asks for a decision, and drop the process if it dies or errs. */
     const attachIdle = (threadId: string, r: Retained) => {
       // The connection's one splitter now feeds this handler.
@@ -697,14 +699,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // an automatic error answer could resume a retired context.
         void closeRetained(threadId, "permission ask while idle", r);
       };
-      const onStderr = () => {};
       const onError = () => void closeRetained(threadId, "process error", r);
       const onClose = () => void closeRetained(threadId, "process exited", r);
-      r.child.stderr.on("data", onStderr);
       r.child.on("error", onError);
       r.child.on("close", onClose);
       r.detachIdle = () => {
-        r.child.stderr.off("data", onStderr);
         r.child.off("error", onError);
         r.child.off("close", onClose);
         r.detachIdle = () => {};
@@ -1552,7 +1551,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               stdio: ["pipe", "pipe", "pipe"],
               // S4 power (design section 2, revision 4.1): Windows only; on Mac and Linux Codex keeps its own sandbox
               // (codexTurnPolicy, unchanged) and its spawn carries no hostPower.
-            }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
+            }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting }));
           }
         } catch (error) {
           if (!reuse) { hookGate?.close(); hookGate?.release(); }
@@ -1583,7 +1582,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           });
           child.once("exit", () => account.close());
           child.once("error", () => account.close());
-          const made: Conn = { used: false, nextId: 1, baseline: undefined, onLine: () => {}, buffered: () => 0, account };
+          const made: Conn = { used: false, nextId: 1, baseline: undefined, onLine: () => {}, buffered: () => 0, account, stderr: new EngineStderrCapture() };
           const lines = createBoundedLineSplitter({
             onLine: (line) => { if (!account.intercept(line)) made.onLine(line); },
             onFit: (line) => { if (!account.intercept(line)) (made.onFit ?? made.onLine)(line); },
@@ -2759,6 +2758,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           return;
         }
         stderrSinceOutput.reset();
+        conn.stderr.mark();
         // The native tee is a plain file people paste into issues. A
         // generated image would put megabytes of base64 in it and the
         // provider's own filesystem path beside them; keep the SHAPE and
@@ -2877,10 +2877,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       // Stderr received after the last parsed protocol message. Older stderr
       // can name a long-past event (a websocket 426 logged at turn start,
       // echoed when something else later kills the process), so only this
-      // capture may explain or classify an exit (U07). It is the shared
-      // prefix capture, redacted whole before any cut (acp/core.ts).
+      // capture may classify an exit (U07). The card quotes the same stretch
+      // from the process's own capture, masked with everything before it: a
+      // label there can be what masks a later value.
       const stderrSinceOutput = new EngineStderrCapture();
       on(child.stderr, "data", (c: Buffer) => stderrSinceOutput.push(c));
+      if (reuse) conn.stderr.mark();
+      else child.stderr.on("data", (c: Buffer) => conn.stderr.push(c));
       on(child, "error", (e: Error) => {
         if (abandoned) return;
         emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli) });
@@ -2925,7 +2928,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             type: "runtime.error",
             // Shown in the chat: the engine, the exit and its last words, never
             // the app-server's protocol names.
-            message: engineClosedLine(ENGINE, code, signal, stderrSinceOutput.lastWords()),
+            message: engineClosedLine(ENGINE, code, signal, conn.stderr.lastWords()),
           });
           settle(false, "exit_before_result");
         }
