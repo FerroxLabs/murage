@@ -438,7 +438,11 @@ const RAW_READS: Record<string, number> = {
   // when no asker can be proved; it returns a yes/no and no words reach a bot.
   // 1.0.26 a contact's turn (69fd57ad0d): +1. The turn reads its own waiting lines by id (directOwnWords) only to find those same words in the
   // prompt it already has, so that an @mention the owner wrote stays one (drivers/outsider-turn.ts); it adds no stored words to the prompt.
-  "inbox.ts": 9, "index.ts": 178,"installation-activation.ts": 1,
+  // Room startup repair reads the matched owner's line by id before clearing its stale note in the receipt transaction.
+  // 1.0.27 room folder (6aaf11ed29): +1. A card's own request is read by id to see whose turn raised it; no words reach a bot.
+  // 1.0.27 full disk: +1. A repeat of a send that already started gets that send's own saved line back, read by its id; the sender gets it, no bot.
+  // 1.0.27 rooms with other people: +1. The turn after an answered card reads the line its own request already names, for its id only; no words are used.
+  "inbox.ts": 9, "index.ts": 182, "installation-activation.ts": 1,
   // installation-app-schema-downgrade.ts 2 (ab063a00da5, H283): the offline step back asks only whether a not_submitted send mark's own line,
   // or a row that may be its copy, still exists (SELECT 1); no row or words are read and nothing reaches a bot.
   "installation-app-schema-downgrade.ts": 2, "installation-database-snapshot.ts": 17, // 1.0.4: index.ts adds the limit-failover resend (the owner's own user row, through acceptBotSend), the turn's sendIds, and the two owner-only MCP card routes
@@ -460,10 +464,10 @@ const RAW_READS: Record<string, number> = {
   "memory/memory-moments.ts": 5, "memory/outcomes.ts": 4, "memory/past-chats-build.ts": 2, "memory/pip-reflect.ts": 2, "memory/policy.ts": 3, "memory/replay-lineage.ts": 9 /* flaggedLines reads withheld line IDs; storedReplaySource reads role and copy links; keptSiblingLines checks the Forget mark. None reads text. */,
   // a deleted chat's marks: asks only whether a line of a kept chat is a person's own (role), so that no such line is ever marked, and which chat a hand-off prompt names; no text is read and no row is handed on.
   "memory/revoke-commit.ts": 2,
-  "memory/restore.ts": 1, "memory/reveal-capture.ts": 1, "memory/schema.ts": 1, "memory/upgrade-counts.ts": 2, "message-db.ts": 59 /* 61 -> 59 (6b443f8c4ab): forgetSpansInMessages reads its text, question-answer and tool candidates in one SELECT, the same rows and fields as the three it replaces; 60 -> 61 (q1026-qapforget): forgetSpansInMessages reads each activity row's tool once, to record a tool row whose words hold the forgotten words; + S5 site 14 rebaseMessageAttachmentPaths: one SELECT of attachment rows for the data-folder move rebase, decoded through rowToMessage;
+  "memory/restore.ts": 1, "memory/reveal-capture.ts": 1, "memory/schema.ts": 1, "memory/upgrade-counts.ts": 2, "message-db.ts": 61 /* 59 -> 61 (303a1039065): anotherPersonWrote asks which row is the thread's newest (rowid and id) and whether a line of another person exists (SELECT 1); no words are read and nothing reaches a bot; 61 -> 59 (6b443f8c4ab): forgetSpansInMessages reads its text, question-answer and tool candidates in one SELECT, the same rows and fields as the three it replaces; 60 -> 61 (q1026-qapforget): forgetSpansInMessages reads each activity row's tool once, to record a tool row whose words hold the forgotten words; + S5 site 14 rebaseMessageAttachmentPaths: one SELECT of attachment rows for the data-folder move rebase, decoded through rowToMessage;
     + H223 trackReusedDirectTurn: an existence probe that the reused line is the person's text line, and writeActiveLeaf's one read of the new leaf
     (its time and three yes/no flags). Neither returns a row or its words. */,
-  "owner-card-answer-stamps-1026.ts": 3 /* the start repair of owner card answers checks that the card row exists (EXISTS, twice) and that no stop row does (NOT EXISTS); it returns ids, never words */,
+  "owner-card-answer-stamps-1026.ts": 4 /* the startup repair checks card and Stop rows and seeks completed room answers; the SQL returns ids and a flag type */,
   "message-tables.ts": 7, "message-walker.ts": 2, "partition-sources.ts": 2, "project-digest.ts": 2, "project-goals.ts": 1, "project-memory-tools.ts": 4, "project-routes.ts": 1, "project-tools.ts": 1, "prompt-quotes.ts": 2,
   // 1.0.10 ROUTINE-DELIVER-1010: routine-delivery.ts reads back only its own result card by its stable id (rrun-<runId>) to patch it; index.ts
   // passes that one lookup through; message-db.ts artifactRowsBetween reads a routine run's own saved-file rows to list their Files ids on the
