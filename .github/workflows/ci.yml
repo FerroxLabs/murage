@@ -247,10 +247,10 @@ jobs:
       - name: Windows child runtime defaults
         run: node --test shared/win-hide-child-process.node-test.mjs shared/win-hide-overloads.node-test.mjs scripts/windows-hide-posix.node-test.mjs
       - name: Windows hide generated and preload regressions
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: node --test shared/win-hide-generated.node-test.mjs shared/win-hide-inheritance.node-test.mjs shared/win-hide-preload-order.node-test.mjs shared/win-hide-mutants.node-test.mjs scripts/windows-hide-checker-generated.node-test.mjs scripts/windows-hide-references.node-test.mjs electron/os-shell.node-test.mjs scripts/windows-hide-gate.node-test.mjs scripts/windows-hide-package-manifest.node-test.mjs
       - name: Windows desktop gate fail-closed checks and parsing
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         shell: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         run: ./scripts/windows-hide-gate-checks.test.ps1
       - run: pnpm lint
@@ -815,20 +815,16 @@ jobs:
           exit $code
 
       - name: List GATE files whose tests all skipped
-        # A gate file whose every test reported skipped passed this OS's shard with nothing tested. The tier check reads
-        # platform guards from source; this reads the shard's own report. Warnings only until MAIN makes it an error after
-        # one full run per OS (ledger SC11b: add --error, drop continue-on-error); ci/skip-by-design.txt names the files
-        # that skip on purpose. It reads every gate run's report: the shard, and on shard 1 the root-only, own-config and
-        # standard-user Windows runs.
+        # A required file must exercise at least one test on this OS unless ci/skip-by-design.txt names it.
+        # Read the shard's report plus any root-only, own-config and standard-user Windows reports.
         if: ${{ !cancelled() && inputs.vitest_file == '' }}
-        continue-on-error: true
         shell: bash
         env:
           RUNNER_OS_NAME: ${{ matrix.os }}
         run: |
           case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
           reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
-          node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"
+          node scripts/ci-test-tiers.mjs skipped --error --os "$os" "${reports[@]}"
   host-power-arm64:
     if: ${{ !inputs.windows_only && !inputs.human_files }}
     name: S4 power block (Linux arm64)
@@ -1041,6 +1037,14 @@ jobs:
       - name: Run the H100 downgrade gate (controls + as shipped)
         shell: bash
         run: node node_modules/vitest/vitest.mjs run server/downgrade-1025-gate.test.ts -t 'H100 control|as shipped'
+      # The release right before this one: the step back Settings > About & updates offers (electron/previous-release.mjs). The shipped
+      # 1.0.26 tree comes from history, or is fetched when the branch does not hold it.
+      - name: Run the H100 downgrade gate v1.0.26
+        shell: bash
+        run: |
+          r26=8dc61e57d1fc7c122222a95b34d2db471e79e70f
+          git cat-file -e "$r26^{commit}" 2>/dev/null || git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r26"
+          node node_modules/vitest/vitest.mjs run server/downgrade-1026-gate.test.ts
 
   extended:
     # EXTENDED tests (ci/extended-tests.txt): Linux only, visible, never blocking. Job-level continue-on-error keeps

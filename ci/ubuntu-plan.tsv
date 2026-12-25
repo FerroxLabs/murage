@@ -1,5 +1,6 @@
 # ci.yml Ubuntu Vitest plan: shard <TAB> file <TAB> seconds on GitHub-hosted ubuntu-24.04 (measured in CI run 51417111221).
 # Duration-balanced, N=24, every Ubuntu gate file once. Gate files added later go by hash order.
+# Phone asking-device files carry apportioned estimates until timed separately.
 # Shard 1 also runs the root-only placeholder test and the files with their own Vitest config, so it carries less.
 1	companion/test/browser-session.test.ts	0.1
 1	companion/test/push-revocations.test.ts	20.3
@@ -481,6 +482,9 @@
 2	src/state/store.can-talk-to.test.ts	0.0
 2	src/state/store.order.test.ts	20.8
 3	companion/test/browser-mobile.test.ts	0.5
+3	server/drivers/claude-bash-hook-unknown.test.ts	0.9
+3	server/drivers/claude-bash-hook-scripts.test.ts	0.6
+3	server/drivers/claude-bash-hook-recovery.test.ts	0.6
 3	companion/test/terms-door.test.ts	0.1
 3	electron/cloud-home-permissions.test.mjs	0.0
 3	electron/companion-remote-access-windows.test.mjs	0.0
@@ -542,7 +546,7 @@
 3	server/drivers/acp/grokwarm-mcp-gate-1022.test.ts	97.8
 3	server/drivers/acp/hermes-production-correlation.test.ts	80.6
 3	server/drivers/acp/no-limits-power.test.ts	0.6
-3	server/drivers/claude-bash-hook.test.ts	2.8
+3	server/drivers/claude-bash-hook.test.ts	0.7
 3	server/drivers/claude-botcreate-1019.test.ts	1.0
 3	server/drivers/claude-resume-lost-1026.test.ts	59.9
 3	server/drivers/claude-s2-dispatch-input.test.ts	0.0
@@ -1202,6 +1206,11 @@
 5	src/lib/undo.test.ts	0.1
 5	src/lib/venue-post-pick.test.ts	0.0
 6	companion/test/devices-push.test.ts	0.0
+6	server/index-4-intake.test.ts	20.1
+6	server/index-4-surfaces.test.ts	26.8
+6	server/index-4-delegation.test.ts	47.0
+6	server/index-4-connectors.test.ts	40.2
+6	server/index-4-authority.test.ts	35.6
 6	companion/test/phone-door-revoke.test.ts	0.1
 6	companion/test/script-access-door.test.ts	0.1
 6	electron/boot-progress-startup.test.mjs	24.7
@@ -1294,7 +1303,7 @@
 6	server/help-routes.test.ts	4.1
 6	server/hire-level-api.test.ts	51.4
 6	server/hook-replacement-1019.test.ts	0.0
-6	server/index-4.test.ts	216.0
+6	server/index-4.test.ts	46.3
 6	server/io-budget-win-counter.test.ts	0.0
 6	server/io-topologies.test.ts	23.5
 6	server/long-folder-start-1026.test.ts	0.2
@@ -1442,6 +1451,10 @@
 6	src/state/deletion-dismiss-race.test.ts	0.0
 6	src/state/store.botadmission.test.ts	0.2
 7	companion/test/chats-reader.test.ts	0.5
+7	server/browser-read-route-inventory-fields.test.ts	7.9
+7	server/browser-read-route-inventory-consent.test.ts	28.7
+7	server/browser-read-route-inventory-extension.test.ts	28.2
+7	server/browser-read-route-inventory-http.test.ts	44.6
 7	companion/test/door-identity.test.ts	0.1
 7	companion/test/routine-cloud.test.ts	0.1
 7	companion/test/tailscale-late.test.ts	0.0
@@ -1480,7 +1493,7 @@
 7	server/browser-binding-concurrency.test.ts	5.2
 7	server/browser-extension-sable-live.test.ts	0.2
 7	server/browser-panel-close-compat.test.ts	0.0
-7	server/browser-read-route-inventory.test.ts	126.8
+7	server/browser-read-route-inventory.test.ts	17.3
 7	server/browser-unavailable-turn-api.test.ts	36.2
 7	server/canary-capture-1026.app.test.ts	12.4
 7	server/cancel-tree-104-setup.test.ts	4.5
@@ -2929,7 +2942,7 @@
 13	server/no-limits-legacy-archive.test.ts	0.0
 13	server/no-limits-parity.test.ts	0.0
 13	server/opencode-destination-key.test.ts	0.1
-13	server/phone-asking-device-e2e.test.ts	4306.1
+13	server/phone-asking-device-e2e.test.ts	890.0
 13	server/phone-calls/approval.test.ts	0.0
 13	server/phone-calls/engine-view.test.ts	0.0
 13	server/phone-calls/phone-shell.test.ts	0.0
@@ -3694,6 +3707,7 @@
 16	src/state/store.roomadmission.test.ts	0.5
 16	src/state/store.saved-restart-1025.dom.test.ts	0.4
 17	companion/test/phone-jobs-shape.test.ts	0.0
+17	server/phone-asking-device-e2e-resume.test.ts	700.0
 17	electron/cua-linux-runtime.test.mjs	0.6
 17	electron/cua-mac-prompt.test.mjs	0.5
 17	electron/prelisten-index-owner.test.mjs	5.6
@@ -3931,6 +3945,7 @@
 17	src/lib/spend-account-copy.test.ts	0.0
 17	src/state/all-chats-view.test.ts	0.0
 18	companion/test/ask-revocations.test.ts	0.4
+18	server/phone-asking-device-e2e-resend.test.ts	1100.0
 18	companion/test/task-allow-routes.test.ts	0.0
 18	electron/browser-closed-shadow.electron.test.mjs	45.0
 18	electron/browser-secret-input.test.mjs	0.0
@@ -4169,6 +4184,7 @@
 18	src/lib/skillsLibrary.test.ts	0.0
 18	src/state/unsigned-outbox-1026.dom.test.ts	0.0
 19	companion/test/browser-session-streams.test.ts	1.1
+19	server/phone-asking-device-e2e-owner-routes.test.ts	900.0
 19	companion/test/pair-limiter.test.ts	0.1
 19	companion/test/warm-presence-door-1022.test.ts	0.0
 19	electron/cloud-home-download.test.mjs	0.0
@@ -4647,6 +4663,7 @@
 20	src/state/config-frame-decider.test.ts	0.0
 20	src/state/star-turn-stream.dom.test.ts	4.2
 21	companion/test/companion-authority.test.ts	0.1
+21	server/phone-asking-device-e2e-regenerate.test.ts	716.1
 21	companion/test/devices-demo.test.ts	0.1
 21	companion/test/shared-lockout.test.ts	0.6
 21	electron/cloud-home-idledoor.test.mjs	0.5
@@ -4881,6 +4898,9 @@
 21	src/state/store.delete-email-confirm.test.ts	0.2
 21	src/state/store.test.ts	0.2
 22	companion/test/approval-door-headers.test.ts	6.1
+22	server/held-back-attack-1022-retract.test.ts	29.9
+22	server/held-back-attack-1022-repeat-later.test.ts	54.6
+22	server/held-back-attack-1022-repeat.test.ts	54.6
 22	companion/test/devices-ask-floor.test.ts	0.1
 22	companion/test/devices.test.ts	0.3
 22	companion/test/phone-door-bootstrap.test.ts	0.1
@@ -4976,7 +4996,7 @@
 22	server/fullprotect-1026-api.test.ts	116.4
 22	server/harness/audience-acp-long-turn.test.ts	0.9
 22	server/harness/bus.test.ts	0.8
-22	server/held-back-attack-1022.test.ts	215.9
+22	server/held-back-attack-1022.test.ts	76.8
 22	server/hidden-engines.test.ts	0.0
 22	server/host-power.test.ts	4.6
 22	server/image-cache-control.test.ts	0.0

@@ -7,7 +7,10 @@ import { beforeEach, expect, it } from "vitest";
 import { SECTION_CONTEXTS_FILE, writeSectionContext } from "./section-context.ts";
 import { saveAboutMe } from "./about-me.ts";
 import { standingContextParts, standingContextPrompt } from "./standing-context.ts";
-import { ensureWorkspace, MEMORY_MAX_LINES } from "./workspace.ts";
+import { ensureWorkspace, MEMORY_MAX_LINES, writeMemoryFile } from "./workspace.ts";
+import { database } from "./database.ts";
+import { forgottenLineKeys } from "./memory/line-keys.ts";
+import { botLinesCleaned, heldLineKeys, keepLineForgetRequester, owedBotLines } from "./memory/restore.ts";
 
 const bot = { id: "standing-bot", section: "Ops" };
 beforeEach(() => {
@@ -75,4 +78,20 @@ it("leaves About me out for a bot the owner switched it off for", () => {
   expect(parts.memory).toContain("NOTEBOOK_CANARY");
   saveAboutMe("");
   expect(standingContextParts(bot, { ownerAudience: true, fileTools: true }).aboutMe).toBe("");
+});
+
+// A Forget whose notebook pass could not write the file yet (a bot's own: its owed keys; Settings': the notebook-pending rows)
+it("leaves out of both notebooks the lines a Forget still owes them, and nothing once it is done", () => {
+  const db = database(), shown = (id = bot.id) => standingContextParts({ id, section: "Ops" }, { ownerAudience: true, fileTools: true, partition: { kind: "home" } }).memory;
+  const text = "# Memory\n\n60418. Gate code\n93752. Gate code\n- The boat key hangs behind fennel.\n";
+  for (const id of [bot.id, "other-bot"]) { ensureWorkspace(id); writeMemoryFile(id, text); writeMemoryFile(id, text.replace("# Memory\n\n", ""), { kind: "general" }); }
+  const count = (word: string, id?: string) => shown(id).split(word).length - 1;
+  expect([count("60418"), count("93752"), count("fennel")]).toEqual([2, 2, 2]);
+  keepLineForgetRequester(db, [...forgottenLineKeys("60418"), ...heldLineKeys("60418")], bot.id, true);
+  expect([count("60418"), count("93752"), count("fennel"), count("60418", "other-bot")]).toEqual([0, 2, 2, 2]);
+  db.prepare("INSERT INTO memory_tombstones VALUES('owed-line','import','owed-line',NULL,?,0,'notebook-pending',1)").run(forgottenLineKeys("The boat key hangs behind fennel.")[0]!);
+  expect([count("60418"), count("93752"), count("fennel"), count("fennel", "other-bot")]).toEqual([0, 2, 0, 0]);
+  botLinesCleaned(db, bot.id, owedBotLines(db).get(bot.id)!);
+  db.exec("DELETE FROM memory_tombstones WHERE id='owed-line'");
+  expect([count("60418"), count("93752"), count("fennel")]).toEqual([2, 2, 2]);
 });

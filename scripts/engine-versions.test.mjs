@@ -21,6 +21,15 @@ describe("engine version manifest", () => {
   }
 });
 
+it.each([
+  ["docs/verification/windows-child-process.md", /The pin is now Electron\s+(\d+\.\d+\.\d+)/],
+  ["scripts/release-gate/README.md", /Electron (\d+\.\d+\.\d+) \(the lockfile pin\)/],
+  ["scripts/cloud-idledoor-wake/docker-run.sh", /unpacked Electron (\d+\.\d+\.\d+)/],
+  ["server/memory/index-wal.ts", /Electron (\d+\.\d+\.\d+) runs the server/],
+])("%s names the pinned Electron", (file, pattern) => {
+  expect(pattern.exec(readFileSync(new URL(file, root), "utf8"))?.[1]).toBe(manifest.engines.electron.version);
+});
+
 // The Windows canary compares the installed fuigo.exe with the published file: a bump that forgets the script fails the canary on a good build.
 it("the Windows canary script pins the bundled Fuigo", () => {
   const kit = readFileSync(new URL("scripts/release-canary/kit-1026/win-canary-1026.ps1", root), "utf8");

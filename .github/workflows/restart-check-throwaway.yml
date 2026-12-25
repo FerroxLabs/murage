@@ -1,0 +1,68 @@
+name: restart-check-throwaway
+run-name: ${{ format('restart check {0}', github.sha) }}
+# THROWAWAY: starts the published app twice on a clean machine. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n4-ac47e4535br2']
+permissions:
+  contents: read
+jobs:
+  restart:
+    name: restart check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      FROM: https://github.com/FerroxLabs/murage-releases/releases/download/v1.0.26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - name: Driver
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/rc"; cp ci/restart-check/*.mjs "$RUNNER_TEMP/rc/"; cd "$RUNNER_TEMP/rc"
+          echo '{"private":true,"type":"module"}' > package.json
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund --ignore-scripts @playwright/test@1.57.0
+      - name: Install the published app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers; cd "$RUNNER_TEMP"; curl -fsSL --retry 5 -O "$FROM/Murage-1.0.26-arm64.dmg"; curl -fsSL --retry 5 -O "$FROM/SHA256SUMS"
+          grep -E '[ *]Murage-1.0.26-arm64.dmg$' SHA256SUMS | shasum -a 256 -c -
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" Murage-1.0.26-arm64.dmg > /dev/null
+          ditto "$RUNNER_TEMP/dmg/Murage.app" /Applications/Murage.app; hdiutil detach "$RUNNER_TEMP/dmg" > /dev/null
+          codesign --verify --deep --strict /Applications/Murage.app && echo signature ok; ls /Applications/Murage.app/Contents/MacOS
+      - name: Restart check (macOS)
+        if: runner.os == 'macOS'
+        run: node "$RUNNER_TEMP/rc/restart.mjs" --app /Applications/Murage.app/Contents/MacOS/Murage --dir /Applications/Murage.app --out "$RUNNER_TEMP/restart-out"
+      - name: Install the published app and check it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; Set-Location $env:RUNNER_TEMP
+          curl.exe -fsSL --retry 5 -O "$env:FROM/Murage-1.0.26-setup.exe"; curl.exe -fsSL --retry 5 -O "$env:FROM/SHA256SUMS"
+          $want = (Select-String -Path SHA256SUMS -Pattern '[ *]Murage-1\.0\.26-setup\.exe$').Line.Split(' ')[0]
+          if ((Get-FileHash Murage-1.0.26-setup.exe -Algorithm SHA256).Hash -ne $want) { throw 'wrong sum' }
+          "signature " + (Get-AuthenticodeSignature Murage-1.0.26-setup.exe).Status
+          $p = Start-Process -FilePath .\Murage-1.0.26-setup.exe -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(600000)) { throw 'the installer did not end' }
+          "installer exit " + $p.ExitCode
+          $exe = @("$env:LOCALAPPDATA\Programs", $env:ProgramFiles) | Where-Object { Test-Path $_ } | ForEach-Object { Get-ChildItem $_ -Recurse -Depth 2 -Filter Murage.exe -ErrorAction SilentlyContinue } | Select-Object -First 1
+          if (-not $exe) { throw 'the installed app was not found' }
+          "installed"; Get-Process Murage -ErrorAction SilentlyContinue | ForEach-Object { "running after the install: " + $_.Id; Stop-Process -Id $_.Id -Force }
+          node "$env:RUNNER_TEMP\rc\restart.mjs" --app $exe.FullName --dir $exe.DirectoryName --out "$env:RUNNER_TEMP\restart-out"
+          exit $LASTEXITCODE
+      - name: Keep the pictures and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: restart-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/restart-out/*/*.png
+            ${{ runner.temp }}/restart-out/*/*.log
+            ${{ runner.temp }}/restart-out/*/result.json
+          retention-days: 14

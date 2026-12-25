@@ -1,0 +1,96 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Owner sends the server answered "not sent" while messages.db could not take that refusal (a full disk, or a lock another program held). Their
+// queue ids are kept here until the database has the refusal, and only then let go, so nothing but the owner's Send again of the chip runs them.
+// The next start holds each as a chip instead of running it (send-store.ts recover).
+// The file is written full size on a normal start, when there is room, and its slots are overwritten in place: a refusal needs no new disk space.
+// It lies beside the data dir, like the low-disk reserve, so backups do not carry it. It holds random ids only, never words. A build that does not
+// know it (1.0.26) leaves it alone.
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { isLowDisk } from "./db-busy.ts";
+import { reservePath } from "./read-only-start.ts";
+
+const SLOT_BYTES = 64;
+const SLOTS = 1024;
+const EMPTY = " ".repeat(SLOT_BYTES - 1) + "\n";
+let file: string | undefined, reserve: string | undefined;
+const slots = new Map<string, number>();
+/** Refused in this run, but no write of the file succeeded: known until Murage closes, not after. */
+const unwritten = new Set<string>();
+let readable = true;
+
+export function refusedSendsPath(dataDir: string): string { return join(dirname(dataDir), `.${basename(dataDir)}-refused-sends`); }
+
+/** Normal start only: read what the last run left and make sure the file is there. Never fails the start. False: something is there that
+ * cannot be read, so which unanswered sends were refused is not known (send-store.ts recover then runs none of them on a guess). */
+export function openRefusedSends(dataDir: string): boolean {
+  file = refusedSendsPath(dataDir); reserve = reservePath(dataDir);
+  slots.clear(); unwritten.clear();
+  readable = true;
+  try {
+    if (!existsSync(file)) { create(file); return true; }
+    readFileSync(file, "utf8").split("\n").forEach((line, slot) => {
+      const id = line.trim();
+      if (/^[\w-]{1,63}$/.test(id)) slots.set(id, slot);
+      else if (id) readable = false;
+    });
+  } catch (error) { if (existsSync(file)) readable = false; console.warn(`[sends] the refused-sends file is not available: ${(error as Error)?.message ?? error}`); }
+  return readable;
+}
+/** A full disk can take only part of a write without an error. */
+function writeAll(fd: number, text: string, at: number): void {
+  if (writeSync(fd, text, at) !== text.length) throw new Error("only part of it was written");
+}
+function create(path: string): void {
+  const fd = openSync(path, "wx", 0o600);
+  try { writeAll(fd, EMPTY.repeat(SLOTS), 0); fsyncSync(fd); }
+  finally { closeSync(fd); }
+}
+function writeSlot(slot: number, text: string): void {
+  if (!existsSync(file!)) create(file!);
+  const fd = openSync(file!, "r+");
+  try { writeAll(fd, text.padEnd(SLOT_BYTES - 1) + "\n", slot * SLOT_BYTES); fsyncSync(fd); }
+  finally { closeSync(fd); }
+}
+
+/** The owner is about to read that this send did not go out, and the database could not record it. On disk before the answer leaves.
+ * False: it is known in this run only, so the answer must not say "not sent". */
+export function noteRefusedSend(queueId: string): boolean {
+  if (slots.has(queueId)) return true;
+  unwritten.add(queueId);
+  if (!file) return false;
+  const used = new Set(slots.values());
+  let slot = 0;
+  while (used.has(slot)) slot++;
+  try {
+    try { writeSlot(slot, queueId); }
+    catch (error) {
+      // a copy-on-write volume can need a block even here: Murage's own filler gives it (the next normal start writes the filler again)
+      if (!isLowDisk(error)) throw error;
+      unlinkSync(reserve!);
+      writeSlot(slot, queueId);
+    }
+    slots.set(queueId, slot); unwritten.delete(queueId);
+    return true;
+  } catch (error) { console.error(`[sends] a refused send could not be noted: ${(error as Error)?.message ?? error}`); return false; }
+}
+/** The owner was answered that this send did not go out, and the database does not have that yet: nothing may run it. */
+export function refusalNoted(queueId: string): boolean { return slots.has(queueId) || unwritten.has(queueId); }
+/** The start has held every send the unreadable file could have named: an empty one takes its place. */
+export function renewRefusedSends(): void {
+  if (readable || !file) return;
+  try { rmSync(file, { force: true }); create(file); slots.clear(); readable = true; }
+  catch (error) { console.warn(`[sends] the refused-sends file could not be renewed: ${(error as Error)?.message ?? error}`); }
+}
+/** The queue ids still noted, and whether that is all of them (openRefusedSends). */
+export function refusedSends(): { ids: string[]; complete: boolean } { return { ids: [...slots.keys()], complete: readable }; }
+/** Only once the database has the outcome. */
+export function clearRefusedSend(queueId: string): void {
+  unwritten.delete(queueId);
+  const slot = slots.get(queueId);
+  if (slot === undefined) return;
+  slots.delete(queueId);
+  try { writeSlot(slot, ""); } catch (error) { console.error(`[sends] a refused send's note could not be cleared: ${(error as Error)?.message ?? error}`); }
+}

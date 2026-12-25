@@ -289,9 +289,9 @@ export function check(root = ROOT) {
  * wanted "desktop" under the "first-run" config). The configs that run a file: its isolated config (else playwright.config.ts)
  * and any config whose testMatch names it (a testIgnore entry does not run it). */
 export function deadHumanSpecs(root = ROOT) {
-  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file, readFileSync(join(root, file), "utf8")]);
+  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file.replaceAll("\\", "/"), readFileSync(join(root, file), "utf8")]);
   const problems = [];
-  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).sort()) {
+  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).map(file => file.replaceAll("\\", "/")).sort()) {
     const base = spec.slice("src/e2e/".length);
     const source = readFileSync(join(root, spec), "utf8");
     if (/^\s*test\.(?:(?:skip|fixme)\(\s*(?:true\b|\))|describe\.(?:skip|fixme)\()/m.test(source)) {
