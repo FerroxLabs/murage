@@ -1,0 +1,67 @@
+name: windows-update-proof
+run-name: windows update proof ${{ github.sha }}
+# Installs a signed release, fills it with data, lets the app update itself, and compares. Reads public release files; writes none.
+on:
+  push:
+    branches: ['ci/try-upd1027-*']
+  workflow_dispatch:
+    inputs:
+      from: { description: installed version, default: '1.0.26' }
+      to: { description: version to update to, default: '1.0.27' }
+      road: { description: 'feed = the real public feed, stub = the same files from this runner', default: stub }
+      installer: { description: 'stub only: empty = public release, URL of the signed setup, or run:<id> of a release run in this repo', default: '' }
+      feedfile: { description: 'stub only: URL of latest.yml when installer is a URL', default: '' }
+      ring: { description: 'feed only: internal = join the internal ring', default: '' }
+      sabotage: { description: 'none; or one that must end red: withhold (no update offered), data (the data is changed), mislabel (an old file under the new number)', default: none }
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - id: legs
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then legs=$(jq -c '[.]' <<<"$INPUTS"); else legs=$(jq -c . proof/legs.json); fi
+          echo "legs=$legs" | tee -a "$GITHUB_OUTPUT"
+  prove:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: ${{ fromJSON(needs.plan.outputs.legs) }}
+    name: ${{ matrix.leg.from }} to ${{ matrix.leg.to }}, ${{ matrix.leg.road }}, sabotage ${{ matrix.leg.sabotage }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      LEG: ${{ toJSON(matrix.leg) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with: { node-version: 24 }
+      - name: A desktop of an ordinary size
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue
+      - name: Signed files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node proof/files.mjs
+      - name: Install, fill, update, compare
+        shell: bash
+        run: node proof/run.mjs
+      - name: Keep the pictures and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: proof-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/proof/out
+          retention-days: 30
