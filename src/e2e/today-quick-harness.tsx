@@ -21,7 +21,7 @@ export function TodayQuickHarness() {
   return (
     <NeedsBlock needs={lines} count={kept.count} mode="all" expanded={false} onExpand={() => {}} onCollapse={() => {}}
       onOpenLine={(line: NeedsLine) => { (window as { opened?: string }).opened = line.id; }} onOpenDoor={() => {}}
-      quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
+      quickAnswer={todayQuickAnswer} answered={answered} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
       said={said} onSaid={(line, text) => setSaid((current) => ({ ...current, [line.id]: text }))} />
   );
 }

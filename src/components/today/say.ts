@@ -5,6 +5,7 @@
 // count of exactly 1 uses the key's `...One` form when the catalogue has one (the existing plural rule: needsOne,
 // appsOne). Today slice 1.0.18.
 import { en, type LocaleKey } from "@/locales";
+import { CLOCK_OPTIONS, formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import type { TodayText } from "@/lib/today-model";
 
@@ -30,15 +31,14 @@ export function leadSentence(parts: readonly TodayText[]): string {
   return [counts ? t("ux.l2a.today.lead.today", { line: counts }) : "", ...rest].filter(Boolean).join(" ");
 }
 
-/** HH:MM on the viewer's clock, the same clock every Today block uses. */
+/** The time of day in the owner's own format (formatClock), the same on every Today block. */
 export function clockLabel(at: number): string {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return formatClock(at);
 }
 
-/** "{when}" for a run: HH:MM today, else the weekday and time. */
+/** "{when}" for a run: the time today, else the weekday and time. */
 export function whenLabel(at: number, now: number): string {
   const a = new Date(at), b = new Date(now);
   const sameDay = a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-  return sameDay ? clockLabel(at) : new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "2-digit", minute: "2-digit" }).format(at);
+  return sameDay ? clockLabel(at) : new Intl.DateTimeFormat(undefined, { weekday: "long", ...CLOCK_OPTIONS }).format(at);
 }

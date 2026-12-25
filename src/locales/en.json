@@ -3169,6 +3169,8 @@
   "ux.l2a.today.done.title": "Done today",
   "ux.l2a.today.done.empty": "Nothing finished yet today. Results show here.",
   "ux.l2a.today.done.more": "and {n} more",
+  "ux.l2a.today.done.ran": "Ran",
+  "ux.l2a.today.done.stopped": "Stopped",
   "ux.l2a.today.lead.ran": "{n} routines ran",
   "ux.l2a.today.lead.ranOne": "1 routine ran",
   "ux.l2a.today.lead.look": "{n} worth a look",
