@@ -1,0 +1,58 @@
+/* The page area (PageArea.tsx) and what the shared parts do when it is narrow. Every step reads the page's own width:
+   under 520 one column at touch size, to 719 one column, 720 two, 1320 three. */
+@layer theme, base, components, utilities;
+
+@layer components {
+  .lk-page { flex: 1; width: 100%; min-width: 0; container: lk-page / inline-size; }
+  .lk-stack { display: flex; flex-direction: column; gap: var(--lk-3); min-width: 0; }
+  .lk-wrap { max-width: 760px; margin-inline: auto; padding: var(--lk-4) var(--lk-4) 64px; }
+  .lk-page[data-head] > .lk-wrap { padding-bottom: var(--lk-3); }
+  .lk-page-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lk-2) var(--lk-3); min-width: 0; }
+  .lk-page-title { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--color-ink); font: var(--lk-t-page); }
+  .lk-page-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lk-2); }
+  .lk-cols { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--lk-3); }
+  .lk-tiles, .lk-rows[data-tiles] { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); align-items: start; gap: var(--lk-3); }
+  .lk-rows[data-tiles] { align-items: stretch; }
+  .lk-rows[data-tiles] > .lk-item { border: 1px solid var(--lk-line); border-radius: var(--lk-r-card); background: var(--color-card); }
+  .lk-rows[data-tiles] .lk-row { min-height: 60px; padding: var(--lk-3) var(--lk-4); border-radius: calc(var(--lk-r-card) - 1px); }
+
+  @container lk-page (min-width: 720px) {
+    .lk-wrap { max-width: 1240px; padding: var(--lk-5) var(--lk-6) 64px; }
+    .lk-stack, .lk-cols { gap: var(--lk-4); }
+    .lk-cols:not([data-n="1"]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .lk-cols[data-first]:not([data-n="1"]) { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+    /* third under first: second runs beside both, and its height never opens a gap between them */
+    .lk-cols[data-n="3"]:not([data-across]) { grid-template-rows: auto 1fr; }
+    .lk-cols[data-n="3"]:not([data-across]) > :nth-child(2) { grid-row: span 2; }
+    .lk-cols[data-n="3"]:not([data-across]) > [data-third] { grid-column: 1; }
+    .lk-cols[data-n="3"][data-across] > [data-third] { grid-column: 1 / -1; }
+  }
+  @container lk-page (min-width: 1320px) {
+    .lk-wrap { max-width: 1800px; padding-inline: var(--lk-7); }
+    .lk-wrap[data-narrow] { max-width: 1240px; }
+    .lk-cols[data-n="3"]:is(:not([data-across]), [data-across]) { grid-template-rows: auto; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 1fr); }
+    .lk-cols[data-n="3"]:is(:not([data-across]), [data-across]) > :nth-child(n) { grid-row: auto; grid-column: auto; }
+  }
+  @container lk-page (max-width: 519px) {
+    .lk-btn, .lk-field { --lk-h: 44px; --lk-h-icon: 44px; }
+    .lk-seg > button { height: 44px; }
+    .lk-answer { flex-wrap: wrap; gap: var(--lk-3); padding: var(--lk-4); }
+    .lk-answer-main { flex-basis: calc(100% - 64px); }
+    .lk-answer-acts { width: 100%; }
+    .lk-answer-acts > .lk-btn { flex: 1; }
+    /* a long title keeps half the line or more; its buttons go under it when they no longer fit */
+    .lk-page-title { flex-basis: 50%; }
+    /* a row with buttons: the text keeps the full width and the buttons drop under it */
+    .lk-row[data-acts] { flex-wrap: wrap; }
+    .lk-row[data-acts] > .lk-row-main { flex-basis: 50%; }
+    .lk-row[data-acts] > .lk-row-acts { flex-basis: 100%; }
+    .lk-item[data-lead] > .lk-row[data-acts] > .lk-row-acts { padding-inline-start: 40px; }
+    .lk-notice { flex-wrap: wrap; }
+    .lk-notice > .lk-notice-main { flex-basis: calc(100% - 40px); }
+    .lk-notice > .lk-btn { margin-inline-start: 32px; }
+    /* chips scroll inside their own strip; the padding leaves room for the ring and for a finger */
+    .lk-chips { flex-wrap: nowrap; overflow-x: auto; padding: 8px 4px; margin: -8px -4px; scrollbar-width: none; overscroll-behavior-x: contain; }
+    .lk-chip { height: 36px; min-width: 44px; justify-content: center; }
+    .lk-chip::before { content: ""; position: absolute; inset: -5px 0; }
+  }
+}

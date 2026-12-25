@@ -672,6 +672,7 @@ export const PSCOPE_STATUS_KINDS: { readonly sessionUpdate: ReadonlySet<string>;
   sessionUpdate: new Set(["available_commands_update", "current_mode_update"]),
   notificationKind: new Set(["mcp_status", "models_updated"]),
 };
+const MODEL_CHANGE_METHODS: ReadonlySet<string> = new Set(["session/update", "_fuigo/session_notification", "_fuigo/session/update", "_x.ai/session_notification"]);
 const PSCOPE_NOTIFICATION_METHODS = new Set(["_fuigo/session_notification", "fuigo/session_notification", "_x.ai/session_notification"]);
 /** MAIN-RULING P15 REOPENED (n4:23776): the notifications the real Fuigo engine sends after a turn with no promptId (null or
  *  absent). Exact methods only: a prompt-scoped process reads them and does not retire for them; anything else without a
@@ -1231,18 +1232,11 @@ export function acpEngineErrorText(data: unknown, options: EngineTextOptions = {
         : record?.error && typeof record.error === "object" ? record.error.message : undefined;
   if (typeof raw !== "string") return undefined;
   const keep = options.keep ?? "head";
-  let text = redactSecretsInText(stripVTControlCharacters(raw).replace(INVISIBLE_CONTROLS, " "));
-  const json = options.json === "keep" ? -1 : text.search(JSON_START);
-  if (json >= 0) text = text.slice(0, json);
-  text = text.replace(MASK, "«redacted-$1-chars»");
-  for (const [locator, replacement] of LOCATORS) text = text.replace(locator, replacement);
-  // The trailing-punctuation trim is found from the run's own start (the
-  // lookbehind), as `informativeEnd` finds its run: anchored at `$` alone,
-  // `[…]+$` was tried from every character of a run that did not reach the
-  // end and walked to the end of the run each time — 1.9 s of CPU for 64 KiB
-  // of `:` before one word (round 12, measured), on the error-data path
-  // whose input is the engine frame.
-  text = text.replace(MASK_TOKEN, "«redacted $1 chars»").replace(/\s+/g, " ").replace(/(?<![\s:;,\-–—])[\s:;,\-–—]+$/, "").trim();
+  return fitEngineText(maskedEngineText(raw, options.json), keep);
+}
+
+/** A masked line inside the card's length, kept from the asked end. */
+function fitEngineText(text: string, keep: "head" | "tail"): string | undefined {
   if (!carriesInformation(text)) return undefined;
   if (text.length <= ERROR_MESSAGE_MAX) return text;
   // One character of the budget belongs to the ellipsis. Prefer a word
@@ -1265,6 +1259,22 @@ export function acpEngineErrorText(data: unknown, options: EngineTextOptions = {
   if (carriesInformation(line)) return line;
   const body = text.slice(informativeStart(text));
   return body.length <= limit ? `…${body}` : `…${cutHead(body, limit - 1).replace(/[\s.,;:!?\-–—]+$/, "")}…`;
+}
+
+/** An engine's raw text as one masked line, before any display cut. */
+function maskedEngineText(raw: string, json: EngineTextOptions["json"]): string {
+  let text = redactSecretsInText(stripVTControlCharacters(raw).replace(INVISIBLE_CONTROLS, " "));
+  const cut = json === "keep" ? -1 : text.search(JSON_START);
+  if (cut >= 0) text = text.slice(0, cut);
+  text = text.replace(MASK, "«redacted-$1-chars»");
+  for (const [locator, replacement] of LOCATORS) text = text.replace(locator, replacement);
+  // The trailing-punctuation trim is found from the run's own start (the
+  // lookbehind), as `informativeEnd` finds its run: anchored at `$` alone,
+  // `[…]+$` was tried from every character of a run that did not reach the
+  // end and walked to the end of the run each time — 1.9 s of CPU for 64 KiB
+  // of `:` before one word (round 12, measured), on the error-data path
+  // whose input is the engine frame.
+  return text.replace(MASK_TOKEN, "«redacted $1 chars»").replace(/\s+/g, " ").replace(/(?<![\s:;,\-–—])[\s:;,\-–—]+$/, "").trim();
 }
 
 /** The last `limit` characters of `text`, from a word boundary inside the
@@ -1365,6 +1375,16 @@ export function acpEngineStderrCapture(stderr: string, truncated: boolean): stri
     + (truncated ? "\n[Stderr capture truncated; later output omitted]" : "");
 }
 
+/** The whole words two masked texts both end with, never starting inside a mask. */
+function sharedEnding(whole: string, recent: string): string {
+  let shared = 0;
+  while (shared < whole.length && shared < recent.length && whole[whole.length - 1 - shared] === recent[recent.length - 1 - shared]) shared++;
+  const ending = whole.slice(whole.length - shared);
+  const starts = (text: string) => shared === text.length || text[text.length - 1 - shared] === " ";
+  const words = starts(whole) && starts(recent) ? ending : ending.replace(/^\S*/, "");
+  return words.replace(/^[^«]*»\S*/, "").trim();
+}
+
 /** The one stderr capture size: ACP's 256 KiB diagnostic prefix. */
 export const ENGINE_STDERR_CAPTURE_CHARS = 256 * 1024;
 
@@ -1379,6 +1399,8 @@ export class EngineStderrCapture {
   text = "";
   truncated = false;
   private readonly limit: number;
+  /** Where the text that may explain an exit begins. */
+  private start = 0;
   constructor(limit = ENGINE_STDERR_CAPTURE_CHARS) {
     this.limit = limit;
   }
@@ -1392,14 +1414,26 @@ export class EngineStderrCapture {
   reset(): void {
     this.text = "";
     this.truncated = false;
+    this.start = 0;
+  }
+  /** Text so far no longer explains an exit (an output line, a new turn). It stays captured: a label in it can be what
+   * masks a later value. */
+  mark(): void {
+    this.start = this.text.length;
   }
   /** The whole capture redacted, then its last `max` characters. Empty when stderr said nothing. */
   redactedEnd(max: number): string {
     return engineStderrRedacted(this.text, this.truncated).trim().slice(-max).trim();
   }
-  /** The quoted reason for an engine's exit line, or undefined when stderr said nothing. */
+  /** The quoted reason for an engine's exit line, or undefined when stderr said nothing since the mark. Only words the
+   * masked WHOLE capture also ends with are quoted. A capture cut at its cap quotes none: what the cut removed may be
+   * what a rule needs to mask the text before it. */
   lastWords(): string | undefined {
-    return engineStderrLastWords(this.text, this.truncated);
+    if (this.truncated) return acpEngineExitStderrText(acpEngineStderrCapture("", true));
+    const whole = maskedEngineText(acpEngineStderrCapture(this.text, false), "keep");
+    if (this.start === 0) return fitEngineText(whole, "tail");
+    const recent = maskedEngineText(acpEngineStderrCapture(this.text.slice(this.start), false), "keep");
+    return fitEngineText(sharedEnding(whole, recent), "tail");
   }
 }
 
@@ -1459,11 +1493,6 @@ export function engineStderrTailRedacted(captured: string, startsMidFile: boolea
     }
   }
   return engineStderrRedacted(text, false);
-}
-
-/** The exit-line reason quoted from a finished prefix capture (see `EngineStderrCapture`). */
-export function engineStderrLastWords(captured: string, truncated: boolean): string | undefined {
-  return acpEngineExitStderrText(acpEngineStderrCapture(captured, truncated));
 }
 
 /** The engine lines that explain nothing (the error card's own "generic" set, src/components/RuntimeErrorCard.tsx). */
@@ -1963,7 +1992,8 @@ export interface AcpSupport {
    * first session/prompt. Some CLIs ignore argv and take the model/mode over
    * the wire instead (droid), so this is the only place the pick can land; a
    * throw here fails the turn rather than silently running another model. */
-  /** Returns the confirmed wire model when the driver supports a model-pin proof. */
+  /** Returns the confirmed wire model when the driver supports a model-pin proof, or `{ launchModel }` when the session stays on
+   *  the model the process was launched with and the engine confirmed nothing: a proof for this turn only. */
   configureSession?(ctx: {
     request: (method: string, params: unknown, timeoutMs?: number) => Promise<any>;
     sessionId: string;
@@ -1982,6 +2012,8 @@ export interface AcpSupport {
     env?: Record<string, string | undefined>;
     /** The turn's requests go to Flux Router (the same route decision the refusal classifier uses). */
     fluxRouted?: boolean;
+    /** This is the first prompt of a new chat, on a session opened by a process started for this turn. */
+    firstPrompt?(): boolean;
     /** With `modelsUpdateNotification`: the ids of the latest such notification on this process (already arrived, or arriving
      *  within `ms`, while one status chip titled `title` shows), `ids: null` when it came in a shape with no readable id list,
      *  null at the bound, "aborted" when the turn ended or was stopped first. With `accept`, an announcement it rejects is not an
@@ -1992,7 +2024,7 @@ export interface AcpSupport {
     cancelled?(): boolean;
     /** One `model_pin` lifecycle record for this turn's pin (no slugs, no paths). */
     recordModelPin?(fields: { outcome: "ok" | "repinned" | "timeout" | "unlisted" | "error" | "aborted"; waitedMs: number; cacheAtSpawn?: boolean }): void;
-  }): Promise<string | void>;
+  }): Promise<string | { launchModel: string } | void>;
   /** Extension notification the engine sends when its model catalog changed (grok `_x.ai/models/update`): recorded per process
    *  and handed to configureSession's awaitModelsUpdate. */
   modelsUpdateNotification?: string;
@@ -2019,6 +2051,9 @@ export interface AcpSupport {
    *  whether Murage's required servers (connected apps, memory, bot messaging)
    *  are up, the same check the Claude driver makes with `mcp_status`. */
   mcpListMethod?: string;
+  /** The turn's wait for its servers has run out with `starting` still listed as starting. The engine may let go of one through the relay
+   *  and set in `states` what it knows better than its list (fuigo.ts, the only one that does). `mayGo`: the turn may answer without it. */
+  mcpWaitOver?(states: Map<string, string>, relay: Pick<CliMountRelay, "mountToolsAsked" | "retireSettledMount">, starting: string[], mayGo: (name: string) => boolean): void;
   /** GH22: the engine's own bound for a handed MCP server to start (capabilities.mcpStartTimeoutMs). */
   mcpStartTimeoutMs?: number;
   /** Ext request that approves a held server (`{session_id, server_name, enabled: true, digest}`, snake_case; `digest` is the
@@ -2849,6 +2884,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         keptRelay?: CliMountRelay;
         hookCanon?: CanonSet;
         readonly child: ReturnType<typeof spawnCli>;
+        /** This child's stderr for its whole life, parked time included: what a crash card quotes. */
+        readonly stderr: EngineStderrCapture;
         /** The home captured from this child's launch environment, even if a later turn takes the process. */
         readonly captureHome: string | null;
         /** unique per process; keys its close observation */
@@ -3127,6 +3164,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const openProcess = (threadId: string, child: ReturnType<typeof spawnCli>, contractKey: string | null, scope: { kind: string; bot: string | null } | null, captureHome: string | null): AcpProcess => {
         const proc: AcpProcess = {
           child,
+          stderr: new EngineStderrCapture(),
           captureHome,
           key: `acp-process-${++processSeq}`,
           contractKey,
@@ -3225,6 +3263,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           },
         });
         child.stderr.on("data", (chunk: Buffer) => {
+          proc.stderr.push(chunk);
           proc.owner.hooks?.stderr(String(chunk));
           if (SOURCE === "fuigo.acp") notices.push(chunk);
         });
@@ -3263,6 +3302,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         } catch {
           return;
         }
+        recordModelChange(proc, msg);
         const scopedParked = warmAcpReuseOn(support.driverKind) && promptScopeAdvertised(proc.initResult) && keptFuigoFloorMet(proc.initResult);
         const idleParams = msg?.params;
         const idleUpdate = idleParams?.update?.sessionUpdate;
@@ -3321,6 +3361,20 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         }
         if (support.mcpProgressNotification && msg.method === support.mcpProgressNotification) recordMcpProgress(proc, msg.params);
         if (support.modelsUpdateNotification && msg.method === support.modelsUpdateNotification) recordModelsUpdate(proc, msg.params);
+      };
+
+      /** Fuigo's own word that a session's model changed. Read before any prompt-scope or parked rule can drop the frame. */
+      const recordModelChange = (proc: AcpProcess, msg: any) => {
+        const pick = proc.catalogPick, update = msg?.params?.update;
+        if (!pick || msg.id !== undefined || update?.sessionUpdate !== "model_changed" || !MODEL_CHANGE_METHODS.has(msg.method)
+          || msg.params._meta?.isReplay === true || typeof msg.params.sessionId !== "string" || typeof update.model_id !== "string") return;
+        const { sessionId } = msg.params;
+        // another session's change never hides the one of the session in use
+        if (proc.owner.sessionId && sessionId !== proc.owner.sessionId) return;
+        pick.modelChange = { sessionId, modelId: update.model_id };
+        // Fuigo 1.0.51 publishes the picker id here, while set_model answers with the wire id.
+        const confirmation = pick.confirmation;
+        if (confirmation && sessionId === confirmation.sessionId && update.model_id !== pick.id && update.model_id !== confirmation.wireModel) delete pick.confirmation;
       };
 
       const recordModelsUpdate = (proc: AcpProcess, params: unknown) => {
@@ -3646,6 +3700,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         fence.check("auth"); // G2: one gate for the refusal and for the route/model/turn-env hooks below
         if (authRefused) {
           fence.release(); // a completion listener may send again from the emits below
+          teardowns.launchedNothing(threadId, turnId);
           emit({ ...base(threadId, turnId), type: "turn.started" });
           emit({ ...base(threadId, turnId), type: "runtime.error", ...ownSignIn(support), setup: true });
           emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required", cost: null });
@@ -4818,7 +4873,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // FUIGOTRUST2 (1): a per-turn FUIGO_HOME is removed
           // on the child's close — but a turn that never spawned (its card
           // timed out, was stopped, or its launch threw) has no child.
-          if (!child) releaseHome();
+          if (!child) { releaseHome(); teardowns.launchedNothing(threadId, turnId); }
           // Native ask retirement writes and commits asynchronously. In particular,
           // a late folder-trust reject marks the process unfit for reuse. Wait
           // for those receipts before parking it or emitting turn.completed.
@@ -6840,6 +6895,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // the posture acknowledgement itself needs those replies to arrive.
         let streamNotifications: Promise<void> = Promise.resolve();
         const handleStdoutLine = (target: AcpProcess, msg: any, rawChars: number, beforeHandoff: boolean) => {
+          recordModelChange(target, msg);
           // Reject a previous dispatch's work before the session fence or the Fuigo watcher can record it as current.
           if (reused && pscope.on && beforeHandoff && typeof msg.method === "string" && pscopeIntercepted(msg, true)) return;
           if (!fenceFrame(target, msg)) return;
@@ -6934,15 +6990,6 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const control = msg.method === support.mcpReadyNotification || msg.method === support.mcpProgressNotification
               || msg.method === support.modelsUpdateNotification || sessionControl;
             const stream = !control && ["session/update", "_fuigo/session_notification", "_fuigo/session/update", "_x.ai/session_notification"].includes(msg.method);
-            const pick = proc?.catalogPick;
-            if (stream && pick && update === "model_changed" && msg.params?._meta?.isReplay !== true &&
-                typeof msg.params.sessionId === "string" && typeof msg.params.update.model_id === "string") {
-              const { sessionId, update } = msg.params;
-              pick.modelChange = { sessionId, modelId: update.model_id };
-              // Fuigo 1.0.51 publishes the picker id here, while set_model answers with the wire id.
-              const confirmation = pick.confirmation;
-              if (confirmation && sessionId === confirmation.sessionId && update.model_id !== pick.id && update.model_id !== confirmation.wireModel) delete pick.confirmation;
-            }
             // Session controls must observe a preceding new/load response's
             // binding and model snapshot, even when both share a stdout read.
             // Readiness signals and configuration RPC replies stay independent
@@ -6977,6 +7024,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         for (const path of pendingCatalogs) target.catalogPaths.add(path);
         pendingCatalogs.clear();
         untrackPendingCatalogs();
+        // Only what the process writes from here on may explain this turn's exit.
+        target.stderr.mark();
         target.owner.hooks = {
         line: (msg, rawChars, beforeHandoff) => handleStdoutLine(target, msg, rawChars, beforeHandoff),
         notice: emitNotice,
@@ -7061,7 +7110,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               stderrDiagnostic = "";
               return;
             }
-            const detail = acpEngineExitStderrText(captured);
+            // OpenCode quotes only its closed categories, never its stderr.
+            const detail = DRIVER_KIND === "opencodeGo" ? acpEngineExitStderrText(captured) : target.stderr.lastWords();
             const note = support.exitNote?.(captured);
             emit({
               ...base(threadId, turnId),
@@ -8535,7 +8585,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               const keptWireModel = reused && !crossThread && sessionResult === null && !turn.engineCommand &&
                 pick?.id === cliTurn.model && pin?.reusable && pin.sessionId === sessionId ? pin.wireModel : undefined;
               let changeAtReply = pick?.modelChange;
-              const wireModel = keptWireModel ?? await support.configureSession({
+              // A room member's turn carries no history row that could prove a new chat.
+              const firstPrompt = () => !reused && sessionOpenedNew && promptWrites === 0 && !turn.resumeCursor && !turn.roomMember
+                && !turn.transcript?.some(row => row.role === "user" && (!turn.ownerMessageId || row.id !== turn.ownerMessageId));
+              const configured = keptWireModel ?? await support.configureSession({
                 request: (method, params, timeoutMs) =>
                   NotModelRequest("ACP initialization, session configuration, cancellation, filesystem or permission response; no session/prompt is submitted",
                     request(method, params, timeoutMs ?? SESSION_CONFIG_TIMEOUT, undefined, undefined, undefined,
@@ -8551,17 +8604,22 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                   : {}),
                 env,
                 fluxRouted: fluxRoutedTurn,
+                firstPrompt,
                 ...(support.modelsUpdateNotification ? { awaitModelsUpdate } : {}),
                 cancelled: turnHalted,
                 recordModelPin: (fields) => lifecycle.record("model_pin", { method: "session/set_model", ...fields }),
               });
+              const launchModel = typeof configured === "object" ? configured.launchModel : undefined;
+              const wireModel = typeof configured === "object" ? configured.launchModel : configured;
               keptFuigoPin = keptWireModel !== undefined;
               fuigoPromptPin = keptFuigoPin ? pin : undefined;
               if (pick && !keptFuigoPin) {
                 if (typeof wireModel === "string" && cliTurn.model === pick.id) {
-                  fuigoPromptPin = { sessionId, wireModel, reusable: !turn.engineCommand };
+                  fuigoPromptPin = { sessionId, wireModel, reusable: launchModel === undefined && !turn.engineCommand };
                   const change = pick.modelChange;
-                  if (change !== changeAtReply && change?.sessionId === sessionId && change.modelId !== pick.id && change.modelId !== wireModel) delete pick.confirmation;
+                  // No set_model reply replaced an earlier change when the launch model stays in use, so any change counts,
+                  // and on a new process also one that came before the session's own id was known.
+                  if (change && (launchModel !== undefined || change !== changeAtReply) && (firstPrompt() || change.sessionId === sessionId) && change.modelId !== pick.id && change.modelId !== wireModel) delete pick.confirmation;
                   else pick.confirmation = fuigoPromptPin;
                 } else delete pick.confirmation;
               }
@@ -8783,6 +8841,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 const next = await readStates(Math.min(3_000, left));
                 if (next) { states = next; retireSettledOptional(states); }
                 else if (proc?.mcpBuildKey && acpMcpListUnsupported.has(proc.mcpBuildKey)) break; // no list to read: nothing more to learn
+              }
+              // 1.0.27: only at the wait's own end, and no wait is added (AcpSupport.mcpWaitOver).
+              if (mountRelay && !state.settled && !stopWasAsked() && Date.now() >= until(states)) {
+                support.mcpWaitOver?.(states, mountRelay, mcpServers.filter(activeMount).map(server => server.name)
+                  .filter(name => states!.has(name) && states!.get(name) !== "ready" && !MCP_SETTLED_NOT_READY.has(states!.get(name)!)), name => ownerTurn || !requiredMountNames.has(name));
               }
               if (chipId) emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId: chipId, ok: addedStarting(states).length === 0 });
               if (state.settled) { mcpGateDeciding = false; return ACP_SETUP_HALTED; }
@@ -9550,6 +9613,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const turnId = fence.turnId;
         fence.end();
         if (turn.prewarm) { if (prewarmChildren.get(threadId)?.fence === fence) prewarmChildren.delete(threadId); prewarming.end(threadId, fence.gate); prewarmTurnIds.delete(turnId); return { turnId }; }
+        // No child was ever spawned, so its close is proven here, before the completion: the listener asks for this exact turn's close at once.
+        teardowns.launchedNothing(threadId, turnId);
         emit({ ...base(threadId, turnId), type: "turn.started" });
         emit({ ...base(threadId, turnId), type: "turn.completed", ok: true, stopReason: "cancelled", cost: null });
         return { turnId };

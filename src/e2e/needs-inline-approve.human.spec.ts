@@ -158,6 +158,12 @@ test.beforeEach(() => {
 });
 
 const row = (page: import("@playwright/test").Page, text: string) => page.locator("[data-needs-row]").filter({ hasText: text });
+/** Today keeps an answered row in place while the list is in use: it says so and has nothing left to press. */
+async function expectAnsweredOnToday(answered: import("@playwright/test").Locator) {
+  await expect(answered).toHaveCount(1);
+  await expect(answered).toContainText("Answered");
+  await expect(answered.getByRole("button")).toHaveCount(0);
+}
 const approveAll = (page: import("@playwright/test").Page) => page.locator("button[data-approve-all]");
 
 test("an approval row says what it approves and answers in one click, the same way the open card does", async ({ page }, testInfo) => {
@@ -274,9 +280,9 @@ test("Sean's rows: what each bot wants in words, the kind in grey, no command, a
     await expect(petra.locator(".truncate").filter({ hasText: "Trustpilot" })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath(`sean-rows${path.replace("/__", "-")}.png`), fullPage: true });
     await petra.getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(petra).toHaveCount(0);
+    if (path === "/__today") await expectAnsweredOnToday(petra); else await expect(petra).toHaveCount(0);
     await moss.getByRole("button", { name: "Approve", exact: true }).click();
-    await expect(moss).toHaveCount(0);
+    if (path === "/__today") await expectAnsweredOnToday(moss); else await expect(moss).toHaveCount(0);
     expect(answers).toEqual([{ requestId: "req-petra", behavior: "allow" }, { requestId: "req-moss", behavior: "allow" }]);
   }
 });
@@ -420,7 +426,7 @@ test("Today: an approval row says what it approves and Approve answers in one cl
   await expect(push.getByRole("group", { name: /push main to GitHub/ })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("today-inline-rows.png"), fullPage: true });
   await push.getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(push).toHaveCount(0);
+  await expectAnsweredOnToday(push);
   expect(answers).toEqual([{ requestId: "req-push", behavior: "allow" }]);
 });
 
@@ -432,7 +438,7 @@ test("Today: Deny sends the Deny body; a scoped card and a several-option questi
   await expect(todayRow(page, "Which list should get the email?").getByRole("button", { name: /Customers|Press|Everyone/ })).toHaveCount(0);
   const deploy = todayRow(page, "deploy the launch site");
   await deploy.getByRole("button", { name: "Deny", exact: true }).click();
-  await expect(deploy).toHaveCount(0);
+  await expectAnsweredOnToday(deploy);
   expect(answers).toEqual([{ requestId: "req-deploy", behavior: "deny", message: "Denied by the user." }]);
 });
 
@@ -445,4 +451,9 @@ test("Today: a failed answer keeps the row and says why on it; the row's own but
   await expect(push).toHaveCount(1);
   await push.locator("button[data-line]").click();
   await expect.poll(() => page.evaluate(() => (window as { opened?: string }).opened)).toBeTruthy();
+  // the buttons work again: the next press is sent and lands
+  failing.clear();
+  await push.getByRole("button", { name: "Approve", exact: true }).click();
+  await expectAnsweredOnToday(push);
+  expect(answers.filter(answer => (answer as { requestId: string }).requestId === "req-push").at(-1)).toEqual({ requestId: "req-push", behavior: "allow" });
 });

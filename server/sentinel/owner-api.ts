@@ -28,14 +28,15 @@
 // "Some health checks are waiting for fresh information." with the last complete check, never "No issues found" or a
 // stale "Checked" time. A missing or invalid file changes nothing (Cloud and self-host have no desktop host).
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { HEALTH_LIMITS } from "../../shared/health-protocol.mjs";
 import { sentinelInstallationIdOf } from "../../shared/sentinel-installation.mjs";
 import type { HealthDigest, HealthIssue, HealthIssuesResponse, HealthSummaryResponse } from "../../shared/sentinel-view.ts";
 import { ownerBrowserActs, type CloudRequestIdentity } from "../cloud-request-identity.ts";
 import { SENTINEL_OWNER_ROUTE, sentinelCloudDecision } from "../route-policy.ts";
 import { DESCRIPTOR_FILE, checkOwnedFile, defaultOutputRoot, loadDescriptor, readSmallVerified, type LoadOptions, type PlatformOptions } from "./paths.ts";
-import { readIssuesPage, readPublishedView, type IssueDetail } from "./publication.ts";
+import { VIEW_FILE, readIssuesPage, readPublishedView, type IssueDetail } from "./publication.ts";
+import { STORE_FILE } from "./store.ts";
 import type { SentinelView } from "./types.ts";
 
 export const SENTINEL_SUMMARY_PATH = "/api/sentinel/summary";
@@ -155,6 +156,20 @@ export function readOwnerView(location: SentinelLocation, platform?: NodeJS.Plat
   return viewWithHostStatus(view, readHostStatus(location.outputRoot, location.installationId, platform ? { platform } : {}));
 }
 
+/** A view file is on disk. One that is there and gave no view could not be read; one never written is only waiting. */
+function viewOnDisk(outputRoot: string): boolean {
+  return onDisk(outputRoot, VIEW_FILE);
+}
+function onDisk(outputRoot: string, file: string): boolean {
+  try { lstatSync(join(outputRoot, file)); return true; } catch (error) { return (error as NodeJS.ErrnoException)?.code !== "ENOENT"; }
+}
+/** The checker's store is there but does not open: a failure too, even before any view was published. */
+function storeBroken(location: { outputRoot: string; installationId: string }, platform?: NodeJS.Platform): boolean {
+  if (!onDisk(location.outputRoot, STORE_FILE)) return false;
+  const page = readIssuesPage(location.outputRoot, location.installationId, { state: "open", after: null, limit: 1 }, platform);
+  return !page.ok && page.reason === "unavailable";
+}
+
 /** Strips what is not for the owner surface: evidence references, source tokens, related fingerprints. */
 export function ownerIssue(item: IssueDetail): HealthIssue {
   const { evidence: _evidence, sourceKey: _sourceKey, relatedFingerprints: _related, ...rest } = item;
@@ -203,7 +218,7 @@ export function handleSentinelRead(method: string, path: string, query: URLSearc
       const retirement = ctx.backgroundChecksRetired ? { backgroundChecksRetired: true as const } : {};
       if (!located.ok) return { status: 200, body: { status: located.reason === "descriptor-missing" || located.reason === "output-root" ? "waiting" : "unavailable", view: null, ...retirement } satisfies HealthSummaryResponse };
       const view = readOwnerView(located.value, ctx.platform);
-      return { status: 200, body: { status: view ? "ready" : "waiting", view, digest: ctx.digest?.() ?? null, ...retirement } satisfies HealthSummaryResponse };
+      return { status: 200, body: { status: view ? "ready" : viewOnDisk(located.value.outputRoot) || storeBroken(located.value, ctx.platform) ? "unavailable" : "waiting", view, digest: ctx.digest?.() ?? null, ...retirement } satisfies HealthSummaryResponse };
     }
     const parsed = parseIssuesQuery(query);
     if (!parsed) return { status: 400, body: { ok: false, reason: "bad-request" } satisfies HealthIssuesResponse };

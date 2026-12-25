@@ -80,7 +80,7 @@ export function memoryUpgradeReporter(dataDir: string, partialNameOf: (path: str
     return progress;
   };
   const write = (dir: string, status: Omit<MemoryUpgradeStatus, "upgrade">) => { const progress = publish(); writeNote(dir, { ...status, ...(progress ? { progress } : {}), upgrade: progress?.upgrade ?? startingUnknownState() }); };
-  let lastWrite = 0, lastPhase = "";
+  let lastWrite = 0, lastPhase = "", settling = false;
   // true (and the clock moves) when a counted progress note is due: a new phase at once, then at most one per interval
   const due = (phase: string) => { const now = Date.now(); if (phase === lastPhase && now - lastWrite < PROGRESS_NOTE_INTERVAL_MS) return false; lastPhase = phase; lastWrite = now; return true; };
   return {
@@ -98,6 +98,13 @@ export function memoryUpgradeReporter(dataDir: string, partialNameOf: (path: str
         });
       } catch { /* see above */ }
     },
+    /** The rest of what an upgrade does before the server listens, after the migration's commit: a part of the wait of its own, so the note does not
+     * go back to a step of the migration (which is over) or claim that nothing is left. Only for a launch that is upgrading. */
+    settling(done: number, total: number) {
+      if (!tracker) return;
+      settling = true;
+      try { tracker.update("settling", done, total); write(dataDir, { v: 1, state: "upgrading", phase: "migrating", pid: process.pid, startedAt, updatedAt: Date.now() }); } catch { /* see above */ }
+    },
     /** The work after the upgrade: the revocation index backfill (memory v8), the output-lineage
      * conversion and the space hand-back (memory v7). */
     storage(event: StartupStorageEvent | RevocationIndexEvent) {
@@ -112,7 +119,7 @@ export function memoryUpgradeReporter(dataDir: string, partialNameOf: (path: str
       const base = { v: 1, state: "upgrading", phase, ...(from !== undefined ? { from } : {}), pid: process.pid, startedAt };
       const beat = startBlockingHeartbeat(join(dataDir, MEMORY_UPGRADE_STATUS_FILE), base, first, intervalMs, 0, board?.shared, board?.counts, contractPhase, contractPhase ? nextUpgradeSeq() : undefined);
       const order = ["tables", "indexes", "backfill", "validating", "committing"];
-      const move = (step: BlockingStep) => { tracker?.update("migrating", Math.max(0, order.indexOf(step)), order.length); publish(); };
+      const move = (step: BlockingStep) => { if (!settling) tracker?.update("migrating", Math.max(0, order.indexOf(step)), order.length); publish(); };
       move(first);
       return { step(step) { move(step); beat.step(step); }, end() { beat.end(); } };
     },

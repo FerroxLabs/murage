@@ -24,7 +24,7 @@ import { database } from "../database.ts";
 import { humanMayReadRecord } from "../human-principals.ts";
 import { CURRENT_CHECKPOINT_SQL, unsettledIntention } from "./checkpoints.ts";
 import { isPipKind } from "./pip-kinds.ts";
-import { assertMemoryAccess, identityRecordReadable, type MemoryAccess } from "./policy.ts";
+import { assertMemoryAccess, identityRecordReadable, memoryAccessOwnThreadOnly, type MemoryAccess } from "./policy.ts";
 import { checkpointLinesOnWithheldMessage, derivationAncestryCurrent, recordRestsOnWithheldMessage, type LineageAllowance } from "./replay-lineage.ts";
 import { DENIED_RECORD_SCOPE, DENIED_SOURCE } from "./deny.ts";
 import { checkpointMarksExplained, memoryLookup } from "./deny-read.ts";
@@ -179,6 +179,14 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
     after = [String(last.sourceId), Number(last.revision), Number(last.startByte)];
   }
   if (!evidence.length && row.assertion !== "owner-statement") return "MEMORY_EVIDENCE_UNAVAILABLE";
+  // GUESTRECALL: a turn whose sender is not proven to be the owner reads only what rests wholly on its own thread. One check for the frame,
+  // memory_search and memory_get; a record that names no line at all (written in Settings, or derived) is refused too.
+  if (memoryAccessOwnThreadOnly(access)) {
+    allowance.reserveRows("", Math.max(1, evidence.length));
+    const own = db.prepare("SELECT 1 FROM memory_sources WHERE id=? AND thread_id=?");
+    allowance.spendRows("", Math.max(1, evidence.length));
+    if (!evidence.length || evidence.some(handle => !own.get(handle.sourceId, access.threadId))) { if (lines) lines.settledEmpty = true; return "MEMORY_EVIDENCE_UNAVAILABLE"; }
+  }
   const occurredAt: unknown[] = [];
   const shownAt = new Map<MemoryEvidenceHandle, unknown>();
   // The span is checked against the stored text's UTF-8 length in SQL: no payload is parsed in JS per hit.
