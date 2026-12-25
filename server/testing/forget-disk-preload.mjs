@@ -12,11 +12,17 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 
 const FLOOR = 1024 * 1024 * 1024;
+const blockedRemovals = new Set(JSON.parse(process.env.FC_BLOCKED_REMOVALS ?? "[]"));
+const rmSync = fs.rmSync;
 const real = { statfsSync: fs.statfsSync, renameSync: fs.renameSync, writeFileSync: fs.writeFileSync, writeSync: fs.writeSync };
 let mode = process.env.FC_DISK ?? "";
 let writer = null;
 let fullDisk = false;
 
+fs.rmSync = (path, ...rest) => {
+  if (blockedRemovals.has(String(path))) throw Object.assign(new Error("Fixture file is busy"), { code: "EBUSY" });
+  return rmSync(path, ...rest);
+};
 fs.statfsSync = (path, ...rest) => {
   const stat = real.statfsSync(path, ...rest);
   return mode === "memory" ? { ...stat, bsize: 1, bavail: basename(String(path)) === "memory" ? FLOOR - 1 : 64 * FLOOR } : stat;

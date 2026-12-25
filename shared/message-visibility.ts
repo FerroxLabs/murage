@@ -1,6 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 Ferrox Labs
 
+/** What a step carries when its engine never ran it because the model's answer was cut off, with the file it named (its name, no folders). */
+export interface NotRunStep { notRun?: true; notRunFile?: string }
+
+/** Read from an ended ACP tool call; empty for every other step and for a marker value this version does not know. */
+export function notRunStep(update: { status?: unknown; _meta?: unknown }, locations: unknown): NotRunStep {
+  if (update.status !== "failed" || (update._meta as Record<string, unknown> | null | undefined)?.["fuigo/notRun"] !== "answer_cut") return {};
+  const path: unknown = Array.isArray(locations) ? locations[0]?.path : undefined;
+  const file = typeof path === "string" ? path.split(/[\\/]/).filter(Boolean).pop()?.slice(0, 200) : undefined;
+  return { notRun: true, ...(file ? { notRunFile: file } : {}) };
+}
+
 /** Error activity is a visible system row even when ordinary tool activity is hidden. */
 export function isErrorActivity(message: { kind?: string; tool?: { name: string; ok?: boolean } }): boolean {
   return message.kind === "activity" && !!message.tool && (message.tool.ok === false || message.tool.name.startsWith("error:"));

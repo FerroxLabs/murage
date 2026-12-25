@@ -111,24 +111,40 @@ function filesSince(store: Store, groupId: string, dataDir: string, since: numbe
   }));
 }
 
+/** A folder's id is 64-bit. It is read exactly, in one look, and that one reading is both checked and saved. */
+const idOf = (stat: { isDirectory(): boolean; dev: bigint; ino: bigint }) => stat.isDirectory() ? `${stat.dev}:${stat.ino}` : undefined;
 const folderId = (path: string) => {
-  try {
-    const stat = lstatSync(path);
-    if (stat.isDirectory()) return `${stat.dev}:${stat.ino}`;
-  } catch { /* unreachable */ }
-  return undefined;
+  try { return idOf(lstatSync(path, { bigint: true })); } catch { return undefined; /* unreachable */ }
 };
 
-/** A copy owed since a disconnected first pass has no drive identity of its own. It waits for the owner's pin of that same folder. */
-const pinnedId = (group: GroupRecord, pending: NonNullable<GroupRecord["oldFilesPending"]>) =>
-  pending.rootId ?? (group.cwd === pending.root ? group.folderId : undefined);
+/** The id as 1.0.26 writes and compares it: from plain numbers, rounded above 2^53 (NTFS ids pass it once a file record is reused often;
+ * network drives choose their own). Exact readings are signed, plain ones are not. */
+const rounded = (id: string) => id.split(":").map(part => Number(part.startsWith("-") ? BigInt.asUintN(64, BigInt(part)) : part)).join(":");
+/** What is saved beside the rounded id, so 1.0.26 still finds its own: the exact id, when rounding can make two folders one. */
+const exactId = (id: string) => rounded(id).split(":").some(part => Number(part) > Number.MAX_SAFE_INTEGER) ? id : undefined;
+/** An exact id, once known, is the only one accepted. The rounded one counts only where 1.0.26 saved nothing else. */
+const names = (id: string | undefined, saved: string | undefined, exact: string | undefined) =>
+  id !== undefined && (exact !== undefined ? id === exact : rounded(id) === saved);
+
+type Root = { root?: string; rootId?: string; rootExact?: string };
+
+/** The exact id of a copy's project folder. 1.0.26 has no rootExact: there it is a saved id with digits a plain number cannot have, or the
+ * owner's pin of that same folder, which is always exact. Undefined: only a rounded id was ever saved. */
+function exactRoot(group: GroupRecord, record: Root): string | undefined {
+  const pending = group.oldFilesPending?.root === record.root ? group.oldFilesPending : undefined;
+  if (record.rootExact ?? pending?.rootExact) return record.rootExact ?? pending!.rootExact;
+  const saved = [record.rootId, pending?.rootId].find(id => id !== undefined && rounded(id) !== id);
+  if (saved) return saved;
+  const pin = group.cwd === record.root ? group.folderId : undefined;
+  return pin !== undefined && (record.rootId === undefined || rounded(pin) === record.rootId) ? pin : undefined;
+}
+const isRoot = (group: GroupRecord, record: Root, id: string | undefined) => names(id, record.rootId, exactRoot(group, record));
 
 /** A disconnected drive can leave the same path on another volume. Never wait for a stalled drive on the project page. */
 export async function oldFilesAvailable(group: GroupRecord): Promise<boolean | undefined> {
   const record = group.oldFiles ?? group.oldFilesPending;
   if (!record?.root) return undefined;
-  const id = group.oldFiles ? record.rootId : pinnedId(group, record);
-  const reading = lstat(record.root).then(stat => stat.isDirectory() && id === `${stat.dev}:${stat.ino}`, () => false);
+  const reading = lstat(record.root, { bigint: true }).then(stat => isRoot(group, record, idOf(stat)), () => false);
   let timer: ReturnType<typeof setTimeout>;
   const deadline = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 250); });
   return Promise.race([reading, deadline]).finally(() => clearTimeout(timer));
@@ -147,7 +163,7 @@ type Publish = (target: Folder, path: string, bytes: Buffer | string) => Promise
 /** Asynchronous, one file at a time, so a large desk does not hold owner requests. */
 async function place({ folder: target, id: targetId }: Folder, file: DeskFile, publish: Publish): Promise<boolean> {
   const to = join(target, file.to);
-  if (folderId(file.root) !== file.rootId || !(await lstat(file.from)).isFile()) throw new Error("The old desk changed during the copy.");
+  if (!names(folderId(file.root), file.rootId, undefined) || !(await lstat(file.from)).isFile()) throw new Error("The old desk changed during the copy.");
   const bytes = await readFile(file.from);
   if (folderId(target) !== targetId) throw new Error("The reserved folder changed during the copy.");
   // every folder between the reserved folder and the file is a real folder made here or found as one; a link in the tree stops the pass (owed)
@@ -181,15 +197,15 @@ function unlinkStagedPayload(dir: Folder, payloadId: string | undefined): void {
 /** Only this reserved private directory has a payload slot owned by the copy. */
 function clearStaging(first: Folder, staging: NonNullable<OldFiles["staging"]>): void {
   if (!/^\.murage-copy-[A-Za-z0-9]{6}$/.test(staging.name)) return;
-  const dir = join(first.folder, staging.name);
-  if (folderId(first.folder) !== first.id || folderId(dir) !== staging.id) return;
-  unlinkStagedPayload({ folder: dir, id: staging.id }, staging.payloadId);
+  const dir = join(first.folder, staging.name), id = folderId(dir);
+  if (folderId(first.folder) !== first.id || !names(id, staging.id, undefined)) return;
+  unlinkStagedPayload({ folder: dir, id: id! }, staging.payloadId);
   try { rmdirSync(dir); }
   catch (error) {
     if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
   }
 }
-type Slot = { name: string; made: boolean; targetId?: string };
+type Slot = { name: string; made: boolean; targetId?: string; targetExact?: string };
 
 /** Save the chosen folder before making it and pin its identity before writing in it. */
 function reserve(root: string, slot: Slot, base: string, save: (slot: Slot) => void): { folder: string; id: string } | null {
@@ -204,8 +220,9 @@ function reserve(root: string, slot: Slot, base: string, save: (slot: Slot) => v
     mkdirSync(folder, { recursive: true });
   }
   const id = folderId(folder);
-  if (!id || (slot.targetId !== undefined && slot.targetId !== id)) return null;
-  if (!slot.made || !slot.targetId) save({ ...slot, made: true, targetId: id });
+  if (!id || (slot.targetId !== undefined && !names(id, slot.targetId, slot.targetExact))) return null;
+  const targetExact = exactId(id);
+  if (!slot.made || !slot.targetId || slot.targetExact !== targetExact) save({ ...slot, made: true, targetId: rounded(id), targetExact });
   return { folder, id };
 }
 
@@ -232,16 +249,19 @@ async function copyProject(store: Store, groupId: string, dataDir: string, now: 
   const firstPass = group.filesMergedAt === undefined || !group.oldFiles;
   let record = group.oldFiles;
   if (!record) {
-    const root = pending.root, rootId = root && folderId(root);
-    if (!root || !rootId || (owed ? pinnedId(group, pending) : pending.rootId ?? rootId) !== rootId) return false;
-    record = { root, rootId, name: freeName(root, OLD_FILES_NAME), made: false };
+    const root = pending.root, id = root && folderId(root);
+    if (!root || !id || !((!owed && !pending.rootId) || isRoot(group, pending, id))) return false;
+    record = { root, rootId: rounded(id), rootExact: exactId(id), name: freeName(root, OLD_FILES_NAME), made: false };
     store.patchGroupOldFiles(groupId, { oldFiles: record });
   }
   const save = (patch: Partial<NonNullable<typeof record>>) => {
     record = { ...record!, ...patch };
     store.patchGroupOldFiles(groupId, { oldFiles: record });
   };
-  if (folderId(record.root) !== record.rootId) return false;
+  const rootNow = folderId(record.root);
+  if (!rootNow || !isRoot(group, record, rootNow)) return false;
+  // 1.0.26 began this copy with a rounded id: from here on this folder alone is accepted
+  if (record.rootExact !== exactId(rootNow)) save({ rootExact: rootNow });
   const first = reserve(record.root, record, OLD_FILES_NAME, next => save(next));
   if (!first) return false;
   if (record.staging) {
@@ -255,7 +275,7 @@ async function copyProject(store: Store, groupId: string, dataDir: string, now: 
       const folder = mkdtempSync(join(first.folder, TMP));
       const id = folderId(folder);
       if (!id) throw new Error("The copy staging folder changed.");
-      save({ staging: { name: basename(folder), id } });
+      save({ staging: { name: basename(folder), id: rounded(id) } });
       stage = { folder, id };
     }
     if (folderId(stage.folder) !== stage.id) throw new Error("The copy staging folder changed.");
@@ -269,7 +289,7 @@ async function copyProject(store: Store, groupId: string, dataDir: string, now: 
         await handle.writeFile(bytes);
         await handle.sync();
       } finally { await handle.close(); }
-      save({ staging: { name: basename(stage.folder), id: stage.id, payloadId } });
+      save({ staging: { name: basename(stage.folder), id: rounded(stage.id), payloadId } });
       if (folderId(target.folder) !== target.id || folderId(stage.folder) !== stage.id || stagedPayloadId(tmp) !== payloadId) throw new Error("The reserved copy path changed.");
       await link(tmp, path);
       return true;
@@ -290,7 +310,7 @@ async function copyProject(store: Store, groupId: string, dataDir: string, now: 
   if (conflicts.length || record.later) {
     const root = record.root;
     let slot = record.later;
-    if (!slot || slot.made && (!slot.targetId || folderId(join(root, slot.name)) !== slot.targetId)) {
+    if (!slot || slot.made && (!slot.targetId || !names(folderId(join(root, slot.name)), slot.targetId, slot.targetExact))) {
       slot = { name: freeName(root, LATER_FILES_NAME), made: false };
       save({ later: slot });
     }
@@ -351,6 +371,7 @@ export async function copyProjectOldFiles(store: Store, dataDir: string, retryId
     && projectSettingsFor(database(), group.id)?.endedAt === null).map(group => ({ group, pending: group.oldFilesPending?.root ? group.oldFilesPending : {
     // A record saved with no folder (a 1.0.25 project with only work roots) still owes the copy; it waits for the folder the owner sets (arb-p04-r2).
     root: group.oldFiles?.root ?? group.cwd, rootId: group.oldFiles?.rootId ?? group.folderId,
+    rootExact: group.oldFiles ? group.oldFiles.rootExact : group.folderId && exactId(group.folderId),
   } }));
   // Save every first destination, with the drive found there now, before any asynchronous scan: a folder change and a restart while an earlier
   // project copies must not re-aim a later one. A first pass that finds no files clears it (copyProject).
@@ -359,7 +380,10 @@ export async function copyProjectOldFiles(store: Store, dataDir: string, retryId
     try {
       // A first pass that found nothing owes a copy only for desk files made since (arb-p04-r2 High 2).
       if (group.filesMergedAt !== undefined && !filesSince(store, group.id, dataDir, group.filesMergedAt)) continue;
-      pending.rootId ??= folderId(pending.root);
+      if (!pending.rootId) {
+        const id = folderId(pending.root);
+        if (id) { pending.rootId = rounded(id); pending.rootExact = exactId(id); }
+      }
       store.patchGroupOldFiles(group.id, { oldFilesPending: pending });
     } catch (error) { console.warn(`[project-old-files] ${group.id}: ${String(error)}`); }
   }

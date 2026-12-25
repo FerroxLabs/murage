@@ -1,0 +1,35 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-fb479e0c9bf1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Run the chosen files
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=verbose --reporter=./scripts/ci-file-start-reporter.mjs scripts/ci-windows-plan.test.mjs scripts/release-workflows.test.mjs scripts/ci-mac-split.test.mjs scripts/release-ci-gate.test.mjs scripts/release-ci-gate-full-run.test.mjs scripts/windows-stage-plan.test.mjs server/redact-turn.test.ts
