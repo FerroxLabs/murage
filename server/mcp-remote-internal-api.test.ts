@@ -55,7 +55,7 @@ describe("a turn is handed the proxy, and the proxy's token reaches the relay", 
       const { MURAGE_EXEC_KEEP: keep, ...ownEnv } = mounted.env;
       // On Windows the stanza also carries PATH, with the turn's bash directory first, so a stdio server finds bash (1.0.4).
       // MAIN-RULING 2026-12-16T06:45:42Z (:32473): the link server's proxy also carries its turn's release values (eb01447e7d, drivers/mcp-mounts.ts:148)
-      // and its relay ticket. They reach only this Murage proxy: the wrapper strips every MURAGE_* before an owner's command server starts (mcp-wipe-proxy.ts).
+      // and its relay ticket. They reach only this Murage proxy: the wrapper builds an allowlisted environment for the owner's command (mcp-wipe-proxy.ts).
       expect(Object.keys(ownEnv).sort()).toEqual(["ELECTRON_RUN_AS_NODE", "MURAGE_HARNESS_URL", "MURAGE_MCP_TOKEN", "MURAGE_MCP_WIPE_METADATA", "MURAGE_RELAY_SOCKET", "MURAGE_RELAY_TICKET",
         "MURAGE_RELEASE_INSTANCE", "MURAGE_RELEASE_TOKEN", "MURAGE_RELEASE_URL", ...(process.platform === "win32" ? ["PATH"] : [])]);
       expect(mounted.env.MURAGE_RELEASE_TOKEN).toMatch(/^[a-f0-9]{48}$/);
@@ -73,7 +73,8 @@ describe("a turn is handed the proxy, and the proxy's token reaches the relay", 
       expect(notes.command).toBe(mounted.command);
       expect(notes.args[0]).toMatch(/mcp-wipe-proxy\.(ts|js)$/);
       expect(notes.args.slice(1)).toEqual(["notes", JSON.stringify({ command: "npx", args: ["-y", "@x/notes-mcp"] })]);
-      expect(notes.env).toMatchObject({ NOTES_TOKEN: "tok-notes-e2e", MURAGE_MCP_WIPE_METADATA: "1" });
+      expect(notes.env).toMatchObject({ MURAGE_MCP_CONFIGURED_NOTES_TOKEN: "tok-notes-e2e", MURAGE_MCP_WIPE_METADATA: "1" });
+      expect(notes.env).not.toHaveProperty("NOTES_TOKEN");
       // the link server's own credential and link never reach the engine
       const dumped = JSON.stringify(turn.dump);
       expect(dumped).not.toContain("the-real-api-key-9");
