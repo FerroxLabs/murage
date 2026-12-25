@@ -28,6 +28,11 @@ describe("authorized engine read compatibility", () => {
     expect(f.fetcher).not.toHaveBeenCalled();
     expect(() => JSON.stringify(result)).not.toThrow();
   });
+  it("reads a page whose text holds stray halves of emoji pairs", async () => {
+    const f = fixture(); f.activeHtml.mockImplementation(async () => "<h1>Active page</h1><p>Before \udc00\udc00 after</p>");
+    const { content } = (await f.read({})).structuredContent;
+    expect(content).toContain("# Active page"); expect(content).toMatch(/Before .+ after/u);
+  });
   it("preserves raw active HTML while honoring outline/filter source suffixes", async () => {
     const f = fixture();
     expect((await f.read({ raw: true })).structuredContent.source).toBe("active-tab-raw");
