@@ -81,7 +81,7 @@ function door(t: ReturnType<typeof ownerTurn>) {
   return { authority, instance, claim, body };
 }
 
-it("USERBUG-SEALED-W1c door handler (component; the booted-server W1 is in fence-pending-turn-api.test.ts): an owner's turn whose held context is checking:pending forever is not refused by a proxy's reply; the reply is released", () => {
+it("USERBUG-SEALED-W1c door handler (component; the booted-server W1 is in fence-pending-turn-routes-api.test.ts): an owner's turn whose held context is checking:pending forever is not refused by a proxy's reply; the reply is released", () => {
   const t = ownerTurn(true), d = door(t);
   // the engine's handshake and one call reach the proxy before the window opens
   d.instance.ingress.request(call(1, "initialize"), () => {});
@@ -260,7 +260,7 @@ it("USERBUG-SEALED-W2 relay (named pipe on Windows, socket elsewhere): a tool re
 /** ASTRA n4:5920 + ASTRA pre-check r3 (userbug-sealed-fable-r4 SITES.md R1-R19): index.ts opts an internal route's answer in only when the
  * ALLOWLIST ownerToolExchangeRoute(method, path) names it. Table-driven over the whole route inventory (consuming-sink-inventory.ts: every
  * static route and each dynamic route grammar), so a route added to the inventory fails here until it is classified. Predicate guard; the
- * booted W1 drives an opted-in route and the booted W3 (fence-pending-turn-api.test.ts) the heartbeat through index.ts. */
+ * booted W1 drives an opted-in route and the booted W3 (fence-pending-turn-routes-api.test.ts) the heartbeat through index.ts. */
 it("USERBUG-SEALED-G8 scope guard: only a route that answers a bundled tool takes the owner rule; proxy control and publication traffic, and any route not named, do not", async () => {
   const { INTERNAL_HTTP_ROUTES, PROJECT_ROUTE_NAMES, EMAIL_ROUTE_NAMES, registeredInternalRoute } = await import("../consuming-sink-inventory.ts");
   // 435d038d9c has no opt-in at all (consumingHttpWriter takes no flag there): no internal route takes the owner rule, so the predicate is

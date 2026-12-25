@@ -1009,8 +1009,9 @@ export function keyedCardRows(threadId: string, family: KeyedFamily, key?: strin
   if (TEXT_ROW_FAMILIES.has(family)) requirePrepared(threadId, "keyedCardRows");
   const longWay = keyedLongWay(threadId, family, key);
   if (longWay) return longWay;
+  // For a family read, SQLite can walk the entire thread to supply rowid order unless the card index is the outer loop.
   const rows = (key === undefined
-    ? db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? ORDER BY position").all(threadId, family)
+    ? db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k CROSS JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? ORDER BY position").all(threadId, family)
     : db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? AND k.key = ? ORDER BY position").all(threadId, family, key)) as Array<{ json: string }>;
   return rows.map(rowToMessage);
 }

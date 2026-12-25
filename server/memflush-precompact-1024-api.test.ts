@@ -17,6 +17,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const FAKE_CLAUDE = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-claude-cli.ts");
 const HOLD = "__memflush_hold__";
@@ -59,7 +60,7 @@ const openCaptures = (threadId: string): number => {
 };
 const seeded = () => existsSync(file("flush-seed.done")) ? readFileSync(file("flush-seed.done"), "utf8").trim().split("\n").filter(Boolean) : [];
 const seed = async (threadId: string, tag: string) => {
-  writeFileSync(file("flush-seed"), JSON.stringify({ threadId, n: BACKLOG, tag }));
+  writeWhole(file("flush-seed"), JSON.stringify({ threadId, n: BACKLOG, tag }));
   await expect.poll(seeded, { timeout: 20000 }).toContain(tag);
 };
 /** The host's answers to the fake CLI's PreCompact hook callbacks, in order. */

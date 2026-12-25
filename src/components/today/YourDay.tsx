@@ -50,7 +50,7 @@ export function YourDay({ timeline, now, botNames, chiefName, onOpenRoutines, lo
               const meta = row.everyMinutes !== undefined ? t("ux.l2a.today.day.every", { n: row.everyMinutes }) : bot;
               return (
                 <li key={row.id} className="flex min-h-11 items-center gap-3 px-2 py-1">
-                  <span className="w-12 shrink-0 text-[13px] tabular-nums text-ink-secondary">{clockLabel(row.at)}</span>
+                  <span className="w-16 shrink-0 whitespace-nowrap text-[13px] tabular-nums text-ink-secondary">{clockLabel(row.at)}</span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[14px] text-ink">{row.name}</span>
                     {meta && <span className="block truncate text-[13px] text-ink-secondary">{meta}</span>}

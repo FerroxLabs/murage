@@ -198,10 +198,10 @@ export function HealthClosed({ now }: { now: number }) {
   const [folds, setFolds] = useState<HealthFold<HealthIssue>[] | null>(null);
   const [failed, setFailed] = useState(false);
   const region = useId();
+  const load = () => void readHealthIssues("resolved").then((issues) => { setFolds(healthFolds(issues)); setFailed(false); }).catch(() => setFailed(true));
   const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && folds === null) void readHealthIssues("resolved").then((issues) => { setFolds(healthFolds(issues)); setFailed(false); }).catch(() => setFailed(true));
+    setOpen(!open);
+    if (!open && folds === null) load();
   };
   return <section className="mt-5 max-w-2xl">
     <button type="button" aria-expanded={open} aria-controls={region} onClick={toggle} className="min-h-10 rounded-lg text-[13px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
@@ -209,6 +209,7 @@ export function HealthClosed({ now }: { now: number }) {
     </button>
     <div id={region} hidden={!open}>
       {failed && <p role="alert" className="mt-2 text-[13px] text-danger">{HEALTH_COPY.unavailable}</p>}
+      {failed && <button type="button" className={`mt-2 ${button}`} onClick={load}>{t("ux.l2a.health.tryAgain")}</button>}
       {folds?.length === 0 && <p className="mt-2 text-[13px] text-ink-secondary">{t("ux.l2b.health.closedNone")}</p>}
       {folds && folds.length > 0 && <ul className="mt-2 space-y-1 text-[13px] text-ink-secondary">{folds.map((fold) => {
         const latest = fold.rows[0]!;
