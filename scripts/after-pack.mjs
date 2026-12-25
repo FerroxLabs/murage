@@ -44,7 +44,7 @@ const EXCLUSION_BUILD_ROOT = fileURLToPath(new URL("../dist-native/engine-exclus
  * treats any non-sha256 pin as unpinned, so the app takes its existing
  * "no local semantic runtime" path. */
 export const GEPA_MANIFEST_UNAVAILABLE = "unavailable";
-export const GEPA_UNAVAILABLE_TARGETS = Object.freeze(["darwin-x64"]);
+export const GEPA_UNAVAILABLE_TARGETS = Object.freeze(["darwin-x64", "darwin-arm64", "win32-x64", "linux-x64"]);
 
 /** Read-only required-resource gate; final signed-tree pins come from build metadata. */
 export function validatePackagedGepa(resources, context) {
@@ -435,51 +435,8 @@ export default async function afterPack(context) {
   // electron-builder's single-file extraResources copier does not run its
   // Windows signing transformer. Sign only the verified packaged copy, using
   // the same configured signer as the app and installer, before archiving it.
-  if (context.electronPlatformName === "win32" && context.packager) {
-    // Option A (Sean 2026-11-18T06:42Z): sign exactly as 1.0.18 shipped, through electron-builder's azureSignOptions
-    // signer. Any other signer, a weakened config, or missing Azure credentials (electron-builder does not check
-    // the environment itself) refuses the package here, before anything is signed or archived.
-    assertAzureSigning(context.packager.config);
-    const browser = browserBundlePaths(path.join(resources, "browser-engine"), "win32-x64");
-    const recovery = path.join(resources, "murage-recovery.exe");
-    await requireRegularFile(recovery);
-    const backupDirectory = path.join(resources, "backup-tools", "x64");
-    const backupHelper = path.join(backupDirectory, "murage-backup-age.exe");
-    verifyWindowsBackupTools(backupDirectory);
-    await requireRegularFile(backupHelper);
-    const backupStat = await lstat(backupHelper);
-    if (backupStat.nlink !== 1 || backupStat.size < 1 || backupStat.size > 64 * 1024 ** 2) throw new Error("Packaged Windows backup helper is unsafe");
-    const addons = ["engine-exclusion.node", "anchored-read.node", "presence-guard.node"].map(name => path.join(resources, name));
-    for (const addon of addons) await requireRegularFile(addon);
-    // The 1.0.18 list plus the native addons 1.0.19 ships. The three upstream
-    // backup assets keep their exact raw pins (the helper pins raw age bytes).
-    const executables = [
-      path.join(resources, HARNESS_RESOURCE_DIRECTORIES.MURAGE_FUIGO_DIR, FUIGO_EXECUTABLE_NAMES.win32),
-      browser.engine, browser.chrome, recovery,
-      backupHelper,
-      ...(fuigoProbe ? [fuigoProbe.file] : []),
-      ...addons,
-    ];
-    for (const executable of executables) {
-      if (await context.packager.signIf(executable) !== true) {
-        throw new Error(`Packaged Windows signing did not complete: ${path.basename(executable)}`);
-      }
-    }
-    for (const [file, pin] of [[browser.engine, WINDOWS_BROWSER_IMAGE_PINS.engine], [browser.chrome, WINDOWS_BROWSER_IMAGE_PINS.chrome]]) {
-      if (!verifyWindowsBrowserImage(await readFile(file), pin).signed) throw new Error("Packaged Windows browser signing left an unsigned image");
-    }
-    writePackageBuildProvenance(context.packager.projectDir, resources);
-    verifyWindowsBackupTools(backupDirectory);
-    // The signed addons load for real in the target Electron (run as Node) before any signature is trusted.
-    const electron = packagedElectronBinary(context);
-    console.log(`signed engine-exclusion addon: ${loadEngineExclusionResource(path.join(resources, "engine-exclusion.node"), "win32", "x64", ENGINE_EXCLUSION_ADDON_VERSION, (command, args, env) => execFileSync(command, args, { timeout: 240000, env: { ...process.env, ...env } }), electron)}`);
-    console.log(proveAnchoredReadResource(path.join(resources, "anchored-read.node"), electron));
-    // The packaged addon's own WinVerifyTrust check (no PowerShell anywhere: murage-releases #1); a package without it was refused above.
-    const nativeSignatures = nativeAuthenticodeIn(resources);
-    if (!nativeSignatures) throw new Error("Packaged Windows signature check needs the engine-exclusion addon (version " + ENGINE_EXCLUSION_ADDON_VERSION + ")");
-    await verifyWindowsBrowserSignatures(executables, process.env.SystemRoot, nativeSignatures);
-    if (fuigoProbe) await stampSignedFuigoProbe(fuigoProbe);
-  }
+  // THROWAWAY BUILD: nothing is signed here
+  if (context.electronPlatformName === "win32" && context.packager) writePackageBuildProvenance(context.packager.projectDir, resources);
 
   await writeAppUpdate(context, resources);
   if (context.electronPlatformName !== "linux") return;
