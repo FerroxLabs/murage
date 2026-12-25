@@ -469,11 +469,13 @@ describe("scoped CI confirmation", () => {
     // The blocking Windows shards leave out the same one file, which the standard-user step runs.
     expect(full.run).toContain("--skip server/installation-windows-backup-roundtrip.test.ts");
     expect(full.run).toContain('> "$RUNNER_TEMP/vitest-args.txt"');
-    // Every downstream gate still runs, unconditionally, in the quality job.
+    // Every downstream gate still runs in the quality job. The two after the first Electron tests also run when an earlier step was red,
+    // so one red step never hides the later ones; only a cancelled job stops them.
     for (const run of ["pnpm typecheck", "pnpm check:contrast", "pnpm broker:check", "pnpm broker:test", "pnpm test:electron", "pnpm test:packaged-server", "pnpm check:electron"]) {
       const step = steps.find(item => item.run === run);
       expect(step, run).toBeDefined();
-      expect(step.if, run).toBeUndefined();
+      expect(step.if, run).toBe(["pnpm test:packaged-server", "pnpm check:electron"].includes(run) ? "${{ !cancelled() }}" : undefined);
+      expect(step["continue-on-error"], run).toBeUndefined();
     }
     // The Worker is compiled on every run (FLUXCFG follow-up 6): broker:check
     // sits between the repo typecheck and the tests, on every platform.

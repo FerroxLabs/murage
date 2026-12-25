@@ -174,7 +174,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const detailed = !firstRun && todayView.view === "detailed";
   // Calm caps at 3; Detailed shows every line (D1).
   const needsCap = detailed ? Number.POSITIVE_INFINITY : NEEDS_LINE_CAP;
-  // A row answered in one click (NEEDSYOU-INLINE-APPROVE) leaves at once; `said` is what each answerable row asks.
+  // Accepted answers leave the owed count at once; NeedsBlock holds their slots during interaction.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [said, setSaid] = useState<Readonly<Record<string, string>>>({});
   // the count comes from the same read as the rows while an answered row is still listed (one snapshot)
@@ -275,7 +275,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const needsBlock = needsShown && (
     <NeedsBlock needs={lines} count={kept.count} stale={needs.stale} mode={detailed ? "all" : "calm"} expanded={needsExpanded} onExpand={() => setNeedsExpanded(true)} onCollapse={() => setNeedsExpanded(false)}
       onOpenLine={openLine} onOpenDoor={() => nav.showNeedsYou()}
-      quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
+      quickAnswer={todayQuickAnswer} answered={answered} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
       said={said} onSaid={(line, text) => setSaid((current) => (current[line.id] === text ? current : { ...current, [line.id]: text }))} />
   );
   const yourDay = <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={state.routinesLoaded === true} />;

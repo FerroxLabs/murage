@@ -4,7 +4,7 @@ import { writeSignalFileAtomic } from "./channels/signal/private-writer.ts";
 import { snapshotChannelLedgerWhileOwned } from "./installation-database-snapshot.ts";
 import { downgradeInboxProjectionToV4 } from "./inbox.ts";
 import { dropRecallViewSchema } from "./memory/recall-view-schema.ts";
-import { dropForgetStores, FORGET_CORE_IDS, FORGET_OWED, forgetRows, hasForgetRows, keepCoreIdsAsTombstones } from "./memory/forgotten-phrases.ts";
+import { deleteKept, dropForgetStores, FORGET_CORE_IDS, FORGET_OWED, forgetRows, hasForgetRows, keepCoreIdsAsTombstones } from "./memory/forgotten-phrases.ts";
 import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 import { syncDirectory } from "./atomic.ts";
 import { projectForgetCut, readProjectForgetCutFile, saveProjectForgetCutForDowngrade } from "./project-forget.ts";
@@ -32,6 +32,11 @@ import { checkedTruncate } from "./wal-maintenance.ts";
 import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { downgradeWorkPendingMessage } from "../electron/prepare-work-pending.mjs";
 import { BOT_CREATE_JOURNAL_NAME } from "./data-dir-inventory.ts";
+import { queueFolderConfirmed } from "./narrow-denials.ts";
+import { finishCutOffNotebookForgets, owedNotebooksReachable, sweepKeptPasses } from "./memory/kept-passes.ts";
+import { parseSwitchMetadata } from "./skill-switch-bounds.ts";
+import { newForgetStamp } from "./memory/forget-stamp.ts";
+import { removeProjectUpdateCopy } from "./project-update-copy.ts";
 import { hasFolderForgetEvidence } from "./folder-trust.ts";
 import { projectUpdateCopyPlaces } from "./project-update-copy.ts";
 import { PersistedStateRecoveryError } from "./persisted-state.ts";
@@ -523,6 +528,62 @@ function keepForgottenCoreIds(db: DatabaseSync, root: string, drop: () => void):
  * 1.0.22 mark tables rebuilt with every implied mark, one transaction, the file stays at 14 on any failure), then the step asked for;
  * 1 to 6, like no target at all, get the one sentence below. */
 export const MEMORY_DOWNGRADE_TARGETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] as const satisfies readonly MemoryDowngradeTarget[];
+/** MAIN-RULING 2026-12-23T15:27:49Z (3)(a), r306 (2): 1.0.25 knows neither a Forget still owed nor a kept turn's notebook pass, and would send
+ * the notebook to the model. An owed Forget needs a start of this version, so it refuses here, before any change; the rows with no bot (the log
+ * and rescue-copy rows) hold nobody and stop nothing. A notebook pass needs only the files, so finishKeptPasses runs it below. */
+const forgetUnfinished = (why: string) => Object.assign(new Error(`MEMORY_FORGET_UNFINISHED: ${why}`), { code: "MEMORY_FORGET_UNFINISHED" });
+function assertNoForgetOwed(db: DatabaseSync): void {
+  if (hasForgetRows(db, FORGET_OWED, "bot_id<>''")) throw forgetUnfinished("a forget is not finished yet. Start Murage once so it finishes, then step back again. Nothing was changed.");
+}
+/** Before the first write of every step back: a notebook that cannot be reached is not a cleaned one. */
+function assertOwedNotebooksReachable(db: DatabaseSync, dataDir: string, kept = false): void {
+  if (!owedNotebooksReachable(db, dataDir, kept)) throw Object.assign(forgetUnfinished("a bot's notebook could not be opened, so forgotten words may still be in it. If the workspaces folder is on another disk, connect it, then step back again. Nothing was changed."), { reason: "notebook-unreachable" });
+}
+/** Every start of this version runs these passes and keeps their rows (forget-one.ts R4: an engine from before a crash may still write), so a
+ * row alone is no reason to refuse: the passes run once more now, on the files 1.0.25 will read. One that cannot finish refuses, rows kept. */
+function finishKeptPasses(db: DatabaseSync, dataDir: string): void {
+  if (!sweepKeptPasses(db, dataDir)) throw forgetUnfinished("a bot's notebook could not be read or saved, so forgotten words may still be in it. Start Murage once so it finishes, then step back again.");
+}
+/** Every step back runs a notebook pass a Forget still owes (kept-passes.ts finishCutOffNotebookForgets), which no older release's start does. */
+function finishNotebookForgets(db: DatabaseSync, dataDir: string): void {
+  if (!finishCutOffNotebookForgets(db, dataDir)) throw forgetUnfinished("a bot's notebook could not be read or saved, so forgotten words may still be in it. Start Murage once so it finishes, then step back again.");
+}
+/** Windows only: 1.0.27 is the first release that saves a bot's skill change there, and an older one refuses every write of the skill queue while
+ * it holds one, answered or not: no skill card can be answered and no Forget of its words goes through. So the answered ones leave the queue
+ * (their cards and skills stay as they are). An open one is the owner's to answer first, and one Murage could not confirm (it may have been made or
+ * not) keeps the only record of that: both refuse here, before any change. So does an answered one whose last folder flush never went through
+ * (narrow-denials.ts confirmedAccepts): on disk it reads "accepted", so the flush is asked again now. Answers the removal. */
+export const STEP_BACK_SKILL_CARD_OPEN = "STEP_BACK_SKILL_CARD_OPEN", STEP_BACK_SKILL_CHANGE_UNCONFIRMED = "STEP_BACK_SKILL_CHANGE_UNCONFIRMED", STEP_BACK_SKILL_RECORD_UNSAVED = "STEP_BACK_SKILL_RECORD_UNSAVED";
+function skillChangesToDrop(dataDir: string): () => void {
+  const file = join(dataDir, "decision-queues", "skill.json");
+  if (process.platform !== "win32" || !existsSync(file)) return () => {};
+  const queue = parseSwitchMetadata(file) as { version: number; entries: Array<{ state: string; item: { call: { tool: string } } }> };
+  const changes = queue.entries.filter(entry => entry.item.call.tool === "switch_skill");
+  if (changes.some(entry => ["waiting", "pending-before-effect"].includes(entry.state)))
+    throw Object.assign(new Error("Step back stopped before any change: a bot asked to change a skill and its card is not answered. Answer it in this version, then run this command again."), { code: STEP_BACK_SKILL_CARD_OPEN });
+  if (changes.some(entry => !["accepted", "cancelled", "cancelled-before-effect", "not-run"].includes(entry.state)))
+    throw Object.assign(new Error("Step back stopped before any change: Murage could not confirm whether a skill change was made, and the older version can't keep that record."), { code: STEP_BACK_SKILL_CHANGE_UNCONFIRMED });
+  if (changes.length && !queueFolderConfirmed(file))
+    throw Object.assign(new Error("Step back stopped before any change: Murage could not confirm that its record of a skill change is saved on disk. Close other programs that use Murage's data folder, then run this command again."), { code: STEP_BACK_SKILL_RECORD_UNSAVED });
+  return () => { if (changes.length) writeFileAtomic(file, JSON.stringify({ ...queue, entries: queue.entries.filter(entry => !changes.includes(entry)) }), { mode: 0o600, syncDir: true }); };
+}
+/** --to 16: the step back from 1.0.27 to 1.0.26. Both write memory format 16 and the same tables, and 1.0.26 finishes by itself what a stop left
+ * open (an owed Forget's rows, a kept turn's pass, queued messages), so everything stays as it is, except the two things 1.0.26 cannot do: the pass and, on Windows, the skill changes above. */
+export function stepBackTo1026(dataDir: string): { memoryFormat: { from: number | null; to: number | null } } {
+  const dropSkillChanges = skillChangesToDrop(dataDir), file = join(dataDir, "messages.db");
+  if (!existsSync(file)) { dropSkillChanges(); return { memoryFormat: { from: null, to: null } }; }
+  const db = openSqlite(file);
+  try {
+    db.exec("PRAGMA busy_timeout=5000");
+    const format = hasTable(db, "memory_meta") ? Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v) : null;
+    // 1.0.26 opens nothing newer: a later format needs its own step here first
+    if (format !== null && format > 16) fail("MEMORY_SCHEMA_NEWER");
+    assertOwedNotebooksReachable(db, dataDir);
+    finishNotebookForgets(db, dataDir);
+    dropSkillChanges();
+    return { memoryFormat: { from: format, to: format } };
+  } finally { db.close(); }
+}
 /** --to 15 (and first in --to 14): the step back from 1.0.26 to 1.0.25, memory format 16 -> 15 (MAIN-RULING :33312; the command 1.0.25's
  * MEMORY_SCHEMA_NEWER names). Only the format step runs (downgradeMemorySchema 16 -> 15, one transaction of its own, proven with the v15 proof
  * before it commits): the v15 refs triggers come back and the refs rows v15 does not hold leave; every other row and object stays, because
@@ -530,11 +591,13 @@ export const MEMORY_DOWNGRADE_TARGETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 
  * The caller holds the data folder's lease. */
 export const STEP_BACK_MAILBOX_CONNECTED = "STEP_BACK_MAILBOX_CONNECTED";
 export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { from: number | null; to: number | null } } {
-  const file = join(dataDir, "messages.db");
-  if (!existsSync(file)) return { memoryFormat: { from: null, to: null } };
+  const dropSkillChanges = skillChangesToDrop(dataDir), file = join(dataDir, "messages.db");
+  if (!existsSync(file)) { dropSkillChanges(); return { memoryFormat: { from: null, to: null } }; }
   const db = openSqlite(file);
   try {
     db.exec("PRAGMA busy_timeout=5000");
+    assertNoForgetOwed(db);
+    assertOwedNotebooksReachable(db, dataDir, true);
     assertNoOpenRoutineSendsForDowngrade(db);
     // DESIGN-M300-FIRSTOPEN-WAL-1026 (iii): a purge a 1.0.26 start left in the log is folded under check before any change, so no step back
     // goes on with zeroed pages still only in the -wal (a reader that holds the log: WAL_CHECKPOINT_INCOMPLETE, nothing changed)
@@ -546,6 +609,16 @@ export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { fro
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('mail_accounts','mail_send_commits')").get()) {
       throw Object.assign(new Error("Step back stopped before any change: a bot mailbox is connected, and Murage 1.0.25 cannot keep it. Disconnect each bot's mailbox in this version, then run this command again."), { code: STEP_BACK_MAILBOX_CONNECTED });
     }
+    finishKeptPasses(db, dataDir);
+    finishNotebookForgets(db, dataDir);
+    dropSkillChanges();
+    // (same ruling (b), (c)) 1.0.25 writes no Forget stamp, so an automatic retry from before the step back would still match after a Forget
+    // there and a new upgrade: the stamp changes first. A chat deleted there leaves words in the engine index files, and a Forget there does
+    // not reach the 1.0.26 project update's copy, so the index pass's mark (conversation-deletion.ts INDEX_PASS_MARK) and the copy go: the
+    // next 1.0.26 start runs the pass again and makes the copy it needs.
+    newForgetStamp(db);
+    rmSync(join(dataDir, "engine-index-pass-1026"), { force: true });
+    removeProjectUpdateCopy(dataDir);
     // (H100 q1026-stepback25) the two objects of this build 1.0.25 refuses at its backup and restore (DATABASE_SCHEMA_UNSUPPORTED): the project
     // Forget clock, its cut saved first as the full step back does (MAIN :32095; the next start takes it back, initializeProjectForgetClock),
     // and the open-attempts index, made again by the next start (initializeSendAttempts)
@@ -563,6 +636,15 @@ export function stepBackMemoryFormatTo15(dataDir: string): { memoryFormat: { fro
     db.exec("DROP TABLE IF EXISTS project_forget_clock; DROP INDEX IF EXISTS send_attempts_open; DROP TABLE IF EXISTS image_prompt_block_saves");
     return { memoryFormat: { from, to: version() } };
   } finally { db.close(); }
+}
+/** (MAIN-RULING r306 (2)) The last act of a step back that went through (--to 15, or --to 14 after its core step): the rows of the passes it
+ * ran go. 1.0.25's editor writes no owner row, so a pass carried over the step back would take a line the owner types there at the next 1.0.26
+ * start (Astra dd780b0518 High). A step back that refuses or stops keeps every row. The caller holds the data folder's lease. */
+export function endSweptPasses(dataDir: string): void {
+  const file = join(dataDir, "messages.db");
+  if (!existsSync(file)) return;
+  const db = openSqlite(file);
+  try { db.exec("PRAGMA busy_timeout=5000"); deleteKept(db, {}); } finally { db.close(); }
 }
 /** The search index file did not finish going back (a stop it keeps, or a bound step): nothing after it ran, a rerun resumes it. */
 export const MEMORY_INDEX_NOT_READY = "MEMORY_INDEX_NOT_READY";
@@ -661,6 +743,7 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
         // checkpoint metadata an older build cannot rebuild refuses here, before any write (memory/schema.ts downgradeMemorySchema checks it again)
         assertCheckpointDowngradeSafe(probe);
         if (ftsProbeBoth(probe) === "unknown") fail("SEARCH_INDEX_NOT_SETTLED");
+        assertOwedNotebooksReachable(probe, root);
         projectCut = projectForgetCut(probe);
       } finally { probe.close(); }
     }
@@ -704,6 +787,7 @@ export async function downgradeInstallationMemorySchema(dataDir: string, to: Mem
     try {
       // the wait first (as database.ts does): a connection still leaving the file holds it for a moment, and journal_mode reads it
       db.exec("PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
+      finishNotebookForgets(db, root);
       // --to 12 and 13 report what they took away ("removed", additive): the schema objects, then the data-folder names
       const objectsBefore = to >= 12 ? schemaObjectKeys(db) : [];
       // R3: every target, including 1.0.17. Must precede schema removal,

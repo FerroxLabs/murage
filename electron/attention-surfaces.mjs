@@ -14,6 +14,7 @@
 //
 //   pill     follows the current local Needs you count on Mac; the router's pill rungs reach it through routerSurfaces.
 // The shared host and items reader own refresh ordering and draft continuity for every window.
+import { setTimeout as delay } from "node:timers/promises";
 import { createAttentionIpc } from "./attention-ipc.mjs";
 import { createAttentionWindowHost } from "./attention-window-host.mjs";
 import { itemsFromAttention } from "./attention-items.mjs";
@@ -37,6 +38,9 @@ export function attentionRouterDeps(surfaces) {
 }
 
 const PROBLEMS = ["sign-in", "no-signal", "stopped"];
+const isFloat = kind => kind === "bubble" || kind === "dock";
+const temporaryReadFailure = error => (error?.status >= 500 && error.status < 600) || error?.name === "TimeoutError" ||
+  ["ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT"].includes(error?.cause?.code);
 
 export function createAttentionSurfaces({ electron, ipcMain, platform, tray, actions, prefs, capabilities, presence, presenceWatch,
   transportFor, readLocal, readPreviews, readLocalAttachment, openApp, openTarget, openNeedsYou, sendToBot, pauseAutomations, loadUrlFor,
@@ -59,7 +63,27 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
   const away = () => { const now = inApp(); if (now) wentAway = true; return now; };
   const pillPresence = () => { const q = presence(); return q && away() ? { ...q, fullscreen: true } : q; };
 
-  const readItems = async () => {
+  const readFloatSnapshot = async (includeCounts, readSnapshotPreviews, retry = true) => {
+    const [tray, attention, previews] = await Promise.allSettled([
+      readLocal(floatTrayRoute(undefined, includeCounts)), readLocal("/api/desktop/attention"), readSnapshotPreviews?.(),
+    ]);
+    for (const result of [tray, attention, previews]) {
+      if (result.status === "rejected" && (!retry || !temporaryReadFailure(result.reason))) throw result.reason;
+    }
+    if ((tray.status === "fulfilled" && !Array.isArray(tray.value?.bots)) ||
+        (attention.status === "fulfilled" && !Array.isArray(attention.value?.open))) throw new Error("Invalid floating card snapshot");
+    if (tray.status === "fulfilled" && attention.status === "fulfilled" && previews.status === "fulfilled") return [tray.value, attention.value, previews.value];
+    // Retry the whole snapshot once so recovery has a fresh roster and current cards.
+    await delay(200);
+    return readFloatSnapshot(includeCounts, readSnapshotPreviews, false);
+  };
+
+  const readItems = async kind => {
+    if (isFloat(kind)) {
+      const [tray, attention, previews] = await readFloatSnapshot(false, readPreviews);
+      return { ...itemsFromAttention({ attention, tray, home: "local", previews: previews === true, receipts: [] }),
+        floatBotIds: new Set(tray.bots.map(bot => bot?.id)) };
+    }
     const [attention, trayRead, previews] = await Promise.all([readLocal("/api/desktop/attention"), readLocal("/api/desktop/tray"), readPreviews()]);
     return itemsFromAttention({ attention, tray: trayRead, home: "local", previews: previews === true, receipts: [] });
   };
@@ -102,7 +126,7 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
   host = createAttentionWindowHost({
     actions, floatWindows, readLocalAttachment, surfaceFor: surfaceForKind, log,
     transportFor: entry => transportFor(entry.home),
-    readItems: kind => kind === "pill" && pillWindow ? pillWindow.readItems() : readItems(),
+    readItems: kind => kind === "pill" && pillWindow ? pillWindow.readItems() : readItems(kind),
     pillExpand: pillWindow?.pillExpand,
     pillFit: (windowId, height) => pillWindow?.pillFit?.(windowId, height) === true,
     panelFit: (windowId, height) => panel?.fit(windowId, height) === true,
@@ -196,11 +220,14 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     if (!wantsPill && !wantsFloats) { releaseWatch(); changed(); return; }
     let trayRead, attention, previews;
     try {
-      [trayRead, attention, previews] = await Promise.all([
-        // The float=1 roster carries each bot's problem, which the idle pill shows too (v2 item 6).
-        readLocal(floatTrayRoute()), readLocal("/api/desktop/attention"),
-        wantsPill && readPreviews().catch(() => false),
-      ]);
+      if (wantsFloats) {
+        [trayRead, attention, previews] = await readFloatSnapshot(true, wantsPill ? () => readPreviews().catch(() => false) : undefined);
+      } else {
+        [trayRead, attention, previews] = await Promise.all([
+          // The float=1 roster carries each bot's problem, which the idle pill shows too (v2 item 6).
+          readLocal(floatTrayRoute()), readLocal("/api/desktop/attention"), readPreviews().catch(() => false),
+        ]);
+      }
     } catch { /* An unavailable snapshot clears the surfaces. */ }
     if (!current()) return;
     const count = wantsPill && Number.isSafeInteger(trayRead?.needsYou) ? trayRead.needsYou : 0;
@@ -252,11 +279,11 @@ export function createAttentionSurfaces({ electron, ipcMain, platform, tray, act
     try { return pillWanted() === true && troubleKey(troubledBot(await readLocal(floatTrayRoute()))) !== shownTrouble; } catch { return false; }
   }
   /** The tray read lists only the first bots; the floats also need the pinned bot and the dock picks, wherever they sort. */
-  function floatTrayRoute(botId) {
+  function floatTrayRoute(botId, includeCounts = true) {
     let state = null;
     try { state = prefs(); } catch { /* no preference: the plain read */ }
     const ids = [...new Set([botId, state?.pinnedBotId, ...(Array.isArray(state?.dockBots) ? state.dockBots : [])].filter(id => typeof id === "string" && id))];
-    return `/api/desktop/tray?float=1&include=${ids.map(encodeURIComponent).join(",")}`;
+    return `/api/desktop/tray?${includeCounts ? "float=1&" : ""}include=${ids.map(encodeURIComponent).join(",")}`;
   }
   function floatWanted() {
     try { const state = prefs(); return state?.surfaces?.bubble === true || state?.surfaces?.dock === true; } catch { return false; }

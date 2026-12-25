@@ -247,10 +247,10 @@ jobs:
       - name: Windows child runtime defaults
         run: node --test shared/win-hide-child-process.node-test.mjs shared/win-hide-overloads.node-test.mjs scripts/windows-hide-posix.node-test.mjs
       - name: Windows hide generated and preload regressions
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: node --test shared/win-hide-generated.node-test.mjs shared/win-hide-inheritance.node-test.mjs shared/win-hide-preload-order.node-test.mjs shared/win-hide-mutants.node-test.mjs scripts/windows-hide-checker-generated.node-test.mjs scripts/windows-hide-references.node-test.mjs electron/os-shell.node-test.mjs scripts/windows-hide-gate.node-test.mjs scripts/windows-hide-package-manifest.node-test.mjs
       - name: Windows desktop gate fail-closed checks and parsing
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         shell: pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command ". '{0}'"
         run: ./scripts/windows-hide-gate-checks.test.ps1
       - run: pnpm lint
@@ -352,14 +352,14 @@ jobs:
         run: pnpm test:scripts:mac
       - run: pnpm test:electron
       - name: Smoothness rig launcher and prebuild regressions
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
         run: pnpm test:smoothness-rig
       - name: Privileged fixture cleanup regressions with fake Docker
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
         shell: bash
         run: sudo -E "$(command -v node)" --test scripts/smoothness/g8-host.node-test.mjs
       - name: Provision pinned No limits egress image
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
         shell: bash
         run: |
           if ! command -v docker > /dev/null || ! docker info > /dev/null 2>&1; then
@@ -369,22 +369,23 @@ jobs:
           docker pull node:24-bookworm@sha256:64af3819f9275802414d7cdc38c27e9d82bd564dec4d4da87d008255d36c63b4
       - name: No limits host egress self-test
         # Linux Docker namespaces are the containment fixture; action-policy tests stay all-OS.
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
         run: node scripts/no-limits-live/egress/self-test.mjs --out "${{ runner.temp }}/nolim-host-egress"
       # Murage for Chrome build and registration scripts. Windows registration
       # has its own tests in electron/browser-extension-windows.node-test.mjs.
       - name: Murage for Chrome script tests
-        if: matrix.os != 'windows-latest'
+        if: ${{ !cancelled() && matrix.os != 'windows-latest' }}
         run: npm run test:browser-extension-scripts
       # installer/test/*.test.mjs (the installer's bind, pairing, systemd and
       # sidecar rules) ran in no job before; a failure here fails the run the
       # release-ci-gate reads. Ubuntu only: several files are about Linux hosts.
       - name: Installer tests
-        if: matrix.os == 'ubuntu-24.04'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
         run: pnpm test:installer
       - run: pnpm test:packaged-server
+        if: ${{ !cancelled() }}
       - name: Probe upstream Electron Windows sandbox regression
-        if: matrix.os == 'windows-latest'
+        if: ${{ !cancelled() && matrix.os == 'windows-latest' }}
         continue-on-error: true
         env:
           # Keep the canary honest: no --no-sandbox or sandbox-disabling flags.
@@ -394,9 +395,10 @@ jobs:
           MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
         run: pnpm exec vitest run electron/browser-closed-shadow.electron.test.mjs
       - run: pnpm check:electron
+        if: ${{ !cancelled() }}
       - name: Verify app permissions and guarded display capture
         # Disposable profile, fake microphone, captures only its own page.
-        if: matrix.os == 'macos-latest'
+        if: ${{ !cancelled() && matrix.os == 'macos-latest' }}
         run: node scripts/smoke-app-permissions.mjs
 
   # The Signal B3 qualification creates a local account, so it needs an elevated session. The quality job can run on the
@@ -446,7 +448,7 @@ jobs:
         # takes 60, balanced by measured time (ci/windows-plan.tsv, --plan windows, MAIN-RULING r215): twelve hash shards
         # on two self-hosted PCs were cancelled at the 60-minute cap (CI 51310567903). ubuntu takes 24, balanced
         # the same way (ci/ubuntu-plan.tsv): ten hash shards took up to 275 minutes. macOS runs only the Mac-specific gate files here
-        # (ci/mac-tests.txt, MAIN-RULING r202: the full Mac gate measured about 29 h serial, 55 shards): three shards,
+        # (ci/mac-tests.txt, MAIN-RULING r202: the full Mac gate measured about 29 h serial, 73 shards): three shards,
         # each at most about 30 min of tests by the times of CI run 51468638367; two were cut at the 45-minute cap there. mac-full.yml runs the full Mac Vitest gate, once, on the release candidate.
         vitest_shard: ${{ fromJSON(inputs.vitest_file && '[1]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60]') }}
         exclude:
@@ -732,6 +734,16 @@ jobs:
           curl -fsSL --retry 3 "${pin% *}" -o "$MURAGE_RESTIC_TEST_ARCHIVE"
           echo "${pin#* }  $MURAGE_RESTIC_TEST_ARCHIVE" | shasum -a 256 -c -
           node scripts/ci-test-tiers.mjs run-node scripts/mac-update-floor.node-test.mjs scripts/wipe-guard-bundle.node-test.mjs scripts/prepare-backup-restic.node-test.mjs
+      - name: Stage the shipped 1.0.26 test tree
+        if: inputs.vitest_file != ''
+        shell: bash
+        run: |
+          r26=c970ad6377280e047db6edf625c501ae5e5a54da
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r26"
+          mkdir -p .downgrade-1026-old-ci
+          git archive "$r26" server shared src scripts electron native testing package.json bot-library skills-library library skills tsconfig.json | tar -x -C .downgrade-1026-old-ci
+          echo '/.downgrade-1026-old-ci/' >> .git/info/exclude
+          echo "DOWNGRADE_1026_OLD_BUILD=.downgrade-1026-old-ci" >> "$GITHUB_ENV"
       - name: Scoped Vitest confirmation
         if: inputs.vitest_file != ''
         shell: bash
@@ -815,20 +827,16 @@ jobs:
           exit $code
 
       - name: List GATE files whose tests all skipped
-        # A gate file whose every test reported skipped passed this OS's shard with nothing tested. The tier check reads
-        # platform guards from source; this reads the shard's own report. Warnings only until MAIN makes it an error after
-        # one full run per OS (ledger SC11b: add --error, drop continue-on-error); ci/skip-by-design.txt names the files
-        # that skip on purpose. It reads every gate run's report: the shard, and on shard 1 the root-only, own-config and
-        # standard-user Windows runs.
+        # A required file must exercise at least one test on this OS unless ci/skip-by-design.txt names it.
+        # Read the shard's report plus any root-only, own-config and standard-user Windows reports.
         if: ${{ !cancelled() && inputs.vitest_file == '' }}
-        continue-on-error: true
         shell: bash
         env:
           RUNNER_OS_NAME: ${{ matrix.os }}
         run: |
           case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
           reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
-          node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"
+          node scripts/ci-test-tiers.mjs skipped --error --os "$os" "${reports[@]}"
   host-power-arm64:
     if: ${{ !inputs.windows_only && !inputs.human_files }}
     name: S4 power block (Linux arm64)
@@ -1041,6 +1049,19 @@ jobs:
       - name: Run the H100 downgrade gate (controls + as shipped)
         shell: bash
         run: node node_modules/vitest/vitest.mjs run server/downgrade-1025-gate.test.ts -t 'H100 control|as shipped'
+      # The release right before this one: the step back Settings > About & updates offers (electron/previous-release.mjs). The shipped
+      # 1.0.26 tree is the public commit behind the v1.0.26 tag; a checkout without it (a fork, a private copy) fetches it.
+      - name: Run the H100 downgrade gate v1.0.26
+        shell: bash
+        run: |
+          r26=c970ad6377280e047db6edf625c501ae5e5a54da
+          old=.downgrade-1026-old-ci
+          get() { git fetch --no-tags --no-write-fetch-head --depth=1 "$1" "$r26"; }
+          git cat-file -e "$r26^{commit}" 2>/dev/null || get origin || get https://github.com/FerroxLabs/murage.git || {
+            echo "::error::The shipped 1.0.26 source ($r26) could not be fetched, so the step back to 1.0.26 was not tested."; exit 1; }
+          mkdir "$old"
+          git archive "$r26" server shared src scripts electron native testing package.json bot-library skills-library library skills tsconfig.json | tar -x -C "$old"
+          DOWNGRADE_1026_OLD_BUILD="$old" node node_modules/vitest/vitest.mjs run server/downgrade-1026-gate.test.ts
 
   extended:
     # EXTENDED tests (ci/extended-tests.txt): Linux only, visible, never blocking. Job-level continue-on-error keeps
