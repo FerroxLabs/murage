@@ -88,6 +88,8 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // The note that the owner was told once that this computer runs bots without the power block (host-power.ts hostPowerGapNoticeDue).
   "power-guard-notice.json": excluded("Start-up note saying the one-time line about this computer's protections was shown; not restored"),
   "last-boot.json": excluded("Start-up note naming the boot of this computer Murage last started on, so a chat a crash left held is freed only after a restart of the computer (owed-reboot.ts); a missing note holds it until the next restart, so it is not restored"),
+  "running-engines.json": excluded("Start-up note naming the engine processes Murage started and has not seen end, so the next start can end what a crash left running (earlier-engines.ts); true only for this computer and this boot, so it is not restored"),
+  "running-engines.json.tmp": excluded(LEFTOVER),
   "send-ledger.json": excluded("Retired: sends are rows of messages.db now (owner_sends). A leftover file is deleted at startup, not restored"),
   "sentinel-io": excluded("Authenticated Sentinel runtime receipts and host key; never restored"),
   // The ChatGPT plan models the plan refused for the current sign-in revision (model-signin.ts planRefusalsPath). Runtime state of this
@@ -223,6 +225,8 @@ export const DATA_DIR_ENTRIES: Readonly<Record<string, DataDirEntry>> = Object.f
   // PHONEAUD: which recent turns descended from a routine (automation-ancestry.ts). Never restored: a restored home starts without it, and every
   // reader treats a missing record as automation (no phone tools on that continuation or hop), so nothing is widened.
   "automation-ancestry.json": excluded("Per-turn automation ancestry for owner-only mounts; not restored, a missing record fails closed"),
+  // Hand-offs of a stopped turn whose removal messages.db refused, until it is written (delegations.ts). A restore removes every queued hand-off itself.
+  "handoff-removals.json": excluded("Hand-offs of a stopped turn still to be removed from the queue; a restore starts with an empty queue, so it is not restored"),
   "pip-tmp": excluded("Temporary reflection prompts, engine homes and logs; not restored. Durable continuity and reflection state is preserved in messages.db"),
   "messages.pre-memory-v2.db": excluded("Pre-upgrade copy of messages.db kept for manual 0.1.x rollback only; the live messages.db is the backed-up authority"),
   "messages.pre-memory-v4.db": excluded("Pre-upgrade memory v3 copy for manual reinstall; messages.db remains authoritative"),
@@ -415,6 +419,8 @@ export const BROWSER_EXTENSION_FILES: Readonly<Record<string, string>> = Object.
 });
 
 export const BOT_CREATE_JOURNAL_NAME = /^\.bot-create-[a-f0-9-]{36}\.json$/;
+export const PROJECT_PRUNE_COPY_NAME = /^project-rows-before-prune-\w+\.db(?:-journal|-wal|-shm)?$/;
+export const PROJECT_PRUNE_PARTIAL_NAME = /^project-rows-before-prune-\w+\.db\.partial(?:-settle)?(?:-journal|-wal|-shm)?$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** Names with a variable part. `example` is a real instance, checked by the test. */
 export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirEntry; example: string }> = Object.freeze([
@@ -471,9 +477,9 @@ export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirE
   // A consistent copy of messages.db taken before the boot-time project-row
   // prune (project-migration.ts). Kept for a manual rollback only; the live
   // messages.db is the backed-up authority. Its side files are the same copy's.
-  { pattern: /^project-rows-before-prune-\w+\.db(?:-journal|-wal|-shm)?$/, entry: excluded("Copy of messages.db taken before the start-up project-row prune; kept for manual rollback only, not restored"), example: "project-rows-before-prune-1790000000000.db" },
+  { pattern: PROJECT_PRUNE_COPY_NAME, entry: excluded("Copy of messages.db taken before the start-up project-row prune; kept for manual rollback only, not restored"), example: "project-rows-before-prune-1790000000000.db" },
   // That copy still being settled (settle-copy.ts) before its rename; a killed start leaves it and the next start deletes it.
-  { pattern: /^project-rows-before-prune-\w+\.db\.partial(?:-settle)?(?:-journal|-wal|-shm)?$/, entry: excluded(LEFTOVER), example: "project-rows-before-prune-1790000000000.db.partial-journal" },
+  { pattern: PROJECT_PRUNE_PARTIAL_NAME, entry: excluded(LEFTOVER), example: "project-rows-before-prune-1790000000000.db.partial-journal" },
 ]);
 
 /** What a backup does with this top-level data-folder name; undefined when unknown. */

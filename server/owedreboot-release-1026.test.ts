@@ -10,6 +10,8 @@
 // computer is the one thing a test cannot do: the note the last start left (last-boot.json) and the crashed server's lease record are
 // made to name another boot, which is what an owner's data folder looks like after one. 1.0.25 never writes the note: after a crash of
 // 1.0.25 on this boot the note still names the boot 1.0.26 last ran on, and the lease record the crash left names this boot (r5).
+// 1.0.27: a start also frees such a chat once the engines an earlier run wrote down are over (earlier-engines.ts; queue-jam-1027-api.test.ts).
+// So a start whose row says "held" finds one in that record that can not be ended (restart(true)); it holds the chats for 30 s.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,7 +21,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { acquireDataDirLease, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 
 const dir = dirname(fileURLToPath(import.meta.url));
-const ARM = "owedreboot-arm-kill", KILLED = "owedreboot-killed", DELEGATE = "owedreboot-delegate", RACE = "owedreboot-race";
+const ARM = "owedreboot-arm-kill", KILLED = "owedreboot-killed", DELEGATE = "owedreboot-delegate", RACE = "owedreboot-race", TURNS = "owedreboot-turns";
 const ANSWERED = (row: string) => `owedreboot ${row} question answered as the server dies __fixture_hold_authority__`;
 const WAITING = (row: string) => `owedreboot ${row} message waiting behind the turn`;
 let fixture: VerificationServer, headers: Record<string, string>;
@@ -40,9 +42,9 @@ const prompts = () => existsSync(fixture.fixtureTurnLogPath)
   ? readFileSync(fixture.fixtureTurnLogPath, "utf8").split("\n").filter(Boolean).map(line => String(JSON.parse(line).prompt ?? "").trimEnd()) : [];
 /** A turn is a message's own when its prompt ends with that message (a later turn carries earlier ones as history). */
 const turnsWith = (words: string) => prompts().filter(prompt => prompt.endsWith(words)).length;
+/** The engine that has this row's question. One line per turn: a chat of an earlier row may be answered beside it. */
 const heldPid = (row: string) => {
-  if (!existsSync(fixture.fixtureDumpPath)) return undefined;
-  try { const dump = JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8")); return JSON.stringify(dump.prompt).includes(`owedreboot ${row} question`) ? Number(dump.pid) : undefined; }
+  try { const dump = readFileSync(file(TURNS), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).findLast(turn => JSON.stringify(turn.prompt).includes(`owedreboot ${row} question`)); return dump ? Number(dump.pid) : undefined; }
   catch { return undefined; }
 };
 const read = <T>(work: (db: DatabaseSync) => T, readOnly = true) => {
@@ -59,6 +61,8 @@ const diagnose = (label: string, threadId: string) => {
 };
 /** This computer's boot id, the one the server reads (Linux). Read only there: the file must still load, and skip, on macOS and Windows. */
 const BOOT = process.platform === "linux" ? readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() : "";
+/** An engine an earlier run wrote down, in the process list the server under test reads (testing/engine-exclusion-stub.cjs): no such real pid. */
+const LEFT_ENGINE = JSON.stringify([{ pid: 2 ** 30, ppid: 1, mine: true, uid: process.getuid?.() ?? null, start: 1, comm: "claude", exe: "/usr/bin/claude", argv: ["claude", "-p"] }]);
 const OTHER_BOOT = "00000000-0000-4000-8000-000000000098";
 const storedBoot = () => { try { return JSON.parse(readFileSync(file("last-boot.json"), "utf8")).boot as string; } catch { return "none"; } };
 const leasePath = () => dataDirLeasePaths(fixture.info.dataDir).leasePath;
@@ -89,6 +93,8 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
     fixture = await launchVerificationServer(process.env, undefined, { turnLog: { replies: [] }, instrumentationSource: `
       const fs=await import('node:fs'), path=await import('node:path');
       const dir=process.env.MURAGE_DATA_DIR; ${delayRecovery}
+      process.env.FAKE_CLAUDE_DUMP_HISTORY=path.join(dir,'${TURNS}');
+      process.env.MURAGE_TEST_EXTRA_PROCESSES=${JSON.stringify(LEFT_ENGINE)};
       // r6: started as the desktop app starts it, under the lease its parent holds (the capability the app hands its server child)
       if(fs.existsSync(path.join(dir,'${DELEGATE}')))process.env.MURAGE_INTERNAL_DATA_DIR_LEASE=fs.readFileSync(path.join(dir,'${DELEGATE}'),'utf8');
       { // Swap the crashed lease once, after the read that an old start uses as proof.
@@ -122,7 +128,12 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
   }, 180_000);
   afterAll(async () => { await fixture?.close(); });
 
-  const restart = async () => { await fixture.restart(); await login(); };
+  const restart = async (engineLeft = false) => {
+    if (fixture.child.exitCode === null && fixture.child.signalCode === null) await fixture.stop();
+    if (engineLeft) writeFileSync(file("running-engines.json"), JSON.stringify({ v: 1, boot: BOOT, engines: [{ pid: 2 ** 30, start: 1 }] }));
+    else rmSync(file("running-engines.json"), { force: true });
+    await fixture.restart(); await login();
+  };
   /** A turn whose server dies (kill -9) before the close is confirmed, with a message waiting behind it. `stop`: the owner presses Stop
    * on the running turn instead of letting it answer. */
   const crashAfterAnswer = async (row: string, stop = false) => {
@@ -165,13 +176,13 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
   it("(r2) the same boot id as the last start stored: the chat stays held as in 1.0.25, even with the clock moved forward by days", async () => {
     const { bot } = await crashAfterAnswer("r2");
     clockMoved(bot.threadId, DAYS); // the clock was moved forward since: the turn "ended" days before this computer's boot
-    await restart();
+    await restart(true);
     await sleep(10_000);
     expect(turnsWith(WAITING("r2")), "a stuck chat was freed with the same boot id as the last start").toBe(0);
     expect(owedReleases(bot.threadId)).toBeGreaterThan(0);
     expect(sendStatus(WAITING("r2"))).toBe("queued");
     // that start stops cleanly (no lease record is left): on the next start on this boot only the note, naming this boot, holds it
-    await restart();
+    await restart(true);
     await sleep(10_000);
     expect(storedBoot(), "the clean start stored the boot it runs on").toBe(BOOT);
     expect(turnsWith(WAITING("r2")), "a stuck chat was freed on this boot once no lease record was left").toBe(0);
@@ -182,7 +193,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
     lastStartOnOtherBoot(); // the computer restarted since the crash (its lease record names the old boot) ...
     rmSync(file("last-boot.json"), { force: true }); // ... and this is the first 1.0.26 start: no note yet
     clockMoved(bot.threadId, DAYS);
-    await restart();
+    await restart(true);
     await sleep(10_000);
     expect(storedBoot(), "the first start stored the boot it runs on").toBe(BOOT);
     expect(turnsWith(WAITING("r3")), "a stuck chat was freed on a start with no stored boot id").toBe(0);
@@ -214,7 +225,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
     const { bot } = await crashAfterAnswer("r5");
     writeFileSync(file("last-boot.json"), JSON.stringify({ v: 1, boot: OTHER_BOOT }));
     expect([leaseBoot(), storedBoot()], "setup: the crash left a lease record naming this boot, the note another one").toEqual([BOOT, OTHER_BOOT]);
-    await restart(); // the upgrade back to 1.0.26, without a restart of the computer
+    await restart(true); // the upgrade back to 1.0.26, without a restart of the computer
     await sleep(10_000);
     expect(turnsWith(WAITING("r5")), "a stuck chat was freed while the earlier owner's lease record names this boot").toBe(0);
     expect([owedReleases(bot.threadId) > 0, sendStatus(WAITING("r5"))]).toEqual([true, "queued"]);
@@ -240,7 +251,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
       const { bot } = await crashAfterAnswer("r6");
       writeFileSync(file("last-boot.json"), JSON.stringify({ v: 1, boot: OTHER_BOOT }));
       expect([leaseBoot(childLeasePath()), leaseBoot()], "setup: the crash left a child record naming this boot").toEqual([BOOT, BOOT]);
-      await restart();
+      await restart(true);
       await sleep(10_000);
       expect(turnsWith(WAITING("r6")), "a stuck chat was freed while the crashed child's lease record names this boot").toBe(0);
       expect(owedReleases(bot.threadId)).toBeGreaterThan(0);
@@ -280,7 +291,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
       lastStartOnOtherBoot(record);
       expect([leaseBoot(record), storedBoot()], "setup: the first look sees another boot").toEqual([OTHER_BOOT, OTHER_BOOT]);
       writeFileSync(file(RACE), crashed, { mode: 0o600 });
-      await restart();
+      await restart(true);
       expect(existsSync(file(RACE)), "setup: the earlier owner's record was put in place during the start").toBe(false);
       await sleep(10_000);
       expect(turnsWith(WAITING(row)), "a stuck chat was freed by the lease record read before the claim, while the record it retired names this boot").toBe(0);
@@ -352,7 +363,7 @@ describe.skipIf(process.platform !== "linux")("H98 SMALL: a chat stuck by a cras
         child.kill("SIGKILL");
         await expect.poll(() => child.signalCode).toBe("SIGKILL");
         writeFileSync(file(EXIT), "");
-        await restart();
+        await restart(true);
         await expect.poll(() => existsSync(`/proc/${pid}`)).toBe(false);
         expect([pending(), sendStatus(WAITING(row))]).toEqual([release, "queued"]);
         await fixture.stop();

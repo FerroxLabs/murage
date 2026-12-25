@@ -182,6 +182,8 @@ const effects: CleanupKind[] = ["tools", "replies", "images", "approvals", "publ
 const deliveryRank = { not_submitted: 0, uncertain: 1, submitted: 2 };
 function stronger(a: AttemptDelivery, b: AttemptDelivery): AttemptDelivery { return deliveryRank[a] >= deliveryRank[b] ? a : b; }
 
+/** An ended turn's clean-up that is still to run ('unstarted': a release no engine was ever owed). */
+const OWED = "(status='pending' OR (status='unstarted' AND terminal_revision IS NOT NULL))";
 /** PROVISIONAL INTERFACE: narrow explicit-db facade for F1 operations and test
  * fixtures. Registration is I's job; constructing this never migrates a DB. */
 export class SendAttemptStore {
@@ -277,13 +279,14 @@ export class SendAttemptStore {
       for (const receipt of receipts) {
         const previous = this.db.prepare("SELECT * FROM send_attempt_bindings WHERE attempt_id=? AND active=1").get(receipt.attemptId);
         if (previous && (!previous.sealed || previous.invocation_released || previous.released_writes)) throw attemptError("stop_required");
-        if (previous) this.db.prepare("UPDATE turn_cleanup_owed SET status='superseded' WHERE thread_id=? AND generation=? AND status='owned'").run(receipt.threadId, previous.generation);
+        if (previous) this.db.prepare("UPDATE turn_cleanup_owed SET status='superseded' WHERE thread_id=? AND generation=? AND status IN ('owned','unstarted')").run(receipt.threadId, previous.generation);
         this.db.prepare("UPDATE send_attempt_bindings SET active=0,sealed=1 WHERE attempt_id=?").run(receipt.attemptId);
         const epoch = receipt.bindingEpoch + 1;
         this.db.prepare("INSERT INTO send_attempt_bindings VALUES (?,?,?,?,?,NULL,0,0,0,1,?)")
           .run(receipt.attemptId, epoch, binding.generation, binding.providerInstanceId, binding.providerTurnId ?? null, receipt.threadId);
         this.db.prepare("UPDATE send_attempts SET phase='starting',binding_epoch=?,revision=revision+1,cleanup_owed=1,updated_at=? WHERE attempt_id=?").run(epoch, Date.now(), receipt.attemptId);
-        for (const kind of effects) this.db.prepare("INSERT OR IGNORE INTO turn_cleanup_owed VALUES (?,?,?,?,?,NULL,'owned')").run(receipt.threadId, binding.generation, kind, receipt.attemptId, binding.providerTurnId ?? null);
+        // The release (the engine must close first) is owed only from the moment an engine has the turn (oweClose): until then it reads 'unstarted'.
+        for (const kind of effects) this.db.prepare("INSERT OR IGNORE INTO turn_cleanup_owed VALUES (?,?,?,?,?,NULL,?)").run(receipt.threadId, binding.generation, kind, receipt.attemptId, binding.providerTurnId ?? null, kind === "release" ? "unstarted" : "owned");
         keys.push({ ...receipt, ...binding, bindingEpoch: epoch });
       }
       return keys;
@@ -302,9 +305,21 @@ export class SendAttemptStore {
     if (row.sealed) throw attemptError("stop_required");
     return receipt;
   }
+  /** An engine gets this turn: its process is about to start (procs.ts spawnCli), a write to it is released, or its driver has no write fence.
+   * From this commit the chat waits for that engine's close, also after a crash. */
+  oweClose(key: BindingKey): void {
+    this.transaction(() => {
+      const receipt = this.byId(key.attemptId);
+      if (!receipt || receipt.phase === "terminal" || !this.matches(receipt, key)) throw attemptError("stale_action");
+      this.db.prepare(`INSERT INTO turn_cleanup_owed VALUES (?,?,'release',?,?,NULL,'owned')
+        ON CONFLICT(thread_id,generation,kind) DO UPDATE SET status='owned' WHERE status<>'pending'`)
+        .run(key.threadId, key.generation, key.attemptId, key.providerTurnId ?? null);
+    });
+  }
   recordInvocation(key: BindingKey, revision: number, fencedWrites: boolean): number {
     return this.transaction(() => {
       const receipt = this.writable(key, revision);
+      if (!fencedWrites) this.oweClose(key);
       this.db.prepare("UPDATE send_attempt_bindings SET invocation_released=MAX(invocation_released,?) WHERE attempt_id=? AND binding_epoch=?").run(fencedWrites ? 0 : 1, key.attemptId, key.bindingEpoch);
       return this.evidence(receipt, fencedWrites ? "not_submitted" : "uncertain");
     });
@@ -314,6 +329,7 @@ export class SendAttemptStore {
       const receipt = this.writable(key, revision);
       const row = this.db.prepare("SELECT released_writes FROM send_attempt_bindings WHERE attempt_id=? AND binding_epoch=?").get(key.attemptId, key.bindingEpoch)!;
       if (!Number.isSafeInteger(ordinal) || ordinal !== Number(row.released_writes) + 1) throw attemptError("write_ordinal_conflict");
+      this.oweClose(key);
       this.db.prepare("UPDATE send_attempt_bindings SET released_writes=? WHERE attempt_id=? AND binding_epoch=?").run(ordinal, key.attemptId, key.bindingEpoch);
       return this.evidence(receipt, "uncertain");
     });
@@ -383,8 +399,9 @@ export class SendAttemptStore {
         .run(delivery, delivery === "submitted" ? "allow" : "exclude", terminal, now, now, key.attemptId);
       this.db.prepare("UPDATE send_attempt_bindings SET sealed=1,active=0 WHERE attempt_id=? AND binding_epoch=?").run(key.attemptId, key.bindingEpoch);
       const updated = this.byId(key.attemptId)!; this.setEligibility(updated);
+      // A release still 'unstarted' keeps that name: this run gives the chat back, and a start does when a crash came first (freeUnstarted).
       for (const kind of effects) this.db.prepare(`INSERT INTO turn_cleanup_owed VALUES (?,?,?,?,?,?,'pending')
-        ON CONFLICT(thread_id,generation,kind) DO UPDATE SET status='pending',terminal_revision=excluded.terminal_revision`)
+        ON CONFLICT(thread_id,generation,kind) DO UPDATE SET status=CASE status WHEN 'unstarted' THEN status ELSE 'pending' END,terminal_revision=excluded.terminal_revision`)
         .run(key.threadId, key.generation, kind, key.attemptId, key.providerTurnId ?? null, updated.revision);
       if (updated.queueId && this.hasTable("owner_sends")) {
         const status = terminal === "removed" ? "cancelled" : terminal === "refused" ? "refused" : terminal === "completed" ? "delivered" : "failed";
@@ -401,7 +418,18 @@ export class SendAttemptStore {
     });
   }
   owed(threadId: string, generation: string): CleanupEffect[] {
-    return this.db.prepare("SELECT * FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND status='pending'").all(threadId, generation).map(cleanupEffect);
+    return this.db.prepare(`SELECT * FROM turn_cleanup_owed WHERE thread_id=? AND generation=? AND ${OWED}`).all(threadId, generation).map(cleanupEffect);
+  }
+  /** The chat's queue waits until the run that ended a turn has given the chat back. */
+  releaseOwed(threadId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM turn_cleanup_owed WHERE thread_id=? AND kind='release' AND ${OWED} LIMIT 1`).get(threadId));
+  }
+  /** At a start only: turns that ended with no engine, in a run that died before it gave the chat back. No close of theirs can ever come. */
+  freeUnstarted(): void {
+    for (const row of this.db.prepare("SELECT thread_id, generation FROM turn_cleanup_owed WHERE kind='release' AND status='unstarted' AND terminal_revision IS NOT NULL").all()) {
+      const threadId = String(row.thread_id), generation = String(row.generation);
+      if (!this.ownerStopOwed(threadId, generation) && !this.flushEffects(threadId, generation, () => {})) throw attemptError("cleanup_incomplete");
+    }
   }
   oweOwnerStop(threadId: string, generation: string): void {
     this.db.prepare(`INSERT INTO turn_cleanup_owed (thread_id,generation,kind,status) VALUES (?,?,'publication','owner_stop')
@@ -419,11 +447,12 @@ export class SendAttemptStore {
   }
   /** H98 SMALL (owed-reboot.ts): every turn whose release is still owed; a confirmed owner Stop is not among them (the ownerStopPublication
    * boot step pays it, and the Stop stays stopped). */
-  owedReleases(): CleanupEffect[] {
-    return this.db.prepare(`SELECT o.* FROM turn_cleanup_owed o WHERE o.kind='release' AND o.status='pending'
+  owedReleases(threadId?: string): CleanupEffect[] {
+    // One chat's list also names a turn no engine had, whose run went before it gave the chat back (SendStore.startHeld).
+    return this.db.prepare(`SELECT o.* FROM turn_cleanup_owed o WHERE o.kind='release' AND o.status IN ('pending'${threadId === undefined ? "" : ",'unstarted'"})
       AND o.attempt_id IS NOT NULL AND o.terminal_revision IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM turn_cleanup_owed p WHERE p.thread_id=o.thread_id AND p.generation=o.generation AND p.kind='publication'
-      AND p.status='owner_stop')`).all().map(cleanupEffect);
+      AND p.status='owner_stop')${threadId === undefined ? "" : " AND o.thread_id=?"}`).all(...(threadId === undefined ? [] : [threadId])).map(cleanupEffect);
   }
   /** A delayed boot step or retry must still own the exact release it saw before admission. */
   flushRebootRelease(expected: CleanupEffect): boolean {

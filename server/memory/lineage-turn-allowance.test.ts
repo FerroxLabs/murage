@@ -126,13 +126,13 @@ it("the turn creates its allowance, threads it to the engine send, and closes it
   const server = join(here, "..");
   const source = readFileSync(join(server, "index.ts"), "utf8");
   // f9003dd343: a rebuild of a refused turn keeps its continuation check read-only on the same allowance before admitting.
-  expect(source).toMatch(/async function startTurn\([\s\S]{0,1800}const allowance = LineageAllowance\.turn\(\);\s*(?:\/\/[^\n]*\n\s*)*if \(\(args\[2\]\?\.memoryRedispatch \?\? 0\) > 0\) forgoContinuationSettle\(allowance\);\s*return startTurnAdmitting\(allowance, \.\.\.args\);/);
+  expect(source).toMatch(/async function startTurn\([\s\S]{0,4500}const allowance = LineageAllowance\.turn\(\);\s*(?:\/\/[^\n]*\n\s*)*if \(\(args\[2\]\?\.memoryRedispatch \?\? 0\) > 0\) forgoContinuationSettle\(allowance\);\s*return startTurnAdmitting\(allowance, waitingWords, \.\.\.args\);/);
   // closed when the task ends, and when a start that failed after admission gives the thread back (admitted-turn.ts)
-  expect(source).toMatch(/\}\)\(\)\.finally\(\(\) => allowance\.close\(\)\);\s*\}, \(error, phase\) => \{ allowance\.close\(\); giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError\); \}\);\s*return userMessage;/);
+  expect(source).toMatch(/\}\)\(\)\.finally\(\(\) => allowance\.close\(\)\);\s*\}, \(error, phase\) => \{\s*allowance\.close\(\);\s*giveBackAdmittedTurn\(run, bot\.id, threadId, admitted, phase, error, opts\?\.onDispatchError\);\s*\}\);\s*return userMessage;/);
   expect(source).toMatch(/endLineage\(\);[\s\S]{0,400}allowance\.close\(\);/);
-  expect(source).toMatch(/function replyForPrompt\([\s\S]{0,700}capturedMessageVerdict\(LineageAllowance\.tool\(\), threadId, target\.id\)/);
+  expect(source).toMatch(/function replyForPrompt\([\s\S]{0,1600}capturedMessageVerdict\(LineageAllowance\.tool\(\), threadId, target\.id\)/);
   // a member's turn in a room owns one allowance for its setup too
-  expect(source).toMatch(/async function runGroupMemberTurn\([\s\S]{0,3500}const allowance = LineageAllowance\.room\(\);/);
+  expect(source).toMatch(/async function runGroupMemberTurnDispatch\([\s\S]{0,6500}const allowance = LineageAllowance\.room\(\);/);
   expect(source).toMatch(/roomTranscriptForTurn\(allowance,threadId/);
   // nothing ambient is left: no store, no wrapper, no phase marker
   const files: string[] = [];
