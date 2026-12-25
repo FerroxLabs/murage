@@ -701,6 +701,23 @@ posixOnly("a start stopped anywhere while it publishes or puts back the chats (A
     expect(order, `W-RESCUE-ASIDE-DURABLE steps:\n${steps.join("\n")}`).toEqual({ made: true, moved: true, published: true, parentFlushedBeforeMove: true, asideFlushedBeforePublish: true, folderFlushedBeforePublish: true });
   }, 120_000);
 
+  it("W-RESCUE-BUSY: a file of the data folder locked by another program -> the copy is owed, the owner reads that, not the disk; the next start finishes it", async () => {
+    const { parent, data } = dataFolder();
+    tearTable(data, "memory_records");
+    writeFileSync(join(data, "fixture-list.json"), "[]");
+    const marker = () => JSON.parse(readFileSync(join(data, "memory-rescue.json"), "utf8")) as Record<string, unknown>;
+    const locked = await boot(parent, data, { node: ["--import", CUT_PRELOAD], env: { RESCUE_BUSY: "fixture-list.json" } });
+    const line = (await health(locked.base)).memoryIntegrity?.holdMessage ?? "";
+    await waitForExit(locked.child, { signal: "SIGTERM" });
+    expect(line, "W-RESCUE-BUSY the true reason").toMatch(/another program is using your Murage data/);
+    expect(line).not.toMatch(/disk space/);
+    expect(marker(), "W-RESCUE-BUSY the copy is owed, the chats copied already stay").toMatchObject({ owed: true, kept: expect.arrayContaining(["messages.db"]) });
+    const free = await boot(parent, data);
+    await waitForExit(free.child, { signal: "SIGTERM" });
+    expect(marker(), "W-RESCUE-BUSY the next start finishes the copy").toMatchObject({ state: "complete", kept: expect.arrayContaining(["messages.db", "fixture-list.json"]) });
+    expect(rescueCopies(parent), "W-RESCUE-BUSY one copy").toHaveLength(1);
+  }, 120_000);
+
   // what a marker names kept is durable first (Astra 3029be67c8 High): every file of the group flushed, then (after its last rename into
   // the folder) the folder itself flushed, before the marker that names the group moves
   it("W-RESCUE-DURABLE: before each marker naming a group kept, its files and the rescue folder were flushed", async () => {

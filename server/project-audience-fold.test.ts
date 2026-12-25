@@ -33,7 +33,7 @@ for (const emptyLocal of [false, true]) it(`the real fold filters audience speec
   const scope = {
     // the fold now asks the bus for the execution's sender and source (682232ab2c, 107ea36e6c); none is recorded for this event
     bus: { audienceFor: () => [emission], audienceMaskedFor: () => false, senderForExecution: () => undefined, sourceForExecution: () => undefined },
-    admittedLedgerLeases: new Map(), terminalDispatchFor: () => undefined, terminalPreparations: new WeakMap(), shellPrepared: new WeakMap(), shellPreparedRecord: new WeakMap(), fluxFirstTokenProbe: { observe() {} }, accountProjectEvent() {}, shouldIgnoreProviderEvent: () => false,
+    admittedLedgerLeases: new Map(), terminalDispatchFor: () => undefined, terminalPreparations: new WeakMap(), shellPrepared: new WeakMap(), shellPreparedRecord: new WeakMap(), fluxFirstTokenProbe: { observe() {} }, engineSignInResume: { observe() {} }, accountProjectEvent() {}, shouldIgnoreProviderEvent: () => false,
     directRuns: new Map(), callSpeech: { provider: () => ({ botId: "speaker", generationId: "generation" }), append: (...args: unknown[]) => spoken.push(String(args[4])) },
     turnOutputRoots: new Map(),
     replyGuardContext: () => ({ names }), replySpeakerTurns, displaySpeakerTurns,

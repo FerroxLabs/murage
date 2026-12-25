@@ -73,7 +73,18 @@ beforeAll(async () => {
         // FPFIXA-R7: while a marker exists, the Stop's interrupt still closes the turn (its open question retires on the closing broker), then
         // rejects (interrupt-reject) or answers an unconfirmed close (interrupt-unconfirmed).
         swap('if (live) return stopProofs.get(live.turnId)?.promise ?? { closeConfirmed: false, reason: "stop-failed" };', 'if (live) { const proof = await (stopProofs.get(live.turnId)?.promise ?? { closeConfirmed: false, reason: "stop-failed" }); if (' + mark('interrupt-reject') + ') throw new Error("fixture interrupt rejected"); if (' + mark('interrupt-unconfirmed') + ') return { closeConfirmed: false, reason: "stop-failed" }; return proof; }');
+        // M1b on Windows: the dead engine's connections end first and its exit is seen later. While the marker exists the exit waits.
+        swap('child.once("exit", releaseOverlay);', 'child.once("exit", releaseOverlay); { const handle = child._handle, seen = handle?.onexit; if (typeof seen !== "function") throw new Error("fixture: no exit handler"); handle.onexit = (...told) => { const late = () => { if (' + mark('engine-connections-first') + ') setTimeout(late, 25); else seen.apply(handle, told); }; late(); }; }');
         return { format: 'module-typescript', shortCircuit: true, source };
+      }
+      if (url.endsWith('/drivers/cli-mount-relay.ts')) {
+        // M1b: a dead engine's exit and the end of its connections reach Murage in either order (on Windows the connections end first). While
+        // the marker exists the connections' end waits, so the exit is seen first.
+        // next() first: the mount-evidence preload instruments this same file, and question() reads what it records.
+        const loaded = next(url, context), source = Buffer.from(loaded.source).toString('utf8'), from = 'socket.on("close", () => {' + String.fromCharCode(10) + '      clearTimeout(timer);';
+        if (source.split(from).length !== 2) throw new Error('fixture anchor changed: ' + from);
+        const late = "globalThis.process.getBuiltinModule('node:fs').existsSync(globalThis.process.env.MURAGE_DATA_DIR + '/engine-exit-first')";
+        return { ...loaded, source: source.replace(from, 'socket.on("close", async () => { while (' + late + ') await new Promise(resolve => setTimeout(resolve, 25));' + from.slice(from.indexOf(String.fromCharCode(10)))) };
       }
       return next(url, context);
     } });
@@ -458,23 +469,53 @@ it.each(["interrupt-reject", "interrupt-unconfirmed"])("FPFIXA-R7 Stop of a turn
 // refusal waits on a close nobody performs; its own interrupt is that close.
 it("FPFIXA-R8 M1b Stop of a kept turn whose open question was refused outside any Stop answers 409 (a refusal nobody closes does not hold it)", async () => {
   const { bot, second } = await create();
-  const held = join(fixture.info.dataDir, "teardown-hold");
-  const refused = (from: number) => readFileSync(fixture.info.logPath, "utf8").slice(from).includes("native fence refusal engine=claudeAgent site=claude.broker.finish kind=turn");
+  const held = join(fixture.info.dataDir, "teardown-hold"), exitFirst = join(fixture.info.dataDir, "engine-exit-first");
+  const refusal = "native fence refusal engine=claudeAgent site=claude.broker.finish kind=turn";
   try {
     const first = await hold(bot.id, bot.threadId, "m1b-gone");
     await question(first, bot.threadId);
-    writeFileSync(held, "");
+    writeFileSync(held, ""); writeFileSync(exitFirst, "");
     const from = readFileSync(fixture.info.logPath, "utf8").length;
     process.kill(first.pid, "SIGKILL"); // Only this fixture's fake provider.
-    await expect.poll(() => refused(from), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8").slice(from), { timeout: 10_000 }).toContain(refusal);
+    unlinkSync(exitFirst);
     expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === bot.threadId).busy).toBe(true);
     const stop = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
     const answered = await Promise.race([stop, new Promise<"no answer">(resolve => setTimeout(() => resolve("no answer"), 20_000))]);
     // the dead engine never confirms: the Stop answers unconfirmed and the run stays kept (JOINT RULING STOP-VS-REFUSAL, fail closed)
     expect(answered, "Stop of a kept turn with a refusal nobody closes must answer").toMatchObject({ status: 409, body: { code: "provider_stop_unconfirmed" } });
   } finally {
-    if (existsSync(held)) unlinkSync(held);
+    for (const marker of [held, exitFirst]) if (existsSync(marker)) unlinkSync(marker);
     // bounded: on a build where this Stop never answers, the clean-up must not turn the failed assertion into a test timeout
+    for (const threadId of [second, bot.threadId]) await Promise.race([api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }), new Promise(resolve => setTimeout(resolve, 5_000))]);
+  }
+}, 60_000);
+
+// The other order, the usual one on Windows: the engine's connections end, and its exit is seen only after the Stop was answered.
+it("FPFIXA-R8 M1b connections first: Stop of a kept turn whose question ended with the engine's connections answers what is proven", async () => {
+  const { bot, second } = await create();
+  const held = join(fixture.info.dataDir, "teardown-hold"), connectionsFirst = join(fixture.info.dataDir, "engine-connections-first");
+  try {
+    const first = await hold(bot.id, bot.threadId, "m1b-connections");
+    await question(first, bot.threadId);
+    writeFileSync(held, ""); writeFileSync(connectionsFirst, "");
+    const from = readFileSync(fixture.info.logPath, "utf8").length;
+    process.kill(first.pid, "SIGKILL"); // Only this fixture's fake provider.
+    await expect.poll(() => readFileSync(fixture.info.logPath, "utf8").slice(from), { timeout: 10_000 }).toContain("engine connection closed seals the relay");
+    expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === bot.threadId).busy).toBe(true);
+    const stop = api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    const answered = await Promise.race([stop, new Promise<"no answer">(resolve => setTimeout(() => resolve("no answer"), 20_000))]);
+    // Mac and Linux have only the unseen exit to go by, so the Stop stays unconfirmed (fail closed). Windows keeps the engine's whole tree in a
+    // job: an empty job is the proof that it is gone (procs.ts awaitCliRootClose), so there the Stop is confirmed and the chat is free.
+    expect(answered, "Stop of a kept turn whose engine's exit was not seen yet must answer").toMatchObject(process.platform === "win32"
+      ? { status: 200, body: { ok: true } } : { status: 409, body: { code: "provider_stop_unconfirmed" } });
+    if (process.platform === "win32") {
+      expect(() => process.kill(first.pid, 0), "a confirmed Stop means the engine is gone").toThrow();
+      await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).tasks.find((t: any) => t.threadId === bot.threadId).busy, { timeout: 10_000 }).toBeFalsy();
+    }
+    expect((await messages(bot.threadId)).filter(m => m.card?.requestId && !m.card.answered), "no question stays open for an engine that is gone").toEqual([]);
+  } finally {
+    for (const marker of [held, connectionsFirst]) if (existsSync(marker)) unlinkSync(marker);
     for (const threadId of [second, bot.threadId]) await Promise.race([api("POST", `/api/bots/${bot.id}/interrupt`, { threadId }), new Promise(resolve => setTimeout(resolve, 5_000))]);
   }
 }, 60_000);
