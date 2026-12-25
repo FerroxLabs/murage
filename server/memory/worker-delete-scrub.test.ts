@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { put, testExitThrows } from "./testing/open-index.ts";
 import { afterEach, expect, it, vi } from "vitest";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { holdingApart } from "../testing/read-apart.ts";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -118,7 +119,7 @@ it("the real worker acknowledges a forget at once and its scrub timer erases dat
   const root = mkdtempSync(join(tmpdir(), "worker-delete-scrub-")), path = join(root, "index.db");
   let index: InstanceType<typeof MemoryIndex> | undefined, reader: DatabaseSync | undefined;
   const marker = "orchidworkerfixture";
-  const copies = () => [path, `${path}-wal`, `${path}-shm`].map(file => ({ file, found: existsSync(file) && readFileSync(file).includes(Buffer.from(marker)) }));
+  const copies = () => [path, `${path}-wal`, `${path}-shm`].map(file => ({ file, found: holdingApart([file], marker).length > 0 }));
   try {
     const { emit, sent } = await fixture({ indexPath: path, indexFactory: async file => (index = await MemoryIndex.create(file, { charge: async () => true })) });
     expect(sent.find(message => message.type === "initialised")?.scrubOwed).toBe(false);
@@ -168,7 +169,7 @@ it("boot resumes durable merge debt without a projection batch and scrubs raw by
     expect(index!.deletionScrubPending()).toBe(false);
     expect(sent.some(message=>message.type==='index-result')).toBe(false);
     for(const file of [path,`${path}-wal`,`${path}-shm`]){
-      expect(existsSync(file)&&readFileSync(file).includes(Buffer.from(marker)),file).toBe(false);
+      expect(holdingApart([file],marker),file).toEqual([]);
     }
   }finally{vi.clearAllTimers();index?.close();removeTempDirSync(root);}
 });

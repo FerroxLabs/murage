@@ -50,7 +50,7 @@ import { initializeReplySchema } from "./tts/reply-schema.ts";
 
 import { ensureIntegrityPassTable } from "./memory/integrity-state.ts";
 import { LEGACY_UPGRADE_TABLES, ensureUpgradeAppTables } from "./memory/upgrade-app-tables.ts";
-import { InstallationSnapshotError } from "./installation-snapshot-error.ts";
+import { InstallationSnapshotError, schemaWord, sqliteName } from "./installation-snapshot-error.ts";
 import { isNoSpaceError } from "./disk-space.ts";
 import { safeBackupProgress, type BackupProgressReport } from "../shared/backup-progress.mjs";
 import { flushCoalesced } from "./atomic.ts";
@@ -304,6 +304,13 @@ function normalizedSql(sql: unknown): string | null {
 }
 
 const RESTORE_PENDING_SQL = normalizedSql("CREATE TABLE restore_pending (reset_id TEXT PRIMARY KEY, operation TEXT NOT NULL, at INTEGER NOT NULL)");
+const SQLITE_RECOVERY_TABLE = /^CREATE TABLE ("?)(lost_and_found(?:_\d{1,3})?)\1\(rootpgno INTEGER,pgno INTEGER,nfield INTEGER,id INTEGER((?:,c\d+)+)\)$/;
+/** The table `sqlite3 .recover` makes for rows it can't place, and only that: its name (numbered when the plain one is taken), its four
+ * fixed columns, then c0, c1, … with none missing (SQLite ext/recover, recoverLostAndFoundCreate). */
+function isSqliteRecoveryTable(item: SchemaRow): boolean {
+  const made = item.type === "table" ? SQLITE_RECOVERY_TABLE.exec(normalizedSql(item.sql) ?? "") : null;
+  return made !== null && made[2] === item.name && made[3].slice(1).split(",").every((column, index) => column === `c${index}`);
+}
 
 function columnShape(db: DatabaseSync, table: string): string[] {
   return db.prepare(`PRAGMA table_xinfo("${table}")`).all()
@@ -584,9 +591,71 @@ function refuseObject(type: unknown, name: unknown, reason: "unknown" | "definit
   throw error;
 }
 
-export function inspectInstallationDatabase(db: DatabaseSync) {
+/** Drops the tables SQLite's recovery left (isSqliteRecoveryTable) from a STAGED copy and returns their names. Their rows can hold mail
+ * bodies and deleted or forgotten words, so no backup carries them; the live file keeps them. The caller has secure_delete on and
+ * vacuums after it, so no freed page keeps the bytes, and tells the owner (RECOVERED_ROWS_NOTICE). */
+export function dropSqliteRecoveryTables(db: DatabaseSync): string[] {
+  const names = (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(isSqliteRecoveryTable).map(item => item.name);
+  for (const name of names) db.exec(`DROP TABLE main."${name}"`);
+  return names;
+}
+
+/** GitHub #50: an object Murage never made: a table, view, trigger or index this build has no object of that kind for on that table. A
+ * table under one of this build's names is never this (it holds the app's rows), nor is anything of memory, which has its own check. An
+ * index SQLite made for a constraint has no text and goes with its table. Names are compared as SQLite compares them (sqliteName): a table
+ * spelled IMAGE_PROMPT_BLOCKS is the one the app reads and writes, so it is not foreign, and the inspection refuses it by name. */
+function isForeignObject(item: SchemaRow): boolean {
+  const name = sqliteName(item.name), table = item.type === "table" ? name : item.tbl_name;
+  if (typeof item.sql !== "string" || name.startsWith("memory_") || table.startsWith("memory_")) return false;
+  if ((item.type === "table" && name === "restore_pending") || isInboxProjectionObject({ type: item.type, name, tbl_name: table }) || isSqliteRecoveryTable(item)) return false;
+  const known = referenceSchema().get(name);
+  if (known?.type === "table" && item.type === "table") return false;
+  return !known || known.type !== item.type || known.table !== sqliteName(item.tbl_name);
+}
+
+function foreignObjects(db: DatabaseSync): SchemaRow[] {
+  try { return (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(isForeignObject); }
+  catch { return []; } // a file SQLite cannot read: the inspection names it
+}
+
+/** Drops every foreign object (isForeignObject) from this installation's own PRIVATE copy and names what it dropped; never the live file,
+ * never an archive being restored. Triggers go first and foreign keys are off, so nothing foreign runs. What SQLite cannot drop (a damaged
+ * page, a virtual table whose module is not here) leaves by its schema row, as memory left out does (leaveMemoryOutOfCopy). */
+function dropForeignObjects(file: string): string[] {
+  const dropped: string[] = [];
+  let unread = false;
+  const db = openSqlite(file, { timeout: 1000, defensive: false }); // this one connection, on the private copy, may edit the schema
+  try {
+    db.exec("PRAGMA foreign_keys=OFF; PRAGMA secure_delete=ON");
+    const order = (item: SchemaRow) => item.type === "table" ? (/^CREATE VIRTUAL/i.test(String(item.sql)) ? 2 : 3) : item.type === "index" ? 4 : item.type === "view" ? 1 : 0;
+    const exists = db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type=? AND name=?");
+    for (const item of foreignObjects(db).sort((a, b) => order(a) - order(b))) {
+      if (!exists.get(item.type, item.name)) continue; // it left with its table
+      try { db.exec(`DROP ${item.type.toUpperCase()} main."${item.name.replaceAll('"', '""')}"`); }
+      catch (error) {
+        if (isDiskFullError(error)) throw error;
+        db.exec("PRAGMA writable_schema=ON");
+        db.prepare("DELETE FROM sqlite_schema WHERE (type=? AND name=?) OR (?='table' AND tbl_name=?)").run(item.type, item.name, item.type, item.name);
+        db.exec("PRAGMA writable_schema=RESET");
+        unread = true;
+      }
+      const name = `${item.type} ${schemaWord(item.name)}`;
+      console.warn(`[backup] not made by Murage, left out of the backup copy: ${name}`);
+      dropped.push(name);
+    }
+  } finally { db.close(); }
+  if (unread) {
+    const clean = openSqlite(file, { timeout: 1000 });
+    try { clean.exec("VACUUM"); }
+    catch (error) { if (isDiskFullError(error)) throw error; /* other damage in the file: the inspection says so */ }
+    finally { clean.close(); }
+  }
+  return dropped;
+}
+
+export function inspectInstallationDatabase(db: DatabaseSync, options?: { sqliteRecovery?: boolean }) {
   const fail = (code: string): never => { throw new InstallationSnapshotError(code); };
-  inspectInstallationSchema(db);
+  inspectInstallationSchema(db, options);
   const integrity = db.prepare("PRAGMA integrity_check").all();
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== "ok") throw new InstallationSnapshotError("DATABASE_INTEGRITY_FAILED");
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('messages','thread_state')").all();
@@ -617,7 +686,7 @@ export function inspectInstallationDatabase(db: DatabaseSync) {
 
 /** The schema part of inspectInstallationDatabase: every object, memory's by its structure only when memoryStructureOnly (GitHub #50: the
  *  staged copy is held to this before its first write that can fire a trigger, also when its memory rows are still to be set aside). */
-export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStructureOnly?: boolean } = {}): void {
+export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStructureOnly?: boolean; sqliteRecovery?: boolean } = {}): void {
   // A private archive is still untrusted input. Reject executable schema and
   // unknown tables instead of allowing triggers to run during preparation.
   let memoryObjects = new Set<string>();
@@ -639,6 +708,7 @@ export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStr
     // RESTORE-PARK r3.1 section 5 step 5: a Cloud export can still carry its one-row restore_pending marker (consumed at the next
     // Cloud boot). It is accepted only in the exact form murage-commands writes, then dropped by the restore preparation.
     if (item.tbl_name === "restore_pending" && (item.type === "table" ? normalizedSql(item.sql) === RESTORE_PENDING_SQL : item.type === "index" && item.sql === null)) continue;
+    if (options.sqliteRecovery && isSqliteRecoveryTable(item)) continue;
     // A known NAME is not enough: an index kept under an allowed name but
     // made partial, unique, expression-based or re-targeted, or a table with a
     // CHECK, conflict clause or generated column, would survive activation
@@ -1018,11 +1088,19 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     const staged = join(scratch, component);
     const fd = openSync(staged, "wx", 0o600);closeSync(fd);
     source = openSqlite(join(inputDirectory,component), { readOnly: true, timeout: 1000 });
+    let foreign: string[] = [];
+    // before the first inspection, so that one foreign object neither refuses the backup nor hides what else the file needs
+    if (component === "messages.db" && foreignObjects(source).length) {
+      source.close();
+      foreign = dropForeignObjects(join(inputDirectory, component));
+      source = openSqlite(join(inputDirectory, component), { readOnly: true, timeout: 1000 });
+    }
     report("database-check");
+    const inspectForCopy = component === "messages.db" ? (db: DatabaseSync) => inspectInstallationDatabase(db, { sqliteRecovery: true }) : inspect;
     // A refusal about one conversation row does not stop this installation's own backup: the row is set aside in the staged copy
     // below, and the unchanged inspection decides on that copy. Every other refusal (the file, its schema, its integrity) stops here.
     let rowRefusal: string | undefined, memoryAside: string | undefined, memoryLeftOut: string | undefined, staleDerived = false, memoryRepaired = false;
-    try { inspect(source); }
+    try { inspectForCopy(source); }
     catch (caught) {
       let error = caught;
       // MC63 notes round 2 task 3: BACKUP_FROM_NEWER_MURAGE names a backup to restore. Making a backup of this installation, whose memory a
@@ -1066,25 +1144,27 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     // Every staged messages.db settles itself (SMOOTH-FTS-MERGE R6 section 3): the search index's deleted postings, the email
     // rows of a backup and every freed page leave the staged file before inspect, digest and publish. One VACUUM, always.
     let setAside: SetAsideRow[] = [], memoryRows: string[] = [];
+    let recovered: string[] = [];
     // The Inbox projection's triggers are the one kind whose text the inspection never compares (derived data, which a restore
     // discards before anything runs): they leave every staged copy before its first delete (search intents, set-aside rows, index
     // orphans, email rows), exactly as a restore removes them, so a delete fires only triggers whose text the inspection holds to
     // this build's own, and no row the backup's list does not name can leave with it.
     if (component === "messages.db") settleFtsCopy(staged, { check: false, beforeAny: db => {
-      // the first inspection stopped at the older definition, before it read the rest of the schema: the whole unchanged inspection runs
+      // the first inspection stopped at the older definition, before it read the rest of the schema: the unchanged schema inspection runs
       // on the copy right after the replacement and before the first write that can fire a trigger (the projection drop below, whose
       // cascades fire triggers, and every cleanup after it), so no object it would refuse can fire on the copy
       if (staleDerived) replaceStaleDerivedObjects(db);
       // the same holds when the first inspection stopped inside memory (memory left out of the copy, or memory rows still to be set
       // aside below): the rest of the schema was never read, so it is inspected here, memory by its structure only, before any write
-      if (memoryLeftOut || memoryAside || memoryRepaired) inspectInstallationSchema(db, { memoryStructureOnly: true });
-      else if (staleDerived) inspect(db);
+      if (staleDerived || memoryLeftOut || memoryAside || memoryRepaired) inspectInstallationSchema(db, { memoryStructureOnly: true, sqliteRecovery: true });
       // The inspection never compares an object on a projection table (derived data); a trigger there could fire from the table drops'
       // foreign-key cascades and edit a conversation row in the copy. discardInboxProjection drops with foreign keys off (this runs outside a transaction), so none fires.
       discardInboxProjection(db);
+      recovered = dropSqliteRecoveryTables(db);
     }, beforeIndex: db => {
-      // the first inspection stopped at the memory proof, before it read a conversation row: the rows are read here in that case too
-      if (rowRefusal || memoryAside || memoryRepaired) {
+      // the first inspection stopped at the memory proof or an older definition, before it read a conversation row: the rows are read here
+      // in that case too
+      if (rowRefusal || memoryAside || memoryRepaired || staleDerived) {
         try {
           if (memoryAside) memoryRows = setAsideUnprovenMemoryRows(db);
           setAside = setAsideUnreadableRows(db);
@@ -1105,7 +1185,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     const flush = openSync(staged, "r+"); // Windows FlushFileBuffers requires a writable handle.
     try { fsyncSync(flush); } finally { closeSync(flush); }
     publishNoReplace(staged, target);
-    return { status: "copied" as const, ...counts, bytes, sha256, ...(setAside.length ? { setAside } : {}), ...(memoryRows.length || memoryLeftOut ? { memoryAside: memoryLeftOut ? [MEMORY_LEFT_OUT_ITEM] : memoryRows } : {}) };
+    return { status: "copied" as const, ...counts, bytes, sha256, ...(recovered.length ? { recovered } : {}), ...(foreign.length ? { foreign } : {}), ...(setAside.length ? { setAside } : {}), ...(memoryRows.length || memoryLeftOut ? { memoryAside: memoryLeftOut ? [MEMORY_LEFT_OUT_ITEM] : memoryRows } : {}) };
   } catch (error) {
     if (error instanceof InstallationSnapshotError) throw error;
     // SQLite says a full disk its own way (errcode 13), and the copy of the file itself says ENOSPC.

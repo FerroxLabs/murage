@@ -9,8 +9,9 @@ import { removeTempDirSync } from '../../testing/cleanup.ts';
 import * as atomic from '../../atomic.ts';
 import { SignalPrivateWriter } from './private-writer.ts';
 import type { SecurityRunner } from './storage.ts';
-import { protectWindowsParkEntries } from './park-windows-protect.ts';
-import { currentUserSid } from '../../win-acl.ts';
+import { PROTECT_SCRIPT, protectWindowsParkEntries } from './park-windows-protect.ts';
+import { currentUserSid, ownerOnlyVerdict, ownerVerdict } from '../../win-acl.ts';
+import { windowsSecurityEntrySync } from './storage.ts';
 const sid='S-1-5-21-1-2-3-1001',roots:string[]=[],writers:SignalPrivateWriter[]=[];
 afterEach(()=>{for(const writer of writers.splice(0))writer.release();for(const root of roots.splice(0))removeTempDirSync(root);vi.restoreAllMocks();});
 function fixture(batchSize=64){
@@ -174,4 +175,19 @@ test('native private write survives protecting its directory between pooled save
   expect(protectWindowsParkEntries([{path:f.root,directory:true}],nativeSid!,Date.now()+15_000)).toBe(true);
  }else fs.chmodSync(f.root,0o700);
  writer.write(file,'replacement');expect(fs.readFileSync(file,'utf8')).toBe('replacement');
+});
+
+test('an ordinary Windows account can make its own already private folder and file private again',()=>{
+ const {root}=fixture(),file=join(root,'kept.json');fs.writeFileSync(file,'KEPT');
+ // Set-Acl needs an administrator privilege on an entry that is already private.
+ expect(PROTECT_SCRIPT).not.toMatch(/\bSet-Acl\b/);
+ if(process.platform==='win32'){
+  const nativeSid=currentUserSid()!,entries=[{path:root,directory:true},{path:file,directory:false}];
+  for(const pass of [1,2])expect(protectWindowsParkEntries(entries,nativeSid,Date.now()+60_000),`pass ${pass}`).toBe(true);
+  for(const {path} of entries){
+   const row=windowsSecurityEntrySync(path,15_000);expect(ownerVerdict(row!.sddl??'',nativeSid)).toBe('ok');
+   expect(ownerOnlyVerdict(row!.sddl??'',nativeSid)).toBe('owner-only');
+  }
+ }
+ expect(fs.readFileSync(file,'utf8')).toBe('KEPT');
 });

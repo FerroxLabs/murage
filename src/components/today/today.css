@@ -1,0 +1,44 @@
+/* Today on the shared look (components/ui/look.css, page-area.css): what the page adds to the parts above its cards.
+   The cards' own rules load with them (today-cards.css). */
+@layer theme, base, components, utilities;
+
+@layer components {
+  /* ── Head ── */
+  .t-top { padding: var(--lk-2) var(--lk-4) 0; }
+  .t-switch { display: flex; flex-direction: column; align-items: flex-end; gap: var(--lk-1); }
+  .t-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--lk-2) var(--lk-4); align-items: start; }
+  .t-lead { color: var(--color-ink-secondary); font: var(--lk-t-lead); }
+  .t-date { grid-column: 2; padding-top: 2px; text-align: end; }
+  .t-chips { grid-column: 1 / -1; min-width: 0; }
+  .t-chips:empty { display: none; }
+  .lk-chip[data-plain] { cursor: default; }
+  .lk-chip[data-plain]:hover { background: transparent; }
+
+  /* ── The Tell box: the Chief's own composer (Composer.tsx, compact) on one line ── */
+  .t-sent { display: flex; flex-wrap: wrap; align-items: center; gap: var(--lk-2); padding: var(--lk-1) var(--lk-3) 0; color: var(--color-ink-secondary); font: var(--lk-t-meta); }
+
+  @container lk-page (max-width: 519px) {
+    .t-head { grid-template-columns: minmax(0, 1fr); }
+    .t-date { grid-column: 1; padding: 0; text-align: start; }
+  }
+}
+
+/* The parts below are drawn by other files with utility classes, which win over every layer: these rules lie outside them. */
+.t-tell [data-composer] { padding: 0; }
+.t-tell [data-composer-pill] { flex-flow: row nowrap; align-items: flex-end; gap: var(--lk-1); padding: 7px; border: 1px solid var(--lk-line); border-radius: var(--lk-r-card); background: var(--color-card); box-shadow: none; }
+/* A message that waits stands on a row of its own above the text field, never beside it. */
+.t-tell [data-composer-pill]:has([data-queued-stack]) { flex-wrap: wrap; }
+.t-tell [data-composer-pill]:focus-within { border-color: var(--color-focus); }
+.t-tell [data-composer-pill] textarea { flex: 1 1 8rem; width: auto; min-width: 0; padding: 6px var(--lk-2); }
+.t-tell [data-composer-controls] { display: flex; flex: none; gap: var(--lk-1); margin: 0; }
+.t-tell [data-composer-controls] button { width: 36px; height: 36px; min-height: 36px; margin: 0; border-radius: var(--lk-r-control); }
+.t-tell [data-tell-send] { position: relative; min-width: 0; padding: 0; overflow: hidden; background: var(--color-accent); color: transparent; font-size: 0; }
+.t-tell [data-tell-send]::after { content: ""; position: absolute; inset: 0; margin: auto; width: 16px; height: 16px; background: var(--color-accent-ink); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 7-7 7 7M12 19V5'/%3E%3C/svg%3E") center / contain no-repeat; }
+@media (pointer: coarse), (max-width: 760px) {
+  .t-tell [data-composer-controls] button { width: 44px; height: 44px; min-height: 44px; }
+  .t-tell [data-composer-pill] textarea { padding-block: 10px; }
+}
+
+/* The phone head is drawn on phones and narrow windows only: a finger's size. */
+.t-top button:not([role]) { width: 44px; height: 44px; }
+.t-top .lk-seg > button { height: 44px; }

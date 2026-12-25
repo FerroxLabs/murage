@@ -16,6 +16,7 @@ import { lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "../../atomic.ts";
+import { ledgerFolderClosed } from "../delivery-ledger-store.ts";
 import { ChannelSendError, DurableDelivery, type ChannelRuns, type DeliveryMedia, type DeliveryQuote } from "../durable-delivery.ts";
 import type { ChannelTranscript } from "../../voice/channel-transcribe.ts";
 import { ownedMediaFile, sweepMedia } from "./media.ts";
@@ -897,6 +898,8 @@ export class WhatsAppService {
     this.state = "idle"; this.qr = null; this.pairingCode = null;
     await Promise.all([...this.ledgers.values()].map(ledger => ledger.stop()));
     this.ledgers.clear(); this.connectedAt = undefined; this.runningMode = null;
+    // A chat that was revoked, refused or unreadable left the map above while its receipts were still closing.
+    if (this.connection) await ledgerFolderClosed(join(this.options.dataDir, "channels", "whatsapp", this.connection.connectionId));
     await this.releaseTransport();
   }
 

@@ -119,6 +119,43 @@ describe("a long credential value", () => {
     expect(blank.redactedEnd(1000)).toBe("");
   });
 
+  it("after a mark, quotes only new words that the masked whole also ends with", () => {
+    const words = (before: string, after: string) => {
+      const capture = new EngineStderrCapture();
+      capture.push(before);
+      capture.mark();
+      capture.push(after);
+      return capture.lastWords();
+    };
+    const value = "Q7x".repeat(4);
+    const [begin, end] = ["BEGIN", "END"].map((edge) => `-----${edge} ${LABELS[0]}-----`);
+    // text from before the mark masks what follows it, and is not itself quoted
+    for (const before of ["api_" + "key=", "api_" + "key=\n", "api_" + "key=Q7x", "https://example.invalid/", `${begin}\n`]) {
+      const footer = before.startsWith(begin!) ? end! : ""; // a key's own marker lines stay readable
+      const shown = words(`old news\n${before}`, `${value}\n${footer}\n${DIAGNOSTIC}\n`);
+      expect(leaked(shown), before).toBe(false);
+      expect(shown, before).toBe(`${footer} ${DIAGNOSTIC}`.trim());
+    }
+    // a key still open at the exit quotes nothing of its body
+    expect(leaked(words(`${begin}\n`, `${BODY_LINE}\n${DIAGNOSTIC}\n`))).toBe(false);
+    // a mask on both sides of the join is never quoted by its second half
+    expect(words("api_" + "key=Q7x", `${"s" + "k-"}${"Q7x".repeat(9)} ${DIAGNOSTIC}\n`)).toBe(DIAGNOSTIC);
+    expect(words("old news\n", `${DIAGNOSTIC}\n`)).toBe(DIAGNOSTIC);
+    expect(words("old news\n", "")).toBeUndefined();
+  });
+
+  it("a capture cut at its cap quotes no captured word, with or without a mark", () => {
+    // the cut removes the last group, so what is left matches no rule
+    const line = "fatal 4111 1111 1111\n";
+    for (const before of ["", "old news\n"]) {
+      const capture = new EngineStderrCapture(before.length + line.length);
+      capture.push(before);
+      capture.mark();
+      capture.push(`${line}1111\n`);
+      expect(capture.lastWords()).toBe("[Stderr capture truncated; later output omitted]");
+    }
+  });
+
   it("reset starts a fresh capture (Codex: stderr since the last protocol message)", () => {
     const capture = new EngineStderrCapture(16);
     capture.push("x".repeat(40));
