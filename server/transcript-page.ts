@@ -516,6 +516,11 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     return skeleton;
   }
 }
+/** A line's words as a reader who is not the owner is shown them; undefined when that reader is shown the marker alone (press-origin.ts). */
+export function shownWords(message: Message): string | undefined {
+  const { text } = sanitizeBotDisplayMessage(message, { authorship: "bot" });
+  return typeof text === "string" && text !== DISPLAY_MARKER ? text : undefined;
+}
 
 /** A screen message without its pixels. The client fetches those from
  * `/api/threads/:threadId/messages/:id/image` when it actually shows one.
@@ -554,7 +559,9 @@ export function storedRowReadMetadata(row: unknown, ownerOnly: boolean | undefin
   const base = storedRowDisplayMetadata(row);
   // A paired profile can read unstamped history through the normal display scan.
   const legacyReader = ownerOnly === true || Boolean(viewer && row && typeof row === "object" && typeof ownValue(row, "senderSubject") !== "string");
-  return { ...base, ...(legacyReader && base.authorship === "unknown" && ownerOwnUnstampedRow(row) ? { authorship: "bot" as const } : {}), hostRequestId, ownerOnly, threadId };
+  // A door without the owner's proof (a demo pairing) reads its own lines through the same scan; the owner is never shown them as his own.
+  const ownLine = viewer === "" && row && typeof row === "object" && ownValue(row, "role") === "user" && ownValue(row, "origin") === "unproven" && ownValue(row, "senderSubject") === "";
+  return { ...base, ...(base.authorship === "unknown" && (ownLine || legacyReader && ownerOwnUnstampedRow(row)) ? { authorship: "bot" as const } : {}), hostRequestId, ownerOnly, threadId };
 }
 /** On the owner's own read a user row that carries no origin at all (a call
  * note, a steer recovered after a restart, history from before origins) is

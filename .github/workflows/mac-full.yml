@@ -87,10 +87,8 @@ jobs:
             node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
           done
       - name: List GATE files whose tests all skipped
-        # As in ci.yml (warnings only, ledger SC11b).
         if: ${{ !cancelled() }}
-        continue-on-error: true
         shell: bash
         run: |
           reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
-          node scripts/ci-test-tiers.mjs skipped --os mac "${reports[@]}"
+          node scripts/ci-test-tiers.mjs skipped --error --os mac "${reports[@]}"

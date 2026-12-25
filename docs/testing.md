@@ -33,6 +33,9 @@ once on the final release candidate: 55 shards from `ci/mac-full-plan.tsv`, plus
 one job for the files with their own Vitest config. It counts only when all 56
 jobs ran and are green. Node test files run in ci.yml's own steps, not in `mac-full`.
 
+The gate shards read their Vitest reports and fail the job if every test in a required file for that OS
+skipped. Intentional whole-file skips must name the OS and the reason in `ci/skip-by-design.txt`.
+
 A test using `node:test` must have an explicit blocking Node runner, an entry
 in the gate inventory, and an exclusion from Vitest if its filename matches
 Vitest's includes. `scripts/nolim-replay/j1-availability.test.mjs` runs through
