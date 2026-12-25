@@ -520,6 +520,76 @@
       "kind": "agent",
       "name": "q1026-deadretry-copyrev2",
       "account": "claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-healthfix-copyrev",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-healthfix-copyrev2",
+      "account": "claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-cutnotice-copyrev",
+      "account": "claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-cutnotice-mergerev",
+      "account": "claude opus 5.6 subagent, fresh read-only merge seat for the cl-1027-cutnotice merge of dev/1027-next: the reviewers list after the union of both sides' rows"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-looksmall-copyrev",
+      "account": "claude subagent, fresh read-only copy seat for cl-1027-looksmall: the quick panel failure title in eight languages and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-looktoday-copyrev",
+      "account": "claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-looktoday-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-looktoday-listrev",
+      "account": "claude opus subagent, third fresh read-only seat for cl-1027-looktoday: the three cl-1027-looktoday entries of this reviewers list and no other text; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-lookhealth-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-lookhealth-copyrev2",
+      "account": "claude opus subagent, second fresh read-only copy seat for cl-1027-lookhealth: the nine strings the cl-1027-lookhealth-copyrev seat reworded, and this reviewers list entry pair; wrote, proposed and reviewed none of them before"
+    },
+    {
+      "kind": "agent",
+      "name": "q1027-int3-mergerev",
+      "account": "claude opus subagent, fresh read-only merge seat for the third train of 1.0.27: the reviewers list after the union of the cutnotice, looksmall, looktoday and lookhealth rows, and this entry; wrote none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "noanswer1027-copyrev",
+      "account": "claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)"
+    },
+    {
+      "kind": "agent",
+      "name": "cl-1027-lookneeds-copyrev",
+      "account": "claude opus subagent, fresh read-only copy seat for cl-1027-lookneeds: the two new Needs you lines in eight languages and this reviewers list entry; wrote and proposed none of them"
+    },
+    {
+      "kind": "agent",
+      "name": "q1027-int4-mergerev",
+      "account": "claude opus subagent, fresh read-only merge seat for the fourth train of 1.0.27: the reviewers list after the union of the noanswer1027 and lookneeds rows, and this entry; wrote none of them"
     }
   ]
 }

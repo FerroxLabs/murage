@@ -72,7 +72,8 @@ export interface VoiceHostRouteGroup {
   name: string;
   threadId: string;
   memberIds: string[];
-  busyBotId?: string | null;
+  /** Who speaks in each working thread (index.ts workingThreadsOf): the call reads its own thread, whichever one is open. */
+  workingThreads: Record<string, { botId: string | null }>;
   tasks?: Array<{ threadId: string; title: string; createdAt: number; titleSenderSubject?: string }>;
 }
 
@@ -215,7 +216,8 @@ export function voiceHostRoomState(
       break;
     }
   }
-  const busy = group.busyBotId === bot.id && group.threadId === threadId;
+  const speaker = group.workingThreads[threadId]?.botId;
+  const busy = speaker === bot.id;
   const activity = busy
     ? path.slice(lastOwner + 1).filter((m) => m.kind === "activity" && m.tool && own(m)).map((m) => m.tool!.spoken || m.tool!.summary || m.tool!.name).filter(Boolean).slice(-ACTIVITY_STEPS)
     : [];
@@ -225,7 +227,7 @@ export function voiceHostRoomState(
     .filter((m): m is VoiceHostRouteBot => Boolean(m && m.hidden !== true && !inertBot(m)))
     .slice(0, ROOM_MEMBERS)
     .map((m) => ({ name: roomName(m.name), ...(m.description?.trim() ? { description: m.description } : {}) }));
-  const workingName = group.busyBotId && group.busyBotId !== bot.id ? deps.bot(group.busyBotId)?.name : undefined;
+  const workingName = speaker && speaker !== bot.id ? deps.bot(speaker)?.name : undefined;
   return {
     botName: bot.name,
     houseRules: houseRulesPrompt(),
@@ -345,7 +347,7 @@ export async function handleVoiceHostRoute(
     ...(message.text === undefined ? {} : { text: message.role === "user" ? project(message.text) : presentation.resolve(message.id) ?? CONTEXT_UNAVAILABLE }),
     ...(message.from ? { from: { ...message.from, name: project(message.from.name) } } : {}),
     ...(message.tool ? { tool: { ...message.tool, name: /^error:/i.test(message.tool.name) ? "error: " + CONTEXT_UNAVAILABLE : CONTEXT_UNAVAILABLE,
-      spoken: message.tool.spoken ? CONTEXT_UNAVAILABLE : undefined, summary: message.tool.summary ? CONTEXT_UNAVAILABLE : undefined, errorDetails: message.tool.errorDetails ? CONTEXT_UNAVAILABLE : undefined } } : {}),
+      spoken: message.tool.spoken ? CONTEXT_UNAVAILABLE : undefined, summary: message.tool.summary ? CONTEXT_UNAVAILABLE : undefined, errorDetails: message.tool.errorDetails ? CONTEXT_UNAVAILABLE : undefined, notRunFile: message.tool.notRunFile ? CONTEXT_UNAVAILABLE : undefined } } : {}),
   }));
   const protectedDeps = { ...deps, activePath: projectedPath, bot: (id: string) => { const value = deps.bot(id); return value ? projectedBot(value) : null; },
     needsYou: (id: string) => deps.needsYou(id).map(item => ({ ...item, title: CONTEXT_UNAVAILABLE, summary: CONTEXT_UNAVAILABLE })) };
@@ -372,7 +374,7 @@ export async function handleVoiceHostRoute(
   // a hand-down's own line is no older than the hand-down (less the ten seconds its text match allows)
   const fullThread = visiblePath(threadId, handDowns.length ? Math.min(...handDowns.map((h) => h.at)) - 10_000 : undefined);
   const thread = group ? fullThread.filter((m) => m.role === "user" || m.from?.botId === bot.id) : fullThread;
-  const busy = group ? group.busyBotId === bot.id && group.threadId === threadId : Boolean(bot.busy) && bot.threadId === threadId;
+  const busy = group ? group.workingThreads[threadId]?.botId === bot.id : Boolean(bot.busy) && bot.threadId === threadId;
   const results: Record<string, string> = {};
   let answerResultId: string | undefined;
   const running: string[] = [];

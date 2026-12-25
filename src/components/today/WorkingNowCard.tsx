@@ -1,52 +1,62 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Working now (lane L2A; mockup Desktop.dc.html Today, "Working now"): one row
-// per running conversation with [Watch] (open its chat) and [Stop] (the
-// existing interrupt, the same as the chat's own Stop). After Stop the toast
-// says what happens to the work so far; it is not undoable (a stopped turn
-// cannot be restarted where it was), so there is no Undo on it.
+// Working now (lane L2A; the one look 1.0.27): one row per running conversation. The row, like Watch, opens its chat;
+// Stop is the existing interrupt, the same as the chat's own Stop. A stopped turn cannot be put back, so there is no
+// Undo: the button says it is stopping at once, and the line says where the work went. The card is drawn only while a
+// bot works or that line is still up (TodayView).
+import { useEffect, useState, type ReactNode } from "react";
+import { Eye, Loader2, Square } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { soFarLine, type WorkingItem } from "@/lib/working-now";
+import { Button } from "@/components/ui/Button";
+import { Row, Rows } from "@/components/ui/Row";
+import { TodayCard } from "./TodayCards";
+
+/** A Stop with no effect by then is offered again. */
+const STOP_WAIT_MS = 15_000;
 
 export interface WorkingNowCardProps {
   items: readonly WorkingItem[];
   now: number;
-  /** "Next: Weekly digest, Friday 17:00" when nothing runs; empty for none */
-  nextLine: string;
+  avatar?: (botId: string) => ReactNode;
+  /** what the last Stop did; empty for none */
+  note?: string;
   onWatch: (item: WorkingItem) => void;
   onStop: (item: WorkingItem) => void;
 }
 
-const button = "min-h-11 shrink-0 rounded-lg border border-hairline/50 px-3 text-[13px] font-medium text-ink hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+const keyOf = (item: WorkingItem) => `${item.botId}:${item.threadId}`;
 
-export function WorkingNowCard({ items, now, nextLine, onWatch, onStop }: WorkingNowCardProps) {
+export function WorkingNowCard({ items, now, avatar, note = "", onWatch, onStop }: WorkingNowCardProps) {
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    if (!stopping.size) return;
+    const timer = window.setTimeout(() => setStopping(new Set()), STOP_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopping]);
   return (
-    <div data-working-now>
-      {items.length === 0 ? (
-        <div className="py-2">
-          <p className="text-[14px] text-ink">{t("ux.l2a.working.none")}</p>
-          {nextLine && <p className="text-[13px] text-ink-secondary">{nextLine}</p>}
-        </div>
-      ) : (
-        <ul className="divide-y divide-hairline/30">
+    <TodayCard id="today-working" title={t("ux.l2a.working.title")} count={items.length || undefined} flush>
+      <div data-working-now="">
+        <Rows>
           {items.map((item) => {
-            const what = item.what ? `${item.botName} · ${item.what}` : item.botName;
-            const soFar = soFarLine(item.since, now);
+            const asked = stopping.has(keyOf(item));
             return (
-              <li key={`${item.botId}:${item.threadId}`} className="flex flex-wrap items-center gap-2 py-2">
-                <span aria-hidden="true" className="relative size-2.5 shrink-0 rounded-full bg-success animate-status-pulse" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[14px] text-ink">{what}</span>
-                  {soFar && <span className="block text-[13px] text-ink-secondary">{soFar}</span>}
-                </span>
-                <button type="button" className={button} onClick={() => onWatch(item)} aria-label={t("ux.l2a.working.watchName", { name: item.botName })}>{t("ux.l2a.working.watch")}</button>
-                <button type="button" className={button} onClick={() => onStop(item)} aria-label={t("ux.l2a.working.stopName", { name: item.botName })}>{t("ux.l2a.working.stop")}</button>
-              </li>
+              <Row key={keyOf(item)} wrap lead={avatar?.(item.botId)} title={item.botName} onOpen={() => onWatch(item)}
+                meta={[item.what, soFarLine(item.since, now)].filter(Boolean).join(" · ")}
+                actions={<span className="t-work">
+                  <Button className="t-wide" icon={Eye} onClick={() => onWatch(item)} aria-label={t("ux.l2a.working.watchName", { name: item.botName })}>{t("ux.l2a.working.watch")}</Button>
+                  <Button kind="quiet" icon={asked ? Loader2 : Square} data-asked={asked ? "" : undefined} aria-busy={asked || undefined} aria-disabled={asked || undefined}
+                    aria-label={t("ux.l2a.working.stopName", { name: item.botName })}
+                    onClick={() => { if (asked) return; setStopping((current) => new Set(current).add(keyOf(item))); onStop(item); }}>
+                    <span className="t-word">{asked ? t("ux.l4b.stopping") : t("ux.l2a.working.stop")}</span>
+                  </Button>
+                </span>} />
             );
           })}
-        </ul>
-      )}
-    </div>
+        </Rows>
+        <p role="status" className="lk-meta px-4 pb-3 empty:hidden">{note}</p>
+      </div>
+    </TodayCard>
   );
 }
