@@ -190,5 +190,6 @@ export function fluxPanelLine(flux: FluxHealthState, info: FluxHealthInfo | null
   if (flux === "key-problem") return cloud ? FLUX_NOT_READY_COPY : t("ux.l2a.health.flux.keyProblem");
   if (flux === "allowance-used-up") return t("ux.l2a.health.flux.usedUp");
   if (!info) return t("ux.l2a.health.flux.checking");
-  return info.spendPct === null ? t("ux.l2a.health.flux.working") : t("ux.l2a.health.flux.pct", { n: info.spendPct });
+  // A share that rounds to 0 says nothing true about the spending (the key's ceiling can be far above any real month).
+  return !info.spendPct ? t("ux.l2a.health.flux.working") : t("ux.l2a.health.flux.pct", { n: info.spendPct });
 }

@@ -259,6 +259,27 @@ export function newestMessageAt(threadId: string): number | null {
   return at;
 }
 
+/** Per thread, the newest row up to which no line is another person's. */
+let ownerOnlyUpTo: { generation: number; at: Map<string, { rowid: number; id: string }> } | null = null;
+
+/** Did anyone but the owner write a line in this thread? SQLite looks (no row is decoded here), newest first, and a "no" is kept: the next look
+ * reads only what was written since. While the row it was kept for is still there every later row has a higher rowid; once that row is gone, or
+ * the file is another one, all of them are read again. */
+export function anotherPersonWrote(threadId: string): boolean {
+  const handle = db();
+  if (ownerOnlyUpTo?.generation !== databaseGeneration()) ownerOnlyUpTo = { generation: databaseGeneration(), at: new Map() };
+  const held = ownerOnlyUpTo.at.get(threadId);
+  const after = held && messageRowid(threadId, held.id) === held.rowid ? held.rowid : 0;
+  const newest = handle.prepare("SELECT rowid, id FROM messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1").get(threadId) as { rowid: number; id: string } | undefined;
+  if (!newest) return false;
+  if (handle.prepare(`SELECT 1 FROM messages WHERE thread_id = ? AND rowid > ? AND role = 'user'
+    AND CASE WHEN json_valid(json) THEN json_extract(json, '$.origin') = 'unproven' OR json_extract(json, '$.senderSubject') = '' END
+    ORDER BY rowid DESC LIMIT 1`).get(threadId, after)) return true;
+  // a read inside a transaction may see rows that roll back: answer, keep nothing
+  if (!handle.isTransaction) ownerOnlyUpTo.at.set(threadId, newest);
+  return false;
+}
+
 /** The stored branch head, or the newest row's id when none is stored —
  * the same default Store applies after a full load. */
 export function readActiveLeafOrNewest(threadId: string): string | null {
@@ -1009,8 +1030,9 @@ export function keyedCardRows(threadId: string, family: KeyedFamily, key?: strin
   if (TEXT_ROW_FAMILIES.has(family)) requirePrepared(threadId, "keyedCardRows");
   const longWay = keyedLongWay(threadId, family, key);
   if (longWay) return longWay;
+  // For a family read, SQLite can walk the entire thread to supply rowid order unless the card index is the outer loop.
   const rows = (key === undefined
-    ? db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? ORDER BY position").all(threadId, family)
+    ? db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k CROSS JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? ORDER BY position").all(threadId, family)
     : db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? AND k.key = ? ORDER BY position").all(threadId, family, key)) as Array<{ json: string }>;
   return rows.map(rowToMessage);
 }

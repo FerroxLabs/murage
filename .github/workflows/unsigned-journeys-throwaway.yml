@@ -1,0 +1,112 @@
+name: unsigned-journeys-throwaway
+run-name: ${{ format('unsigned journeys {0}', github.sha) }}
+# THROWAWAY: packages this commit without any signing key and drives the packaged app. Uploads no package. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-7270cb657ab1']
+permissions:
+  contents: read
+jobs:
+  journeys:
+    name: unsigned journeys (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - name: Restore the pinned tool download cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/package-tool-cache
+          key: package-tools-${{ runner.os }}-${{ runner.arch }}-none
+          restore-keys: package-tools-${{ runner.os }}-${{ runner.arch }}-
+      - name: Point the packagers at the tool download cache
+        shell: bash
+        run: |
+          echo "MURAGE_PACKAGE_DOWNLOAD_CACHE=${{ runner.temp }}/package-tool-cache" >> "$GITHUB_ENV"
+          echo "MURAGE_PACKAGE_GITHUB_TOKEN=${{ github.token }}" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: electron-toolchain-${{ runner.os }}-${{ runner.arch }}-
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Linux tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y at-spi2-core dbus-x11 desktop-file-utils libxi6 libxkbcommon0 squashfs-tools x11-utils xdotool xvfb xfwm4 build-essential binutils pkg-config libseccomp-dev xz-utils
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/linux-cage
+      - name: Node headers (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          v=$(node -p process.version); dir="$(cygpath -u "$RUNNER_TEMP")/node-headers"; mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-all-errors "https://nodejs.org/dist/$v/node-$v-headers.tar.gz" -o "$dir/h.tgz"
+          curl -fsSL --retry 5 --retry-all-errors "https://nodejs.org/dist/$v/SHASUMS256.txt" -o "$dir/sums"
+          (cd "$dir" && want=$(grep " node-$v-headers.tar.gz\$" sums | cut -d' ' -f1) && echo "$want  h.tgz" | sha256sum -c - && tar xzf h.tgz)
+          echo "NODE_HEADERS_DIR=$(cygpath -w "$dir/node-$v/include/node")" >> "$GITHUB_ENV"
+      - name: Browser extension identity, when set
+        shell: bash
+        run: node scripts/release-guard.mjs browser-extension-optional extensions/murage-browser/release.json >> "$GITHUB_ENV"
+      - name: Package without signing (Linux)
+        if: runner.os == 'Linux'
+        run: pnpm package:linux:dir "--config.extraMetadata.murageGepaManifests.linux-x64=unavailable"
+      - name: Package without signing (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pnpm package:win --dir "--config.extraMetadata.murageGepaManifests.win32-x64=unavailable"
+          exit $LASTEXITCODE
+      - name: Package without signing (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          pnpm package:prepare; pnpm build:speech; pnpm build:recorder; pnpm build:notification-authorization; pnpm build:engine-exclusion; pnpm build:presence-guard; pnpm build:anchored-read; pnpm build:cua
+          pnpm exec electron-builder --mac dir --arm64 --publish never "--config.extraMetadata.murageGepaManifests.darwin-arm64=unavailable"
+          codesign --force --deep --sign - release/mac-arm64/Murage.app; codesign --verify release/mac-arm64/Murage.app; codesign -dv release/mac-arm64/Murage.app 2>&1 | grep -i signature
+      - name: A desktop of an ordinary size (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue
+      - name: Journeys on the packaged app
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in Linux) A=release/linux-unpacked/murage; X="xvfb-run -a -s '-screen 0 1440x900x24'";; Windows) A=release/win-unpacked/Murage.exe; X=;; macOS) A=release/mac-arm64/Murage.app/Contents/MacOS/Murage; X=;; esac
+          ls -la "$A"; export CODEX_HOME="$RUNNER_TEMP/trap" GROK_HOME="$RUNNER_TEMP/trap"; unset NODE_OPTIONS
+          rc=0; eval "$X node scripts/journeys/journeys.mjs --app $A --out \"\$RUNNER_TEMP/j\" longanswer stop crash routine" || rc=$?
+          echo "RESULT exit $rc trap=$(test -e "$RUNNER_TEMP/trap" && echo made || echo none)"
+          for n in crash routine; do sed "s/^/RESULT note $n: /" "$RUNNER_TEMP/j/$n/notes.txt" | cut -c1-400 | head -6; done
+          sed 's#sentinel\.\*--watch#nosuchwatcher.*--watch#' scripts/journeys/journeys.mjs > scripts/journeys/blind.mjs
+          eval "$X node scripts/journeys/blind.mjs --app $A --out \"\$RUNNER_TEMP/blind\" crash" | sed 's/^/RESULT blind: /' || true
+          exit $rc
+      - name: Keep the pictures and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: journeys-${{ runner.os }}
+          path: |
+            ${{ runner.temp }}/j/*/*.png
+            ${{ runner.temp }}/j/*/*.log
+            ${{ runner.temp }}/j/*/notes.txt
+          retention-days: 14
