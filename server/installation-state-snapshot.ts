@@ -8,6 +8,7 @@ import { writeFileSync, writeSync } from "./counted-fs.ts";
 import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, readSync, realpathSync, rmSync, statSync, type ReadStream, type Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep, isAbsolute } from "node:path";
 import { MAX_BACKUP_BYTES, MAX_BACKUP_FILES, MAX_LISTED_SKIPS, MAX_RESTORABLE_PATH_BYTES, type BackupSkipReason } from "../shared/backup-limits.ts";
+import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { InstallationSnapshotError, withOfflineInstallation, type OfflineInstallation, type SetAsideRow } from "./installation-database-snapshot.ts";
 import { assertInstallationRecords } from "./installation-record-validation.ts";
@@ -87,21 +88,59 @@ export function portableSpelling(name: string): string {
 /** Folders a bot's tools rebuild on demand: package installs, virtual
  * environments, compiler and framework caches. Left out of backups (and
  * listed), so a bot's ordinary `npm install` can neither fill the backup nor
- * push it past its file limit. Any folder holding the standard CACHEDIR.TAG
- * marker (Rust's target/, many tool caches) or a pyvenv.cfg (a Python
- * virtual environment under any name) is treated the same way. */
+ * push it past its file limit. Any folder a tool marked as its cache (a
+ * CACHEDIR.TAG with the standard signature: Rust's target/, many tool caches)
+ * is treated the same way. A Python virtual environment under any other name
+ * is a folder of work: only the files its packages list as theirs stay out. */
 export const REBUILDABLE_FOLDERS: ReadonlySet<string> = new Set([
   "node_modules", ".pnpm-store", ".yarn-cache", ".npm", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache",
   ".tox", ".nox", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache", ".vite", ".angular", ".gradle",
 ]);
 // A folder named .cache is not on the list (MAIN-RULING :32552 (8)): an owner project's .cache can hold the owner's own files. A tool's
 // cache inside it that carries CACHEDIR.TAG is still left out.
-function rebuildableFolder(absolute: string, name: string): boolean {
+function rebuildableFolder(absolute: string, name: string, workRoot: boolean): boolean {
   if (REBUILDABLE_FOLDERS.has(name)) return true;
-  for (const marker of ["CACHEDIR.TAG", "pyvenv.cfg"]) {
-    try { if (lstatSync(join(absolute, marker)).isFile()) return true; } catch { /* absent */ }
+  // A bot's own folder and a task's folder are never one tool's cache, whatever a tool left in them.
+  // An environment is walked (environmentFiles), also when its tool marked it as a cache.
+  return !workRoot && !isFile(join(absolute, "pyvenv.cfg")) && isCacheTag(join(absolute, "CACHEDIR.TAG"));
+}
+/** https://bford.info/cachedir/: only a tag that begins with this marks a cache; an owner's file of that name does not. */
+const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
+/** A bot's folder, one team's, project's or room's folder, `threads`, or one task's folder, by its stored path. */
+const WORK_ROOT = /^workspaces\/[^/]+(?:(?<=\.(?:teams|projects|rooms))\/[^/]+)?(?:\/(?:project-)?threads(?:\/[^/]+)?)?$/;
+const isFile = (path: string): boolean => { try { return lstatSync(path).isFile(); } catch { return false; } };
+const isCacheTag = (path: string): boolean => { try { return isFile(path) && readFileSync(path, "latin1").startsWith(CACHE_SIGNATURE); } catch { return false; } };
+const listed = (path: string): string[] => { try { return readdirSync(path); } catch { return []; } };
+/** The files an environment's packages list as theirs, by path, with the sum each had when it was installed (every installer writes a
+ * package's list, `*.dist-info/RECORD`: path,sha256=sum,size), and the package folders that hold such a list. */
+function environmentFiles(environment: string): { sums: Map<string, string>; folders: string[] } {
+  const sums = new Map<string, string>(), folders: string[] = [];
+  for (const lib of listed(environment).filter(name => /^lib(?:64)?$/i.test(name) && !lstatSync(join(environment, name)).isSymbolicLink()).map(name => join(environment, name))) {
+    for (const site of [join(lib, "site-packages"), ...listed(lib).map(name => join(lib, name, "site-packages"))]) {
+      const records = listed(site).filter(name => name.endsWith(".dist-info")).map(name => join(site, name, "RECORD")).filter(isFile);
+      if (records.length) folders.push(site);
+      for (const record of records) {
+        let text: Buffer;
+        try { text = readFileSync(record); } catch { continue; }
+        sums.set(record, createHash("sha256").update(text).digest("base64url"));
+        for (const line of text.toString("utf8").split(/\r?\n/)) {
+          const [, name, sum] = /^("(?:[^"]|"")*"|[^",]*),sha256=([\w-]+),\d*$/.exec(line) ?? [];
+          if (name && sum) sums.set(resolve(site, name.startsWith('"') ? name.slice(1, -1).replaceAll('""', '"') : name), sum);
+        }
+      }
+    }
   }
-  return false;
+  return { sums, folders };
+}
+/** Whether a file still has the sum its installer wrote down. One that cannot be read is not known to. */
+function hasSum(path: string, sum: string): boolean {
+  let input: number | undefined;
+  try {
+    input = openSync(path, constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW));
+    const hash = createHash("sha256"), buffer = Buffer.alloc(64 * 1024);
+    for (let length: number; (length = readSync(input, buffer, 0, buffer.length, null));) hash.update(buffer.subarray(0, length));
+    return hash.digest("base64url") === sum;
+  } catch { return false; } finally { if (input !== undefined) closeSync(input); }
 }
 // EBUSY: on Windows a file another program holds open (a sharing violation;
 // Kimi audit #5) is left out and listed like an unreadable one.
@@ -318,6 +357,8 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
     // length is made printable here rather than refused later.
     const shown = (path: string) => { const text = portable(path).replace(/[\x00-\x1f\x7f]/g, "?"); return text.length > 1000 ? text.slice(0, 999) + "…" : text; };
     const skip = (path: string, reason: BackupSkipReason) => { skippedCount++; if (skipped.length < MAX_LISTED_SKIPS) skipped.push({ path: shown(path), reason }); };
+    /** What the Python environments met so far list as installed, and the package folders told of as left out. */
+    const installed = new Map<string, string>(), packageFolders: string[] = [];
     /** First stored name of each multiply-linked file, by device and inode. */
     const firstName = new Map<string, string>();
     const omission = (path: string, reason: string) => manifest.omitted.push({ path, reason });
@@ -432,7 +473,18 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         return;
       }
       if (before.isDirectory()) {
-        if (depth > 0 && bot && rebuildableFolder(absolute, basename(absolute))) { skip(source, "rebuildable"); return; }
+        if (depth > 0 && bot && rebuildableFolder(absolute, basename(absolute), WORK_ROOT.test(portable(source)))) {
+          if (!packageFolders.some(folder => absolute.startsWith(folder + sep))) skip(source, "rebuildable");
+          return;
+        }
+        if (depth > 0 && bot && isFile(join(absolute, "pyvenv.cfg"))) {
+          const { sums, folders } = environmentFiles(absolute);
+          for (const [path, sum] of sums) if (path.startsWith(absolute + sep)) installed.set(path, sum);
+          packageFolders.push(...folders);
+          // Told once, whatever stayed: its own python is a link out of the data folder, so it is set up again after a restore. Of a folder
+          // that is the bot's or a task's own, only the package folders are told of.
+          for (const folder of WORK_ROOT.test(portable(source)) ? folders : [absolute]) skip(relative(root, folder), "rebuildable");
+        }
         if (depth > 64) { skip(source, "too-deep"); return; }
         let entries: string[];
         try { entries = readdirSync(absolute).sort(); } catch (error) { if (deniedRead(error)) { skip(source, "unreadable"); return; } throw error; }
@@ -454,6 +506,8 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
         return;
       }
       if (!before.isFile()) { skip(source, "special"); return; }
+      const sum = installed.get(absolute);
+      if (sum !== undefined && hasSum(absolute, sum)) return;
       if (items >= maxFiles) { skip(source, "file-limit"); return; }
       if (before.nlink > 1) {
         const key = `${before.dev}:${before.ino}`, first = firstName.get(key);
@@ -507,11 +561,18 @@ export async function stageInstallationStateWhileOwned(installation: OfflineInst
       mkdirSync(join(stage, "state"), { recursive: true, mode: 0o700 });
       // A conversation row the backup could not read is left out and listed with the other items a backup leaves out (1.0.22): the
       // manifest's database entry keeps its exact shape, and the list names the conversation and the message.
-      const { setAside, memoryAside, ...database } = await installation.snapshotDatabase(join(stage, "state", "messages.db"), options.onProgress) as Awaited<ReturnType<OfflineInstallation["snapshotDatabase"]>> & { setAside?: SetAsideRow[]; memoryAside?: string[] };
+      const { setAside, memoryAside, recovered, foreign, ...database } = await installation.snapshotDatabase(join(stage, "state", "messages.db"), options.onProgress) as Awaited<ReturnType<OfflineInstallation["snapshotDatabase"]>> & { setAside?: SetAsideRow[]; memoryAside?: string[]; recovered?: string[]; foreign?: string[] };
       manifest.database = database;
+      // What the database left out is listed before the owner's skipped files, which can be more than a list shows.
+      const files = skipped.splice(0);
       // A memory row that failed memory's own proof is left out of the copy and named; every other memory row is kept.
       for (const item of memoryAside ?? []) skip(`messages.db/memory/${item}`, "unreadable");
       for (const row of setAside ?? []) skip(`messages.db/conversation ${row.thread || "?"}/message ${row.id || "?"}`, "unreadable");
+      // GitHub #50: a table, index, view or trigger Murage did not make, named; it stays in the live file.
+      for (const name of foreign ?? []) skip(`messages.db/${name}`, "unrecognised");
+      skipped.push(...files.slice(0, MAX_LISTED_SKIPS - skipped.length));
+      // GitHub #50: said here in full, not as a skip reason: 1.0.26 refuses a manifest with a reason it does not know.
+      for (const name of recovered ?? []) omission(`messages.db/${name}`, RECOVERED_ROWS_NOTICE);
       if (skippedCount) { manifest.skipped = skipped; manifest.skippedCount = skippedCount; }
       if (manifest.database.status === "copied") add("messages.db", manifest.database.bytes, manifest.database.sha256, "messages.db");
       else manifest.missing.push("messages.db");

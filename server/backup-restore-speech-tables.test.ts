@@ -325,7 +325,8 @@ describe("a tampered speech object is refused", () => {
 });
 
 // SH01 (MAIN-RULING :21189 term 5, reason = that line): the OWNER'S OWN backup of a speech index under its own name on its own table takes
-// this build's text (the copy holds it, the live file keeps its own); every other tampered speech object stays refused by name. Each row's
+// this build's text (the copy holds it, the live file keeps its own); a trigger or table Murage did not make leaves the copy, named (GitHub
+// #50); a speech table with another definition stays refused by name. Each row's
 // twin feeds the same shape to the real restore of a real archive, which refuses it (no replacement step on restore).
 const SPEECH_OWN_BACKUP = new Set(["the automatic claim index made total (its WHERE dropped)", "an index re-targeted to another column"]);
 // the object each tampered shape is refused by (the restore names it)
@@ -338,6 +339,7 @@ const TAMPERED_NAME: Record<string, string> = {
   "a speech table with an extra column": "speech_accounts",
   "an unknown speech_ table": "speech_extra",
 };
+const SPEECH_LEFT_OUT = new Set(["a trigger on a speech table", "a trigger on messages named like a speech object", "an unknown speech_ table"]);
 describe("the owner's own backup of a tampered speech object", () => {
   it("restore twin control: a re-written archive of an untouched speech folder is prepared", async () => {
     const f = backupFixture();
@@ -357,7 +359,14 @@ describe("the owner's own backup of a tampered speech object", () => {
       f.db.exec(sql);
       const older = name ? indexSql(f.db) : "";
       const target = join(f.parent, "snapshot.db");
-      const outcome = await snapshotInstallationDatabase(f.data, target).then(done => done.status, (error: { code?: string }) => error.code);
+      const made = await snapshotInstallationDatabase(f.data, target).then(done => done, (error: { code?: string }) => ({ status: error.code }));
+      const outcome = made.status;
+      if (SPEECH_LEFT_OUT.has(label)) {
+        expect(made).toMatchObject({ status: "copied", foreign: [expect.stringMatching(new RegExp(` ${TAMPERED_NAME[label]}$`))] });
+        const copy = new DatabaseSync(target);
+        try { expect(() => inspectInstallationDatabase(copy)).not.toThrow(); expect(counts(copy)).toEqual(ONE_EACH); } finally { copy.close(); }
+        return;
+      }
       if (!SPEECH_OWN_BACKUP.has(label)) { expect(outcome).toBe("DATABASE_SCHEMA_UNSUPPORTED"); return; }
       // THE behavioural assertion: on the base the own backup refuses this (DATABASE_SCHEMA_UNSUPPORTED)
       expect(outcome).toBe("copied");

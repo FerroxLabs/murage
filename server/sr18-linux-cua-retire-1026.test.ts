@@ -34,7 +34,7 @@ afterEach(() => {
   }
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
-const tempDir = () => { const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "murage-sr18-")); dirs.push(dir); return dir; };
+const tempDir = () => { const dir = fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : fs.realpathSync("/tmp"), "murage-sr18-")); dirs.push(dir); return dir; };
 
 type Log = Array<{ type: string; withdrawn?: string; retired?: string; cause?: string; generation?: string }>;
 

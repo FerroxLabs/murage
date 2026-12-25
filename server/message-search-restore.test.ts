@@ -132,8 +132,6 @@ it.each([
   ["a different tokenizer", "DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(t, tokenize='porter', content='', contentless_delete=1, detail=none)"],
   ["an extra column", "DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(t, u, tokenize='trigram', content='', contentless_delete=1, detail=none)"],
   ["stored content", "DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(t, tokenize='trigram')"],
-  ["an extra shadow-looking table", "CREATE TABLE messages_fts_extra(x)"],
-  ["a trigger on the index", "CREATE TRIGGER hostile AFTER INSERT ON messages BEGIN DELETE FROM thread_state; END"],
 ])("still refuses an archive whose search index has %s", async (_name, sql) => {
   populate();
   await waitSearchFixture();
@@ -142,4 +140,17 @@ it.each([
   const target = join(stage(), "snapshot.db");
   await expect(snapshotInstallationDatabase(DATA_DIR, target)).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
   expect(existsSync(target)).toBe(false);
+});
+
+// GitHub #50: beside a sound index these are objects Murage did not make: they leave the private copy, named, and the search still answers.
+it.each([
+  ["an extra shadow-looking table", "CREATE TABLE messages_fts_extra(x)", "table messages_fts_extra"],
+  ["a trigger on the index", "CREATE TRIGGER hostile AFTER INSERT ON messages BEGIN DELETE FROM thread_state; END", "trigger hostile"],
+])("leaves %s out of the backup's copy", async (_name, sql, left) => {
+  populate();
+  await waitSearchFixture();
+  await legacyIndex();
+  database().exec(sql); closeMessageDb(); await stopWalMaintenance();
+  const target = join(stage(), "snapshot.db");
+  expect(await snapshotInstallationDatabase(DATA_DIR, target)).toMatchObject({ status: "copied", foreign: [left] });
 });

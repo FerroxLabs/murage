@@ -332,8 +332,11 @@ function sampleDarwinAvailable(): Promise<void> {
   });
 }
 
+/** On a Mac without a reading yet, nothing says memory is low: os.freemem() there would close engines without need. */
+const availableMemory = (): number => darwinAvailable ?? (process.platform === "darwin" ? osTotalmem() : osFreemem());
+
 const defaults = (): WarmPoolDeps => ({
-  now: () => Date.now(), totalmem: osTotalmem, freemem: () => darwinAvailable ?? osFreemem(), sampleFree: sampleDarwinAvailable, measure: psMeasure, env: process.env,
+  now: () => Date.now(), totalmem: osTotalmem, freemem: availableMemory, sampleFree: sampleDarwinAvailable, measure: psMeasure, env: process.env,
   log: (line) => console.info(line), timer: true,
   schedule: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); },
 });

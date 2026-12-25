@@ -310,77 +310,77 @@
  "tell-1280x800-empty": {
   "pill": {
    "x": 352,
-   "y": 187.5,
+   "y": 176.5,
    "w": 896,
-   "h": 118
+   "h": 52
   },
   "textarea": {
-   "x": 381,
-   "y": 206.5,
-   "w": 838,
-   "h": 30
+   "x": 360,
+   "y": 184.5,
+   "w": 800,
+   "h": 36
   },
   "buttons": [
    {
     "label": "Voice typing unavailable. Tap to find out why",
-    "x": 1129,
-    "y": 248.5,
-    "w": 32,
-    "h": 32,
-    "cy": 264.5
+    "x": 1164,
+    "y": 184.5,
+    "w": 36,
+    "h": 36,
+    "cy": 202.5
    },
    {
     "label": "",
-    "x": 1165,
-    "y": 242.5,
-    "w": 54,
-    "h": 44,
-    "cy": 264.5
+    "x": 1204,
+    "y": 184.5,
+    "w": 36,
+    "h": 36,
+    "cy": 202.5
    }
   ],
   "lineHeight": 24,
-  "padTop": 4,
-  "padBottom": 2,
-  "firstLineCy": 222.5,
-  "lastLineCy": 222.5,
+  "padTop": 6,
+  "padBottom": 6,
+  "firstLineCy": 202.5,
+  "lastLineCy": 202.5,
   "scrolls": false
  },
  "tell-1280x800-typed": {
   "pill": {
    "x": 352,
-   "y": 187.5,
+   "y": 176.5,
    "w": 896,
-   "h": 118
+   "h": 52
   },
   "textarea": {
-   "x": 381,
-   "y": 206.5,
-   "w": 838,
-   "h": 30
+   "x": 360,
+   "y": 184.5,
+   "w": 800,
+   "h": 36
   },
   "buttons": [
    {
     "label": "Voice typing unavailable. Tap to find out why",
-    "x": 1129,
-    "y": 248.5,
-    "w": 32,
-    "h": 32,
-    "cy": 264.5
+    "x": 1164,
+    "y": 184.5,
+    "w": 36,
+    "h": 36,
+    "cy": 202.5
    },
    {
     "label": "",
-    "x": 1165,
-    "y": 242.5,
-    "w": 54,
-    "h": 44,
-    "cy": 264.5
+    "x": 1204,
+    "y": 184.5,
+    "w": 36,
+    "h": 36,
+    "cy": 202.5
    }
   ],
   "lineHeight": 24,
-  "padTop": 4,
-  "padBottom": 2,
-  "firstLineCy": 222.5,
-  "lastLineCy": 222.5,
+  "padTop": 6,
+  "padBottom": 6,
+  "firstLineCy": 202.5,
+  "lastLineCy": 202.5,
   "scrolls": false
  }
 }

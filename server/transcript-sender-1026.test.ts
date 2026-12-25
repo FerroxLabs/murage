@@ -260,8 +260,9 @@ describe("TS-RUNTIME sender on live and resumed reply text", () => {
       for (const kind of mode === "goal" ? ["item.completed"] : ["content.delta", "item.completed"]) {
         it(`${phase} ${mode} ${sender} ${kind}`, () => {
           // q1026-ownerverb F1 R5 (re-pinned): the sender rule is which readers get the reply's frames at all (unchanged); the reply's
-          // words ride a live frame only to the owner's own surfaces (desktop, paired phone); the browser door and every resumed stream
-          // get the same frames wordless and take the words from the reply row
+          // words ride a live frame only to the owner's own surfaces (desktop, paired phone); the browser door, a demo pairing (never the
+          // owner, companion/src/routes.ts ownerProofToken) and every resumed stream get the same frames wordless and take the words from
+          // the reply row
           const seen = Object.fromEntries(readers.map(reader => {
             const texts = frames.get(`${reply}:${phase}:${reader}`)!.flatMap(f => {
               if (f.kind !== "runtime" || f.event.type !== kind) return [];
@@ -272,7 +273,7 @@ describe("TS-RUNTIME sender on live and resumed reply text", () => {
             return [reader, { framed: texts.length > 0, words: texts.join("") }];
           }));
           const gets = { desktop: true, phone: sender !== "unsigned", browser: sender !== "unsigned", demo: sender === "unsigned" };
-          const worded = (reader: Reader) => phase === "live" && reader !== "browser" && gets[reader] ? reply : "";
+          const worded = (reader: Reader) => phase === "live" && reader !== "browser" && reader !== "demo" && gets[reader] ? reply : "";
           expect(seen).toEqual(Object.fromEntries(readers.map(reader => [reader, { framed: gets[reader], words: worded(reader) }])));
         });
       }

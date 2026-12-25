@@ -22,6 +22,6 @@ export class InstallationSnapshotError extends Error {
 
 
 /** An SQLite object name or type as written in sqlite_schema, or a fixed placeholder when it is not a plain identifier. */
-function schemaWord(value: unknown): string {
+export function schemaWord(value: unknown): string {
   return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_$]{0,127}$/.test(value) ? value : "(unnamed)";
 }
