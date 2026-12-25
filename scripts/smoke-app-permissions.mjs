@@ -132,6 +132,7 @@ async function run() {
     const secret = "isolated-smoke-secret";
     const gate = createOwnedMainIpc({ ipcMain, isTrusted: (event) => isOwnedMainSender(event, { window: bridged, origin }) });
     gate.on("desktop:surface-secret", (event) => { event.returnValue = secret; }, { refusedReturnValue: "" });
+    gate.on("desktop:server-launch", (event) => { event.returnValue = ""; }, { refusedReturnValue: "" });
     gate.handle("desktop:capabilities", () => ({ fixture: true }));
     const bridgePreferences = { ...webPreferences, preload: PRELOAD, additionalArguments: rendererOriginArguments(origin) };
     const openedExternally = [];

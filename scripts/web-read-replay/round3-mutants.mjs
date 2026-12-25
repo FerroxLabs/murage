@@ -29,7 +29,7 @@ function run(id, file, changed, command, expected) {
   }
 }
 const tests = (file, pattern) => ['node_modules/.bin/vitest', 'run', file, '-t', pattern];
-const serviceTests = 'server/browser-read-route-inventory.test.ts';
+const serviceTests = 'server/browser-read-route-inventory-extension.test.ts';
 const replayTests = 'scripts/web-read-replay/replay.test.mjs';
 const baselineDir = '.webread-evidence/r3/baseline';
 const baselineService = readFileSync(join(baselineDir, 'browser-extension-service.ts'), 'utf8');

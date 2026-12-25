@@ -44,6 +44,7 @@ describe("Codex turn-start failure after early updates", () => {
     expect(events.filter((event) => event.type === "runtime.error").map((event) => event.message)).toEqual([
       expect.stringMatching(new RegExp(`turn could not start.* ${CODEX_TOOL_MAY_HAVE_RUN.replace(/\./g, "\\.")}$`)),
     ]);
+    expect(events.find((event) => event.type === "runtime.error"), "a room goal reads this and does not run the turn again").toMatchObject({ stepsMayHaveRun: true });
     expect(events.some((event) => event.type === "turn.retrying")).toBe(false);
     expect(events.filter((event) => (event.type === "item.started" || event.type === "item.completed") && event.itemType === "tool")).toHaveLength(0);
   });
@@ -54,6 +55,7 @@ describe("Codex turn-start failure after early updates", () => {
     const errors = events.filter((event) => event.type === "runtime.error").map((event) => String(event.message));
     expect(errors).toHaveLength(1);
     expect(errors[0]).not.toContain(CODEX_TOOL_MAY_HAVE_RUN);
+    expect(events.some((event) => event.type === "runtime.error" && event.stepsMayHaveRun !== undefined)).toBe(false);
     expect(events.some((event) => event.type === "turn.retrying")).toBe(false);
   });
 });

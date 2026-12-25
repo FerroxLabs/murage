@@ -13,12 +13,14 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "../database.ts";
 import { DATA_DIR } from "../config.ts";
+import { PROJECT_PRUNE_COPY_NAME, PROJECT_PRUNE_PARTIAL_NAME } from "../data-dir-inventory.ts";
 import { memcoreOn, openMemcore, memcoreEpochsReload, memcoreFile } from "../memcore/door.ts";
 import type { MemoryIndex } from "../memcore/index.ts";
 import { chatWindowsRepurged } from "../memcore/chat-windows.ts";
 import { BUMP_EPOCH_SQL, WORKSPACE_BOT } from "../memcore/note-store.ts";
 import { executionStore } from "../execution-audience.ts";
 import { forgetNotebookLines } from "../workspace.ts";
+import { foldLogWithin } from "../sqlite-checkpoint.ts";
 import { assertWalWriteAdmission, scrubWalAfterDelete, walReaderHolders } from "../wal-maintenance.ts";
 import { clearFreedPages, forgetVacuumOwed, forgetVacuumSettled, handBackFreePages } from "./root-set-compaction.ts";
 import { holdWritersForIndexBuild, isDatabaseBusy, OWNER_SEND_QUEUE_MS } from "../db-busy.ts";
@@ -27,13 +29,14 @@ import { deleteKept, deleteOwed, ensureForgetTables, FORGET_OWED, forgetRows, ha
 import { forgetWordsInput } from "./forget-words.ts";
 import { copyLineKeysHolding, forgetCopyLinesHolding } from "./restore.ts";
 import { forgottenLineKey, forgottenLineKeys, phraseLineKey } from "./line-keys.ts";
+import { KEPT_LINE_KEY, KEPT_OWNER_LINE, KEPT_PHRASE, KEPT_WORD, keptMatcher, keptRule, ownerLineDigest, type KeptMatch } from "./kept-passes.ts";
 import { WORKSPACE_PLACE } from "../memcore/places.ts";
 import { connectionHoldCode } from "./integrity-flags.ts";
 import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { cleanSetAside, setAsideRowInReach } from "./set-aside.ts";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { copyPlaceAbsent, projectUpdateCopyPlaces, removeProjectUpdateCopy } from "../project-update-copy.ts";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { indexQuarantineNames } from "./index-quarantine.ts";
 
 /** Reach: the tool's (one bot, the chat it was asked in) or the owner's Settings forget (every bot). */
@@ -130,9 +133,11 @@ function rescueReport(): Rescue | undefined {
   const rescueCopies: SafetyCopy[] = [];
   let unreadable = false;
   const parent = dirname(DATA_DIR), prefix = basename(DATA_DIR) + "-rescue-";
+  // Windows folder names have no letter case and DATA_DIR is held in lower case there, so a copy is matched in any case.
+  const named = (name: string) => (process.platform === "win32" ? name.toLowerCase().startsWith(prefix.toLowerCase()) : name.startsWith(prefix));
   try {
     for (const entry of readdirSync(parent, { withFileTypes: true })) {
-      if (!entry.name.startsWith(prefix) || !entry.isDirectory()) continue;
+      if (!named(entry.name) || !entry.isDirectory()) continue;
       const place = join(parent, entry.name);
       const date = /^\d{4}-\d{2}-\d{2}/.exec(entry.name.slice(prefix.length))?.[0] ?? lstatSync(place).mtime.toISOString().slice(0, 10);
       rescueCopies.push({ place, date });
@@ -140,7 +145,8 @@ function rescueReport(): Rescue | undefined {
   } catch { unreadable = true; }
   try {
     for (const entry of readdirSync(DATA_DIR, { withFileTypes: true })) {
-      if (entry.isFile() && (entry.name.startsWith("memcore.db.corrupt-") || /^messages\.pre-memory-v[234]\.db(?:-wal|-shm|-journal)?$/.test(entry.name)))
+      if (entry.isFile() && (entry.name.startsWith("memcore.db.corrupt-") || /^messages\.pre-memory-v[234]\.db(?:-wal|-shm|-journal)?$/.test(entry.name)
+        || PROJECT_PRUNE_COPY_NAME.test(entry.name) || PROJECT_PRUNE_PARTIAL_NAME.test(entry.name)))
         rescueCopies.push({ place: join(DATA_DIR, entry.name) });
     }
     for (const name of indexQuarantineNames(join(DATA_DIR, "memory-index.db"))) rescueCopies.push({ place: join(DATA_DIR, name) });
@@ -383,15 +389,6 @@ function decodedHolds(value: unknown, words: readonly string[]): boolean {
  *  never the words), committed BEFORE its Forget deletes anything (T1); the owner editor's added lines are owner rows; every row carries an
  *  order (SEQ). THE RULE, at turn end (T3), start and Try again (T4): pass P takes line L of file F iff P's rows match L and no owner row
  *  (F, L) is newer than P. */
-export type KeptMatch = { digest: string; units: number; kind: number };
-const KEPT_WORD = 0, KEPT_PHRASE = 1, KEPT_LINE_KEY = 2, KEPT_OWNER_LINE = 3;
-// keyed by the file's path inside the data folder, never the absolute path: a folder restored at another path keeps its owner rows (Astra :35745)
-const ownerLineDigest = (file: string, line: string) => `${digestOf(relative(DATA_DIR, file).split(sep).join("/"))}:${digestOf(line)}`;
-function keptMatcher(rows: readonly KeptMatch[]): (line: string) => boolean {
-  const words = rows.filter(row => row.kind === KEPT_WORD), phrases = rows.filter(row => row.kind === KEPT_PHRASE), keys = new Set(rows.filter(row => row.kind === KEPT_LINE_KEY).map(row => row.digest));
-  return line => (words.length > 0 && holdsDigest(words, line)) || (keys.size > 0 && keys.has(forgottenLineKey(line) ?? ""))
-    || phrases.some(row => { for (let at = 0; at + row.units <= line.length; at++) if (digestOf(line.slice(at, at + row.units)) === row.digest) return true; return false; });
-}
 const turnRunning = (live: readonly string[]) => Object.assign(new Error(`MEMORY_FORGET_TURN_RUNNING: a turn could not be stopped${live.length ? ` in chat ${live[0]}` : ""}, so nothing was forgotten. Stop it there, then ask again.`), { status: 409, chats: live });
 /** One pass per kept generation of each bot, its id made before any row is written. */
 type KeptPlan = { bot: string; generation: string; threadId: string; id: string };
@@ -442,9 +439,7 @@ export function runKeptPasses(botId: string, ids: readonly string[] | null, reti
   try { mine = keptRows(database()).filter(row => row.bot === botId); } catch (error) { console.error(`[forget] the kept turn passes of bot ${botId} could not be read`, error); return false; }
   const run = mine.filter(row => row.kind !== KEPT_OWNER_LINE && (ids === null || ids.includes(row.pass)));
   const gone = [...new Set(run.map(row => row.pass))];
-  const passes = gone.map(pass => { const rows = run.filter(row => row.pass === pass); return { seq: Math.max(...rows.map(row => row.seq)), holds: keptMatcher(rows) }; });
-  const owner = new Map(mine.filter(row => row.kind === KEPT_OWNER_LINE).map(row => [row.digest, row.seq] as const));
-  if (passes.length && !forgetKeptTurnLines(botId, (line, file) => passes.some(pass => pass.holds(line) && !((owner.get(ownerLineDigest(file, line)) ?? 0) > pass.seq)))) return false;
+  if (gone.length && !forgetKeptTurnLines(botId, keptRule(DATA_DIR, mine, run))) return false;
   // W17: a sweep of a generation whose close is unconfirmed keeps its rows (`retire` false): that engine may still write
   if (!retire) return true;
   try {
@@ -491,7 +486,7 @@ export function ownerNotebookSave(botId: string, file: string, before: string | 
       added = [...new Set(text.split("\n"))].filter(line => !had.has(line) && passes.some(holds => holds(line)));
       if (!added.length) return;
       const seq = nextKeptSeq(db);
-      for (const line of added) putKept(db, { bot: botId, pass: "", digest: ownerLineDigest(file, line), units: 0, kind: KEPT_OWNER_LINE, seq }, true);
+      for (const line of added) putKept(db, { bot: botId, pass: "", digest: ownerLineDigest(DATA_DIR, file, line), units: 0, kind: KEPT_OWNER_LINE, seq }, true);
     });
   } catch (error) {
     console.error(`[forget] the owner lines of bot ${botId} could not be kept; the save is refused`, error);
@@ -500,7 +495,7 @@ export function ownerNotebookSave(botId: string, file: string, before: string | 
   return saved => {
     const now = new Set(text.split("\n")), gone = saved ? [...new Set((before ?? "").split("\n"))].filter(line => !now.has(line)) : added;
     if (!gone.length) return;
-    try { transaction(db => { for (const line of gone) deleteKept(db, { bot: botId, kind: KEPT_OWNER_LINE, digest: ownerLineDigest(file, line) }); }); }
+    try { transaction(db => { for (const line of gone) deleteKept(db, { bot: botId, kind: KEPT_OWNER_LINE, digest: ownerLineDigest(DATA_DIR, file, line) }); }); }
     catch (error) { console.error(`[forget] the owner lines of bot ${botId} could not be settled after a save`, error); }
   };
 }
@@ -772,9 +767,9 @@ export function finishOwedForgets(): void {
   let windows = true;
   if (core) try { openMemcore(DATA_DIR); windows = chatWindowsRepurged(undefined, true); } catch { windows = false; }
   // the log of each file (the start's own TRUNCATE, as the migrating start runs it, database.ts): busy leaves the log row, which holds nobody
-  const truncate = (target: DatabaseSync) => { target.exec("PRAGMA busy_timeout=1000"); return Number((target.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy?: number } | undefined)?.busy ?? 1) === 0; };
+  // one second for each file is all this pass may ever wait (sqlite-checkpoint.ts foldLogWithin)
   let log = false, step = "pages";
-  try { log = handBackFreePages(db) && (step = "messages log", truncate(db)) && (step = "core log", !core || truncate(openMemcore(DATA_DIR).database)); } catch { log = false; }
+  try { log = handBackFreePages(db) && (step = "messages log", foldLogWithin(db, 1000)) && (step = "core log", !core || foldLogWithin(openMemcore(DATA_DIR).database, 1000)); } catch { log = false; }
   if (!log) console.info(`[forget] the owed log pass stopped at the ${step} (transaction open ${db.isTransaction}, readers ${walReaderHolders().join(",") || "none"}); its row stays`);
   settle(groups, windows, log, keep || aside, true);
   vacuumOwed = !log && !keep && !aside;

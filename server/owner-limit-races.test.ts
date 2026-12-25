@@ -154,7 +154,7 @@ it.each([false,true])('a consumed backup cannot automatically replay after a lat
   expect(initializer).toBeDefined();
   for(const consumed of [false,true]) {
     const boundary=new TurnSubmissionBoundary();
-    if(hasGate)boundary.setPersistenceGate({invocation(){},write(){}});
+    if(hasGate)boundary.setPersistenceGate({invocation(){},write(){},process(){}});
     const context=vm.createContext({submissionBoundary:boundary,directReader:{audience:null},turnLineage:{},dispatchClaimId:'successor',
       limitActiveDispatches:new Map(consumed?[['successor',{application:{sourceKey:'thread:source'}}]]:[]),instance:{adapter:{capabilities:{fencedWrites:true}}},memcoreNoteCheck:undefined,
       attemptBatch:undefined,opts:undefined}); // a direct dispatch with no queued batch or busy retry
