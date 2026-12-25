@@ -37,7 +37,7 @@ export function redactBotAuthored<T extends Omit<Message, "id" | "at"> & { at?: 
   };
   take(out as Record<string, unknown>, ["text", "removedText"]);
   const displayFields = {
-    tool: ["name", "summary", "spoken", "errorDetails", "doneWhen"],
+    tool: ["name", "summary", "spoken", "errorDetails", "doneWhen", "notRunFile"],
     card: ["title", "subtitle", "summary", "held", "wants", "pushBody"],
     routineRun: ["routineName", "summary", "error", "nextStep"],
     goalRun: ["goal", "coordinatorName", "detail"],

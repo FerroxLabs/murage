@@ -1,0 +1,52 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-7db7692470f6']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: A3 twenty times (${{ matrix.os }}, ${{ matrix.which }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, which: push4 }
+          - { os: windows-latest, which: shipped }
+          - { os: ubuntu-24.04, which: push4 }
+          - { os: ubuntu-24.04, which: shipped }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.which == 'shipped' && '55fa93d213f3fd93f71f1581d7cc8a00401ba8a9' || github.sha }}
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The whole file twenty times
+        shell: bash
+        run: |
+          perl -0pi -e 's/(expect\(turnOutsideRead\("j-allow"\)\)\.not\.toBeNull\(\);\n)/$1      console.log("ROW " + (entry(a) ? "ok" : "MISSING " + JSON.stringify({ a, list: downloadRegistry().list(), log: readFileSync(scriptLog, "utf8"), ev: recorder!.events.map((e) => e.type) })));\n/' server/drivers/acp/acp-outside-judge.test.ts
+          echo "patched $(grep -c 'ROW ' server/drivers/acp/acp-outside-judge.test.ts)"
+          P=""; if [ "$RUNNER_OS" = Linux ]; then for i in 1 2 3 4 5 6 7 8; do ( while :; do :; done ) & P="$P $!"; done; fi
+          for i in $(seq 1 20); do node node_modules/vitest/vitest.mjs run --reporter=verbose server/drivers/acp/acp-outside-judge.test.ts > "$RUNNER_TEMP/r.log" 2>&1 || true
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/r.log" > "$RUNNER_TEMP/c.log"
+            echo "R$i ${{ matrix.which }} $(grep -c '^ROW ok' "$RUNNER_TEMP/c.log") ok $(grep -c '^ROW MISSING' "$RUNNER_TEMP/c.log") missing |$(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"
+            grep '^ROW MISSING' "$RUNNER_TEMP/c.log" | cut -c1-3000 || true; grep -E '^ FAIL' "$RUNNER_TEMP/c.log" | sort -u | cut -c1-260 || true
+          done
+          tail -n 12 "$RUNNER_TEMP/c.log"; for p in $P; do kill "$p"; done

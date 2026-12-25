@@ -38,6 +38,16 @@ it("refuses a symlink anywhere in the site, even one that points inside it", () 
   expect(error.message).toContain("alias.txt");
 });
 
+it("No limits publishes a link that stays in the site however its path is spelled, and still refuses one that leaves", () => {
+  writeFileSync(join(base, "site", "index.html"), "x"); writeFileSync(join(base, "site", "real.txt"), "REAL"); writeFileSync(join(base, "site2.txt"), "OUTSIDE");
+  // Windows paths ignore letter case, so a link may spell the same folder differently.
+  const spelled = join(base, "site", "real.txt");
+  symlinkSync(process.platform === "win32" ? spelled.toUpperCase() : spelled, join(base, "site", "alias.txt"));
+  expect(listSite(join(base, "site"), undefined, true).files.find(file => file.rel === "alias.txt")?.data.toString()).toBe("REAL");
+  symlinkSync(join(base, "site2.txt"), join(base, "site", "leak.txt"));
+  expect(failure(() => listSite(join(base, "site"), undefined, true)).code).toBe("symlink");
+});
+
 it("refuses a symlink that points outside the folder", () => {
   put("index.html", "ok"); writeFileSync(join(base, "outside.txt"), "private");
   symlinkSync(join(base, "outside.txt"), join(base, "site", "leak.txt"));

@@ -86,6 +86,15 @@ export function ownerDeletedThread(db: DatabaseSync, threadId: string): boolean 
   return db.prepare("SELECT 1 AS x FROM owner_deleted_threads WHERE thread_id=?").get(threadId) !== undefined;
 }
 
+/** Which of these conversations the owner deleted for certain: the record and the removal of every row are one commit (message-db.ts
+ * deleteThread), so a conversation with the record and no row is gone, whatever bots.json or groups.json still lists. One that holds a row
+ * was used again, or its deletion was never finished: it is not named. */
+export function deletedForCertain(db: DatabaseSync, threadIds: readonly string[]): string[] {
+  if (!threadIds.length || !db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='owner_deleted_threads'").get()) return [];
+  return db.prepare(`SELECT d.thread_id AS id FROM json_each(?) j JOIN owner_deleted_threads d ON d.thread_id=j.value
+    WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.thread_id=d.thread_id)`).all(JSON.stringify(threadIds)).map((row) => String(row.id));
+}
+
 /** Takes back a record whose deletion did not commit (the registry write failed, so the conversation still exists). */
 export function withdrawOwnerDeletion(db: DatabaseSync, threadId: string): void {
   if (!db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name='owner_deleted_threads'").get()) return;
