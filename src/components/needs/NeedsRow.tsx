@@ -14,10 +14,18 @@
 // holds where it matters: the line says WHAT is being answered (the action and
 // its target), and anything that is not one plain press (an email, a scope to
 // pick, typed input, several options) gets no actions, only Open.
-import { useRef, type ReactNode, type Ref, type TouchEvent } from "react";
+//
+// ONE LOOK (1.0.27, N1): the row is the shared list row (ui/look.css), with a small arrow button at its right end that
+// carries the name Show details, and the whole row takes a mouse press or a tap. Kit exceptions, both on purpose: the
+// line never gets the kit's cut (R1-04: nobody answers words they could not see), and the <li> is this file's own,
+// because the door's key model, hold and swipe live on it.
+import { useCallback, useRef, type MouseEvent, type ReactNode, type Ref, type TouchEvent } from "react";
+import { ChevronDown, ChevronUp } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { useNarrowViewport } from "@/lib/media-query";
 import { PhoneSheet } from "@/components/phone/PhoneSheet";
+import { Badge } from "@/components/ui/Badge";
+import { Button, IconButton } from "@/components/ui/Button";
 
 export interface NeedsRowProps {
   id: string;
@@ -50,8 +58,6 @@ export function isSwipeLeft(dx: number, dy: number): boolean {
   return dx <= -SWIPE_MIN && Math.abs(dy) * 2 < Math.abs(dx);
 }
 
-const openButton = "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border border-hairline/50 bg-control px-3 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
-
 export function NeedsRow({ id, line, meta, avatar, open, cameBack, onToggle, children, headRef, actions, details = false, onNotNow, onNext }: NeedsRowProps) {
   const bodyId = `needs-row-body-${id}`;
   const phone = useNarrowViewport();
@@ -66,29 +72,55 @@ export function NeedsRow({ id, line, meta, avatar, open, cameBack, onToggle, chi
       if (from && p && isSwipeLeft(p.clientX - from.x, p.clientY - from.y)) onNotNow();
     },
   } : {};
-  const next = onNext && <button type="button" data-needs-next={id} onClick={onNext} className={`${openButton} w-full`}>{t("ux.l7.needs.next")}</button>;
+  const next = onNext && <Button data-needs-next={id} onClick={onNext} className="min-h-11 w-full">{t("ux.l7.needs.next")}</Button>;
+  // IconButton's tooltip keeps the button's own ref, so the door finds the button through its slot.
+  const headSlot = useCallback((slot: HTMLSpanElement | null) => {
+    const button = slot?.querySelector("button") ?? null;
+    if (typeof headRef === "function") headRef(button); else if (headRef) headRef.current = button;
+  }, [headRef]);
+  // The row takes the press too. Its buttons keep their own, and marking the words to copy them opens nothing.
+  const pressRow = (event: MouseEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest("button, a, input, [data-needs-actions]") || window.getSelection()?.toString()) return;
+    onToggle();
+  };
+  const toggleName = details ? (open ? t("ux.l2b.door.hideDetails") : t("ux.l2b.door.details")) : open ? t("ux.l2b.door.close") : t("ux.l2b.door.open");
   // One element names the entry at a time: the row, or on a phone the open sheet (portalled to the end of the body, it carries
   // data-needs-row so the door's key model finds its row). Two elements with the same marker made the entry ambiguous.
   return (
-    <li data-needs-row={sheet ? undefined : id} data-open={open ? "true" : "false"} data-swipe={swipes ? "not-now" : undefined} {...touch} className={`rounded-xl border bg-inset ${open ? "border-accent/40" : "border-hairline/50"}`}>
-      <div className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
-        {avatar && <span aria-hidden className="shrink-0">{avatar}</span>}
-        <div className="min-w-0 flex-1 basis-48">
+    <li data-needs-row={sheet ? undefined : id} data-open={open ? "true" : "false"} data-swipe={swipes ? "not-now" : undefined} data-lead={avatar ? "" : undefined} {...touch} className="lk-item">
+      <div className="lk-row cursor-pointer" data-press="" data-acts="answer" onClick={pressRow}>
+        {avatar && <span aria-hidden className="lk-row-lead">{avatar}</span>}
+        <div className="lk-row-main">
           {/* APPROVALS-SIMPLE-1018 (needs-inline Astra r2 High): the line WRAPS. A CSS cut hid the end of a short line
               beside Approve, so nobody answers words they could not see. */}
-          <p id={`needs-row-line-${id}`} className="break-words text-[14px] font-medium leading-snug text-ink">{line}</p>
-          <p className="break-words text-[12px] text-ink-secondary">
+          <p id={`needs-row-line-${id}`} dir="auto" className="break-words text-ink [font:var(--lk-t-strong)]">{line}</p>
+          <p dir="auto" className="lk-meta break-words">
             {meta}
-            {cameBack && <span className="ml-2 rounded-md bg-control px-1.5 py-0.5 text-[11px] text-ink">{t("ux.l2b.door.cameBack")}</span>}
+            {cameBack && <span className="ms-2 inline-flex align-middle"><Badge>{t("ux.l2b.door.cameBack")}</Badge></span>}
           </p>
         </div>
-        {!open && actions}
-        <button ref={headRef} type="button" data-needs-open={id} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={onToggle} className={openButton}>
-          {details ? (open ? t("ux.l2b.door.hideDetails") : t("ux.l2b.door.details")) : open ? t("ux.l2b.door.close") : t("ux.l2b.door.open")}
-        </button>
+        <div className="lk-row-acts" data-needs-actions="">
+          <div className="lk-answers">{!open && actions}</div>
+          <span ref={headSlot} className="ms-auto flex">
+            <IconButton icon={open ? ChevronUp : ChevronDown} name={toggleName} data-needs-open={id} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={onToggle} />
+          </span>
+        </div>
       </div>
-      {inline && <div id={bodyId} className="border-t border-hairline/40 px-4 pb-4">{children}</div>}
+      {inline && <div id={bodyId} className="lk-row-under pb-4">{children}</div>}
       {sheet && <PhoneSheet title={line} onClose={onToggle} bodyData={{ "data-needs-row": id }} bodyId={bodyId} namedByBodyHeading footer={next || undefined}>{children}</PhoneSheet>}
+    </li>
+  );
+}
+
+/** A row that was answered or left the list while the pointer was over it: grey words in the slot it had, no buttons.
+ *  Today draws its own (ResolvedNeedsRow): it is on the first screen, and the shared look's stylesheet is not. */
+export function GoneNeedsRow({ id, line, status, height }: { id: string; line: string; status: string; height?: number }) {
+  return (
+    <li data-needs-resolved={id} style={height === undefined ? undefined : { minHeight: height }} className="lk-item overflow-hidden">
+      <div className="lk-row">
+        <p dir="auto" className="lk-row-main break-words text-ink-secondary [font:var(--lk-t-body)]">{line}</p>
+        <Badge>{status}</Badge>
+      </div>
     </li>
   );
 }

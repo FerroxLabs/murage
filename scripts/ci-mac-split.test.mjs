@@ -3,7 +3,7 @@
 //
 // MAIN-RULING r202 (Sean: "Full Mac run on final only"). Per-change CI runs on macOS only the Mac-specific GATE files
 // (ci/mac-tests.txt, chosen by rule), in shards that fit the 45-minute cap; ubuntu and Windows keep the full gate. The
-// full Mac Vitest gate runs in the manual mac-full workflow, 55 duration-balanced shards from ci/mac-full-plan.tsv. These tests
+// full Mac Vitest gate runs in the manual mac-full workflow, 73 duration-balanced shards from ci/mac-full-plan.tsv. These tests
 // read the workflows themselves and select files exactly as their steps do, so no Mac gate file can drop out of both.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -18,7 +18,7 @@ import { removeTempDirSync } from '../server/testing/cleanup.ts';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SKIPS = ['server/installation-windows-backup-roundtrip.test.ts', 'server/cloud-home/placeholder-launcher-root.test.ts'];
 const CAP_S = 45 * 60;
-const MAC_SETUP_S = 390; // hosted macOS job start to Vitest RUN (job 158167012347)
+const MAC_SETUP_S = 540; // hosted macOS job start to Vitest RUN: 501 to 547 s in the full Mac run 51729674664
 const WALL_FACTOR = 1.10; // shard wall time over the sum of its per-file rows (same job)
 
 // The rule, written out here on its own so a change to the selector cannot also change what it is held to.
@@ -149,12 +149,12 @@ function manifestRows() {
 }
 
 function planRows() {
-  expect(existsSync(join(ROOT, 'ci/mac-full-plan.tsv')), 'the checked-in N=55 plan').toBe(true);
+  expect(existsSync(join(ROOT, 'ci/mac-full-plan.tsv')), 'the checked-in N=73 plan').toBe(true);
   return readFileSync(join(ROOT, 'ci/mac-full-plan.tsv'), 'utf8').split('\n').filter(line => line.trim() && !line.startsWith('#'))
     .map(line => { const [shard, file, seconds] = line.split('\t'); return { shard: Number(shard), file, seconds: Number(seconds) }; });
 }
 
-it('the manual mac-full workflow runs every Mac gate file once over the 55 planned shards (r202 b)', () => {
+it('the manual mac-full workflow runs every Mac gate file once over the 73 planned shards (r202 b)', () => {
   expect(existsSync(join(ROOT, '.github/workflows/mac-full.yml')), 'the mac-full workflow').toBe(true);
   const mac = workflow('mac-full.yml');
   expect(Object.keys(mac.on)).toEqual(['workflow_dispatch']);
@@ -163,9 +163,9 @@ it('the manual mac-full workflow runs every Mac gate file once over the 55 plann
   expect(job['runs-on']).toBe('macos-latest');
   expect(job.strategy['fail-fast']).toBe(false);
   const shards = job.strategy.matrix.vitest_shard.filter(shard => typeof shard === 'number');
-  expect(job.strategy.matrix.vitest_shard).toEqual([...Array.from({ length: 55 }, (_, i) => i + 1), 'own-config']);
+  expect(job.strategy.matrix.vitest_shard).toEqual([...Array.from({ length: 73 }, (_, i) => i + 1), 'own-config']);
   const step = job.steps.find(s => s.name === 'Run Vitest shard');
-  const selected = shards.map(shard => select(listOptions(step.run, { os: 'mac', SHARD: `${shard}/55` })).files);
+  const selected = shards.map(shard => select(listOptions(step.run, { os: 'mac', SHARD: `${shard}/73` })).files);
   expect(selected.every(files => files.length > 0)).toBe(true);
   expect(selected.flat().sort()).toEqual(macGate());
   expect(new Set(selected.flat()).size).toBe(selected.flat().length);
@@ -183,8 +183,8 @@ it('the manual mac-full workflow runs every Mac gate file once over the 55 plann
 it('every planned mac-full shard fits the 45-minute cap, files added since the plan included (r202 b)', () => {
   const estimate = new Map(planRows().map(row => [row.file, row.seconds]));
   const fallback = 1.1 * 1.29;
-  for (let shard = 1; shard <= 55; shard++) {
-    const { files } = select({ tier: 'gate', os: 'mac', plan: 'mac-full', shard: `${shard}/55`, skip: SKIPS });
+  for (let shard = 1; shard <= 73; shard++) {
+    const { files } = select({ tier: 'gate', os: 'mac', plan: 'mac-full', shard: `${shard}/73`, skip: SKIPS });
     const seconds = MAC_SETUP_S + WALL_FACTOR * files.reduce((sum, file) => sum + (estimate.get(file) ?? fallback), 0);
     expect(seconds, `mac-full shard ${shard}`).toBeLessThan(CAP_S);
   }
