@@ -285,6 +285,10 @@ export interface ConnectionToRestore {
 // It still merges every connection cause into ONE row. Rule 3 says one cause
 // one row, and a run error says "401 unauthorized" while naming no
 // connector, so one row is the most honest answer the evidence supports.
+export function routineConnectionEligible(key: string, routineLive?: (routineId: string) => boolean): boolean {
+  return !routineLive || !key.startsWith("routine:") || routineLive(key.slice("routine:".length));
+}
+
 export function connectionsToRestore(rollups: readonly RoutineRollup[]): ConnectionToRestore[] {
   const routines: string[] = [];
   const routineKeys: string[] = [];

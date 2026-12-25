@@ -16,6 +16,7 @@ import {
   packageInstallCommand,
   stagedInstallFile,
 } from "./package-install-command.mjs";
+import { startUpdatedApp } from "./spawn-own-fds.mjs";
 import { openBlankTerminal } from "./terminal-launch.mjs";
 import { createUpdaterCoordinator } from "./updater-coordinator.mjs";
 import { createUpdateDownloadVerifier } from "./update-build-version.mjs";
@@ -220,6 +221,7 @@ export function startUpdater({ beforeInstall = null, scheduleChecks = true, inst
   // This is prevention, not cancellation of an already-staged native update.
   autoUpdater.autoInstallOnAppQuit = false;
   autoUpdater.logger = updaterLogger();
+  if (process.platform === "linux") autoUpdater.spawnLog = startUpdatedApp;
   if (returnAuthority) autoUpdater.nativeUpdater?.on?.("before-quit-for-update",()=>{
     returnAuthority.nativeQuit=true;queueMicrotask(()=>{returnAuthority.nativeQuit=false;});
   });

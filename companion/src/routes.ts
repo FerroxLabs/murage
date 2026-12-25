@@ -222,6 +222,13 @@ export const OWNER_DECISION_ROUTES = [
   ...PHONE_OWNER_ROUTES,
 ] as const;
 
+/** A phone or browser paired with the demo code is never the owner. This is the one place that says so: every header below that vouches for the
+ * owner is built from the token this returns, and a demo pairing gets none. What it forwards carries the door's own header alone
+ * (doorForwardHeaders), so the harness treats it as any other person who writes in a conversation. */
+export function ownerProofToken<T extends string | undefined>(device: { demo?: boolean } | null | undefined, token: T): T | undefined {
+  return device?.demo === true ? undefined : token;
+}
+
 /** The private launch proof to add when forwarding this request, if any. It
  * is only ever the value this door was started with, never the client's. A
  * cloud-desktop join has already been refused without a usable credential;
@@ -235,8 +242,8 @@ const WARM_INTENT_ROUTES = [
 ] as const;
 
 export function launchProofHeaders(method: string, path: string, token: string | undefined): Record<string, string> {
-  if (isCloudDesktopJoin(method, path)) return { "x-murage-companion-token": token! };
   const usable = typeof token === "string" && /^[a-f0-9]{64}$/.test(token);
+  if (usable && isCloudDesktopJoin(method, path)) return { "x-murage-companion-token": token };
   if (usable && (isStreamTicket(method, path) || isCallSourceRoute(method, path))) return { "x-murage-companion-token": token };
   if (usable && [...OWNER_VOICE_ROUTES, ...OWNER_DECISION_ROUTES, ...WARM_INTENT_ROUTES].some((route) => route.method === method && route.path.test(path))) return { "x-murage-companion-token": token };
   return {};

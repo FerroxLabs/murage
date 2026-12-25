@@ -6,7 +6,7 @@
 //
 // Every destination is a fixed function of its source, so two sources never land on one path and there is no clash handling. The destination is
 // reserved in groups.json before anything is made on disk; nothing is written into it before made: true. Originals are never touched.
-import { constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { constants, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync, type BigIntStats } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { projectSettingsFor } from "./project-records.ts";
@@ -119,6 +119,11 @@ const folderId = (path: string) => {
   return undefined;
 };
 
+/** The owner's pin of a folder (store.ts folderId) is its exact 64-bit id; the ids this file saves come from plain numbers, which are rounded
+ * above 2^53 (NTFS ids pass it once a file record is reused often; network drives choose their own). Either spelling names this folder. */
+const isFolder = (stat: BigIntStats, id: string | undefined) =>
+  stat.isDirectory() && (id === `${stat.dev}:${stat.ino}` || id === `${Number(stat.dev)}:${Number(stat.ino)}`);
+
 /** A copy owed since a disconnected first pass has no drive identity of its own. It waits for the owner's pin of that same folder. */
 const pinnedId = (group: GroupRecord, pending: NonNullable<GroupRecord["oldFilesPending"]>) =>
   pending.rootId ?? (group.cwd === pending.root ? group.folderId : undefined);
@@ -128,7 +133,7 @@ export async function oldFilesAvailable(group: GroupRecord): Promise<boolean | u
   const record = group.oldFiles ?? group.oldFilesPending;
   if (!record?.root) return undefined;
   const id = group.oldFiles ? record.rootId : pinnedId(group, record);
-  const reading = lstat(record.root).then(stat => stat.isDirectory() && id === `${stat.dev}:${stat.ino}`, () => false);
+  const reading = lstat(record.root, { bigint: true }).then(stat => isFolder(stat, id), () => false);
   let timer: ReturnType<typeof setTimeout>;
   const deadline = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 250); });
   return Promise.race([reading, deadline]).finally(() => clearTimeout(timer));
@@ -233,7 +238,7 @@ async function copyProject(store: Store, groupId: string, dataDir: string, now: 
   let record = group.oldFiles;
   if (!record) {
     const root = pending.root, rootId = root && folderId(root);
-    if (!root || !rootId || (owed ? pinnedId(group, pending) : pending.rootId ?? rootId) !== rootId) return false;
+    if (!root || !rootId || !isFolder(lstatSync(root, { bigint: true }), owed ? pinnedId(group, pending) : pending.rootId ?? rootId)) return false;
     record = { root, rootId, name: freeName(root, OLD_FILES_NAME), made: false };
     store.patchGroupOldFiles(groupId, { oldFiles: record });
   }

@@ -22,7 +22,7 @@
 //       check refuses an owned gate file unless a blocking ci.yml step lists that config.
 //       --scope per-change (ci.yml, MAIN-RULING r202): on --os mac only the Mac-specific gate files of ci/mac-tests.txt;
 //       every other OS keeps its full list. --plan mac-full (mac-full.yml, the full Mac Vitest gate on the release candidate):
-//       --shard i/55 takes shard i of ci/mac-full-plan.tsv, the measured duration-balanced plan; a gate file the plan does
+//       --shard i/73 takes shard i of ci/mac-full-plan.tsv, the measured duration-balanced plan; a gate file the plan does
 //       not know yet is dealt to a shard by the hash order, so no file is left out. --plan windows (ci.yml) does the same with
 //       ci/windows-plan.tsv, measured on GitHub-hosted windows-latest, and --plan ubuntu with ci/ubuntu-plan.tsv.
 //   node scripts/ci-test-tiers.mjs skipped --os linux|mac|windows [--error] --report <vitest JSON report>...
@@ -289,9 +289,9 @@ export function check(root = ROOT) {
  * wanted "desktop" under the "first-run" config). The configs that run a file: its isolated config (else playwright.config.ts)
  * and any config whose testMatch names it (a testIgnore entry does not run it). */
 export function deadHumanSpecs(root = ROOT) {
-  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file, readFileSync(join(root, file), "utf8")]);
+  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file.replaceAll("\\", "/"), readFileSync(join(root, file), "utf8")]);
   const problems = [];
-  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).sort()) {
+  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).map(file => file.replaceAll("\\", "/")).sort()) {
     const base = spec.slice("src/e2e/".length);
     const source = readFileSync(join(root, spec), "utf8");
     if (/^\s*test\.(?:(?:skip|fixme)\(\s*(?:true\b|\))|describe\.(?:skip|fixme)\()/m.test(source)) {

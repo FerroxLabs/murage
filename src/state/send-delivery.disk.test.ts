@@ -55,6 +55,15 @@ describe("a read-only refusal is not retried", () => {
     expect(posts).toEqual(["s1"]);
   });
 
+  it("a Send again whose outcome could not be recorded says so once and goes on under its own id", async () => {
+    const posts: string[] = [];
+    const { delivery, log } = renderer(fakeStorage(), async (e) => { posts.push(`${e.sendId}/${e.actionId}`); throw Object.assign(new Error("could not confirm"), { status: 503, body: { code: "send_unconfirmed" } }); });
+    await delivery.submit({ ...entry("s1"), resend: true, actionId: "press-1" });
+    expect(log.recovered).toEqual([{ id: "s1", message: "could not confirm" }]);
+    for (let round = 0; round < 2; round++) { log.timers.at(-1)!.fn(); await new Promise(resolve => setTimeout(resolve, 0)); }
+    expect({ posts, told: log.recovered.length }).toEqual({ posts: ["s1/press-1", "s1/press-1", "s1/press-1"], told: 1 });
+  });
+
   it("a settings write shows the owner copy and is posted once", async () => {
     let calls = 0;
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {

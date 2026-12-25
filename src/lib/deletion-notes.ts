@@ -4,6 +4,8 @@
 // The words around a Delete: what else goes before it happens, and what could
 // not be removed after it. Plain words, no paths to other conversations.
 
+import { DELETION_HELD_CODE, DELETION_HELD_MESSAGE } from "../../shared/deletion-held.ts";
+
 /** What the server reports it could not remove (server/conversation-deletion.ts). */
 export interface DeletionLeftover { what: string; where: string }
 
@@ -94,6 +96,7 @@ export function deletionNote(response: { leftovers?: unknown; failed?: unknown }
  * least one task"), so only the status decides what is said. */
 export function deletionErrorSentence(error: unknown): string {
   const status = typeof (error as { status?: unknown } | null)?.status === "number" ? (error as { status: number }).status : 0;
+  if ((error as { body?: { code?: unknown } | null } | null)?.body?.code === DELETION_HELD_CODE) return DELETION_HELD_MESSAGE;
   if (status === 409) return "This conversation is still working. Stop it first, then delete it.";
   if (status === 404) return "That conversation is already gone.";
   return "That conversation could not be deleted. Try again in a moment.";

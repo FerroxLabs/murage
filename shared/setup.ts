@@ -168,6 +168,9 @@ export interface SetupFluxReading {
    *  card already passed that gate; one supplied by an environment variable
    *  never did. */
   looksValid: boolean;
+  /** Flux Router refused this key, or the key is being saved right now and
+   *  Flux has not answered about it yet. */
+  undecided?: boolean;
 }
 
 /**
@@ -609,7 +612,10 @@ export function setupStepDone(step: SetupStep, recorded: SetupStepState, live: S
       // step stays as it was persisted.
       if (!fluxUsable(live)) return false;
       if (fluxRefusedOnPayment(live)) return false;
-      if (live.threadFactsUnknown) return recorded.done;
+      //
+      // The same holds for a key Flux refused: it cannot finish the step, and
+      // it does not take back one that was finished on an earlier key.
+      if (live.threadFactsUnknown || live.flux.undecided) return recorded.done;
       return true;
     case "chat":
       // A job was chosen. Not "a bot replied": a restored workspace has

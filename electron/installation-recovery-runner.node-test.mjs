@@ -93,10 +93,26 @@ test("a refusal carries the item inside the data folder it was about, and only s
     assert.equal(error.path, expected, path);
   }
 });
+test("a schema refusal carries only the SQLite object's kind and plain identifier", async () => {
+  const valid = { type: "table", name: "fixture_table" };
+  for (const [object, expected] of [
+    [{ ...valid, sql: "private fixture value" }, valid],
+    [{ ...valid, name: "a\nb" }, undefined],
+    [{ ...valid, type: "statement" }, undefined],
+  ]) {
+    const f = fixture();
+    f.finish({ ok: false, error: "DATABASE_SCHEMA_UNSUPPORTED", object }, 1);
+    const error = await f.result.then(() => null, caught => caught);
+    assert.equal(error.code, "DATABASE_SCHEMA_UNSUPPORTED");
+    assert.deepEqual(error.object, expected);
+  }
+});
 test("a backup's list of skipped items crosses bounded; malformed entries are dropped, never a failed result", async () => {
   const skipped = { count: 2, items: [{ path: "workspaces/mira/site/node_modules", reason: "rebuildable" }, { path: "workspaces/mira/a.txt", reason: "unreadable" }], bots: { mira: "Mira" } };
   const f = fixture(); f.finish({ ...valid, skipped });
   assert.deepEqual((await f.result).skipped, skipped);
+  const r = fixture(); r.finish({ ...valid, skipped: { count: 1, items: [{ path: "messages.db", reason: "recovered-rows" }], bots: {} } });
+  assert.deepEqual((await r.result).skipped.items, [{ path: "messages.db", reason: "recovered-rows" }]);
   const g = fixture(); g.finish({ ...valid, skipped: { ...skipped, items: [{ path: "a", reason: "because" }, { path: "\u0007x", reason: "special" }] } });
   assert.deepEqual((await g.result).skipped.items, [{ path: "?x", reason: "special" }]);
   const h = fixture(); h.finish({ ...valid, skipped: { count: 0, items: [] } });
@@ -145,6 +161,23 @@ test("1.0.25: a memory-downgrade answer for another --to than the one asked is r
     const f = fixture(500, { args: downgrade(to) }); f.finish(answer);
     const outcome = await f.result.then(value => ({ operation: value.operation, status: value.status }), error => ({ code: error.code }));
     assert.deepEqual(outcome, accepted ? { operation: "memory-downgrade", status: "downgraded" } : { code: "INVALID_RECOVERY_RESULT" }, `--to ${to} answered to:${answer.to}`);
+  }
+});
+
+test("a step back answers for its own release: --to 16 reads the format 1.0.26 knows, --to 15 never one newer than 1.0.25's", async () => {
+  const answer = (from, to) => ({ ok: true, operation: "memory-step-back", memoryFormat: { from, to } });
+  for (const [to, from, left, accepted] of [["16", 16, 16, true], ["16", 15, 15, true], ["16", null, null, true], ["16", 17, 17, false], ["15", 16, 15, true], ["15", 16, 16, false], ["14", 16, 15, false]]) {
+    const f = fixture(500, { args: ["memory-downgrade", "--data-dir", "/data", "--to", to] }); f.finish(answer(from, left));
+    const outcome = await f.result.then(value => value.memoryFormat, error => error.code);
+    assert.deepEqual(outcome, accepted ? { from, to: left } : "INVALID_RECOVERY_RESULT", `--to ${to} answered ${from} to ${left}`);
+  }
+});
+
+test("a stopped step back says whether notebooks were already cleaned, and why a notebook held it", async () => {
+  for (const [sent, expected] of [[{ notebooksCleaned: true }, { notebooksCleaned: true }], [{ notebooksCleaned: "yes" }, {}], [{ reason: "notebook-unreachable" }, { reason: "notebook-unreachable" }], [{ reason: "anything else" }, {}]]) {
+    const f = fixture(); f.finish({ ok: false, error: "MEMORY_FORGET_UNFINISHED", ...sent }, 1);
+    const { reason, notebooksCleaned } = await f.result.then(() => assert.fail("refused"), error => error);
+    assert.deepEqual({ ...(reason ? { reason } : {}), ...(notebooksCleaned === undefined ? {} : { notebooksCleaned }) }, expected, JSON.stringify(sent));
   }
 });
 

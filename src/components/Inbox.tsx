@@ -25,6 +25,7 @@ import { OwnWriteCard } from "./LazyChatCards";
 import { InboxEngineSignInRow } from "./InboxEngineSignInRow";
 import { ReconnectAppsNeedsYou } from "./ReconnectAppsBanner";
 import { NeedsRow } from "./needs/NeedsRow";
+import { ResolvedNeedsRow } from "./needs/ResolvedNeedsRow";
 import { offerSnoozeUndo } from "./needs/snooze-undo";
 import { BotAvatar } from "./Avatar";
 import { botChips, createSnoozeReturns, groupNeeds, needsKeyAction, nextAfterAnswer, cameBack, doorOrder, isHeldActivation, snoozeTarget, waitingSinceTime } from "@/lib/needs-keys";
@@ -570,7 +571,15 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const owed = INBOX_OWED_VIEWS.includes(view);
   // THE DOOR'S LIST: oldest first so nothing waits twice, a chip per bot, and past 20 rows a group per bot.
   const doorRows = door && owed;
-  const botOf = (item: InboxItem) => botNameFromSource(item.sourceLabel);
+  // Every chip, group and Approve all is keyed by the chat or room its rows came from, never by the name shown: two bots may share a
+  // name (and a room may be named like a bot). `labelOf` numbers the ones that do, by roster order, so a number stays put.
+  const botOf = (item: InboxItem) => {
+    if (!botNameFromSource(item.sourceLabel)) return "";
+    if (item.botId && !item.inRoom) return `bot:${item.botId}`;
+    const { threadId } = item.link;
+    const room = store?.state.groups.find(group => group.threadId === threadId || group.tasks?.some(task => task.threadId === threadId));
+    return room ? `room:${room.id}` : `thread:${threadId}`;
+  };
   const ordered = doorRows ? doorOrder(list, Date.now()) : list;
   const chips = doorRows ? botChips(ordered, botOf) : [];
   const picked = doorRows && botFilter && chips.some(chip => chip.bot === botFilter) ? botFilter : "";
@@ -585,6 +594,14 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // The hold as it is now, for an answer that settles later than the render it was sent from (Astra r3 pass 2 High).
   const heldNow = useRef<HeldDoor | null>(null);
   heldNow.current = held;
+  const sourceNames = new Map([...(held?.items.values() ?? []), ...ordered].map(item => [botOf(item), botNameFromSource(item.sourceLabel)] as const));
+  const labelOf = (source: string) => {
+    const name = sourceNames.get(source) ?? "";
+    const roster = (store?.state.bots ?? []).filter(entry => !entry.hidden && entry.name.trim() === name).map(entry => `bot:${entry.id}`);
+    const listed = [...sourceNames].flatMap(([key, value]) => value === name ? [key] : []).sort();
+    const at = [...new Set([...roster, ...listed])].indexOf(source);
+    return at > 0 ? `${name} (${at + 1})` : name;
+  };
   const approveAllSlot = useRef<HTMLDivElement>(null);
   // Held on every pointer move over the door, not only on entering it: a chip or a tab picked inside it lets go (the
   // owner asked for the new list), and the next move onto a row holds that list (Opus self-review High).
@@ -1124,7 +1141,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerDown={() => { doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={() => { doorOver.current = false; releaseDoor(); }}>
           {chipBots.length > 1 && <div role="group" aria-label={t("ux.l2b.door.chipsLabel")} data-needs-chips className="mb-3 flex flex-wrap gap-2 max-md:flex-nowrap max-md:overflow-x-auto max-md:py-0.5 max-md:[&>button]:shrink-0">
             <button type="button" className={viewTab(!picked)} aria-pressed={!picked} onClick={() => { setHeld(null); setBotFilter(""); }}>{t("ux.l2b.door.chipAll", { n: ordered.length })}</button>
-            {chipBots.map(bot => <button key={bot} type="button" className={viewTab(picked === bot)} aria-pressed={picked === bot} onClick={() => { setHeld(null); setBotFilter(bot); }}>{t("ux.l2b.door.chip", { bot, n: chips.find(chip => chip.bot === bot)?.count ?? 0 })}</button>)}
+            {chipBots.map(bot => <button key={bot} type="button" className={viewTab(picked === bot)} aria-pressed={picked === bot} onClick={() => { setHeld(null); setBotFilter(bot); }}>{t("ux.l2b.door.chip", { bot: labelOf(bot), n: chips.find(chip => chip.bot === bot)?.count ?? 0 })}</button>)}
           </div>}
           <p className="sr-only">{t("ux.l2b.door.keys")}</p>
           <div onKeyDownCapture={onDoorKeyCapture} onKeyDown={onDoorKey}>
@@ -1136,24 +1153,21 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
               const bulkBot = held ? heldGroup?.bulkBot ?? group.bot : botBulk(group.bot, liveRows).bot;
               const bulkIds = botOkIds(bulkBot, liveRows);
               const bulkButton = bulkBot && (held ? held.botButtons.includes(bulkBot) && (heldGroup !== undefined || !group.bot) : bulkIds.length > 1 || botApproving === bulkBot)
-                ? <button type="button" data-needs-bot-approve-all={bulkBot} className={button} disabled={botApproving !== null || bulkIds.length === 0} onClick={() => void approveAllFromBot(bulkBot, bulkIds)}>
-                  {botApproving === bulkBot ? `Approving ${bulkBot}'s cards…` : `Approve all ${bulkIds.length} from ${bulkBot}`}
+                ? <button type="button" data-needs-bot-approve-all={labelOf(bulkBot)} className={button} disabled={botApproving !== null || bulkIds.length === 0} onClick={() => void approveAllFromBot(bulkBot, bulkIds)}>
+                  {botApproving === bulkBot ? `Approving ${labelOf(bulkBot)}'s cards…` : `Approve all ${bulkIds.length} from ${labelOf(bulkBot)}`}
                 </button> : null;
               return <div key={`${at}:${group.bot || "all"}`} className="mt-3 first:mt-0">
               {(group.bot || bulkButton) && <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                {group.bot ? <h3 className={sectionHeading}>{t("ux.l2b.door.group", { bot: group.bot, n: liveRows.length })}</h3> : <span />}
+                {group.bot ? <h3 className={sectionHeading}>{t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length })}</h3> : <span />}
                 {bulkButton}
               </div>}
-              <ul className="space-y-2" aria-label={group.bot ? t("ux.l2b.door.group", { bot: group.bot, n: liveRows.length }) : t("ux.l2a.door.needsYou")}>
+              <ul className="space-y-2" aria-label={group.bot ? t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length }) : t("ux.l2a.door.needsYou")}>
                 {group.entries.map(({ item, live }) => {
-                  if (!live) return <li key={item.id} data-needs-resolved={item.id} style={rowHeights.current.has(item.id) ? { minHeight: rowHeights.current.get(item.id) } : undefined} className="rounded-xl border border-hairline/30 bg-inset opacity-60">
-                    <div className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
-                      <p className="min-w-0 flex-1 basis-48 break-words text-[14px] leading-snug text-ink-secondary">{rowLine(cardOf(item), botOf(item), requestSummary) || item.title}</p>
-                      <span className="text-[12px] text-ink-secondary">{answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"}</span>
-                    </div>
-                  </li>;
+                  if (!live) return <ResolvedNeedsRow key={item.id} id={item.id} height={rowHeights.current.get(item.id)}
+                    line={rowLine(cardOf(item), botNameFromSource(item.sourceLabel), requestSummary) || item.title}
+                    status={answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"} />;
                   const card = cardOf(item);
-                  const bot = botOf(item);
+                  const bot = botNameFromSource(item.sourceLabel), label = labelOf(botOf(item));
                   const since = waitingSinceTime(item.at, Date.now());
                   const botRecord = item.botId ? store?.state.bots.find(entry => entry.id === item.botId) : undefined;
                   // APPROVALS-SIMPLE-1018: the bot's words on the line, Murage's kind on the grey line, no command here
@@ -1164,8 +1178,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                     key={item.id}
                     id={item.id}
                     line={rowLine(card, bot, requestSummary) || item.title}
-                    meta={approval ? rowMeta({ kind: rowKind(item, card), ...(bot ? { bot } : {}), time: since, ...(item.bulk ? { bulk: item.bulk } : {}), note: held ? held.bulkNote : bulkNote })
-                      : bot ? t("ux.l2b.door.meta", { bot, time: since }) : t("ux.l2b.door.metaNoBot", { time: since })}
+                    meta={approval ? rowMeta({ kind: rowKind(item, card), ...(bot ? { bot: label } : {}), time: since, ...(item.bulk ? { bulk: item.bulk } : {}), note: held ? held.bulkNote : bulkNote })
+                      : bot ? t("ux.l2b.door.meta", { bot: label, time: since }) : t("ux.l2b.door.metaNoBot", { time: since })}
                     details={item.kind === "request"}
                     avatar={botRecord ? <BotAvatar bot={botRecord} size={32} /> : undefined}
                     open={shownOpen === item.id}
