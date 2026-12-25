@@ -72,7 +72,8 @@ export const BOOT_STEPS = [
   "projects.linkLegacyRuns", "projects.migrateChannel", "projects.prune", "projects.reconcileRecords", "sends.importLegacyQueue", "sends.recoverOwner",
   "sends.purge", "sends.recover", "venue.recoverPosts", "task.heldContinuations", "teams.finishSharingBoot", "teams.tidyImported",
   "teams.reconcileIdentities", "channels.slack.resume", "channels.discord.resume", "channels.whatsapp.resume", "channels.signal.start", "channels.remotePause", "approvals.staleCardPage", "decisions.recover", "flux.memoryForget", "rooms.boot", "writer.ownWriteHolds", "routines.start",
-  "memory.notebookForgets",
+  "memory.notebookForgets", "memory.owedForgets", "claude.sweepPrivate", "packages.recoverImport", "permissions.recoverMove",
+  "projects.update1026", "folderTrust.activityTable", "folderTrust.forgottenImport", "ownerStamps.cardAnswer", "conciergeOffer.boot", "conciergeOffer.recover",
 ] as const;
 export type BootStepName = typeof BOOT_STEPS[number];
 
@@ -231,4 +232,26 @@ function switchOnLowDisk(error: unknown): void {
  * is the one place that says so). Any other failure is the caller's to log as before. */
 export function bootCaught(name: string, error: unknown): void {
   try { bootStep(name, () => { throw error; }, undefined); } catch { /* not a low-disk failure: the caller's own log line stands */ }
+}
+
+/** How often a read-only start looks whether the owner made room. */
+export const ROOM_CHECK_MS = 15_000;
+/** Calls `restart` once when a read-only process could start normally again: writes return only through a fresh start, and where something starts
+ * the server again (the desktop app, a Cloud home) that start needs no hand of the owner. A start that turned read-only although it had passed the
+ * start check met a write that needed more, so it waits for clearly more room than there was: it never restarts into the same failure.
+ * `aside`: a start that takes changes, with memory set aside for the full disk (memory/open-set-aside.ts). It waits for `bytes` more room than there
+ * was (the update that did not fit), and never restarts while `busy` (an answer is being written). */
+export function watchForRoom(restart: () => void, free: () => number = freeNow, everyMs = ROOM_CHECK_MS, aside?: { bytes: number; busy: () => boolean }): void {
+  if (!readOnly && !aside) return;
+  const more = readOnly ? FLOOR_BYTES : Math.max(FLOOR_BYTES, aside!.bytes);
+  const needed = Math.max(START_FLOOR_BYTES + RESERVE_BYTES, readOnly?.reason === "start-check" ? 0 : free() + more);
+  let roomSeen = false; // two looks in a row, so a file on its way in or out does not decide it
+  const timer = setInterval(() => {
+    if (free() < needed || (!readOnly && aside?.busy())) { roomSeen = false; return; }
+    if (!roomSeen) { roomSeen = true; return; }
+    clearInterval(timer);
+    console.warn("[startup] there is room on the disk again: Murage restarts to go on as usual");
+    restart();
+  }, everyMs);
+  timer.unref?.();
 }
