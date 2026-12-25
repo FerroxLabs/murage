@@ -9,12 +9,14 @@
 // owner route (/api/memory/action); the step back is the recovery command; the 1.0.24 build opens the folder again at the end.
 // Extended tier: the 1.0.24 tree must be extracted at .memv2-compat-old-1024 inside this checkout (`git archive 70966297e2 server shared src/lib src/locales
 // electron package.json`; pnpm-lock.yaml and package.json are byte-identical, so the same node_modules resolve). Without it the row FAILS.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { rmSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, expect, it } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { installationRecoveryCommand } from './installation-recovery-command.ts';
+import { FORGET_OWED, hasForgetRows } from './memory/forgotten-phrases.ts';
 import { DatabaseSync } from './testing/sqlite-metered.ts';
 
 /** rc/1024-rc14b, the 1.0.24 release candidate (no 1.0.24 tag exists in the hub): memory format 15 there and here, so the step back has no schema step. */
@@ -106,6 +108,35 @@ const filesHolding = (words: string, dir = fixture.info.dataDir): string[] => re
 });
 const rawBytes = (names: string[]) => names.map(name => join(fixture.info.dataDir, name)).filter(existsSync).map(file => readFileSync(file).toString('latin1')).join('');
 
+/** Refused right after a forget (design-forgetd4, step-back.ts): the words Forget is still owed, so nothing may be changed yet. */
+const files = () => Object.fromEntries(['messages.db', 'memcore.db'].map(name => {
+  // every row of every table that holds one (an open may fold the write-ahead log into the file, which changes its bytes and no row).
+  // Left out, by name: the two the format step (installation-recovery-command.ts, stepBackMemoryFormatTo15) rewrites before the refusal is
+  // asked; that is a product finding of its own (owner q1026-prevversion), not a claim that they stay.
+  const formatStep = ['memory_meta', 'project_forget_clock'];
+  const db = new DatabaseSync(join(fixture.info.dataDir, name), { readOnly: true, timeout: 15_000 });
+  try {
+    const tables = (db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name").all() as Array<{ name: string }>).map(row => row.name).filter(table => !formatStep.includes(table) && db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get());
+    return [name, Object.fromEntries(tables.map(table => {
+      const rows = db.prepare(`SELECT * FROM "${table}"`).all().map(row => JSON.stringify(row, (_, value) => value instanceof Uint8Array ? Buffer.from(value).toString('hex') : value)).sort();
+      return [table, `${rows.length} ${createHash('sha256').update(rows.join('\n')).digest('hex')}`];
+    }))];
+  } finally { db.close(); }
+}));
+async function stepBack(): Promise<Record<string, unknown>> {
+  try { return await installationRecoveryCommand(['memory-downgrade', '--data-dir', fixture.info.dataDir, '--to', '14']); }
+  catch (error) { return { error: (error as { code?: string }).code ?? String(error) }; }
+}
+/** One ordinary start of this build finishes the owed forget by itself; then the server stops. */
+async function finishForget() {
+  await fixture.restart(); await proveOwner();
+  await expect.poll(() => {
+    const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'), { readOnly: true, timeout: 15_000 });
+    try { return hasForgetRows(db, FORGET_OWED); } finally { db.close(); }
+  }, { timeout: 90_000, interval: 500, message: 'the next start finishes the owed forget' }).toBe(false);
+  await fixture.stop();
+}
+
 it('W11 + W12: a 1.0.24 file is brought over into notes at the first open by 1.0.25; after a forget and the step back, the 1.0.24 build opens it with mode and exclusions kept, the forgotten words gone from its bytes and the notes in the bot notebook', async () => {
   await launch();
   // 1. the server as 1.0.24 ran it (switch off): a bot and its chat
@@ -114,6 +145,8 @@ it('W11 + W12: a 1.0.24 file is brought over into notes at the first open by 1.0
   const bot = created.body.bot as { id: string; threadId: string };
   await fixture.stop();
   // 2. the 1.0.24 build writes its memory through its own connection
+  // 1.0.24 makes its own file, as a 1.0.24 owner has it: the file this build's first start made is a later format, which 1.0.24 rightly refuses
+  for (const name of ['messages.db', 'messages.db-wal', 'messages.db-shm']) rmSync(join(fixture.info.dataDir, name), { force: true });
   const old = await v1024();
   writeLegacy(old.db.database(), bot.id, bot.threadId);
   // 1.0.24's record index beside it (derived from the records, so it holds their words): the entries table and lexical index it keeps
@@ -150,7 +183,7 @@ it('W11 + W12: a 1.0.24 file is brought over into notes at the first open by 1.0
   await fixture.restart(); await proveOwner();
   // that purge ran: the same forget asked again (its answer lost) no longer names the 1.0.24 copy, since nothing was forgotten since it ran
   const replayed = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: [amber], idempotencyKey: forgetKey });
-  // a later forget owes another purge (the old layer, still live, wrote to its copy again) and names it, and the step back runs it
+  // a later forget owes another purge (the old layer, still live, wrote to its copy again) and names it
   const later = await api('POST', '/api/memory/action', { action: 'notes-forget', noteIds: ['n_000000000000'] });
   await fixture.stop();
   // so the words are in no file of the folder before any step back
@@ -159,10 +192,13 @@ it('W11 + W12: a 1.0.24 file is brought over into notes at the first open by 1.0
   let older: unknown;
   try { older = (await installationRecoveryCommand(['memory-downgrade', '--data-dir', fixture.info.dataDir, '--to', '13'])).operation; }
   catch (error) { older = (error as { code?: string }).code ?? String(error); }
-  // 5b. the step back, by the recovery command 1.0.25 runs before the 1.0.24 install starts
-  let stepped: Record<string, unknown>;
-  try { stepped = await installationRecoveryCommand(['memory-downgrade', '--data-dir', fixture.info.dataDir, '--to', '14']); }
-  catch (error) { stepped = { error: (error as { code?: string }).code ?? String(error) }; }
+  // 5b. the step back, by the recovery command run before the 1.0.24 install starts: refused with nothing changed while the later forget
+  // is still owed, then it runs once a start of this build has finished it
+  const before = files(), refused = await stepBack(), unchanged = files();
+  expect(refused, 'the step back while a forget is owed').toEqual({ error: 'MEMORY_FORGET_UNFINISHED' });
+  expect(unchanged, 'a refused step back changed a row').toEqual(before);
+  await finishForget();
+  const stepped = await stepBack();
   // 6. the 1.0.24 build opens the folder
   const opened = old.db.database();
   let validated = 'ok';
@@ -183,7 +219,7 @@ it('W11 + W12: a 1.0.24 file is brought over into notes at the first open by 1.0
     pointer: loaded.includes('memory/from-1.0.25.md'), notebook: ['cobalt lanterns', 'teal compasses', 'amber kettles'].map(words => kept.includes(words)),
     inBytes: WORDS.filter(words => bytes.includes(words)), forgottenIn,
   }).toEqual({
-    forgot: [200, 1, true, ['engine-sessions', 'legacy-copy']], replayed: [200, 1, ['engine-sessions']], later: [200, ['engine-sessions', 'legacy-copy']], afterForget: 2, forgottenAfterForget: [],
+    forgot: [200, 1, false, ['engine-sessions', 'legacy-copy', 'disk-log']], replayed: [200, 1, ['engine-sessions', 'disk-log']], later: [200, ['engine-sessions', 'legacy-copy', 'disk-log']], afterForget: 2, forgottenAfterForget: [],
     older: 'MEMORY_STEP_BACK_TO_1024_FIRST', stepped: ['memory-step-back', true, true],
     validated: 'ok', mode: 'active', excluded: ['mig-thread-excluded'], legacyRecords: 0, coreFile: false,
     pointer: true, notebook: [true, true, false],

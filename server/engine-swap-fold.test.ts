@@ -3,6 +3,7 @@ import { BotOutsideWrites } from "./bot-outside-writes.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { productionAdmittedInstance } from "./testing/admission-fence.ts";
 import { storedSender } from "./bot-read.ts";
+import { roomCardRequest } from "./room-requests.ts";
 import { isRestoreHeld, releaseHeldContinuation, runnableContinuation } from "./restore-fence.ts";
 import { heldScanYield } from "./held-scan.ts";
 import { chatAllowance } from "./stop-line-state.ts";
@@ -567,6 +568,8 @@ it("F11 room continuation admission preserves the originating connection card", 
     roomTurnRequestKey: (thread: string, botId: string) => `${thread}:${botId}`, roomTurnRequests: new Map(), pendingRoomTurnRequests: new Map(), storedSender,
     // H120 r6 (q1026-h75): the room turn's audience and outside-input source are resolved before the admission arbiter, by the production readers
     turnAudienceIsOwner, isOutsideInputSource,
+    // q1026-roomfolder: whose turn raised the answered card is read from the real request table (none here)
+    roomCardRequest, roomHasOtherPerson: () => false, database,
     roomSetupRowEnded: () => { throw new Error("no room row is bound to this turn"); }, settleRoomTurnRequest: () => { throw new Error("no room row is bound to this turn"); },
     // roomdrop: a member setup noted at the close stops at its awaits; this server is not closing
     appClosing: false, appCloseNotedThreads: new Set() };
