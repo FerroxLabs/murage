@@ -4,12 +4,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { EventEmitter } from "node:events";
 import { createAttentionSurfaces, surfaceForKind } from "./attention-surfaces.mjs";
+import { createItemsReader } from "../src/attention-ui/items-reader.mjs";
 import { createLockState } from "./lock-state.mjs"; import { createPresenceGuard } from "./presence-guard.mjs"; import { wirePresence } from "./presence-wiring.mjs"; import { notifySurfaceDefaults } from "../shared/notify-surfaces.mjs";
 
 const URL_FOR = { popover: "file:///app/ui/src/tray-panel/index.html", flyout: "file:///app/ui/src/tray-panel/index.html", popup: "file:///app/ui/src/tray-panel/index.html",
   pill: "file:///app/ui/src/pill/index.html", bubble: "file:///app/ui/src/float/bubble.html", dock: "file:///app/ui/src/float/dock.html" };
 
-function rig({ previews = true, hold = null, platform = "linux", electron, presence = () => ({}), presenceRefresh, presenceWatch, openNeedsYou, readLocalAttachment } = {}) {
+function rig({ previews = true, hold = null, platform = "linux", electron, presence = () => ({}), presenceRefresh, presenceWatch, openNeedsYou, readLocalAttachment, beforeRead } = {}) {
   const handlers = new Map(), minted = [], invalidated = [], opened = [], sent = [], targets = [], watches = [], created = [];
   const transport = { current: () => "port|pid", readCard: async () => ({ open: true }), post: async () => ({ ok: true }) };
   const attention = { epoch: "E1", open: [{ threadId: "t1", messageId: "m1", requestId: "r1", botId: "b1", display: { botName: "Ada", title: "Run a command", willRun: "ls" }, outsideOk: { flyout: true }, digest: "d".repeat(64) }] };
@@ -23,6 +24,7 @@ function rig({ previews = true, hold = null, platform = "linux", electron, prese
     transportFor: home => (home === "local" ? transport : null),
     readLocal: async route => {
       if (hold) await hold.promise;
+      if (beforeRead) await beforeRead(route);
       const body = JSON.parse(JSON.stringify(route === "/api/desktop/attention" ? attention : tray));
       // As server/tray-summary.ts: the per-bot count and problem ride only on the float=1 roster read.
       // The finished job's names ride only on its own read, and only while previews are on there.
@@ -304,6 +306,97 @@ function voiceRig(platform, { previews = true, load, ...options } = {}) {
   return r;
 }
 const windowOf = (r, kind) => r.surfaces.floatWindows.status().windows.find(row => row.kind === kind)?.windowId;
+
+for (const kind of ["bubble", "dock"]) {
+  test(`a brief roster read failure keeps the open ${kind} window and reply identity`, async t => {
+    let fail = false;
+    const r = voiceRig("linux", { beforeRead: route => {
+      if (!fail || !route.includes("float=1")) return;
+      fail = false;
+      throw Object.assign(new Error("Service unavailable"), { status: 503 });
+    } });
+    t.after(() => r.surfaces.dispose());
+    r.prefs.surfaces[kind] = true;
+    r.prefs.pinnedBotId = "b1";
+    const read = id => r.invoke("attention-window:items", id, kind);
+    await r.surfaces.sync();
+    const id = windowOf(r, kind);
+    const before = await read(id);
+    assert.ok(before.items[0].cardId);
+    assert.equal((await r.invoke("attention-window:set-expanded", id, kind, true)).ok, true);
+    fail = true;
+    await r.surfaces.sync();
+    assert.equal(windowOf(r, kind), id, "the native window holding the draft stays mounted");
+    assert.equal(r.surfaces.floatWindows.readState({ kind, windowId: id }).expanded, true);
+    assert.equal((await read(id)).items[0].cardId, before.items[0].cardId);
+    r.tray.bots = [];
+    await r.surfaces.sync();
+    assert.equal(windowOf(r, kind), undefined, "a successful empty roster still removes the window");
+  });
+
+  test(`a brief ${kind} card read failure renews the same reply identity`, async t => {
+    let fail = false;
+    const r = voiceRig("linux", { beforeRead: route => {
+      if (!fail || route !== "/api/desktop/attention") return;
+      fail = false;
+      throw Object.assign(new Error("Service unavailable"), { status: 503 });
+    } });
+    t.after(() => r.surfaces.dispose());
+    r.prefs.surfaces[kind] = true;
+    r.prefs.pinnedBotId = "b1";
+    await r.surfaces.sync();
+    const id = windowOf(r, kind);
+    const read = () => r.invoke("attention-window:items", id, kind);
+    let state;
+    const reader = createItemsReader({ read, valid: data => Array.isArray(data.bots), publish: value => { state = value; } });
+    t.after(() => reader.dispose());
+    const before = await reader.refresh();
+    const cardId = before.items[0].cardId;
+    reader.setDraft(cardId, { text: "Still writing", replying: true });
+    fail = true;
+    const after = await reader.refresh();
+    assert.equal(state.drafts[cardId]?.text, "Still writing", "the renderer keeps the draft after recovery");
+    assert.equal(after.items[0].cardId, cardId);
+    assert.notEqual(after.items[0].openToken, before.items[0].openToken);
+    assert.deepEqual(await r.invoke("attention-window:open", id, kind, before.items[0].openToken), { ok: false, reason: "unknown" });
+
+    r.tray.bots = r.tray.bots.filter(bot => bot.id !== "b1");
+    fail = true;
+    const restricted = await reader.refresh();
+    assert.deepEqual(restricted.items, [], "the retry checks the current roster even before window reconciliation");
+    assert.deepEqual(state.drafts, {});
+  });
+}
+
+test("a refusal alongside a temporary float read failure clears the reply without retrying", async t => {
+  let failing = false;
+  const attempts = [];
+  const r = voiceRig("linux", { beforeRead: route => {
+    if (!failing) return;
+    attempts.push(route);
+    const status = route === "/api/desktop/attention" ? 503 : 403;
+    throw Object.assign(new Error("Snapshot unavailable"), { status });
+  } });
+  t.after(() => r.surfaces.dispose());
+  r.prefs.surfaces.bubble = true;
+  r.prefs.pinnedBotId = "b1";
+  await r.surfaces.sync();
+  const id = windowOf(r, "bubble");
+  let state;
+  const reader = createItemsReader({
+    read: () => r.invoke("attention-window:items", id, "bubble"),
+    valid: data => Array.isArray(data.bots),
+    publish: value => { state = value; },
+  });
+  t.after(() => reader.dispose());
+  const before = await reader.refresh();
+  reader.setDraft(before.items[0].cardId, { text: "Still writing", replying: true });
+  failing = true;
+  assert.equal(await reader.refresh(), null);
+  assert.deepEqual(attempts.map(route => route.split("?")[0]).sort(), ["/api/desktop/attention", "/api/desktop/tray"]);
+  assert.deepEqual(state.drafts, {});
+  assert.equal(state.failed, true);
+});
 
 test("N13: every edge-dock bot carries Dictate and Call that open that bot's chat with the voice asked for", async () => {
   const r = voiceRig("linux");

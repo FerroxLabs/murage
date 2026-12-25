@@ -511,7 +511,7 @@ describe("pending fence turns in an isolated server", () => {
       const pre=path.join(root,'ready');fs.writeFileSync(pre,'');
       const file=path.join(root,'config.json'),cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       const fake=route==='codex'?'fake-codex-app-server.ts':route==='customAcp'||route==='fuigoAgent'||route==='grokAgent'?'fake-acp-cli.ts':'fake-claude-cli.ts';
-      let cli=new URL(${importUrl("server/testing/fake-claude-cli.ts")}).pathname.replace("fake-claude-cli.ts",fake);
+      let cli=(await import('node:url')).fileURLToPath(new URL(fake,${importUrl("server/testing/fake-claude-cli.ts")}));
       if(route){fs.chmodSync(cli,0o755);const {recordingCli}=await import(${importUrl("server/testing/transport-bytes.test-helper.ts")});cli=recordingCli(cli,root);}
       const warmRoute=route==='grokAgent'||route==='fuigoAgent' ? {FAKE_ACP_UNIQUE_SESSIONS:'1',FAKE_ACP_MCP_READY:'1',FAKE_ACP_MCP_LIST:'all:ready',FAKE_ACP_MCP_READY_METHOD:route==='grokAgent'?'_x.ai/mcp_initialized':'_fuigo/mcp_initialized',FAKE_ACP_RPC_FULL_LOG:path.join(root,'wire-rpc')} : {};
       cfg.instances.fence={driver:route||'fakeLateTerminal',...(route?{config:{cli},environment:{FAKE_CLAUDE_MODE:'happy',FAKE_CLAUDE_DUMP:path.join(root,'wire-claude'),FAKE_CLAUDE_DUMP_EACH_TURN:'1',FAKE_CLAUDE_DUMP_HISTORY:path.join(root,'wire-history'),FAKE_CODEX_WARM:'1',FAKE_CODEX_DUMP:path.join(root,'wire-codex'),FAKE_ACP_TEXT_ONLY:'1',FAKE_ACP_PROMPT_DUMP:path.join(root,'wire-acp'),...warmRoute}}:{environment:{FAKE_LATE_DUMP:path.join(root,'wire-late'),FAKE_LATE_FENCED_WRITES:'1',FAKE_LATE_PLAIN_SESSION:'1',FAKE_LATE_PRE_HANDBACK_GATE:pre}})};

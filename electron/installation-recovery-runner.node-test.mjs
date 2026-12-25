@@ -93,10 +93,26 @@ test("a refusal carries the item inside the data folder it was about, and only s
     assert.equal(error.path, expected, path);
   }
 });
+test("a schema refusal carries only the SQLite object's kind and plain identifier", async () => {
+  const valid = { type: "table", name: "fixture_table" };
+  for (const [object, expected] of [
+    [{ ...valid, sql: "private fixture value" }, valid],
+    [{ ...valid, name: "a\nb" }, undefined],
+    [{ ...valid, type: "statement" }, undefined],
+  ]) {
+    const f = fixture();
+    f.finish({ ok: false, error: "DATABASE_SCHEMA_UNSUPPORTED", object }, 1);
+    const error = await f.result.then(() => null, caught => caught);
+    assert.equal(error.code, "DATABASE_SCHEMA_UNSUPPORTED");
+    assert.deepEqual(error.object, expected);
+  }
+});
 test("a backup's list of skipped items crosses bounded; malformed entries are dropped, never a failed result", async () => {
   const skipped = { count: 2, items: [{ path: "workspaces/mira/site/node_modules", reason: "rebuildable" }, { path: "workspaces/mira/a.txt", reason: "unreadable" }], bots: { mira: "Mira" } };
   const f = fixture(); f.finish({ ...valid, skipped });
   assert.deepEqual((await f.result).skipped, skipped);
+  const r = fixture(); r.finish({ ...valid, skipped: { count: 1, items: [{ path: "messages.db", reason: "recovered-rows" }], bots: {} } });
+  assert.deepEqual((await r.result).skipped.items, [{ path: "messages.db", reason: "recovered-rows" }]);
   const g = fixture(); g.finish({ ...valid, skipped: { ...skipped, items: [{ path: "a", reason: "because" }, { path: "\u0007x", reason: "special" }] } });
   assert.deepEqual((await g.result).skipped.items, [{ path: "?x", reason: "special" }]);
   const h = fixture(); h.finish({ ...valid, skipped: { count: 0, items: [] } });

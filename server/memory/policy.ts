@@ -7,7 +7,8 @@ import { executionStore, threadPartition, isHomePartition, partitionScopeKey, sa
 import { teamChangeOpen, teamMemoryKey } from "../team-identities.ts";
 import { isGroupPrincipal, threadHumanPrincipal, assertHumanPrincipal, isWorkspaceOwner, WORKSPACE_OWNER, type HumanPrincipal } from "../human-principals.ts";
 import { createHash, randomUUID } from "node:crypto";
-import { database, databaseGeneration, memoryHoldCode, transaction } from "../database.ts";
+import { database, databaseGeneration, transaction } from "../database.ts";
+import { connectionHoldCode } from "./integrity-flags.ts";
 import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { beginRead, endWrite } from "../write-tx.ts";
 import { liveTurnGenerationOn, type InternalCapability, type InternalCapabilities } from "../internal-capabilities.ts";
@@ -395,7 +396,7 @@ export function persistMemoryRoster(roster: MemoryRoster, persist: () => void) {
  * The compatibility option never substitutes a process-local fingerprint for live authority. */
 export function reconcileMemoryRoster(roster: MemoryRoster, _options: { unlessUnchanged?: boolean } = {}) {
   // (1.0.22 q1022-startmem: memory set aside at open, memory/open-set-aside.ts: the roster lives in the tables that failed, and is reconciled at the next start)
-  if (memoryHoldCode() === MEMORY_OPEN_HOLD) return;
+  if (connectionHoldCode(database()) === MEMORY_OPEN_HOLD) return;
   const reconcile = (db: ReturnType<typeof database>, apply: boolean): boolean => {
     const prior = db.prepare("SELECT state,intent,scope_id,revision,subject_type,subject_id FROM memory_scope_bindings WHERE id=?").get(POLICY_ID);
     const intent = rosterIntent(roster), state = memoryState();

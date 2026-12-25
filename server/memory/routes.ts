@@ -22,7 +22,7 @@ import { reportForget, forgetIdsWithNotebook, forgetOne, forgetPhraseStopped } f
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetNotebookLines } from "../workspace.ts";
 import { forgottenLineKey, forgottenLineKeys } from "./line-keys.ts";
-import { keepLineForgetRequester } from "./restore.ts";
+import { botLinesCleaned, heldLineKeys, holdsHeldLine, keepLineForgetRequester, owedBotLines } from "./restore.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { memoryState } from "./repository.ts";
 import { groundMemoryClaim, type TextOnlyExtractor } from "./extract.ts";
@@ -394,17 +394,20 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // before its write, so a newer bot edit stays); no undo. A notebook that could not be cleaned is said plainly in the answer.
       const said=db.prepare("SELECT text FROM memory_records WHERE id=? AND version=? AND text!=''").get(target.id,target.version);
       // MAIN-RULING :33090 (1): kept with this bot as its requester, so a restore of an older backup takes the lines out of this bot's notebook only
-      // (restore.ts mergeDestinationMemoryDeletions). Before the commit: a Forget that then fails leaves a key that errs toward forgetting.
-      if(said)keepLineForgetRequester(db,forgottenLineKeys(String(said.text)),access.botId);
-      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id});
+      // (restore.ts mergeDestinationMemoryDeletions).
+      // FORGETTOOLKILL: in the Forget's own commit, with the mark that this bot's notebook is not cleaned yet, so a crash or a failed write after it is
+      // finished by the next start (settings.ts finishNotebookForgetsAtStart). The words are gone by then: heldLineKeys finds the longer lines that hold them.
+      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id},false,said?tx=>keepLineForgetRequester(tx,[...forgottenLineKeys(String(said.text)),...heldLineKeys(String(said.text))],access.botId,true):undefined);
       if(!said)return reportForget(done);
       const sentence=forgetNotebookLines([access.botId],[String(said.text)]),word=forgetNotebookLines([access.botId],[String(said.text)],{contains:true,minChars:1});
       // MAIN-RULING n4:21287 (2): each of its lines also goes as a line, a heading or a fence of the same words included (line-keys.ts, the
       // key a Forget leaves the notebook copies by), however short (a two-line memory "Gate 77" / "Backup 42" takes "# Gate 77"; ASTRA r20 pass 2)
-      const keys=new Set(forgottenLineKeys(String(said.text))),line=forgetNotebookLines([access.botId],[],{match:text=>keys.has(forgottenLineKey(text)??"")});
+      // (every line this bot still owes, so an earlier forget whose write failed is finished here too)
+      const keys=owedBotLines(db).get(access.botId)??new Set<string>(),line=forgetNotebookLines([access.botId],[],{match:holdsHeldLine(keys)});
       // and each longer line the sentence or the words pass took, so a restore takes it out of this bot's notebook too (OPUS r6 High 1)
       keepLineForgetRequester(db,[...sentence.lines,...word.lines].flatMap(text=>forgottenLineKey(text)??[]),access.botId);
       const failed=sentence.failed??word.failed??line.failed;
+      if(failed===undefined)transaction(tx=>botLinesCleaned(tx,access.botId,keys));
       return reportForget(failed===undefined?done:{...done,notebookCleaned:false,note:`${notebookNotCleaned(failed)} ${done.note}`});
     }
     if(path==="/api/internal/memory/propose-correction"){

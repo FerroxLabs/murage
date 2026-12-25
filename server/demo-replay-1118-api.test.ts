@@ -209,7 +209,10 @@ describe("1.0.20 demo replay gate (owner-only Demo Director, Claude <-> Fuigo, t
     headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret", undefined, {})).body.secret };
     const all = await rows(lead.threadId);
     // The persisted row's own lost words are Q3 (out of scope); everything else in the owner's view is shown on its own provenance.
-    expect(botTexts(all).filter(text => text.includes(MARKER))).toHaveLength(1);
+    // That row alone says it was held back; the internal mark is on no line the owner reads.
+    expect(all.filter(r => r.id === rewritten).map(r => r.text)).toEqual(["Murage held back this message because it may repeat something that must stay hidden."]);
+    expect(botTexts(all).filter(text => text.includes(MARKER))).toEqual([]);
+    expect(botTexts(all).filter(text => text.startsWith("Murage held back this message"))).toHaveLength(1);
     // Every other row reads exactly as it did before the upgrade (text and engine stamp).
     const shape = (list: any[]) => list.filter(r => r.id !== rewritten).map(r => ({ id: r.id, text: r.text ?? null, tool: r.tool?.name ?? null, engine: r.engine ?? null }));
     expect(shape(all)).toEqual(shape(before));

@@ -516,6 +516,11 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     return skeleton;
   }
 }
+/** A line's words as a reader who is not the owner is shown them; undefined when that reader is shown the marker alone (press-origin.ts). */
+export function shownWords(message: Message): string | undefined {
+  const { text } = sanitizeBotDisplayMessage(message, { authorship: "bot" });
+  return typeof text === "string" && text !== DISPLAY_MARKER ? text : undefined;
+}
 
 /** A screen message without its pixels. The client fetches those from
  * `/api/threads/:threadId/messages/:id/image` when it actually shows one.

@@ -1,5 +1,5 @@
 import { skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
-const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised"]);
+const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised", "recovered-rows"]);
 /** A backup's list of left-out items, cleaned for display: odd names are
  * shown safely, unknown entries dropped, and only a broken count makes it
  * null. It never makes a good result invalid (Kimi audit #1). */

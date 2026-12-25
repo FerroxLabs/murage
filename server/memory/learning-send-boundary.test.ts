@@ -82,8 +82,9 @@ function fnName(node: ts.Node): string {
  *  TypeScript cannot reuse the old program's structure) re-parsed the whole server and its typings, and the macOS runner's worker
  *  ran out of memory. */
 const parsedFiles = new Map<string, ts.SourceFile>();
+const parsed = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined })!;
+const serverRoots = parsed.fileNames.filter(f => !isTest(f) && f.includes("/server/"));
 function program(extra: Record<string, string> = {}, old?: ts.Program): ts.Program {
-  const parsed = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined })!;
   const host = ts.createCompilerHost(parsed.options, true);
   const over = new Map(Object.entries(extra).map(([k, v]) => [fwd(join(ROOT, k)), v]));
   const getSourceFile = host.getSourceFile.bind(host);
@@ -98,7 +99,7 @@ function program(extra: Record<string, string> = {}, old?: ts.Program): ts.Progr
   const readFile = host.readFile.bind(host), fileExists = host.fileExists.bind(host);
   host.readFile = name => over.get(name) ?? readFile(name);
   host.fileExists = name => over.has(name) || fileExists(name);
-  const roots = [...new Set([...parsed.fileNames.filter(f => !isTest(f) && f.includes("/server/")), ...over.keys()].filter(f => !isTest(f)))];
+  const roots = [...new Set([...serverRoots, ...over.keys()].filter(f => !isTest(f)))];
   return ts.createProgram({ rootNames: roots, options: { ...parsed.options, noEmit: true }, host, oldProgram: old });
 }
 
@@ -322,7 +323,8 @@ interface FileObservation {
   sinks: Pin[]; callers: CallerPin[]; problems: string[]; admitted: Pin[];
   learner: boolean; declared: boolean; sendsDirect: boolean; runner?: boolean; failClosed?: boolean;
 }
-const observations = new Map<string, FileObservation>();
+// Keep one observation per file while still invalidating it on dependency edits.
+const observations = new Map<string, FileObservation & { key: string }>();
 const sourceHashes = new WeakMap<ts.SourceFile, string>();
 const sourceImports = new WeakMap<ts.SourceFile, ts.StringLiteralLike[]>();
 const checkerObservationKeys = new WeakMap<ts.Program, Map<ts.SourceFile, string>>();
@@ -760,8 +762,8 @@ function scan(prog: ts.Program, pins: Pins): Scan {
     const rel = relFwd(sf.fileName);
     if (!rel.startsWith("server/") || isTest(rel)) continue;
     const cacheKey = cacheKeys.get(sf)!;
-    const cached = observations.get(cacheKey);
-    if (cached) {
+    const cached = observations.get(rel);
+    if (cached?.key === cacheKey) {
       sinks.push(...cached.sinks); callers.push(...cached.callers); problems.push(...cached.problems); admitted.push(...cached.admitted);
       if (cached.learner) learners.add(rel);
       if (cached.declared) declared.add(rel);
@@ -863,7 +865,8 @@ function scan(prog: ts.Program, pins: Pins): Scan {
     };
     visit(sf);
     if (rel !== "server/drivers/stop-gate.ts") problems.push(...freshGate);
-    observations.set(cacheKey, {
+    observations.set(rel, {
+      key: cacheKey,
       sinks: sinks.slice(initial.sinks), callers: callers.slice(initial.callers), problems: problems.slice(initial.problems), admitted: admitted.slice(initial.admitted),
       learner: learners.has(rel), declared: declared.has(rel), sendsDirect: sendsDirect.has(rel),
       ...(rel === "server/drivers/engine-input.ts" ? { runner: fenceRunner } : {}),
@@ -1656,7 +1659,9 @@ export function release(raw: Writable) { return releaseNativeWire(null, "fixture
       const text = `import type { Gate } from "./__cache_gate__.ts"; export function send(gate: Gate) { return gate.send(() => fetch("https://fixture.invalid")); }`;
       const clean = { [file]: text, [dependency]: gate };
       expect(planted(clean).filter(problem => problem.includes(file))).toEqual([]);
+      const cachedFiles = observations.size;
       expect(planted({ ...clean, [dependency]: gate.replace("check(): void", "gone(): void") }).join("\n")).toMatch(/unpinned sink: .*__cache_sink__/);
+      expect(observations.size).toBe(cachedFiles);
       expect(planted(clean).filter(problem => problem.includes(file))).toEqual([]);
     }, 600_000);
     it("mutually importing files retain separate sink observations", () => {

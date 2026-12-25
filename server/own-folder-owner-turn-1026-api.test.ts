@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { OWNER_FIRST_MAX_DEFER_MS } from "./owner-first.ts";
@@ -209,6 +210,21 @@ describe.skipIf(process.platform === "win32")("the bot's own folder on a turn th
 
     it.each(cases)("a webhook: %s", async (_name, step) => {
       expect(held(await outcome(step(), sendHook))).toBe("held");
+    }, START_WAIT_MS + 60_000);
+
+    it("the owner's press on a contact's line runs nothing", async () => {
+      const threadId = (await channelFolder()).split("/").at(-1)!;
+      await clear();
+      const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
+      const rows = () => db.prepare("SELECT json FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid").all(threadId).map((row: any) => JSON.parse(row.json));
+      try {
+        const before = rows(), line = before.findLast(row => String(row.text).includes(ASK));
+        expect(line, JSON.stringify(before)).toBeDefined();
+        const pressed = await request("POST", `/api/bots/${chief.id}/messages/${line.id}/edit`, { threadId, text: line.text });
+        expect([403, 409], JSON.stringify(pressed)).toContain(pressed.status);
+        expect(rows().length).toBe(before.length);
+      } finally { db.close(); }
+      expect((await openCards()).length).toBe(0);
     }, START_WAIT_MS + 60_000);
 
     it("another bot's notes stay behind a card for the contact", async () => {

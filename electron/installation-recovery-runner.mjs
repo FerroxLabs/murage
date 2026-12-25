@@ -1,5 +1,5 @@
 import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
-import { captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
+import { captureFailureObject, captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
 import { awaitOwnedWork } from "./server-child-lifecycle.mjs";
 import { recoveryDesktopSummary } from "./installation-recovery-protocol.mjs";
 import { workPendingReason } from "./prepare-work-pending.mjs";
@@ -78,8 +78,9 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
     // Redacted again here: the worker's record is not trusted to be clean.
     let captureCause=null;try{captureCause=normalizeCaptureCause(result.cause);}catch{/* Log detail never changes the result. */}
     const path=captureFailurePath(result.path);
+    const object=captureFailureObject(code,result.object);
     const reason=code==="DOWNGRADE_WORK_PENDING"?workPendingReason(result.reason):undefined;
-    throw Object.assign(fail(code),reason?{reason}:{},(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{});
+    throw Object.assign(fail(code),reason?{reason}:{},(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{},object?{object}:{});
   }
   // memory-downgrade --to 14 (the 1.0.25 step back to 1.0.24) and --to 15 (the 1.0.26 step back to 1.0.25) answer as memory-step-back; any
   // other answer to them is refused

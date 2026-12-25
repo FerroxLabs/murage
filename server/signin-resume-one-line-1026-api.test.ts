@@ -15,6 +15,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
 import { TURN_INTERRUPTED_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const REPLY = "Hello from late";
 let fixture: VerificationServer, headers: Record<string, string>;
@@ -724,7 +725,7 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201: a line stopped by a 
     const words = "signed out then a question-okapi";
     await ok("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: words });
     await stopped(bot);
-    writeFileSync(join(fixture.info.dataDir, "open-question"), JSON.stringify({ threadId: bot.threadId, botId: bot.id }));
+    writeWhole(join(fixture.info.dataDir, "open-question"), JSON.stringify({ threadId: bot.threadId, botId: bot.id }));
     await expect.poll(() => existsSync(join(fixture.info.dataDir, "open-question")), { timeout: 10000 }).toBe(false);
     rmSync(flag());
     await probe();

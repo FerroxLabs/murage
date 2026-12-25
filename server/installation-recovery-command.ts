@@ -9,8 +9,8 @@ import { reviewInstallation, activateInstallation } from "./installation-activat
 import { writeInstallationDamagedExport } from "./installation-damaged-export.ts";
 import { writeEncryptedInstallationBackup, inspectEncryptedInstallationBackup, restoreEncryptedInstallationNew, skippedSummary } from "./installation-encrypted-backup.ts";
 import { resolveWindowsBackupRuntime } from "./installation-backup-encryption.ts";
-import { downgradeInstallationMemorySchema, MEMORY_DOWNGRADE_TARGETS, refuseStepBefore102, stepBackMemoryFormatTo15 } from "./installation-memory-downgrade.ts";
-import { refuseUnexportableStepBackNotes, stepBackMemcoreTo1024 } from "./memcore/step-back.ts";
+import { downgradeInstallationMemorySchema, MEMORY_DOWNGRADE_TARGETS, endSweptPasses, refuseStepBefore102, stepBackMemoryFormatTo15 } from "./installation-memory-downgrade.ts";
+import { refuseOwedStepBack, refuseUnexportableStepBackNotes, stepBackMemcoreTo1024 } from "./memcore/step-back.ts";
 import { memcoreFile } from "./memcore/door.ts";
 import { acquireDataDirLeaseForProcess, dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
 import { MAX_BACKUP_BYTES } from "../shared/backup-limits.ts";
@@ -99,14 +99,21 @@ export async function installationRecoveryCommand(args: string[], input: { readI
   // --to 15: the step back from 1.0.26 to 1.0.25 (memory format 16 -> 15, stepBackMemoryFormatTo15). --to 14 takes it first too (1.0.24 reads 15).
   if (command === "memory-downgrade" && options.size === 2 && options.has("--data-dir") && options.get("--to") === "15") {
     const root = dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir, lease = acquireDataDirLeaseForProcess(root);
-    try { return { ok: true, operation: "memory-step-back", ...stepBackMemoryFormatTo15(root) }; } finally { lease.release(); }
+    try {
+      const format = stepBackMemoryFormatTo15(root);
+      endSweptPasses(root);
+      return { ok: true, operation: "memory-step-back", ...format };
+    } finally { lease.release(); }
   }
   if (command === "memory-downgrade" && options.size === 2 && options.has("--data-dir") && options.get("--to") === "14") {
     const root = dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir, lease = acquireDataDirLeaseForProcess(root);
     try {
       refuseUnexportableStepBackNotes(root);
+      refuseOwedStepBack(root);
       const format = stepBackMemoryFormatTo15(root);
-      return { ok: true, operation: "memory-step-back", ...stepBackMemcoreTo1024(root), ...format };
+      const core = stepBackMemcoreTo1024(root);
+      endSweptPasses(root);
+      return { ok: true, operation: "memory-step-back", ...core, ...format };
     } finally { lease.release(); }
   }
   if (command === "memory-downgrade" && options.has("--data-dir") && existsSync(memcoreFile(dataDirLeasePaths(options.get("--data-dir")!).canonicalDataDir)))

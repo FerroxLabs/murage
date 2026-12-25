@@ -4,7 +4,7 @@ import { installationRecoveryCommand } from "../server/installation-recovery-com
 import { recoveryDesktopSummary } from "../electron/installation-recovery-protocol.mjs";
 import { workPendingReason } from "../electron/prepare-work-pending.mjs";
 import { randomUUID } from "node:crypto";
-import { captureFailurePath, describeCaptureError } from "../shared/backup-capture-failure.mjs";
+import { captureFailureObject, captureFailurePath, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 import { BACKUP_PROGRESS_MESSAGE, createBackupProgressReporter } from "../shared/backup-progress.mjs";
 
 const parentPort = (process as typeof process & { parentPort?: { on(event: string, listener: (event: { data?: unknown }) => void): void; removeListener(event: string, listener: (event: { data?: unknown }) => void): void; postMessage(value: unknown): void } }).parentPort;
@@ -39,9 +39,10 @@ try {
   let cause;try{cause=describeCaptureError(error)??undefined;}catch{/* Keep the original failure. */}
   // The item inside the data folder the refusal is about, so the page can name it.
   let path;try{path=captureFailurePath(error&&typeof error==="object"&&"path" in error?error.path:undefined);}catch{/* Keep the original failure. */}
+  let object;try{object=captureFailureObject(code,(error as {object?:unknown}|null)?.object);}catch{/* Keep the original failure. */}
   // the work-pending reason picks the desktop's line (electron/prepare-work-pending.mjs); anything else is left out
   const reason=code==="DOWNGRADE_WORK_PENDING"&&error&&typeof error==="object"&&"reason" in error?workPendingReason(error.reason):undefined;
-  reply = { ok: false, error: code, ...(reason?{reason}:{}), ...(path?{path}:{}), ...(retainedDirectory?{retainedDirectory}:{}),...(backupAgeAttestation?{backupAgeAttestation}:{}),...(cause?{cause}:{}) };
+  reply = { ok: false, error: code, ...(reason?{reason}:{}), ...(path?{path}:{}), ...(object?{object}:{}), ...(retainedDirectory?{retainedDirectory}:{}),...(backupAgeAttestation?{backupAgeAttestation}:{}),...(cause?{cause}:{}) };
   exitCode = 1;
 }
 if (parentPort) {
