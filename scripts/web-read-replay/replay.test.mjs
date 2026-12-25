@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -39,6 +39,12 @@ it.skipIf(process.platform === 'win32')('T4-permissions survives umask 077 for e
       env: { ...process.env, WEBREAD_REVISION: 'permissions-fixture', WEBREAD_ENGINES: 'verification' }, encoding: 'utf8', timeout: 180000,
     });
     writeEvidence(join(root, 'permissions-replay.log'), (run.stdout ?? '') + (run.stderr ?? ''));
+    if (process.platform !== 'linux') { // the replay itself says it belongs on Linux only, and stops before it writes anything
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('Linux fixture only; never run on the Mac');
+      expect(existsSync(out)).toBe(false);
+      return;
+    }
     const report = JSON.parse(readFileSync(join(out, 'verdict.json'), 'utf8'));
     expect(report.verdict).toBe('UNVERIFIED');
     expect(run.status).toBe(1);

@@ -1,10 +1,7 @@
 /** Why a scheduled backup stopped, in words a person can act on.
  *
- * A backup runs with the workspace closed, so the only thing the app can
- * carry back out of it is a finite stage and a finite code. Everything here
- * is a lookup over those two closed sets: no message, path, filename or
- * secret from the failure ever reaches this module, and nothing it returns
- * can contain one.
+ * A backup runs with the workspace closed. It carries a finite stage and code,
+ * and can also name an item inside the data folder or a database object.
  *
  * Shared because the same sentence has to appear in three places that cannot
  * import each other: the desktop main process (the Backup mode page), the
@@ -294,6 +291,12 @@ export function skippedDisplayPath(value) {
   return text.length > 1024 ? text.slice(0, 1023) + "…" : text;
 }
 
+/** Only the kind and plain identifier from a schema refusal can reach an owner-facing notice. */
+export function captureFailureObject(code, value) {
+  if (code !== "DATABASE_SCHEMA_UNSUPPORTED" || !value || !["table", "index", "trigger", "view", "virtual", "schema"].includes(value.type)) return undefined;
+  return typeof value.name === "string" && /^[A-Za-z_][A-Za-z0-9_$]{0,127}$/.test(value.name) ? { type: value.type, name: value.name } : undefined;
+}
+
 /** Normalize whatever the failure path produced into the two closed sets,
  * plus the item inside the data folder when the refusal names one. */
 export function normalizeCaptureFailure(input) {
@@ -302,7 +305,8 @@ export function normalizeCaptureFailure(input) {
     ? input.code : "UNKNOWN_CAPTURE_FAILURE";
   const stage = typeof input.stage === "string" && STAGES.has(input.stage) ? input.stage : "unknown";
   const path = captureFailurePath(input.path);
-  return path ? { stage, code, path } : { stage, code };
+  const object = captureFailureObject(code, input.object);
+  return { stage, code, ...(path ? { path } : {}), ...(object ? { object } : {}) };
 }
 
 /** BACKUP-SILENT-STOP (1.0.13): a job can stop for review with no failure note,
@@ -360,7 +364,9 @@ export function captureFailureSentence(input, { folderName, translate } = {}) {
   if (BACKUP_WHOLE_SENTENCE_CODES.includes(failure.code)) return REASONS[failure.code];
   const where = STAGE_WORDS[failure.stage];
   const item = failure.path ? ` The item is ${failure.path} in Murage's data folder.` : "";
-  const reason = failure.code === "BACKUP_FOLDER_MISSING" ? backupFolderMissingReason(folderName) : REASONS[failure.code] ?? REASONS.UNKNOWN_CAPTURE_FAILURE;
+  const reason = failure.object
+    ? `Murage couldn't back up the ${failure.object.type} ${failure.object.name} in your conversation database. Open the diagnostics folder from Backups and contact support.`
+    : failure.code === "BACKUP_FOLDER_MISSING" ? backupFolderMissingReason(folderName) : REASONS[failure.code] ?? REASONS.UNKNOWN_CAPTURE_FAILURE;
   return `The last backup stopped ${where ?? "before it could finish"}. ${reason}${item}`;
 }
 
@@ -384,7 +390,7 @@ export function captureFailureReason(code, path) {
 /* ------------------------------------------------------------------------
  * The underlying cause, for the log only.
  *
- * The stage and code above are all the window ever shows. When a backup
+ * When a backup
  * fails for a reason the code alone can't name (a plain filesystem error,
  * the encryption tool exiting), the log also gets a small, redacted record
  * of what actually failed: the step inside the capture, the errno and

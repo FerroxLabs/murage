@@ -114,6 +114,8 @@ export interface InboxItem {
    *  (connector-cards), "mcp-sign-in" for a link server's sign-in card
    *  (mcp-sign-in-cards). */
   dismissVia?: "mcp-sign-in";
+  /** The card stands in a room; `botId` is only the bot that posted it, and `sourceLabel` is the room's. */
+  inRoom?: true;
   /** Nothing is owed on it, so the owner may clear it away (InboxStateUpdate
    *  `cleared`). It comes back only if it happens again. */
   clearable?: true;

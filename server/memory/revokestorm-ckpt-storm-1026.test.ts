@@ -39,10 +39,12 @@ vi.mock("./consolidate.ts", async original => {
 
 const THREADS = ["t-0", "t-1"], ROSTER = [...THREADS, "t-2"];
 let controller: MemoryWorkerController | undefined, waker: ReturnType<typeof setInterval> | undefined;
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
   vi.setSystemTime(new Date("2026-12-09T00:00:00Z"));
-  freshDataDir("active"); reconcileMemoryRoster({ memoryRosterRevision: 1, bots: ROSTER.map((threadId, n) => ({ id: `bot-${n}`, threadId })), groups: [] });
+  freshDataDir("active");
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
+  reconcileMemoryRoster({ memoryRosterRevision: 1, bots: ROSTER.map((threadId, n) => ({ id: `bot-${n}`, threadId })), groups: [] });
   const fixture = new WritetimeFixture(database()).cert(true);
   for (const thread of ROSTER) fixture.ready(thread, true);
   resetHealthScan(); resetRetentionScan();
@@ -63,7 +65,6 @@ it("W-CKPT-STORM two checking markers while other work wakes the controller twic
   const db = database();
   for (const thread of THREADS) owedToolRow(db, thread, "tool-1");
   expect(debts(db), "fixture: two threads owe a checkpoint marker each").toBe(2);
-  await stopWalMaintenance();
   setMemoryMode("capture");
   controller = new MemoryWorkerController({});
   controller.start();
