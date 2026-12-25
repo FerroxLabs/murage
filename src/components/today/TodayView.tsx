@@ -13,55 +13,64 @@ import { LazyOverlay } from "@/components/LazyOverlay";
 // page is the greeting, one "Getting set up" tag and the first-run card only
 // (FIRSTRUN 1.2).
 //
-// Today slice 1.0.18 (designs/TODAY-SLICE-1104.md sections 1 to 5), Calm, top to bottom (one column under md):
-//   head: greeting, date, the lead line, the status tags (engine tag Fuigo first, todayEngine)
+// The one look (1.0.27, S2 "arranged by what matters now"). Top to bottom:
+//   head: greeting, Calm | Detailed, the lead line, the date, the status chips (engine first, todayEngine)
+//   a notice with the page's one accent button, only when an engine that stops the bots needs the owner
 //   Tell box (TellChiefBox: the Chief's own Composer, compact)
-//   Needs you (NeedsBlock: Decide + Worth a look, 3 lines) | Your day (YourDay: now to midnight)
-//   Working now (WorkingNowCard) | Done today (DoneTodayCard)
-//   Your team: the L2C MonthCard slot, then the team chips with the working dot
-// The browser door (`remote`) has no Needs you read, so the Needs you block is not drawn there at all.
+//   the board (TodayBoard.tsx), one list in reading order, in as many columns as the page has room for:
+//     Needs you (NeedsBlock) | Working now | Your day | Done today | Detailed: the reported cost | Your team
+// A card with nothing to say or to do is not on the list, so it is not on the page: no "nothing here" cards. A quiet
+// day keeps what is known and useful: what is due next (Your day) and the last result (Done today, lastResult).
+// The browser door (`remote`) has no Needs you read, so the Needs you card is not drawn there at all.
 // Nothing here calls a model; the only reads are the existing ones plus useWorthALook (needs-reconnect, team-map).
 //
-// Calm | Detailed (design 2b): the switch sits at the top right of the head (on the greeting row on a phone), not in
-// first run. The choice is one owner pref on the server (use-today-view.ts); Calm until it answers. Detailed shows
-// every Needs you line (needsCap Infinity, NeedsBlock mode "all"), the reported routine cost card and the routines
-// line, Done today with every run and its detail line, and "Your team today" in place of the chips. The Detailed-only
-// blocks load lazily, so Calm's first paint never carries them. Detailed adds no read beyond the pref.
-import { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+// Calm | Detailed (design 2b): not in first run. The choice is one owner pref on the server (use-today-view.ts); Calm
+// until it answers. Detailed shows every Needs you line (needsCap Infinity, NeedsBlock mode "all"), the reported
+// routine cost, Done today with every run and its detail line, and "Your team today" in place of the chips. The
+// Detailed-only cards load lazily, so Calm's first paint never carries them. Detailed adds no read beyond the pref.
+import { Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowRight, LogIn } from "lucide-react";
 import { useNarrowViewport } from "@/lib/media-query";
 import { useStore } from "@/state/store";
 import { tellChief, todayChiefId } from "@/lib/today-tell";
+import { formatClockText } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import { cachedConnectorStatus, preloadConnectedApps } from "@/lib/connected-apps-preload";
 import { useConnectivity } from "@/lib/connectivity";
-import { detailedOrder, leadLine, routinesRanToday, todayEngine, todayModel, type DetailedBlock, type DoneRow, type TodayAction } from "@/lib/today-model";
+import { engineNotice, lastResult, leadLine, routinesRanToday, todayEngine, todayModel, type DoneRow, type TodayAction } from "@/lib/today-model";
 import { needsLines, NEEDS_LINE_CAP, withoutAnswered, type NeedsLine } from "@/lib/today-needs";
 import { dayTimeline } from "@/lib/today-day";
 import { workingNow, type WorkingItem } from "@/lib/working-now";
 import { quietHoursActive, resolveNotificationPreferences } from "../../../shared/notification-preferences";
 import { ClientsCard, MonthCard, useClientsTag, useMonthTag } from "@/components/shell/lane-slots";
+import type { RoutineRun } from "@/lib/routines";
 import type { HealthStatus, NeedsSummary, TodayTag } from "@/components/shell/shell-contract";
 import { useShellNav } from "@/components/shell/shell-nav";
 import { useEngineHealthAnswer, useEngineReading } from "./use-engine-health";
 import { useWorthALook } from "./use-worth-a-look";
 import { StatusLine } from "./StatusLine";
-import { DoneTodayCard, TeamChips, TodayCard } from "./TodayCards";
-import { WorkingNowCard } from "./WorkingNowCard";
-import { NeedsBlock } from "./NeedsBlock";
 import { todayQuickAnswer } from "./today-quick";
-import { YourDay } from "./YourDay";
 import { TellChiefBox } from "./TellChiefBox";
-import { leadSentence } from "./say";
+import { leadSentence, whenLabel } from "./say";
+import { useBoardHold, useStill } from "./board-hold";
+import type { BoardCard } from "./TodayBoard";
+import type { TodayParts } from "./board-parts";
+import { BotAvatar } from "@/components/Avatar";
+import { Button } from "@/components/ui/Button";
+import { Notice } from "@/components/ui/Notice";
+import { PageArea } from "@/components/ui/PageArea";
+import { Skeleton } from "@/components/ui/Skeleton";
+import { prefillBotChat } from "@/lib/compose-link";
+import "./today.css";
 import { OpenBotListButton } from "@/components/OpenBotListButton";
 import { LazyBoundary, retryableLazy } from "@/components/LazyBoundary";
 import { useTodayView } from "./use-today-view";
 import { TodayViewSwitch } from "./TodayViewSwitch";
-import { PendingJobsLine } from "./PendingJobsLine";
-import { StarHeroCard } from "./StarHeroCard";
 
-// Detailed only: out of the first paint.
+// The board and its cards come right after the first paint.
+const BoardParts = retryableLazy(() => import("./board-parts").then((module) => ({ default: module.BoardParts })));
+// Detailed only.
 const SpendCardChunk = retryableLazy(() => import("./SpendCard").then((module) => ({ default: module.SpendCard })));
-const RoutinesLineChunk = retryableLazy(() => import("./SpendCard").then((module) => ({ default: module.RoutinesLine })));
 const TeamTodayChunk = retryableLazy(() => import("./TeamToday").then((module) => ({ default: module.TeamToday })));
 const DoneDetailedChunk = retryableLazy(() => import("./TeamToday").then((module) => ({ default: module.DoneDetailed })));
 import { BOX_FRAME, BoxBody, BoxHead } from "@/components/ui/BoxShell";
@@ -72,6 +81,9 @@ import { useSetupView } from "@/components/FirstRunChrome";
 // chunk then, never on a set-up Today's first paint (bundle budget). Same module
 // lane-slots.tsx names for L6A; imported here directly so the split holds.
 const FirstRunTodayCard = retryableLazy(() => import("@/components/today/FirstRunTodayCard").then((module) => ({ default: module.FirstRunTodayCard })));
+// Both show only now and then: out of the first paint.
+const PendingJobs = retryableLazy(() => import("./PendingJobsLine").then((module) => ({ default: module.PendingJobsLine })));
+const StarHero = retryableLazy(() => import("./StarHeroCard").then((module) => ({ default: module.StarHeroCard })));
 const PhoneAlertsCard = retryableLazy(() => import("@/components/phone/PhoneAlertsCard").then((module) => ({ default: module.PhoneAlertsCard })));
 
 // UX-L6A part 2: Hire a bot is the one-sentence sheet, loaded on first use.
@@ -92,30 +104,13 @@ function useMinuteClock(): number {
   return now;
 }
 
-/** Moving a block to match a new layout takes it out of the DOM for a moment, which drops focus inside it. This keeps
- *  the last focused element inside `container` and gives focus back to it after the move, when nothing else took it. */
-function useFocusKept(container: RefObject<HTMLElement | null>, layout: boolean): void {
-  const held = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    const box = container.current;
-    if (!box) return;
-    const onIn = (event: FocusEvent) => { held.current = event.target instanceof HTMLElement ? event.target : null; };
-    const onOut = (event: FocusEvent) => {
-      // Focus went somewhere else on purpose; a removal has no relatedTarget.
-      if (event.relatedTarget instanceof Node && !box.contains(event.relatedTarget)) held.current = null;
-    };
-    box.addEventListener("focusin", onIn);
-    box.addEventListener("focusout", onOut);
-    return () => { box.removeEventListener("focusin", onIn); box.removeEventListener("focusout", onOut); };
-  });
-  useLayoutEffect(() => {
-    const el = held.current;
-    if (!el || !el.isConnected || !container.current?.contains(el)) return;
-    const active = document.activeElement;
-    if (active === el || (active && active !== document.body)) return;
-    el.focus({ preventScroll: true });
-  }, [container, layout]);
-}
+/** How long the line about a stopped bot stays once nothing works any more. */
+const STOPPED_MS = 12_000;
+
+/** The reported cost card has something to show: a routine reported one this week, or there are too many to total. */
+const COST_DAYS = 7;
+const costKnown = (runs: readonly RoutineRun[], now: number): boolean =>
+  runs.length >= 2_000 || runs.some((run) => typeof run.cost === "number" && (run.finishedAt ?? run.scheduledFor) >= new Date(now).setHours(0, 0, 0, 0) - COST_DAYS * 86_400_000);
 
 export interface TodayViewProps {
   needs: NeedsSummary;
@@ -139,6 +134,13 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const [apps, setApps] = useState<number | null>(connectedCount);
   const [stopped, setStopped] = useState("");
   const [needsExpanded, setNeedsExpanded] = useState(false);
+  const [needsHeld, setNeedsHeld] = useState(false);
+  const hold = useBoardHold();
+  useEffect(() => {
+    if (!stopped) return;
+    const timer = window.setTimeout(() => setStopped(""), STOPPED_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopped]);
   const [hireOpen, setHireOpen] = useState(false);
   const { view: setup } = useSetupView();
 
@@ -158,7 +160,8 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const prefs = state.config?.notifications;
   const quiet = useMemo(() => {
     const active = quietHoursActive(prefs, new Date(now));
-    return { active, until: active ? resolveNotificationPreferences(prefs).quietHours?.end ?? null : null };
+    const end = active ? resolveNotificationPreferences(prefs).quietHours?.end : undefined;
+    return { active, until: end ? formatClockText(end) : null };
   }, [prefs, now]);
 
   // Fuigo first: the engine tag names Fuigo on Flux Router when any visible bot runs on it.
@@ -174,7 +177,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   const detailed = !firstRun && todayView.view === "detailed";
   // Calm caps at 3; Detailed shows every line (D1).
   const needsCap = detailed ? Number.POSITIVE_INFINITY : NEEDS_LINE_CAP;
-  // A row answered in one click (NEEDSYOU-INLINE-APPROVE) leaves at once; `said` is what each answerable row asks.
+  // Accepted answers leave the owed count at once; NeedsBlock holds their slots during interaction.
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const [said, setSaid] = useState<Readonly<Record<string, string>>>({});
   // the count comes from the same read as the rows while an answered row is still listed (one snapshot)
@@ -183,10 +186,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     now, count: kept.count, rows: kept.rows, restore: needs.restore ?? [], reconnectApps: worth.reconnect, handoffs: worth.handoffs,
     routines: state.routines, runs: state.routineRuns, bots: visibleBots, botNames, cap: needsCap,
   });
-  // Detailed desktop and phone stack the blocks in different orders; the DOM follows the active one.
   const narrow = useNarrowViewport();
-  const detailedGrid = useRef<HTMLDivElement>(null);
-  useFocusKept(detailedGrid, narrow);
 
   const model = todayModel({
     now: new Date(now),
@@ -198,7 +198,7 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     flux: reading.flux,
     needsCount: kept.count,
     // The head's tag on NeedsBlock's own conditions: never green while stale, unknown or with a line below.
-    needsState: { stale: needsShown && needs.stale === true, lines: needsShown ? lines.all.length : 0, reads: needsShown },
+    needsState: { stale: needsShown && needs.stale === true, lines: needsShown ? lines.all.length : 0, reads: needsShown, block: needsShown },
     health,
     monthTag,
     clientsTag,
@@ -210,14 +210,14 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   });
 
   const timeline = useMemo(() => dayTimeline(state.routines, now), [state.routines, now]);
-  const decideOwed = needs.split ? Math.max(0, needs.split.approvals + needs.split.questions - ((needs.rows?.length ?? 0) - kept.rows.length)) : 0;
-  const firstToday = timeline.rows[0];
+  const loaded = state.routinesLoaded === true;
+  const working = workingNow(state.bots);
   // H105: "Nothing ran yet today" is a claim about the routine runs: no lead until /api/routines has answered once
-  const lead = model.firstRun || state.routinesLoaded !== true ? "" : leadSentence(leadLine({
-    ran: routinesRanToday(state.routineRuns, new Date(now)),
-    look: needsShown ? lines.look : 0,
-    decide: needsShown ? Math.max(lines.decide, decideOwed) : 0,
-    next: firstToday ? { name: firstToday.name, at: firstToday.at } : null,
+  const lead = model.firstRun || !loaded ? "" : leadSentence(leadLine({
+    needs: needsShown && !needs.stale ? kept.count ?? 0 : 0,
+    working: working.length,
+    ...routinesRanToday(state.routineRuns, new Date(now)),
+    quiet: engine?.state === "ready" && (!needsShown || (kept.count === 0 && !needs.stale)),
   }));
 
   const act = (action: TodayAction | undefined): (() => void) | undefined => {
@@ -234,9 +234,11 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   };
   // L2C's and L6C's tags keep their own onClick; ours get theirs from `action`.
   const own = new Map<string, TodayTag>([monthTag, clientsTag].filter((tag): tag is TodayTag => Boolean(tag)).map((tag) => [tag.key, tag]));
-  const tags: TodayTag[] = model.tags.map((tag) => own.get(tag.key) ?? { key: tag.key, tone: tag.tone, text: tag.text, ...(act(tag.action) ? { onClick: act(tag.action) } : {}) });
+  // An engine that stops the bots is a notice with its button, so it is not a chip as well.
+  const problem = engineNotice(model.tags);
+  const cannotAnswer = problem?.action === "engines" ? visibleBots.filter((bot) => bot.modelSelection?.instanceId === engine?.id).length : 0;
+  const tags: TodayTag[] = model.tags.filter((tag) => tag !== problem).map((tag) => own.get(tag.key) ?? { key: tag.key, tone: tag.tone, text: tag.text, ...(act(tag.action) ? { onClick: act(tag.action) } : {}) });
 
-  const working = workingNow(state.bots);
   const workingBots = new Set(working.map((item) => item.botId));
   const watch = (item: WorkingItem) => nav.openChat(item.botId, item.threadId);
   const stop = (item: WorkingItem) => {
@@ -244,12 +246,6 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
     dispatch({ type: "interrupt", botId: item.botId, threadId: item.threadId });
     setStopped(t("ux.l2a.working.stopping", { name: item.botName }));
   };
-  const nextRoutine = state.routines
-    .filter((routine) => routine.enabled && routine.nextRunAt !== null && routine.nextRunAt > now)
-    .sort((a, b) => (a.nextRunAt ?? 0) - (b.nextRunAt ?? 0))[0];
-  const nextLine = nextRoutine?.nextRunAt
-    ? t("ux.l2a.working.next", { name: nextRoutine.name, when: new Intl.DateTimeFormat(undefined, { weekday: "long", hour: "2-digit", minute: "2-digit" }).format(nextRoutine.nextRunAt) })
-    : "";
   const botForThread = (threadId: string) => state.bots.find((bot) => bot.threadId === threadId || bot.tasks?.some((task) => task.threadId === threadId));
   const openLine = (line: NeedsLine) => {
     const target = line.target;
@@ -272,112 +268,113 @@ export function TodayView({ needs, health, firstRun, chiefBotId, remote }: Today
   };
   const chiefName = (tellBot ? tellBot.name : chief ? botNames[chief] : "") ?? "";
   const viewSwitch = model.firstRun ? null : <TodayViewSwitch view={todayView.view} failed={todayView.failed} onPick={todayView.press} />;
-  const needsBlock = needsShown && (
-    <NeedsBlock needs={lines} count={kept.count} stale={needs.stale} mode={detailed ? "all" : "calm"} expanded={needsExpanded} onExpand={() => setNeedsExpanded(true)} onCollapse={() => setNeedsExpanded(false)}
-      onOpenLine={openLine} onOpenDoor={() => nav.showNeedsYou()}
-      quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
-      said={said} onSaid={(line, text) => setSaid((current) => (current[line.id] === text ? current : { ...current, [line.id]: text }))} />
+  const byId = new Map(state.bots.map((bot) => [bot.id, bot]));
+  const face = (botId: string | undefined): ReactNode => {
+    const bot = botId ? byId.get(botId) : undefined;
+    return bot ? <span aria-hidden="true"><BotAvatar bot={bot} size={28} /></span> : undefined;
+  };
+  const asking = new Map((needs.rows ?? []).map((row) => [row.id, row.botId]));
+  const lineFace = (line: NeedsLine): ReactNode => face(line.level === "decide" ? asking.get(line.id) : line.kind === "quiet" && line.target.type === "chat" ? line.target.botId : undefined);
+  const nextRun = (routineId: string): string => {
+    const at = state.routines.find((routine) => routine.id === routineId && routine.enabled)?.nextRunAt;
+    return at && at > now ? t("ux.l2a.today.bot.next", { when: whenLabel(at, now) }) : "";
+  };
+  const tryRoutine = tellBot ? (sentence: string) => prefillBotChat({ botId: tellBot.id, threadId: tellBot.threadId }, sentence) : undefined;
+  const lazyBlock = (retry: () => void, node: ReactNode, fallback: ReactNode = null) => (
+    <LazyBoundary inline onRetry={retry}><Suspense fallback={fallback}>{node}</Suspense></LazyBoundary>
   );
-  const yourDay = <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={state.routinesLoaded === true} />;
-  const workingCard = (
-    <TodayCard id="today-working" title={t("ux.l2a.working.title")}>
-      <WorkingNowCard items={working} now={now} nextLine={nextLine} onWatch={watch} onStop={stop} />
-      <p role="status" className="text-[13px] text-ink-secondary empty:hidden">{stopped}</p>
-    </TodayCard>
-  );
-  const lazyBlock = (retry: () => void, node: ReactNode) => (
-    <LazyBoundary inline onRetry={retry}><Suspense fallback={null}>{node}</Suspense></LazyBoundary>
-  );
-  // Detailed (2b) blocks, keyed so a layout change moves them rather than remounting them.
-  const detailedBlocks: Record<DetailedBlock, { node: ReactNode; className?: string }> | null = detailed ? {
-    needs: { node: needsBlock || null },
-    cost: { node: lazyBlock(SpendCardChunk.retry, <SpendCardChunk.Component runs={state.routineRuns} now={now} onOpenUsage={nav.openUsage} />) },
-    day: { node: yourDay, className: needsBlock ? undefined : "md:col-span-2" },
-    routines: { node: lazyBlock(RoutinesLineChunk.retry, <RoutinesLineChunk.Component routines={state.routines} runs={state.routineRuns} now={now} />), className: "self-end" },
-    working: { node: workingCard },
-    done: { node: lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={model.done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={() => nav.showNeedsYou("results")} loaded={state.routinesLoaded === true} />) },
-  } : null;
+
+  // A failed run already listed under Worth a look is not listed again as done.
+  const listed = new Set(needsShown ? lines.all.flatMap((line) => (line.target.type === "run" ? [line.target.runId] : [])) : []);
+  const done = model.done.filter((row) => !listed.has(row.runId));
+  const last = loaded && done.length === 0 ? lastResult(state.routineRuns, botNames, new Date(now)) : null;
+  const openResults = () => nav.showNeedsYou("results");
+
+  // The cards in reading order: what needs the owner, what runs now, what comes today, what is done, then the rest.
+  const cardsOf = ({ DoneTodayCard, NeedsBlock, TeamChips, TodayCard, WorkingNowCard, YourDay, dayShows }: TodayParts): BoardCard[] => {
+    const cards: BoardCard[] = [];
+    const waiting = (id: string, title: string) => <TodayCard id={id} title={title} flush><Skeleton shape="rows" label={title} /></TodayCard>;
+    const add = (id: string, node: ReactNode) => { cards.push({ id, node }); };
+    const needsBlock = needsShown && (
+      <NeedsBlock needs={lines} count={kept.count} stale={needs.stale} mode={detailed ? "all" : "calm"} expanded={needsExpanded} onExpand={() => setNeedsExpanded(true)} onCollapse={() => setNeedsExpanded(false)}
+        onOpenLine={openLine} onOpenDoor={() => nav.showNeedsYou()}
+        quickAnswer={todayQuickAnswer} answered={answered} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
+        said={said} onSaid={(line, text) => setSaid((current) => (current[line.id] === text ? current : { ...current, [line.id]: text }))}
+        avatar={lineFace} nextRun={nextRun} plain={problem !== null} onHeld={setNeedsHeld} still={hold.over !== null} />
+    );
+    if (needsBlock && (needsHeld || !lines.nothing)) add("needs", needsBlock);
+    if (working.length || stopped) add("working", <WorkingNowCard items={working} now={now} avatar={face} note={stopped} onWatch={watch} onStop={stop} />);
+    if (dayShows(timeline, loaded)) {
+      add("day", <YourDay timeline={timeline} now={now} botNames={botNames} chiefName={chiefName} onOpenRoutines={nav.openRoutines} loaded={loaded}
+        idle={state.hydrated && state.connected && working.length === 0} avatar={face} onTry={tryRoutine} />);
+    }
+    if (done.length && detailed) {
+      add("done", lazyBlock(DoneDetailedChunk.retry, <DoneDetailedChunk.Component rows={done} runs={state.routineRuns} bots={state.bots} instances={state.instances} onOpen={openDone} onOpenResults={openResults} />,
+        waiting("today-done", t("ux.l2a.today.done.title"))));
+    } else if (done.length) add("done", <DoneTodayCard rows={done} onOpen={openDone} onOpenResults={openResults} />);
+    else if (last) add("done", <DoneTodayCard last rows={[last]} when={(row) => whenLabel(row.at, now)} onOpen={openDone} onOpenResults={openResults} />);
+    if (detailed && costKnown(state.routineRuns, now)) {
+      add("cost", lazyBlock(SpendCardChunk.retry, <SpendCardChunk.Component runs={state.routineRuns} now={now} onOpenUsage={nav.openUsage} />, waiting("today-cost", t("ux.l2a.today.runCost.title"))));
+    }
+    add("team", (
+      <div className="lk-stack">
+        {detailed ? lazyBlock(TeamTodayChunk.retry, (
+          <TeamTodayChunk.Component bots={state.bots} routines={state.routines} runs={state.routineRuns} now={now}
+            onOpen={(botId) => nav.openChat(botId)} onHire={() => setHireOpen(true)}>
+            <MonthCard onOpenUsage={nav.openUsage} />
+          </TeamTodayChunk.Component>
+        ), waiting("today-team", t("ux.l2a.today.bots.title"))) : (
+          <TodayCard id="today-team" title={t("ux.l2a.today.teamTitle")} count={visibleBots.length || undefined} flush>
+            <MonthCard onOpenUsage={nav.openUsage} />
+            <TeamChips bots={visibleBots.map((bot) => ({ bot, working: workingBots.has(bot.id) }))} onOpen={(botId) => nav.openChat(botId)} onHire={() => setHireOpen(true)} />
+          </TodayCard>
+        )}
+        <ClientsCard onOpenWorkspace={() => nav.showNeedsYou()} onOpenUsage={nav.openUsage} />
+      </div>
+    ));
+    return cards;
+  };
+
+  // What stands above the board keeps still with it: a longer lead line would push every card down.
+  const above = useStill({ lead, tags, problem }, hold.over !== null);
 
   return (
     <main aria-labelledby="today-greeting" data-view="today" className={`${BOX_FRAME} h-full min-w-0 flex-1 bg-app text-ink`}>
-      <BoxHead className="block border-b border-hairline/40">
-        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-start justify-between gap-2 px-4 py-4 md:px-8">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              {/* Phones only (OpenBotListButton.tsx): below md the rail is a drawer, and this opens it. */}
-              <OpenBotListButton />
-              <h1 id="today-greeting" className="text-[22px] font-semibold text-ink">{model.greeting}</h1>
-              {/* Phone: the switch sits at the right of the greeting row. */}
-              {viewSwitch && <div className="ml-auto md:hidden">{viewSwitch}</div>}
-            </div>
-            {lead && <p data-today="lead" className="mt-1 text-[14px] text-ink-secondary">{lead}</p>}
-            <StatusLine tags={tags} />
-          </div>
-          <div className="flex flex-col items-end gap-2">
-            {viewSwitch && <div className="hidden md:block">{viewSwitch}</div>}
-            <p className="text-[13px] text-ink-secondary">{model.dateLine}</p>
-          </div>
-        </div>
-      </BoxHead>
+      {/* Phones only: the bot list button (below md the rail is a drawer, and this opens it) and the switch stay put. */}
+      {narrow && <BoxHead className="t-top"><OpenBotListButton />{viewSwitch}</BoxHead>}
       <BoxBody>
-      <div className="mx-auto w-full max-w-5xl px-4 pb-6 md:px-8">
-        {model.firstRun && <PendingJobsLine />}
-        {model.firstRun ? (
-          <div className="mt-5">
-            <LazyBoundary inline onRetry={FirstRunTodayCard.retry}><Suspense fallback={null}><FirstRunTodayCard.Component chiefBotId={tellBot?.id ?? null} remote={remote} onContinueSetup={openSetup} /></Suspense></LazyBoundary>
+        <PageArea>
+          <div className="t-head">
+            <h1 id="today-greeting" className="lk-page-title">{model.greeting}</h1>
+            {!narrow && viewSwitch}
+            {above.lead && <p data-today="lead" className="t-lead">{above.lead}</p>}
+            <p className="lk-meta t-date">{model.dateLine}</p>
+            <div className="t-chips"><StatusLine tags={above.tags} /></div>
           </div>
-        ) : (
-          <>
-            {/* The star ask's founder note (C): desktop only, after the 3rd good task on day 3+, until starred or closed. */}
-            {!remote && <div className="mt-5 empty:hidden"><StarHeroCard /></div>}
-            {/* UX L7 part 2: the once-only alerts card, phone door only, first on the page. */}
-            {remote && <div className="mt-5 empty:hidden md:hidden"><LazyBoundary inline onRetry={PhoneAlertsCard.retry}><Suspense fallback={null}><PhoneAlertsCard.Component /></Suspense></LazyBoundary></div>}
-            {tellBot && (
-              <div className="mt-5">
-                <TellChiefBox chief={tellBot} onOpenChat={nav.openChat} />
-              </div>
-            )}
-            <PendingJobsLine />
-            {detailedBlocks ? (
-              // Detailed (2b). Phone, top to bottom: Needs you, cost, Your day, routines line, Working now, Done today.
-              // Desktop rows: Needs you (all) | Your day, cost | routines line, Working now | Done today (detailed).
-              // DOM order is the order seen (detailedOrder), never CSS `order`, so reading and Tab follow the layout.
-              <div ref={detailedGrid} data-today-view="detailed" className="mt-3 grid gap-3 md:grid-cols-2">
-                {detailedOrder(narrow).map((key) => {
-                  const block = detailedBlocks[key];
-                  return block.node ? <div key={key} data-today-block={key} className={block.className}>{block.node}</div> : null;
-                })}
-              </div>
-            ) : (
-              <>
-                <div data-today-view="calm" className="mt-3 grid gap-3 md:grid-cols-2">
-                  {needsBlock}
-                  <div className={needsShown ? undefined : "md:col-span-2"}>{yourDay}</div>
-                </div>
-                <div className="mt-3 grid gap-3 md:grid-cols-2">
-                  {workingCard}
-                  <DoneTodayCard rows={model.done} onOpen={openDone} onOpenResults={() => nav.showNeedsYou("results")} loaded={state.routinesLoaded === true} />
-                </div>
-              </>
-            )}
-            <div className="mt-3 grid gap-3">
-              <ClientsCard onOpenWorkspace={() => nav.showNeedsYou()} onOpenUsage={nav.openUsage} />
-              {detailed ? lazyBlock(TeamTodayChunk.retry, (
-                <TeamTodayChunk.Component bots={state.bots} routines={state.routines} runs={state.routineRuns} now={now}
-                  onOpen={(botId) => nav.openChat(botId)} onHire={() => setHireOpen(true)}>
-                  <MonthCard onOpenUsage={nav.openUsage} />
-                </TeamTodayChunk.Component>
-              )) : (
-                <TodayCard id="today-team" title={t("ux.l2a.today.teamTitle")}>
-                  <MonthCard onOpenUsage={nav.openUsage} />
-                  <TeamChips bots={visibleBots.map((bot) => ({ id: bot.id, name: bot.name, working: workingBots.has(bot.id) }))}
-                    onOpen={(botId) => nav.openChat(botId)} onHire={() => setHireOpen(true)} />
-                </TodayCard>
+          {model.firstRun ? (
+            <>
+              {lazyBlock(PendingJobs.retry, <PendingJobs.Component />)}
+              {lazyBlock(FirstRunTodayCard.retry, <FirstRunTodayCard.Component chiefBotId={tellBot?.id ?? null} remote={remote} onContinueSetup={openSetup} />)}
+            </>
+          ) : (
+            <>
+              {above.problem && (
+                <Notice tone="bad" title={above.problem.text} text={cannotAnswer ? t(cannotAnswer === 1 ? "ux.l2a.today.engineStopsOne" : "ux.l2a.today.engineStops", { n: cannotAnswer }) : undefined}
+                  action={<Button kind="primary" icon={engine?.state === "signed-out" ? LogIn : ArrowRight} onClick={act(above.problem.action)}>{engine?.state === "signed-out" && above.problem.action === "engines" ? t("ux.l2a.today.look.reconnectAct") : t("ux.l2a.today.act.open")}</Button>} />
               )}
-            </div>
-          </>
-        )}
-      </div>
+              {/* UX L7 part 2: the once-only alerts card, phone door only, first on the page. */}
+              {remote && <div className="empty:hidden md:hidden">{lazyBlock(PhoneAlertsCard.retry, <PhoneAlertsCard.Component />)}</div>}
+              {tellBot && <TellChiefBox chief={tellBot} onOpenChat={nav.openChat} />}
+              {lazyBlock(PendingJobs.retry, <PendingJobs.Component />)}
+              {lazyBlock(BoardParts.retry, (
+                <BoardParts.Component>{(parts) => <parts.TodayBoard cards={cardsOf(parts)} hold={hold} view={detailed ? "detailed" : "calm"} />}</BoardParts.Component>
+              ), <div className="lk-card"><Skeleton shape="rows" label={t("ux.l2a.door.today")} /></div>)}
+              {/* The star ask's founder note (C): desktop only, after the 3rd good task on day 3+, until starred or closed. Under
+                  the owner's own work, so it never pushes a card. */}
+              {!remote && lazyBlock(StarHero.retry, <StarHero.Component />)}
+            </>
+          )}
+        </PageArea>
       </BoxBody>
       {hireOpen && (
         <LazyOverlay name="hire-bot-today" kind="dialog" covers="while-loading" onRetry={HireBotDialog.retry} onDismiss={() => setHireOpen(false)}>

@@ -21,7 +21,7 @@ import { BrowserDocumentGuard } from "./browser-document-guard.ts";
 import type { AgentBrowserSpec } from "./browser-engine.ts";
 import { startHeadlessEngine, type EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { closeSocketQuietly } from "./browser-socket-teardown.ts";
-import { BrowserEngineError, ENGINE_NOT_LAUNCHED } from "./browser-engine-error.ts";
+import { BrowserEngineError, browserNotPrepared, ENGINE_NOT_LAUNCHED } from "./browser-engine-error.ts";
 import { BROWSER_TAB_CLOSED, BROWSER_TAB_REPLACED, browserRefusal } from "./browser-lock.ts";
 import { isControlTokenMismatch, streamAuthHeaders } from "./browser-control-token.ts";
 import { originOf, prepareBrowserRestore, restoreScript, type OriginStorage, type RestoreSession } from "./browser-restore-store.ts";
@@ -297,7 +297,7 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     return true;
   };
   const startEngine = async () => {
-    await ensureBrowserSandboxAccess(spec); active();
+    await ensureBrowserSandboxAccess(spec).catch((error) => { throw browserNotPrepared(error); }); active();
     if (forgetEndedEngine()) console.warn("[browser] engine process had ended; starting a fresh one");
     if (!initialized) {
       permitted(); closeAcknowledged = false;

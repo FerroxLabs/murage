@@ -4,6 +4,7 @@
 // The Needs you door's rules (UX L2B): keys, the sweep, snooze times, oldest
 // first, bot chips, grouping past 20, and one return per snoozed row.
 import { describe, expect, it, vi } from "vitest";
+import { formatClock } from "@/lib/clock-format";
 import { NEEDS_GROUP_AFTER, botChips, cameBack, doorOrder, isHeldActivation, createSnoozeReturns, groupNeeds, needsKeyAction, nextAfterAnswer, oldestFirst, snoozeTarget, waitingSinceTime } from "./needs-keys";
 
 const key = (k: string, more: Partial<{ typing: boolean; handled: boolean; inCard: boolean }> = {}) => ({ key: k, typing: false, handled: false, inCard: false, ...more });
@@ -53,14 +54,14 @@ describe("snooze times", () => {
   const at = (h: number, m = 0) => new Date(2026, 10, 3, h, m).getTime();
   it("before 16:00 it is today at 17:00", () => {
     const target = snoozeTarget(at(9, 30));
-    expect(target).toMatchObject({ tomorrow: false, time: "17:00" });
+    expect(target).toMatchObject({ tomorrow: false, time: formatClock(at(17)) });
     expect(target.until).toBe(at(17));
     expect(snoozeTarget(at(15, 59)).tomorrow).toBe(false);
   });
   it("from 16:00 on it is tomorrow at 9:00", () => {
     for (const now of [at(16), at(23, 59)]) {
       const target = snoozeTarget(now);
-      expect(target).toMatchObject({ tomorrow: true, time: "9:00" });
+      expect(target).toMatchObject({ tomorrow: true, time: formatClock(at(9)) });
       expect(target.until).toBe(new Date(2026, 10, 4, 9).getTime());
     }
   });
@@ -85,10 +86,12 @@ describe("snooze times", () => {
 });
 
 describe("the list", () => {
-  it("reads waiting since as a 24-hour time today, with the date before today", () => {
+  it("reads waiting since as a time in the owner's own format today, with the date before today", () => {
     const now = new Date(2026, 10, 3, 12).getTime();
-    expect(waitingSinceTime(new Date(2026, 10, 3, 7, 12).getTime(), now)).toBe("07:12");
-    expect(waitingSinceTime(new Date(2026, 10, 2, 7, 12).getTime(), now)).toMatch(/, 07:12$/);
+    expect(waitingSinceTime(new Date(2026, 10, 3, 7, 12).getTime(), now)).toBe(formatClock(new Date(2026, 10, 3, 7, 12)));
+    const before = new Date(2026, 10, 2, 7, 12);
+    expect(waitingSinceTime(before.getTime(), now)).toMatch(/\d, /);
+    expect(waitingSinceTime(before.getTime(), now).endsWith(`, ${formatClock(before)}`)).toBe(true);
   });
   it("puts the oldest first", () => {
     expect(oldestFirst([{ at: 3 }, { at: 1 }, { at: 2 }]).map(row => row.at)).toEqual([1, 2, 3]);

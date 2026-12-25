@@ -1,0 +1,48 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-7db7692470f20']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: twenty times (${{ matrix.which }}, ${{ matrix.what }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, which: push4, what: identity, file: server/memory/identity-allow-durable.test.ts, row: '' }
+          - { os: windows-latest, which: push4, what: renderpin, file: server/memcore-door-1025-api.test.ts, row: 'W-RENDER-PIN' }
+          - { os: windows-latest, which: shipped, what: identity, file: server/memory/identity-allow-durable.test.ts, row: '' }
+          - { os: windows-latest, which: shipped, what: renderpin, file: server/memcore-door-1025-api.test.ts, row: 'W-RENDER-PIN' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.which == 'shipped' && '55fa93d213f3fd93f71f1581d7cc8a00401ba8a9' || github.sha }}
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The whole file twenty times
+        shell: bash
+        run: |
+          for i in $(seq 1 20); do s=$SECONDS; node node_modules/vitest/vitest.mjs run --reporter=verbose ${{ matrix.file }} ${{ matrix.row && format('-t {0}', matrix.row) || '' }} > "$RUNNER_TEMP/r.log" 2>&1 && c=0 || c=$?
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/r.log" > "$RUNNER_TEMP/c.log"
+            echo "R$i ${{ matrix.which }} ${{ matrix.what }} code=$c sec=$((SECONDS-s)) |$(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"
+            if [ "$c" != 0 ]; then grep -vE '^ *(✓|↓)' "$RUNNER_TEMP/c.log" | head -c 9000; fi
+          done
