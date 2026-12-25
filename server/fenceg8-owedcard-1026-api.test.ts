@@ -18,6 +18,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { CARD_1025_INSTRUMENTATION } from "./testing/project-legacy-1025.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const WORD = "Marrowgate";
 const SERVER = join(import.meta.dirname);
@@ -53,7 +54,7 @@ const instrumentation = `${CARD_1025_INSTRUMENTATION}
     const {words,reach}=JSON.parse(fs.readFileSync(request,'utf8'));fs.rmSync(request);
     const {forgetOne}=await import(${JSON.stringify(pathToFileURL(join(SERVER, "memory", "forget-one.ts")).href)});
     let reply;try{const body=await forgetOne(words,reach);reply={status:200,messages:body.messages};}catch(error){reply={status:error.status??500,message:String(error.message)};}
-    fs.writeFileSync(path.join(data,'fg8-forgot.json'),JSON.stringify(reply));
+    const forgot=path.join(data,'fg8-forgot.json');fs.writeFileSync(forgot+'.part',JSON.stringify(reply));fs.renameSync(forgot+'.part',forgot);
   },20).unref();
 `;
 
@@ -96,7 +97,7 @@ async function owedCard(label: string, forget: boolean) {
   let forgot: unknown = null;
   if (forget) {
     rmSync(dataFile("fg8-forgot.json"), { force: true });
-    writeFileSync(dataFile("fg8-forget.json"), JSON.stringify({ words: [WORD], reach: "owner" }));
+    writeWhole(dataFile("fg8-forget.json"), JSON.stringify({ words: [WORD], reach: "owner" }));
     await expect.poll(() => existsSync(dataFile("fg8-forgot.json")), { timeout: 60_000 }).toBe(true);
     forgot = JSON.parse(readFileSync(dataFile("fg8-forgot.json"), "utf8"));
     expect(forgot, "setup: the live Forget ran").toMatchObject({ status: 200 });

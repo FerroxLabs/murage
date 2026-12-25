@@ -117,6 +117,15 @@ test("Chief and pinned sends trim and strip controls, reject empty or long text,
   assert.equal((await f.host.sendToPinned({ kind: "bubble", windowId: 9 }, " pinned ")).ok, true);
   assert.deepEqual(f.calls[1], ["pinned", "pinned"]);
 });
+test("a send carries its draft's id, and only what is known about its delivery reaches the panel", async () => {
+  const sends = []; let answer;
+  const f = fixture({ sendToChief: (text, sendId) => { sends.push([text, sendId]); return answer; } });
+  for (const [given, expected] of [[{ ok: true }, { ok: true }], [{ ok: false, reason: "arrived" }, { ok: false, reason: "arrived" }],
+    [{ ok: false, reason: "delivery-unknown" }, { ok: false, reason: "delivery-unknown" }], [{ ok: false, reason: "/private/path" }, { ok: false, reason: "refused" }], [{ ok: false }, { ok: false, reason: "refused" }]]) {
+    answer = given; assert.deepEqual(await f.host.sendToChief(info, "yes", "draft-1"), expected);
+  }
+  assert.deepEqual(sends[0], ["yes", "draft-1"]);
+});
 test("a superseded read cannot mint tokens and teardown spends the last generation", async () => {
   let release; const f = fixture();
   const pending = new Promise(resolve => { release = resolve; });

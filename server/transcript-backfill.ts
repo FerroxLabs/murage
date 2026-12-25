@@ -7,10 +7,13 @@
 // where it got to, so a failure or a restart carries on from the last chunk
 // instead of starting over or being mistaken for done. Nothing here walks a whole
 // thread in one go; the event loop is free between chunks.
+import { dirname } from "node:path";
 import { scopedTx } from "./tx-scope.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { currentBusy, ioBudget } from "./io-budget.ts";
 import { setBusy } from "./db-busy.ts";
+import { freeDiskBytes } from "./disk-space.ts";
+import { FLOOR_BYTES, START_FLOOR_BYTES } from "./read-only-start.ts";
 import { ownerFirst, type Admission } from "./owner-first.ts";
 import { noteSeqChunk, noteSeqWalkDone, notifySeqNumbered, rowToMessage, SEQ_INDEX, SEQ_STATE, seqIndexReady, threadNumberedProbe } from "./transcript-seq.ts";
 import { dequeueFrontFill, fillOneSlice, nextQueuedFill, onFrontFillQueued, nextUnpreparedThread, noteSlice, recentUnpreparedThreads } from "./branch-fill.ts";
@@ -414,6 +417,9 @@ export interface BackfillTuning {
 export const BACKFILL_UPGRADE_RECHECK_MS = 5_000;
 /** The most the backfill yields to one upgrade, counted from when it first found it running: an upgrade that never ends cannot starve it. */
 export const BACKFILL_UPGRADE_YIELD_MAX_MS = 60 * 60_000;
+/** The background pass stops below this much free disk space, so it never fills the disk: twice what a start needs to open for writing
+ * (START_FLOOR_BYTES). A chat a request waits for is still prepared, down to the floor every other write stops at (FLOOR_BYTES). */
+export const BACKFILL_FREE_BYTES = 2 * START_FLOOR_BYTES;
 let upgradeRunningHook: (() => boolean) | null = null;
 /** Waiters of a yielding backfill, called when a request asks for a thread (startTranscriptBackfill). */
 const nudges = new Set<() => void>();
@@ -457,11 +463,15 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
       await waiting(sleep(Math.min(admission.retryInMs, cap)));
     }
   };
+  const file = db.location();
+  /** An unreadable volume, or a database in memory, stops nothing. */
+  const roomFor = (bytes: number): boolean => file === null || (freeDiskBytes(dirname(file)) ?? Infinity) >= bytes;
+  let lowSaid = false;
   /** One slice of the thread a request asked for (the front of the fill), when one waits; whoever was answered "pending" is told when it is ready. */
   const serviceFront = async (): Promise<boolean> => {
     if (!stillOpen()) return false;
     const queued = asBackground(db, () => nextQueuedFill(db));
-    if (queued === undefined) return false;
+    if (queued === undefined || !roomFor(FLOOR_BYTES)) return false;
     await pause();
     const done = asBackground(db, () => { const began = performance.now(); const finished = inTransaction(db, () => fillOneSlice(db, queued).done); noteSlice(performance.now() - began); return finished; });
     failures.prepare = 0;
@@ -469,15 +479,22 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
     await yieldLoop();
     return true;
   };
-  /** Before each of the backfill's own chunks: while the upgrade runs (for at most BACKFILL_UPGRADE_YIELD_MAX_MS of it), wait and look again. A
+  /** Before each of the backfill's own chunks: while the disk is almost full (however long that lasts; said once in the log), or while the
+   * upgrade runs (for at most BACKFILL_UPGRADE_YIELD_MAX_MS of it), wait and look again. A
    * thread a request asked for meanwhile (startTranscriptBackfill nudges) is prepared at once, as always. */
-  const yieldToUpgrade = async () => {
+  const yieldToUpgradeAndDisk = async () => {
     for (;;) {
       let running = false;
       try { running = upgradeRunning?.() ?? false; } catch { running = false; }
-      if (!running || !stillOpen()) { upgradeSince = null; return; }
-      upgradeSince ??= clock();
-      if (clock() - upgradeSince >= BACKFILL_UPGRADE_YIELD_MAX_MS) return;
+      const low = !roomFor(BACKFILL_FREE_BYTES);
+      if (low && !lowSaid) console.warn("[transcript] backfill: the disk is almost full; paused, it continues when there is room");
+      lowSaid = low;
+      if ((!running && !low) || !stillOpen()) { upgradeSince = null; return; }
+      if (!running) upgradeSince = null;
+      else {
+        upgradeSince ??= clock();
+        if (!low && clock() - upgradeSince >= BACKFILL_UPGRADE_YIELD_MAX_MS) return;
+      }
       let nudged: (() => void) | undefined, unlisten: (() => void) | undefined;
       // a thread queued at the front by any reader (queueFrontFill), not only by startTranscriptBackfill, ends the wait at once
       try { await waiting(Promise.race([sleep(BACKFILL_UPGRADE_RECHECK_MS), new Promise<void>(resolve => { nudged = resolve; nudges.add(resolve); unlisten = onFrontFillQueued(resolve); })])); }
@@ -495,7 +512,7 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
       for (;;) {
         if (!stillOpen()) return;
         await serviceFront();
-        await yieldToUpgrade();
+        await yieldToUpgradeAndDisk();
         await pause();
         const attachmentRows = attachmentSizer.next(), attachmentBegan = performance.now(), attachmentFrom = readIndexState(db, "attachment_name").cursor;
         const more = asBackground(db, () => indexAttachmentNamesChunk(db, attachmentRows));
@@ -514,7 +531,7 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
         while (seqIndexReady(db) && readIndexState(db, SEQ_STATE).done !== 1) {
           if (!stillOpen()) return;
           await serviceFront();
-          await yieldToUpgrade();
+          await yieldToUpgradeAndDisk();
           await pause();
           const more = asBackground(db, () => numberSeqChunk(db));
           failures.prepare = 0;
@@ -526,7 +543,7 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
           for (;;) {
             if (!stillOpen()) return;
             if (await serviceFront()) continue;
-            await yieldToUpgrade();
+            await yieldToUpgradeAndDisk();
             if (await serviceFront()) continue;
             await pause();
             const done = asBackground(db, () => { const began = performance.now(); const finished = inTransaction(db, () => fillOneSlice(db, threadId).done); noteSlice(performance.now() - began); return finished; });
@@ -543,7 +560,7 @@ export async function runTranscriptBackfill(db: DatabaseSync, stillOpen: () => b
           for (;;) {
             if (!stillOpen()) return;
             if (await serviceFront()) continue;
-            await yieldToUpgrade();
+            await yieldToUpgradeAndDisk();
             if (await serviceFront()) continue;
             await pause();
             const done = asBackground(db, () => { const began = performance.now(); const finished = inTransaction(db, () => fillOneSlice(db, threadId).done); noteSlice(performance.now() - began); return finished; });
