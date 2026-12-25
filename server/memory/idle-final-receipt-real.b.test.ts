@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Shutdown witness owner: q1026-w2final. Memory index and grant owner: scperf-p1. Split ruling: MAIN :30369.
 import {
-  accepted, beginCheckpoint, diagnostics, event, failures, finalExit, firstRun, fixture, indexed,
+  accepted, beginCheckpoint, chargeAck, diagnostics, event, failures, finalExit, firstRun, fixture, indexed,
   indexText, meter, noGrant, preload, sameReceipt, say, sleep, stalledBeforeSeal, start, state, status, waitFor,
-  type Run,
+  type Message, type Run,
 } from "../testing/idle-final-receipt-real.fixture.ts";
 import { existsSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -70,20 +70,23 @@ it("W1c stop: beats keep a real batch in its model stage beyond the quiet window
   await stopped;
 }, 105_000);
 
-it("W4 stop: a real grant request delivered as stop begins receives a refusal", async () => {
-  let stopping: Promise<void> | undefined, io: ReturnType<typeof accepted> | undefined;
+it("W4 stop: the opening checkpoint charge in flight is answered after Stop", async () => {
+  let stopping: Promise<void> | undefined;
+  let charge: Message | undefined;
+  let io: ReturnType<typeof accepted> | undefined;
   const controller = start({ preload: "" });
   fixture.beforeReceive = message => {
-    if (message.type !== "bg-grant-request" || message.purpose === "exit-seal" || stopping) return;
+    if (message.type !== "charge" || message.opening !== true || stopping) return;
+    charge = message;
     io = accepted(controller);
     stopping = controller.stop();
   };
   const run = await firstRun();
   await waitFor(() => expect(event(run, "out", "io-stop"), diagnostics(run)).toBeDefined());
   const stop = event(run, "out", "io-stop")!;
-  const request = event(run, "in", "bg-grant-request")!;
-  const refusal = () => run.events.find(e => e.direction === "out" && e.message.type === "bg-grant" && e.at >= stop.at && e.at >= request.at);
-  await waitFor(() => expect(refusal()?.message.ticket, diagnostics(run)).toBeNull(), 3_000);
+  expect(charge, diagnostics(run)).toBeDefined();
+  await waitFor(() => expect(chargeAck(run, charge!)?.message.granted, diagnostics(run)).toBe(true), 3_000);
+  expect(chargeAck(run, charge!)!.at).toBeGreaterThanOrEqual(stop.at);
   await waitFor(() => expect(run.exited, diagnostics(run)).toBeDefined());
   expect(sameReceipt(controller, io!, run), diagnostics(run)).toEqual(finalExit);
   await stopping;
@@ -112,9 +115,21 @@ it.each([
   ["beats", "await wait(165_000);"],
   ["stdout", 'for (let i = 0; i < 83; i++) { writeSync(1, "fixture still running\\n"); block(2_000); }'],
 ] as const)("W6 stop: %s without progress ends at the stall bound", async (_kind, stall) => {
-  const controller = start({ preload: stalledBeforeSeal(stall) });
+  const swept = join(DATA_DIR, "age-sweep-done");
+  const controller = start({ preload: preload(`
+    const sweep = MemoryIndex.prototype.sweepAgeRowids;
+    MemoryIndex.prototype.sweepAgeRowids = function (...args) {
+      const result = sweep.apply(this, args);
+      if (result.done) writeFileSync(${JSON.stringify(swept)}, "");
+      return result;
+    };
+    MemoryIndex.prototype.prepareExit = async function () { ${stall} return prepare.call(this); };
+  `) });
   const run = await firstRun();
   await indexed(run);
+  // A startup WAL write is real progress and would extend the stall deadline.
+  await waitFor(() => expect(existsSync(swept), diagnostics(run)).toBe(true));
+  await waitFor(async () => expect(await controller.requestCheckpoint(), diagnostics(run)).toBe(true));
   const io = accepted(controller);
   const began = Date.now();
   const stopped = controller.stop();
@@ -174,31 +189,39 @@ it.skip("W5 ladder: a silent worker is killed thirty seconds after its last stdo
   expect(fixture.children.length).toBeGreaterThan(1);
 }, 370_000);
 
-it("W4 batch: stop answers the vector write's real grant request already in transit", async () => {
-  const embedded = join(DATA_DIR, "batch-embedded");
-  let stopping: Promise<void> | undefined, io: ReturnType<typeof accepted> | undefined;
+it("W4 batch: Stop answers the named vector batch's checkpoint charge in flight", async () => {
+  const writing = join(DATA_DIR, "batch-writing");
+  let stopping: Promise<void> | undefined;
+  let charge: Message | undefined;
+  let io: ReturnType<typeof accepted> | undefined;
   const controller = start({ preload: preload(`
-    const embed = MemoryEmbeddings.prototype.embed;
-    MemoryEmbeddings.prototype.embed = async function (...args) {
-      const result = await embed.apply(this, args);
-      writeFileSync(${JSON.stringify(embedded)}, "");
-      return result;
+    const vectors = MemoryIndex.prototype.vectors;
+    MemoryIndex.prototype.vectors = function (...args) {
+      writeFileSync(${JSON.stringify(writing)}, "");
+      return vectors.apply(this, args);
     };
   `) });
-  const run = await firstRun();
   fixture.beforeReceive = message => {
-    if (message.type !== "bg-grant-request" || message.purpose !== "bg" || stopping || !existsSync(embedded)) return;
+    if (message.type !== "charge" || message.opening === true || stopping || !existsSync(writing)) return;
+    charge = message;
     io = accepted(controller);
     stopping = controller.stop();
   };
+  const run = await firstRun();
   await waitFor(() => expect(run.exited, diagnostics(run)).toBeDefined());
   expect(stopping, diagnostics(run)).toBeDefined();
   const stop = event(run, "out", "io-stop")!;
   const batch = event(run, "out", "index")!;
-  const answer = run.events.find(e => e.direction === "out" && e.message.type === "bg-grant" && e.at >= stop.at && e.message.ticket === null);
-  expect({ result: sameReceipt(controller, io!, run), answered: Boolean(answer), batchWasInFlight: batch.at < stop.at }).toEqual({
-    result: finalExit, answered: true, batchWasInFlight: true,
-  });
+  const answer = chargeAck(run, charge!);
+  expect(answer?.message.granted, diagnostics(run)).toBe(true);
+  expect(run.events.indexOf(batch)).toBeLessThan(run.events.indexOf(stop));
+  expect(sameReceipt(controller, io!, run), diagnostics(run)).toEqual(finalExit);
+  const final = run.events.filter(e => e.direction === "in" && e.message.final === true);
+  expect(final.map(e => e.message.outcome)).toEqual(["sealed"]);
+  expect(typeof batch.message.requestId, diagnostics(run)).toBe("string");
+  expect(stop.message.batch, diagnostics(run)).toBe(batch.message.requestId);
+  expect(answer!.at).toBeGreaterThanOrEqual(stop.at);
+  expect(final[0]!.at).toBeGreaterThanOrEqual(answer!.at);
   expect(indexText().join(" ")).toContain("fixture backup preference 0");
   await stopping;
 }, 55_000);

@@ -26,7 +26,8 @@ import { stageInstallationStateWhileOwned } from "./installation-state-snapshot.
 import { inventoryFidelity } from "./installation-fidelity-snapshot.ts";
 import { writeEncryptedInstallationBackup, restoreEncryptedInstallationNew } from "./installation-encrypted-backup.ts";
 import { reviewInstallation } from "./installation-activation.ts";
-import { validateInstallationArchiveManifest } from "./installation-archive.ts";
+import { validateInstallationArchiveManifest, writeInstallationArchive } from "./installation-archive.ts";
+import { restoreInstallation } from "./installation-restore.ts";
 import { backupFixture, testAgeKeys, optionalBackupAgeUnavailable } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -139,6 +140,46 @@ it("leaves rebuildable folders out and lists them; keeps real work", async () =>
     expect(manifest.files.map(file => file.path)).toContain("workspaces/bot/threads/thread/src/main.py");
     expect(manifest.files.some(file => file.path.includes("node_modules"))).toBe(false);
   } finally { f.db.close(); removeTempDirSync(f.parent); }
+});
+
+it("a Python environment: every file its installer did not write comes back from the backup, only what the packages list as theirs stays out", async () => {
+  const f = backupFixture(), desk = deskOf(f.data), root = join(f.data, "workspaces", "bot");
+  const put = (path: string, text: string) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, text); };
+  const sum = (text: string) => createHash("sha256").update(text).digest("base64url");
+  const theirs: string[] = [], work: Record<string, string> = {};
+  // what pip and uv leave: each package lists its files with their sums in its own RECORD, commands in bin/ (Scripts\\ on Windows) included
+  const environment = (at: string, site = join("lib", "python3.12", "site-packages"), bin = "bin") => {
+    put(join(at, "pyvenv.cfg"), "home = /usr/bin\n"); put(join(at, bin, "activate"), "x");
+    const up = "../".repeat(site.split(/[\\/]/).length), files: Record<string, string> = {
+      "requests/api.py": `# api ${at}\n`, "requests/edited.py": "as installed\n", "requests/a, b.txt": "comma\n", "requests-2.31.0.dist-info/METADATA": "Name: requests\n", [`${up}${bin}/httpx`]: `#!${join(at, bin, "python3.12")}\n` };
+    for (const [name, text] of Object.entries(files)) put(join(at, site, name), text);
+    put(join(at, site, "requests-2.31.0.dist-info", "RECORD"), Object.entries(files).map(([name, text]) => `${name.includes(",") ? `"${name}"` : name},sha256=${sum(text)},${text.length}`).join("\r\n") + "\r\nrequests-2.31.0.dist-info/RECORD,,\r\n");
+    theirs.push(...Object.keys(files).filter(name => name !== "requests/edited.py").map(name => join(at, site, name)), join(at, site, "requests-2.31.0.dist-info", "RECORD"));
+    // the owner's: changed after the install, put beside the packages, a script that runs the environment's own python, a name pip might have
+    for (const [name, text] of Object.entries({ [join(site, "requests", "edited.py")]: "changed here\n", [join(site, "mine.py")]: "my module\n", [join(bin, "pipeline.py")]: `#!${join(at, bin, "python")}\nprint(1)\n`, [join(bin, "pip-report.py")]: "mine too\n" })) { put(join(at, name), text); work[join(at, name)] = text; }
+  };
+  for (const at of [desk, root, join(desk, "tool"), join(desk, "env")]) environment(at);
+  environment(join(desk, "windows"), join("Lib", "site-packages"), "Scripts");
+  // virtualenv and uv also mark the environment as a cache
+  for (const at of [desk, join(desk, "tool"), join(desk, "env")]) put(join(at, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n");
+  Object.assign(work, {
+    [join(desk, "report.py")]: "print(1)\n", [join(desk, "data", "sales.csv")]: "a,b\n", [join(desk, "lib", "helpers.py")]: "h\n", [join(desk, "bin", "deploy.sh")]: "#!/bin/sh\n",
+    [join(root, "MEMORY.md")]: "# Memory\n", [join(desk, "tool", "main.py")]: "m\n",
+    // an environment whose packages have no list: nothing tells its files from the owner's
+    [join(desk, "unlisted", "pyvenv.cfg")]: "home = /usr/bin\n", [join(desk, "unlisted", "bin", "pipeline.py")]: "p\n", [join(desk, "unlisted", "lib", "python3.12", "site-packages", "own", "own.py")]: "o\n",
+    // a file of the owner's that only shares the marker's name
+    [join(desk, "archive", "CACHEDIR.TAG")]: "my own list of folders\n", [join(desk, "archive", "letter.txt")]: "Dear\n",
+  });
+  for (const [path, text] of Object.entries(work)) put(path, text);
+  try {
+    f.db.close();
+    const archive = join(f.parent, "backup.zip"), restored = join(f.parent, "restored");
+    const { sha256 } = await writeInstallationArchive(f.data, archive);
+    await restoreInstallation(restored, archive, sha256, { requireNew: true });
+    const back = (path: string) => join(restored, path.slice(f.data.length));
+    expect(Object.keys(work).filter(path => !existsSync(back(path)) || readFileSync(back(path), "utf8") !== work[path])).toEqual([]);
+    expect(theirs.filter(path => existsSync(back(path)))).toEqual([]);
+  } finally { removeTempDirSync(f.parent); }
 });
 
 it("past the file limit, items in owner folders are left out and listed; the backup completes", async () => {

@@ -3,7 +3,7 @@
 // Every run, routine and the receipt list sit behind a write-tracking proxy (tracked-state.ts), so a path that
 // changes persisted state without naming it to save() is still written by the next save, journal-only or full.
 // And the "Prepare to reinstall Murage 1.0.1" step folds the journal-only state into the files 1.0.1 reads.
-import { existsSync, readFileSync, readdirSync, mkdtempSync, statSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, readdirSync, mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -94,6 +94,28 @@ const DRIVERS: Record<string, (f: Fixture) => unknown> = {
   inboxRunOrder: f => expect(f.m.inboxRunOrder(f.running.id)).toBeTypeOf("number"),
   inboxLatestRunId: f => expect(f.m.inboxLatestRunId(f.a.id)).toBe(f.running.id),
   inboxRunAfter: f => expect(f.m.inboxRunAfter()?.id).toBeDefined(),
+  // 1.0.26: an enabled routine and a one-time routine that finished by itself are live for the Inbox; a paused, still pending or missing one is not
+  inboxRoutineLive: async f => {
+    const once = f.m.create({ name: "Once", prompt: "Report once", botId: "bot-o", target: "bot", runOn: "ember", enabled: true, schedule: { type: "once", at: START + HOUR } });
+    expect(f.m.inboxRoutineLive(f.a.id)).toBe(true);
+    f.m.update(f.a.id, { enabled: false });
+    expect(f.m.inboxRoutineLive(f.a.id)).toBe(false);
+    f.m.update(once.id, { enabled: false });
+    expect(f.m.inboxRoutineLive(once.id)).toBe(false);
+    f.m.update(once.id, { enabled: true });
+    f.clock.now = START + HOUR;
+    await f.m.tick();
+    expect(f.m.listRoutines().find(routine => routine.id === once.id)?.enabled).toBe(false);
+    expect(f.m.inboxRoutineLive(once.id)).toBe(true);
+    expect(f.m.inboxRoutineLive("missing-fixture-routine")).toBe(false);
+    // and the answer is the same in a fresh start on a copy of what one journal-only save wrote
+    internals(f.m).save({ runs: [] });
+    const copy = mkdtempSync(join(tmpdir(), "murage-tracked-live-")); dirs.push(copy);
+    cpSync(f.dir, copy, { recursive: true });
+    const reloaded = new RoutineManager(options(join(copy, "routines.json"), f.clock));
+    expect([f.a.id, once.id].map(id => reloaded.inboxRoutineLive(id))).toEqual([false, true]);
+    reloaded.stop();
+  },
   // S4 adds indexed readers and explicit lifecycle diagnostics; keep the complete public-method inventory.
   hasLiveRuns: f => expect(f.m.hasLiveRuns()).toBe(true),
   newestLiveRunInThread: f => expect(f.m.newestLiveRunInThread(f.thread)?.id).toBe(f.running.id),

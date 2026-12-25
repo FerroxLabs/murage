@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import vm from "node:vm";
 import ts from "typescript";
+import { helpStepBacks, previousRelease, stepBackTarget } from "./previous-release.mjs";
 import { voiceFinishingDialog } from "./prepare-voice-finishing.mjs";
 import { downgradeWorkPendingMessage } from "./prepare-work-pending.mjs";
 import { DOWNGRADE_MEMORY_CHECKPOINTS, MEMORY_CHECKPOINTS_LINE } from "../server/memory/checkpoint-schema.ts";
@@ -24,11 +25,12 @@ function handler(state) {
   const node = tree.statements.find(n => ts.isExpressionStatement(n) && n.getText(tree).startsWith('ipcMain.handle("update:prepare-previous-version"'));
   assert.ok(node, "handler present");
   const handlers = new Map();
-  const prepare = async () => { state.calls += 1; };
+  const prepare = async (...versions) => { state.calls += 1; state.versions = versions; };
   prepare.running = state.running;
   const sandbox = vm.createContext({
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    app: { isPackaged: state.packaged ?? true },
+    app: { isPackaged: state.packaged ?? true, getVersion: () => state.version ?? "1.0.26" },
+    previousRelease,
     prepareForPreviousVersion: prepare,
   });
   vm.runInContext(`var desktopRecoveryMode=${!!state.recovery}; var desktopShutdownStarted=${!!state.shutdown};`, sandbox);
@@ -40,6 +42,25 @@ test("starts the step back and answers only {started:true}", () => {
   const state = { calls: 0 };
   assert.equal(JSON.stringify(handler(state)({})), '{"started":true}');
   assert.equal(state.calls, 1);
+  // MAIN-RULING r261 (3): the version before this one, never the 1.0.18 default of the older Help item
+  assert.deepEqual(state.versions, ["1.0.25"], "SETTINGS VERSION the button asks for 1.0.25");
+  const next = { calls: 0, version: "1.0.27" };
+  handler(next)({});
+  assert.deepEqual(next.versions, ["1.0.26"], "SETTINGS VERSION at 1.0.27 the button asks for 1.0.26");
+});
+
+// The button names the release right before this app's own version (package.json, which the release preparation sets): the row goes red at a
+// version bump until that release has a step back of its own and a gate that opens a folder with its shipped code.
+test("asks for the release right before this app's own version, and the step back knows it", () => {
+  const [major, minor, patch] = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version.split(/[.-]/).map(Number);
+  const previous = `${major}.${minor}.${patch - 1}`;
+  const state = { calls: 0, version: JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version };
+  handler(state)({});
+  assert.deepEqual(state.versions, [previous], "PREVIOUS VERSION the button names the release before this one");
+  assert.ok(stepBackTarget(previous), "PREVIOUS VERSION prepareForPreviousVersion has its own step back for it");
+  assert.equal(helpStepBacks(state.version)[0], previous, "PREVIOUS VERSION the Help menu offers it first");
+  const gate = `server/downgrade-${previous.replaceAll(".", "")}-gate.test.ts`;
+  assert.ok(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8").includes(`vitest.mjs run ${gate}`), `PREVIOUS VERSION CI runs ${gate}`);
 });
 
 test("is refused while recovery mode is active", () => {
@@ -70,7 +91,8 @@ test("accepts no arguments", () => {
 
 // 1.0.18: the REAL prepareForPreviousVersion lifted out of main.mjs. A held bot Post refuses the step back with
 // DOWNGRADE_WORK_PENDING (the downgrade's own refusal, server/downgrade-102-schema.test.ts), and the dialog uses the reviewed pending-work copy.
-async function prepareDialogs(refusal) {
+async function prepareDialogs(refusal, ...asked) {
+  const release = asked.length ? asked[0] : "1.0.18";
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const tree = ts.createSourceFile("main.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const node = tree.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "prepareForPreviousVersion");
@@ -85,12 +107,14 @@ async function prepareDialogs(refusal) {
     mainWindow: undefined,
     dialog: { showMessageBox: async (...args) => { const box = args.at(-1); shown.push(box); return { response: 0 }; } },
     runDesktopRecovery: typeof refusal === "function" ? refusal : async () => { throw refusal; },
-    voiceFinishingDialog, downgradeWorkPendingMessage,
+    voiceFinishingDialog, downgradeWorkPendingMessage, stepBackTarget,
   });
   vm.runInContext("var desktopRecoveryMode=false; var desktopShutdownStarted=false; var desktopDataOwner=true; var desktopDataDir='/data'; var shutdownCause=null;", sandbox);
   vm.runInContext(noteCause.getText(tree), sandbox);
+  // the 1.0.24 and 1.0.25 dialogs are the REAL constants beside it
+  for (const n of tree.statements) if (ts.isVariableStatement(n) && /^STEP_BACK_10\d\d_/.test(n.declarationList.declarations[0].name.getText(tree))) vm.runInContext(n.getText(tree), sandbox);
   vm.runInContext(node.getText(tree), sandbox);
-  await vm.runInContext("prepareForPreviousVersion()", sandbox);
+  await vm.runInContext(`prepareForPreviousVersion(${JSON.stringify(release)})`, sandbox);
   return { shown, quit, causeAtQuit };
 }
 
@@ -227,11 +251,11 @@ test("the downgrade dialog names unfinished calls and the preserved phone histor
       noteShutdownCause: () => {}, // b9 STARTUP-SILENT names the step-back quit; test 7 checks the real function
       desktopRecoveryMode: false, desktopShutdownStarted: false, desktopDataOwner: {}, desktopDataDir: "/fixture",
       dialog: { showMessageBox: async options => { dialogs.push(options); return { response: 0 }; } },
-      voiceFinishingDialog, downgradeWorkPendingMessage,
+      voiceFinishingDialog, downgradeWorkPendingMessage, stepBackTarget,
       runDesktopRecovery: async () => { if (failure) throw Object.assign(new Error(failure), { code: failure }); return { phoneCallsPreservedAt: "/fixture-preserved" }; },
     });
     vm.runInContext(node.getText(tree), sandbox);
-    await vm.runInContext("prepareForPreviousVersion()", sandbox);
+    await vm.runInContext('prepareForPreviousVersion("1.0.18")', sandbox);
     const last = dialogs.at(-1);
     if (failure) {
       assert.equal(last.type, "warning");
@@ -250,4 +274,41 @@ test("H283 folder Forget and pending bot creation use the approved step-back dia
     assert.equal(shown.at(-1).message, title);
     assert.ok(shown.at(-1).detail.endsWith(words), reason);
   }
+});
+
+test("1.0.26 is prepared as 1.0.26: named in every dialog, --to 16, then Murage quits", async () => {
+  const runs = [];
+  const { shown, quit } = await prepareDialogs(async (...run) => { runs.push(run); return { ok: true, operation: "memory-step-back", memoryFormat: { from: 16, to: 16 } }; }, "1.0.26");
+  assert.equal(JSON.stringify(runs), '[["memory-downgrade",{"to":"16"}]]');
+  assert.deepEqual(shown.map(box => box.message), ["Prepare to reinstall Murage 1.0.26?", "Ready for Murage 1.0.26."]);
+  assert.equal(shown[0].detail, "Murage will close. Your chats and memories stay as they are. After Murage closes, install 1.0.26.");
+  assert.equal(quit, 1);
+  const card = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_SKILL_CARD_OPEN" }), "1.0.26");
+  assert.equal(card.shown[1].detail, "Your chats and memories are as they were. A bot asked to change a skill and is waiting for your answer. Reopen this version of Murage, answer its card, then try again.");
+  for (const release of ["1.0.26", "1.0.25", "1.0.24"]) {
+    const uncertain = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_SKILL_CHANGE_UNCONFIRMED" }), release);
+    assert.deepEqual([uncertain.shown[1].message, uncertain.shown[1].detail], [`Murage can't go back to ${release}.`, `Your chats and memories are as they were. Murage could not confirm whether a skill change a bot asked for was made, and Murage ${release} can't keep that record. Nothing was changed.`]);
+    const unsaved = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_SKILL_RECORD_UNSAVED" }), release);
+    assert.deepEqual([unsaved.shown[1].message, unsaved.shown[1].detail], [`Murage will be ready for ${release} once this is done.`, "Your chats and memories are as they were. Murage could not confirm that its record of a skill change is saved on disk. Close other programs that use Murage's data folder, then try again. Nothing was changed."]);
+    const unsent = await prepareDialogs(Object.assign(new Error("fixture"), { code: "STEP_BACK_NOT_SENT" }), release);
+    assert.deepEqual([unsent.shown[1].message, unsent.shown[1].detail], [`Murage will be ready for ${release} once this is done.`, `Your chats and memories are as they were. Murage could not make sure that messages shown as Not sent stay unsent in ${release}. Free up some disk space, open this version of Murage again, then try again. Nothing was changed.`]);
+  }
+  const stopped = await prepareDialogs(Object.assign(new Error("fixture"), { code: "MEMORY_FORGET_UNFINISHED" }), "1.0.26");
+  assert.equal(stopped.shown[1].message, "Murage will be ready for 1.0.26 once this is done.");
+  assert.match(stopped.shown[1].detail, /A forget is not finished yet\. Open this version of Murage again so it finishes, then try again\./);
+});
+
+test("a version with no step back is refused in one plain sentence: nothing runs, Murage stays open", async () => {
+  for (const [version, name] of [["1.0.27", "1.0.27"], ["1.0.99", "1.0.99"], ["1.0.17", "1.0.17"], ["toString", "toString"], [null, "the previous version"], [undefined, "the previous version"]]) {
+    const runs = [];
+    const { shown, quit } = await prepareDialogs(async (...run) => { runs.push(run); return {}; }, version);
+    assert.deepEqual({ runs, quit, shown: shown.map(({ type, message, detail }) => [type, message, detail]) },
+      { runs: [], quit: 0, shown: [["warning", `Murage can't go back to ${name}.`, "This version of Murage can't prepare your data for it. Nothing was changed."]] }, `UNKNOWN VERSION ${version}`);
+  }
+});
+
+test("the previous release comes from the app's version, and Help lists it first without repeating one", () => {
+  assert.deepEqual(["1.0.26", "1.0.27", "1.0.27-beta.2", "1.0.28", "1.1.0", "", undefined].map(previousRelease), ["1.0.25", "1.0.26", "1.0.26", "1.0.27", null, null, null]);
+  assert.deepEqual(helpStepBacks("1.0.26"), ["1.0.25", "1.0.24", "1.0.18", "1.0.2"]);
+  assert.deepEqual(helpStepBacks("1.0.27"), ["1.0.26", "1.0.25", "1.0.24", "1.0.18", "1.0.2"]);
 });
