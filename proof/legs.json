@@ -1,0 +1,5 @@
+[
+  { "from": "1.0.25", "to": "1.0.26", "road": "feed", "installer": "", "feedfile": "", "ring": "", "sabotage": "none" },
+  { "from": "1.0.25", "to": "1.0.26", "road": "stub", "installer": "run:51627565842", "feedfile": "", "ring": "", "sabotage": "none" },
+  { "from": "1.0.25", "to": "1.0.26", "road": "stub", "installer": "", "feedfile": "", "ring": "", "sabotage": "none" }
+]
