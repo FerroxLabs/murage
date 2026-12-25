@@ -217,7 +217,8 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
   await all.click();
   await caution.getByRole("checkbox", { name: "Don't show this again" }).check();
   await caution.getByRole("button", { name: "Got it" }).click();
-  expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/caution" && call.body.dismissed === true)).toBe(true);
+  // the save is on its way when the click returns
+  await expect.poll(() => fx.calls.some(call => call.path === "/api/inbox/approve-all/caution" && call.body.dismissed === true)).toBe(true);
   const approve = page.getByRole("button", { name: "Approve 3", exact: true });
   await expect(approve).toBeVisible();
   expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);

@@ -6,7 +6,7 @@ import { IncrementalRoutineRollup, routineNumberKey, ROUTINE_ROW_LIMIT, ROUTINE_
 import { inboxAccessFor, inboxThreads, type InboxRosterStore } from "./inbox-access.ts";
 import { inboxProjectionReady, routineRollupInputs, routineRollupCardForSource, type InboxAccess, type InboxRoutineRun } from "./inbox.ts";
 
-interface RunSource { listRuns(): RoutineRun[]; inboxRunOrder?(id: string): number | undefined; inboxLatestRunId?(routineId: string): string | undefined; inboxRunAfter?(id?: string): RoutineRun | undefined }
+interface RunSource { listRuns(): RoutineRun[]; inboxRunOrder?(id: string): number | undefined; inboxLatestRunId?(routineId: string): string | undefined; inboxRunAfter?(id?: string): RoutineRun | undefined; inboxRoutineLive?(id: string): boolean }
 interface LifecycleStore extends InboxRosterStore {
   firstMessageSince?(threadId: string, at: number): { id: string } | undefined;
   onChange(listener: (change: StoreChange) => void): () => void;
@@ -71,7 +71,8 @@ class RunOrder {
 /** The subscription is attached to the manager identity, so independent fake
  * fixtures, restores and a replacement manager cannot share derived state. */
 export class InboxRoutineLifecycle {
-  readonly aggregate = new IncrementalRoutineRollup();
+  readonly aggregate: IncrementalRoutineRollup;
+  private readonly routineLive: InboxAccess["routineLive"];
   ready = false;
   private started = false;
   private readonly records = new Map<string, { run: InboxRoutineRun; position: string; order: string }>();
@@ -104,6 +105,8 @@ export class InboxRoutineLifecycle {
   private readonly source: RunSource;
   constructor(db: DatabaseSync, store: LifecycleStore, source: RunSource) {
     this.db = db; this.store = store; this.source = source;
+    this.routineLive = source.inboxRoutineLive?.bind(source);
+    this.aggregate = new IncrementalRoutineRollup(this.routineLive);
     this.access = inboxAccessFor(store, "companion");
     this.scopeKey = JSON.stringify(this.access.threads);
     this.knownThreads = new Set(inboxThreads(store).map(thread => thread.threadId));
@@ -411,7 +414,7 @@ export class InboxRoutineLifecycle {
       this.serviceExpiry();
       return { ...access, routineRollup: this.aggregate, routinePreparing: this.expiryPending() };
     }
-    return { ...access, routineRuns: legacy() };
+    return { ...access, routineRuns: legacy(), routineLive: this.routineLive };
   }
 }
 
@@ -419,6 +422,10 @@ export class InboxRoutineLifecycle {
  * result can resume and recover, and must not leave a stale failure behind. */
 export function onRunTerminal(run: RoutineRun, source: RunSource): void {
   lifecycles.get(source)?.onRunTerminal(run);
+}
+
+export function onRoutineChanged(id: string, source: RunSource): void {
+  lifecycles.get(source)?.aggregate.refreshConnection(`routine:${id}`);
 }
 
 export function inboxRollupBadgeAccess(db: DatabaseSync, store: LifecycleStore, source: RunSource | null, legacy: () => InboxRoutineRun[]): InboxAccess {

@@ -1,5 +1,5 @@
 // The engine version manifest cannot drift from the constants that actually pin each engine.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const root = new URL("../", import.meta.url);
@@ -20,6 +20,20 @@ describe("engine version manifest", () => {
     });
   }
 });
+
+// The public source copy leaves docs/verification out whole, so that one row has nothing to read there and shows as skipped. Where the
+// directory is present, a missing or renamed file still fails.
+const PRIVATE_DOCS = "docs/verification";
+for (const [file, pattern] of [
+  ["docs/verification/windows-child-process.md", /The pin is now Electron\s+(\d+\.\d+\.\d+)/],
+  ["scripts/release-gate/README.md", /Electron (\d+\.\d+\.\d+) \(the lockfile pin\)/],
+  ["scripts/cloud-idledoor-wake/docker-run.sh", /unpacked Electron (\d+\.\d+\.\d+)/],
+  ["server/memory/index-wal.ts", /Electron (\d+\.\d+\.\d+) runs the server/],
+]) {
+  it.skipIf(file.startsWith(`${PRIVATE_DOCS}/`) && !existsSync(new URL(PRIVATE_DOCS, root)))(`${file} names the pinned Electron`, () => {
+    expect(pattern.exec(readFileSync(new URL(file, root), "utf8"))?.[1]).toBe(manifest.engines.electron.version);
+  });
+}
 
 // The Windows canary compares the installed fuigo.exe with the published file: a bump that forgets the script fails the canary on a good build.
 it("the Windows canary script pins the bundled Fuigo", () => {

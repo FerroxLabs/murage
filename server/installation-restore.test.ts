@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, existsSync, renameSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -355,4 +355,27 @@ it("restores a notebook-only backup and retains the bot's scoped Forget", async 
     expect(reopened.prepare("SELECT cursor FROM main.transcript_index_state WHERE name=?")
       .get(`forgotten_requester_1026:${JSON.stringify(["line", keys[0], "first"])}`)).toEqual({ cursor: 1 });
   } finally { reopened.close(); }
+});
+
+// FORGETTOOLKILL (q1026-winreds-b): the keys memory/routes.ts saves for a bot's own Forget of "60418": the memory's line, and its text as a whole word (memory/restore.ts heldLineKeys)
+it("restores an older backup without the longer line a bot's Forget took, and keeps one that differs only by its list number", async () => {
+  const f = await fixture();
+  const text = "60418", held = "60418. Gate code", rest = "93752. Gate code\n- Case 604187 is open\nWater the seedlings tomorrow.\n";
+  const notebook = (dir: string, bot: string) => join(notebookRoot(bot, { kind: "home" }, dir), "MEMORY.md");
+  for (const bot of ["first", "second"]) {
+    mkdirSync(dirname(notebook(f.source, bot)), { recursive: true });
+    writeFileSync(notebook(f.source, bot), `${text}\n${held}\n${rest}`);
+  }
+  const archive = join(f.root, "numbered.zip");
+  const backup = await writeInstallationArchive(f.source, archive);
+  const seed = new DatabaseSync(join(f.target, "messages.db"));
+  try {
+    initializeMessageTables(seed);
+    migrateMemorySchema(seed);
+    keepLineForgetRequester(seed, [...forgottenLineKeys(text), `text:${text.length}:${createHash("sha256").update(text).digest("hex")}`], "first");
+  } finally { seed.close(); }
+  await expect(restoreInstallation(f.target, archive, backup.sha256)).resolves
+    .toMatchObject({ status: "restored-review-required" });
+  expect({ first: readFileSync(notebook(f.target, "first"), "utf8"), second: readFileSync(notebook(f.target, "second"), "utf8") })
+    .toEqual({ first: rest, second: `${text}\n${held}\n${rest}` });
 });

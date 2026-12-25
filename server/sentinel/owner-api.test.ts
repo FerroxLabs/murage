@@ -251,7 +251,7 @@ describe("locating the scanner output root", () => {
     expect(summary.body).toMatchObject({ status: "unavailable", view: null });
     expect(handleSentinelRead("GET", "/api/sentinel/issues", new URLSearchParams({ state: "open" }), context)?.status).toBe(503);
     const status = (summary.body as { status: "unavailable" }).status;
-    expect(healthStateLine(status, null, Date.now()).sentence).toBe("Murage could not read its health checks. Your bots keep working. Close Health and open it again to try once more.");
+    expect(healthStateLine(status, null, Date.now()).sentence).toBe("Murage could not read its health checks. Your bots keep working. Press Try again to read them once more.");
   });
 
   posixOnly("a moved installation is a new namespace, and a missing data dir is refused", () => {
@@ -296,6 +296,24 @@ describe("the desktop host's status in the owner summary", () => {
     const context = { ...owner(location), backgroundChecksRetired: true };
     expect(read("/api/sentinel/summary", "", context)?.body).toMatchObject({ status: "ready", backgroundChecksRetired: true, view: { summary: { openCount: 1 } } });
     expect(read("/api/sentinel/issues", "state=open", context)?.body).toMatchObject({ ok: true, items: [expect.objectContaining({ severity: "high" })] });
+  });
+
+  posixOnly("a published view that is there but cannot be read is unavailable, a view not written yet is waiting", () => {
+    const { location, store } = seeded(0);
+    store.close();
+    expect(read("/api/sentinel/summary", "", owner(location))?.body).toMatchObject({ status: "waiting", view: null });
+    writeFileSync(join(location.outputRoot, "view.json"), "{ not json", { mode: 0o600 });
+    const retired = { ...owner(location), backgroundChecksRetired: true };
+    expect(read("/api/sentinel/summary", "", retired)?.body).toMatchObject({ status: "unavailable", view: null, backgroundChecksRetired: true });
+  });
+
+  posixOnly("a store that does not open is unavailable even before the first view", () => {
+    const { location, store } = seeded(0);
+    store.close();
+    for (const suffix of ["-wal", "-shm"]) rmSync(join(location.outputRoot, `state.sqlite${suffix}`), { force: true });
+    writeFileSync(join(location.outputRoot, "state.sqlite"), "not a database ".repeat(400), { mode: 0o600 });
+    expect(read("/api/sentinel/issues", "state=open", owner(location))?.status).toBe(503);
+    expect(read("/api/sentinel/summary", "", owner(location))?.body).toMatchObject({ status: "unavailable", view: null });
   });
 
   it("the owner summary reports retirement while the descriptor is missing", () => {

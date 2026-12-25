@@ -1,0 +1,3 @@
+import { madeUpEnv } from "./app.mjs"; import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
+const h = mkdtempSync(join(tmpdir(), "envc-")), from = { PATH: "/p", CLAUDE_CONFIG_DIR: "/real", CODEX_HOME: "/real", Fuigo_Home: "/real", XDG_CONFIG_HOME: "/real", XDG_RUNTIME_DIR: "/real", LocalAppData: "/real", APPDATA: "/real", UserProfile: "/real", DISPLAY: ":9" };
+for (const p of ["linux", "win32", "darwin"]) { const e = madeUpEnv(h, from, p); console.log("RESULT", p, Object.values(e).includes("/real") ? "RED" : "ok", Object.keys(e).join(" ")); }
