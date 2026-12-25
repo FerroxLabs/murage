@@ -1052,7 +1052,7 @@ async function runSeeds(firstSeed: number, { task: self, onTestFinished }: TestC
   // exactly: one judge child per child kill that reached its cut plus one per seed's end, and every one of them was held to its lines
   // (the floor is every cut allocated to a seed, each one reached (child cuts never reached, per seed): two a seed less the M2:drain cut
   // REWRITE-THIN no longer allocates, RULING-22476; 2 * SEEDS counted that cut on the 7 seeds that draw it)
-  const allocated = Array.from({ length: SEEDS }, (_, seed) => childCutsOf(seed).size).reduce((a, b) => a + b, 0);
+  const allocated = Array.from({ length: SEEDS }, (_, n) => childCutsOf(firstSeed + n).size).reduce((a, b) => a + b, 0);
   expect([committedJudges, committedHeld, forcedCuts >= allocated], `committed judges ${committedJudges} held ${committedHeld} forced cuts ${forcedCuts} of ${allocated} allocated`).toEqual([forcedCuts + SEEDS, forcedCuts + SEEDS, true]);
   // P5-shown was taken at the end of every seed at least (and at every forced cut where the forget's walk was over)
   expect(p5Shown).toBeGreaterThanOrEqual(SEEDS);

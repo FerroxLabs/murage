@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -69,8 +70,9 @@ function child(bot: Bot, target: Target, at?: string) {
   const env: NodeJS.ProcessEnv = { ...process.env, MURAGE_DATA_DIR: DATA_DIR, FORGETKILL_1025_CHILD: "1", FORGETKILL_BOT: bot.id, FORGETKILL_THREAD: bot.threadId };
   delete env.FORGETKILL_AT;
   if (at) env.FORGETKILL_AT = at;
-  const run = spawnSync(process.execPath, ["--import", PRELOAD, CHILD, target.kind, target.id], { env, encoding: "utf8", timeout: 120_000 });
-  return { status: run.status, signal: run.signal, out: `${run.stdout}${run.stderr}` };
+  const run = spawnSync(process.execPath, ["--import", pathToFileURL(PRELOAD).href, CHILD, target.kind, target.id], { env, encoding: "utf8", timeout: 120_000 });
+  const out = `${run.stdout}${run.stderr}`;
+  return { status: run.status, signal: crashSignal(run.signal, run.status, out), out };
 }
 function fromTemplate() { closeDatabase(); removeTempDirSync(DATA_DIR); copyDir(TEMPLATE, DATA_DIR); }
 
@@ -335,5 +337,5 @@ async function httpKill(target: Target, point: string) {
   expect(await waitExited(run), `http forget: ${reply} ${run.out().slice(-4000)}`).toBe(true);
   const out = run.out();
   expect(out, `http forget: ${reply}`).toContain(`FORGETKILL-POINT ${point}`);
-  return { status: run.exited(), signal: run.child.signalCode, out };
+  return { status: run.exited(), signal: crashSignal(run.child.signalCode, run.child.exitCode, out), out };
 }

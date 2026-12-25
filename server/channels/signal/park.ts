@@ -1,6 +1,6 @@
 import { bootstrapWindowsSignal } from "./windows-bootstrap.ts";
 import { assertSignalDowngradeAuthority } from './park-downgrade-authority.ts';
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { randomUUID } from 'node:crypto';
@@ -227,6 +227,12 @@ export function signalCustodyMayExist(root:string):boolean{
   for(const parent of ['channels','recovery-quarantine']){try{const st=lstatSync(join(root,parent));if(!st.isDirectory()||st.isSymbolicLink())return true;}catch(error){if((error as NodeJS.ErrnoException)?.code!=='ENOENT')throw error;}}
   for(const name of ['signal','channels/signal','recovery-quarantine/signal-parked','recovery-quarantine/signal-park-control']){try{lstatSync(join(root,name));return true;}catch(error){if((error as NodeJS.ErrnoException)?.code!=='ENOENT')throw error;}}
   return false;
+}
+/** The server's start. A read-only start (a full disk) moves no Signal file back: what was set aside stays held until the next start with room. */
+export function signalParkAtStart(root: string, readOnlyStart: boolean, options: ParkOptions = {}): ParkVerdict {
+  const folder = join(root,'recovery-quarantine/signal-parked');
+  if (readOnlyStart && (existsSync(folder) || existsSync(join(root,'recovery-quarantine/signal-park-control')))) return { state:'held',reason:'busy',folder,dualCopy:false,canKeepBoth:false };
+  return recoverSignalPark(root,options);
 }
 export function recoverSignalPark(root: string, options: ParkOptions = {}): ParkVerdict {
   let io: ParkFs | undefined;

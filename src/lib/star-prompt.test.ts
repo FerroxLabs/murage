@@ -181,7 +181,7 @@ describe("star ask: wiring", () => {
   it("no star ask modal in the app (MAIN-RULING :18599), the card on Today, the toggle in Settings, and the old toast is gone", () => {
     expect(read("../App.tsx")).not.toMatch(/StarAsk/);
     expect(read("../App.tsx")).not.toMatch(/StarPrompt/);
-    expect(read("../components/today/TodayView.tsx")).toMatch(/<StarHeroCard \/>/);
+    expect(read("../components/today/TodayView.tsx")).toMatch(/<StarHero\.Component \/>/); // its own chunk since 1.0.27: it shows now and then, so it is out of the first paint
     expect(read("../components/settings/pages/GeneralPage.tsx")).toMatch(/<StarPromptRow \/>/);
   });
 });

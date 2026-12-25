@@ -11,7 +11,7 @@
 // the service and is rounded down (src/lib/app-catalog.ts appCountParts), so it is true whatever it says.
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -55,7 +55,7 @@ describe("H12 claims gate: Murage states 2,000+ apps", () => {
   it("no file that ships states a catalog count below 2,000", () => {
     const low = [];
     for (const root of ROOTS) for (const file of files(join(ROOT, root))) {
-      for (const hit of lowCountClaims(readFileSync(file, "utf8"))) low.push(`${relative(ROOT, file)}:${hit}`);
+      for (const hit of lowCountClaims(readFileSync(file, "utf8"))) low.push(`${relative(ROOT, file).split(sep).join("/")}:${hit}`);
     }
     expect(low.filter((hit) => !(hit in OWNED_ELSEWHERE))).toEqual([]);
     for (const hit of Object.keys(OWNED_ELSEWHERE)) expect(low, `${hit}: fixed by its owner, remove the entry`).toContain(hit);

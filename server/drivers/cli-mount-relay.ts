@@ -76,6 +76,9 @@ export class RelayedMount {
   #stderrHead = "";
   /** The id of the engine's `initialize` to this server while no answer to it came back (a reused engine sends none here). */
   #unanswered: unknown;
+  /** The id of the engine's latest `tools/list` that went out to this server (never a replay of Murage's own), and what came back. */
+  #listing: unknown;
+  toolsAsked?: "waiting" | "answered" | "failed";
   #handshake?: Map<McpHandshakeMethod, McpHandshake>;
   #replay = new Map<string, (result?: string) => void>();
   rememberHandshake(): void { this.#handshake ??= new Map(); }
@@ -159,6 +162,7 @@ export class RelayedMount {
             this.#handshake.set(method, { id, params });
           }
         }
+        if (frame.includes('"tools/list"')) { const { id, method } = JSON.parse(frame); if (method === "tools/list" && id !== undefined && !this.#replay.has(String(id))) { this.#listing = id; this.toolsAsked = "waiting"; } }
         NotModelRequest("Writes a capability-bound MCP request to the local child.", this.child.stdin!.write(frame + "\n"));
       }, "\n"));
     } catch (error) {
@@ -286,10 +290,11 @@ export class RelayedMount {
   private deliverLine(line: string, enter: () => void): void {
     const envelope = this.mount.accept(line, frame => {
       const handshake = this.#handshake;
-      if (this.#unanswered !== undefined || this.#replay.size || (handshake
+      if (this.#unanswered !== undefined || this.#listing !== undefined || this.#replay.size || (handshake
         && (handshake.get("initialize")?.id !== undefined || handshake.get("tools/list")?.id !== undefined || frame.includes("notifications/tools/list_changed")))) {
         const { id, result, method } = JSON.parse(frame);
         if (!method && id === this.#unanswered) this.#unanswered = undefined;
+        if (!method && this.#listing !== undefined && id === this.#listing) { this.#listing = undefined; this.toolsAsked = result ? "answered" : "failed"; }
         const replay = !method && this.#replay.get(id);
         if (replay) { this.#replay.delete(id); replay(JSON.stringify(result)); enter(); return; }
         if (method === "notifications/tools/list_changed") handshake?.delete("tools/list");
@@ -784,6 +789,7 @@ export class CliMountRelay {
    * never reach the engine; its own shims, sockets and mount children are still cut by its stop as before. */
   handOff(): void { this.#cli = undefined; this.#onFailure = undefined; }
   mountUnavailable(name: string): boolean { return this.#unavailable.has(name); }
+  mountToolsAsked(name: string): RelayedMount["toolsAsked"] { return this.mounts.get(name)?.toolsAsked; }
   hasUnavailableMounts(): boolean { return this.#unavailable.size !== 0; }
   rememberHandshake(): void { for (const mount of this.mounts.values()) mount.rememberHandshake(); }
   reportUnavailable(base: () => Pick<RuntimeEvent, "eventId" | "provider" | "threadId" | "turnId" | "createdAt">, emit: (event: RuntimeEvent) => void): void {
