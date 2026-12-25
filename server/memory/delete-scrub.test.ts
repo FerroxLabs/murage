@@ -6,10 +6,11 @@ import { configureHelperAdmission } from "./helper-admission.ts";
 import { openTestIndex, put, workerTick } from "./testing/open-index.ts";
 import { settleFixtureIndexGrant } from "./testing/helper-permits.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { ConversationDeletions, runConversationDeletion } from "../conversation-deletion.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
@@ -37,7 +38,7 @@ type Internals = {
 };
 let internals: Internals;
 
-const bytes = (file: string) => existsSync(file) ? readFileSync(file) : Buffer.alloc(0);
+const bytes = (file: string) => readApart([file])[0] ?? Buffer.alloc(0);
 const copies = (file: string, marker: string) => [file, `${file}-wal`, `${file}-shm`].map(path => ({ path, found: bytes(path).includes(Buffer.from(marker)) }));
 function absent(marker: string) {
   for (const file of [indexFile(), join(DATA_DIR, "messages.db")]) {
