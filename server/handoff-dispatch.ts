@@ -36,7 +36,7 @@ import type { CoordinationTrace } from "./coordination-budget.ts";
 import { doneWhenBriefLine } from "./done-when.ts";
 import type { BotRecord, Message } from "./store.ts";
 import {
-  DELEGATION_DELETED, DELEGATION_NOT_STARTABLE, DELETED_NOTE, MAX_BUSY_ATTEMPTS, acknowledgeDelegation, announceHeld, appendDelegationRow, cancelForDeletion, clearWaitLine,
+  DELEGATION_DELETED, DELEGATION_NOT_STARTABLE, DELETED_NOTE, MAX_BUSY_ATTEMPTS, acknowledgeDelegation, handoffHeldBack, removalUnsure, announceHeld, appendDelegationRow, cancelForDeletion, clearWaitLine,
   appendHandoffClosingLine, requestEndedForHandoff, coded, keepRealOutcome, countPersistWrite, DELEGATION_REQUEST_ENDED, deletionOf, dropForRoster, findDelegationReceipt, settleReceipted, handoffRow, holdBusyGaveUp, handoffItem, parkForRetry, parkUnresolvedIfDue, parkWaiting, queuedHandoff, recordDelegationReceipt,
   saveHandoffItem, projectHandoffStatus, settleAfterFailure, settleLateAcceptance, sourceStillOwned, storeHandoffDestination, unmigratedOwnerRecordRan, unreachableVerdict,
   type DelegationOrigin, type DelegationReceipt, type HandoffRow, type HeldDelegation, type HeldReason, type PendingDelegationItem, type SettleOptions,
@@ -291,7 +291,7 @@ function markDelegationAccepted(ticket: DispatchTicket, turnId: string): void {
 
 // ── admit ────────────────────────────────────────────────────────────────────────────
 
-export type WaitReason = "gate" | "busy" | "capacity" | "refused" | "order" | "unresolved-sender" | "unresolved-target" | "unreadable";
+export type WaitReason = "gate" | "busy" | "capacity" | "refused" | "order" | "unresolved-sender" | "unresolved-target" | "unreadable" | "held-back";
 
 export interface StartContext {
   id: string;
@@ -312,7 +312,7 @@ export type Verdict =
   | { kind: "wait"; reason: WaitReason; ctx?: Pick<StartContext, "row" | "item" | "target" | "shared"> }
   | { kind: "cancel"; receipt: { status: DelegationReceipt["status"]; result: Outbound }; chip?: string; quiet?: boolean; roster?: { target: BotRecord; item: PendingDelegationItem; verdict: { result: Outbound; chip: string } }; request?: RoomRequest | null; sharedVerdict?: SharedVerdict }
   | { kind: "settled"; why: "gone" | "started" | "ended" }
-  | { kind: "gaveUp"; ctx: Pick<StartContext, "row" | "item" | "target"> };
+  | { kind: "gaveUp"; ctx: Pick<StartContext, "row" | "item">; reason?: HeldReason };
 
 export interface AdmitOptions {
   /** only ask: no claim is taken, nothing is stored (the idle and timed releases ask this of each waiting hand-off) */
@@ -328,6 +328,7 @@ export interface AdmitOptions {
 /** The ONE decision about a hand-off, from the row's own state and the registry, synchronous, in this order:
  *  1. the gate;                          2. the row is missing or already started: settled;
  *  3. the owner's recorded deletions (source conversation, sender, target): cancelled;
+ *     then a hand-off whose sending turn has not ended, or whose removal is still owed, waits (delegations.ts handoffHeldBack);
  *  4. the sender and the target resolve (an unresolved one waits, parked);
  *  5. the origin's gate: an ended room request cancels; shared work goes through its own arbiter (deadline, team boundary, capacity, admission); the rest
  *     are checked against the roster they were queued under;
@@ -359,6 +360,10 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
   if (unmigratedOwnerRecordRan(db, id)) return { kind: "cancel", receipt: { status: "failed", result: status("receipt_restart") }, quiet: true };
   // the owner's deletion of the source conversation or the sender settles the hand-off, whoever the sender is or whether it resolves
   if (ownerDeletedThread(db, source) || (row.from_bot_id !== null && botDeleted(db, row.from_bot_id))) return { kind: "cancel", receipt: { status: "cancelled", result: status("receipt_deleted") }, quiet: true };
+  // the turn that made it has not ended: it may still fail or be stopped, and then this hand-off goes with it. Or it did end so, and the removal is still owed
+  // (a Stop may have been owed for it and the record of it is damaged: never run by itself, the owner decides)
+  if (removalUnsure(id)) return { kind: "gaveUp", ctx: { row, item }, reason: "didNotStart" };
+  if (handoffHeldBack(id)) return { kind: "wait", reason: "held-back" };
   const sender = (item.fromBotId ? bus.store.bot(item.fromBotId) : null) ?? bus.store.botByThread(source);
   if (!sender) return { kind: "wait", reason: "unresolved-sender", ctx: { row, item, target: undefined as unknown as BotRecord, shared: false } };
   const target = bus.store.bot(item.toBotId);
@@ -420,7 +425,7 @@ function decide(id: string, env: HandoffEnv, options: AdmitOptions, taken: { cla
   const busy = bus.canStartHandoff ? !bus.canStartHandoff(target.id, source, destination) : (!shared && Boolean(target.busy));
   if (busy) {
     if (shared || item.waitingOnBusy) return { kind: "wait", reason: "busy", ctx: { row, item, target, shared } };
-    if (item.attempts + 1 >= MAX_BUSY_ATTEMPTS) return { kind: "gaveUp", ctx: { row, item, target } };
+    if (item.attempts + 1 >= MAX_BUSY_ATTEMPTS) return { kind: "gaveUp", ctx: { row, item } };
     return { kind: "wait", reason: "busy", ctx: { row, item, target, shared } };
   }
   // Capacity waits are not failed attempts against a busy teammate. The server redrains pending queues when an active handoff releases its slot.
@@ -607,7 +612,7 @@ function apply(id: string, env: HandoffEnv, verdict: Exclude<Verdict, { kind: "s
   switch (verdict.kind) {
     case "settled": return verdict.why === "started" ? "settled" : cleanup(id, env, verdict.why);
     case "wait": return applyWait(env, verdict);
-    case "gaveUp": return applyGaveUp(id, env, verdict.ctx);
+    case "gaveUp": return applyGaveUp(id, env, verdict.ctx, verdict.reason);
     case "cancel": {
       const row = handoffRow(id);
       const item = row ? handoffItem(row, false) : null;
@@ -698,7 +703,7 @@ function spendBusyRetry(env: HandoffEnv, row: HandoffRow, item: PendingDelegatio
 
 /** The hand-off was never sent and has used every retry (the teammate stayed busy, or its start was cut short before the provider each time): it is held, never
  * dropped. The owner reads that it was not sent, for the reason it really was, and chooses Send again or Dismiss. */
-function applyGaveUp(id: string, env: HandoffEnv, ctx: Pick<StartContext, "row" | "item" | "target">, reason: HeldReason = "busy"): DispatchResult {
+function applyGaveUp(id: string, env: HandoffEnv, ctx: Pick<StartContext, "row" | "item">, reason: HeldReason = "busy"): DispatchResult {
   const { row, item } = ctx;
   item.attempts += 1;
   item.waitingOnBusy = true;
@@ -996,7 +1001,7 @@ function spendBusyRetryFor(env: HandoffEnv, id: string): DispatchResult {
   const target = found ? env.bus.store.bot(found.item.toBotId) : undefined;
   if (!row || !found || !target) return "waiting";
   if (found.item.waitingOnBusy) return "waiting";
-  if (found.item.attempts + 1 >= MAX_BUSY_ATTEMPTS) return applyGaveUp(id, env, { row, item: found.item, target }, "didNotStart");
+  if (found.item.attempts + 1 >= MAX_BUSY_ATTEMPTS) return applyGaveUp(id, env, { row, item: found.item }, "didNotStart");
   return spendBusyRetry(env, row, found.item, target, "failed");
 }
 
