@@ -6,8 +6,10 @@
 // node, or Git for Windows' sh (a Murage that runs a Claude turn needs Git Bash). Everything else about the launch (arguments,
 // environment, pipes, stop, exit code) stays what the app asked for. The scripts/control-murage.ts fixture server loads this file
 // first; it changes nothing on Mac and Linux, and never touches a launch of a real program.
+// A fixture Cloud home's proxy door is a named pipe on Windows (control-murage.ts), which has no file mode to set.
 import childProcess from "node:child_process";
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import fs, { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 
 /** The first line's program of the script at `file`, or undefined when it is not one of this fixture's scripts. */
@@ -35,4 +37,7 @@ if (process.platform === "win32") {
     }
     return Reflect.apply(start, this, [options]);
   };
+  const chmod = fs.chmodSync;
+  fs.chmodSync = (path, mode) => { if (!String(path).startsWith("\\\\.\\pipe\\murage-verification-proxy-")) chmod(path, mode); };
+  syncBuiltinESMExports();
 }

@@ -1,0 +1,60 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-6a8b31a3fcf3']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Typecheck (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: pnpm typecheck
+      - name: Run the chosen files
+        if: success() || failure()
+        shell: bash
+        run: |
+          more=""; [ "$RUNNER_OS" != Linux ] || more="server/memory/learning-send-boundary.test.ts server/restore-path-inventory.test.ts server/io-census.test.ts"
+          [ "$RUNNER_OS" != Linux ] || export NODE_OPTIONS=--max-old-space-size=8192
+          node node_modules/vitest/vitest.mjs run --reporter=verbose server/drivers/murage-exec-wipe-denied-1024.test.ts server/drivers/murage-exec-wipe-drivers.test.ts server/drivers/murage-exec-wipe-env.test.ts server/drivers/murage-exec-wipe-inventory.test.ts server/drivers/murage-exec-wipe-muse.test.ts server/drivers/murage-exec-wipe-review.test.ts server/drivers/murage-exec-wipe.test.ts server/wipe-guard/integration.test.ts server/wipe-guard/shim-bulk-read.test.ts server/wipe-guard/shim-diskutil-1027.test.ts server/wipe-guard/shim-fast-path.test.ts server/wipe-guard/shim-lazy-load.test.ts server/wipe-guard/shim-perf-1020.test.ts server/wipe-guard/shim-start-1027.test.ts server/wipe-guard/shim-win-1020.test.ts  $more
+      - name: The list and proof tests
+        if: success() || failure()
+        shell: bash
+        run: node --test --test-reporter=spec server/wipe-proof/regression.test.mjs server/wipe-proof/process.node-test.mjs
+      - name: The real wipe proof (macOS, as in ci.yml)
+        if: (success() || failure()) && runner.os == 'macOS'
+        shell: bash
+        run: |
+          node ci/wipe-proof.mjs posix "$RUNNER_TEMP/wipe-proof" > "$RUNNER_TEMP/wp.log" 2>&1; code=$?; tail -n 40 "$RUNNER_TEMP/wp.log"; grep -rhoE '"name":"fast-path[^}]*}|fast-path[^,]*,[^}]*' "$RUNNER_TEMP/wipe-proof" | head -n 6 | cut -c1-600; exit "$code"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always() && runner.os == 'macOS'
+        with:
+          name: wipe-proof-${{ matrix.os }}
+          path: ${{ runner.temp }}/wipe-proof

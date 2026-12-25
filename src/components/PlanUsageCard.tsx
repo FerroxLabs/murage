@@ -112,7 +112,7 @@ export function PlanUsageCard() {
                       <span className="tabular-nums">{lines.used}</span>
                     </div>
                     {lines.percent !== null && (
-                      <div role="progressbar" aria-label={lines.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={lines.percent} aria-valuetext={lines.used} className="h-2 overflow-hidden rounded bg-control">
+                      <div role="progressbar" aria-label={lines.label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={lines.percent} aria-valuetext={lines.used} className="meter-track h-2 overflow-hidden rounded">
                         <div className={`h-full ${stale ? "bg-ink-secondary" : "bg-accent"}`} style={{ width: `${Math.min(100, lines.percent)}%` }} />
                       </div>
                     )}
