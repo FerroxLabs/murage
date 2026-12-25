@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { failureCause, STALLED_UPSTREAM_MS, rollUpRoutineRuns, type RoutineRollup, type RoutineRunFact, type RoutineVerdict } from "./inbox-rollup.ts";
+import { failureCause, STALLED_UPSTREAM_MS, rollUpRoutineRuns, routineConnectionEligible, type RoutineRollup, type RoutineRunFact, type RoutineVerdict } from "./inbox-rollup.ts";
 
 export const ROUTINE_DAY_MS = 86_400_000;
 export const ROUTINE_WINDOW_MS = 14 * ROUTINE_DAY_MS;
@@ -120,15 +120,22 @@ export class IncrementalRoutineRollup {
   private connectionDays = new DayCounters(() => { this.work.nodes++; });
   private readonly connectionKeys = new Map<string, string>();
   private connectionOrder = 0;
+  private readonly routineLive?: (id: string) => boolean;
+
+  constructor(routineLive?: (id: string) => boolean) {
+    this.routineLive = routineLive;
+  }
+
   /** For badge purposes a stuck routine needs a connection exactly until the
    * last connection failure in its unbroken tail leaves the window. Maintain
    * those endpoints too, so deleted/historical routine IDs never add work to
    * a badge read. Full rows are materialised only for a view that needs them. */
-  private refreshConnection(routine: string, counters?: DayCounters): void {
+  refreshConnection(routine: string): void {
     const old = this.connectionKeys.get(routine);
     if (old) { this.connectionDays.set(old); this.connectionKeys.delete(routine); }
-    const summary = counters?.summary;
-    if (!summary || !summary.latest.failed || summary.latest.owed === true || summary.connectionAt === null) return;
+    const summary = this.routines.get(routine)?.summary;
+    if (!summary || !summary.latest.failed || summary.latest.owed === true || summary.connectionAt === null ||
+      !routineConnectionEligible(routine, this.routineLive)) return;
     const position = routineNumberKey(this.connectionOrder++);
     const entry: OrderedRoutineFact = { id: routine, position, fact: {
       ...summary.latest, at: summary.connectionAt, failed: true, owed: false, detail: "401 unauthorized",
@@ -154,7 +161,7 @@ export class IncrementalRoutineRollup {
     // Copy at the boundary: later caller mutations cannot change a cached fold.
     counters.set(key, leaf({ ...entry, fact: { ...entry.fact, ...(entry.fact.link ? { link: { ...entry.fact.link } } : {}) } }));
     this.entries.set(entry.id, { key, routine });
-    this.refreshConnection(routine, counters);
+    this.refreshConnection(routine);
     this.work.updates++;
   }
   remove(id: string): void {
@@ -164,7 +171,7 @@ export class IncrementalRoutineRollup {
     counters?.set(old.key);
     if (counters && !counters.summary) this.routines.delete(old.routine);
     this.entries.delete(id);
-    this.refreshConnection(old.routine, this.routines.get(old.routine));
+    this.refreshConnection(old.routine);
     this.work.updates++;
   }
   rebuild(entries: readonly OrderedRoutineFact[], now: number, assert = process.env.NODE_ENV === "test"): void {
@@ -205,7 +212,8 @@ export class IncrementalRoutineRollup {
       .filter(entry => entry.fact.at >= now - ROUTINE_WINDOW_MS).map(entry => entry.fact);
     const expected = rollUpRoutineRuns(facts, now);
     if (JSON.stringify(this.read(now)) !== JSON.stringify(expected)
-      || this.needsConnection(now) !== expected.some(row => row.verdict === "stuck" && row.cause === "connection")) {
+      || this.needsConnection(now) !== expected.some(row =>
+        row.verdict === "stuck" && row.cause === "connection" && routineConnectionEligible(row.routineKey, this.routineLive))) {
       throw new Error("Inbox routine rollup consistency check failed");
     }
   }

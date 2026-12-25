@@ -112,7 +112,7 @@ function harness() {
       return { id: `v${sent.length}` };
     },
     // the Stop button's steps around the cancel
-    callSpeech: { invalidate: () => {} }, replyState: { invalidate: () => {} }, dropAskerWakes: () => {}, directRuns: { get: () => undefined },
+    callSpeech: { invalidate: () => {} }, replyState: { invalidate: () => {} }, dropAskerWakes: () => {}, noteStopPressed: () => {}, directRuns: { get: () => undefined },
     recordStopForThread: () => {}, database: () => ({}), markSendsStopped: () => {}, botCalls: { cancel: () => {} }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: () => {}, routines: { activeBotRunForThread: () => undefined }, interruptDirectThread: async () => { events.push("interrupt"); },
   };
