@@ -14,12 +14,13 @@ import { ChatThreadMatches } from "./ChatThreadMatches";
 import { useChatResource, type HitsPage } from "@/lib/chat-previews";
 import { chatsEligible, useChatsGen, type ChatsGen } from "@/lib/chats-gen";
 import { useEffect, useCallback, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Loader2, Pin, Search, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarDays, MessageSquare, Pin, Search, SearchX, X } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { api, useStore, type AppState, type Bot, type Group } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { OpenBotListButton } from "./OpenBotListButton";
 import { cn } from "@/lib/cn";
+import { plainText } from "@/lib/plain-text";
 import { landOnSearchHit } from "@/lib/focus-message";
 import type { SearchHit } from "@/lib/search-hit";
 import { useRelativeNow } from "@/lib/relative-now";
@@ -27,6 +28,17 @@ import { escapeIsFree } from "@/lib/escape-layer";
 import { formatListTime } from "@/lib/task-list";
 import { chatsSectionsShown, chatsWaitingThreads } from "@/lib/chats-sections";
 import { AllChatsSections } from "./AllChatsSections";
+import { Badge, Count, Dot } from "./ui/Badge";
+import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
+import { Button, IconButton } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { Chip, Chips } from "./ui/Chip";
+import { EmptyState } from "./ui/EmptyState";
+import { Field, Select } from "./ui/Field";
+import { Notice, QuietLine } from "./ui/Notice";
+import { PageArea } from "./ui/PageArea";
+import { Lead, Row, Rows } from "./ui/Row";
+import { Skeleton } from "./ui/Skeleton";
 import {
   incompleteChatCount,
   CHAT_SEARCH_MIN,
@@ -52,6 +64,8 @@ import {
 } from "@/lib/all-chats";
 
 const DEBOUNCE_MS = 250;
+/** A day's name stays in view while its chats scroll by. */
+const DAY_HEAD = "lk-sub sticky top-0 z-10 bg-card pt-3";
 
 type Owners = { bots: readonly Bot[]; groups: readonly Group[] };
 
@@ -134,6 +148,7 @@ export function AllChatsPage({ onClose }: { onClose?: () => void } = {}) {
       onMoreHits={hitsNext ? loadMoreHits : undefined}
       loadingHits={loadingHits}
       hitsFailed={hitsFailed}
+      onRetryHits={search.refresh}
       onOpenRow={openRow}
       onOpenHit={openHit}
       onRetry={list.refresh}
@@ -161,6 +176,7 @@ export interface AllChatsViewProps extends Owners {
   onMoreHits?: () => void;
   loadingHits?: boolean;
   hitsFailed: string | null;
+  onRetryHits?: () => void;
   onOpenRow: (row: ChatRow) => void;
   onOpenHit: (hit: SearchHit) => void;
   onRetry?: () => void;
@@ -185,23 +201,29 @@ export interface AllChatsViewProps extends Owners {
   locale?: string;
 }
 
-const focusRing = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus";
+/** A preview as plain words: no markdown marks, also when the server's cut left one half of a pair behind. A reply that is
+ *  nothing but code keeps its own text. */
+export function chatPreview(row: Pick<ChatRow, "snippet" | "lastRole" | "lastFrom" | "groupId">): string {
+  const { snippet = "", lastRole, lastFrom, groupId } = row;
+  const words = plainText(snippet).replace(/```\w*/g, "").replace(/(?<=^|[\s("“])\*{1,3}(?=\S)|(?<=\S)\*{2,3}(?=\s|$)/g, "").trim();
+  return chatSnippet({ snippet: words || snippet, lastRole, lastFrom, groupId });
+}
+
+/** A message match without its marks, when the matched words are still there to point at. */
+function cleanMatch(hit: SearchHit) {
+  const match = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
+  const words = plainText(hit.snippet), at = match ? words.toLowerCase().indexOf(match.toLowerCase()) : -1;
+  const [text, start] = at < 0 ? [hit.snippet, hit.matchStart] : [words, at];
+  return { before: text.slice(0, start), match: text.slice(start, start + hit.matchLength), after: text.slice(start + hit.matchLength) };
+}
 
 // The way out (Sean 11-03): Back with its word on the left, a close X at the far right, and Esc. All three call onClose.
 export function AllChatsBack({ onClose }: { onClose: () => void }) {
-  return (
-    <button type="button" onClick={onClose} data-all-chats-back title={t("allChats.backHint")} className={cn("inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[13px] font-medium text-ink-secondary hover:bg-raised hover:text-ink", focusRing)}>
-      <ArrowLeft size={18} aria-hidden="true" />{t("allChats.back")}
-    </button>
-  );
+  return <Button kind="quiet" icon={ArrowLeft} onClick={onClose} data-all-chats-back aria-label={t("allChats.back")} title={t("allChats.backHint")}><span className="@max-[340px]/lk-page:hidden">{t("allChats.back")}</span></Button>;
 }
 
 export function AllChatsClose({ onClose }: { onClose: () => void }) {
-  return (
-    <button type="button" onClick={onClose} data-all-chats-close aria-label={t("allChats.close")} title={t("allChats.close")} className={cn("flex size-10 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink", focusRing)}>
-      <X size={18} aria-hidden="true" />
-    </button>
-  );
+  return <IconButton icon={X} name={t("allChats.close")} onClick={onClose} data-all-chats-close />;
 }
 
 export function AllChatsView(props: AllChatsViewProps) {
@@ -246,218 +268,200 @@ export function AllChatsView(props: AllChatsViewProps) {
     const group = row.groupId ? groups.find((candidate) => candidate.id === row.groupId) : undefined;
     return { bot, group, name: bot?.name ?? (group ? `#${group.name}` : "A removed bot") };
   };
-  const avatar = (bot: Bot | undefined) => bot
-    ? <BotAvatar bot={bot} state="idle" size={28} animated={false} />
-    : <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-md bg-raised text-[12px] text-ink-secondary">#</span>;
+  const avatar = (bot: Bot | undefined) => bot ? <BotAvatar bot={bot} state="idle" size={28} animated={false} /> : <Lead icon={MessageSquare} />;
+  const time = (at: number) => <time dateTime={new Date(at).toISOString()}>{formatListTime(at, now, clock)}</time>;
+  /** "Juno · Install the image tool": a long name stops at two fifths of the page, so its title is still read. */
+  const nameAndTitle = (name: string, title: string, unread = false) => (
+    <>
+      <span className="max-w-[40cqw] shrink-0 truncate @max-[340px]/lk-page:max-w-[22cqw]">{name}</span>
+      <span aria-hidden="true">·</span>
+      <span dir="auto" className={cn("min-w-0 truncate", unread && "font-semibold")}>{title}</span>
+    </>
+  );
 
   const renderRow = (row: ChatRow, inFold = false, previewEligible = eligible) => {
     const owner = ownerOf(row);
-    const title = chatTitle(row.title, Boolean(row.routine));
-    const at = chatTime(row);
-    const badge = row.place ? `${row.place.kind === "project" ? "Project" : "Channel"}: ${row.place.name}` : null;
+    // The place is named once: a channel's own chat already carries the channel's name in front.
+    const placeName = row.place && row.botId ? row.place.name : null;
+    const badges = [row.place, row.routine && !inFold, row.archived].filter(Boolean).length;
     return (
-      <li key={row.threadId}>
-        <button
-          type="button"
-          data-chat-row={row.threadId}
-          onClick={() => props.onOpenRow(row)}
-          className={cn("grid w-full grid-cols-[28px_1fr] items-start gap-x-3 gap-y-0.5 rounded-lg py-2 pr-3 text-left hover:bg-raised/60 sm:grid-cols-[28px_1fr_auto]", inFold ? "pl-9" : "pl-3", focusRing)}
-        >
-          {avatar(owner.bot)}
-          <span className="min-w-0">
-            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13.5px]">
-              <span className="max-w-[10rem] truncate text-ink-secondary">{owner.name}</span>
-              <span aria-hidden="true" className="text-ink-secondary">·</span>
-              <span dir="auto" className={cn("min-w-0 truncate text-ink", row.unread && "font-semibold")}>{title}</span>
-              {row.pinned && <Pin size={12} aria-label="Pinned" className="shrink-0 fill-current text-accent" />}
-              {row.unread && <span className="sr-only">Unread</span>}
-              {badge && <span className="max-w-full truncate rounded border border-hairline/60 px-1 text-[11px] leading-[16px] text-ink-secondary">{badge}</span>}
-              {row.routine && !inFold && <span className="shrink-0 rounded border border-hairline/60 px-1 text-[11px] leading-[16px] text-ink-secondary">Routine</span>}
-              {row.archived && <span className="shrink-0 rounded border border-hairline/60 px-1 text-[11px] leading-[16px] text-ink-secondary">Archived</span>}
+      <Row
+        key={row.threadId}
+        lead={avatar(owner.bot)}
+        title={
+          <span data-chat-row={row.threadId} className={cn("flex min-w-0 items-center gap-1.5 @max-[340px]/lk-page:block", (badges > 1 || placeName) && "@max-[520px]/lk-page:block")}>
+            <span className="flex min-w-0 items-center gap-1.5">
+            {nameAndTitle(owner.name, chatTitle(row.title, Boolean(row.routine)), row.unread)}
+            {row.pinned && <Pin size={14} aria-label="Pinned" className="shrink-0 fill-current text-accent" />}
+            {row.unread && <><Dot tone="accent" /><span className="sr-only">Unread</span></>}
             </span>
-            {(row.snippet || !previewEligible) && <span dir="auto" className="mt-0.5 block truncate text-[12.5px] text-ink-secondary">{previewEligible ? chatSnippet(row) : t("chats.previews.checking")}</span>}
+            {/* On a page too small for them beside the title the badges take a line of their own, so no word is cut. */}
+            <span className="flex shrink-0 flex-wrap gap-1 empty:hidden">
+            {row.place && <Badge>{row.place.kind === "project" ? "Project" : "Channel"}{placeName && <span title={placeName} className="max-w-60 truncate @max-[720px]/lk-page:max-w-32 @max-[520px]/lk-page:max-w-60">{placeName}</span>}</Badge>}
+            {row.routine && !inFold && <Badge>Routine</Badge>}
+            {row.archived && <Badge>Archived</Badge>}
+            </span>
           </span>
-          <time dateTime={new Date(at).toISOString()} className="col-start-2 text-[12px] tabular-nums text-ink-secondary sm:col-start-3 sm:row-start-1 sm:pt-0.5 sm:text-right">
-            {formatListTime(at, now, clock)}
-          </time>
-        </button>
-      </li>
+        }
+        meta={previewEligible ? row.snippet ? chatPreview(row) : undefined : t("chats.previews.checking")}
+        trail={time(chatTime(row))}
+        onOpen={() => props.onOpenRow(row)}
+      />
     );
   };
 
+  const flip = (key: string) => setExpanded((before) => { const next = new Set(before); if (next.has(key)) next.delete(key); else next.add(key); return next; });
+
   const renderSection = (section: ChatSection) => (
-    <section key={section.key} aria-labelledby={`all-chats-${section.key}`}>
-      <h3 id={`all-chats-${section.key}`} className="sticky top-0 z-10 bg-panel px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">{section.label}</h3>
-      <ul>
-        {section.entries.map((entry) => {
-          if (entry.type === "chat") return renderRow(entry.row);
-          const open = expanded.has(`${section.key}:${entry.id}`);
-          const owner = ownerOf(entry.latest);
-          return (
-            <li key={`runs-${section.key}-${entry.id}`}>
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => setExpanded((before) => { const next = new Set(before); const key = `${section.key}:${entry.id}`; if (next.has(key)) next.delete(key); else next.add(key); return next; })}
-                className={cn("grid w-full grid-cols-[28px_1fr] items-start gap-x-3 rounded-lg px-3 py-2 text-left hover:bg-raised/60 sm:grid-cols-[28px_1fr_auto]", focusRing)}
+    <section key={section.key} aria-labelledby={`all-chats-${section.key}`} className="pb-1">
+      <h3 id={`all-chats-${section.key}`} className={DAY_HEAD}>{section.label}</h3>
+      <div className="px-2">
+        <Rows>
+          {section.entries.map((entry) => {
+            if (entry.type === "chat") return renderRow(entry.row);
+            const key = `${section.key}:${entry.id}`, open = expanded.has(key);
+            return (
+              <Row
+                key={`runs-${section.key}-${entry.id}`}
+                lead={avatar(ownerOf(entry.latest).bot)}
+                title={<span className="flex min-w-0 items-center gap-1.5"><span className="truncate">{`${entry.routineName} · ${entry.runs.length} runs`}</span><Badge>Routine</Badge></span>}
+                trail={time(chatTime(entry.latest))}
+                onOpen={() => flip(key)}
+                expanded={open}
               >
-                {avatar(owner.bot)}
-                <span className="flex min-w-0 items-center gap-1.5 text-[13.5px]">
-                  <ChevronRight size={13} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-90")} />
-                  <span className="truncate text-ink">{`${entry.routineName} · ${entry.runs.length} runs`}</span>
-                  <span className="shrink-0 rounded border border-hairline/60 px-1 text-[11px] leading-[16px] text-ink-secondary">Routine</span>
-                </span>
-                <time dateTime={new Date(chatTime(entry.latest)).toISOString()} className="col-start-2 text-[12px] tabular-nums text-ink-secondary sm:col-start-3 sm:row-start-1 sm:text-right">
-                  {formatListTime(chatTime(entry.latest), now, clock)}
-                </time>
-              </button>
-              {open && <ul aria-label={`${entry.routineName} runs`}>{entry.runs.map((run) => renderRow(run, true))}</ul>}
-            </li>
-          );
-        })}
-      </ul>
+                {open && <Rows label={`${entry.routineName} runs`}>{entry.runs.map((run) => renderRow(run, true))}</Rows>}
+              </Row>
+            );
+          })}
+        </Rows>
+      </div>
     </section>
   );
 
   const renderHit = ({ hit, count, countComplete }: ChatHitRow) => {
     const owner = ownerOf(hit);
-    const before = hit.snippet.slice(0, hit.matchStart);
-    const match = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
-    const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
+    const { before, match, after } = cleanMatch(hit);
+    const folds = count > 1 || !countComplete, key = `hit:${hit.threadId}`, open = expanded.has(key);
     return (
-      <li key={hit.threadId}>
-        <button type="button" data-chat-hit={hit.threadId} aria-expanded={(count > 1 || !countComplete) ? expanded.has(`hit:${hit.threadId}`) : undefined} onClick={() => {
-          if (count <= 1 && countComplete) { props.onOpenHit(hit); return; }
-          setExpanded(previous => { const next = new Set(previous); const key = `hit:${hit.threadId}`; if (next.has(key)) next.delete(key); else next.add(key); return next; });
-        }}
-          className={cn("grid w-full grid-cols-[28px_1fr] items-start gap-x-3 gap-y-0.5 rounded-lg px-3 py-2 text-left hover:bg-raised/60 sm:grid-cols-[28px_1fr_auto]", focusRing)}>
-          {avatar(owner.bot)}
-          <span className="min-w-0">
-            <span className="flex min-w-0 items-center gap-1.5 text-[13.5px]">
-              <span className="max-w-[10rem] truncate text-ink-secondary">{owner.name}</span>
-              <span aria-hidden="true" className="text-ink-secondary">·</span>
-              <span dir="auto" className="min-w-0 truncate text-ink">{hit.task ? chatTitle(hit.task) : "Chat"}</span>
-            </span>
-            <span dir="auto" className="mt-0.5 line-clamp-2 border-l-2 border-hairline/60 pl-2 text-[12.5px] leading-snug text-ink-secondary">
-              {before}<mark className="rounded-sm bg-accent/25 px-0.5 text-ink">{match}</mark>{after}
-              {!countComplete ? <span>{` · ${incompleteChatCount(count)}`}</span> : count > 1 && <span>{` · ${count} matches`}</span>}
-            </span>
-          </span>
-          <time dateTime={new Date(hit.at).toISOString()} className="col-start-2 text-[12px] tabular-nums text-ink-secondary sm:col-start-3 sm:row-start-1 sm:text-right">{formatListTime(hit.at, now, clock)}</time>
-        </button>
-        {expanded.has(`hit:${hit.threadId}`) && <ChatThreadMatches query={q} threadId={hit.threadId} filters={filters} onOpen={props.onOpenHit} />}
-      </li>
+      <Row
+        key={hit.threadId}
+        wrap
+        lead={avatar(owner.bot)}
+        title={<span data-chat-hit={hit.threadId} className="flex min-w-0 items-center gap-1.5">{nameAndTitle(owner.name, hit.task ? chatTitle(hit.task) : "Chat")}</span>}
+        meta={
+          <>
+            {before}<mark className="rounded-sm bg-accent/25 px-0.5 text-ink">{match}</mark>{after}
+            {!countComplete ? <span>{` · ${incompleteChatCount(count)}`}</span> : count > 1 && <span>{` · ${count} matches`}</span>}
+          </>
+        }
+        trail={time(hit.at)}
+        onOpen={() => { if (folds) flip(key); else props.onOpenHit(hit); }}
+        expanded={folds ? open : undefined}
+      >
+        {open && <ChatThreadMatches query={q} threadId={hit.threadId} filters={filters} onOpen={props.onOpenHit} />}
+      </Row>
     );
   };
 
-  const chip = (on: boolean) => cn(
-    "min-h-8 rounded-full border px-2.5 text-[12.5px]",
-    focusRing,
-    on ? "border-accent/60 bg-accent/15 text-ink" : "border-hairline/50 text-ink-secondary hover:bg-raised hover:text-ink",
-  );
+  const matching = hitRows !== null || props.searchingMessages || Boolean(props.hitsFailed);
+  const listed = loading !== "first" && shown > 0;
 
   return (
-    <main aria-labelledby="all-chats-title" className="flex h-full min-w-0 flex-1 flex-col bg-panel text-ink">
-      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline/40 px-4 py-3">
-        <OpenBotListButton />
-        <AllChatsBack onClose={onClose} />
-        <h2 id="all-chats-title" className="min-w-0 flex-1 truncate text-[17px] font-semibold">
-          {scopeName ? `Chats with ${scopeName}` : "All chats"}
-          {loading !== "first" && !failed && <span className="ml-1.5 font-normal text-ink-secondary">{`· ${held.total}`}</span>}
-        </h2>
-        <div role="search" className="order-last flex min-w-0 basis-full items-center gap-2 rounded-lg border border-hairline/40 bg-inset px-3 py-1.5 focus-within:border-accent/60 sm:order-none sm:ml-auto sm:basis-[320px]">
-          <Search size={15} aria-hidden="true" className="shrink-0 text-ink-secondary" />
-          <input ref={search} dir="auto" value={query} onChange={(event) => onQuery(event.target.value)} placeholder="Search all chats" aria-label="Search all chats"
-            className="min-h-7 w-full min-w-0 bg-transparent text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none" />
-        </div>
-        <AllChatsClose onClose={onClose} />
-      </header>
-
-      <div role="group" aria-label="Filters" className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-hairline/40 px-4 py-2">
-        <label className="flex items-center gap-1 text-[12.5px] text-ink-secondary">
-          <span>Bot</span>
-          <select aria-label="Bot" value={filters.botId ?? ""} onChange={(event) => set({ botId: event.target.value || undefined })} className={cn("min-h-8 max-w-[min(14rem,60vw)] rounded-lg border border-hairline/50 bg-panel px-1.5 text-[12.5px] text-ink", focusRing)}>
-            <option value="">Any</option>
-            {visibleBots.map((bot) => <option key={bot.id} value={bot.id}>{bot.hidden ? `${bot.name} (archived)` : bot.name}</option>)}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-[12.5px] text-ink-secondary">
-          <span>Project or channel</span>
-          <select aria-label="Project or channel" value={filters.groupId ?? ""} onChange={(event) => set({ groupId: event.target.value || undefined })} className={cn("min-h-8 max-w-[14rem] rounded-lg border border-hairline/50 bg-panel px-1.5 text-[12.5px] text-ink", focusRing)}>
-            <option value="">Any</option>
-            <option value="direct">Direct chats only</option>
-            {projects.length > 0 && <optgroup label="Projects">{projects.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</optgroup>}
-            {channels.length > 0 && <optgroup label="Channels">{channels.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</optgroup>}
-          </select>
-        </label>
-        <label className="flex items-center gap-1 text-[12.5px] text-ink-secondary">
-          Date
-          <select aria-label="Date" value={filters.date ?? ""} onChange={event => set(chatDateRange((event.target.value || undefined) as ChatFilters["date"], now))} className={cn("min-h-8 rounded-lg border border-hairline/50 bg-panel px-2 text-ink", focusRing)}>
-            <option value="">Any</option><option value="today">Today</option><option value="week">Past week</option><option value="month">Past month</option><option value="custom">Custom range</option>
-          </select>
-        </label>
-        {filters.date === "custom" && <>
-          <input type="date" aria-label="From date" value={chatDateValue(filters.dateFrom)} onChange={event => set({ dateFrom: chatDateInput(event.target.value) })} className="min-h-8 rounded bg-panel px-2 text-ink" />
-          <input type="date" aria-label="Through date" value={chatDateValue(filters.dateTo, true)} onChange={event => set({ dateTo: chatDateInput(event.target.value, true) })} className="min-h-8 rounded bg-panel px-2 text-ink" />
-        </>}
-        <button type="button" aria-pressed={Boolean(filters.pinned)} onClick={() => toggle("pinned")} className={chip(Boolean(filters.pinned))}>Pinned</button>
-        <button type="button" aria-pressed={Boolean(filters.unread)} onClick={() => toggle("unread")} className={chip(Boolean(filters.unread))}>Unread</button>
-        <button type="button" aria-pressed={Boolean(filters.archived)} onClick={() => toggle("archived")} className={chip(Boolean(filters.archived))}>Archived</button>
-        <button type="button" aria-pressed={Boolean(filters.routines)} onClick={() => toggle("routines")} className={cn(chip(Boolean(filters.routines)), !filters.routines && "border-dashed")}>Include routine runs</button>
-        {filterCount > 0 && <button type="button" onClick={() => onFilters({})} className={cn("min-h-8 rounded-lg px-2 text-[12.5px] text-ink-secondary underline hover:no-underline", focusRing)}>Clear filters</button>}
-      </div>
-
-      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-1 pb-4 sm:px-2">
-        {props.onPrevious && <button type="button" disabled={loading !== null} onClick={props.onPrevious} className={cn("m-3 rounded-lg px-3 py-2 text-[13px] hover:bg-raised", focusRing)}>Show newer chats</button>}
-        {hitRows !== null || props.searchingMessages || props.hitsFailed ? (
-          <section aria-labelledby="all-chats-matches">
-            <h3 id="all-chats-matches" className="sticky top-0 z-10 bg-panel px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">
-              {hitRows ? `Matches in messages · ${hitRows.length} ${hitRows.length === 1 ? "chat" : "chats"}` : "Matches in messages"}
-            </h3>
-            {props.searchingMessages && <p role="status" className="flex items-center gap-2 px-3 py-2 text-[13px] text-ink-secondary"><Loader2 size={13} aria-hidden="true" className="animate-spin" />Searching your messages for “{q}”…</p>}
-            {props.hitsFailed && <p role="alert" className="px-3 py-2 text-[13px] text-danger">Could not search messages. Try again.</p>}
-            {props.hitsPartial && hitRows && <p className="px-3 pb-1 text-[12px] text-ink-secondary">Showing matches from your most recent messages. Search is still getting ready for older ones.</p>}
-            {hitRows && hitRows.length === 0 && <p className="px-3 py-2 text-[13px] text-ink-secondary">No messages match “{q}”.</p>}
-            {hitRows && hitRows.length > 0 && <ul>{hitRows.map(renderHit)}</ul>}
-            {props.onMoreHits && <button type="button" disabled={props.loadingHits} onClick={props.onMoreHits} className={cn("m-3 rounded-lg px-3 py-2 text-[13px] hover:bg-raised", focusRing)}>{props.loadingHits ? "Loading matches…" : "More results"}</button>}
-          </section>
-        ) : null}
-
-        {q && <h3 className="px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">Chat titles</h3>}
-        {loading === "first" && <p role="status" className="flex items-center gap-2 px-3 py-4 text-[13px] text-ink-secondary"><Loader2 size={13} aria-hidden="true" className="animate-spin" />{q ? "Looking through your chat titles…" : "Loading your chats…"}</p>}
-        {failed && <p role="alert" className="px-3 py-3 text-[13px] text-danger">Could not load your chats. <button type="button" className="underline hover:no-underline" onClick={() => props.onRetry ? props.onRetry() : onFilters({ ...filters })}>Try again</button></p>}
-        {loading !== "first" && !failed && shown === 0 && (
-          <p className="px-3 py-6 text-center text-[13px] text-ink-secondary">
-            {q ? `No chat titles match “${q}”. Try a shorter word, or clear the filters.` : filterCount > 0 ? "No chats match these filters." : "No chats yet. Start one with any bot."}
-          </p>
-        )}
-        {held.partial && <p role="status" className="px-3 py-2 text-[12px] text-ink-secondary">{t("chats.previews.partial")}</p>}
-        {loading !== "first" && (chatsSectionsShown(held.total, q, filterCount, props.pageIndex) ? (
-          <AllChatsSections
-            rows={[...held.pinned, ...held.chats]}
-            now={now}
-            waiting={(row) => (props.waitingThreads?.has(row.threadId) ? 1 : 0)}
-            ownerName={(row) => (row.place ? row.place.name : ownerOf(row).name)}
-            avatar={(row) => avatar(ownerOf(row).bot)}
-            time={(at) => formatListTime(at, now, clock)}
-            renderChat={(row, allowed) => renderRow(row, true, allowed)}
-            listGen={props.listGen}
-            onOpenRow={props.onOpenRow}
-            fetchPage={props.fetchPage ?? api}
-            archivedCount={props.archivedCount}
-            onArchivedCount={props.onArchivedCount}
-            archived={props.archived}
-            expanded={props.sectionsOpen}
-          />
-        ) : sections.map(renderSection))}
-        {held.next && loading !== "first" && (
-          <div className="px-3 pt-2">
-            <button type="button" disabled={loading === "more"} onClick={props.onLoadMore} className={cn("w-full rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-raised/60 disabled:opacity-60", focusRing)}>
-              {loading === "more" ? "Loading chats…" : `Show older chats (${(props.pageIndex ?? 0) * 50 + shown} of ${held.total} shown)`}
-            </button>
+    <main aria-labelledby="all-chats-title" className={cn(BOX_FRAME, "h-full min-w-0 flex-1 bg-app text-ink")}>
+      <BoxHead>
+        <PageArea head narrow>
+          <div className="lk-page-head">
+            <span className="empty:hidden [&>button]:min-h-11 [&>button]:min-w-11 [&>button]:px-[13px] md:hidden"><OpenBotListButton /></span>
+            <AllChatsBack onClose={onClose} />
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <h1 id="all-chats-title" className="lk-page-title flex-initial truncate">{scopeName ? `Chats with ${scopeName}` : "All chats"}</h1>
+              {loading !== "first" && !failed && <Count value={held.total} />}
+            </div>
+            {/* Under 640 px of page the search takes a line of its own and the X stays at the top right (Sean 11-03). */}
+            <div role="search" className="w-[300px] min-w-0 @max-[640px]/lk-page:order-last @max-[640px]/lk-page:w-full">
+              <Field ref={search} icon={Search} label="Search all chats" placeholder="Search all chats" value={query} onChange={(event) => onQuery(event.target.value)} />
+            </div>
+            <AllChatsClose onClose={onClose} />
           </div>
-        )}
-      </div>
+
+          <div role="group" aria-label="Filters" className="flex flex-wrap items-center gap-2 [&_select]:[field-sizing:content]">
+            <Select label="Bot" value={filters.botId ?? ""} onChange={(event) => set({ botId: event.target.value || undefined })} className="max-w-56">
+              <option value="">Any bot</option>
+              {visibleBots.map((bot) => <option key={bot.id} value={bot.id}>{bot.hidden ? `${bot.name} (archived)` : bot.name}</option>)}
+            </Select>
+            <Select label="Project or channel" value={filters.groupId ?? ""} onChange={(event) => set({ groupId: event.target.value || undefined })} className="max-w-56">
+              <option value="">Any project or channel</option>
+              <option value="direct">Direct chats only</option>
+              {projects.length > 0 && <optgroup label="Projects">{projects.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</optgroup>}
+              {channels.length > 0 && <optgroup label="Channels">{channels.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}</optgroup>}
+            </Select>
+            <Select label="Date" value={filters.date ?? ""} onChange={event => set(chatDateRange((event.target.value || undefined) as ChatFilters["date"], now))}>
+              <option value="">Any date</option><option value="today">Today</option><option value="week">Past week</option><option value="month">Past month</option><option value="custom">Custom range</option>
+            </Select>
+            {filters.date === "custom" && <>
+              <Field type="date" icon={CalendarDays} label="From date" className="w-auto" value={chatDateValue(filters.dateFrom)} onChange={event => set({ dateFrom: chatDateInput(event.target.value) })} />
+              <Field type="date" icon={CalendarDays} label="Through date" className="w-auto" value={chatDateValue(filters.dateTo, true)} onChange={event => set({ dateTo: chatDateInput(event.target.value, true) })} />
+            </>}
+            {filterCount > 0 && <Button kind="quiet" icon={X} onClick={() => onFilters({})}>Clear filters</Button>}
+            <div className="ms-auto min-w-0 @max-[520px]/lk-page:ms-0 @max-[520px]/lk-page:basis-full">
+              <Chips label="Show only">
+                <Chip on={Boolean(filters.pinned)} onClick={() => toggle("pinned")}>Pinned</Chip>
+                <Chip on={Boolean(filters.unread)} onClick={() => toggle("unread")}>Unread</Chip>
+                <Chip on={Boolean(filters.archived)} onClick={() => toggle("archived")}>Archived</Chip>
+                <Chip on={Boolean(filters.routines)} onClick={() => toggle("routines")}>Routine runs</Chip>
+              </Chips>
+            </div>
+          </div>
+        </PageArea>
+      </BoxHead>
+
+      <BoxBody ref={scroller} className="[&>.lk-page>.lk-wrap]:pt-1">
+        <PageArea narrow>
+          {props.onPrevious && <Button icon={ArrowUp} disabled={loading !== null} onClick={props.onPrevious} className="self-start">Show newer chats</Button>}
+          {matching && (
+            <Card title={hitRows ? `Matches in messages · ${hitRows.length} ${hitRows.length === 1 ? "chat" : "chats"}` : "Matches in messages"}>
+              {props.searchingMessages && <div className="px-2 pb-2"><Skeleton shape="rows" count={2} label={`Searching your messages for “${q}”…`} /></div>}
+              {props.hitsFailed && <div className="px-4 pb-4"><Notice tone="bad" title="Could not search messages." action={props.onRetryHits && <Button onClick={props.onRetryHits}>Try again</Button>} /></div>}
+              {props.hitsPartial && hitRows && <p className="lk-meta px-4 pb-2">Showing matches from your most recent messages. Search is still getting ready for older ones.</p>}
+              {hitRows && hitRows.length === 0 && <QuietLine icon={SearchX}>{`No messages match “${q}”.`}</QuietLine>}
+              {hitRows && hitRows.length > 0 && <Rows>{hitRows.map(renderHit)}</Rows>}
+              {props.onMoreHits && <div className="px-4 pb-4"><Button disabled={props.loadingHits} onClick={props.onMoreHits}>{props.loadingHits ? "Loading matches…" : "More results"}</Button></div>}
+            </Card>
+          )}
+
+          {failed && <Notice tone="bad" title="Could not load your chats." action={<Button onClick={() => props.onRetry ? props.onRetry() : onFilters({ ...filters })}>Try again</Button>} />}
+          {held.partial && <p role="status" className="lk-meta">{t("chats.previews.partial")}</p>}
+          {loading === "first" && <Card title={q ? "Chat titles" : undefined}><div className="p-2"><Skeleton shape="rows" count={8} label={q ? "Looking through your chat titles…" : "Loading your chats…"} /></div></Card>}
+          {loading !== "first" && !failed && shown === 0 && (
+            q ? <Card title="Chat titles"><QuietLine icon={SearchX}>{`No chat titles match “${q}”. Try a shorter word, or clear the filters.`}</QuietLine></Card>
+              : filterCount > 0 ? <Card pad><QuietLine icon={SearchX}>No chats match these filters.</QuietLine></Card>
+                : <EmptyState icon={MessageSquare} title="No chats yet" text="Start one with any bot." />
+          )}
+          {loading !== "first" && (chatsSectionsShown(held.total, q, filterCount, props.pageIndex) ? (
+            <AllChatsSections
+              rows={[...held.pinned, ...held.chats]}
+              now={now}
+              waiting={(row) => (props.waitingThreads?.has(row.threadId) ? 1 : 0)}
+              ownerName={(row) => (row.place ? row.place.name : ownerOf(row).name)}
+              avatar={(row) => avatar(ownerOf(row).bot)}
+              time={(at) => formatListTime(at, now, clock)}
+              renderChat={(row, allowed) => renderRow(row, true, allowed)}
+              listGen={props.listGen}
+              onOpenRow={props.onOpenRow}
+              fetchPage={props.fetchPage ?? api}
+              archivedCount={props.archivedCount}
+              onArchivedCount={props.onArchivedCount}
+              archived={props.archived}
+              expanded={props.sectionsOpen}
+            />
+          ) : listed && <Card title={q ? "Chat titles" : undefined}>{sections.map(renderSection)}</Card>)}
+          {held.next && loading !== "first" && (
+            <Button icon={ArrowDown} disabled={loading === "more"} onClick={props.onLoadMore} className="w-full">
+              {loading === "more" ? "Loading chats…" : `Show older chats (${(props.pageIndex ?? 0) * 50 + shown} of ${held.total} shown)`}
+            </Button>
+          )}
+        </PageArea>
+      </BoxBody>
     </main>
   );
 }

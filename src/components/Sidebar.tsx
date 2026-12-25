@@ -192,7 +192,7 @@ const HireBotDialog = retryableLazy(() => import("./hire/HireBotDialog").then((m
 // The team library (explore, import, scout) opens on a tap: its chunk loads then.
 const TeamLibraryPanel = retryableLazy(() => import("./TeamLibraryPanel").then((module) => ({ default: module.TeamLibraryPanel })));
 import { WhatsNewHost } from "./WhatsNewHost";
-import { AnnouncementsHost } from "./Announcements";
+import { LazyAnnouncementsHost } from "./AnnouncementsLazy";
 import { APP_VERSION, useWhatsNew } from "@/lib/whats-new";
 import { useTrayIntents } from "./useTrayIntents";
 const FilesDialog = retryableLazy(() => import("./FilesDialog").then((module) => ({ default: module.FilesDialog })));
@@ -213,6 +213,7 @@ import { hasRoutineAttention } from "@/lib/routine-attention";
 import { copyOrReport } from "@/lib/copy-text";
 import { preloadGroupView } from "@/lib/group-view-preload";
 import { useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
+import { helpTabSlot } from "@/lib/slot";
 import { raiseTransientError } from "@/state/chat-error";
 import { reconnectNotice, useReconnectLine } from "./ReconnectAppsBanner";
 
@@ -3526,7 +3527,7 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
       <div data-update-popup-anchor="" ref={updatePopupAnchorRef} className={cn("relative pb-3 pt-2 max-md:pb-[calc(0.75rem+var(--inset-bottom))]", density === "icons" ? "px-2" : "px-3")}>
         {/* Announcements: an info notice is a banner here; an important or
             security one opens as a card, after What's new has closed. */}
-        <AnnouncementsHost desktop={desktop} request={api} showBanner={density !== "icons"} suspended={whatsNew.open} onNavigate={onNavigate} />
+        <LazyAnnouncementsHost desktop={desktop} request={api} showBanner={density !== "icons"} suspended={whatsNew.open} onNavigate={onNavigate} />
         <div className={cn("flex items-center border-t border-hairline/30 pt-2", density === "icons" && "flex-col gap-1")}>
           <span className={cn("relative flex min-w-0", density !== "icons" && "flex-1")} data-you-health={health.level}>
             <SidebarYouMenu
@@ -3551,6 +3552,8 @@ export function Sidebar({ open, onClose, onReturnFocus, needs = NO_NEEDS, health
             />
           )}
           <SidebarUpdateControl density={density} />
+          {/* The "?" tab's own room (HelpHost.tsx draws it here), so it lies over no message and no button. */}
+          <span ref={helpTabSlot.ref} className="contents" />
           <button
             type="button"
             onClick={() => dispatch({ type: "toggleAppSettings", open: true })}

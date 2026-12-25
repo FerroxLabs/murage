@@ -35,7 +35,7 @@ import type { ExecutionAudience } from "./work-admission.ts";
 // approvePeerComms on between queueing and draining.
 
 import { DELEGATION_OUTCOMES } from "../shared/record-values.ts";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { CONVERSATION_DELETED, MurageStatus, cancelledEnding, outboundWords, status, storedStatusShapeOk, type BotName, type FailureCode, type Outbound } from "./murage-status.ts";
@@ -1125,6 +1125,7 @@ export function _loadPending(): void {
   } catch (error) {
     console.error("delegations: could not read the queue", error);
   }
+  loadRemovals();
   receipts = [];
   // what is in memory now is exactly what the file holds (or nothing, with no file): nothing unpersisted
   receiptsPersisted = true;
@@ -1332,6 +1333,86 @@ export function walkHandoffStatus(store: StatusStore | undefined = statusStore):
 /** F2 S2: thrown inside the queue transaction (rolls back the request it prepared) when a fresh-chat hand-off has no owner proof. */
 const FRESH_NEEDS_OWNER = new Error("FRESH_NEEDS_OWNER");
 
+/** A hand-off waits for the end of the turn that made it: what that turn queued runs only when it succeeds, and goes with it when it does not. Known only to this
+ * process: a restart ends every turn, and the boot drain runs what was queued then. `gone`: the last timed pass found it over with no ending event. */
+interface SendingTurn { threadId: string; fromBotId: string; turnId: string | null; generation?: string; gone?: true }
+const sendingTurns = new Map<string, SendingTurn>();
+/** Hand-offs that are still to be removed: those of a turn a Stop reached, from the moment it was pressed, and those whose removal the database refused. None may
+ * start, now or after a restart, until the removal is written. They are kept in a small file of their own while they last, so that no write waits for the database.
+ * With no write possible at all (a full disk) they are kept here only, and a restart before the next write that lands would not know of them.
+ * `unsure`: the file could not be read at the start and this hand-off may have been in it: it does not start by itself, and the owner decides (removalUnsure). */
+const removalsOwed = new Map<string, { threadId: string; fromBotId?: string; unsure?: true }>();
+const REMOVALS_FILE = join(DATA_DIR, "handoff-removals.json");
+let removalsSaved = true;
+function saveRemovals(): void {
+  try {
+    if (removalsOwed.size) writeFileAtomic(REMOVALS_FILE, JSON.stringify([...removalsOwed].map(([id, owed]) => ({ id, ...owed }))), { mode: 0o600 });
+    else rmSync(REMOVALS_FILE, { force: true });
+    removalsSaved = true;
+  } catch (error) { removalsSaved = false; console.error("delegations: could not keep the handoffs still to be removed", error); }
+}
+function loadRemovals(): void {
+  removalsOwed.clear();
+  removalsSaved = true;
+  if (!existsSync(REMOVALS_FILE)) return;
+  try {
+    for (const owed of JSON.parse(readFileSync(REMOVALS_FILE, "utf8")) as Array<{ id?: unknown; threadId?: unknown; fromBotId?: unknown; unsure?: unknown }>) {
+      if (typeof owed?.id !== "string" || typeof owed.threadId !== "string") throw new Error("an entry names no handoff");
+      removalsOwed.set(owed.id, { threadId: owed.threadId, ...(typeof owed.fromBotId === "string" ? { fromBotId: owed.fromBotId } : {}), ...(owed.unsure === true ? { unsure: true as const } : {}) });
+    }
+  } catch (error) {
+    console.error("delegations: could not read the handoffs still to be removed", error);
+    // it can only have named hand-offs that never came as far as a first try
+    for (const row of database().prepare("SELECT id, source_thread_id FROM pending_delegations WHERE phase='fresh' AND CASE WHEN json_valid(item) THEN COALESCE(json_extract(item,'$.attempts'),0) ELSE 0 END=0").all() as Array<{ id: string; source_thread_id: string }>)
+      if (!removalsOwed.has(row.id)) removalsOwed.set(row.id, { threadId: row.source_thread_id, unsure: true });
+    saveRemovals();
+  }
+}
+/** Tries every owed removal again: at the start before anything is drained, whenever a turn ends, and on the timed pass. Those of a stopped turn that has not ended
+ * yet go when it does. */
+export function retryOwedRemovals(bus: CommsBus): void {
+  if (!removalsOwed.size && removalsSaved) return;
+  const before = removalsOwed.size;
+  const groups = new Map<string, { threadId: string; fromBotId?: string; items: PendingDelegationItem[] }>();
+  for (const [id, owed] of [...removalsOwed]) {
+    if (sendingTurns.has(id)) continue;
+    let queued: ReturnType<typeof queuedItem>;
+    try { queued = queuedItem(id); } catch { continue; } // not readable now: still owed
+    // gone some other way (deleted, or stopped by its own line), or held for the owner
+    if (!queued) { removalsOwed.delete(id); continue; }
+    if (owed.unsure) continue;
+    const key = JSON.stringify([owed.threadId, owed.fromBotId ?? null]), group = groups.get(key) ?? { ...owed, items: [] };
+    group.items.push(queued.item);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) dropUnfinished(bus, group.threadId, group.items, group.fromBotId);
+  if (removalsOwed.size !== before || !removalsSaved) saveRemovals();
+}
+/** May this queued hand-off not start yet, whoever asks? Read by the one admission (server/handoff-dispatch.ts) and by the shared order. */
+export function handoffHeldBack(id: string): boolean { return sendingTurns.has(id) || removalsOwed.has(id); }
+/** Whether an unreadable removal file may have named this hand-off: the admission holds it for the owner instead of starting it. */
+export function removalUnsure(id: string): boolean { return removalsOwed.get(id)?.unsure === true; }
+/** A Stop reached this turn: what it queued is to be removed, whatever its ending says and whether or not one comes. Written at once and without the database, so
+ * neither a lock nor a quit right after the Stop can lose it. */
+export function sendingTurnStopped(threadId: string, generation: string): void {
+  let added = false;
+  for (const [id, turn] of sendingTurns) if (turn.threadId === threadId && turn.generation === generation && !removalsOwed.has(id)) { removalsOwed.set(id, { threadId, fromBotId: turn.fromBotId }); added = true; }
+  if (added) saveRemovals();
+}
+/** Timed pass: a turn that is over but never said so (its engine crashed, its event was not for this conversation any more) must not hold its hand-offs for ever.
+ * Found over on two passes in a row, so an ending event still on its way comes first. A stopped turn's hand-offs are dropped, any other's run. */
+export function settleEndedSendingTurns(bus: CommsBus, approvalBus: ApprovalBus): void {
+  const over = new Set<string>();
+  for (const [id, turn] of sendingTurns) {
+    if (bus.sendingTurnLive?.(turn.threadId, turn.turnId, turn.generation)) { delete turn.gone; continue; }
+    if (!turn.gone) { turn.gone = true; continue; }
+    sendingTurns.delete(id);
+    over.add(turn.threadId);
+  }
+  retryOwedRemovals(bus);
+  for (const threadId of over) drainDelegations(bus, approvalBus, threadId);
+}
+
 /** Validate and enqueue a delegation. Pushes a "Delegated to @B: reason"
  * chip to the source thread so the user can see what was queued. */
 export function queueDelegation(
@@ -1378,7 +1459,11 @@ export function queueDelegation(
   // own record decides, and a source with no record counts as automation. A caller can only add the mark, never clear it. Always written
   // explicitly, so a loaded row can tell an owner chain from one written before this field (parsePendingItem).
   queued.automationAncestry = item.automationAncestry === true || hopAutomationAncestry(sourceThreadId);
-  const persist = (prepare: () => DelegationOrigin): QueuedDelegation => {
+  // work the owner allowed or sent again later, and a project's work (published after its turn succeeded), have no turn to wait for
+  const waitsForTurn = !held && !resend;
+  const persist = (prepare: () => DelegationOrigin, settled = false): QueuedDelegation => {
+    if (waitsForTurn && !settled && bus.sendingTurnLive?.(sourceThreadId, senderTurnId, item.sourceGeneration))
+      sendingTurns.set(id, { threadId: sourceThreadId, fromBotId: from.id, turnId: senderTurnId, ...(item.sourceGeneration ? { generation: item.sourceGeneration } : {}) });
     // The room request that tracks this handoff and the queue row are accepted together or not at all.
     let inserting = false;
     let chipMoved: string | undefined;
@@ -1425,6 +1510,7 @@ export function queueDelegation(
         }
       }, { op: "delegation-queue" });
     } catch (error) {
+      sendingTurns.delete(id);
       if (error === FRESH_NEEDS_OWNER) return { result: "fresh_needs_owner" };
       if (inserting) throw new Error("DELEGATION_PERSISTENCE_FAILED: the handoff was not accepted", { cause: error });
       throw error;
@@ -1433,7 +1519,7 @@ export function queueDelegation(
     return { result: "ok", id };
   };
   if (!held && !resend) {
-    const deferred = bus.deferProjectDelegation?.(sourceThreadId, queued, queueFullAt, persist);
+    const deferred = bus.deferProjectDelegation?.(sourceThreadId, queued, queueFullAt, (prepare) => persist(prepare, true));
     if (deferred) return deferred;
   }
   return persist(() => bus.prepareDelegation?.(from.id, target.id, sourceThreadId, item.message, id, held) ?? "owner");
@@ -1442,8 +1528,21 @@ export function queueDelegation(
 /** A source thread's turn ended: what it queued runs only when the turn ran to its end (turnSucceeded). A failed turn, a
  * Stop (the owner's or a host's) and Murage's own Ask stop all drop the turn's queue instead (STOP1), so a hand-off a
  * halted Ask turn queued never runs later. Returns which it did. */
-export function settleQueuedDelegations(bus: CommsBus, approvalBus: ApprovalBus, threadId: string, event: { ok: boolean; stopReason?: string | null }, fromBotId?: string): "discarded" | "drained" {
-  if (!turnSucceeded(event)) { discardDelegations(bus, threadId, fromBotId); return "discarded"; }
+export function settleQueuedDelegations(bus: CommsBus, approvalBus: ApprovalBus, threadId: string, event: { ok: boolean; stopReason?: string | null; turnId?: string }, fromBotId?: string): "discarded" | "drained" {
+  // only the hand-offs of the turn that ended: an ending that comes late leaves those of the turn running now where they are
+  const ended = new Set<string>();
+  for (const [id, turn] of sendingTurns) {
+    if (turn.threadId !== threadId) continue;
+    // one queued before its turn's id was known, or an ending that names no turn: its own if that turn runs no longer, or runs under this id
+    const own = event.turnId && turn.turnId !== null ? turn.turnId === event.turnId
+      : !bus.sendingTurnLive?.(threadId, turn.turnId, turn.generation) || (event.turnId !== undefined && bus.turnOf?.(threadId) === event.turnId);
+    if (own) { ended.add(id); sendingTurns.delete(id); }
+  }
+  retryOwedRemovals(bus);
+  if (!turnSucceeded(event)) {
+    discardDelegations(bus, threadId, fromBotId, item => ended.has(item.id) || (event.turnId ? item.senderTurnId === event.turnId : !sendingTurns.has(item.id)));
+    return "discarded";
+  }
   drainDelegations(bus, approvalBus, threadId);
   return "drained";
 }
@@ -2323,8 +2422,8 @@ export function settleLateAcceptance(bus: CommsBus | undefined, id: string): voi
  * delegating turn did not finish" about a turn that finished fine. A bot's
  * own thread has exactly one sender, so passing its id there is a no-op that
  * keeps the two call sites honest about which turn they are cancelling.
- * Omitting it keeps the old thread-wide behaviour for callers that mean it. */
-export function discardDelegations(bus: CommsBus, threadId: string, fromBotId?: string): void {
+ * Omitting it keeps the old thread-wide behaviour for callers that mean it. `ofTurn` narrows it to the hand-offs of the turn that ended. */
+export function discardDelegations(bus: CommsBus, threadId: string, fromBotId?: string, ofTurn?: (item: PendingDelegationItem) => boolean): void {
   const all = queuedItems(threadId);
   if (!all.length) return;
   const owns = (item: PendingDelegationItem) => {
@@ -2338,11 +2437,22 @@ export function discardDelegations(bus: CommsBus, threadId: string, fromBotId?: 
     // single-sender thread it is still this sender's, so it is dropped.
     return !fromBotId || !item.fromBotId || item.fromBotId === fromBotId;
   };
-  const list = all.filter(owns);
-  if (!list.length) return;
+  const list = all.filter(item => owns(item) && (!ofTurn || ofTurn(item)));
+  if (list.length) dropUnfinished(bus, threadId, list, fromBotId);
+}
+/** Removes hand-offs of a turn that did not finish, and says so. */
+function dropUnfinished(bus: CommsBus, threadId: string, list: PendingDelegationItem[], fromBotId?: string): void {
   // A failed delete drops nothing and reports nothing: the rows are still runnable, so no "dropped" receipt or chip may claim otherwise.
   try { transaction(() => { for (const item of list) { persistWrites++; settleHandoffPair(item.id, { state: "cancelled", note: "the delegating turn did not finish" }); } }, { op: "delegation-discard" }); }
-  catch (error) { console.error("delegations: could not drop the handoffs of an unfinished turn", error); return; }
+  catch (error) {
+    // still runnable, so held back until the removal is written (retryOwedRemovals)
+    console.error("delegations: could not drop the handoffs of an unfinished turn", error);
+    let added = false;
+    for (const item of list) if (!removalsOwed.has(item.id)) { removalsOwed.set(item.id, { threadId, ...(fromBotId ? { fromBotId } : {}) }); added = true; }
+    if (added) saveRemovals();
+    return;
+  }
+  if (list.filter((item) => removalsOwed.delete(item.id)).length) saveRemovals();
   for (const item of list) {
     recordDelegationReceipt({
       id: item.id,
@@ -2479,6 +2589,8 @@ export function _resetPending(): void {
 /** Test helper: forget what only a running process knows (draining threads, redrain requests, receipts) while the queued rows stay, as a restart does. */
 export function _simulateRestart(): void {
   bootSettleJob = undefined;
+  sendingTurns.clear();
+  loadRemovals();
   drainingThreads.clear();
   sharedCursor.clear();
   stranded.clear();
