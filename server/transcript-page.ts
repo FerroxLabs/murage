@@ -148,7 +148,7 @@ DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey taskAllowSug
 // email and routine cards. Unknown extension keys still have no exit.
 DISPLAY_KEYS.push(..."Badge Box Button Caption Card Chart Checkbox Col DatePicker DayPicker Divider Form Icon Image Input Label ListView ListViewItem Markdown Progress RadioGroup Row Select Spacer Table TableRow Text Textarea TimePicker Title Transition accept account accountOff accountOffAction accountOffConfirm accountOffLine accountOn accountOnLine accountRef accountSends accountSentToday accountState actionFailed actionKeys actionPayloadBytes actions activity activityEmpty activityTitle add addCredit added address always anchorAt antecedent app appliedAt approvedUnsent args ask asked auto autoApprove billingUrl blocked botName browser bytes candidate cause cc change chartRows chartSeries checkSent checking checkingNote chip claims class client closingLine code command computerOnly connect consentOffline continueRequested createdAt dataKey deadKey decision declined default delegate delete deployId depth destinations diagnosticId displayName displayNameLabel domainAllowNotAvailable draft driver driverKind durationMinutes edited eligible email_off end entry envHeld eventTypes everyMinutes expectedUpdatedAt failed fieldValue fields fileCount files filtered findings first firstMark flex fluxBudget fluxKeyRefused fluxOff fluxSignIn forBot frame from full fullAccess gap give graceLine heldIds hint holdLine http_status images importOffer inboxId instance instructions invalidAddress invalidEntry invalidUsername justify keepAddress keyLine keyRejected level limits line links listItems manage markdown message method min minSize mon neverEmail neverEmailHint noLimits node nodes none notAvailable notNow notRemembered notYet not_eligible note observedKind offeredAt otherSetupRemoveConfirm otherSetups otherSetupsTitle outage owner ownerKeyLine ownerMessageId ownerOnly ownerSignIn ownerSignedIn panelLine participle past pauseConfirm pauseReason pauseSending paused pausedLine pay payloadHash pendingEnv pendingHeaders pendingKeys perDay phase pieceId plan policy policyPending position priceNote processGeneration profileId profileReviewHash prose provider provisioning readAt reasonLine reasons recipient reconnect ref refreshed refused rejected remembered removeConfirm removing removingLine resent resolution resource restoredWaiting resultId resume resumeNote resumeNoteNeeded retry revision row rowId rpcCode rpcId rule run runOn save schedule sectionTitle send sending sent sentToday server sibling siblingRequestId signIn signInAction siteId siteName skillNames skipped sourceLabel spacing spam span src stagedId stale staleNote start step stopHit stopKeys stopped supportPausedLine surface tableCols tableRows terminalKind termsVersion thread_id time timeoutMinutes to today tone totalBytes transport trusted trustedTitle turnOn unknownExpired usernameHint usernameLabel variant verdictSource waiting watch weekdays what width withdrawn wrap".split(" "));
 // H67 Meet Concierge card (server/concierge-offer.ts): its phase rides `conciergeOffer.phase` ("phase" is listed above).
-DISPLAY_KEYS.push("conciergeOffer");
+DISPLAY_KEYS.push("conciergeOffer", "notRun", "notRunFile");
 const TRIAGE_DISPLAY_KEYS: Readonly<Record<string, readonly string[]>> = {
   triage: ["proposalId", "proposed", "groups", "note", "closed"],
   "triage.groups.*": ["label", "n"],
@@ -516,6 +516,11 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     return skeleton;
   }
 }
+/** A line's words as a reader who is not the owner is shown them; undefined when that reader is shown the marker alone (press-origin.ts). */
+export function shownWords(message: Message): string | undefined {
+  const { text } = sanitizeBotDisplayMessage(message, { authorship: "bot" });
+  return typeof text === "string" && text !== DISPLAY_MARKER ? text : undefined;
+}
 
 /** A screen message without its pixels. The client fetches those from
  * `/api/threads/:threadId/messages/:id/image` when it actually shows one.
@@ -554,7 +559,9 @@ export function storedRowReadMetadata(row: unknown, ownerOnly: boolean | undefin
   const base = storedRowDisplayMetadata(row);
   // A paired profile can read unstamped history through the normal display scan.
   const legacyReader = ownerOnly === true || Boolean(viewer && row && typeof row === "object" && typeof ownValue(row, "senderSubject") !== "string");
-  return { ...base, ...(legacyReader && base.authorship === "unknown" && ownerOwnUnstampedRow(row) ? { authorship: "bot" as const } : {}), hostRequestId, ownerOnly, threadId };
+  // A door without the owner's proof (a demo pairing) reads its own lines through the same scan; the owner is never shown them as his own.
+  const ownLine = viewer === "" && row && typeof row === "object" && ownValue(row, "role") === "user" && ownValue(row, "origin") === "unproven" && ownValue(row, "senderSubject") === "";
+  return { ...base, ...(base.authorship === "unknown" && (ownLine || legacyReader && ownerOwnUnstampedRow(row)) ? { authorship: "bot" as const } : {}), hostRequestId, ownerOnly, threadId };
 }
 /** On the owner's own read a user row that carries no origin at all (a call
  * note, a steer recovered after a restart, history from before origins) is

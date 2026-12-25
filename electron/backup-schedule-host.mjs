@@ -6,7 +6,7 @@ import path from "node:path";
 import { readBackupIdentity } from "./backup-mode.mjs";
 import { pathWithin, samePath } from "../shared/path-identity.mjs";
 import { parseUpdateCandidate, canonicalUpdateDescriptor } from "../shared/update-candidate.mjs";
-import { BACKUP_CAPTURE_CODES, BACKUP_CAPTURE_STAGES, backupWaitCause, captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
+import { BACKUP_CAPTURE_CODES, BACKUP_CAPTURE_STAGES, backupWaitCause, captureFailureObject, captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
 import { createBackupStepLog } from "../shared/backup-progress.mjs";
 import { backupBudgetArgument, decideBackupBudget, readBackupBudgetArgument, validStoredDuration } from "../shared/backup-budget.mjs";
 import { offlineCeilingFor } from "./backup-offline-return.mjs";
@@ -106,7 +106,8 @@ export function captureFailureDiagnostic(stage,error){
   let backupAgeAttestation=null;try{if(candidate==="AGE_TOOL_UNVERIFIED")backupAgeAttestation=normalizeBackupAgeDiagnostic(error?.backupAgeAttestation);}catch{/* Diagnostic properties are not trusted. */}
   // The item inside the data folder the refusal is about, when it names one.
   let path;try{path=captureFailurePath(error?.path);}catch{/* Diagnostic properties are not trusted. */}
-  return{stage:captureFailureStages.has(stage)?stage:"unknown",code:candidate??ownedCaptureWaits.get(error?.message)??"UNKNOWN_CAPTURE_FAILURE",...(path?{path}:{}),...(backupAgeAttestation?{backupAgeAttestation}:{})};
+  let object;try{object=captureFailureObject(candidate,error?.object);}catch{/* Diagnostic properties are not trusted. */}
+  return{stage:captureFailureStages.has(stage)?stage:"unknown",code:candidate??ownedCaptureWaits.get(error?.message)??"UNKNOWN_CAPTURE_FAILURE",...(path?{path}:{}),...(object?{object}:{}),...(backupAgeAttestation?{backupAgeAttestation}:{})};
 }
 
 /** Existing coordinator and native ownership/worker are injected, never duplicated. */
@@ -520,7 +521,7 @@ export function createBackupScheduleHost(host) {
       }
       const diagnostic=captureFailureDiagnostic(captureStage,error);
       // The log alone also gets the redacted cause behind the code; the
-      // durable record below (and so the window) keeps only stage and code.
+      // durable record below uses the validated diagnostic for the window.
       let cause=null;try{cause=normalizeCaptureCause(error?.captureCause);}catch{/* Diagnostic properties are not trusted. */}
       // A run already given up at its ceiling keeps that reason: what the
       // stuck capture throws once the workspace closes is only the shutdown.

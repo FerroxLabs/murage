@@ -1,0 +1,40 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-a92a3903a3f1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Run the chosen files
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=verbose server/database-shutdown-seal.test.ts server/prelisten-startup-all.test.ts server/first-message-after-install-1027-api.test.ts server/memory/roster-certificate-start-1026.test.ts server/memory/owner-list-screen.test.ts server/memory/identity-epoch.test.ts server/memory/long-writer-brackets.test.ts server/memory/fk-child-index.test.ts server/memory/turncache-failopen.test.ts server/memory/prelisten-index-beat.test.ts server/memory/writetime-schema.test.ts server/memory/identity-allow-durable.test.ts server/memory/skill-evidence-realistic.test.ts server/memory/prelisten-index-kill.test.ts server/memory/u29-bindings-brief.test.ts server/memory/source-lsn-floor-index.test.ts server/memory/forgets-index-fallback.test.ts server/memory/catchup-work-1024.test.ts server/memory/optional-index.test.ts server/memory/eager-index-before-listen.test.ts server/memory/identity-promotion.test.ts server/memory/stall-flat.test.ts server/no-sync-fill.test.ts server/turn-index.test.ts
