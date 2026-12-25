@@ -77,7 +77,7 @@ it.each(aggregates)("W-AGG-EXPORT: %s export to v1 in order, read by 1.0.18's re
   for (const name of readdirSync(dir).filter((n) => n === "chat.json" || n.startsWith("chat.json."))) copyFileSync(join(dir, name), join(back, name));
   const ledger = new DurableDelivery({ file: target, bindingKey: "binding", recipient: "owner", maxResponse: 20_000, isCurrent: () => true, now: () => NOW + 20_000,
     runs: { enqueue: () => ({ id: "run" }), result: () => ({ status: "completed", output: "answer" }) }, send: async () => ({ recipient: "owner", messageId: "m1" }) });
-  ledger.stop();
+  await ledger.stop(); // Windows cannot delete the folder while the store is still closing
   expect(stored(target)).toEqual(expected);
 });
 

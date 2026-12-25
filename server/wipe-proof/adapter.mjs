@@ -10,6 +10,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { wipeShimStart } from '../wipe-guard/shim-start.ts';
 export const here = path.dirname(fileURLToPath(import.meta.url));
 export const posixStatus = { deny: 10, unreachable: 126 };
 // MAIN RULING 1114-WG-SHIM-TIMING: the shim may add at most 10 ms (median) to a command it lets through.
@@ -47,7 +48,7 @@ export const argvEqual = (actual, expected) => Array.isArray(actual) && actual.l
 export async function installPosix(destination, source = product.shim) {
   await fs.mkdir(destination, { recursive: true });
   for (const name of ['guard.sh', 'guard-lib.sh', 'guard-request.sh']) {
-    await fs.copyFile(path.join(source, name), path.join(destination, name));
+    await fs.writeFile(path.join(destination, name), wipeShimStart(await fs.readFile(path.join(source, name), 'utf8')));
     await fs.chmod(path.join(destination, name), 0o700);
   }
   for (const name of tools) {
