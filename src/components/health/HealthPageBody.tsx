@@ -3,29 +3,37 @@
 //
 // The Health screen (Sean 10-30, 11-01). Needs you shows only what the owner must act on; everything else about how
 // Murage is doing lives here: the status, the engines, and every open issue with what it means and what to do.
-// As a doctor (Sean 11-02, designs/HEALTH-DOCTOR.md): one line says how many things to fix and where to start, the
-// findings follow in order of impact with one fix each, and What was checked sits beside them on a wide window.
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+// One look (1.0.27): the page opens with the answer and one button. What else is to fix and what was checked follow, and
+// the page arranges itself by what there is to say and by the room it has.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { ArrowRight, CalendarX, Check, CircleHelp, Clock, LogIn, RefreshCw, WifiOff } from "lucide-react";
 import { api, useStore } from "@/state/store";
 import { answerDefaultId, currentEngineHealthAnswer, refreshEngineHealthAnswer, useEngineHealthAnswer, useEngineReading } from "@/components/today/use-engine-health";
 import { healthEngine } from "@/lib/today-model";
 import { clearHealthResults, healthReadExited, readHealthLedger, subscribeHealthLedger, type HealthSnapshot } from "@/lib/health-actions";
 import { t } from "@/lib/i18n";
+import { activityTime } from "@/lib/project-activity";
 import { useDesktopSurface } from "@/lib/use-surface";
-import { StatusDot } from "@/components/shell/StatusDot";
-import { BoxBody, BoxHead } from "../ui/BoxShell";
+import { Answer } from "@/components/ui/Answer";
+import { BoxBody, BoxHead } from "@/components/ui/BoxShell";
+import { ActionLine, Button, useButtonAction } from "@/components/ui/Button";
+import { Notice, QuietLine } from "@/components/ui/Notice";
+import { Columns, PageArea } from "@/components/ui/PageArea";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { OpenBotListButton } from "@/components/OpenBotListButton";
 import type { EngineHealthAnswer, HealthPageProps } from "@/components/shell/shell-contract";
 import { strongestHealthLevel, type HealthFold } from "../../../shared/health-levels";
+import { isUnseenRoutineProblem } from "../../../shared/routine-problems";
 import { HEALTH_COPY, HEALTH_STALE_MS, healthStateLine, recoveredLine, type HealthIssue, type HealthSummaryResponse, type NextAction } from "../../../shared/sentinel-view";
 import { healthFromEngines, healthWithChecks, healthWithRoutines } from "./health-status";
-import { healthDestination, healthGuide } from "./health-guide";
-import { healthFindings, summaryLine, type FindingEntry } from "./health-findings";
-import { HEALTH_BODY, HEALTH_FRAME, HEALTH_HEAD, HealthHeadTop } from "./HealthExit";
-import { HealthClosed, HealthDigestView, HealthIssueGroups, healthFolds, readHealthIssuesAt } from "./HealthIssues";
-import { HealthFindingList, findingActionKey } from "./HealthFindings";
+import { healthDestination, settingsPagesHere } from "./health-guide";
+import { healthFindings, leadAndRest, usedEngines } from "./health-findings";
+import { useBackup } from "./health-backup";
+import { HEALTH_BODY, HEALTH_FRAME, HEALTH_HEAD, HEALTH_MENU, HealthHeadTop } from "./HealthExit";
+import { HealthClosed, HealthDigestView, HealthNotes, healthFolds, readHealthIssuesAt } from "./HealthIssues";
+import { HealthFindingList, LeadFinding, findingActionKey } from "./HealthFindings";
+import { FIT, OWN } from "./HealthNeedCard";
 import { HealthPanel } from "./HealthPanel";
-
 
 /** One READING's longest life: a hung read ends the READING as unavailable instead of leaving the page waiting. */
 export const HEALTH_READING_BOUND_MS = 30_000;
@@ -57,8 +65,6 @@ export function coverageOk(summary: HealthSummaryResponse, now: number): boolean
     && view.lastCheckedAt !== null && now - view.lastCheckedAt <= HEALTH_STALE_MS;
 }
 
-const entryLevel = (entry: FindingEntry) => (entry.kind === "finding" ? entry.finding.level : entry.fold.level);
-
 export function HealthPageBody({ onLeave }: HealthPageProps) {
   const { state, dispatch } = useStore();
   const server = useEngineHealthAnswer();
@@ -70,7 +76,14 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
   const [shown, setShown] = useState<Shown>(() => ({ summary: ledger.lastSnapshot?.summary ?? null, folds: ledger.lastSnapshot?.folds ?? [], alert: false, lastExit: null, accepted: null }));
   const [trigger, setTrigger] = useState<{ n: number; kind: TriggerKind }>({ n: 0, kind: "mount" });
   const bump = useCallback((kind: TriggerKind) => setTrigger((previous) => ({ n: previous.n + 1, kind })), []);
+  const backup = useBackup(desktop, state.appSettingsOpen);
   const reread = useCallback(() => bump("onChanged"), [bump]);
+  // Try again and Check again end when the READING they asked for has exited, and only a read that settled is a success.
+  const asked = useRef<((settled: boolean) => void)[]>([]);
+  const askedAgain = useButtonAction(() => Promise.all([backup.ask(), new Promise<void>((resolve, reject) => {
+    asked.current.push((settled) => (settled ? resolve() : reject(new Error())));
+    reread();
+  })]), { working: t("ux.l2a.health.word.checking"), done: t("settings.l6.usage.plan.refreshed"), failed: t("ux.l2b.health.do.checkFailed") });
   // One READING at a time. `lastKey` is the engine key of the engine answer the last READING itself read ("none" for
   // none): the engine trigger compares the live answer with it, so an unchanged tick never reads again.
   const run = useRef({ reading: null as object | null, lastKey: null as string | null, retry: 0, first: true, n: 0, owed: state.owedRev, desktop: desktop === true, now, shown });
@@ -109,6 +122,10 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
       if (stale()) return false;
       done = true; window.clearTimeout(bound); r.reading = null;
       setShown(apply); r.lastKey = key; healthReadExited(accepted);
+      // An answer that says the checks cannot be read has settled too, but it is not a success.
+      const next = apply(r.shown);
+      const readable = accepted !== undefined && !next.alert && next.summary?.status !== "unavailable";
+      for (const answered of asked.current.splice(0)) answered(readable);
       if (retry && kind !== "retry") r.retry = window.setTimeout(() => bump("retry"), HEALTH_RETRY_MS);
       // A real change published while this READING ran starts one more (its own answer is then the latest publish).
       if (engineKey(currentEngineHealthAnswer(), r.desktop, r.now) !== key) bump("engine");
@@ -130,10 +147,14 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
         const key = engineKey(engine, r.desktop, r.now);
         if (!engine) { failClosed("none", false); return; }
         if (!summary.ok) { failClosed(key, statusOf(summary.error) !== 404); return; }
+        // Checks this app has read before cannot be "not set up yet": their files are gone, and that is a problem to show.
+        if (summary.value.status === "waiting" && !summary.value.backgroundChecksRetired && readHealthLedger().lastSnapshot?.summary.view) { failClosed(key, true); return; }
         if (summary.value.status !== "ready" || summary.value.view === null) {
           // Not set up (or no view yet): the summary decides. Its sentence is the answer; never an all-clear.
+          // With no checker files there are no issues to read either: the route's 503 then says the same, not a failure.
+          const nothingToRead = summary.value.status === "waiting" && !issues.ok && statusOf(issues.error) === 503;
           const folds = issues.ok ? healthFolds(issues.value.items) : r.shown.folds;
-          if (finish((previous) => ({ ...previous, summary: summary.value, folds, alert: !issues.ok, lastExit: "SETTLED", accepted: { epoch, engineKey: key } }), key, { epoch, summary: summary.value, folds, engineKey: key }) && independent) clearHealthResults((_, line) => startExitSeq > line.atExit);
+          if (finish((previous) => ({ ...previous, summary: summary.value, folds, alert: !issues.ok && !nothingToRead, lastExit: "SETTLED", accepted: { epoch, engineKey: key } }), key, { epoch, summary: summary.value, folds, engineKey: key }) && independent) clearHealthResults((_, line) => startExitSeq > line.atExit);
           return;
         }
         if (!issues.ok && statusOf(issues.error) !== 409) { failClosed(key, statusOf(issues.error) !== 404); return; }
@@ -160,67 +181,105 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
   // Leaving the page: result lines go (those of an action still running stay), and the pending retry with them.
   useEffect(() => () => { window.clearTimeout(run.current.retry); const pending = readHealthLedger().pendingKeys; clearHealthResults((key) => !pending.has(key)); }, []);
 
+  // A backup that ended may have cleared a check, or failed: read again.
+  const backingUp = useRef(false);
+  const running = backup.reading?.state === "running";
+  useEffect(() => {
+    if (backingUp.current && !running) bump("onChanged");
+    backingUp.current = running;
+  }, [running, bump]);
+
   const { summary, folds } = shown;
-  const [panelOpen, setPanelOpen] = useState(false);
-  const panelId = useId();
+  // The last engines the page saw, kept for when they cannot be read any more.
+  const seen = useRef<EngineHealthAnswer | null>(null);
+  if (server) seen.current = server;
   const status = healthWithRoutines(healthWithChecks(healthFromEngines(reading.health, reading.flux, reading.fromServer || state.instances.length > 0), strongestHealthLevel(folds)), state.routineRuns);
   const checks = summary ? healthStateLine(summary.status, summary.view?.summary ?? null, now) : null;
-  const checksLine = summary?.backgroundChecksRetired && summary.status !== "unavailable" && !summary.view?.summary.openCount
-    ? t("ux.l2b.health.backgroundChecksRetired") : checks?.sentence;
-  const quiet = folds.length > 0 && folds.every((fold) => fold.level === "note");
-  // Every finding in order of impact (Flux Router and Fuigo first), from what the page already holds.
+  const checksOff = summary?.backgroundChecksRetired === true;
+  const checksLine = checksOff && summary?.status !== "unavailable" && !summary?.view?.summary.openCount ? t("ux.l2b.health.backgroundChecksRetired") : checks?.sentence ?? null;
+  const time = checksOff ? null : checks?.time ?? null;
   // The engine actually chosen as the default; an older server only sends the fallback it names on Today.
-  const defaultId = server ? server.defaultId !== undefined ? server.defaultId : server.primary?.id ?? null : null;
-  const entries = healthFindings({ engines: server?.engines ?? [], primaryId: defaultId, flux: server?.flux ?? reading.flux, fluxInfo: server?.fluxInfo, folds, desktop: desktop === true, now });
-  const counted = summaryLine(entries, (fold) => t(healthGuide(fold.titleKey).title));
-  // Nothing to fix: the sentence is the one the page said before (how far the checks got), said as an all-clear only
-  // when the page holds one finished snapshot: every action ended, then the engines, the summary and the open issues read
-  // as one, the live engines still those it read, nothing to act on or watch, and the checks complete and fresh.
-  const settled = idle && shown.lastExit === "SETTLED" && shown.accepted?.epoch === ledger.epoch;
-  const affirmative = settled && liveKey === shown.accepted?.engineKey && summary?.view != null && status.level === "ok"
-    && entries.every((entry) => entryLevel(entry) === "note") && coverageOk(summary, now);
-  const said = counted
-    ?? (status.level === "act" || status.level === "watch" ? status.line
-      : quiet ? t("ux.l2b.health.lineNote")
-        : checksLine ?? status.line);
-  const line = !affirmative && (said === t("ux.l2a.health.ok") || said === HEALTH_COPY.noIssues) ? t("ux.l2a.health.unknown") : said;
-  const dotLevel = status.level === "ok" && !affirmative ? "unknown" : status.level;
-  // A result line shows in its card while the card is there; one whose card is gone is said here instead.
-  const cardKeys = new Set(entries.map((entry) => (entry.kind === "finding" ? findingActionKey(entry.finding.fix, desktop) : null)));
-  const strays = Array.from(ledger.results).filter(([key]) => !cardKeys.has(key));
+  const defaultId = server ? answerDefaultId(server) : null;
+  // Every finding in order of impact, from what the page already holds. The first to act on is the answer, the others the list.
+  const entries = healthFindings({ engines: server?.engines ?? [], primaryId: defaultId, flux: server?.flux ?? reading.flux, fluxInfo: server?.fluxInfo, folds, backup: backup.reading?.state === "look" ? backup.reading.line : null, desktop: desktop === true, now });
+  const { lead, rest } = leadAndRest(entries);
+  const notes = folds.filter((fold) => fold.level === "note");
+  const unread = shown.alert || summary?.status === "unavailable";
+  // A press that failed is over once a later read went well: the button does not go on saying Try again.
+  const readAgain = askedAgain.phase === "error" && !unread && shown.lastExit === "SETTLED" ? { ...askedAgain, phase: "idle" as const, error: null } : askedAgain;
+  // One finished snapshot: every action ended, then the engines, the summary and the open issues were read as one, and
+  // the live engines are still those it read. Only then is anything on this page known, and only then does it get a tick.
+  const settled = idle && !unread && shown.lastExit === "SETTLED" && shown.accepted?.epoch === ledger.epoch && server !== null && liveKey === shown.accepted.engineKey;
+  const covered = settled && summary !== null && coverageOk(summary, now);
+  const backupKnown = !backup.waiting && !["checking", "failed", "paused", "off"].includes(backup.reading?.state ?? "");
+  const keyWorks = server?.flux === "ok" && !!server.fluxInfo;
+  const keyKnown = keyWorks || server?.flux === "none";
+  const affirmative = covered && backupKnown && keyKnown && status.level === "ok" && lead === null;
+  // Not everything was checked, but the engines and the key were: that much is said, and what was not is named under it.
+  const used = server ? usedEngines(server.engines, defaultId) : [];
+  const enginesWork = settled && status.level === "ok" && lead === null && (keyWorks || (server.flux === "none" && used.length > 0)) && used.every((row) => row.state === "ready");
+  const routineProblems = state.routineRuns.filter(isUnseenRoutineProblem).length;
+
+  // A result line shows with its finding while that is there; one whose finding is gone is said here instead.
+  const shownKeys = new Set(entries.map((entry) => (entry.kind === "finding" ? findingActionKey(entry.finding.fix, desktop) : null)));
+  const strays = Array.from(ledger.results).filter(([key]) => !shownKeys.has(key));
   const go = (to: NextAction) => { const place = healthDestination(to); if (place) dispatch({ type: "toggleAppSettings", open: true, section: place.section }); };
   const recovered = summary?.view?.summary.recoveredCount ?? 0;
+  const loading = server === null && shown.lastExit === null && lead === null && status.level === "unknown";
+  const fixes = { backup, onGo: go };
+
+  const again = <Button className={`${FIT} ${OWN}`} data-own={t("ux.l2a.health.checkAgain")} icon={RefreshCw} action={readAgain}>{t("ux.l2a.health.checkAgain")}</Button>;
+  const tryAgain = (primary: boolean) => <Button kind={primary ? "primary" : "secondary"} className={FIT} icon={RefreshCw} action={readAgain}>{t("ux.l2a.health.tryAgain")}</Button>;
+  // The line takes room only when it has something to show, so a press moves nothing under it.
+  const line = <div className="[&>.lk-line]:mt-0 [&>.lk-line]:min-h-0"><ActionLine action={readAgain} /></div>;
+  const words = (...parts: (string | null | undefined | false)[]) => parts.filter(Boolean).join(" ") || undefined;
+  /** The answer: what must be done, else what could not be read, else how much is known to be well. `level` is that, in one word. */
+  const answer = (): { level: "act" | "watch" | "ok" | "partial" | "unread" | "unknown"; timed?: boolean; block: ReactNode } => {
+    if (lead) {
+      const level = lead.kind === "finding" ? lead.finding.level : lead.fold.level;
+      const alone = covered && backupKnown && (keyKnown || (lead.kind === "finding" && lead.finding.area === 1)) && routineProblems === 0 && notes.length === 0;
+      return { level: level === "act" ? "act" : "watch", block: <LeadFinding key={lead.kind === "finding" ? lead.finding.key : lead.fold.titleKey} entry={lead} rest={rest.length} alone={alone} now={now} {...fixes} /> };
+    }
+    if (status.level === "act" || status.level === "watch") {
+      const open = routineProblems > 0 && status.level === "watch"
+        ? <Button kind="primary" className={FIT} after={ArrowRight} onClick={() => dispatch({ type: "showRoutines" })}>{t("ux.l2a.today.openRoutines")}</Button>
+        : settingsPagesHere(desktop) && <Button kind="primary" className={FIT} after={ArrowRight} onClick={() => go("engines")}>{t("ux.l2a.health.openEngines")}</Button>;
+      return { level: status.level, block: <Answer tone={status.level === "act" ? "bad" : "warn"} icon={routineProblems > 0 && status.level === "watch" ? CalendarX : status.level === "act" ? LogIn : Clock} title={status.line} actions={open} /> };
+    }
+    if (unread) return { level: "unread", block: <Answer icon={WifiOff} title={HEALTH_COPY.unavailableTitle} text={HEALTH_COPY.unavailableMore} actions={tryAgain(true)}>{line}</Answer> };
+    const paused = backup.reading?.say;
+    if (notes.length > 0 && settled) return { level: affirmative ? "ok" : "unknown", timed: true, block: <Answer tone={affirmative ? "ok" : undefined} icon={affirmative ? Check : Clock} title={t("ux.l2b.health.lineNote")} text={words(paused, time && `${time}.`)} actions={again}>{line}</Answer> };
+    if (affirmative) return { level: "ok", timed: true, block: <Answer tone="ok" icon={Check} title={t("ux.l2a.health.ok")} text={words(time && `${time}.`)} actions={again}>{line}</Answer> };
+    const missing = checksOff ? t("ux.l2a.health.notChecked") : checksLine === HEALTH_COPY.noIssues ? null : checksLine;
+    if (enginesWork) return { level: "partial", timed: true, block: <Answer tone="ok" icon={Check} title={t(keyWorks ? "ux.l2a.health.partial" : "ux.l2a.health.partialEngines")} text={words(paused, missing, time && `${time}.`)} actions={again}>{line}</Answer> };
+    const said = settled && checksLine && checksLine !== HEALTH_COPY.noIssues ? checksLine : t("ux.l2a.health.unknown");
+    return { level: "unknown", timed: true, block: <Answer icon={settled ? CircleHelp : Clock} title={said} text={words(paused, time && `${time}.`)} actions={again}>{line}</Answer> };
+  };
+  const { level, timed, block } = answer();
+  const first = rest.length > 0 || notes.length > 0 ? <>
+    {rest.length > 0 && <HealthFindingList entries={rest} now={now} {...fixes} />}
+    {notes.length > 0 && <HealthNotes folds={notes} now={now} onChanged={reread} />}
+  </> : null;
+  const engines = server ?? (unread ? seen.current : null);
   return (
     <main aria-labelledby="health-page-title" className={HEALTH_FRAME}>
       <BoxHead className={HEALTH_HEAD}>
         {/* The way out (Sean 11-02): the same header as while loading (HealthExit.tsx), Back and close on every screen. */}
-        <HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton />} dot={<StatusDot level={dotLevel} />} />
-        <p role="status" className="mt-1 text-[14px] text-ink-secondary">{line}</p>
-        {strays.map(([key, entry]) => <p key={key} role="status" className="mt-1 text-[13px] text-ink-secondary">{entry.line}</p>)}
+        <HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton className={HEALTH_MENU} />} />
       </BoxHead>
-      <BoxBody className={HEALTH_BODY}>
-      {!summary?.backgroundChecksRetired && checks?.time && <p className="mt-0.5 text-[12px] text-ink-secondary">{checks.time}</p>}
-      {shown.alert && <p role="alert" className="mt-2 text-[13px] text-danger">{HEALTH_COPY.unavailable}</p>}
-      {/* Two columns from 1024 px: findings on the left (7/12), What was checked on the right (5/12), centred up to 1200 px. */}
-      <div className="mx-auto mt-4 grid w-full max-w-[1200px] grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="min-w-0 lg:col-span-7">
-          <HealthFindingList entries={entries} now={now} onGo={go} onChanged={reread} />
-          {/* What Murage is on (notes) stays out of the count and out of the findings. */}
-          <HealthIssueGroups folds={folds.filter((fold) => fold.level === "note")} now={now} onGo={go} onChanged={reread} />
-          {recovered > 0 && <p className="mt-4 text-[13px] text-ink-secondary">{recoveredLine(recovered)}</p>}
-          {summary?.digest && <HealthDigestView digest={summary.digest} now={now} />}
-          <HealthClosed now={now} />
-        </div>
-        <div className="min-w-0 lg:col-span-5">
-          <button type="button" aria-expanded={panelOpen} aria-controls={panelId} onClick={() => setPanelOpen(!panelOpen)}
-            className="min-h-10 rounded-lg text-[13px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus lg:hidden">
-            {t("ux.l2a.health.checked")}
-          </button>
-          <div id={panelId} className={`${panelOpen ? "block" : "hidden"} lg:sticky lg:top-0 lg:block`}>
-            <HealthPanel answer={server} folds={folds} affirm={affirmative} />
-          </div>
-        </div>
-      </div>
+      <BoxBody className={`${HEALTH_BODY} [&>.lk-page>.lk-wrap]:pt-1`}>
+        <PageArea narrow>
+          {loading ? <><Skeleton shape="answer" label={t("ux.l2a.health.loading")} /><Skeleton shape="tiles" label={t("ux.l2a.health.loading")} count={6} /></> : <>
+            <div data-health-level={level}>{block}</div>
+            {unread && level !== "unread" && <div data-health-unread><Notice tone="warn" icon={WifiOff} title={HEALTH_COPY.unavailableTitle} text={HEALTH_COPY.unavailableMore} action={tryAgain(false)}>{line}</Notice></div>}
+            {strays.map(([key, entry]) => <Notice key={key} title={entry.line} />)}
+            <Columns first={first} second={<HealthPanel answer={engines} folds={folds} backup={backup.reading} fresh={settled} covered={covered} checksOff={checksOff && !unread}
+              lastRead={server === null && engines ? activityTime(engines.checkedAt, now) : null} time={timed ? null : time} tiles={first === null} />} />
+            {recovered > 0 && <QuietLine icon={Check}>{recoveredLine(recovered)}</QuietLine>}
+            {summary?.digest && <HealthDigestView digest={summary.digest} now={now} />}
+            {summary !== null && summary.status !== "waiting" && shown.lastExit !== null && <HealthClosed now={now} revision={shown.summary?.view?.storeRevision ?? 0} />}
+          </>}
+        </PageArea>
       </BoxBody>
     </main>
   );
