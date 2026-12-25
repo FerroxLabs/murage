@@ -1,0 +1,27 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('guard timing {0}', github.sha) }}
+# THROWAWAY: what the wipe guard's fast path costs on a Mac, part by part. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-7db7692470f4']
+permissions:
+  contents: read
+jobs:
+  timing:
+    name: guard timing ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - run: node scripts/guard-timing.mjs
+        env:
+          ROUNDS: "200"

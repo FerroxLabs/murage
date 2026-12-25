@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { HELD_RELAY_PID, holdBotRelay } from "../testing/held-relay-fixture.ts";
 import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
 import { relayHeld } from "./cli-mount-relay.ts";
+import { ENGINE_STDERR_CAPTURE_CHARS } from "./acp/core.ts";
 
 import { ensureDirs } from "../config.ts";
 import type { ProviderInstance } from "../contracts.ts";
@@ -1529,6 +1530,16 @@ describe("Antigravity sign-in refusal classification", () => {
     expect(done).toMatchObject({ ok: false, stopReason: "signin_required" });
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject(refused);
+  }, 10_000);
+  it("a sign-in refusal just before the capture limit is still signin_required, and the cut text is not quoted", async () => {
+    const refusal = "Error: Authentication required";
+    const { done, errors } = await run({ FAKE_AGY_CRASH_BEFORE_RESULT: "1", FAKE_AGY_CRASH_STDERR: `${refusal}${"\n".repeat(16_384)}fake agy stopped`,
+      FAKE_AGY_CRASH_STDERR_PAD: String(ENGINE_STDERR_CAPTURE_CHARS - 8_192) });
+    expect(done).toMatchObject({ ok: false, stopReason: "signin_required" });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject(refused);
+    expect(errors[0].message).toContain("[Stderr capture truncated; later output omitted]");
+    expect(errors[0].message).not.toContain(refusal);
   }, 10_000);
   it("regression control: stderr about a tool's HTTP 403 stays a plain closed line", async () => {
     const { done, errors } = await run({ FAKE_AGY_CRASH_BEFORE_RESULT: "1", FAKE_AGY_CRASH_STDERR: "tool fetch returned 403 Forbidden" });
