@@ -1,0 +1,48 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-475e2abb39fw22']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: twenty times (${{ matrix.which }}, ${{ matrix.what }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, which: next, what: a }
+          - { os: macos-latest, which: shipped, what: a }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.which == 'shipped' && '55fa93d213f3fd93f71f1581d7cc8a00401ba8a9' || github.sha }}
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The whole file twenty times
+        shell: bash
+        run: |
+          P=""
+          for i in $(seq 1 8); do s=$SECONDS; perl -e 'alarm shift; exec @ARGV' 900 node node_modules/vitest/vitest.mjs run --reporter=verbose server/backup-run-1026.test.ts -t "W22 the backup folder|S8 a frozen drive" > "$RUNNER_TEMP/r.log" 2>&1 && c=0 || c=$?
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/r.log" > "$RUNNER_TEMP/c.log"
+            echo "R$i ${{ matrix.which }} ${{ matrix.what }} code=$c sec=$((SECONDS-s)) |$(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"
+            grep -aE '^ *(✓|×).*(W22|S8)' "$RUNNER_TEMP/c.log" | cut -c1-330 || true; grep -aE '^AssertionError|^[-+] ' "$RUNNER_TEMP/c.log" | cut -c1-200 | head -n 30 || true
+          done
+          for p in $P; do kill "$p" || true; done
