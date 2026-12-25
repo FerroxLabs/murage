@@ -419,11 +419,11 @@ function lookupPage(db: DatabaseSync, threadId: string, lines: readonly PageLine
     // the marks a chat deletion leaves on kept replies (deleted-chat-reply.ts) can sit on every line of the page: they never use up the raw
     // limit above, which would hold the whole page back from every reader. Nor do the marks the kept-chat repair moved (MOVED_MARK), points and
     // ranges, each a row of its own. An audience reader asks for them here, at most one row per line; a content reader is bound by neither
-    if (!content) for (let at = 0; at < lsns.length; at += BATCH)
-      for (const row of all(db, `SELECT DISTINCT lsn FROM memory_deny_point WHERE thread_id=? AND lsn IN (SELECT value FROM json_each(?)) AND (reason='${DELETED_CHAT_REPLY}' OR ${MOVED_MARK})`, threadId, JSON.stringify(lsns.slice(at, at + BATCH)))) denied.add(Number(row.lsn));
+    // (one statement for both, points as 0 and spanned lines as 1: a page lookup's statements are bounded, xthread-judge-bounds T5)
     if (!content) for (let at = 0; at < withRows.length; at += BATCH)
-      for (const row of all(db, `SELECT json_extract(j.value,'$[0]') AS lsn FROM json_each(?) j WHERE EXISTS (SELECT 1 FROM memory_deny_range WHERE thread_id=? AND from_lsn<json_extract(j.value,'$[0]') AND until_turn_lsn>json_extract(j.value,'$[1]') AND ${MOVED_MARK})`,
-        JSON.stringify(withRows.slice(at, at + BATCH).map(id => [lineage.get(id)!.lsn, lineage.get(id)!.turnLsn ?? 0])), threadId)) spanned.add(Number(row.lsn));
+      for (const row of all(db, `SELECT DISTINCT lsn,0 AS span FROM memory_deny_point WHERE thread_id=?1 AND lsn IN (SELECT value FROM json_each(?2)) AND (reason='${DELETED_CHAT_REPLY}' OR ${MOVED_MARK})
+        UNION ALL SELECT json_extract(j.value,'$[0]') AS lsn,1 AS span FROM json_each(?3) j WHERE EXISTS (SELECT 1 FROM memory_deny_range WHERE thread_id=?1 AND from_lsn<json_extract(j.value,'$[0]') AND until_turn_lsn>json_extract(j.value,'$[1]') AND ${MOVED_MARK})`,
+        threadId, JSON.stringify(lsns.slice(at, at + BATCH)), JSON.stringify(withRows.slice(at, at + BATCH).map(id => [lineage.get(id)!.lsn, lineage.get(id)!.turnLsn ?? 0])))) (Number(row.span) ? spanned : denied).add(Number(row.lsn));
     const top = Math.max(...lsns);
     // the ordinary ranges: a content reader is bound by no audience-only one, so none of them uses up its limit
     const raw = all(db, `SELECT from_lsn,until_turn_lsn,revoke_id FROM memory_deny_range WHERE thread_id=? AND from_lsn<? AND NOT (${MOVED_MARK})${content ? ` AND revoke_id<>${AUDIENCE_COALESCED} AND revoke_id NOT IN (SELECT revoke_id FROM memory_revoke_audience)` : ""} ORDER BY from_lsn LIMIT ?`, threadId, top, RANGE_READ_LIMIT + 1);

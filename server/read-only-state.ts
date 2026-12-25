@@ -10,3 +10,10 @@ export function isReadOnly(): boolean { return readOnly !== undefined; }
 let startWriteSwitch: ((error: unknown) => void) | undefined;
 export function setStartWriteSwitch(next: ((error: unknown) => void) | undefined): void { startWriteSwitch = next; }
 export function startWriteFailed(error: unknown): void { startWriteSwitch?.(error); }
+/** For a start step whose own failure on a full disk is handled where it happens (memory set aside, database.ts): until the returned function runs,
+ * such a failure does not turn the whole start read-only, so chats stay writable. */
+export function pauseStartWriteSwitch(): () => void {
+  const outer = startWriteSwitch;
+  startWriteSwitch = undefined;
+  return () => { startWriteSwitch ??= outer; };
+}
