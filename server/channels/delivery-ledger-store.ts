@@ -7,7 +7,7 @@
 // directory flush. Version 1 files (delivery-ledger-v1.ts) are only read to migrate, and are
 // removed one bounded step at a time, only after the store's own copy has been re-read and the
 // store's NAME is proven durable (a directory sync that really ran, or a later machine boot).
-import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { basename, dirname, join } from "node:path";
@@ -17,13 +17,14 @@ import { checkpointFile, fileCheckpointAdmissionOpen, trackFileClose } from "../
 import { syncDirectory, writeFileAtomic } from "../atomic.ts";
 import { assertFileWriteAdmission } from "../read-only-start.ts";
 import * as boot from "./boot-id.ts";
-import { windowsDirectoryInheritCheck } from "../win-acl.ts";
+import { windowsAclRestrict, windowsDirectoryInheritCheck } from "../win-acl.ts";
 import { buildElementSchemas, buildSchema, readLedger, planV1, sha256, type State } from "./delivery-ledger-v1.ts";
 
 export const LEDGER_DB = "delivery-ledger.db";
 export const LEDGER_INVALID = "Channel receipt data is invalid; original data preserved.";
 export const RETIRE_STEP = 8;
 const BUSY_TIMEOUT_MS = 1000;
+const CLOSE_STARTS = 4;
 const RETIRE_BACKOFF_MS = 60_000, RETIRE_BACKOFF_CAP_MS = 24 * 3600_000;
 const DIRECTORY_SYNC_UNSUPPORTED = new Set(["EINVAL", "ENOTSUP", "EOPNOTSUPP", "EISDIR"]);
 export type Legacy = null | "kept" | "removed" | "diverged" | "exported";
@@ -31,10 +32,11 @@ export interface LedgerRow {
   ledger_key: string; binding_key: string; recipient: string; legacy: Legacy; legacy_sha256: string | null;
   migrated_by: string | null; migrated_boot: string | null; retire_attempts: number; retire_after: number | null;
 }
-type WriteFile = (file: string, data: string) => void;
+/** An adapter's own file creation. `protectNew` also covers files SQLite made itself, which only inherit the folder's access. */
+export interface WriteFile { (file: string, data: string): void; protectNew?(files: readonly string[]): void }
 // Shared slots: current writer (1 main, negative worker), commit revision, next worker token.
 interface Coordination { gate: Int32Array; refs: number; closing?: Promise<void> }
-interface Handle { db: DatabaseSync; refs: number; coordination: Coordination; folded: number; checkpoint?: Promise<boolean>; checkpointRevision?: number; closed?: boolean; closing?: Promise<void>; timer?: ReturnType<typeof setInterval> }
+interface Handle { db: DatabaseSync; refs: number; coordination: Coordination; folded: number; checkpoint?: Promise<boolean>; checkpointRevision?: number; closed?: boolean; closing?: Promise<void>; failedStarts?: number; sideFiles: string[]; timer?: ReturnType<typeof setInterval> }
 const handles = new Map<string, Handle>();
 const coordinations = new Map<string, Coordination>();
 function writer<T>(coordination: Coordination, work: () => T): T {
@@ -67,7 +69,16 @@ function closeIdleHandle(file: string, handle: Handle): Promise<void> | undefine
       handle.closing = undefined; clearInterval(handle.timer); releaseCoordination(file, handle.coordination); return;
     }
     // A failed pin leaves the main connection open; custody must still wait for a real last close.
-    if (!ready) await new Promise(resolve => setTimeout(resolve, 250));
+    handle.failedStarts = ready ? 0 : (handle.failedStarts ?? 0) + 1;
+    if (!ready) {
+      // The closing worker cannot start (a receipts file damaged while open, no memory for a thread). Retrying forever would hold Stop, Unlink and quit forever,
+      // so the connection is closed here. SQLite keeps whatever this close cannot fold in the -wal file, as after a crash.
+      if (handle.failedStarts >= CLOSE_STARTS && !handle.refs) {
+        try { handle.db.close(); handle.closed = true; } catch { /* still open: keep trying */ }
+        if (handle.closed) { handles.delete(file); handle.closing = undefined; clearInterval(handle.timer); releaseCoordination(file, handle.coordination); return; }
+      }
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
     handle.closing = undefined;
     if (!handle.refs) await closeIdleHandle(file, handle);
   }));
@@ -107,14 +118,30 @@ async function checkpointHandle(file: string, handle: Handle): Promise<boolean> 
   if (Atomics.load(handle.coordination.gate, 1) !== started || (folded && handle.folded !== requested)) return checkpointHandle(file, handle);
   return folded;
 }
+/** Resolves once this folder's store file is really closed (a last release closes it off-thread), or at once when a lease still uses it.
+ * Windows cannot delete an open file, so whoever wipes the folder, or says it has stopped, waits for this. */
+export async function ledgerFolderClosed(dir: string): Promise<void> {
+  const file = join(dir, LEDGER_DB);
+  for (;;) {
+    const handle = handles.get(file), wait = handle?.checkpoint ?? handle?.closing ?? coordinations.get(file)?.closing;
+    if (!wait) return;
+    await wait.catch(() => {});
+  }
+}
 const strayName = (base: string) => new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\\d+\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.tmp)$`, "i");
+
+/** A folder under a data folder outside the Windows profile (another drive, C:\\Murage) inherits everyone's access from there. This one is only ever Murage's own, so it is
+ * made owner-only (icacls passes that on to what is already inside) and read again. An entry somebody set on this very folder survives that, and still refuses. */
+function privateWindowsFolder(dir: string): boolean {
+  return windowsDirectoryInheritCheck(dir) === "owner-only" || (windowsAclRestrict(dir) && windowsDirectoryInheritCheck(dir) === "owner-only");
+}
 
 function openHandle(dbFile: string, writeFile?: WriteFile): Handle {
   // A read-only start changes no data bytes (boot-tolerance A2): opening makes the folder, the file, its -wal/-shm and runs schema statements, so it is refused first.
   assertFileWriteAdmission(dbFile);
   mkdirSync(dirname(dbFile), { recursive: true, mode: 0o700 });
-  // SQLite makes the -wal/-shm files itself, so they take the folder's inheritable entries: an existing folder must carry owner-only ones (nothing is trusted when the check cannot answer).
-  if (process.platform === "win32" && windowsDirectoryInheritCheck(dirname(dbFile)) !== "owner-only") throw new Error("Channel receipt folder is not private");
+  // SQLite makes the -wal/-shm files itself, so they take the folder's inheritable entries: they must be owner-only ones (nothing is trusted when the check cannot answer).
+  if (process.platform === "win32" && !privateWindowsFolder(dirname(dbFile))) throw new Error("Channel receipt folder is not private");
   let created = false;
   try { lstatSync(dbFile); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; created = true; }
   let dirSynced = false;
@@ -132,6 +159,7 @@ function openHandle(dbFile: string, writeFile?: WriteFile): Handle {
   coordinations.set(dbFile, coordination); coordination.refs++;
   let db: DatabaseSync | undefined;
   try { return writer(coordination, () => {
+    const absent = [`${dbFile}-wal`, `${dbFile}-shm`].filter(file => !existsSync(file));
     db = openSqlite(dbFile);
     db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0;`);
     db.exec(`CREATE TABLE IF NOT EXISTS delivery_ledger (
@@ -143,7 +171,7 @@ function openHandle(dbFile: string, writeFile?: WriteFile): Handle {
       PRIMARY KEY (ledger_key, kind, seq)) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;`);
     if (dirSynced) db.prepare("INSERT OR IGNORE INTO store_meta (key,value) VALUES ('name_proof','dirsync')").run();
-    return { db, refs: 0, coordination, folded: -1 };
+    return { db, refs: 0, coordination, folded: -1, sideFiles: absent.filter(file => existsSync(file)) };
   }); } catch (error) { try { db?.close(); } catch { /* already closed */ } releaseCoordination(dbFile, coordination); throw error; }
 }
 
@@ -171,6 +199,11 @@ export class LedgerStore {
       }, 250).unref();
     }
     handle.refs++; this.handle = handle;
+    // Before this lease stores anything: Signal acts only while every file of its folder has an access list of its own. The files this open made are
+    // protected once, by the first lease with an adapter (a bare look may have opened the store); one that was already there is never repaired.
+    if (writeFile?.protectNew && handle.sideFiles.length) {
+      try { writeFile.protectNew(handle.sideFiles); handle.sideFiles = []; } catch (error) { void this.release(); throw error; }
+    }
   }
   get isReleased() { return this.released; }
   get maintenancePending() { return Boolean(this.handle.checkpoint || this.handle.coordination.closing); }

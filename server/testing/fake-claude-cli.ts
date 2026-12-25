@@ -884,6 +884,16 @@ const playPermissionTool = async (): Promise<void> => {
         await target.ready;
         await target.call(mcpTool[2]!, decision.updatedInput ?? input);
       }
+      // FAKE_CLAUDE_PERM_RUN_FILE=<file holding how>: an allowed Bash command RUNS. "bash": through CLAUDE_CODE_SHELL_PREFIX, as the CLI
+      // starts its Bash tool and its shell-form hooks; "direct": in the CLI's own environment, as it starts an exec-form hook;
+      // "background": as "bash", left running when the turn ends.
+      const how = process.env.FAKE_CLAUDE_PERM_RUN_FILE && existsSync(process.env.FAKE_CLAUDE_PERM_RUN_FILE) ? readFileSync(process.env.FAKE_CLAUDE_PERM_RUN_FILE, "utf8").trim() : "";
+      if (decision.behavior === "allow" && tool === "Bash" && how) {
+        const command = String((decision.updatedInput ?? input).command), prefix = how === "direct" ? undefined : process.env.CLAUDE_CODE_SHELL_PREFIX;
+        const bash = process.env.CLAUDE_CODE_GIT_BASH_PATH;
+        const child = process.platform === "win32" && bash ? spawn(bash, ["-c", prefix ? `"${prefix}" ${JSON.stringify(command)}` : command], { env: process.env, stdio: ["ignore", "inherit", "inherit"] }) : spawn(prefix || "/bin/sh", prefix ? [command] : ["-c", command], { env: process.env, stdio: "ignore" });
+        if (how !== "background") await new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("exit", () => resolve()); });
+      }
     }
   } catch (error) {
     verdict = `failed: ${error instanceof Error ? error.message : String(error)}`;
