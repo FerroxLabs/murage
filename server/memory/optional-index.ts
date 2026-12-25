@@ -15,6 +15,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { sealedForShutdown, trackFileWorker } from "../shutdown-seal.ts";
 import { quietForSmallWork, reclaimAllowed, type ReclaimGate } from "./root-set-reclaim.ts";
 import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
+import { connectionHoldCode } from "./integrity-flags.ts";
+import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 
 export type OptionalIndex = { name: string; table: string; sql: string; /** Exact prior definitions replaced atomically before listen. */ previousSql?: readonly string[]; minSchemaVersion: number; /** small partial index: built at the first moment with no live turn and no typing, without the idle wait */ eager?: boolean; /** made on the opening connection before the server listens, on EVERY launch where it is missing (buildPreListenIndexes):
  * for a small partial index a turn's first read needs, whose build is cheap next to the walk its absence costs */ preListen?: boolean; /** also logs the build hold as `[<logTag>] index build ms=<n> ok=<0|1>` (a greppable line per owner of the index) */ logTag?: string; requiredBeforeListen?: boolean; /** bytes of the database file above which the build before listen is left to the build after listen. Naming it is also what lets a
@@ -29,6 +31,8 @@ export function registerRequiredIndex(index: OptionalIndex): OptionalIndex {
   return index;
 }
 const registeredIndexes = () => [...REQUIRED_INDEXES, ...OPTIONAL_INDEXES];
+/** Memory set aside at open (open-set-aside.ts): its tables stay as the file has them, so no index of theirs is made on this connection. */
+const setAside = (db: DatabaseSync, index: OptionalIndex) => index.table.startsWith("memory_") && connectionHoldCode(db) === MEMORY_OPEN_HOLD;
 const pendingRequired = new WeakMap<DatabaseSync, Set<string>>();
 /** In memory only: owner writes never query schema or attempt CREATE INDEX. */
 export function requiredIndexRebuildPending(db: DatabaseSync, name: string): boolean {
@@ -69,6 +73,12 @@ const deferredBeforeListen = new WeakMap<DatabaseSync, Set<string>>();
 /** True when this open left `name` to the build after listen. In memory, per connection: an index missing for any other reason is still a fault. */
 export function preListenIndexDeferred(db: DatabaseSync, name: string): boolean {
   return deferredBeforeListen.get(db)?.has(name) ?? false;
+}
+/** A read-only start builds nothing: a missing index is left to the next start with room, and its reader falls back as for any deferred one. */
+export function deferIndexForReadOnlyStart(db: DatabaseSync, name: string): void {
+  let left = deferredBeforeListen.get(db);
+  if (!left) { left = new Set(); deferredBeforeListen.set(db, left); }
+  left.add(name);
 }
 export const PRE_LISTEN_ATTEMPT_PREFIX = "prelisten-build:";
 const attemptName = (index: OptionalIndex) => `${PRE_LISTEN_ATTEMPT_PREFIX}${index.name}`;
@@ -219,6 +229,7 @@ export async function buildOptionalIndexesWhenIdle(db: DatabaseSync, gate: Recla
   if (!reclaimAllowed(gate, options.idleMs)) { windowBuilt = false; return null; }
   // Required retries precede the optional one-per-window budget, including a previous failed attempt.
   for (const index of registeredIndexes()) {
+    if (setAside(db, index)) continue;
     const required = REQUIRED_INDEXES.includes(index);
     if (!required && windowBuilt) return null;
     if (optionalIndexReady(db, index.name) && !replaceable(db, index)) { requiredBuildResult(db, index, true); continue; }
@@ -241,7 +252,7 @@ export async function buildEagerIndexes(db: DatabaseSync, gate: ReclaimGate, opt
   let held = false;
   try {
     for (const index of OPTIONAL_INDEXES) {
-      if (!index.eager || optionalIndexReady(db, index.name)) continue;
+      if (!index.eager || setAside(db, index) || optionalIndexReady(db, index.name)) continue;
       const open = () => quietForSmallWork(gate);
       if (!open()) break;
       // the CREATE INDEX holds the write lock: write-bearing requests wait asynchronously meanwhile, so the main thread never meets the lock in its busy wait
@@ -270,6 +281,7 @@ export function preListenIndexMissing(db: DatabaseSync): boolean {
   try { return registeredIndexes().some(index => index.preListen && dueBeforeListen(db, index) && !preListenDeferReason(db, index)); } catch { return false; }
 }
 function dueBeforeListen(db: DatabaseSync, index: OptionalIndex): boolean {
+  if (setAside(db, index)) return false;
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(index.table)) return false;
   // (1.0.22 q1022-startmem: a memory meta row that cannot be read means memory is set aside for this run, memory/open-set-aside.ts; the
   // memory-table index is not due, and the start goes on to the indexes the chats need)
@@ -318,7 +330,7 @@ function buildBeforeListen(db: DatabaseSync, pick: (index: OptionalIndex) => boo
       clearAttempt(db, index);
       requiredBuildResult(db, index, false, error);
       if (index.logTag) console.log(`[${index.logTag}] index build ms=${Math.round(performance.now()-began)} ok=0`);
-      if (index.requiredBeforeListen) throw error;
+      if (index.requiredBeforeListen) throw Object.assign(error as Error, { indexTable: index.table }); // whose pages the build read (database.ts)
     }
   }
   return built;

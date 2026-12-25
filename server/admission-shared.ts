@@ -56,7 +56,8 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
  const IDLE_BAR=4*1024*1024;
  const me=(BigInt(owner)<<32n)|BigInt((opts?.gen??0)>>>0);
  let seq=0n,held=0n;
- const lock=()=>{
+ const real=performance;
+ const lock=()=>{const r0=real.now();
   seq=seq>=0xffffffffn?1n:seq+1n;
   const mine=(BigInt(owner)<<32n)|seq;
   const t0=performance.now();
@@ -64,7 +65,10 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
   for(;;){
    if(Atomics.compareExchange(slots,0,0n,mine)===0n){held=mine;return;}
    if(mainThread){
-    if(performance.now()-t0<MAIN_RETRY_MS)continue;
+    if(performance.now()-t0<MAIN_RETRY_MS){
+     if(real.now()-r0<3000)continue;
+     (process as unknown as {getBuiltinModule(n:string):{writeSync(f:number,t:string):void}}).getBuiltinModule("node:fs").writeSync(2,`STUCK 3s frozen=${performance.now()===t0} word=${Atomics.load(slots,0)} ${String(new Error("stack").stack).replace(/\n\s*/g," | ")}\n`);
+    }
     const error=new Error("ADMISSION_LOCK_TIMEOUT: the ledger lock is held (the main thread never waits for it)");
     error.name="AdmissionLockTimeout";
     throw error;
