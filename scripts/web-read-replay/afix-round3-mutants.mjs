@@ -17,7 +17,7 @@ function run(id, source, pattern, expected) {
   if (source === original) throw Error(`${id}: mutation did not apply`);
   try {
     writeFileSync(file, source);
-    const result = spawnSync('node_modules/.bin/vitest', ['run', 'server/browser-read-route-inventory.test.ts', '-t', pattern], { encoding: 'utf8', timeout: 240000 });
+    const result = spawnSync('node_modules/.bin/vitest', ['run', 'server/browser-read-route-inventory-consent.test.ts', '-t', pattern], { encoding: 'utf8', timeout: 240000 });
     const log = (result.stdout ?? '') + (result.stderr ?? '');
     writeEvidence(join(out, `${id}.log`), log);
     const killed = result.status === 1 && expected.every(text => log.includes(text)) && !/Transform failed|Failed Suites|SyntaxError/.test(log);

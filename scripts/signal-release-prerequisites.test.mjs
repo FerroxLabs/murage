@@ -16,7 +16,7 @@ let repository;
 const runnerIndex=process.env.RELEASE_AUDIT_INDEX;
 // The supplied index describes this checkout. Nested gitFixture repositories
 // have their own indexes and must never inherit the checkout's path list.
-beforeAll(() => { delete process.env.RELEASE_AUDIT_INDEX; repository = gitFixture(); }, process.platform === 'win32' ? Math.max(120_000, 150_000) : 120_000);
+beforeAll(() => { delete process.env.RELEASE_AUDIT_INDEX; repository = gitFixture(undefined, {contents: false}); }, process.platform === 'win32' ? Math.max(120_000, 150_000) : 120_000);
 afterAll(() => { repository?.dispose(); if(runnerIndex!==undefined)process.env.RELEASE_AUDIT_INDEX=runnerIndex; });
 const read = file => readFileSync(new URL(file, root), 'utf8');
 const temporary = [];
@@ -91,6 +91,12 @@ it('vendor upload without its isDraft refusal loses assembly classification', ()
   expect(report.hits.every(hit => !hit.classification)).toBe(true);
 });
 
+// Windows keeps no executable mark on disk, so there it is recorded the way git records it.
+function markExecutable(file) {
+  chmodSync(join(repository.root, file), 0o755);
+  if (process.platform === 'win32') repository.git('add', '--force', '--chmod=+x', '--', file);
+}
+
 it('reads saved command output as data while auditing executable shell forms', () => {
   const command = 'gh release create v1';
   for (const file of ['evidence/fixture.log', 'evidence/fixture.diff', 'evidence/fixture.patch', 'lane-evidence/fixture.log', 'lane-evidence/fixture.diff', 'lane-evidence/fixture.patch']) {
@@ -104,13 +110,13 @@ it('reads saved command output as data while auditing executable shell forms', (
   expect(auditReleaseMutations(repository.root, new Map([[file, `#!/usr/bin/env bash\n${command}`]]), [file]).errors).toHaveLength(1);
   expect(auditReleaseMutations(repository.root, new Map([['script.log', `#!/bin/sh\n${command}`]]), ['script.log']).errors).toHaveLength(1);
   writeFileSync(join(repository.root, 'executable.log'), command);
-  chmodSync(join(repository.root, 'executable.log'), 0o755);
+  markExecutable('executable.log');
   expect(auditReleaseMutations(repository.root, new Map(), ['executable.log']).errors).toHaveLength(1);
   for (const directory of ['evidence', 'lane-evidence']) {
     mkdirSync(join(repository.root, directory), {recursive: true});
     const executable = `${directory}/fixture-executable.log`;
     writeFileSync(join(repository.root, executable), command);
-    chmodSync(join(repository.root, executable), 0o755);
+    markExecutable(executable);
     expect(auditReleaseMutations(repository.root, new Map(), [executable]).errors, executable).toHaveLength(1);
     const script = `${directory}/fixture-script.log`;
     expect(auditReleaseMutations(repository.root, new Map([[script, `#!/bin/sh\n${command}`]]), [script]).errors, script).toHaveLength(1);

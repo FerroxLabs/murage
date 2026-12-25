@@ -427,7 +427,7 @@ it('no human spec in this repository is dead (SC13)', () => {
 // that step's own script on their reports.
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 const ciSteps = () => parse(readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8')).jobs.vitest.steps;
-it('the gate step reports list every gate file whose tests all skipped on that OS (SC11b)', () => fixture((root, write) => {
+it('the gate step fails if every test in a required file skipped on that OS (SC11b)', () => fixture((root, write) => {
   for (const file of ['scripts/ci-test-tiers.mjs', 'scripts/run-isolated-human-specs.mjs']) copyFileSync(join(REPO, file), join(root, file));
   symlinkSync(join(REPO, 'node_modules'), join(root, 'node_modules'), 'junction');
   const probe = 'globalThis.fixtureHost === undefined';
@@ -453,19 +453,11 @@ it('the gate step reports list every gate file whose tests all skipped on that O
   }
   const script = ciSteps().find(step => step.name === 'List GATE files whose tests all skipped')?.run ?? '';
   const step = spawnSync('bash', ['-c', script], { cwd: root, encoding: 'utf8', env: { ...process.env, RUNNER_OS_NAME: 'windows-latest', RUNNER_TEMP: temp } });
-  const warned = step.stdout.split('\n').filter(line => line.startsWith('::warning file=')).map(line => line.slice('::warning file='.length, line.indexOf('::', 2)));
-  expect(warned, step.stdout + step.stderr).toContain('shared/rooms.test.mjs');
-  expect(warned).toContain('shared/wal.test.mjs');
-  expect(warned).toContain('shared/macshadow.test.mjs');
-  expect(warned).not.toContain('shared/broken.test.mjs');
-  expect(warned).not.toContain('shared/folders.test.mjs');
-  expect(warned).not.toContain('shared/shadow.test.mjs');
-  expect(warned).not.toContain('shared/slow.test.mjs');
-  expect(warned).not.toContain('shared/linux.test.mjs');
-  expect(warned).toEqual(['shared/macshadow.test.mjs', 'shared/rooms.test.mjs', 'shared/wal.test.mjs']);
-  expect(step.status).toBe(0);
-  // The flip MAIN makes after one full CI run per OS (MAIN-RULING :22021 term 3): with --error the same list fails the step,
-  // a report in which every gate file ran still passes, and a missing report fails instead of passing with nothing read.
+  expect(step.status, step.stdout + step.stderr).toBe(1);
+  const errors = step.stdout.split('\n').filter(line => line.startsWith('::error file=')).map(line => line.slice('::error file='.length, line.indexOf('::', 2)));
+  expect(errors).toEqual(['shared/macshadow.test.mjs', 'shared/rooms.test.mjs', 'shared/wal.test.mjs']);
+  // The exact list above excludes partial skips, failing files, and declared exceptions.
+  // A report with executed checks passes, and a missing report fails.
   const skipped = (...args) => spawnSync(process.execPath, ['scripts/ci-test-tiers.mjs', 'skipped', '--os', 'windows', ...args], { cwd: root, encoding: 'utf8' });
   const reports = ['vitest-gate.json', 'winrt/vitest-gate-standard-user.json'].flatMap(report => ['--report', join(temp, report)]);
   const strict = skipped('--error', ...reports);
@@ -495,10 +487,21 @@ it('every gate Vitest run writes its report and a later step lists the all-skipp
   const index = at('List GATE files whose tests all skipped');
   const list = steps[index] ?? {};
   expect(list.run).toContain('for report in "$RUNNER_TEMP"/vitest-gate*.json "$RUNNER_TEMP"/winrt/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done');
-  expect(list.run).toContain('node scripts/ci-test-tiers.mjs skipped --os "$os" "${reports[@]}"');
+  expect(list.run).toContain('node scripts/ci-test-tiers.mjs skipped --error --os "$os" "${reports[@]}"');
   expect(index).toBeGreaterThan(Math.max(shard, owned, root, standard));
   expect(list.if).toBe("${{ !cancelled() && inputs.vitest_file == '' }}");
-  expect(list['continue-on-error']).toBe(true);
+  expect(list['continue-on-error']).toBeUndefined();
+});
+
+it.each([
+  ['Windows hide generated and preload regressions', 'shared/win-hide-generated.node-test.mjs'],
+  ['Windows desktop gate fail-closed checks and parsing', 'scripts/windows-hide-gate-checks.test.ps1'],
+])('the Linux quality job runs %s', (name, entry) => {
+  const quality = parse(readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8')).jobs.quality;
+  expect(quality.strategy.matrix.os).toMatch(/"ubuntu-[^"]+"/);
+  const step = quality.steps.find(step => step.name === name);
+  expect(step?.if).toBe("runner.os == 'Linux'");
+  expect(step?.run).toContain(entry);
 });
 
 it('every by-design skip names a gate file and its reason (SC11b)', () => fixture((root, write) => {
@@ -509,6 +512,13 @@ it('every by-design skip names a gate file and its reason (SC11b)', () => fixtur
   write('ci/skip-by-design.txt', 'shared/example.test.ts\twindows\tfixture\nshared/example.test.ts\tmac\tfixture\n');
   expect(() => check(root)).toThrow('ci/skip-by-design.txt:2: shared/example.test.ts is listed twice');
 }));
+
+it('the full Mac gate also rejects a required file with no executed tests (SC11b)', () => {
+  const jobs = parse(readFileSync(join(REPO, '.github/workflows/mac-full.yml'), 'utf8')).jobs;
+  const step = Object.values(jobs).flatMap(job => job.steps).find(step => step.name === 'List GATE files whose tests all skipped');
+  expect(step?.run).toContain('node scripts/ci-test-tiers.mjs skipped --error --os mac "${reports[@]}"');
+  expect(step?.['continue-on-error']).toBeUndefined();
+});
 
 // SC11: run-node hands node its preload as a file: URL. A bare path dies before any test runs on Windows ('C:' reads as a URL
 // scheme) and under a checkout path with a %XX in it.

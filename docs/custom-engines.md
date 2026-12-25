@@ -1,5 +1,17 @@
 # Local models and your own engines
 
+## Fuigo on Flux Router
+
+New Fuigo chats on Flux Auto can send their first message while the Flux model
+list is unavailable, as long as Flux can still answer model requests. If you
+choose a specific model, Fuigo still needs to confirm that model before sending.
+Fuigo also confirms Flux Auto first for later messages, in group chats, and when
+a `FUIGO_CONFIG` or `FUIGO_CONFIG_PATH` overlay sets a model or an endpoint.
+
+With the bundled Fuigo, Murage names chats from the first message without a
+separate model request for the title. A custom file overlay supplied through
+`FUIGO_CONFIG_PATH` can keep Fuigo's own title behavior.
+
 ## Local models (Ollama, LM Studio, llama.cpp, vLLM, SGLang)
 
 Local servers already do tool calling. Murage uses them through engines that
@@ -75,7 +87,8 @@ The built-in `openai-compat` driver (and the Grok API driver) talks to any
 OpenAI-compatible endpoint, hosted or local, and since 1.0.9 it runs tools on
 every model, local ones included. A bot on it gets the same Murage tools a Fuigo
 bot gets: memory and recall, asking other bots, your phone, connected apps and
-your own MCP servers, each call through your normal approvals. It has no shell
+your own MCP servers, each call through your normal approvals. Murage's built-in browser
+is available in chats and rooms where you're the only person, when it's on for both Murage and the bot. It has no shell
 or file tools of its own; for those on a local model, pick an agent engine such
 as Fuigo, pi or OpenCode under Local models above.
 
