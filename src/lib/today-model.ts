@@ -19,19 +19,24 @@
 //   type TodayText = { key: string; params? } | { raw: string }   a line as a string key (design section 4,
 //        `ux.l2a.today.*`) plus params, or the owner's own words (an Inbox title, a run's error); the view calls t()
 //   needsTag(count, state)                 "ok" only when fresh, 0 and no line; checking when stale/unknown
-//   detailedOrder(narrow)                  Detailed blocks in DOM order for the active layout (no CSS order)
+//   engineNotice(tag)                      an engine tag that stops the bots is a notice with a button, not a chip
+//   plainReason(text)                      a failure in the owner's words, the raw text kept for Details
+//   lastResult(runs, botNames, now)        the newest finished run from before today, for a quiet day
 //   todayEngine(fallback, engines, botEngineIds)   Fuigo first when any visible bot runs on a Fuigo engine
 //   engineTag(...)                         a ready Fuigo engine reads "Fuigo on Flux Router"
-//   leadLine({ ran, look, decide, next })  the lead line's parts, zero parts dropped
-//   routinesRanToday(runs, now)            completed runs today (the lead line's `ran`)
+//   leadLine({ needs, working, ran, failed })  the lead line's parts, zero parts dropped
+//   routinesRanToday(runs, now)            runs that ran today and those that did not finish (the lead line's numbers)
 //   doneToday(runs, botNames, now)         Done today rows: title = routine name, failed and missed first
+import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
+import { plainText } from "@/lib/plain-text";
+import { plainError } from "@/lib/plain-error";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { FLUX_NOT_READY_COPY } from "../../shared/provider-error";
 import type { Connectivity } from "@/lib/connectivity";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { routineErrorText } from "@/lib/routine-error";
-import type { EngineHealthRow, FluxHealthState, HealthLevel, TodayTag, TodayTone } from "@/components/shell/shell-contract";
+import type { EngineHealthRow, FluxHealthState, HealthLevel, TodayTag } from "@/components/shell/shell-contract";
 
 /** What a tag does when pressed; TodayView maps each to a store action. */
 export type TodayAction = "engines" | "flux" | "needs" | "health" | "apps" | "notifications" | "setup";
@@ -56,7 +61,8 @@ export interface TodayRow {
   routineId?: string;
   line: string;
   meta: string;
-  tone: "ok" | "bad" | "next";
+  /** "ran": it finished, and its record does not say whether the work was done */
+  tone: "ok" | "bad" | "next" | "ran";
 }
 
 export interface TodayInput {
@@ -110,10 +116,13 @@ export interface DoneRow {
   /** failed or missed: `run.error` (first line), else `ux.l2a.today.look.failedGeneric`; completed: the output's
    *  first line, or null when it left none */
   line: TodayText | null;
-  status: "completed" | "failed" | "missed";
-  tone: "ok" | "bad";
+  /** the raw words of a failure, when `line` says it in the owner's words */
+  details?: string;
+  status: "completed" | "failed" | "missed" | "cancelled";
+  /** runTone: "ok" only when the record proves it */
+  tone: "ok" | "bad" | "ran" | "stopped";
   botName: string;
-  /** `finishedAt ?? scheduledFor`, epoch ms, and the same as HH:MM */
+  /** `finishedAt ?? scheduledFor`, epoch ms, and the same as a time of day (formatClock) */
   at: number;
   time: string;
 }
@@ -153,34 +162,41 @@ export interface NeedsTagState {
   lines?: number;
   /** this surface reads Needs you (not the browser door): an unknown count reads "Checking" rather than nothing */
   reads?: boolean;
+  /** the Needs you block is on the page and says the count itself, so no chip repeats it (S4: said once) */
+  block?: boolean;
 }
 
 /** The head's Needs you tag, on the same conditions as NeedsBlock: "Nothing needs you" in green only when the count
  *  is fresh, 0, and no Worth a look line exists. Unknown (on a surface that reads it) or stale: the checking words in
- *  the checking tone. Count 0 with Worth a look lines: "Worth a look" in the "info" tone, never a count the Needs you
- *  page does not show. */
+ *  the checking tone. Count 0 with Worth a look lines: "Nothing to decide", which that same count proves. A count above
+ *  0 has a tag only where no block says it (the browser door), and it is the Needs you page's own count. */
 export function needsTag(count: number | undefined, state: NeedsTagState = {}): TodayTagModel | null {
-  const lines = state.lines ?? 0;
-  if (count === undefined) return state.reads ? { key: "needs", tone: "info", text: t("ux.l2a.today.needsChecking"), action: "needs" } : null;
-  if (state.stale) return { key: "needs", tone: "info", text: t("ux.l2a.today.needsChecking"), action: "needs" };
-  // One source of truth: "N things need you" is the Needs you page's own count, never the Worth a look lines Today
-  // adds (1.0.20 owner walk: Today said "5 things need you" while Needs you read "Needs you (0)"). Nothing owed but
-  // something worth a look reads "Worth a look" in the info tone and opens nothing: those lines are on Today itself.
-  if (count === 0 && lines > 0) return { key: "needs", tone: "info", text: t("ux.l2a.today.needs.look") };
-  const text = count === 0 ? t("ux.l2a.tag.needsNone") : count === 1 ? t("ux.l2a.tag.needsOne") : t("ux.l2a.tag.needsMany", { n: count });
-  // Nothing owed and nothing worth a look is good news, so it reads in the "ok" tone (1.0.18).
-  return { key: "needs", tone: count === 0 ? "ok" : "info", text, action: "needs" };
+  const checking: TodayTagModel = { key: "needs", tone: "info", text: t("ux.l2a.today.needsChecking"), action: "needs" };
+  if (count === undefined) return state.reads ? checking : null;
+  if (state.stale) return checking;
+  if (count === 0) return { key: "needs", tone: "ok", text: t((state.lines ?? 0) > 0 ? "ux.l2a.today.tag.nothingToDecide" : "ux.l2a.tag.needsNone"), action: "needs" };
+  if (state.block) return null;
+  return { key: "needs", tone: "info", text: count === 1 ? t("ux.l2a.tag.needsOne") : t("ux.l2a.tag.needsMany", { n: count }), action: "needs" };
 }
 
-export type DetailedBlock = "needs" | "cost" | "day" | "routines" | "working" | "done";
+/** An engine tag that stops the bots (signed out, missing, no allowance, a refused key) is the page's first notice with
+ *  its button, so it is not a chip as well. */
+export function engineNotice(tags: readonly TodayTagModel[]): TodayTagModel | null {
+  return tags.find((tag) => tag.key === "engine" && tag.tone === "bad" && tag.action) ?? null;
+}
 
-/** Detailed (2b) in DOM order, so the reading and tab order is the order seen. Phone, one column: Needs you, cost,
- *  Your day, routines line, Working now, Done today. Desktop, two columns row by row: Needs you | Your day,
- *  cost | routines line, Working now | Done today. */
-export function detailedOrder(narrow: boolean): DetailedBlock[] {
-  return narrow
-    ? ["needs", "cost", "day", "routines", "working", "done"]
-    : ["needs", "day", "cost", "routines", "working", "done"];
+/** Words only a program would write: codes, statuses, stacks, JSON. */
+const MACHINE = /^[\w.]*Error\b|\b[a-z0-9]+(?:_[a-z0-9]+)+\b|\bE[A-Z]{4,}\b|\b(?:HTTP|status|code)[ :=]*[1-5]\d{2}\b|\b[45]\d{2} [A-Z][a-z]+|exit(?:ed)? (?:with )?(?:code|status)|^\s*[{[<]|\bat \S+:\d+/;
+const BUSY = /\b429\b|too many requests|rate.?limit/i;
+
+/** A failure in the owner's words. A sentence stays as it is; a code or a status becomes a plain line, and the raw text
+ *  is kept for Details. */
+export function plainReason(text: string): { line: TodayText; details: string | null } {
+  if (BUSY.test(text)) return { line: { key: "ux.l2a.today.look.busy" }, details: text };
+  const plain = plainError(text);
+  if (plain.details !== null) return { line: { raw: plain.line }, details: plain.details };
+  if (MACHINE.test(text)) return { line: { key: "ux.l2a.today.look.failedGeneric" }, details: text };
+  return { line: { raw: text }, details: null };
 }
 
 function strip(tag: TodayTag | null): TodayTagModel | null {
@@ -238,9 +254,17 @@ function sameDay(a: number, now: Date): boolean {
   return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
 }
 
-function clock(at: number): string {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+const clock = (at: number): string => formatClock(at);
+
+/** What a settled run's record really knows. "completed" only means its last turn ended by itself: the bot may have said
+ *  it could not do the work, and its words are never read for that. Two records do prove it: a room goal's own outcome
+ *  (one only posted to the project chat keeps its `attention` and proves nothing) and a watch's finished check. */
+export function runTone(run: Pick<RoutineRun, "status" | "goalStatus" | "attention" | "watch">): DoneRow["tone"] {
+  if (run.status === "failed" || run.status === "missed") return "bad";
+  if (run.status === "cancelled") return "stopped";
+  if (run.goalStatus === "completed" && !run.attention) return "ok";
+  const check = run.watch?.outcome;
+  return check === "baseline" || check === "unchanged" || check === "changed" ? "ok" : "ran";
 }
 
 function took(run: RoutineRun): string {
@@ -261,7 +285,7 @@ export function routinesToday(routines: readonly Routine[], runs: readonly Routi
       const parts = [name(run.botId), ok ? t("ux.l2a.routines.ranAt", { time: at }) : t("ux.l2a.routines.needsLook")];
       const length = ok ? took(run) : "";
       if (length) parts.push(length);
-      return { id: run.id, botId: run.botId, routineId: run.routineId, threadId: run.threadId, line: run.routineName, meta: parts.filter(Boolean).join(" · "), tone: ok ? "ok" as const : "bad" as const };
+      return { id: run.id, botId: run.botId, routineId: run.routineId, threadId: run.threadId, line: run.routineName, meta: parts.filter(Boolean).join(" · "), tone: runTone(run) as TodayRow["tone"] };
     });
   // One row per routine: the newest run says how it went today.
   const seen = new Set<string>();
@@ -292,63 +316,79 @@ export function finishedInBackground(runs: readonly RoutineRun[], botNames: Read
       routineId: run.routineId,
       line: firstLine(run.output ?? "") || run.routineName,
       meta: [botNames[run.botId] ?? "", clock(run.finishedAt ?? run.scheduledFor)].filter(Boolean).join(" · "),
-      tone: "ok" as const,
+      tone: runTone(run) as TodayRow["tone"],
     }));
 }
 
 function firstLine(text: string): string {
-  const line = text.split(/\r?\n/).map((part) => part.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "";
+  // Plain text, as every other one-line preview. A bold run cut by the line break leaves a lone mark touching a word, and
+  // a table row reads as its cells.
+  const line = text.split(/\r?\n/).filter((part) => !part.trim().startsWith("```"))
+    .map((part) => {
+      const row = part.trim();
+      const cells = /^\|.*\|$/.test(row) ? row.slice(1, -1).split("|").map((cell) => cell.trim()).filter((cell) => cell && !/^:?-+:?$/.test(cell)).join(" · ") : part;
+      return plainText(cells).replace(/^[#>*\-\s]+/, "").replace(/(?<=^|[\s(])\*{2,}(?=\S)|(?<=\S)\*{2,}(?=\s|$)/g, "").trim();
+    }).find(Boolean) ?? "";
   return line.length > 90 ? `${line.slice(0, 89).trimEnd()}…` : line;
 }
 
-/** The lead line's numbers (design section 2): routines that ran today, Worth a look rows, decisions owed, and the
- *  next run today (from `dayTimeline`). */
+/** The lead line's numbers. */
 export interface LeadInput {
+  /** the Needs you page's own count; 0 where it is not known, so nothing is claimed */
+  needs: number;
+  working: number;
   ran: number;
-  look: number;
-  decide: number;
-  next: { name: string; at: number } | null;
+  failed: number;
+  /** nothing else happened today and the engine can answer: the quiet line may be said */
+  quiet: boolean;
 }
 
-/** "Today: {ran} routines ran, {look} worth a look. {decide} to decide. Next: {name} at {time}." as parts in that
- *  order, each part at 0 dropped (the view joins them). With nothing ran, to look at or to decide, the one quiet
- *  part, then Next when there is one. */
+/** "{n} need you · {n} working · {n} routines ran, {n} did not finish." as parts in that order, each part at 0 dropped
+ *  (leadSentence joins them). With no part at all, the quiet line, and only where it is known to be true. What comes
+ *  next is said once, in Your day. */
 export function leadLine(input: LeadInput): TodayText[] {
-  const parts: TodayText[] = [];
-  const count = (n: number) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0);
-  const ran = count(input.ran), look = count(input.look), decide = count(input.decide);
-  if (ran) parts.push({ key: "ux.l2a.today.lead.ran", params: { n: ran } });
-  if (look) parts.push({ key: "ux.l2a.today.lead.look", params: { n: look } });
-  if (decide) parts.push({ key: "ux.l2a.today.lead.decide", params: { n: decide } });
-  if (!parts.length) parts.push({ key: "ux.l2a.today.lead.quiet" });
-  if (input.next && Number.isFinite(input.next.at)) parts.push({ key: "ux.l2a.today.lead.next", params: { name: input.next.name, time: clock(input.next.at) } });
-  return parts;
+  const part = (name: string, n: number): TodayText[] => Number.isFinite(n) && n > 0 ? [{ key: `ux.l2a.today.lead.${name}`, params: { n: Math.floor(n) } }] : [];
+  const parts = [...part("need", input.needs), ...part("working", input.working), ...part("ran", input.ran), ...part("failed", input.failed)];
+  return parts.length || !input.quiet ? parts : [{ key: "ux.l2a.today.lead.quiet" }];
 }
 
-/** How many routine runs completed today (the viewer's day): the lead line's `ran`. */
-export function routinesRanToday(runs: readonly RoutineRun[], now: Date): number {
-  return runs.filter((run) => run.status === "completed" && sameDay(run.finishedAt ?? run.scheduledFor, now)).length;
+/** Today's routine runs (the viewer's day): `ran` came to an end, `failed` of them or missed ones did not do so well. */
+export function routinesRanToday(runs: readonly RoutineRun[], now: Date): { ran: number; failed: number } {
+  const today = runs.filter((run) => sameDay(run.finishedAt ?? run.scheduledFor, now));
+  const count = (...statuses: RoutineRun["status"][]) => today.filter((run) => statuses.includes(run.status)).length;
+  return { ran: count("completed", "failed"), failed: count("failed", "missed") };
 }
 
-/** Done today (design section 2): runs `completed`, `failed` or `missed` whose `finishedAt ?? scheduledFor` is today.
+/** Done today (design section 2): runs `completed`, `failed`, `missed` or stopped after they started, whose `finishedAt ?? scheduledFor` is today.
  *  Title = the routine's name. Failed and missed first, then newest first. No cap: the view decides. */
 export function doneToday(runs: readonly RoutineRun[], botNames: Readonly<Record<string, string>>, now: Date): DoneRow[] {
-  const rows: DoneRow[] = [];
-  for (const run of runs) {
-    if (run.status !== "completed" && run.status !== "failed" && run.status !== "missed") continue;
-    const at = run.finishedAt ?? run.scheduledFor;
-    if (!Number.isFinite(at) || !sameDay(at, now)) continue;
-    const ok = run.status === "completed";
-    const error = firstLine(routineErrorText(run.error) ?? "");
-    const output = firstLine(run.output ?? "");
-    const line: TodayText | null = ok ? (output ? { raw: output } : null) : error ? { raw: error } : { key: "ux.l2a.today.look.failedGeneric" };
-    const threadId = run.executionThreadId ?? run.threadId;
-    rows.push({
-      id: `done:${run.id}`, runId: run.id, routineId: run.routineId, botId: run.botId, ...(threadId ? { threadId } : {}),
-      title: run.routineName, line, status: run.status, tone: ok ? "ok" : "bad", botName: botNames[run.botId] ?? "", at, time: clock(at),
-    });
-  }
-  return rows.sort((a, b) => (a.tone === b.tone ? 0 : a.tone === "bad" ? -1 : 1) || b.at - a.at);
+  const rows = runs.filter((run) => sameDay(run.finishedAt ?? run.scheduledFor, now)).flatMap((run) => doneRow(run, botNames) ?? []);
+  return rows.sort((a, b) => Number(b.tone === "bad") - Number(a.tone === "bad") || b.at - a.at);
+}
+
+/** The newest run that finished before today: what a quiet day still has to show. Null when none is held. */
+export function lastResult(runs: readonly RoutineRun[], botNames: Readonly<Record<string, string>>, now: Date): DoneRow | null {
+  let last: RoutineRun | null = null;
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  for (const run of runs) if (run.status === "completed" && run.finishedAt && run.finishedAt < midnight && run.finishedAt > (last?.finishedAt ?? 0)) last = run;
+  return last && doneRow(last, botNames);
+}
+
+function doneRow(run: RoutineRun, botNames: Readonly<Record<string, string>>): DoneRow | null {
+  // A watch check Murage itself sets aside never started, so it has no startedAt and is no stop.
+  if (run.status !== "completed" && run.status !== "failed" && run.status !== "missed" && !(run.status === "cancelled" && run.startedAt)) return null;
+  const at = run.finishedAt ?? run.scheduledFor;
+  if (!Number.isFinite(at)) return null;
+  const tone = runTone(run);
+  const error = firstLine(routineErrorText(run.error) ?? "");
+  const output = firstLine(run.output ?? "");
+  const failure = (tone === "bad" || (tone === "stopped" && !output)) && error ? plainReason(error) : null;
+  const line: TodayText | null = failure ? failure.line : tone === "bad" ? { key: "ux.l2a.today.look.failedGeneric" } : output ? { raw: output } : null;
+  const threadId = run.executionThreadId ?? run.threadId;
+  return {
+    id: `done:${run.id}`, runId: run.id, routineId: run.routineId, botId: run.botId, ...(threadId ? { threadId } : {}),
+    title: run.routineName, line, ...(failure?.details ? { details: failure.details } : {}), status: run.status, tone, botName: botNames[run.botId] ?? "", at, time: clock(at),
+  };
 }
 
 export function todayModel(input: TodayInput): TodayModel {
@@ -384,11 +424,3 @@ export function todayModel(input: TodayInput): TodayModel {
   };
 }
 
-/** Tone to a dot class (theme tokens; colour is never the only signal, the tag text says it). */
-export const TONE_DOT: Record<TodayTone, string> = {
-  ok: "bg-success",
-  info: "bg-accent",
-  warn: "bg-warning",
-  bad: "bg-danger",
-  neutral: "bg-ink-secondary/60",
-};
