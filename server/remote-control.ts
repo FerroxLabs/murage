@@ -90,6 +90,9 @@ export function pausableApprovals<T extends { pending: () => unknown[]; resolve:
       ? Promise.resolve({ ok: false as const, error: channelReply("channelReply.remotePaused") }) : actions.answer!(...args) } : {}) };
 }
 
+/** The connection already has as many unfinished tasks as it may hold. The message is kept and starts when one ends. */
+export class ChannelCapacityError extends Error {}
+
 /** The reply a refused enqueue gets in the DM, or null when the refusal is not one a channel answers in words. */
 export function channelEnqueueRefusal(error: unknown): string | null {
   if (!(error instanceof Error)) return null;

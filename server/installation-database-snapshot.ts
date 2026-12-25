@@ -304,6 +304,13 @@ function normalizedSql(sql: unknown): string | null {
 }
 
 const RESTORE_PENDING_SQL = normalizedSql("CREATE TABLE restore_pending (reset_id TEXT PRIMARY KEY, operation TEXT NOT NULL, at INTEGER NOT NULL)");
+const SQLITE_RECOVERY_TABLE = /^CREATE TABLE ("?)(lost_and_found(?:_\d{1,3})?)\1\(rootpgno INTEGER,pgno INTEGER,nfield INTEGER,id INTEGER((?:,c\d+)+)\)$/;
+/** The table `sqlite3 .recover` makes for rows it can't place, and only that: its name (numbered when the plain one is taken), its four
+ * fixed columns, then c0, c1, … with none missing (SQLite ext/recover, recoverLostAndFoundCreate). */
+function isSqliteRecoveryTable(item: SchemaRow): boolean {
+  const made = item.type === "table" ? SQLITE_RECOVERY_TABLE.exec(normalizedSql(item.sql) ?? "") : null;
+  return made !== null && made[2] === item.name && made[3].slice(1).split(",").every((column, index) => column === `c${index}`);
+}
 
 function columnShape(db: DatabaseSync, table: string): string[] {
   return db.prepare(`PRAGMA table_xinfo("${table}")`).all()
@@ -584,9 +591,18 @@ function refuseObject(type: unknown, name: unknown, reason: "unknown" | "definit
   throw error;
 }
 
-export function inspectInstallationDatabase(db: DatabaseSync) {
+/** Drops the tables SQLite's recovery left (isSqliteRecoveryTable) from a STAGED copy and returns their names. Their rows can hold mail
+ * bodies and deleted or forgotten words, so no backup carries them; the live file keeps them. The caller has secure_delete on and
+ * vacuums after it, so no freed page keeps the bytes, and tells the owner (RECOVERED_ROWS_NOTICE). */
+export function dropSqliteRecoveryTables(db: DatabaseSync): string[] {
+  const names = (db.prepare("SELECT type,name,tbl_name,sql FROM main.sqlite_schema").all() as SchemaRow[]).filter(isSqliteRecoveryTable).map(item => item.name);
+  for (const name of names) db.exec(`DROP TABLE main."${name}"`);
+  return names;
+}
+
+export function inspectInstallationDatabase(db: DatabaseSync, options?: { sqliteRecovery?: boolean }) {
   const fail = (code: string): never => { throw new InstallationSnapshotError(code); };
-  inspectInstallationSchema(db);
+  inspectInstallationSchema(db, options);
   const integrity = db.prepare("PRAGMA integrity_check").all();
   if (integrity.length !== 1 || Object.values(integrity[0])[0] !== "ok") throw new InstallationSnapshotError("DATABASE_INTEGRITY_FAILED");
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('messages','thread_state')").all();
@@ -617,7 +633,7 @@ export function inspectInstallationDatabase(db: DatabaseSync) {
 
 /** The schema part of inspectInstallationDatabase: every object, memory's by its structure only when memoryStructureOnly (GitHub #50: the
  *  staged copy is held to this before its first write that can fire a trigger, also when its memory rows are still to be set aside). */
-export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStructureOnly?: boolean } = {}): void {
+export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStructureOnly?: boolean; sqliteRecovery?: boolean } = {}): void {
   // A private archive is still untrusted input. Reject executable schema and
   // unknown tables instead of allowing triggers to run during preparation.
   let memoryObjects = new Set<string>();
@@ -639,6 +655,7 @@ export function inspectInstallationSchema(db: DatabaseSync, options: { memoryStr
     // RESTORE-PARK r3.1 section 5 step 5: a Cloud export can still carry its one-row restore_pending marker (consumed at the next
     // Cloud boot). It is accepted only in the exact form murage-commands writes, then dropped by the restore preparation.
     if (item.tbl_name === "restore_pending" && (item.type === "table" ? normalizedSql(item.sql) === RESTORE_PENDING_SQL : item.type === "index" && item.sql === null)) continue;
+    if (options.sqliteRecovery && isSqliteRecoveryTable(item)) continue;
     // A known NAME is not enough: an index kept under an allowed name but
     // made partial, unique, expression-based or re-targeted, or a table with a
     // CHECK, conflict clause or generated column, would survive activation
@@ -1019,10 +1036,11 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     const fd = openSync(staged, "wx", 0o600);closeSync(fd);
     source = openSqlite(join(inputDirectory,component), { readOnly: true, timeout: 1000 });
     report("database-check");
+    const inspectForCopy = component === "messages.db" ? (db: DatabaseSync) => inspectInstallationDatabase(db, { sqliteRecovery: true }) : inspect;
     // A refusal about one conversation row does not stop this installation's own backup: the row is set aside in the staged copy
     // below, and the unchanged inspection decides on that copy. Every other refusal (the file, its schema, its integrity) stops here.
     let rowRefusal: string | undefined, memoryAside: string | undefined, memoryLeftOut: string | undefined, staleDerived = false, memoryRepaired = false;
-    try { inspect(source); }
+    try { inspectForCopy(source); }
     catch (caught) {
       let error = caught;
       // MC63 notes round 2 task 3: BACKUP_FROM_NEWER_MURAGE names a backup to restore. Making a backup of this installation, whose memory a
@@ -1066,6 +1084,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     // Every staged messages.db settles itself (SMOOTH-FTS-MERGE R6 section 3): the search index's deleted postings, the email
     // rows of a backup and every freed page leave the staged file before inspect, digest and publish. One VACUUM, always.
     let setAside: SetAsideRow[] = [], memoryRows: string[] = [];
+    let recovered: string[] = [];
     // The Inbox projection's triggers are the one kind whose text the inspection never compares (derived data, which a restore
     // discards before anything runs): they leave every staged copy before its first delete (search intents, set-aside rows, index
     // orphans, email rows), exactly as a restore removes them, so a delete fires only triggers whose text the inspection holds to
@@ -1077,11 +1096,12 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
       if (staleDerived) replaceStaleDerivedObjects(db);
       // the same holds when the first inspection stopped inside memory (memory left out of the copy, or memory rows still to be set
       // aside below): the rest of the schema was never read, so it is inspected here, memory by its structure only, before any write
-      if (memoryLeftOut || memoryAside || memoryRepaired) inspectInstallationSchema(db, { memoryStructureOnly: true });
-      else if (staleDerived) inspect(db);
+      if (memoryLeftOut || memoryAside || memoryRepaired) inspectInstallationSchema(db, { memoryStructureOnly: true, sqliteRecovery: true });
+      else if (staleDerived) inspectForCopy(db);
       // The inspection never compares an object on a projection table (derived data); a trigger there could fire from the table drops'
       // foreign-key cascades and edit a conversation row in the copy. discardInboxProjection drops with foreign keys off (this runs outside a transaction), so none fires.
       discardInboxProjection(db);
+      recovered = dropSqliteRecoveryTables(db);
     }, beforeIndex: db => {
       // the first inspection stopped at the memory proof, before it read a conversation row: the rows are read here in that case too
       if (rowRefusal || memoryAside || memoryRepaired) {
@@ -1105,7 +1125,7 @@ async function snapshotSqliteWhileOwned<T extends object>(dataDir: string, desti
     const flush = openSync(staged, "r+"); // Windows FlushFileBuffers requires a writable handle.
     try { fsyncSync(flush); } finally { closeSync(flush); }
     publishNoReplace(staged, target);
-    return { status: "copied" as const, ...counts, bytes, sha256, ...(setAside.length ? { setAside } : {}), ...(memoryRows.length || memoryLeftOut ? { memoryAside: memoryLeftOut ? [MEMORY_LEFT_OUT_ITEM] : memoryRows } : {}) };
+    return { status: "copied" as const, ...counts, bytes, sha256, ...(recovered.length ? { recovered } : {}), ...(setAside.length ? { setAside } : {}), ...(memoryRows.length || memoryLeftOut ? { memoryAside: memoryLeftOut ? [MEMORY_LEFT_OUT_ITEM] : memoryRows } : {}) };
   } catch (error) {
     if (error instanceof InstallationSnapshotError) throw error;
     // SQLite says a full disk its own way (errcode 13), and the copy of the file itself says ENOSPC.

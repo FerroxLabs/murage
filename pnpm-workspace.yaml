@@ -64,3 +64,18 @@ overrides:
   "tar@>=7 <8.0.2": 8.1.4
   # ws: pong memory DoS <8.23.0 (GHSA-37g9-w4hg-h9qr); the direct dependency and miniflare's copy.
   "ws@>=8 <8.23.0": 8.23.0
+  # 1.0.27 advisory floors. domutils is shipped (mailparser > html-to-text > htmlparser2); every 3.x and 4.0.x is
+  # affected. htmlparser2 only re-exports it, and server/mailbox/html-mail.test.ts holds the text a mail reads as.
+  "domutils@<4.1.0": 4.1.2
+  # parse5: jsdom (tests only) and hast-util-raw (docs search) ask for 7.x, where there is no fix; the direct dependency
+  # is the same 8.1.1. hast-util-raw drives parse5's tokenizer itself and drops text on 8.x before its own 9.2 line.
+  "parse5@>=7 <8.1.1": 8.1.1
+  "hast-util-raw@>=9 <9.2.2": 9.2.2
+  # mermaid 12.1 allows the older es-toolkit.
+  "es-toolkit@<1.53.1": 1.53.1
+  # Build tools only (electron-builder download cache).
+  "http-cache-semantics@<4.3.0": 4.3.0
+  # semver: build tools, and the updater bundle electron/vendor/electron-updater.cjs (pnpm build:updater).
+  "semver@<5.7.3": 5.7.3
+  "semver@>=6 <6.3.2": 6.3.2
+  "semver@>=7 <7.8.6": 7.8.6

@@ -58,7 +58,7 @@ function foldable(message: Message): boolean {
  * the rest did. */
 function isQuietNote(name: string, message?: Message): boolean {
   if (message && routineRunMarker(message)) return true;
-  if (message?.folderPrompt) return true;
+  if (message?.folderPrompt || message?.tool?.notRun) return true;
   // DELEGATION-HOLD F5: a reply that ran without remembered context is a notice, never folded into a run Tool calls off hides
   if (message?.memoryNote === "without-memory" || message?.memoryNote === "resend") return true;
   if (name === TURN_STOPPED_NOTE || isStoppedMidDesktopAction(name)) return true;

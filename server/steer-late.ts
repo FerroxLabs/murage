@@ -35,7 +35,8 @@ export interface LateSteerDeps {
   /** The line no longer holds up the messages sent after it. */
   release(seq: number): void;
   drain(): void;
-  lockBusy?(error: unknown): boolean;
+  /** The write can be made later (a held lock, a full disk): the answer is still owed, so the row is not released and the error is thrown on. */
+  retryable?(error: unknown): boolean;
 }
 
 export function reconcileLateSteer(deps: LateSteerDeps, input: LateSteerInput, late: SteerDelivery): void {
@@ -56,11 +57,11 @@ export function reconcileLateSteer(deps: LateSteerDeps, input: LateSteerInput, l
       }
       deps.requeue(input.seq, input.messageId);
     } catch (error) {
-      owed = deps.lockBusy?.(error) === true;
+      owed = deps.retryable?.(error) === true;
       throw error;
     } finally {
       if (input.seq !== undefined && !owed) deps.release(input.seq);
     }
     deps.drain();
-  } catch (error) { if (deps.lockBusy?.(error)) throw error; }
+  } catch (error) { if (deps.retryable?.(error)) throw error; }
 }

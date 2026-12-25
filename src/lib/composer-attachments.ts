@@ -536,6 +536,12 @@ export function mediaHintForPath(path: string): MediaHint | null {
   return MEDIA_EXTENSION_HINTS[name.slice(dot + 1).toLowerCase()] ?? null;
 }
 
+/** What this computer calls the program that shows its files. */
+export function fileManagerName(): string {
+  const platform = (globalThis as { muragebox?: { platform?: string } }).muragebox?.platform ?? globalThis.navigator?.platform ?? "";
+  return platform === "darwin" || /^mac/i.test(platform) ? "Finder" : /^win/i.test(platform) ? "File Explorer" : "your file manager";
+}
+
 /** One intake path for files arriving by drop OR by the composer's attach
  * button, so a picked file and a dropped one can never behave differently.
  * The image uploader is injected: the caller owns the network, this owns
@@ -608,7 +614,7 @@ export async function intakeFiles<T extends DroppedFile & { type: string }>(
     rejectedNames.push(...result.rejectedNames);
   }
   const pathless = rejectedNames.length
-    ? `${rejectedNames.join(", ")}; that file has no path on disk. Save it first, then attach it from Finder.`
+    ? `${rejectedNames.join(", ")}; that file has no path on disk. Save it first, then attach it from ${fileManagerName()}.`
     : null;
   const refused = refusedImageNames.length
     ? `${refusedImageNames.join(", ")} was not attached: the selected responder cannot receive images. Choose an image-capable responder.`
