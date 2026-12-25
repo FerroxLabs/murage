@@ -152,9 +152,21 @@ describe("attention panel", () => {
     expect(container.querySelector("textarea")!.value).toBe("");
     expect(container.querySelector("input")!.value).toBe("");
   });
+  it("one draft to the Chief keeps one send id until it is edited or sent", async () => {
+    const ids: string[] = [], answers: AttentionResult[] = [{ ok: false, reason: "delivery-unknown" }, { ok: false, reason: "arrived" }, { ok: true }, { ok: true }];
+    bridge.sendToChief = vi.fn(async (_text, id) => { ids.push(id); return answers[ids.length - 1]!; });
+    const input = () => container.querySelector("input")!, alert = () => container.querySelector('[role="alert"]')?.textContent;
+    await mount(); await enter(input(), "yes"); await click(t("trayPanel.send"));
+    expect(alert()).toBe(t("send.checkFailed"));
+    await click(t("trayPanel.send"));
+    expect(alert()).toBe(`${t("ux.l4b.submittedFailed")} ${t("ux.l4b.missing")}`); expect(input().value).toBe("yes");
+    await enter(input(), "yes."); await click(t("trayPanel.send")); expect(input().value).toBe("");
+    await enter(input(), "yes."); await click(t("trayPanel.send"));
+    expect(ids).toHaveLength(4); expect(ids[1]).toBe(ids[0]); expect(new Set(ids).size).toBe(3);
+  });
   it("Chief send, Open Murage and Pause use only their bridge methods; Escape does nothing", async () => {
     await mount(); await enter(container.querySelector("input")!, " hello "); await click(t("trayPanel.send"));
-    expect(bridge.sendToChief).toHaveBeenCalledTimes(1); expect(bridge.sendToChief).toHaveBeenCalledWith("hello"); expect(bridge.sendToPinned).not.toHaveBeenCalled();
+    expect(bridge.sendToChief).toHaveBeenCalledTimes(1); expect(bridge.sendToChief).toHaveBeenCalledWith("hello", expect.any(String)); expect(bridge.sendToPinned).not.toHaveBeenCalled();
     await click(t("trayPanel.openMurage")); expect(bridge.open).toHaveBeenCalledWith("app");
     await click(t("trayPanel.pause")); expect(bridge.pauseAutomations).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain(t("trayPanel.paused"));
@@ -203,7 +215,7 @@ function realPanel(needsYou: number, { readLocal }: { readLocal?: (route: string
   surfaces.gate.register(7, "popover");
   const call = (channel: string, ...args: unknown[]) => handlers.get(channel)!({ sender: { id: 7 }, senderFrame: { url, parent: null } }, ...args) as Promise<AttentionResult>;
   window.attentionWindow = { items: () => call("attention-window:items") as Promise<AttentionItems>, open: token => call("attention-window:open", token),
-    act: (token, action, text) => call("attention-window:act", token, action, text), sendToChief: text => call("attention-window:send-to-chief", text),
+    act: (token, action, text) => call("attention-window:act", token, action, text), sendToChief: (text, sendId) => call("attention-window:send-to-chief", text, sendId),
     pauseAutomations: () => call("attention-window:pause-automations"), sendToPinned: async () => ({ ok: false }),
     onChange: callback => { change = callback; return () => {}; } };
   return { needsYouOpened, opened };

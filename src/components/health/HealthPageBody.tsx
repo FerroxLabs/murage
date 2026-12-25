@@ -25,6 +25,7 @@ import { HEALTH_BODY, HEALTH_FRAME, HEALTH_HEAD, HealthHeadTop } from "./HealthE
 import { HealthClosed, HealthDigestView, HealthIssueGroups, healthFolds, readHealthIssuesAt } from "./HealthIssues";
 import { HealthFindingList, findingActionKey } from "./HealthFindings";
 import { HealthPanel } from "./HealthPanel";
+import { needButton } from "./HealthNeedCard";
 
 
 /** One READING's longest life: a hung read ends the READING as unavailable instead of leaving the page waiting. */
@@ -71,6 +72,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
   const [trigger, setTrigger] = useState<{ n: number; kind: TriggerKind }>({ n: 0, kind: "mount" });
   const bump = useCallback((kind: TriggerKind) => setTrigger((previous) => ({ n: previous.n + 1, kind })), []);
   const reread = useCallback(() => bump("onChanged"), [bump]);
+  const [trying, setTrying] = useState(false);
   // One READING at a time. `lastKey` is the engine key of the engine answer the last READING itself read ("none" for
   // none): the engine trigger compares the live answer with it, so an unchanged tick never reads again.
   const run = useRef({ reading: null as object | null, lastKey: null as string | null, retry: 0, first: true, n: 0, owed: state.owedRev, desktop: desktop === true, now, shown });
@@ -108,7 +110,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
     const finish = (apply: (previous: Shown) => Shown, key: string, accepted?: HealthSnapshot, retry = false): boolean => {
       if (stale()) return false;
       done = true; window.clearTimeout(bound); r.reading = null;
-      setShown(apply); r.lastKey = key; healthReadExited(accepted);
+      setShown(apply); setTrying(false); r.lastKey = key; healthReadExited(accepted);
       if (retry && kind !== "retry") r.retry = window.setTimeout(() => bump("retry"), HEALTH_RETRY_MS);
       // A real change published while this READING ran starts one more (its own answer is then the latest publish).
       if (engineKey(currentEngineHealthAnswer(), r.desktop, r.now) !== key) bump("engine");
@@ -132,8 +134,10 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
         if (!summary.ok) { failClosed(key, statusOf(summary.error) !== 404); return; }
         if (summary.value.status !== "ready" || summary.value.view === null) {
           // Not set up (or no view yet): the summary decides. Its sentence is the answer; never an all-clear.
+          // With no checker files there are no issues to read either: the route's 503 then says the same, not a failure.
+          const nothingToRead = summary.value.status === "waiting" && !issues.ok && statusOf(issues.error) === 503;
           const folds = issues.ok ? healthFolds(issues.value.items) : r.shown.folds;
-          if (finish((previous) => ({ ...previous, summary: summary.value, folds, alert: !issues.ok, lastExit: "SETTLED", accepted: { epoch, engineKey: key } }), key, { epoch, summary: summary.value, folds, engineKey: key }) && independent) clearHealthResults((_, line) => startExitSeq > line.atExit);
+          if (finish((previous) => ({ ...previous, summary: summary.value, folds, alert: !issues.ok && !nothingToRead, lastExit: "SETTLED", accepted: { epoch, engineKey: key } }), key, { epoch, summary: summary.value, folds, engineKey: key }) && independent) clearHealthResults((_, line) => startExitSeq > line.atExit);
           return;
         }
         if (!issues.ok && statusOf(issues.error) !== 409) { failClosed(key, statusOf(issues.error) !== 404); return; }
@@ -201,6 +205,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
       <BoxBody className={HEALTH_BODY}>
       {!summary?.backgroundChecksRetired && checks?.time && <p className="mt-0.5 text-[12px] text-ink-secondary">{checks.time}</p>}
       {shown.alert && <p role="alert" className="mt-2 text-[13px] text-danger">{HEALTH_COPY.unavailable}</p>}
+      {shown.alert && <button type="button" className={`mt-2 ${needButton}`} disabled={trying} onClick={() => { setTrying(true); reread(); }}>{t("ux.l2a.health.tryAgain")}</button>}
       {/* Two columns from 1024 px: findings on the left (7/12), What was checked on the right (5/12), centred up to 1200 px. */}
       <div className="mx-auto mt-4 grid w-full max-w-[1200px] grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="min-w-0 lg:col-span-7">
@@ -209,7 +214,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
           <HealthIssueGroups folds={folds.filter((fold) => fold.level === "note")} now={now} onGo={go} onChanged={reread} />
           {recovered > 0 && <p className="mt-4 text-[13px] text-ink-secondary">{recoveredLine(recovered)}</p>}
           {summary?.digest && <HealthDigestView digest={summary.digest} now={now} />}
-          <HealthClosed now={now} />
+          {summary?.status !== "waiting" && <HealthClosed now={now} />}
         </div>
         <div className="min-w-0 lg:col-span-5">
           <button type="button" aria-expanded={panelOpen} aria-controls={panelId} onClick={() => setPanelOpen(!panelOpen)}
@@ -217,7 +222,7 @@ export function HealthPageBody({ onLeave }: HealthPageProps) {
             {t("ux.l2a.health.checked")}
           </button>
           <div id={panelId} className={`${panelOpen ? "block" : "hidden"} lg:sticky lg:top-0 lg:block`}>
-            <HealthPanel answer={server} folds={folds} affirm={affirmative} />
+            <HealthPanel answer={server} folds={folds} affirm={affirmative} checksOff={summary?.backgroundChecksRetired === true} />
           </div>
         </div>
       </div>

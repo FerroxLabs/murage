@@ -41,7 +41,7 @@ function Line({ line, meta }: { line: string; meta: string }) {
   );
 }
 
-function Mark({ tone }: { tone: TodayRow["tone"] }) {
+function Mark({ tone }: { tone: TodayRow["tone"] | DoneRow["tone"] }) {
   return (
     <span aria-hidden="true" className={cn(
       "flex size-5 shrink-0 items-center justify-center rounded-full",
@@ -107,6 +107,10 @@ export function TeamRow({ names, meta, onHire }: { names: string; meta: string; 
   );
 }
 
+/** The word for a run whose record proves no success: the neutral mark alone would say nothing. */
+const toneWord = (tone: DoneRow["tone"]): string => tone === "ran" ? t("ux.l2a.today.done.ran") : tone === "stopped" ? t("ux.l2a.today.done.stopped") : "";
+const words = (...parts: string[]): string => parts.filter(Boolean).join(" · ");
+
 /** Done today (1.0.18): runs completed, failed or missed today, failed and missed first (doneToday). Title = the
  *  routine's name; second line = the run's error or the generic line, else the output's first line, else who and
  *  when. The arrow opens the Needs you results. `limit` is Calm's; Detailed (S4) passes Infinity. */
@@ -131,11 +135,11 @@ export function DoneTodayCard({ rows, onOpen, onOpenResults, limit = 5, detailFo
                 {detailFor ? (
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[14px] text-ink">{row.title}</span>
-                    <span data-done-detail="" className="block truncate text-[13px] text-ink-secondary">{detailFor(row)}</span>
+                    <span data-done-detail="" className="block truncate text-[13px] text-ink-secondary">{words(toneWord(row.tone), detailFor(row))}</span>
                     {row.line && <span className="block truncate text-[13px] text-ink-secondary">{say(row.line)}</span>}
                   </span>
                 ) : (
-                  <Line line={row.title} meta={row.line ? say(row.line) : [row.botName, row.time].filter(Boolean).join(" · ")} />
+                  <Line line={row.title} meta={row.line ? words(toneWord(row.tone), say(row.line)) : words(toneWord(row.tone), row.botName, row.time)} />
                 )}
               </button>
             </li>

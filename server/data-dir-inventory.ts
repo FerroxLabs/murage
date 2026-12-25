@@ -415,6 +415,8 @@ export const BROWSER_EXTENSION_FILES: Readonly<Record<string, string>> = Object.
 });
 
 export const BOT_CREATE_JOURNAL_NAME = /^\.bot-create-[a-f0-9-]{36}\.json$/;
+export const PROJECT_PRUNE_COPY_NAME = /^project-rows-before-prune-\w+\.db(?:-journal|-wal|-shm)?$/;
+export const PROJECT_PRUNE_PARTIAL_NAME = /^project-rows-before-prune-\w+\.db\.partial(?:-settle)?(?:-journal|-wal|-shm)?$/;
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 /** Names with a variable part. `example` is a real instance, checked by the test. */
 export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirEntry; example: string }> = Object.freeze([
@@ -471,9 +473,9 @@ export const DATA_DIR_PATTERNS: ReadonlyArray<{ pattern: RegExp; entry: DataDirE
   // A consistent copy of messages.db taken before the boot-time project-row
   // prune (project-migration.ts). Kept for a manual rollback only; the live
   // messages.db is the backed-up authority. Its side files are the same copy's.
-  { pattern: /^project-rows-before-prune-\w+\.db(?:-journal|-wal|-shm)?$/, entry: excluded("Copy of messages.db taken before the start-up project-row prune; kept for manual rollback only, not restored"), example: "project-rows-before-prune-1790000000000.db" },
+  { pattern: PROJECT_PRUNE_COPY_NAME, entry: excluded("Copy of messages.db taken before the start-up project-row prune; kept for manual rollback only, not restored"), example: "project-rows-before-prune-1790000000000.db" },
   // That copy still being settled (settle-copy.ts) before its rename; a killed start leaves it and the next start deletes it.
-  { pattern: /^project-rows-before-prune-\w+\.db\.partial(?:-settle)?(?:-journal|-wal|-shm)?$/, entry: excluded(LEFTOVER), example: "project-rows-before-prune-1790000000000.db.partial-journal" },
+  { pattern: PROJECT_PRUNE_PARTIAL_NAME, entry: excluded(LEFTOVER), example: "project-rows-before-prune-1790000000000.db.partial-journal" },
 ]);
 
 /** What a backup does with this top-level data-folder name; undefined when unknown. */
