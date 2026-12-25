@@ -8,7 +8,7 @@ import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -21,6 +21,13 @@ const ADVISORIES = {
   minimatch: [["7.4.0", "11.0.8", "GHSA minimatch quadratic compile (<=11.0.6) and escape() (<=11.0.7)"]],
   dompurify: [["0.0.0", "3.5.0", "GHSA-hrxw-jjj6-2g2j DOMPurify SAFE_FOR_TEMPLATES bypass"]],
   ws: [["8.0.0", "8.23.0", "GHSA-37g9-w4hg-h9qr ws pong memory DoS"]],
+  // GitHub advisories (pnpm audit) on 2026-12-25.
+  domutils: [["1.0.0", "4.1.0", "GHSA-42h4-gpjh-8xhf and five more: deep or wide documents"]],
+  parse5: [["7.0.0", "8.1.1", "GHSA-wp8c-jm64-5g84 parse5 surrogate pairing DoS"]],
+  vite: [["7.0.0", "7.3.8", "GHSA-p4f5-76q4-ffq7 vite dev server remote code execution"], ["8.3.0", "8.3.7", "GHSA-p4f5-76q4-ffq7 vite dev server remote code execution"]],
+  "es-toolkit": [["1.26.0", "1.53.1", "GHSA-mc5p-3gj7-h877 es-toolkit template code injection"]],
+  "http-cache-semantics": [["0.0.0", "4.3.0", "GHSA-f27v-pv5m-c5g6 http-cache-semantics Vary wildcard"]],
+  semver: [["0.0.0", "5.7.3", "GHSA-rfgr-cjwv-66j6 semver range ReDoS"], ["6.0.0", "6.3.2", "GHSA-rfgr-cjwv-66j6 semver range ReDoS"], ["7.0.0", "7.8.6", "GHSA-rfgr-cjwv-66j6 semver range ReDoS"]],
 };
 // SITES.md: the consumers the 1.0.25 deps sweep named. Each must still be found, or the scan proves nothing.
 const KNOWN = [
@@ -28,11 +35,14 @@ const KNOWN = [
   ["builder-util", "cross-spawn"], ["@malept/cross-spawn-promise", "cross-spawn"],
   ["app-builder-lib", "minimatch"], ["@electron/universal", "minimatch"],
   ["mermaid", "dompurify"], ["miniflare", "ws"],
+  ["htmlparser2", "domutils"], ["jsdom", "parse5"], ["vitest", "vite"], ["mermaid", "es-toolkit"], ["cacheable-request", "http-cache-semantics"],
+  ["tiny-async-pool", "semver"], ["@babel/core", "semver"], ["app-builder-lib", "semver"],
 ];
 // The renderer files that import dompurify (MAIN-RULING :18179 (1)); Vite resolves the import from each file's directory.
 // The server files that import ws (MAIN-RULING :18229 (5)); the server bundle resolves it the same way.
 const SHIPPED = [["src/lib/trusted-html.ts", "dompurify"], ["src/components/ChatMath.tsx", "dompurify"], ["src/mermaid-frame/frame.ts", "dompurify"],
-  ["server/bot-calls-routes.ts", "ws"], ["server/browser-document-guard.ts", "ws"], ["server/browser-extension-engine.ts", "ws"]];
+  ["server/bot-calls-routes.ts", "ws"], ["server/browser-document-guard.ts", "ws"], ["server/browser-extension-engine.ts", "ws"],
+  ["server/browser-extension-engine-read.ts", "parse5"], ["server/browser-output-redaction.ts", "parse5"], ["server/tts/speech-source-grammar.ts", "parse5"]];
 
 const nums = (v) => v.split("-")[0].split(".").map(Number);
 const cmp = (a, b) => { const x = nums(a), y = nums(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
@@ -81,14 +91,16 @@ describe("build-time advisory pins (q1026-deps)", () => {
   // Every pnpm lockfile in the repository (SITES.md). scripts/dbus-next/package-lock.json is NOT-APPLICABLE there:
   // its tar sits under the optional usocket add-on, which the bundle keeps external and npm ci --ignore-scripts never runs.
   const BUILD = ["tar", "cross-spawn", "minimatch"];
-  const LOCKS = [["pnpm-lock.yaml", [...BUILD, "dompurify", "ws"]], ["apps/mobile/pnpm-lock.yaml", BUILD], ["cloudflare/push-relay/pnpm-lock.yaml", ["ws"]]];
+  const LOCKS = [["pnpm-lock.yaml", [...BUILD, "dompurify", "ws", "domutils", "parse5", "vite", "es-toolkit", "http-cache-semantics", "semver"]], ["apps/mobile/pnpm-lock.yaml", [...BUILD, "vite", "semver"]], ["cloudflare/push-relay/pnpm-lock.yaml", ["ws", "semver"]]];
   // The npm lockfiles carry none of these (cloud-portal, remote-relay) or are NOT-APPLICABLE (dbus-next, above); SITES.md has their rows.
   const NPM_LOCKS = ["cloud-portal/package-lock.json", "cloudflare/remote-relay/package-lock.json", "scripts/dbus-next/package-lock.json"];
   it("every lockfile in the repository has a row here", () => {
     const found = globSync("**/{pnpm-lock.yaml,package-lock.json,yarn.lock,npm-shrinkwrap.json}", { cwd: ROOT, exclude: (p) => /(^|[\\/])(node_modules|\.git)$/.test(p) });
     expect(found.map((f) => f.replaceAll("\\", "/")).sort()).toEqual([...LOCKS.map(([file]) => file), ...NPM_LOCKS].sort());
   });
-  it.each(LOCKS.flatMap(([file, has]) => Object.keys(ADVISORIES).map((dep) => [file, dep, has.includes(dep)])))("%s carries no advisory %s", (file, dep, present) => {
+  // The relay is deployed from the Cloud side, which owns the move of its vite 8 (test tool only) and the bundler under it.
+  const CLOUD_OWNED = { "cloudflare/push-relay/pnpm-lock.yaml": ["vite"] };
+  it.each(LOCKS.flatMap(([file, has]) => Object.keys(ADVISORIES).filter((dep) => !CLOUD_OWNED[file]?.includes(dep)).map((dep) => [file, dep, has.includes(dep)])))("%s carries no advisory %s", (file, dep, present) => {
     const lock = readFileSync(path.join(ROOT, file), "utf8");
     const versions = [...lock.matchAll(new RegExp(`^  '?${dep}@(\\d+\\.\\d+\\.\\d+)'?:$`, "gm"))].map((m) => m[1]);
     if (present) expect(versions.length, `${dep} not in ${file}`).toBeGreaterThan(0);
@@ -104,6 +116,26 @@ describe("build-time advisory pins (q1026-deps)", () => {
   it("electron/vendor/ws.cjs bundles a ws outside the advisory range", () => {
     const version = readFileSync(path.join(ROOT, "electron", "vendor", "ws.cjs"), "utf8").match(/^\/\* ws (\d+\.\d+\.\d+) \(MIT/)?.[1];
     expect([version, affected("ws", version ?? "0.0.0")]).toEqual([expect.stringMatching(/^\d/), []]);
+  });
+
+  // The packaged updater is a bundle too (scripts/bundle-updater.mjs); esbuild names each bundled package's folder.
+  it("electron/vendor/electron-updater.cjs bundles a semver outside the advisory range", () => {
+    const bundle = readFileSync(path.join(ROOT, "electron", "vendor", "electron-updater.cjs"), "utf8");
+    const versions = [...new Set([...bundle.matchAll(/\.pnpm\/semver@(\d+\.\d+\.\d+)\//g)].map((m) => m[1]))];
+    expect(versions.length).toBeGreaterThan(0);
+    expect(versions.filter((v) => affected("semver", v).length > 0)).toEqual([]);
+  });
+
+  // The docs search renders its results through rehype-raw > hast-util-raw, which drives parse5's tokenizer directly: the
+  // pair must match, or the text after a raw tag is lost.
+  it.each([
+    ["text after a raw entity", [{ type: "raw", value: "<b>x</b> &amp; y" }, { type: "text", value: "T" }], "x & yT"],
+    ["text after a raw end tag", [{ type: "raw", value: "<b>" }, { type: "text", value: "bold" }, { type: "raw", value: "</b> tail" }], "bold tail"],
+  ])("hast-util-raw keeps %s", async (_name, children, text) => {
+    const from = path.join(PNPM, readdirSync(PNPM).find((dir) => dir.startsWith("rehype-raw@")), "node_modules", "hast-util-raw", "index.js");
+    const { raw } = await import(pathToFileURL(from).href);
+    const words = (node) => node.value ?? node.children.map(words).join("");
+    expect(words(raw({ type: "root", children }))).toBe(text);
   });
 
   // GHSA-37g9-w4hg-h9qr: a peer that floods pings and never reads the pongs grows the auto-pong queue without bound
