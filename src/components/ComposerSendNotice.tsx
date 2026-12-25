@@ -35,7 +35,9 @@ export type ComposerSendNoticeState =
   /** U36: whether an earlier send arrived could not be checked, so this press waits for the next one. */
   | { kind: "check-failed" }
   /** CLOUD-FUIGO-FIRST: the server answered 409 fuigo_pending (Fuigo is still getting ready on this Cloud home); the words stay. */
-  | { kind: "fuigo-pending" };
+  | { kind: "fuigo-pending" }
+  /** The server's disk is full, so nothing was sent; the words stay. */
+  | { kind: "disk-full" };
 
 export function composerSendNoticeText(notice: ComposerSendNoticeState): string {
   if (notice.kind === "flux-key-saved") return FIRST_RUN_COPY.pastedKey.saved;
@@ -45,6 +47,7 @@ export function composerSendNoticeText(notice: ComposerSendNoticeState): string 
   if (notice.kind === "earlier-arrived") return t("send.earlierArrived");
   if (notice.kind === "check-failed") return t("send.checkFailed");
   if (notice.kind === "fuigo-pending") return FUIGO_PENDING_SEND_LINE;
+  if (notice.kind === "disk-full") return t("ux.l2b.disk.refusing");
   const { size, limit } = messageSizeLabels(notice.sizeBytes);
   return notice.kind === "too-large"
     ? t("composer.tooLarge", { size, limit })

@@ -33,7 +33,7 @@ async function call(options: Call & { path: string; method: "GET" | "POST" | "DE
       redirect: "error",
     });
   } catch {
-    throw new PublishError("host-down", "I could not reach Netlify. Nothing was changed. Check the internet connection and try again in a minute.");
+    throw new PublishError("host-down", "I could not reach Netlify. Nothing was changed. Check the internet connection and try again in a minute.", true);
   }
   if (response.ok) return response;
   void response.body?.cancel().catch(() => {});
@@ -43,7 +43,7 @@ async function call(options: Call & { path: string; method: "GET" | "POST" | "DE
   if (status === 404 && options.allow404) return null;
   if (status === 404) throw new PublishError("not-found", "Netlify has no site with that id. It may already be removed.");
   if (status === 422) throw new PublishError("name-taken", "That site address is already taken on Netlify. Pick a different site name.");
-  if (status >= 500) throw new PublishError("host-down", "Netlify had a problem on its side. Nothing was changed. Please try again in a minute.");
+  if (status >= 500) throw new PublishError("host-down", "Netlify had a problem on its side. Nothing was changed. Please try again in a minute.", true);
   throw new PublishError("host-down", "Netlify refused the request. Nothing was changed.");
 }
 
@@ -65,12 +65,14 @@ export async function createSite(options: Call & { name: string }): Promise<{ si
   return { siteId, url };
 }
 
-export async function getSite(options: Call & { siteId: string }): Promise<{ siteId: string; url: string }> {
+/** `publishedDeployId` is the version its address serves now, when Netlify names one. */
+export async function getSite(options: Call & { siteId: string }): Promise<{ siteId: string; url: string; publishedDeployId?: string }> {
   const id = checkId(options.siteId);
   const body = await read((await call({ ...options, path: `/sites/${encodeURIComponent(id)}`, method: "GET" }))!);
   const url = secureUrl(body);
   if (!url) throw new PublishError("host-down", "Netlify answered, but not in a way I understand.");
-  return { siteId: id, url };
+  const publishedDeployId = text((body.published_deploy as { id?: unknown } | null | undefined)?.id);
+  return { siteId: id, url, ...(publishedDeployId ? { publishedDeployId } : {}) };
 }
 
 /** Find the owner's site by its Netlify address (such as my-shop.netlify.app) and report the id Netlify
@@ -95,7 +97,7 @@ export async function deployZip(options: Call & { siteId: string; zip: Buffer })
   const id = checkId(options.siteId);
   const response = (await call({ ...options, path: `/sites/${encodeURIComponent(id)}/deploys`, method: "POST", type: "application/zip", body: options.zip, timeoutMs: UPLOAD_TIMEOUT_MS }))!;
   const body = await read(response), deployId = text(body.id) ?? text(body.deploy_id), url = secureUrl(body);
-  if (!deployId || !url) throw new PublishError("host-down", "Netlify answered, but not in a way I understand. Check the site before trying again.");
+  if (!deployId || !url) throw new PublishError("host-down", "Netlify answered, but not in a way I understand. Check the site before trying again.", true);
   return { siteId: id, deployId, url };
 }
 

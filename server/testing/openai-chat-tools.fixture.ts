@@ -38,7 +38,7 @@ import { decorateMemoryInstance } from "../harness/memory-adapter.ts";
 import { droppedPinAddresses } from "../memory/bundle.ts";
 import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, type MemoryBundle } from "../../shared/memory.ts";
 import {
-  NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
+  ARGUMENTS_CUT, NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
   TOOL_INTERRUPTED,
 } from "../drivers/openai-chat-tools.ts";
 
@@ -955,8 +955,9 @@ function toolRoundLoop(name: DriverName) {
     expect(bodies).toHaveLength(3);
     for (const body of bodies.slice(1)) {
       const results = toolMessages(body).map(message => JSON.parse(message.content));
-      expect(results).toEqual(args.map(() => ({
-        ok: false, result: "The tool arguments were not a JSON object, so nothing ran. Send the arguments as one JSON object.",
+      // the last one stops inside its object: it was cut off, which is not a syntax mistake
+      expect(results).toEqual(args.map((_, index) => ({
+        ok: false, result: index === args.length - 1 ? ARGUMENTS_CUT : "The tool arguments were not a JSON object, so nothing ran. Send the arguments as one JSON object.",
       })));
       const replay = body.messages.find((message: any) => message.role === "assistant" && message.tool_calls);
       expect(replay.tool_calls.map((call: any) => call.function.arguments)).toEqual(args.map(() => "{}"));
@@ -1440,7 +1441,7 @@ function toolRoundLoop(name: DriverName) {
     expect(replay.tool_calls[1].function.arguments).toBe("{}");
     const refused = toolMessages(bodies[1]!).find(message => message.tool_call_id === "rp_2")!;
     const failure = JSON.parse(refused.content);
-    expect(failure).toMatchObject({ ok: false, result: expect.stringContaining("Send the arguments as one JSON object.") });
+    expect(failure).toEqual({ ok: false, result: ARGUMENTS_CUT }); // they stop in the middle
     expect(failure.result).not.toContain("note");
     expect(failure.result).not.toContain(PASSWORD_CORE);
     expect(ran(log)).toHaveLength(1);

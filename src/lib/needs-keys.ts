@@ -12,6 +12,7 @@
 //   Snooze   "Remind me at 17:00"; from 16:00 on, "Remind me tomorrow at 9:00".
 //   Scale    past 20 rows the list groups by bot, groups in order of their
 //            oldest card.
+import { formatClock } from "@/lib/clock-format";
 
 export const NEEDS_GROUP_AFTER = 20;
 
@@ -62,7 +63,7 @@ export interface SnoozeTarget {
   until: number;
   /** "tomorrow" from 16:00 local time on */
   tomorrow: boolean;
-  /** "17:00" or "9:00", the clock time the button names */
+  /** the clock time the button names, in the owner's own format */
   time: string;
 }
 
@@ -71,16 +72,16 @@ export function snoozeTarget(now: number): SnoozeTarget {
   const at = new Date(now);
   if (at.getHours() < 16) {
     const until = new Date(at.getFullYear(), at.getMonth(), at.getDate(), 17, 0, 0, 0).getTime();
-    return { until, tomorrow: false, time: "17:00" };
+    return { until, tomorrow: false, time: formatClock(until) };
   }
   const until = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1, 9, 0, 0, 0).getTime();
-  return { until, tomorrow: true, time: "9:00" };
+  return { until, tomorrow: true, time: formatClock(until) };
 }
 
-/** "07:12" today; "Nov 2, 07:12" before today. 24-hour, as the mockup reads. */
+/** "07:12" or "7:12 AM" today, as the owner's system writes it; "Nov 2, 07:12" before today. */
 export function waitingSinceTime(at: number, now: number): string {
   const when = new Date(at), today = new Date(now);
-  const clock = `${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
+  const clock = formatClock(when);
   const sameDay = when.getFullYear() === today.getFullYear() && when.getMonth() === today.getMonth() && when.getDate() === today.getDate();
   if (sameDay) return clock;
   return `${when.toLocaleDateString(undefined, { month: "short", day: "numeric" })}, ${clock}`;

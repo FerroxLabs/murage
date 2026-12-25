@@ -205,6 +205,7 @@ test.describe("Today Tell box, 764x800, touch (761-767px band)", () => {
 
 test.describe("Today Tell box, 1280x800, fine pointer", () => {
   test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false });
+  // Base re-measured in 1.0.27 (one look): the Tell box is one line, 52 px, its 36 px buttons beside the text and centred on it.
   test("boxes are unchanged from base", async ({ page }) => {
     await openToday(page);
     await useShippedFont(page);

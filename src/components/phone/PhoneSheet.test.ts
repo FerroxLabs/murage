@@ -78,7 +78,9 @@ describe("Needs you row on a phone", () => {
   });
 
   it("Today's tags and the Needs you chips stay on one line and scroll sideways on a phone", () => {
-    expect(read("../today/StatusLine.tsx")).toContain("max-md:flex-nowrap max-md:overflow-x-auto");
+    // since 1.0.27 the tags are the kit's chips: the same strip, its rule in the kit's stylesheet
+    expect(read("../today/StatusLine.tsx")).toContain('className="lk-chips no-scrollbar-phone"');
+    expect(read("../ui/page-area.css")).toMatch(/\.lk-chips \{[^}]*flex-wrap: nowrap; overflow-x: auto/);
     expect(read("../Inbox.tsx")).toMatch(/data-needs-chips className="[^"]*max-md:flex-nowrap max-md:overflow-x-auto/);
   });
 });

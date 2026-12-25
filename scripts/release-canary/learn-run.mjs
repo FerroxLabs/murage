@@ -23,7 +23,7 @@ import { immediateRun, judgeImmediate, judgeLearn, learnRun, loadScenario } from
 import { dateControls, runYesterday, yesterdayMidnight } from "./learn-yesterday.mjs";
 import { prerequisites } from "../smoothness/real-engine.mjs";
 import { isMainModule } from "../smoothness/smooth-config.mjs";
-import { packagedLayout, readAppMetadata, readElectronVersion, serverLaunch, stopOwnedServer } from "../smoothness/packaged.mjs";
+import { packagedLayout, packagedSourceSha, readAppMetadata, readElectronVersion, serverLaunch, stopOwnedServer } from "../smoothness/packaged.mjs";
 
 const PIP_KINDS = ["self-trait", "relation", "commitment", "concern", "episode"]; // pip-kinds.ts PIP_ALL_KINDS the list returns
 const TURN_LAYERS = ["learned", "working-context", "where-i-belong", "project-status", "now"];
@@ -127,7 +127,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   if (yesterday && midnight === null) missing.push("start between 09:00 and 09:25 UTC");
   if (missing.length) { console.log(`${label} NOT RUN (${engine}: ${missing.join("; ")})`); process.exit(1); }
   const app = packagedLayout(process.env.LEARN_APP_DIR), meta = readAppMetadata(app.resources);
-  if (meta.murageSourceSha !== sha) { console.log(`${label} FAIL packaged murageSourceSha does not match TREE_SHA`); process.exit(1); }
+  if (packagedSourceSha(app.resources) !== sha) { console.log(`${label} FAIL packaged source commit does not match TREE_SHA`); process.exit(1); }
   const runs = [], immediate = [], secret = randomBytes(24).toString("hex");
   let server = null, port = 0, data = null;
   const dataDirs = [];

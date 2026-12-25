@@ -11,8 +11,8 @@ import { database } from "../database.ts";
 import type { MemoryBundle, MemoryEvidenceHandle } from "../../shared/memory.ts";
 import { MEMORY_HANDLE_LIMIT, MEMORY_PINNED_MORE, MEMORY_PINNED_READ, MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, memoryHandle, memoryHandlePosition, memoryRequestPrefix } from "../../shared/memory.ts";
 import { ownerDirectChat } from "./disclosures.ts";
-import { accessIncludesRoom, assertMemoryAccess, inMemoryAccessPass, memoryAccessIsOwnerAudience, revalidateMemoryAccess, memoryAccessHasScope, ownerReaderScopeSets, type MemoryAccess, type MemoryRoster } from "./policy.ts";
-import { readableMemoryRecord, withReaderRule, type CheckpointLines, type MemoryReadOptions } from "./readable.ts";
+import { accessIncludesRoom, assertMemoryAccess, inMemoryAccessPass, memoryAccessIsOwnerAudience, memoryAccessOwnThreadOnly, revalidateMemoryAccess, memoryAccessHasScope, ownerReaderScopeSets, type MemoryAccess, type MemoryRoster } from "./policy.ts";
+import { readableMemoryRecord, recordRestsOnThreadAlone, withReaderRule, type CheckpointLines, type MemoryReadOptions } from "./readable.ts";
 import { OWNER_TURN_READER, type LineageReader } from "./lineage-types.ts";
 import { noteRecallDegraded, recallHydrationLimitMs, searchMemory, type MemorySearchBridge } from "./search.ts";
 import { noteTurnRecallHealth } from "./model-adoption.ts";
@@ -347,8 +347,17 @@ export async function buildMemoryBundle(query: string, access: MemoryAccess, bri
   // turn: the owner is told, and the room goes on without it. Left-out pins
   // take no handle.
   const withheldPins: Array<{id: string; version: number}> = [];
+  const ownThreadOnly = memoryAccessOwnThreadOnly(access);
   const deliverable = pinRows.filter(row => {
     const id = String(row.id), version = Number(row.version);
+    // A sender not proven to be the owner reads only what rests on this thread (readable.ts GUESTRECALL). Any other pin is not theirs to
+    // read, which is no fault of the pin: the turn goes on without it, and nothing is said, as for every other memory left out here.
+    // Asked from the turn's allowance; a check it cannot pay for is not finished, as for the check below.
+    if (ownThreadOnly) {
+      let own: boolean;
+      try { own = recordRestsOnThreadAlone(allowance,id,version,access.threadId); } catch { throw new MemoryPinProjectionPending(); }
+      if (!own) return false;
+    }
     if (!pinRestsOnWithheldReply(allowance,id,version,options.withheldMessage,ownerReader)) return true;
     // B2 (spec r3 2.3): withheld because the owner forgot it (its own tombstone): left out with no notice. Probed only on this path.
     if (!pinForgotten(db,id,version)) withheldPins.push({id,version});
