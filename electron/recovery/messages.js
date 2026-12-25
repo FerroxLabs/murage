@@ -142,6 +142,8 @@
     ["Murage could not finish clearing deleted conversations from search before going back to the earlier version. Your conversations are kept. Try going back to the earlier version again.", ["SEARCH_INDEX_NOT_SETTLED"]],
     // main.mjs's Prepare-to-reinstall refusal shows the same sentence for this code (PREPARE_WAITING).
     ["This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", ["MEMORY_STEP_BACK_TO_1024_FIRST"]],
+    // main.mjs's Prepare-to-reinstall refusal shows the same sentence for this code (PREPARE_WAITING).
+    ["A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it.", ["MEMORY_FORGET_UNFINISHED"]],
     ["Murage could not finish writing your conversations database before going back to the earlier version. Your conversations are kept. Close anything else using Murage's data, then try going back to the earlier version again.", ["WAL_CHECKPOINT_INCOMPLETE"]],
     [CANCELLED, ["RECOVERY_CAPTURE_CANCELLED", "SNAPSHOT_CANCELLED"]],
     [EXPIRED, ["RECOVERY_SELECTION_EXPIRED"]],

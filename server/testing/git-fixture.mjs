@@ -1,7 +1,7 @@
 // Disposable Git metadata for repository-inventory tests, including archive runs.
 // Source files are copied; no command reads or writes the runner's Git directory.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,7 +10,9 @@ import { safeWipeSync } from './safe-wipe.mjs';
 const sourceRoot = fileURLToPath(new URL('../../', import.meta.url));
 const generated = new Set(['.git', '.v101-ref', '.v102-ref', '.vrel-ref', '.v120-ref', '.v125-ref', 'node_modules', 'dist', 'dist-server', 'dist-native', 'dist-companion', '.test-tmp', 'test-results', 'playwright-report', '.vite', '.cache']);
 
-export function gitFixture(files, { sourceRoot: source = sourceRoot } = {}) {
+// contents: false records every file's name and mode but stores no copy of its text in Git. For an audit that asks Git only for the
+// list of files and reads them from disk; `git show` and `git diff` have nothing to compare with there.
+export function gitFixture(files, { sourceRoot: source = sourceRoot, contents = true } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'murage-git-fixture-'));
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
@@ -18,9 +20,11 @@ export function gitFixture(files, { sourceRoot: source = sourceRoot } = {}) {
   writeFileSync(config, '');
   Object.assign(env, { GIT_CONFIG_GLOBAL: config, GIT_CONFIG_SYSTEM: config });
   const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const made = new Set();
   const copy = path => {
     if (!path || path.startsWith('/') || path.split(/[\\/]/).includes('..') || /^[A-Za-z]:/.test(path)) throw new Error('Invalid fixture inventory path');
-    mkdirSync(dirname(join(root, path)), { recursive: true });
+    const folder = dirname(join(root, path));
+    if (!made.has(folder)) { mkdirSync(folder, { recursive: true }); made.add(folder); }
     const stat = lstatSync(join(source, path));
     if (stat.isSymbolicLink()) symlinkSync(readlinkSync(join(source, path)), join(root, path));
     else if (stat.isDirectory()) mkdirSync(join(root, path), { recursive: true });
@@ -52,7 +56,14 @@ export function gitFixture(files, { sourceRoot: source = sourceRoot } = {}) {
     const privateConfig = join(root, '.git', 'fixture-config');
     renameSync(config, privateConfig);
     Object.assign(env, { GIT_CONFIG_GLOBAL: privateConfig, GIT_CONFIG_SYSTEM: privateConfig });
-    git('add', '--force', '--all', '--', '.');
+    // One pack instead of a loose object per file (about 23,000 in this repository): on a busy Windows disk those files took minutes to
+    // write and to remove. Git packs a file at once only when it is over the threshold and needs no line-ending change; every text file
+    // here is checked out with LF already (.gitattributes), so the tree is the same. Both settings end with this one command.
+    const attributes = join(root, '.git', 'info', 'attributes');
+    writeFileSync(attributes, '* -text\n');
+    if (contents) git('-c', 'core.bigFileThreshold=1', '-c', 'core.compression=0', 'add', '--force', '--all', '--', '.');
+    else git('add', '--intent-to-add', '--force', '--all', '--', '.');
+    rmSync(attributes);
     // Keep the bootstrap path readable for existing callers. Git itself uses
     // the private metadata path; this compatibility file never enters audits.
     appendFileSync(join(root, '.git', 'info', 'exclude'), '\n/.fixture-gitconfig\n');

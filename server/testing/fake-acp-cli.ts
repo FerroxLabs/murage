@@ -2768,7 +2768,7 @@ function handle(msg: any) {
           // fixtures put in `error.data`, written to stderr instead.
           : mode === "exit-hostile-stderr"
             ? `\u001b[31mtool_error: fixture failure\u001b[0m\n\u202ereached https://billing.invalid/?key=fake-secret-canary\u0007\nvia proxyuser:fakepass@10.1.2.3:8443/v1 and gave up\n`
-            : mode === "exit-noisy-stderr" ? noisy : "fake-acp: simulated prompt exit\n";
+            : mode === "exit-noisy-stderr" ? noisy : process.env.FAKE_ACP_EXIT_STDERR ?? "fake-acp: simulated prompt exit\n";
         process.stderr.write(diagnostic, () => process.exit(1073807364));
         return;
       }

@@ -400,6 +400,7 @@ server/no-limits-s5-classifier.test.ts
 server/protected-folders.test.ts
 server/proxy-sigterm-receipt-1025.test.ts
 server/routine-named-method-1025-api.test.ts
+server/sentinel/default-coverage.test.ts
 server/use-my-chrome.test.ts
 server/windows-backup-readback-in-place.test.ts
 shared/mac-folder-prompt-plist.test.ts

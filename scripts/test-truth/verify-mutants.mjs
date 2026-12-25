@@ -50,7 +50,7 @@ specs.push(
 );
 specs.push(
  ['turn-failure-cleanup','server/index.ts',s=>s.replace('  internalCapabilities.revokeGeneration(threadId, generation);',''),['server/internal-capabilities.test.ts'],'consuming turn cleanup actual turn throw'],
- ['call-scoped-browser-read','server/browser-extension-service.ts',s=>s.replace(" && !ownerReadTurn(entry, scope)",""),['server/browser-read-route-inventory.test.ts'],'No limits read cleanup removes native and saved authority|No limits read grant is call scoped|No limits snapshot auto-admits'],
+ ['call-scoped-browser-read','server/browser-extension-service.ts',s=>s.replace(" && !ownerReadTurn(entry, scope)",""),['server/browser-read-route-inventory-consent.test.ts'],'No limits read cleanup removes native and saved authority|No limits read grant is call scoped|No limits snapshot auto-admits'],
  ...['rm ','diskpart','Directory.Delete','dropDatabase'].map((word,index)=>[
   'raw-delete-entry-'+index,'shared/no-limits-raw-wipe.ts',s=>s.replace(" '"+word+"',",' '),['server/no-limits-raw-boundaries-r9.test.ts'],'R9 bounded primitive',
  ]),
@@ -194,7 +194,7 @@ const intendedAssertions={
   "assertion": "expect(outcomes).toEqual([{kind:'run'}])"
  },
  "call-scoped-browser-read": {
-  "file": "server/browser-read-route-inventory.test.ts",
+  "file": "server/browser-read-route-inventory-consent.test.ts",
   "assertion": "expect(f.approvedSets.at(-1)).toEqual([])"
  },
  "node-gate-runner": {

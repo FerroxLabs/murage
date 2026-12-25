@@ -1231,18 +1231,11 @@ export function acpEngineErrorText(data: unknown, options: EngineTextOptions = {
         : record?.error && typeof record.error === "object" ? record.error.message : undefined;
   if (typeof raw !== "string") return undefined;
   const keep = options.keep ?? "head";
-  let text = redactSecretsInText(stripVTControlCharacters(raw).replace(INVISIBLE_CONTROLS, " "));
-  const json = options.json === "keep" ? -1 : text.search(JSON_START);
-  if (json >= 0) text = text.slice(0, json);
-  text = text.replace(MASK, "«redacted-$1-chars»");
-  for (const [locator, replacement] of LOCATORS) text = text.replace(locator, replacement);
-  // The trailing-punctuation trim is found from the run's own start (the
-  // lookbehind), as `informativeEnd` finds its run: anchored at `$` alone,
-  // `[…]+$` was tried from every character of a run that did not reach the
-  // end and walked to the end of the run each time — 1.9 s of CPU for 64 KiB
-  // of `:` before one word (round 12, measured), on the error-data path
-  // whose input is the engine frame.
-  text = text.replace(MASK_TOKEN, "«redacted $1 chars»").replace(/\s+/g, " ").replace(/(?<![\s:;,\-–—])[\s:;,\-–—]+$/, "").trim();
+  return fitEngineText(maskedEngineText(raw, options.json), keep);
+}
+
+/** A masked line inside the card's length, kept from the asked end. */
+function fitEngineText(text: string, keep: "head" | "tail"): string | undefined {
   if (!carriesInformation(text)) return undefined;
   if (text.length <= ERROR_MESSAGE_MAX) return text;
   // One character of the budget belongs to the ellipsis. Prefer a word
@@ -1265,6 +1258,22 @@ export function acpEngineErrorText(data: unknown, options: EngineTextOptions = {
   if (carriesInformation(line)) return line;
   const body = text.slice(informativeStart(text));
   return body.length <= limit ? `…${body}` : `…${cutHead(body, limit - 1).replace(/[\s.,;:!?\-–—]+$/, "")}…`;
+}
+
+/** An engine's raw text as one masked line, before any display cut. */
+function maskedEngineText(raw: string, json: EngineTextOptions["json"]): string {
+  let text = redactSecretsInText(stripVTControlCharacters(raw).replace(INVISIBLE_CONTROLS, " "));
+  const cut = json === "keep" ? -1 : text.search(JSON_START);
+  if (cut >= 0) text = text.slice(0, cut);
+  text = text.replace(MASK, "«redacted-$1-chars»");
+  for (const [locator, replacement] of LOCATORS) text = text.replace(locator, replacement);
+  // The trailing-punctuation trim is found from the run's own start (the
+  // lookbehind), as `informativeEnd` finds its run: anchored at `$` alone,
+  // `[…]+$` was tried from every character of a run that did not reach the
+  // end and walked to the end of the run each time — 1.9 s of CPU for 64 KiB
+  // of `:` before one word (round 12, measured), on the error-data path
+  // whose input is the engine frame.
+  return text.replace(MASK_TOKEN, "«redacted $1 chars»").replace(/\s+/g, " ").replace(/(?<![\s:;,\-–—])[\s:;,\-–—]+$/, "").trim();
 }
 
 /** The last `limit` characters of `text`, from a word boundary inside the
@@ -1365,6 +1374,16 @@ export function acpEngineStderrCapture(stderr: string, truncated: boolean): stri
     + (truncated ? "\n[Stderr capture truncated; later output omitted]" : "");
 }
 
+/** The whole words two masked texts both end with, never starting inside a mask. */
+function sharedEnding(whole: string, recent: string): string {
+  let shared = 0;
+  while (shared < whole.length && shared < recent.length && whole[whole.length - 1 - shared] === recent[recent.length - 1 - shared]) shared++;
+  const ending = whole.slice(whole.length - shared);
+  const starts = (text: string) => shared === text.length || text[text.length - 1 - shared] === " ";
+  const words = starts(whole) && starts(recent) ? ending : ending.replace(/^\S*/, "");
+  return words.replace(/^[^«]*»\S*/, "").trim();
+}
+
 /** The one stderr capture size: ACP's 256 KiB diagnostic prefix. */
 export const ENGINE_STDERR_CAPTURE_CHARS = 256 * 1024;
 
@@ -1379,6 +1398,8 @@ export class EngineStderrCapture {
   text = "";
   truncated = false;
   private readonly limit: number;
+  /** Where the text that may explain an exit begins. */
+  private start = 0;
   constructor(limit = ENGINE_STDERR_CAPTURE_CHARS) {
     this.limit = limit;
   }
@@ -1392,14 +1413,26 @@ export class EngineStderrCapture {
   reset(): void {
     this.text = "";
     this.truncated = false;
+    this.start = 0;
+  }
+  /** Text so far no longer explains an exit (an output line, a new turn). It stays captured: a label in it can be what
+   * masks a later value. */
+  mark(): void {
+    this.start = this.text.length;
   }
   /** The whole capture redacted, then its last `max` characters. Empty when stderr said nothing. */
   redactedEnd(max: number): string {
     return engineStderrRedacted(this.text, this.truncated).trim().slice(-max).trim();
   }
-  /** The quoted reason for an engine's exit line, or undefined when stderr said nothing. */
+  /** The quoted reason for an engine's exit line, or undefined when stderr said nothing since the mark. Only words the
+   * masked WHOLE capture also ends with are quoted. A capture cut at its cap quotes none: what the cut removed may be
+   * what a rule needs to mask the text before it. */
   lastWords(): string | undefined {
-    return engineStderrLastWords(this.text, this.truncated);
+    if (this.truncated) return acpEngineExitStderrText(acpEngineStderrCapture("", true));
+    const whole = maskedEngineText(acpEngineStderrCapture(this.text, false), "keep");
+    if (this.start === 0) return fitEngineText(whole, "tail");
+    const recent = maskedEngineText(acpEngineStderrCapture(this.text.slice(this.start), false), "keep");
+    return fitEngineText(sharedEnding(whole, recent), "tail");
   }
 }
 
@@ -1459,11 +1492,6 @@ export function engineStderrTailRedacted(captured: string, startsMidFile: boolea
     }
   }
   return engineStderrRedacted(text, false);
-}
-
-/** The exit-line reason quoted from a finished prefix capture (see `EngineStderrCapture`). */
-export function engineStderrLastWords(captured: string, truncated: boolean): string | undefined {
-  return acpEngineExitStderrText(acpEngineStderrCapture(captured, truncated));
 }
 
 /** The engine lines that explain nothing (the error card's own "generic" set, src/components/RuntimeErrorCard.tsx). */
@@ -2849,6 +2877,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         keptRelay?: CliMountRelay;
         hookCanon?: CanonSet;
         readonly child: ReturnType<typeof spawnCli>;
+        /** This child's stderr for its whole life, parked time included: what a crash card quotes. */
+        readonly stderr: EngineStderrCapture;
         /** The home captured from this child's launch environment, even if a later turn takes the process. */
         readonly captureHome: string | null;
         /** unique per process; keys its close observation */
@@ -3127,6 +3157,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const openProcess = (threadId: string, child: ReturnType<typeof spawnCli>, contractKey: string | null, scope: { kind: string; bot: string | null } | null, captureHome: string | null): AcpProcess => {
         const proc: AcpProcess = {
           child,
+          stderr: new EngineStderrCapture(),
           captureHome,
           key: `acp-process-${++processSeq}`,
           contractKey,
@@ -3225,6 +3256,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           },
         });
         child.stderr.on("data", (chunk: Buffer) => {
+          proc.stderr.push(chunk);
           proc.owner.hooks?.stderr(String(chunk));
           if (SOURCE === "fuigo.acp") notices.push(chunk);
         });
@@ -3646,6 +3678,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         fence.check("auth"); // G2: one gate for the refusal and for the route/model/turn-env hooks below
         if (authRefused) {
           fence.release(); // a completion listener may send again from the emits below
+          teardowns.launchedNothing(threadId, turnId);
           emit({ ...base(threadId, turnId), type: "turn.started" });
           emit({ ...base(threadId, turnId), type: "runtime.error", ...ownSignIn(support), setup: true });
           emit({ ...base(threadId, turnId), type: "turn.completed", ok: false, stopReason: "auth_required", cost: null });
@@ -4818,7 +4851,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // FUIGOTRUST2 (1): a per-turn FUIGO_HOME is removed
           // on the child's close — but a turn that never spawned (its card
           // timed out, was stopped, or its launch threw) has no child.
-          if (!child) releaseHome();
+          if (!child) { releaseHome(); teardowns.launchedNothing(threadId, turnId); }
           // Native ask retirement writes and commits asynchronously. In particular,
           // a late folder-trust reject marks the process unfit for reuse. Wait
           // for those receipts before parking it or emitting turn.completed.
@@ -6977,6 +7010,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         for (const path of pendingCatalogs) target.catalogPaths.add(path);
         pendingCatalogs.clear();
         untrackPendingCatalogs();
+        // Only what the process writes from here on may explain this turn's exit.
+        target.stderr.mark();
         target.owner.hooks = {
         line: (msg, rawChars, beforeHandoff) => handleStdoutLine(target, msg, rawChars, beforeHandoff),
         notice: emitNotice,
@@ -7061,7 +7096,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               stderrDiagnostic = "";
               return;
             }
-            const detail = acpEngineExitStderrText(captured);
+            // OpenCode quotes only its closed categories, never its stderr.
+            const detail = DRIVER_KIND === "opencodeGo" ? acpEngineExitStderrText(captured) : target.stderr.lastWords();
             const note = support.exitNote?.(captured);
             emit({
               ...base(threadId, turnId),
@@ -9550,6 +9586,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const turnId = fence.turnId;
         fence.end();
         if (turn.prewarm) { if (prewarmChildren.get(threadId)?.fence === fence) prewarmChildren.delete(threadId); prewarming.end(threadId, fence.gate); prewarmTurnIds.delete(turnId); return { turnId }; }
+        // No child was ever spawned, so its close is proven here, before the completion: the listener asks for this exact turn's close at once.
+        teardowns.launchedNothing(threadId, turnId);
         emit({ ...base(threadId, turnId), type: "turn.started" });
         emit({ ...base(threadId, turnId), type: "turn.completed", ok: true, stopReason: "cancelled", cost: null });
         return { turnId };

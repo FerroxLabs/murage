@@ -1,9 +1,10 @@
 # ci.yml Windows Vitest plan (MAIN-RULING r215): shard <TAB> file <TAB> seconds on GitHub-hosted windows-latest.
 # Duration-balanced, N=60, every Windows gate file once. Gate files added later go by hash order.
 # Files that finished in CI run 51417111221 carry their time there; the rest keep the estimate they had (CI run 51335728039, or
-# ci/mac-full-plan.tsv scaled by the ratio measured for files of their size). Four files never finished there
-# (index-4, held-back-attack-1022, browser-read-route-inventory, claude-bash-hook): they carry a floor and a shard each, so that a hang
-# in one hides no other file's result. Shard 1 is kept 15 minutes lighter: it also runs the own-config files and the standard-user backup.
+# ci/mac-full-plan.tsv scaled by the ratio measured for files of their size).
+# Split files carry apportioned estimates until the next complete hosted run measures each file.
+# Shard 1 is kept 15 minutes lighter: it also runs the own-config files and standard-user backup.
+# The 1.0.27 merge list files and older-drafts-1026 carry an estimate, not a Windows measurement yet.
 1	electron/email-durable.test.mjs	0.0
 1	electron/flux-composio-token.test.mjs	0.1
 1	scripts/install-browser-rust.test.mjs	0.1
@@ -91,10 +92,18 @@
 1	src/lib/plan-usage-refresh.test.ts	0.0
 1	src/lib/tts/budget-hold.test.ts	7.9
 1	src/lib/update-notify-bridge.test.ts	0.0
-2	server/index-4.test.ts	3220.0
-3	server/browser-read-route-inventory.test.ts	2560.0
-4	server/held-back-attack-1022.test.ts	2530.0
-5	server/drivers/claude-bash-hook.test.ts	2400.0
+2	server/browser-read-route-inventory-http.test.ts	900.0
+2	server/drivers/claude-bash-hook.test.ts	580.0
+2	server/index-4.test.ts	690.0
+3	server/browser-read-route-inventory.test.ts	350.0
+3	server/drivers/claude-bash-hook-unknown.test.ts	780.0
+3	server/held-back-attack-1022.test.ts	900.0
+4	server/browser-read-route-inventory-consent.test.ts	580.0
+4	server/held-back-attack-1022-repeat.test.ts	640.0
+4	server/index-4-connectors.test.ts	600.0
+5	server/browser-read-route-inventory-extension.test.ts	570.0
+5	server/held-back-attack-1022-repeat-later.test.ts	640.0
+5	server/index-4-delegation.test.ts	700.0
 6	server/crash-interrupted-input-privacy.test.ts	1973.9
 7	companion/test/phone-jobs-registry.test.ts	0.1
 7	electron/cloud-home-ipc.test.mjs	0.0
@@ -509,6 +518,7 @@
 11	src/lib/tts/call-audio.test.ts	0.1
 11	src/state/unsigned-outbox-1026.dom.test.ts	0.0
 12	companion/test/phone-removal-push-step.test.ts	0.1
+12	server/drivers/claude-bash-hook-recovery.test.ts	490.0
 12	electron/companion-cloudports-1026.test.mjs	0.0
 12	electron/companion-https-reconciliation.test.mjs	0.0
 12	electron/update-notifications.test.mjs	0.4
@@ -581,6 +591,7 @@
 12	server/skills-taught.route.http.test.ts	4.3
 12	server/store-patchbot-subscribers.test.ts	4.4
 12	server/testing/approval-card.test.ts	1.0
+12	server/testing/read-apart.test.ts	3.0
 12	server/testing/sc-safety-artifacts.test.ts	0.0
 12	server/wipe/class125-witness.test.ts	0.1
 12	shared/arg-vocabulary-ssh.test.ts	0.1
@@ -597,6 +608,7 @@
 12	src/lib/spend-pause-readers.dom.test.ts	0.0
 12	src/state/store.deletestream.dom.test.ts	0.1
 13	electron/engine-login-local.test.mjs	0.0
+13	server/browser-read-route-inventory-fields.test.ts	160.0
 13	scripts/check-windows-hide-entries.test.mjs	49.4
 13	scripts/int19m12-qualification.test.mjs	0.0
 13	scripts/no-limits-live/launch-api.test.mjs	15.0
@@ -664,6 +676,7 @@
 13	server/sentinel/owner-api.test.ts	0.9
 13	server/starter-profiles.test.ts	1.7
 13	server/steer-receiver.test.ts	0.2
+13	server/testing/windows-script-programs.test.ts	5.0
 13	server/tts/speech-policy.test.ts	0.2
 13	server/venue-awareness.partition.test.ts	0.8
 13	server/venue-awareness.test.ts	8.4
@@ -1479,6 +1492,7 @@
 22	src/lib/today-detail.test.ts	0.0
 22	src/locales/browser-s3-copy.test.ts	0.0
 23	companion/test/phone-ask-forward.test.ts	0.7
+23	server/index-4-surfaces.test.ts	400.0
 23	companion/test/tailscale-late.test.ts	0.0
 23	electron/main-ipc-trust.test.mjs	0.1
 23	scripts/no-limits-live/start-accounting.test.mjs	0.0
@@ -1546,6 +1560,7 @@
 23	server/room-turn-engine-api.test.ts	77.4
 23	server/room-turn-release.test.ts	0.0
 23	server/settings/archive-guard.test.ts	0.0
+23	server/stop-early-acp-1027-api.test.ts	45.0
 23	server/team-identities.test.ts	1.7
 23	server/tts/reply-route.test.ts	0.3
 23	server/usage-limit-line.test.ts	0.1
@@ -1835,6 +1850,7 @@
 26	src/lib/tts/reply-room.test.ts	0.3
 26	src/lib/webhook-message.test.ts	0.0
 27	companion/test/door-tailscale-late.test.ts	13.8
+27	server/index-4-authority.test.ts	530.0
 27	companion/test/turn-state-door.test.ts	0.0
 27	electron/mcp-signin-deadend.test.mjs	0.0
 27	scripts/ask-regress/compare.test.mjs	1.4
@@ -2552,6 +2568,7 @@
 34	src/lib/settings-address.test.ts	0.0
 34	src/no-engines-gate.test.ts	0.0
 35	companion/test/browser-inbox.test.ts	2.7
+35	server/held-back-attack-1022-retract.test.ts	350.0
 35	companion/test/devices-ask-persist-fail.test.ts	0.1
 35	companion/test/push-door.test.ts	0.4
 35	companion/test/shared-lockout.test.ts	0.6
@@ -2626,6 +2643,7 @@
 35	server/store-chat-flow.test.ts	3.2
 35	server/stored-attachment-mask-reflect-1024-api.test.ts	6.2
 35	server/testing/fake-ask-driver.test.ts	0.1
+35	server/testing/windows-screen-driver-live.test.ts	2.0
 35	server/voice-call-api.test.ts	193.9
 35	server/web-search.test.ts	0.1
 35	server/xmind-fragments-1024.test.ts	0.1
@@ -2649,6 +2667,7 @@
 36	scripts/windows-signing-driver.test.mjs	0.2
 36	server/always-ask-closed-corpus.test.ts	0.2
 60	server/approve-all-routine-cards-http.test.ts	791.6
+60	server/index-4-intake.test.ts	300.0
 36	server/attachments-http.test.ts	22.3
 36	server/auto-approve-reason-log.test.ts	0.1
 36	server/backup-zip-classification.test.ts	2.3
@@ -4615,6 +4634,7 @@
 57	src/lib/skillsLibrary.test.ts	0.0
 57	src/state/store.botadmission.test.ts	0.2
 58	companion/test/phone-door-mint-barrier.test.ts	0.1
+58	server/drivers/claude-bash-hook-scripts.test.ts	550.0
 58	electron/backup-offline-return.test.mjs	0.1
 58	electron/cloud-home-integration.test.mjs	1.5
 58	electron/cloud-step-up-label.test.mjs	0.1
@@ -4838,7 +4858,9 @@
 60	server/flux-image-edits.test.ts	1.9
 7	server/fuigo-ask-own-read-1026.test.ts	14.9
 46	server/g2-fresh-replay-session.test.ts	1.7
+46	src/state/older-drafts-1026.dom.test.ts	5.0
 60	server/g2-limit-copy.test.ts	0.0
+60	server/inbox-restore-phone-badge.http.test.ts	45.0
 60	server/io-budget-seed-1021.test.ts	0.0
 60	server/ledger-persistence.test.ts	0.5
 56	server/memforget-closelesson-old-1026-api.test.ts	44.7

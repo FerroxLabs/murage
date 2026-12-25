@@ -1566,6 +1566,7 @@ electron/setup-page.electron.test.mjs	extended
 server/static-ui-reason.test.ts	extended
 server/static-ui-setup-page.test.ts	extended
 server/static-ui-setup-page.e2e.test.ts	extended
+server/static-ui-first-open-1026.test.ts	extended
 
 server/c11-refused-resend-api.test.ts
 server/drivers/acp/opencode-pinned-catalog.test.ts
@@ -1729,6 +1730,7 @@ server/toolgaps2-1024-api.test.ts	extended
 scripts/readme-facts.test.mjs	extended
 server/memcore-backup-restore-1026-api.test.ts	extended	real server + recovery command: a backup after the 1.0.24 copy was purged, restored and booted, keeps the core notes once; a backup with no core file restored over one brings the records over once (W14)
 server/memcore-restore-forgets-1026-api.test.ts	extended	real server + recovery command, core on: a phrase forgotten through the core stays forgotten in memcore.db across Undo (W-UNDO) and across a restore of an older backup (W-FWD); an unreadable live core file refuses the restore with nothing moved (W-REFUSE); a note forgotten by id leaves the restored notebook file at the first start (W-NOTEBOOK)
+server/memcore-stepback-refused-1026-api.test.ts	extended	real server + the 1.0.24 build (needs .memv2-compat-old-1024 = rc/1024-rc14b 70966297e2): after a 1.0.24 step back refused for a forget still owed, 1.0.24 cannot open the folder and reads no forgotten note
 server/owner-display-1024.test.ts	extended
 src/state/stream-region-1024.test.ts	extended
 server/memforget2-phrase-1025-api.test.ts	extended	M2 WF1 real server: a phrase forget leaves no copy in any table, column or raw byte of the data dir; sibling stays (RED until the M2 forget lands; moves to gate when GREEN)
@@ -1957,3 +1959,4 @@ server/resendwords-1026-api.test.ts	extended	q1026-resendwords Send again (or a 
 server/resendwords-roads-1026-api.test.ts	extended	q1026-resendwords Send again after a project ended or a backup was restored while the message waited, and with the newer room queue off
 server/resendwords-delivery-1026-api.test.ts	extended	q1026-resendwords a busy bot answers the resent line later with all of it; a written line counts as delivered after a Stop or a kill
 server/resendwords-withheld-1026-api.test.ts	extended	q1026-resendwords a message waiting behind that round stays out of its prompts; a Send again stopped in setup calls no engine and reads as an ordinary stopped line (active, paused, never-memory)
+server/room-wait-upgrade.test.ts	extended	Completed queued room turns survive an upgrade before later prompts use their history

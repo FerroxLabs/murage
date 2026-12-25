@@ -75,7 +75,8 @@ The built-in `openai-compat` driver (and the Grok API driver) talks to any
 OpenAI-compatible endpoint, hosted or local, and since 1.0.9 it runs tools on
 every model, local ones included. A bot on it gets the same Murage tools a Fuigo
 bot gets: memory and recall, asking other bots, your phone, connected apps and
-your own MCP servers, each call through your normal approvals. It has no shell
+your own MCP servers, each call through your normal approvals. Murage's built-in browser
+is available in chats and rooms where you're the only person, when it's on for both Murage and the bot. It has no shell
 or file tools of its own; for those on a local model, pick an agent engine such
 as Fuigo, pi or OpenCode under Local models above.
 

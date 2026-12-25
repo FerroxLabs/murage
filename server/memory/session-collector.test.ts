@@ -367,7 +367,8 @@ it('H-CRASH / H-R3-RED1: a kill at every write boundary of ending checks and cle
   const ends: Record<number, string> = {};
   for (let kill = 1; kill <= writes; kill++) {
     const run = crashRun(kill);
-    if (kill < writes) expect(run.signal, `kill ${kill}: ${run.stdout}`).toBe('SIGKILL');
+    // killed, not ended by an error on the way: Windows reports a kill as exit code 1 with no signal, so there the run must also have said nothing of an error
+    if (kill < writes) expect(run.signal ?? (process.platform === 'win32' && run.status === 1 && !/Error/.test(run.stderr) ? 'SIGKILL' : run.status), `kill ${kill}: ${run.stdout}${run.stderr}`).toBe('SIGKILL');
     ends[kill] = restartState();
   }
   const differ = Object.entries(ends).filter(([, end]) => end !== expected).map(([kill]) => Number(kill));

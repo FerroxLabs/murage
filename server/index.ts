@@ -349,7 +349,7 @@ import { rememberedMomentsAwaitingReply, rememberedMomentsForJob, threadAwaitsRe
 import { forgetBotLearningData, sweepLearningRetention } from "./memory/evolution-forgetting.ts";
 import { consolidateCompletedMemorySource, consolidateMemorySource, judgeOwnerMessagesAtTurnEnd, pendingMemoryConsolidationJobs, promoteDueSkippedSlices } from "./memory/consolidate.ts";
 import { captureBotReveals, pendingBotRevealJobs } from "./memory/reveal-capture.ts";
-import { liveProjectRoom, memoryOwnerRoute, memoryExtractorInstanceId } from "./memory/settings.ts";
+import { finishNotebookForgetsAtStart, liveProjectRoom, memoryOwnerRoute, memoryExtractorInstanceId } from "./memory/settings.ts";
 import { dropNotebookForgetOwed } from "./memory/notebook-forget-owed.ts";
 import { memcoreOn } from "./memcore/door.ts";
 import { keepMemoryDrop, MEMORY_DROP_FOLDER_LINE, MEMORY_DROP_KEPT_LINE, memoryDropFileName, memoryDropItems, memoryDropMainLine, memoryDropNothingLine, memoryDropPrompt, memoryDropSourceLine, memoryDropText, readDroppedPath } from "./project-memory-drop.ts";
@@ -476,7 +476,7 @@ import { interruptOpenTurn, recordMemorySettlement } from "./memory/settlement.t
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { parseRuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
 import { appendFileSync } from "./counted-fs.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, opendirSync, rmSync, unlinkSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, opendirSync, rmSync, unlinkSync, lstatSync, realpathSync, promises as fsPromises } from "node:fs";
 import { availableParallelism, homedir, hostname as osHostname, tmpdir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { familyOffered, offeredAnswer, phoneFamily, phonesOffered, shareAskOffered } from "./phones/offered.ts";
@@ -827,7 +827,7 @@ import { browserOwnerSessionRequest } from './browser-owner-session.ts';
 import { BrowserLifecycleGate } from './browser-lifecycle-gate.ts';
 import { registerBrowserBinding, reusableBinding } from './browser-binding-registration.ts';
 import { browserRefusal, isBrowserRefusal, type BrowserProtection } from "./browser-lock.ts";
-import { BrowserEngineError } from "./browser-engine-error.ts";
+import { browserStartFailed } from "./browser-engine-error.ts";
 import { isBrowserArgumentsRefusal } from "./browser-engine-policy.ts";
 import { enableLinuxBrowserSandbox, isLinuxSandboxEnableProblem, LINUX_SANDBOX_ENABLE_CODE } from "./browser-sandbox.ts";
 import { unifiedBrowserSystemPrompt, warmBrowserEngineCheck, settledBrowserEngineStatus, TURN_BROWSER_WAIT_MS, browserEngineEncryptionKey, browserSessionId, userChromeSessionId, agentBrowserIntegration, verifyAgentBrowserBinary, type AgentBrowserSpec } from "./browser-engine.ts";
@@ -1125,7 +1125,7 @@ import {
   requeueRoomRequest,
   requeueSpendHeldRoomRequest,
   roomRequest,
-  roomRequestByKey,
+  roomRequestByKey, roomRequestRunningAt,
   handoffRequest,
   queuedRoomRequests,
   wakeRetainedRoomRequests,
@@ -1140,6 +1140,7 @@ import { APP_CLOSED_STOP_REASON, FORGET_HELD_NOTE, ownerWordsOwed, parentlessAsk
 import { handoffPhaseOf } from "./delegations.ts";
 import { OWED_SETTLE_BATCH, clearRoomRequestOwed, dismissOwedSharedResult, settleDismissalReceipts, settleOwedFanouts, settleOwedSharedResults, wakeOwedSharedResults } from "./room-request-owed.ts";
 import { type ContinuationResultLine, type ReviewedFile, REVIEW_FILE_CHARS, REVIEW_FILES_CHARS, cardAskText, projectCardPrompt, projectReviewPrompt, reviewAnswerLines, continuationResultsPrompt, goalWakePrompt, queuedRoomTurnPrompt, redirectPrompt, roomCardName, roomToolsLine, routineRoomTurnPrompt } from "./project-prompt.ts";
+import { lineStanding, type LineFacts } from "./press-origin.ts";
 import { automationAncestry, configureAutomationAncestryFile, hopAutomationAncestry, phoneAncestry, recordAutomationAncestry, recordRequestAncestry, requestAutomationAncestry, threadAutomationAncestry } from "./automation-ancestry.ts";
 import { isAutomationThread, mayMessage, messageAllowBodySchema, normalizeMessageAllow, reverseGrantPatches, targetsOf, setAutomationProbe } from "./message-allow.ts";
 import { partitionSessionAudience, PooledSessionAudiences, sessionAudienceChanged, sessionContractChanged, turnSessionAudience } from "./session-audience.ts";
@@ -1329,6 +1330,7 @@ import { namesForDoor, targetForDoor } from "./voice/cleanup-names.ts";
 import {
   ensureWorkspace,
   ensureTaskWorkspace,
+  chooseRoomTurnFolder,
   chooseTurnFolder,
   opensWorkspaces,
   selectFileWorkspace,
@@ -7222,6 +7224,10 @@ memcoreOpenAtStart();
 finishOwedForgetsAtStart();
 // TURNKEEP restart (MAIN-RULING :33102): the notebook pass of a kept owner turn the restart ended runs now, before any turn
 finishKeptPassesAtStart();
+// Notebook clean-up rows an earlier build's Forget left: deleted, no notebook read (MAIN :17234 (1)). Then the notebook pass of a Settings Forget
+// that a crash cut off after its commit (its saved mark), before any turn reads a notebook (MAIN-RULING r356 (1), row FORGETNOTEKILL)
+try { bootStep("memory.notebookForgets", () => { dropNotebookForgetOwed(database()); finishNotebookForgetsAtStart(store); }, undefined); }
+catch (error) { console.warn("[memory] a forget's notebook pass is left for the next start:", error instanceof Error ? error.message : String(error)); }
 setForgetStops({
   bots: () => store.bots.map(bot => bot.id),
   stopBot: (botId, done) => stopBotEverywhere(botId, true, done),
@@ -11410,18 +11416,8 @@ function chatSource(desktop: boolean, viewer?: string): ChatSource {
   };
 }
 
-/** SU04: a deleted routine, or one the owner switched off, asks for no reconnect. A one-time routine past its time and a
- * finished watch switch themselves off once they have run (server/routines.ts), so their failure still asks. */
 function inboxRoutineLive(id: string): boolean {
-  if (!routines) return true;
-  const routine = routines.routineById(id);
-  if (!routine) return false;
-  if (routine.enabled) return true;
-  const now = Date.now(), watch = routine.watch?.state;
-  // A one-time routine switches itself off at its occurrence, and the scheduler then has a run for that time (routines.ts
-  // newRun at schedule.at). With no such run the owner paused it before its time; a later edit does not change that.
-  if (routine.schedule.type === "once") { const at = routine.schedule.at; return at <= now && routines.listRuns(at, at).some(run => run.routineId === id && !run.manual); }
-  return watch !== undefined && (now >= watch.definition.expiresAt || watch.checks.length >= watch.definition.maxChecks);
+  return routines?.inboxRoutineLive(id) ?? true;
 }
 function inboxRoutineRuns(): InboxRoutineRun[] {
   return inboxRoutineRecords(database(), store, routines, legacyInboxRoutineRuns);
@@ -14160,8 +14156,10 @@ function storedLineReplayRefused(threadId: string, source: Message, pressed: Sen
   const words = (source.text ?? "").trim(), parentId = source.parentId ?? null;
   // the whole thread, not its newest rows (Astra r24): the line a fork was made from can be far older than the fork
   return store.scanNewest(threadId, (line) => line.id !== source.id && line.role === "user" && line.kind === "text" && (line.parentId ?? null) === parentId
-    && (line.text ?? "").trim() === words && storedLineReplayRefused(threadId, line, pressed, false), Number.POSITIVE_INFINITY);
+    && ((line.text ?? "").trim() === words || lineStanding(line, words, "unproven", lineFacts(threadId)).low) && storedLineReplayRefused(threadId, line, pressed, false), Number.POSITIVE_INFINITY);
 }
+/** The facts press-origin.ts reads beside the line itself. */
+const lineFacts = (threadId: string): LineFacts => ({ guest: !isWorkspaceOwner(threadHumanPrincipal(threadId)), cloudHome });
 /** The device that sent the line with this send id, while this run still knows it: a failover copy or a sign-in resume carries it on. */
 function sentDeviceOf(threadId: string, sendId: string | undefined): SentDevice | undefined {
   const row = sendId ? sendStore.bySendId(threadId, sendId) : undefined;
@@ -14590,8 +14588,18 @@ bootStep("sends.recoverOwner", () => recoverOwnerSends(), undefined);
 // send was still on its way is cleared; every Forget, deny and stopped or refused send keeps its note.
 // After the sends are recovered (a line a kill left unlinked is linked there), before rooms.boot writes this start's stop lines.
 bootStep("ownerStamps.cardAnswer", () => {
-  const cleared = clearCardAnswerSendStamps({ db: database(), isRoomThread: id => Boolean(store.groupByThread(id)), clear: (threadId, messageId) => { store.patchMessage(threadId, messageId, { withheldFromBots: undefined }); }, arrived: attemptId => sendStore.attempts()!.arrivedInRoom(attemptId) });
-  if (cleared) console.log(`[owner-stamps] card answers shown again: ${cleared}`);
+  const cleared = clearCardAnswerSendStamps({
+    db: database(), isRoomThread: id => Boolean(store.groupByThread(id)),
+    clear: (threadId, messageId, within) => {
+      if (within) {
+        const current = store.messageById(threadId, messageId, { buildIndex: false });
+        if (!current) return;
+        store.patchMessage(threadId, messageId, { withheldFromBots: undefined }, within, current);
+      } else store.patchMessage(threadId, messageId, { withheldFromBots: undefined });
+    },
+    arrived: attemptId => sendStore.attempts()!.arrivedInRoom(attemptId),
+  });
+  if (cleared) console.log(`[owner-stamps] room lines shown again: ${cleared}`);
 }, undefined);
 /** q1026-askphone: rows up to this seq were accepted by an earlier run, whose in-memory send devices (phoneSendDevices) are gone. Unreadable: every row counts as earlier (fail closed). */
 const sendSeqAtBoot = (() => { try { return sendStore.lastSeq(); } catch { return Number.MAX_SAFE_INTEGER; } })();
@@ -18812,8 +18820,9 @@ function drainQueuedSends() {
           for (const message of drained) { const row = rowOf(message); if (row?.status === "started") sendStore.requeueStarted(row.seq, message.id, message.text ?? "", row.prompt ?? undefined); }
           return;
         }
-        // a share or ask-intent batch is always unproven, whatever its message says
-        const unproven = batch.via !== null || drained.some((message) => message.origin === "unproven");
+        // a share or ask-intent batch is always unproven, whatever its message says; so is a line Murage runs again by itself (batch.fromLine)
+        // unless its stored origin is the owner's, as failoverSendProof handed it over
+        const unproven = batch.via !== null || drained.some((message) => message.origin === "unproven" || (batch.fromLine !== undefined && !isOwnerOrigin(message.origin)));
         const prompt = drained.map((message) => promptWithReply(message.text ?? "", replyForPrompt(threadId, message.replyToId ? store.messageById(threadId, message.replyToId) : undefined, unproven && isWorkspaceOwner(threadHumanPrincipal(threadId))), cfg.profile?.name?.trim() || "User")).join("\n");
         // A plain attended turn — no automationSource, no unattended, no comms
         // depth: exactly what typing the same words into an idle bot would run.
@@ -27308,9 +27317,6 @@ let disposeChatsPublisher: (() => void) | undefined = registerChatsGenPublisher(
 onDatabaseClose(() => { disposeChatsPublisher?.(); disposeChatsPublisher = undefined; });
 // Derived project text citing a forgotten message goes stale and the message leaves the event log (forgotten-messages-hook.ts: the same
 // body the one-time clean-up command registers, memory-reset-hidden-rules.ts).
-// Notebook clean-up rows an earlier Forget left: deleted, no notebook read (MAIN :17234 (1); Forget no longer touches notebooks)
-try { bootStep("memory.notebookForgets", () => dropNotebookForgetOwed(database()), undefined); }
-catch (error) { console.warn("[memory] notebook forget rows left:", error instanceof Error ? error.message : String(error)); }
 onMemoryMessagesForgotten(forgottenMessagesHook({ roster: () => ({ bots: store.bots, groups: store.groups }), messageAt: (_db, thread, id) => store.messageById(thread, id)?.at, fluxForgetOwed: () => fluxMemoryForget.poke() }));
 registerProjectMemoryTools({
   captureAttribution: (threadId, botId, turn) => {
@@ -31289,6 +31295,11 @@ async function runGroupMemberTurnDispatch(
   const roomSender = inheritedSender ?? orchestration?.senderSubject ?? round?.senderSubject
     ?? storedSender(store, threadId, continuationCardId)
     ?? roomLineageRow?.senderSubject ?? roomLineageSource?.senderSubject;
+  // A card's answer carries on the turn that raised the card: when that turn was not the owner's (its request says so, a Retry of an older
+  // line included), neither is this one, whatever the owner wrote since; nor when no record of that turn is left. (1.0.25 let such a turn
+  // ask for a credential or a connected app; its card may still be open.)
+  const answeredCard = continuationCardId ? store.messageById(threadId, continuationCardId) : undefined;
+  if (answeredCard && roomRequestRunningAt(database(), threadId, botId, answeredCard.at)?.notOwnerAudience !== false) inheritedNotOwner = true;
   const roomOwnerAudience = !inheritedNotOwner && turnAudienceIsOwner(threadId, { origin: latestUser?.origin }) && !roomLineageRow?.notOwnerAudience
     && (!roomLineageSource || turnAudienceIsOwner(threadId, { origin: roomLineageSource.origin }));
   const roomHumanInput = roomLineageSource ?? latestUser;
@@ -31575,6 +31586,10 @@ async function runGroupMemberTurnDispatch(
     integrations.agents = agentsIntegration(bot.id, threadId, hop, skillAuthoring, internalGeneration, roomProjectRole(group, bot.id, roomOwnerAudience), false, undefined, null, roomShareListed);
   }
   const procedureHolder = group.dm ? group : store.groupTaskByThread(group.id, threadId)!;
+  // Does this bot work in its own whole folder here, as in a room from before rooms had folders of their own? A bot with a pin keeps its answer
+  // when it is pinned again (another person's turn, a skill switched off); without one, only a room that is not known to be new does.
+  const pinnedBefore = procedureHolder.procedurePins?.[bot.id];
+  const legacyRoom = pinnedBefore ? pinnedBefore.legacyRoomWorkspace === true : !procedureHolder.ownRoomFolders && procedureHolder.pinnedCwd !== undefined;
   sweepBotSkills(bot.id); // a blocked skill is off, and its pins released, before this turn reuses or makes a pin
   const oldProcedurePin = procedureHolder.procedurePins?.[bot.id];
   // The owner's own skills ride, in the prompt and on disk, only a turn that answers the owner (skillsForAudience):
@@ -31584,7 +31599,7 @@ async function runGroupMemberTurnDispatch(
   if (oldProcedurePin && !oldPinFits) store.releaseGroupProcedures(group.id,threadId,bot.id);
   const procedurePin = (oldPinFits ? oldProcedurePin : undefined) ?? store.pinGroupProcedures(group.id, threadId, bot.id,
     {...createProcedurePin(bot.id, threadId, availableSkills(), bot.playbooks ?? [], procedureRoutineSnapshot(threadId), procedureContext(bot.id,threadId), pinAudience),
-      ...(procedureHolder.pinnedCwd !== undefined ? {legacyRoomWorkspace:true as const} : {})});
+      ...(legacyRoom ? {legacyRoomWorkspace:true as const} : {})});
   const pinnedProcedures = preparePinnedProcedures(bot.id, threadId, procedurePin, false, procedureContext(bot.id,threadId));
   if (pinnedProcedures.leftOutNotice) roomMurageLine(threadId, pinnedProcedures.leftOutNotice, { kind: "status" });
   const skills = pinnedProcedures.catalogue;
@@ -31896,14 +31911,19 @@ async function runGroupMemberTurnDispatch(
   // but must not decide the pin: the room's desk is a property of the
   // room, not of whichever member happened to speak first.
   let roomPinnedCwd: string | null = null;
-  let cwd = groupTurnCwd(workspace ?? (instance.driverKind === "grok" ? ensureTaskWorkspace(bot.id, threadId) : undefined), () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));
+  const memberFolder = workspace ?? (instance.driverKind === "grok" ? ensureTaskWorkspace(bot.id, threadId) : undefined);
+  let cwd = groupTurnCwd(memberFolder, () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));
   if (workspace && bot.partitionedAt !== undefined && !isHomePartition(threadPartition(bot, threadId)) && (!cwd || partitionFileRefusal(bot, threadId, [cwd]))) cwd = workspace;
   // The folder may have changed since this turn was admitted.
   const claimedRoot = roomUsesLegacyWorkRoot(group, threadId) ? roomTurnClaims.get(roomRequestKey)?.writerRoot : undefined;
   if (workspace && claimedRoot) cwd = claimedRoot.canonicalPath;
+  // A chosen folder that opens the bot's notes or other conversations is for the owner's turns only (as a direct turn's, chooseTurnFolder);
+  // a project's work folder is never one (canonicalProjectRoots).
+  const ownFolderTurn = chooseRoomTurnFolder(bot.id, threadId, roomPinnedCwd, roomOwnerAudience || !memberFolder);
+  if (ownFolderTurn) cwd = memberFolder;
   if (workspace && cwd) cwd = admitFinalCwd(cwd, groupSnapshot);
   // the room's own folder or a claimed work root is the owner's; only the desk Murage made is not
-  const roomCwdOwnerPicked = roomPinnedCwd !== null || Boolean(workspace && claimedRoot);
+  const roomCwdOwnerPicked = !ownFolderTurn && (roomPinnedCwd !== null || Boolean(workspace && claimedRoot));
   // a pooled engine process on this room thread is not reused across audiences (SPEC-P 13.1)
   const roomSessionAudience = partitionSessionAudience(roomLineageRow?.notOwnerAudience ? roomLineageRow.audienceFingerprint : turnSessionAudience(threadId, { origin: latestUser?.origin }, inheritedNotOwner), bot, threadId, cwd, roomSender);
   const roomSessionMoved = pooledSessionAudiences.changed(threadId, instance.instanceId, roomSessionAudience);
@@ -39608,7 +39628,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           if (body?.method === "tools/list") {
             const cause = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.name : "error");
             // H02: a launch that failed is said as that, never "not running" (the step path says the same, browser-control.ts dispatch).
-            const refusal = browserRefusal(error instanceof BrowserEngineError && error.kind === "start" ? "browser_not_started" : "browser_not_running");
+            const refusal = browserRefusal(browserStartFailed(error) ? "browser_not_started" : "browser_not_running");
             console.warn(`[browser] tools/list failed; answered ${refusal.code} cause=${String(cause).replace(/[^A-Za-z0-9_.-]+/g, "-").slice(0, 40)}`);
             return localJson(res, 503, { error: refusal.message, code: refusal.code });
           }
@@ -45919,7 +45939,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // The words are read here from the exact line the row names (resendOf) and read again, with the row's claim, inside the acceptance's
       // own transaction (resendNoteGuard): a Forget that commits while the press is on its way refuses it (409 forget_held), a second press is
       // resend_used, and a retry of the same send id (a lost answer) finds its own row and is that one send. Nothing falls back to client words.
-      let resendGuard: (() => void) | undefined;
+      let resendGuard: (() => void) | undefined, resendSource: Message | undefined;
       if (body.resendNote !== undefined) {
         if (typeof body.resendNote !== "string" || !/^[\w-]{1,120}$/.test(body.resendNote) || text || body.commandHandle !== undefined || body.resend === true || !sendId || viaStanding) return json(res, 400, { error: "invalid_resend_note" });
         const viewer = transcriptViewer(req, url);
@@ -45927,8 +45947,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if ("code" in found) return json(res, 409, { code: found.code });
         // q1026-askphone (ARBITER :43716 (3), MAIN-RULING :43724): refused before acceptance, nothing sent, when the source names no asker or
         // is a phone line not pressed on the phone that sent it
-        if (sourceNamesNoAsker(threadId, found.source.sendId) || phoneLineResendRefused(threadId, found.source, sendDeviceFrom(req, url))) return json(res, 409, { code: "resend_unavailable" });
+        // press-origin 1.0.27: or when the line is an outside event's
+        if (sourceNamesNoAsker(threadId, found.source.sendId) || phoneLineResendRefused(threadId, found.source, sendDeviceFrom(req, url)) || lineStanding(found.source, found.source.text!, "unproven", lineFacts(threadId)).outside) return json(res, 409, { code: "resend_unavailable" });
         text = found.source.text!.trim();
+        resendSource = found.source;
         resendGuard = resendNoteGuard(threadId, body.resendNote, bot.id, found.source.id, viewer);
       }
       // Only the owner's Send again on a chip says so; an automatic retry of the same id never does.
@@ -45947,7 +45969,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // access and Auto's grants do not apply) and it never runs an engine
       // command.
       // A Send again on a via chip stays a shared line: unproven whoever presses it, queue-only, its own files, no phone authority.
-      const origin: MessageOrigin = viaStanding ? "unproven" : requestOrigin(req, url);
+      // press-origin 1.0.27: a resend row's Send again runs the line it names, with that line's standing
+      const origin: MessageOrigin = viaStanding || resendSource && lineStanding(resendSource, text, requestOrigin(req, url), lineFacts(threadId)).low ? "unproven" : requestOrigin(req, url);
       const unprovenSend = origin === "unproven";
       // TEACH-ENTRY D9.2: the owner's own client drew a Teach card for this send; the turn reads it once (never a via or unproven line).
       if (!viaStanding && !unprovenSend) noteTeachCardSend(sendId, body.teachCard);
@@ -46046,7 +46069,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (recorded.message(source.id) || (source.replyToId && recorded.message(source.replyToId))) return json(res, 409, { code: "forget_held", error: FORGET_HELD_MESSAGE });
       // q1026-askphone (ARBITER :44106, MAIN-RULING r175): the line's own words are a replay, refused where Send again is; changed words stay an
       // edit at the editing device (:43256). Below the retry match, so an accepted edit's retry keeps its 202. Ask again shows on via lines only.
-      if (text === (source.text ?? "").trim() && storedLineReplayRefused(bot.threadId, source, sendDeviceFrom(req, url))) {
+      // press-origin 1.0.27: whose line this is, by the one check both doors use
+      const standing = lineStanding(source, text, requestOrigin(req, url), lineFacts(bot.threadId));
+      if (standing.outside || (standing.low || text === (source.text ?? "").trim()) && storedLineReplayRefused(bot.threadId, source, sendDeviceFrom(req, url))) {
         return json(res, 409, { code: "resend_unavailable", error: SEND_NOTICE_ENGLISH.refused });
       }
       // everything from here down is synchronous, so two racing edits can
@@ -46058,7 +46083,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           error: unavailableModelMessage(bot.modelSelection.instanceId),
         });
       }
-      const editOrigin = requestOrigin(req, url);
+      const editOrigin = standing.origin;
       if (editOrigin === "unproven" && wouldRunEngineCommand(bot, text, source.replyToId ? resolveReplyTarget(bot.threadId, source.replyToId) : undefined)) {
         return json(res, 403, { error: ENGINE_COMMAND_NEEDS_OWNER });
       }
@@ -49023,7 +49048,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         group: (id) => {
           if (!isOwnersComputer(req.headers, url.searchParams)) return null;
           const g = store.group(id);
-          return g && !g.hidden ? { id: g.id, name: g.name, threadId: g.threadId, memberIds: g.memberIds, busyBotId: g.busyBotId ?? null, tasks: g.tasks?.map((task) => wireDone(g.id, task)) } : null;
+          return g && !g.hidden ? { id: g.id, name: g.name, threadId: g.threadId, memberIds: g.memberIds, workingThreads: workingThreadsOf(g), tasks: g.tasks?.map((task) => wireDone(g.id, task)) } : null;
         },
         activePath: (threadId, sinceAt) => voiceBranchTail(threadId, sinceAt),
         requestReceipt: (groupId, requestId) => {
@@ -49806,7 +49831,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         return res.end(method === "HEAD" ? undefined : data);
       };
       try {
-        let data: Buffer = readFileSync(file);
+        let data: Buffer = await fsPromises.readFile(file); // off this thread: on Windows the first open of a new file can be slow
         const headers: Record<string, string> = { "content-type": MIME[extname(file)] ?? "application/octet-stream" };
         // The chat's diagram frame (scripts/vite-render-plugin.ts). The app
         // loads it in <iframe sandbox="allow-scripts">; this header makes it
@@ -49826,7 +49851,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       } catch {
         // SPA fallback
         try {
-          const indexHtml = withCloudHomeId(readFileSync(join(STATIC_DIR, "index.html")));
+          const indexHtml = withCloudHomeId(await fsPromises.readFile(join(STATIC_DIR, "index.html")));
           setupResponder?.served();
           return send(200, { "content-type": "text/html" }, indexHtml);
         } catch (indexError) {
