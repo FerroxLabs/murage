@@ -15,6 +15,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { raiseLevel } from "./testing/raise-level.ts";
 import { fixtureMessageEvidence } from "./testing/display-fixture.ts";
 import { TURN_INTERRUPTED_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const REPLY = "Hello from late";
 let fixture: VerificationServer, headers: Record<string, string>;
@@ -160,7 +161,7 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201: a line stopped by a 
           instance.adapter.onEvent=listener=>on((event,source)=>{
             if(event.type!=='turn.completed'||event.stopReason!=='auth_required'||fs.existsSync(gate))return listener(event,source);
             fs.writeFileSync(gate+'.waiting','');
-            const timer=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(timer);listener(event,source);}},25);
+            const timer=setInterval(()=>{if(fs.existsSync(gate)){clearInterval(timer);if(fs.existsSync(gate+'.tool'))listener({...event,eventId:event.eventId+'-tool',type:'item.completed',itemType:'tool',itemId:'late-tool',title:'late tool',ok:true},source);listener(event,source);}},25);
             timer.unref();
           });
         }
@@ -386,6 +387,33 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201: a line stopped by a 
       expect(notes(all), shape(all)).toBe(1);
       expect(all.filter(m => m.tool?.name === TURN_INTERRUPTED_NOTE), shape(all)).toEqual([]);
     } finally { writeFileSync(terminal, ""); rmSync(out, { force: true }); }
+  }, 60000);
+
+  it("W4b: a tool the stopped try reports after the sign-in leaves the line for the owner to send again", async () => {
+    const dir = fixture.info.dataDir;
+    const out = join(dir, "signedout-t"), terminal = join(dir, "auth-terminal"), tool = `${terminal}.tool`;
+    const words = "early sign-in, then a late tool";
+    rmSync(terminal, { force: true }); rmSync(`${terminal}.waiting`, { force: true });
+    writeFileSync(out, ""); writeFileSync(tool, "");
+    const bot = await newBot("Late tool", "latet", "late-1");
+    try {
+      await ok("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: words });
+      await expect.poll(() => existsSync(`${terminal}.waiting`), { timeout: 20000 }).toBe(true);
+      const original = (await messages(bot.threadId)).find(m => m.role === "user" && m.text === words);
+      rmSync(out);
+      await ok("POST", "/api/engine-signin-probe", { instanceId: "latet", signedIn: true });
+      const resend = () => stored(bot.threadId).sends.find(r => r.send_id === `signin-resume:${original.id}`)?.status;
+      await expect.poll(resend, { timeout: 20000 }).toBe("queued");
+      writeFileSync(terminal, "");
+      await expect.poll(resend, { timeout: 20000 }).not.toBe("queued");
+      await expect.poll(() => busy(bot.id), { timeout: 20000 }).toBe(false);
+      await settle();
+      const all = await messages(bot.threadId);
+      expect(resend(), shape(all)).toBe("failed");
+      expect(handed(bot.threadId), shape(all)).toBe(1);
+      expect(all.filter(m => m.role === "user" && m.text === words), shape(all)).toHaveLength(1);
+      expect(all.filter(m => m.role === "bot" && m.text === REPLY), shape(all)).toHaveLength(0);
+    } finally { writeFileSync(terminal, ""); rmSync(tool, { force: true }); rmSync(out, { force: true }); }
   }, 60000);
 
   it("W6: a confirmed Stop while the re-run waits to write spends it", async () => {
@@ -724,7 +752,7 @@ describe.skipIf(process.platform === "win32")("1.0.26 H201: a line stopped by a 
     const words = "signed out then a question-okapi";
     await ok("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: words });
     await stopped(bot);
-    writeFileSync(join(fixture.info.dataDir, "open-question"), JSON.stringify({ threadId: bot.threadId, botId: bot.id }));
+    writeWhole(join(fixture.info.dataDir, "open-question"), JSON.stringify({ threadId: bot.threadId, botId: bot.id }));
     await expect.poll(() => existsSync(join(fixture.info.dataDir, "open-question")), { timeout: 10000 }).toBe(false);
     rmSync(flag());
     await probe();

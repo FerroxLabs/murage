@@ -344,7 +344,8 @@ the full idle/load release gate still requires both complete legs.
 ### Required nightly real engines
 
 `nightly.yml` builds a packaged Linux app from its exact checkout, with
-`murageSourceSha` in the package metadata, then runs Claude, Codex, Gemini,
+`murageSourceSha` in the package metadata (signed release packages are matched by
+their `ui/build-commit.json` instead), then runs Claude, Codex, Gemini,
 Fuigo and OpenCode in Hetzner job containers (at most two engine legs at once).
 Dispatch Nightly on the RC branch before release. The release gate requires the
 newest run for that **exact SHA**, all five named engine jobs and their explicit
@@ -386,7 +387,9 @@ local container leg. It requires `GITHUB_SHA` (or `TREE_SHA`), `SMOOTH_APP_DIR`
 and `SMOOTH_OUT`. It creates fresh data and bot folders inside the ephemeral
 container, starts the packaged server, proves its isolated data path and owner
 auth, observes and answers a real shell approval, requires a live steer and its
-transcript row, interrupts the active turn, and requires a completed provider
+transcript row (Claude and Fuigo; an engine that cannot steer must instead keep the message
+waiting and answer it exactly once, after the running turn, and its receipt says
+`queued`), interrupts the active turn, and requires a completed provider
 reply afterward. `budgets.json` supplies the cold boot, server-exit and
 `realEngineRows` limits, including the existing 10-second Stop bound. The
 full day-shaped fake-data budget is still the manual hz leg; this smaller

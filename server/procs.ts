@@ -413,6 +413,9 @@ function logPipeErrors(cli: string, pipes: ReadonlyArray<unknown>): void {
   for (const pipe of pipes) (pipe as Readable | null | undefined)?.on("error", (error: Error) => console.warn(`[procs] an output pipe of ${cli} failed: ${error.message}`));
 }
 
+/** The turn an engine is spawned for. `processStarting` is named even when the turn has none (a warm-up), so a driver cannot forget it. */
+export interface EngineTurnSpawn { threadId: string; processStarting: (() => () => void) | undefined }
+
 export function spawnCli(
   cli: string,
   args: string[],
@@ -425,14 +428,14 @@ export function spawnCli(
   mode?: { serverTool: "docker" | "mcp" },
   /** NOLIMITS 1.0.18 (Astra acct5 r1 H2, GrokBuild r1 G1): the thread an engine turn spawns for. The PATH the child gets is
    *  noted for it (noteEnginePath), and the shell scan looks that thread's bare program names up on it. */
-  engineThread?: string,
+  engineTurn?: EngineTurnSpawn,
 ): ChildProcessByStdio<Writable, Readable, Readable> {
   opts = { ...opts, cwd: programFolderOrThrow({ cwd: opts.cwd }) };
   // NOLIMITS 1.0.18 (GrokBuild #16 close): the env every engine is spawned with is noted here, whichever driver built it and
   // whether or not it went through cloudTurnEnvironment (the owner's captured map handedEngineEnv hands, a driver's own map).
   // Only a code-loading value turns the relief off (engineEnvLoadsCode); the Cloud docker server tool is not an engine.
   if (mode?.serverTool !== "docker") noteEngineEnv(opts.env ?? process.env);
-  if (engineThread !== undefined && mode?.serverTool !== "docker") noteEnginePath(engineThread, enginePathFromEnv(opts.env ?? process.env));
+  if (engineTurn !== undefined && mode?.serverTool !== "docker") noteEnginePath(engineTurn.threadId, enginePathFromEnv(opts.env ?? process.env));
   let resolved = resolveCli(cli, args, envSearchPath(opts.env));
   assertSafeCliArgv(resolved);
   // S1: admitted mounts belong to the server, outside the isolated engine uid.
@@ -547,7 +550,17 @@ export function spawnCli(
       return wrapped;
     } finally { closePowerFilter(fd); }
   };
-  const child = pipJob ? startLauncher() : posixPower ? startWrapped() : start();
+  // The turn's closing debt is booked before the engine can run, so a crash in between leaves one too many, never one too few.
+  let startThrew: (() => void) | undefined;
+  try { startThrew = engineTurn?.processStarting?.(); }
+  catch (error) {
+    if (powerFilterFd !== null) closePowerFilter(powerFilterFd);
+    if (pipJob) closePipJob(pipJob);
+    throw error;
+  }
+  let child: ChildProcessByStdio<Writable, Readable, Readable>;
+  try { child = pipJob ? startLauncher() : posixPower ? startWrapped() : start(); }
+  catch (error) { startThrew?.(); throw error; }
   logPipeErrors(cli, [child.stdout, child.stderr, pipJob ? (child.stdio as Array<unknown> | undefined)?.[3] : null]); // 3: the launcher's report
   // The assignment is the next synchronous call after spawn() and completes before spawnCli returns. The launcher is blocked on
   // its stdin until the frame, so a refused assignment (the addon could not open or assign it; it has then ended it with
@@ -759,6 +772,13 @@ export function cliJobRefused(child: ChildProcess): boolean {
  * one turn more; nothing is reordered against stored state (the probes write nothing). */
 export function nextTask(): Promise<void> { return new Promise(resolve => setImmediate(resolve)); }
 
+/** A probe's time limit is about the program's silence, and a timer runs before the pipes are read: after a blocked event loop or a sleeping
+ * computer it fires with the answer already waiting. So the pipes are read first (a few turns: output, its end, the exit), then `stop` decides. */
+function atProbeDeadline(ms: number, stop: () => void): ReturnType<typeof setTimeout> {
+  const read = (turns: number): void => { if (turns === 0) stop(); else setImmediate(read, turns - 1); };
+  return setTimeout(read, ms, 5);
+}
+
 export function execCli(
   cli: string,
   args: string[],
@@ -781,7 +801,7 @@ export function execCli(
     catch (error) { queueMicrotask(() => cb(error instanceof Error ? error : new Error(String(error)), "", "")); return; }
     let stdout = "", stderr = "", done = false;
     const finish = (error: Error | null) => { if (done) return; done = true; clearTimeout(timer); cb(error, stdout, stderr); };
-    const timer = setTimeout(() => { killCliTree(child); finish(Object.assign(new Error("Cloud CLI probe timed out"), { killed: true })); }, opts.timeout || 8000);
+    const timer = atProbeDeadline(opts.timeout || 8000, () => { if (done) return; killCliTree(child); finish(Object.assign(new Error("Cloud CLI probe timed out"), { killed: true })); });
     const receive = (stream: "out" | "err", data: Buffer) => {
       if (stream === "out") stdout += data.toString(); else stderr += data.toString();
       if (Buffer.byteLength(stdout) + Buffer.byteLength(stderr) > (opts.maxBuffer ?? 1024 * 1024)) {
@@ -880,7 +900,7 @@ export function execCli(
   };
   child.stdout?.on("data", take(out));
   child.stderr?.on("data", take(err));
-  const timer = opts.timeout && opts.timeout > 0 ? setTimeout(stop, opts.timeout) : undefined;
+  const timer = opts.timeout && opts.timeout > 0 ? atProbeDeadline(opts.timeout, stop) : undefined;
   const finish = (error: Error | null) => {
     if (settled) return;
     settled = true;
