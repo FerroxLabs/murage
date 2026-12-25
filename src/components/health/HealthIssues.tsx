@@ -4,19 +4,29 @@
 // The issues on the Health screen: identical ones folded to one line with a count and the time, each line answering
 // what happened, does it matter, what can I do. Every sentence comes from fixed tables (health-guide.ts); nothing an
 // input wrote is shown, except the deletion lines, which are the server's own fixed sentences (ownerNoticeText).
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ChevronRight, Loader } from "lucide-react";
 import { api, useStore, useStoreIfAny } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { useDesktopSurface } from "@/lib/use-surface";
+import { Count } from "@/components/ui/Badge";
+import { ActionLine, Button, useButtonAction, type ButtonAction } from "@/components/ui/Button";
+import { Card } from "@/components/ui/Card";
+import { Notice } from "@/components/ui/Notice";
+import { Lead, Row, Rows } from "@/components/ui/Row";
 import { owedSettingsLines, retryResultLine, type OwedLine } from "@/lib/deletion-notes";
-import { foldHealthRows, type HealthFold, type HealthIssueLevel } from "../../../shared/health-levels";
+import { foldHealthRows, type HealthFold } from "../../../shared/health-levels";
 import {
   HEALTH_COPY, ageLabel, durationLabel, healthTitle, recoveredLine,
   type HealthDigest, type HealthIssue, type HealthIssuesResponse, type IssueState, type NextAction, type Resolution,
 } from "../../../shared/sentinel-view";
 import { foldTimeLine, goLabel, healthGuide, settingsPagesHere } from "./health-guide";
-import { needButton as button } from "./HealthNeedCard";
+import { FIT } from "./HealthNeedCard";
+
+/** On a card whose rows say what to do: no sentence is cut, however long the language or narrow the page. Where the
+ * buttons drop under the text, the arrow stays beside the text. */
+export const NO_CUT = "@max-[519px]/lk-page:[&_.lk-row-acts]:order-1 [&_.lk-row-title>*]:line-clamp-none [&_.lk-row-meta]:line-clamp-none [&_.lk-row-acts]:max-w-full";
 
 /** One state's issues, every page, newest-highest first. Health that moves between pages starts again from the top. */
 export async function readHealthIssues(state: "open" | "resolved", signal?: AbortSignal, read: typeof api = api): Promise<HealthIssue[]> {
@@ -128,8 +138,10 @@ export function DeletionRetry({ onChanged }: { onChanged?: () => void }) {
       onChanged?.();
     } catch { setSaid(t("ux.l2b.health.deletion.retryFailed")); } finally { setBusy(false); }
   };
+  // What the retry did is a sentence of its own (a copy may stay), so the button never says it is done.
+  const action: ButtonAction = { phase: busy ? "pending" : "idle", error: null, run: retry as ButtonAction["run"], words: { working: t("ux.l2b.health.deletion.trying"), done: t("ux.l2b.health.deletion.retry") } };
   return <>
-    {canRetry && <div className="mt-3"><button type="button" className={button} disabled={busy} onClick={() => void retry()}>{busy ? t("ux.l2b.health.deletion.trying") : t("ux.l2b.health.deletion.retry")}</button></div>}
+    {canRetry && <div className="mt-2"><Button className={FIT} action={action}>{t("ux.l2b.health.deletion.retry")}</Button></div>}
     {said && <p role="status" className="mt-2 text-ink-secondary">{said}</p>}
   </>;
 }
@@ -147,89 +159,95 @@ function DeletionState({ fold, onChanged }: { fold: HealthFold<HealthIssue>; onC
   </>;
 }
 
-/** `fix`: the Health page's one-tap fix for this check (Back up now), shown in place of the go button. `extra`: Ask your bot. */
-export function HealthFoldRow({ fold, now, onGo, onChanged, fix, extra }: { fold: HealthFold<HealthIssue>; now: number; onGo?: (to: NextAction) => void; onChanged?: () => void; fix?: ReactNode; extra?: ReactNode }) {
+/** What happened, does it matter, what can I do, and since when: the whole of an issue, on request. */
+export function HealthFoldDetails({ fold, now }: { fold: HealthFold<HealthIssue>; now: number }) {
   const guide = healthGuide(fold.titleKey);
-  const desktop = useDesktopSurface();
   // The Inbox renders these rows with no store around them too (its own page fixtures).
   const owedNote = useStoreIfAny()?.state.owedNote;
   const matters = guide.action.kind === "retry-deletions" ? deletionMattersKey(owedNote) : guide.matters;
-  const [open, setOpen] = useState(false);
-  const detail = useId();
   const improving = fold.rows.every((row) => row.state === "recovering");
-  return <li className="rounded-xl border border-hairline/50 bg-panel p-4 text-[13px]">
-    <p className="font-medium text-ink">{t(guide.title)}</p>
-    <p className="mt-0.5 text-[12px] text-ink-secondary">{foldTimeLine(fold.issues, ageLabel(fold.lastSeenAt, now))}{improving ? `. ${t("ux.l2b.health.improving")}` : ""}</p>
-    <dl className="mt-3 space-y-2">
-      <div><dt className="text-[12px] text-ink-secondary">{t("ux.l2b.health.q.happened")}</dt><dd className="text-ink">{t(guide.happened)}</dd></div>
-      <div><dt className="text-[12px] text-ink-secondary">{t("ux.l2b.health.q.matters")}</dt><dd className="text-ink">{t(matters)}</dd></div>
-      <div><dt className="text-[12px] text-ink-secondary">{t("ux.l2b.health.q.canDo")}</dt><dd className="text-ink">{t(guide.canDo)}</dd></div>
+  return <div className="space-y-2 py-1 text-[13px]">
+    <dl className="space-y-2">
+      <div><dt className="lk-meta">{t("ux.l2b.health.q.happened")}</dt><dd className="text-ink">{t(guide.happened)}</dd></div>
+      <div><dt className="lk-meta">{t("ux.l2b.health.q.matters")}</dt><dd className="text-ink">{t(matters)}</dd></div>
+      <div><dt className="lk-meta">{t("ux.l2b.health.q.canDo")}</dt><dd className="text-ink">{t(guide.canDo)}</dd></div>
     </dl>
-    {guide.action.kind === "retry-deletions" && <DeletionState fold={fold} onChanged={onChanged} />}
-    {fix ? <div className="mt-3">{fix}</div> : guide.action.kind === "go" && onGo && settingsPagesHere(desktop) && <div className="mt-3"><button type="button" className={button} onClick={() => onGo((guide.action as { to: NextAction }).to)}>{goLabel(guide.action.to)}</button></div>}
+    <p className="lk-meta">{foldTimeLine(fold.issues, ageLabel(fold.lastSeenAt, now))}{improving ? `. ${t("ux.l2b.health.improving")}` : ""}</p>
+    <p className="lk-meta">{fold.count === 1 ? t("ux.l2b.health.seenOnce", { age: ageLabel(fold.firstSeenAt, now) }) : t("ux.l2b.health.seen", { n: fold.count, age: ageLabel(fold.firstSeenAt, now) })}</p>
+  </div>;
+}
+
+/** One issue as a row that opens in place. `fix`: the Health page's button for this check, in place of the go button.
+ * `extra`: how that press went, and Ask your bot. */
+export function HealthFoldRow({ fold, now, lead, onGo, onChanged, fix, extra }: { fold: HealthFold<HealthIssue>; now: number; lead?: ReactNode; onGo?: (to: NextAction) => void; onChanged?: () => void; fix?: ReactNode; extra?: ReactNode }) {
+  const guide = healthGuide(fold.titleKey);
+  const desktop = useDesktopSurface();
+  const owedNote = useStoreIfAny()?.state.owedNote;
+  const [open, setOpen] = useState(false);
+  const { action } = guide;
+  // What Murage does by itself is told by what happened: whether it matters starts with "No." and answers a question.
+  const meta = fold.level === "note" ? guide.happened : action.kind === "retry-deletions" ? deletionMattersKey(owedNote) : guide.matters;
+  return <Row wrap lead={lead} title={t(guide.title)} meta={t(meta)} expanded={open} onOpen={() => setOpen(!open)}
+    actions={fix ?? (action.kind === "go" && onGo && settingsPagesHere(desktop) ? <Button className={FIT} onClick={() => onGo(action.to)}>{goLabel(action.to)}</Button> : undefined)}>
+    <div hidden={!open}><HealthFoldDetails fold={fold} now={now} /></div>
+    {action.kind === "retry-deletions" && <div className="text-[13px]"><DeletionState fold={fold} onChanged={onChanged} /></div>}
     {extra}
-    <button type="button" aria-expanded={open} aria-controls={detail} onClick={() => setOpen(!open)}
-      className="mt-2 min-h-8 rounded-md text-[12px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-      {open ? t("ux.l2b.health.less") : t("ux.l2b.health.more")}
-    </button>
-    <p id={detail} hidden={!open} className="text-[12px] text-ink-secondary">
-      {fold.count === 1 ? t("ux.l2b.health.seenOnce", { age: ageLabel(fold.firstSeenAt, now) }) : t("ux.l2b.health.seen", { n: fold.count, age: ageLabel(fold.firstSeenAt, now) })}
-    </p>
-  </li>;
+  </Row>;
 }
 
-const GROUP_WORDS = { act: "ux.l2b.health.group.act", watch: "ux.l2b.health.group.watch", note: "ux.l2b.health.group.note" } as const satisfies Record<HealthIssueLevel, string>;
-
-/** The open issues, by what they ask of the owner. */
-export function HealthIssueGroups({ folds, now, onGo, onChanged }: { folds: readonly HealthFold<HealthIssue>[]; now: number; onGo?: (to: NextAction) => void; onChanged?: () => void }) {
-  return <>{(["act", "watch", "note"] as const).map((level) => {
-    const group = folds.filter((fold) => fold.level === level);
-    if (group.length === 0) return null;
-    return <section key={level} aria-label={t(GROUP_WORDS[level])} data-health-group={level} className="mt-5 max-w-2xl">
-      <h2 className="text-[13px] font-semibold text-ink-secondary">{t(GROUP_WORDS[level])}</h2>
-      <ul className="mt-2 space-y-2">{group.map((fold) => <HealthFoldRow key={fold.titleKey} fold={fold} now={now} onGo={onGo} onChanged={onChanged} />)}</ul>
-    </section>;
-  })}</>;
+/** What Murage is on by itself (notes): never counted as something to fix. */
+export function HealthNotes({ folds, now, onChanged }: { folds: readonly HealthFold<HealthIssue>[]; now: number; onChanged?: () => void }) {
+  return <Card title={t("ux.l2b.health.group.note")} count={folds.length} className={NO_CUT}>
+    <Rows>{folds.map((fold) => <HealthFoldRow key={fold.titleKey} fold={fold} now={now} lead={<Lead icon={Loader} />} onChanged={onChanged} />)}</Rows>
+  </Card>;
 }
 
-/** What closed lately, folded the same way, on request. */
-export function HealthClosed({ now }: { now: number }) {
+/** What closed lately, folded the same way, on request. `revision` moves when the page has read again. The list is read
+ * before the button is drawn, so it carries its count, and nothing is drawn when nothing closed. */
+export function HealthClosed({ now, revision }: { now: number; revision: number }) {
   const [open, setOpen] = useState(false);
   const [folds, setFolds] = useState<HealthFold<HealthIssue>[] | null>(null);
   const [failed, setFailed] = useState(false);
   const region = useId();
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && folds === null) void readHealthIssues("resolved").then((issues) => { setFolds(healthFolds(issues)); setFailed(false); }).catch(() => setFailed(true));
+  const current = useRef<AbortController | null>(null);
+  const read = async () => {
+    current.current?.abort();
+    const { signal } = current.current = new AbortController();
+    try {
+      const issues = await readHealthIssues("resolved", signal);
+      if (!signal.aborted) { setFolds(healthFolds(issues)); setFailed(false); }
+    } catch (cause) { if (!signal.aborted) { setFailed(true); throw cause; } }
   };
-  return <section className="mt-5 max-w-2xl">
-    <button type="button" aria-expanded={open} aria-controls={region} onClick={toggle} className="min-h-10 rounded-lg text-[13px] text-ink-secondary underline-offset-2 hover:text-ink hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-      {t("ux.l2b.health.group.closed")}
-    </button>
-    <div id={region} hidden={!open}>
-      {failed && <p role="alert" className="mt-2 text-[13px] text-danger">{HEALTH_COPY.unavailable}</p>}
-      {folds?.length === 0 && <p className="mt-2 text-[13px] text-ink-secondary">{t("ux.l2b.health.closedNone")}</p>}
-      {folds && folds.length > 0 && <ul className="mt-2 space-y-1 text-[13px] text-ink-secondary">{folds.map((fold) => {
-        const latest = fold.rows[0]!;
-        return <li key={fold.titleKey}><span className="text-ink">{t(healthGuide(fold.titleKey).title)}</span>{`: ${recoveryLabel(latest.state, latest.resolution)}, ${ageLabel(latest.resolvedAt ?? fold.lastSeenAt, now)}`}</li>;
-      })}</ul>}
+  const again = useButtonAction(read, { working: t("ux.l2a.health.word.checking"), done: t("settings.l6.usage.plan.refreshed"), failed: t("ux.l2b.health.do.checkFailed") });
+  useEffect(() => {
+    read().catch(() => {});
+    return () => current.current?.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revision]);
+  if (!open && !failed && !folds?.length) return null;
+  return <section className="flex flex-col items-start gap-2">
+    <Button kind="quiet" className={FIT} aria-expanded={open} aria-controls={region} onClick={() => setOpen(!open)}>
+      <span className="inline-flex items-center gap-1.5"><ChevronRight aria-hidden="true" className={`lk-ico transition-transform ${open ? "rotate-90" : "rtl:-scale-x-100"}`} />{t("ux.l2b.health.group.closed")}{!failed && folds ? <Count value={folds.length} /> : null}</span>
+    </Button>
+    <div id={region} hidden={!open} className="w-full">
+      {open && (failed ? <Notice title={HEALTH_COPY.unavailableTitle} action={<Button className={FIT} action={again}>{t("ux.l2a.health.tryAgain")}</Button>}><ActionLine action={again} /></Notice>
+        : folds?.length === 0 ? <p className="lk-meta">{t("ux.l2b.health.closedNone")}</p>
+        : folds && <Card className={NO_CUT}><Rows>{folds.map((fold) => {
+          const latest = fold.rows[0]!;
+          return <Row key={fold.titleKey} wrap title={t(healthGuide(fold.titleKey).title)} meta={`${recoveryLabel(latest.state, latest.resolution)}, ${ageLabel(latest.resolvedAt ?? fold.lastSeenAt, now)}`} />;
+        })}</Rows></Card>)}
     </div>
   </section>;
 }
 
 /** The daily summary (GAP-SENTINEL-109 section 8.3): at most five grouped rows and one Recovered line. */
 export function HealthDigestView({ digest, now }: { digest: HealthDigest; now: number }) {
-  return <section aria-labelledby={`health-digest-${digest.id}`} className="mt-5 max-w-2xl rounded-lg border border-hairline/50 bg-inset p-3">
-    <h2 id={`health-digest-${digest.id}`} className="text-[13px] font-medium text-ink">{HEALTH_COPY.digestHeading}</h2>
-    {digest.rows.length > 0 && <ul className="mt-2 space-y-1 text-[13px] text-ink-secondary">
-      {digest.rows.map((row) => <li key={row.titleKey}>
-        <span className="text-ink">{healthTitle(row.titleKey)}</span>
-        {`: seen ${row.count} ${row.count === 1 ? "time" : "times"} over ${durationLabel(row.lastSeenAt - row.firstSeenAt)}${row.issues > 1 ? `, ${row.issues} issues` : ""}`}
-      </li>)}
-    </ul>}
-    {digest.moreCount > 0 && <p className="mt-1 text-[13px] text-ink-secondary">{`${digest.moreCount} more in Health`}</p>}
-    {digest.recoveredCount > 0 && <p className="mt-1 text-[13px] text-ink-secondary">{recoveredLine(digest.recoveredCount)}</p>}
-    <p className="mt-1 text-[12px] text-ink-secondary">{`Made ${ageLabel(digest.createdAt, now)}`}</p>
-  </section>;
+  return <Card title={HEALTH_COPY.digestHeading} aside={<span className="lk-meta">{`Made ${ageLabel(digest.createdAt, now)}`}</span>} className={NO_CUT}>
+    {digest.rows.length > 0 && <Rows>{digest.rows.map((row) => <Row key={row.titleKey} wrap title={healthTitle(row.titleKey)}
+      meta={`seen ${row.count} ${row.count === 1 ? "time" : "times"} over ${durationLabel(row.lastSeenAt - row.firstSeenAt)}${row.issues > 1 ? `, ${row.issues} issues` : ""}`} />)}</Rows>}
+    {(digest.moreCount > 0 || digest.recoveredCount > 0) && <div className="lk-meta space-y-1 px-4 pb-3">
+      {digest.moreCount > 0 && <p>{`${digest.moreCount} more in Health`}</p>}
+      {digest.recoveredCount > 0 && <p>{recoveredLine(digest.recoveredCount)}</p>}
+    </div>}
+  </Card>;
 }

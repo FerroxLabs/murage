@@ -1,9 +1,12 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // M2 memraw-forget (DESIGN-MEMRAW-1025 section 6, q1025-memforget2 DESIGN-FORGET-CORE-1025 B/D WF1), through the shipped HTTP door on a
-// started server: POST /api/memory/action {action:"forget",kind:"phrase"}. Forgotten means removed from this computer: after the forget,
-// on a throwaway COPY of the data dir, no column of any table of any SQLite file and no raw byte of those files or their WALs holds the
-// phrase, whichever core holds the derived rows. The sibling fact said in the same message survives.
+// started server, by the press the memory screens make (MemoryReview.tsx, project-memory-ui.ts): POST /api/memory/action
+// {action:"forget",kind:"record",id,revision}. A forget of kind "phrase" is a core-only door (memcore/door.ts) no screen sends; without the
+// core it is refused (400). Forgotten means gone from Murage's memory: after the forget and the next start, on a throwaway COPY of the data
+// dir, no column of any table of any SQLite file and no raw byte of those files or their WALs holds the words only the saved memory held,
+// and the words the owner also typed in the chat are left in the chat's own lines and nowhere else (MAIN-RULING 2026-12-17T17:42:42Z: "Your
+// chats are not changed: delete a chat to remove its messages"). The other saved memory survives.
 // Owners: witness + forget = q1025-memforget2; route = memory/settings.ts (q1025-memforget2 for the phrase unit); rulings = MAIN.
 import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,9 +17,12 @@ import { launchVerificationServer, type VerificationServer } from '../scripts/co
 
 const PHRASE = 'violet harbor 5512';
 const SIBLING = 'amber crates';
+/** Said in the saved memory only, never in a chat, so it must leave every byte. */
+const SAVED_ONLY = 'cobalt lintel 7731';
 let fixture: VerificationServer;
 let headers: Record<string, string>;
 let threadId = '';
+let saved: { id: string; version: number };
 async function api(method: string, path: string, body?: unknown) {
   const response = await fetch(fixture.info.url + path, { method, headers: { ...headers, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, body: await response.json().catch(() => null) as any };
@@ -77,31 +83,45 @@ beforeAll(async () => {
   } finally { db.close(); }
   await restart();
   // the owner saved both facts (derived rows of the record core: records, index receipts, FTS)
-  for (const [actionId, text] of [['mf2-save-phrase', `The locker code is ${PHRASE}.`], ['mf2-save-sibling', `The shed keeps ${SIBLING}.`]]) {
-    const saved = await api('POST', '/api/memory/action', { action: 'remember', actionId, text });
-    expect(saved.status, `setup: remember works: ${JSON.stringify(saved.body)}`).toBe(200);
+  for (const [actionId, text] of [['mf2-save-phrase', `The locker code is ${PHRASE}, behind the ${SAVED_ONLY}.`], ['mf2-save-sibling', `The shed keeps ${SIBLING}.`]]) {
+    const kept = await api('POST', '/api/memory/action', { action: 'remember', actionId, text });
+    expect(kept.status, `setup: remember works: ${JSON.stringify(kept.body)}`).toBe(200);
   }
+  // the row the memory screen shows for it
+  const shown = (await api('POST', '/api/memory/action', { action: 'list', view: 'recent' })).body.records.find((row: any) => String(row.text).includes(SAVED_ONLY));
+  expect(shown, 'setup: the memory screen lists the saved memory').toBeTruthy();
+  saved = { id: shown.id, version: shown.version };
 }, 180_000);
 afterAll(async () => { await fixture?.close(); });
 
-it('WF1 a phrase forget leaves no copy of the phrase in any table, column or raw byte of the data dir; the sibling fact stays', async () => {
-  const before = mkdtempSync(join(tmpdir(), 'mf2-before-'));
-  try {
-    await fixture.stop(); cpSync(fixture.info.dataDir, before, { recursive: true }); await restart();
-    expect(tableHits(before, PHRASE).length, 'setup: the phrase is in the store before the forget').toBeGreaterThan(0);
-  } finally { rmSync(before, { recursive: true, force: true }); }
-
-  const forgot = await api('POST', '/api/memory/action', { action: 'forget', kind: 'phrase', phrase: PHRASE });
-  // the proof runs on a throwaway copy taken with the server stopped (its WAL is the server's own; nothing is checkpointed by the test)
+/** A throwaway copy of the data dir, taken with the server stopped (its WAL is the server's own; nothing is checkpointed by the test). */
+async function onCopy(read: (dir: string) => void) {
   await fixture.stop();
-  const copy = mkdtempSync(join(tmpdir(), 'mf2-after-'));
-  try {
-    cpSync(fixture.info.dataDir, copy, { recursive: true });
-    expect(tableHits(copy, PHRASE), `forget answered ${forgot.status} ${JSON.stringify(forgot.body)}: tables still holding the phrase`).toEqual([]);
-    expect(byteHits(copy, PHRASE), 'raw bytes still holding the phrase').toEqual([]);
-    expect(tableHits(copy, SIBLING).some(hit => hit.includes(':messages.text=')), 'the sibling fact said in the same message stays in the chat').toBe(true);
-    expect(tableHits(copy, SIBLING).some(hit => hit.includes(':memory_records.text=')), 'the sibling saved fact stays').toBe(true);
-  } finally { rmSync(copy, { recursive: true, force: true }); await restart(); }
+  const copy = mkdtempSync(join(tmpdir(), 'mf2-copy-'));
+  try { cpSync(fixture.info.dataDir, copy, { recursive: true }); read(copy); }
+  finally { rmSync(copy, { recursive: true, force: true }); await restart(); }
+}
+/** The chat's own lines: the one place the words the owner typed there may stay. */
+const CHAT = ['/messages.db:messages.text=2', '/messages.db:messages.json=2'];
+
+it('WF1 the memory screen\'s Forget leaves no copy of the saved words in any table, column or raw byte of the data dir; the chat keeps its own lines and the sibling memory stays', async () => {
+  await onCopy(dir => {
+    expect(tableHits(dir, SAVED_ONLY).some(hit => hit.includes(':memory_records.text=')), 'setup: the memory is in the store before the forget').toBe(true);
+    expect(tableHits(dir, PHRASE).length, 'setup: the phrase is also held outside the chat lines').toBeGreaterThan(CHAT.length);
+    expect(byteHits(dir, SAVED_ONLY)).not.toEqual([]);
+  });
+  const forgot = await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: saved.id, revision: saved.version });
   expect(forgot.status, JSON.stringify(forgot.body)).toBe(200);
-  expect(forgot.body, 'counts only, never the words').not.toHaveProperty('phrase');
+  expect(JSON.stringify(forgot.body), 'the answer never repeats the words').not.toMatch(/violet harbor|cobalt lintel/i);
+  await onCopy(dir => {
+    expect(tableHits(dir, PHRASE), 'tables still holding the phrase').toEqual(CHAT);
+    expect(tableHits(dir, SAVED_ONLY), 'tables still holding the saved words').toEqual([]);
+  });
+  await onCopy(dir => {
+    expect(tableHits(dir, PHRASE), 'after the next start').toEqual(CHAT);
+    expect(tableHits(dir, SAVED_ONLY), 'after the next start').toEqual([]);
+    expect(byteHits(dir, SAVED_ONLY), 'raw bytes still holding the saved words').toEqual([]);
+    expect(tableHits(dir, SIBLING).some(hit => hit.includes(':messages.text=')), 'the sibling fact said in the same message stays in the chat').toBe(true);
+    expect(tableHits(dir, SIBLING).some(hit => hit.includes(':memory_records.text=')), 'the sibling saved fact stays').toBe(true);
+  });
 }, 240_000);

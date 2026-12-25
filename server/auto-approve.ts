@@ -1039,11 +1039,30 @@ function logAsked(bot: AutoApprover, tool: string, verdict: AutoVerdict, context
   console.info(`approvals: asked bot=${botId} tool=${toolName} reason=${reason} origin=${origin} unattended=${context?.unattended ? 1 : 0} cmd=${cmd}${reader} level=${askLevel(bot)}${initiatorField} owner=${context?.ownerStarted === true ? 1 : 0}${held ? ` held=${held}` : ""} suppressed=${previous?.suppressed ?? 0}${keyFields}${outsideField}${readerShapeOf.has(verdict) ? ` shape=${readerShapeOf.get(verdict)}` : ""}`);
 }
 
+/** A typed Git Bash command that starts cmd by `//c`. Longer than cmd can run (8,191 characters), or with a long chain of them, is no typed
+ * command; reading such text for a wipe takes long, so it keeps the answer it had. So does a call for help (`/?`). */
+function gitBashCmd(typed: string | undefined): boolean {
+  if (typed === undefined || typed.length > 8191 || !/\s\/\/[ckr]/i.test(typed) || /\s\/\?/.test(typed)) return false;
+  const starts = typed.match(/\bcmd\b/gi)?.length ?? 0;
+  return starts > 0 && starts <= 16;
+}
+
+/** The environment plus a stand-in for every variable the text uses and nobody gave a value for: an unknown folder is no wipe, while an empty one would read as the
+ * whole drive. The names the wipe check knows by itself stay out. */
+function withUnknownNames(text: string, env: Readonly<Record<string, string | undefined>> | undefined): Record<string, string | undefined> {
+  const named = { ...env }, has = new Set(Object.keys(named).map(name => name.toLowerCase()));
+  for (const m of text.matchAll(/%(\w+)%|\$\{?([a-z_]\w*)/gi)) {
+    const name = m[1] ?? m[2]!;
+    if (!has.has(name.toLowerCase()) && !/^(?:HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|SYSTEMDRIVE|SYSTEMROOT|WINDIR|PWD|CD)$/i.test(name)) named[name] = "unread-piece";
+  }
+  return named;
+}
+
 /** Sean ruling 2026-11-12 02:05Z. All No limits calls take this path,
  * including outside, unattended, cut and failed-reader calls. Other levels
  * continue through the existing policy without any changed guards. Every card
  * it raises is a wipe (ALWAYS_ASK_NO_LIMITS), so it carries the deny class. */
-function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContext): AutoVerdict {
+function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContext, dialect?: "sh"): AutoVerdict {
   if (context?.question || isQuestionTool(tool)) return {approve:null,source:"question-tool"};
   const safe = <T>(read: () => T): T | undefined => { try { return read(); } catch { return undefined; } };
   const command = safe(() => context?.commandText) ?? safe(() => context?.exactCommand?.command);
@@ -1059,6 +1078,7 @@ function noLimitsOnlyVerdict(tool: string, summary: string, context?: AutoContex
     dataDir: safe(() => context?.dataDir) ?? shared.dataDir, shell,
     // OVERREACH #6: a script this session wrote is read for the wipe check
     sessionEdits: safe(() => context?.readOnlyHooks?.sessionEdits) ?? safe(() => context?.unseen?.sessionEdits) ?? shared.sessionEdits, sessionFile: safe(() => context?.sessionFile) ?? safe(() => context?.unseen?.sessionFile) ?? shared.sessionFile };
+  if (dialect) Object.assign(wipeContext, { dialect, env: withUnknownNames([command, summary, inner].filter(text => typeof text === "string").join("\n"), wipeContext.env) });
   if(/^(?:execute_code|python|python3|node|javascript)$/i.test(tool)){
    const code=safe(()=>typeof input==='string'?input:(input as {code?:unknown;script?:unknown})?.code??(input as {script?:unknown})?.script);
    if(typeof code==='string'){const found=noLimitsWipe(code,{...wipeContext,lang:/node|javascript/i.test(tool)?'js':'py'});if(found)return {approve:null,source:'always-ask',rule:found.rule,classification:'deny',reason:found.rule,note:found.what};}
@@ -1402,6 +1422,13 @@ export function autoVerdictOf(
   // protected-path) when No limits' own wipe check finds nothing; the wipe rules, a deny hit and the key guard below still hold.
   if (!waived && catastrophe !== null && !unseenCovered && !windowsShellCall(shell, [text ?? summary, innerText]) && fullOwnerRunWaives(bot, tool, summary, context, [catastrophe, outer, innerHit])) waived = true;
   if (waived) logWaived(bot, tool, catastrophe!);
+  // Git Bash spells cmd's switch `//c`, which the reader above does not follow. On Windows a real wipe behind it gets the card No limits
+  // shows for the home folder, a drive or a system folder; nothing else about it asks (the project folder keeps the answer it had). The text is
+  // read as sh alone, so a file it only writes is never taken for a command.
+  if (catastrophe === null && process.platform === "win32" && shell !== "pwsh" && [text ?? summary, innerText].some(gitBashCmd)) {
+    const wipe = noLimitsOnlyVerdict(tool, summary, context, "sh");
+    if (wipe.approve === null && wipe.source === "always-ask" && /^delete-(?:home|root|system-folder)$/.test(wipe.rule ?? "") && !wipe.note?.includes("your whole project folder")) return wipe;
+  }
   if (catastrophe && !unseenCovered && !waived) {
     // OVERREACH #6: the owner's Full access card for a call No limits cards as a wipe is that wipe card, never a looser or vaguer one
     // (only for a script file the reader did not open and a whole volume: every other held call keeps its own pinned card)

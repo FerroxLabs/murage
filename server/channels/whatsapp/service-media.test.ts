@@ -13,13 +13,13 @@ import type { InboundEnvelope } from "./core/protocol.ts";
 import { VOICE_REPLIES, WhatsAppService, chatKeyOf, type WhatsAppSettings } from "./service.ts";
 import type { HealthEvent, TransportHandlers, WhatsAppTransport } from "./transport.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
-import { fault } from "../delivery-ledger-test-support.ts";
+import { closeTestConnections, fault } from "../delivery-ledger-test-support.ts";
 import { setChannelReplyLanguage } from "../reply-text.ts";
 
 const T = 1_700_000_000_000;
 const OWNER = "15550001111@s.whatsapp.net";
 const roots: string[] = [], services: WhatsAppService[] = [];
-afterEach(async () => { for (const s of services.splice(0)) await s.stop().catch(() => undefined); for (const r of roots.splice(0)) removeTempDirSync(r); });
+afterEach(async () => { for (const s of services.splice(0)) await s.stop().catch(() => undefined); closeTestConnections(); for (const r of roots.splice(0)) removeTempDirSync(r); });
 const flush = async () => { for (let i = 0; i < 160; i++) await Promise.resolve(); };
 
 function rig(over: { transcribeVoice?: (clip: { bytes: Uint8Array; mime: string }) => Promise<ChannelTranscript>; voiceNotes?: ChannelRuns["voiceNotes"] } = {}) {
