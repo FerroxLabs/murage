@@ -23,11 +23,11 @@ import { completeLegacyForgetsBeforeRestore } from "./legacy-forget-keys.ts";
 import { LEDGER_DAMAGED, LEDGER_LAYOUT_UNREADABLE, ledgerDamaged, readLedger } from "./ledger-read.ts";
 import { InstallationSnapshotError } from "../installation-snapshot-error.ts";
 import { blankKeyedLines, blankLinesNotIn, forgottenLineKey, forgottenLineKeys, lineKeyed, phraseLineKey } from "./line-keys.ts";
-import { forgetNotebookLines as forgetFileLines } from "../workspace.ts";
+import { forgetForm, forgetNotebookLines as forgetFileLines } from "../workspace.ts";
 import { insertMemoryRecord, writeLineSuccessor } from "./record-write.ts";
-import { containsForgottenPhrase, FORGET_VACUUM_DDL, forgetRows, putPhrase } from "./forgotten-phrases.ts";
+import { containsForgottenPhrase, digestSpans, FORGET_VACUUM_DDL, forgetRows, phraseDigest, putPhrase } from "./forgotten-phrases.ts";
 import { cleanSetAside, setAsidePlaceExists, setAsidePlacePath, setAsideRowsKept, type Span } from "./set-aside.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { commitRevoke, inheritEdge } from "./revoke-commit.ts";
 import { markProjectDerivedStale } from "../project-tables.ts";
 import { syncThreadSummary } from "../thread-summary.ts";
@@ -178,10 +178,52 @@ export function storedLineKeys(db: DatabaseSync): Set<string> {
  * MAIN-RULING :33146 (A2): one row per requester+line; each Forget stamps it with the next number of this home in its cursor (6c reads names
  * only), so a Forget of the same line after a backup that holds the row is still newer than that backup. */
 const LINE_REQUESTER="forgotten_requester_1026:",LINE_REQUESTER_BOUNDS=[LINE_REQUESTER,"forgotten_requester_1026;"] as const;
-export function keepLineForgetRequester(db: DatabaseSync, keys: Iterable<string>, requester: string) {
+/** A longer line a bot's Forget took, by its line key: only 1.0.26 reads it (its restore takes the first three parts of the name), because it knows
+ * no heldLineKeys key. That key leaves the list number out, so `60418. Gate code` also names the owner's `93752. Gate code`: this version's restore
+ * passes it over and finds the longer line by its heldLineKeys. The name is carried whole, also through a restore in 1.0.26. */
+const LONGER_LINE="longer";
+export function keepLineForgetRequester(db: DatabaseSync, keys: Iterable<string>, requester: string, owed = false, longer = false) {
   const stamp=Number(db.prepare("SELECT coalesce(max(cursor),0)+1 AS n FROM transcript_index_state WHERE name>=? AND name<?").get(...LINE_REQUESTER_BOUNDS)?.n);
-  const keep=db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,0,?,0) ON CONFLICT(name) DO UPDATE SET cursor=excluded.cursor");
-  for(const key of keys)keep.run(LINE_REQUESTER+JSON.stringify(["line",key,requester]),stamp);
+  const keep=db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,0,?,?) ON CONFLICT(name) DO UPDATE SET cursor=excluded.cursor,skipped=max(skipped,excluded.skipped)");
+  for(const key of keys)keep.run(LINE_REQUESTER+JSON.stringify(["line",key,requester,...longer?[LONGER_LINE]:[]]),stamp,owed?1:0);
+}
+const sha=(text: string)=>createHash("sha256").update(text).digest("hex");
+/** FORGETTOOLKILL: what the live notebook pass of a memory's text takes besides its own lines (workspace.ts forgetNotebookLines), word-free, so a
+ * start or a restore takes the same lines: `text:` the whole text as a whole word (`contains`), `form:` a sentence of it inside a longer line,
+ * `same:` a shorter line of it; each with its length. */
+export function heldLineKeys(text: string): string[] {
+  const forms=[...new Set(text.split("\n").map(forgetForm))].filter(form=>form.length>=8);
+  return [...phraseDigest(text).folded.map(row=>`text:${row.units}:${row.digest}`),
+    ...forms.map(form=>`${form.length>=20&&form.split(" ").length>=4?"form":"same"}:${form.length}:${sha(form)}`)];
+}
+/** Whether a line is named by one of `keys`: a line key (line-keys.ts) or a heldLineKeys key. */
+export function holdsHeldLine(keys: ReadonlySet<string>): (line: string) => boolean {
+  const rows=[...keys].flatMap(key=>{const [,kind,units,digest]=/^(text|form|same):(\d+):(\w+)$/.exec(key)??[];return digest?[{kind,units:Number(units),digest}]:[];});
+  const words=rows.filter(row=>row.kind==="text"),forms=rows.filter(row=>row.kind!=="text");
+  return line=>{
+    if(lineKeyed(line,keys)||digestSpans(words,line).length)return true;
+    const form=forms.length?forgetForm(line):"";
+    return forms.some(row=>{
+      if(row.kind==="same")return form.length===row.units&&sha(form)===row.digest;
+      for(let at=0;at+row.units<=form.length;at++)if(sha(form.slice(at,at+row.units))===row.digest)return true;
+      return false;
+    });
+  };
+}
+/** FORGETTOOLKILL: the lines each bot's own Forget still owes that bot's notebook (`owed` above: skipped=1, written in the Forget's commit), by bot. */
+export function owedBotLines(db: DatabaseSync): Map<string,Set<string>> {
+  const owed=new Map<string,Set<string>>();
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_index_state'").get())return owed;
+  for(const row of db.prepare("SELECT name FROM transcript_index_state WHERE name>=? AND name<? AND skipped=1").all(...LINE_REQUESTER_BOUNDS)){
+    const [,key,bot]=JSON.parse(String(row.name).slice(LINE_REQUESTER.length)) as [string,string,string];
+    owed.set(bot,(owed.get(bot)??new Set()).add(key));
+  }
+  return owed;
+}
+/** The bot's notebook no longer holds these: nothing is owed, the keys stay for a restore of an older backup. */
+export function botLinesCleaned(db: DatabaseSync, bot: string, keys: Iterable<string>) {
+  const done=db.prepare("UPDATE transcript_index_state SET skipped=0 WHERE name=?");
+  for(const key of keys)done.run(LINE_REQUESTER+JSON.stringify(["line",key,bot]));
 }
 function lineForgetRequesters(db: DatabaseSync): Map<string,number> {
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_index_state'").get())return new Map();
@@ -588,16 +630,16 @@ function sweepCarriedNotebookForgets(db: DatabaseSync, rows: Array<Record<string
   const before=lineForgetRequesters(db),botKeys=new Map<string,Set<string>>();
   for(const [name,stamp] of requesters){
     if((before.get(name)??-1)>=stamp)continue;
-    const [kind,key,requester]=JSON.parse(name.slice(LINE_REQUESTER.length)) as [unknown,unknown,unknown];
-    if(kind!=="line"||typeof key!=="string"||!key.startsWith("line:")||typeof requester!=="string")continue;
-    if(requester==="")fileKeys.add(key);else botKeys.set(requester,(botKeys.get(requester)??new Set()).add(key));
+    const [kind,key,requester,longer]=JSON.parse(name.slice(LINE_REQUESTER.length)) as unknown[];
+    if(longer===LONGER_LINE||kind!=="line"||typeof key!=="string"||!/^(?:line|text|form|same):/.test(key)||typeof requester!=="string")continue;
+    if(requester===""){if(key.startsWith("line:"))fileKeys.add(key);}else botKeys.set(requester,(botKeys.get(requester)??new Set()).add(key));
   }
   const workspaces=join(dataDir,"workspaces"), workspaceStat=fileKeys.size||botKeys.size?lstatSync(workspaces,{throwIfNoEntry:false}):undefined;
   if(workspaceStat){
     if(!workspaceStat.isDirectory())throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
     const bots=readdirSync(workspaces,{withFileTypes:true}).filter(entry=>entry.isDirectory()||entry.isSymbolicLink()).map(entry=>entry.name.replace(/\.general$/,"")).filter(name=>/^[\w-]+$/.test(name));
     if(fileKeys.size&&!forgetFileLines(bots,[],{dataDir,match:line=>fileKeys.has(forgottenLineKey(line)??"")}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
-    for(const bot of new Set(bots)){const keys=botKeys.get(bot);if(keys&&!forgetFileLines([bot],[],{dataDir,match:line=>keys.has(forgottenLineKey(line)??"")}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");}
+    for(const bot of new Set(bots)){const keys=botKeys.get(bot);if(keys&&!forgetFileLines([bot],[],{dataDir,match:holdsHeldLine(keys)}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");}
   }
   if (requesters.size) {
     // A notebook-only archive may not yet have the existing requester store.

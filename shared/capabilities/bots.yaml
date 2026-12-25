@@ -54,15 +54,17 @@ entries:
       - Will my bots stop asking permission after I upgrade?
       - What does Murage always ask me about even in Automatic?
     answer: >
-      New installs start new bots on Automatic: they work in their own folders and on your computer
-      without asking. Below No limits they still ask before spending money, messaging someone new,
-      and posting where other people will see it, but an email you ask for can go to someone
-      new without a card. At every level Murage asks before a wipe it can recognize, such as
-      deleting your home folder. To approve each change instead, click Automatic under the message
-      box to switch to Ask first, or choose it in Bot settings, Permissions, Approvals. Auto and No
-      limits are under Advanced. An upgraded install keeps every bot's level.
-    limits: >
-      The notice above the message box and the Automatic and Ask first switch are in the desktop app.
+      Bots start on Automatic and work without asking.
+      At every level Murage asks before a wipe it can recognize, such as deleting your home folder,
+      a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else.
+      Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any
+      outside read.
+      Otherwise, below No limits it asks before spending money, messaging someone new or posting where other
+      people will see it. An email you ask for can go to someone new without a card.
+      At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient
+      or public sends are refused after an outside read, from someone else or from a routine.
+      Ask first is under the desktop message box, Auto and No limits in Advanced.
+      An update keeps every bot's level.
     settings_path: Bot settings → Permissions → Approvals
     platforms: [mac, windows, linux]
     engines: [all]
@@ -70,7 +72,8 @@ entries:
       - settings-control:permissions/approvals
       - file:src/components/AutomaticModeNotice.tsx#Automatic is now the default.
       - 'file:src/components/BotPermissionDefault.tsx#{ mode: "ask", label: "Ask first" }'
-    verified: 1.0.24
+      - 'file:server/turn-policy.ts#if ((outside || actor === "owner-routine") && sends.length)'
+    verified: 1.0.26
     since: 1.0.24
     doc: features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits
     internal: Q1024-CONCIERGE row 21. Self-knowledge answered "Ask, Auto, Full access, No limits" and did not know Automatic. Stored level for Automatic is full (server/automatic-default.ts).

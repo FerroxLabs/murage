@@ -10,7 +10,7 @@ import { Buffer } from "node:buffer";
 import { existsSync } from "node:fs";
 import { database,transaction } from "../database.ts";
 import { announceForgetStamp, withForgetStamp } from "./forget-stamp.ts";
-import { assertMemoryAccess,memoryAccessIsOwnerAudience,type MemoryAccess } from "./policy.ts";
+import { assertMemoryAccess,memoryAccessIsOwnerAudience,memoryAccessOwnThreadOnly,type MemoryAccess } from "./policy.ts";
 import { isWorkspaceOwner } from "../human-principals.ts";
 import { recallHydrationLimitMs,searchMemory,type MemorySearchBridge } from "./search.ts";
 import { hydrateDisclosedMemoryRecord, hydrateMemoryRecord } from "./bundle.ts";
@@ -22,7 +22,7 @@ import { reportForget, forgetIdsWithNotebook, forgetOne, forgetPhraseStopped } f
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetNotebookLines } from "../workspace.ts";
 import { forgottenLineKey, forgottenLineKeys } from "./line-keys.ts";
-import { keepLineForgetRequester } from "./restore.ts";
+import { botLinesCleaned, heldLineKeys, holdsHeldLine, keepLineForgetRequester, owedBotLines } from "./restore.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { memoryState } from "./repository.ts";
 import { groundMemoryClaim, type TextOnlyExtractor } from "./extract.ts";
@@ -94,7 +94,7 @@ function memcoreShared(botId:string,threadId:string):DoorCaller["shared"] {
   return room?{kind:room.channelProject?"project":"room",id:room.id}:deskId?{kind:"project",id:deskId}:task?.sharedWork?{kind:"team",id:task.sharedWork.teamId}:null;
 }
 function memcoreCaller(access:MemoryAccess):Omit<DoorCaller,"ownerTyped"> {
-  return {botId:access.botId,shared:memcoreShared(access.botId,access.threadId),ownerAudience:memoryAccessIsOwnerAudience(access),threadId:access.threadId,
+  return {botId:access.botId,shared:memcoreShared(access.botId,access.threadId),ownerAudience:memoryAccessIsOwnerAudience(access),threadId:access.threadId,...memoryAccessOwnThreadOnly(access)?{ownThreadOnly:true}:{},
     ...isWorkspaceOwner(access.humanPrincipal)?{}:{personId:access.humanPrincipal.personId}};
 }
 /** Turn render door of the 1.0.25 core (server/index.ts direct dispatch): the pinned notes block for THIS turn's prompt. Only the
@@ -394,17 +394,21 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // before its write, so a newer bot edit stays); no undo. A notebook that could not be cleaned is said plainly in the answer.
       const said=db.prepare("SELECT text FROM memory_records WHERE id=? AND version=? AND text!=''").get(target.id,target.version);
       // MAIN-RULING :33090 (1): kept with this bot as its requester, so a restore of an older backup takes the lines out of this bot's notebook only
-      // (restore.ts mergeDestinationMemoryDeletions). Before the commit: a Forget that then fails leaves a key that errs toward forgetting.
-      if(said)keepLineForgetRequester(db,forgottenLineKeys(String(said.text)),access.botId);
-      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id});
+      // (restore.ts mergeDestinationMemoryDeletions).
+      // FORGETTOOLKILL: in the Forget's own commit, with the mark that this bot's notebook is not cleaned yet, so a crash or a failed write after it is
+      // finished by the next start (settings.ts finishNotebookForgetsAtStart). The words are gone by then: heldLineKeys finds the longer lines that hold them.
+      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id},false,said?tx=>keepLineForgetRequester(tx,[...forgottenLineKeys(String(said.text)),...heldLineKeys(String(said.text))],access.botId,true):undefined);
       if(!said)return reportForget(done);
       const sentence=forgetNotebookLines([access.botId],[String(said.text)]),word=forgetNotebookLines([access.botId],[String(said.text)],{contains:true,minChars:1});
       // MAIN-RULING n4:21287 (2): each of its lines also goes as a line, a heading or a fence of the same words included (line-keys.ts, the
       // key a Forget leaves the notebook copies by), however short (a two-line memory "Gate 77" / "Backup 42" takes "# Gate 77"; ASTRA r20 pass 2)
-      const keys=new Set(forgottenLineKeys(String(said.text))),line=forgetNotebookLines([access.botId],[],{match:text=>keys.has(forgottenLineKey(text)??"")});
-      // and each longer line the sentence or the words pass took, so a restore takes it out of this bot's notebook too (OPUS r6 High 1)
-      keepLineForgetRequester(db,[...sentence.lines,...word.lines].flatMap(text=>forgottenLineKey(text)??[]),access.botId);
+      // (every line this bot still owes, so an earlier forget whose write failed is finished here too)
+      const keys=owedBotLines(db).get(access.botId)??new Set<string>(),line=forgetNotebookLines([access.botId],[],{match:holdsHeldLine(keys)});
+      // and each longer line the sentence or the words pass took, so a restore in 1.0.26 takes it out of this bot's notebook too (OPUS r6 High 1);
+      // this version's restore finds it by heldLineKeys, saved above
+      keepLineForgetRequester(db,[...sentence.lines,...word.lines].flatMap(text=>forgottenLineKey(text)??[]),access.botId,false,true);
       const failed=sentence.failed??word.failed??line.failed;
+      if(failed===undefined)transaction(tx=>botLinesCleaned(tx,access.botId,keys));
       return reportForget(failed===undefined?done:{...done,notebookCleaned:false,note:`${notebookNotCleaned(failed)} ${done.note}`});
     }
     if(path==="/api/internal/memory/propose-correction"){

@@ -25,6 +25,7 @@ import { OwnWriteCard } from "./LazyChatCards";
 import { InboxEngineSignInRow } from "./InboxEngineSignInRow";
 import { ReconnectAppsNeedsYou } from "./ReconnectAppsBanner";
 import { NeedsRow } from "./needs/NeedsRow";
+import { ResolvedNeedsRow } from "./needs/ResolvedNeedsRow";
 import { offerSnoozeUndo } from "./needs/snooze-undo";
 import { BotAvatar } from "./Avatar";
 import { botChips, createSnoozeReturns, groupNeeds, needsKeyAction, nextAfterAnswer, cameBack, doorOrder, isHeldActivation, snoozeTarget, waitingSinceTime } from "@/lib/needs-keys";
@@ -1146,12 +1147,9 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
               </div>}
               <ul className="space-y-2" aria-label={group.bot ? t("ux.l2b.door.group", { bot: group.bot, n: liveRows.length }) : t("ux.l2a.door.needsYou")}>
                 {group.entries.map(({ item, live }) => {
-                  if (!live) return <li key={item.id} data-needs-resolved={item.id} style={rowHeights.current.has(item.id) ? { minHeight: rowHeights.current.get(item.id) } : undefined} className="rounded-xl border border-hairline/30 bg-inset opacity-60">
-                    <div className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
-                      <p className="min-w-0 flex-1 basis-48 break-words text-[14px] leading-snug text-ink-secondary">{rowLine(cardOf(item), botOf(item), requestSummary) || item.title}</p>
-                      <span className="text-[12px] text-ink-secondary">{answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"}</span>
-                    </div>
-                  </li>;
+                  if (!live) return <ResolvedNeedsRow key={item.id} id={item.id} height={rowHeights.current.get(item.id)}
+                    line={rowLine(cardOf(item), botOf(item), requestSummary) || item.title}
+                    status={answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"} />;
                   const card = cardOf(item);
                   const bot = botOf(item);
                   const since = waitingSinceTime(item.at, Date.now());

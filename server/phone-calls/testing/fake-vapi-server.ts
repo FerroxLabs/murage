@@ -12,7 +12,8 @@ interface FakeVapiOptions {
   now?: () => number;
   numbers?: readonly unknown[];
   orderCalls?: (calls: FakeCall[]) => FakeCall[];
-  beforeBody?: (request: FakeRequest) => number | void | Promise<number | void>;
+  /** `gone` settles when the caller's connection has ended, as this vendor sees it. */
+  beforeBody?: (request: FakeRequest, gone: Promise<void>) => number | void | Promise<number | void>;
   beforeReply?: (request: FakeRequest) => void | Promise<void>;
 }
 
@@ -30,7 +31,8 @@ export async function startFakeVapi(options: FakeVapiOptions = {}) {
       await options.beforeReply?.(entry);
       if (!res.destroyed) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     };
-    const failure = await options.beforeBody?.(entry);
+    const gone = new Promise<void>(resolve => res.once("close", resolve));
+    const failure = await options.beforeBody?.(entry, gone);
     if (failure !== undefined) {
       requests.push(entry);
       return reply(failure, {});

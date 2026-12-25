@@ -17,12 +17,13 @@
 //
 // NEEDSYOU-INLINE-APPROVE (1.0.18, Sean): a Decide row that is a waiting request gets `quickAnswer` beside its
 // button (never inside it): the door's own one-click Approve / Don't allow, loaded on first use (today-quick.tsx).
-// Once its card is read the row says WHAT it asks (`said`); once answered it leaves (`onAnswered`) and focus goes
-// to the next row's button, never onto another answer.
-import { useEffect, useRef, type ReactNode } from "react";
+// Once its card is read the row says WHAT it asks (`said`); once answered its controls go and focus
+// moves to the next row's open button.
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { NeedsLine, NeedsLines } from "@/lib/today-needs";
+import { ResolvedNeedsRow } from "@/components/needs/ResolvedNeedsRow";
 import { say } from "./say";
 import type { TodayQuickSlot } from "./today-quick";
 
@@ -47,7 +48,9 @@ export interface NeedsBlockProps {
   onOpenDoor: () => void;
   /** the one-click answer beside a Decide row that is a waiting request (TodayView passes todayQuickAnswer) */
   quickAnswer?: (line: NeedsLine, slot: TodayQuickSlot) => ReactNode;
-  /** a one-click answer was accepted: the row leaves */
+  /** Which retired slots were answered here. */
+  answered?: ReadonlySet<string>;
+  /** a one-click answer was accepted */
   onAnswered?: (line: NeedsLine) => void;
   /** what each answerable row asks, once its card is read, by line id */
   said?: Readonly<Record<string, string>>;
@@ -76,10 +79,47 @@ function Row({ line, onOpen, answer, said }: { line: NeedsLine; onOpen: (line: N
   );
 }
 
-export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm", count, stale = false, onOpenLine, onOpenDoor, quickAnswer, onAnswered, said, onSaid }: NeedsBlockProps) {
+export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm", count, stale = false, onOpenLine, onOpenDoor, quickAnswer, answered, onAnswered, said, onSaid }: NeedsBlockProps) {
   const title = t("ux.l2a.today.needs.title");
   const section = useRef<HTMLElement>(null);
-  // After a one-click answer the row is gone: focus the next row's button (or the first one left), never an answer.
+  const all = mode === "all" || expanded;
+  const liveShown = all ? needs.all : needs.lines;
+  const [held, setHeld] = useState<readonly NeedsLine[] | null>(null);
+  const heights = useRef(new Map<string, number>());
+  const pointer = useRef(false), keyboard = useRef(false), keyed = useRef(false);
+  const measure = () => {
+    for (const row of section.current?.querySelectorAll<HTMLElement>("li[data-today-row]:not([data-needs-resolved])") ?? []) {
+      const height = row.getBoundingClientRect().height;
+      if (height > 0) heights.current.set(row.dataset.todayRow!, height);
+    }
+  };
+  useLayoutEffect(() => {
+    if (held) measure(); else heights.current.clear();
+  });
+  const hold = () => {
+    if (held || liveShown.length === 0) return;
+    measure();
+    setHeld(liveShown);
+  };
+  useEffect(() => {
+    if (!quickAnswer) return;
+    const keyedDown = () => { keyed.current = true; };
+    const outside = (event: Event) => {
+      if (section.current?.contains(event.target as Node)) return;
+      if (event.type === "pointerdown") pointer.current = false;
+      keyboard.current = false;
+      if (!pointer.current) setHeld(null);
+    };
+    document.addEventListener("keydown", keyedDown, true);
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside, true);
+    return () => {
+      document.removeEventListener("keydown", keyedDown, true);
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("focusin", outside, true);
+    };
+  }, [quickAnswer]);
+  // Once an answer removes its controls, move focus to a row's Open button.
   const focusNext = useRef<string | null>(null);
   useEffect(() => {
     const id = focusNext.current;
@@ -88,9 +128,9 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
     const buttons = [...(section.current?.querySelectorAll<HTMLButtonElement>("button[data-today-line]") ?? [])];
     const next = buttons.find((button) => button.dataset.todayLine === id) ?? buttons[0];
     // the last row answered: the block's heading (every state draws it), so focus is never dropped on the page
-    if (next) next.focus(); else document.getElementById("today-needs")?.focus();
+    (next ?? document.getElementById("today-needs"))?.focus({ preventScroll: pointer.current || !keyboard.current });
   });
-  if (needs.checking || (stale && needs.nothing)) {
+  if (!held && (needs.checking || (stale && needs.nothing))) {
     return (
       <section aria-labelledby="today-needs" className="rounded-xl border border-hairline/50 bg-panel p-4">
         <h2 id="today-needs" tabIndex={-1} className="text-[13px] font-semibold text-ink-secondary focus:outline-none">{title}</h2>
@@ -98,7 +138,7 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
       </section>
     );
   }
-  if (needs.nothing) {
+  if (!held && needs.nothing) {
     // The quiet state: one line, no box.
     return (
       <section aria-labelledby="today-needs" data-needs="quiet" className="flex items-start gap-3 px-2 py-2">
@@ -110,8 +150,8 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
       </section>
     );
   }
-  const all = mode === "all" || expanded;
-  const shown = all ? needs.all : needs.lines;
+  const shown = held ?? liveShown;
+  const live = new Map(needs.all.map(line => [line.id, line]));
   const decide = shown.filter((line) => line.level === "decide");
   const look = shown.filter((line) => line.level === "look");
   // Lines past the cap expand here; owed items Today cannot name go to the door.
@@ -122,13 +162,26 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
     if (!quickAnswer || !line.request) return undefined;
     const at = shown.findIndex((entry) => entry.id === line.id);
     const settled = () => {
+      measure();
       focusNext.current = shown[at + 1]?.id ?? shown[at - 1]?.id ?? "";
       onAnswered?.(line);
     };
     return quickAnswer(line, { labelledBy: `today-line-${line.id}`, settled, said: (text) => onSaid?.(line, text) }) ?? undefined;
   };
+  const drawRow = (slot: NeedsLine) => {
+    const line = live.get(slot.id);
+    return line
+      ? <Row key={line.id} line={line} onOpen={onOpenLine} answer={answerFor(line)} said={said?.[line.id]} />
+      : <ResolvedNeedsRow key={slot.id} id={slot.id} today height={heights.current.get(slot.id)}
+          line={said?.[slot.id] || say(slot.text)} status={answered?.has(slot.id) ? t("questions.answered") : "No longer waiting"} />;
+  };
   return (
-    <section ref={section} aria-labelledby="today-needs" data-needs={all ? "all" : "capped"} className="rounded-xl border border-hairline/50 bg-panel p-4">
+    <section ref={section} aria-labelledby="today-needs" data-needs={all ? "all" : "capped"} className="rounded-xl border border-hairline/50 bg-panel p-4"
+      onMouseOver={quickAnswer && (() => { keyed.current = false; pointer.current = true; hold(); })}
+      onMouseLeave={quickAnswer && (() => { pointer.current = false; if (!keyboard.current) setHeld(null); })}
+      onPointerDown={quickAnswer && (() => { keyed.current = false; hold(); })}
+      onKeyDown={quickAnswer && (() => { keyboard.current = true; hold(); })}
+      onFocus={quickAnswer && (() => { if (keyed.current) { keyboard.current = true; hold(); } })}>
       <h2 id="today-needs" tabIndex={-1} className="text-[13px] font-semibold text-ink-secondary focus:outline-none">{title}</h2>
       {stale && <p role="status" data-needs-stale="" className="px-2 pt-1 text-[13px] text-ink-secondary">{t("ux.l2a.today.needsChecking")}</p>}
       {shown.length === 0 ? (
@@ -144,19 +197,19 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
           {decide.length > 0 && (
             <>
               <h3 className="mt-2 px-2 text-[12px] font-semibold uppercase tracking-wide text-ink-secondary">{t("ux.l2a.today.needs.decide")}</h3>
-              <ul>{decide.map((line) => <Row key={line.id} line={line} onOpen={onOpenLine} answer={answerFor(line)} said={said?.[line.id]} />)}</ul>
+              <ul>{decide.map(drawRow)}</ul>
             </>
           )}
           {look.length > 0 && (
             <>
               <h3 className="mt-2 px-2 text-[12px] font-semibold uppercase tracking-wide text-ink-secondary">{t("ux.l2a.today.needs.look")}</h3>
-              <ul>{look.map((line) => <Row key={line.id} line={line} onOpen={onOpenLine} />)}</ul>
+              <ul>{look.map(drawRow)}</ul>
             </>
           )}
         </>
       )}
       {moreHere && (
-        <button type="button" className={linkButton} aria-expanded={false} onClick={onExpand}>{t("ux.l2a.today.needs.more", { n: needs.more })}</button>
+        <button type="button" className={linkButton} aria-expanded={false} onClick={() => { setHeld(null); onExpand(); }}>{t("ux.l2a.today.needs.more", { n: needs.more })}</button>
       )}
       {moreToDoor && (
         <button type="button" className={linkButton} onClick={onOpenDoor}>{t("ux.l2a.today.needs.more", { n: needs.unnamed })}</button>
@@ -165,7 +218,7 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
         <button type="button" className={linkButton} onClick={onOpenDoor}>{t("ux.l2a.today.needs.rest")}</button>
       )}
       {expanded && mode === "calm" && (
-        <button type="button" className={linkButton} aria-expanded={true} onClick={onCollapse}>{t("ux.l2a.today.needs.less")}</button>
+        <button type="button" className={linkButton} aria-expanded={true} onClick={() => { setHeld(null); onCollapse(); }}>{t("ux.l2a.today.needs.less")}</button>
       )}
     </section>
   );

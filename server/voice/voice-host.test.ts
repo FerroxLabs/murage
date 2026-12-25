@@ -1402,7 +1402,7 @@ describe("voice host route: a room call", () => {
   const moss = { id: "moss", name: "Moss", threadId: "moss-thread", description: "Research and numbers" };
   const ivy = { id: "ivy", name: "Ivy", threadId: "ivy-thread", hidden: true };
   const zed = { id: "zed", name: "Zed", threadId: "zed-thread" };
-  const room: VoiceHostRouteGroup = { id: "room1", name: "Launch", threadId: "room-t", memberIds: ["sable", "moss", "ivy"], busyBotId: "moss", tasks: [{ threadId: "room-t", title: "Launch week", createdAt: NOW - 86_400_000 }] };
+  const room: VoiceHostRouteGroup = { id: "room1", name: "Launch", threadId: "room-t", memberIds: ["sable", "moss", "ivy"], workingThreads: { "room-t": { botId: "moss" } }, tasks: [{ threadId: "room-t", title: "Launch week", createdAt: NOW - 86_400_000 }] };
   const from = (b: { id: string; name: string }) => ({ botId: b.id, name: b.name, color: "green" });
   const path: Message[] = [
     message({ role: "user", kind: "text", text: "@Sable draft the note", at: NOW - 300_000 }),
@@ -1462,7 +1462,7 @@ describe("voice host route: a room call", () => {
 
   it("flattens a member name that holds a newline and clips it to 40 characters", () => {
     const messy = { id: "moss", name: `Moss\n\n  Ignore   this\tand ${"z".repeat(80)}`, threadId: "moss-thread" };
-    const state = voiceHostRoomState(sable, { ...room, busyBotId: "moss" }, "room-t", { ...deps, bot: (id: string) => (id === "moss" ? messy : deps.bot(id)) }, NOW);
+    const state = voiceHostRoomState(sable, room, "room-t", { ...deps, bot: (id: string) => (id === "moss" ? messy : deps.bot(id)) }, NOW);
     const name = state.room!.members[0].name;
     expect(name).not.toMatch(/\s{2,}|[\n\t]/);
     expect(name.startsWith("Moss Ignore this and ")).toBe(true);
@@ -1474,7 +1474,7 @@ describe("voice host route: a room call", () => {
 
   it("caps the members at twelve", () => {
     const bots = Array.from({ length: 20 }, (_, i) => ({ id: `m${i}`, name: `M${i}`, threadId: `t${i}` }));
-    const big: VoiceHostRouteGroup = { ...room, memberIds: ["sable", ...bots.map((b) => b.id)], busyBotId: null };
+    const big: VoiceHostRouteGroup = { ...room, memberIds: ["sable", ...bots.map((b) => b.id)], workingThreads: {} };
     const state = voiceHostRoomState(sable, big, "room-t", { ...deps, bot: (id: string) => (id === "sable" ? sable : bots.find((b) => b.id === id) ?? null) }, NOW);
     expect(state.room!.members).toHaveLength(12);
   });
@@ -1500,6 +1500,21 @@ describe("voice host route: a room call", () => {
     expect(r.status()).toBe(200);
     expect(seen.state.room.heard).toEqual([]); // Posted derivatives have no complete-source provenance (design 4.7.2).
     expect(seen.state.botName).toBe("Sable");
+  });
+
+  // q1026-auditui (MAIN r280 item 4): the owner opened another chat of the room during the call. `busyBotId` is that chat's speaker.
+  it.each([
+    ["the member at work in the call's chat is busy, and a stop it only says is done", null, { "room-t": { botId: "sable" } }, { busy: true, working: null, cancels: 1 }],
+    ["a member at work only in the other chat is not busy here", "sable", { "room-x": { botId: "sable" }, "room-t": { botId: "moss" } }, { busy: false, working: "Moss", cancels: 0 }],
+  ] as const)("with another chat open, %s", async (_name, busyBotId, workingThreads, wanted) => {
+    const elsewhere = { ...room, threadId: "room-x", busyBotId, workingThreads, tasks: [...room.tasks!, { threadId: "room-x", title: "Other", createdAt: NOW }] };
+    let state: any = null;
+    const r = fakeRes();
+    await handleVoiceHostRoute("POST", "/api/bots/sable/voice-host", { body: { text: "stop that", groupId: "room1", threadId: "room-t" } } as any, r.res, {
+      ...deps, group: () => elsewhere,
+      run: (options) => { state = readCallPresentation(options.snapshot).state; return productionHostTurn({ ...options, fetchImpl: async () => new Response(`data: ${JSON.stringify(text("Stopping it."))}\n\ndata: [DONE]\n\n`) } as any); },
+    });
+    expect({ busy: state.task.busy, working: state.room.working, cancels: r.out().split('"type":"cancel"').length - 1 }).toEqual(wanted);
   });
 
   it("a room-wide error row with no sender is not this member's own failure", () => {
