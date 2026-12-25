@@ -253,6 +253,12 @@ export function targetRunsOnHost(target, platform = process.platform, arch = pro
   return target === `${platform}-${arch}` || (target === "darwin-x64" && platform === "darwin" && arch === "arm64");
 }
 
+/** How long an engine may take to say its version. Rosetta translates the whole Intel engine at its first start on Apple silicon:
+ *  30 s was at the limit on GitHub's Macs, where the first start took up to that long and two of five builds stopped here. */
+export function versionCheckMs(target, platform = process.platform, arch = process.arch) {
+  return target === `${platform}-${arch}` ? 30_000 : 300_000;
+}
+
 function executableHasPinnedVersion(binary, target) {
   // An Intel Mac prepares the arm64 engine it cannot run, and a cross-build
   // stages targets this host cannot execute at all. Those still have pinned
@@ -261,7 +267,7 @@ function executableHasPinnedVersion(binary, target) {
   const result = spawnSync(binary, ["--version"], {
     encoding: "utf8",
     windowsHide: true,
-    timeout: 30_000,
+    timeout: versionCheckMs(target),
   });
   return result.status === 0 && `${result.stdout}\n${result.stderr}`.includes(`fuigo ${FUIGO_VERSION}`);
 }

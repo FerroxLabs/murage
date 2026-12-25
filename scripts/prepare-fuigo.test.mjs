@@ -26,6 +26,7 @@ import {
   targetForCurrentHost,
   targetsForHost,
   targetRunsOnHost,
+  versionCheckMs,
   targetsForPreparation,
   verifyPinnedBinary,
 } from "./prepare-fuigo.mjs";
@@ -233,6 +234,14 @@ describe("pinned fuigo packaging", () => {
     expect(targetRunsOnHost("darwin-arm64", "darwin", "x64")).toBe(false);
     expect(targetRunsOnHost("darwin-x64", "linux", "x64")).toBe(false);
     expect(targetRunsOnHost("win32-x64", "darwin", "arm64")).toBe(false);
+  });
+
+  it("gives the Intel engine's first start on Apple silicon the time Rosetta needs, every other start the short limit", () => {
+    expect(versionCheckMs("darwin-x64", "darwin", "arm64")).toBe(300_000);
+    for (const [target, platform, arch] of [["darwin-arm64", "darwin", "arm64"], ["darwin-x64", "darwin", "x64"], ["linux-x64", "linux", "x64"], ["win32-x64", "win32", "x64"]]) {
+      expect(versionCheckMs(target, platform, arch)).toBe(30_000);
+    }
+    expect(readFileSync(new URL("./prepare-fuigo.mjs", import.meta.url), "utf8")).toContain("timeout: versionCheckMs(target),");
   });
 
   it("selects by build target, not by the build host", () => {

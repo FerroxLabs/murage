@@ -70,6 +70,17 @@
     "reviewer": "ci",
     "date": "2026-11-20"
   },
+  "dom-serializer@3.2.0": {
+    "version": "3.2.0",
+    "integrity": "sha512-qSwy2wBIDAEcElArdIvo2TIarfWJuyKrtmNFPQ43l3ADeEdvXxTcmjFKb+Xw+1ryolATMQLCsecVnypTnFeHKg==",
+    "licence": "MIT",
+    "installScript": false,
+    "maintainers": [
+      "fb55"
+    ],
+    "reviewer": "ci",
+    "date": "2026-12-25"
+  },
   "domelementtype@2.3.0": {
     "version": "2.3.0",
     "integrity": "sha512-OLETBj6w0OsagBwdXnPdN0cnMfF9opN69co+7ZrbfPGrdpPVNBUj02spi6B1N7wChLQiPn4CSH/zJvXw56gmHw==",
@@ -80,6 +91,17 @@
     ],
     "reviewer": "ci",
     "date": "2026-11-20"
+  },
+  "domelementtype@3.0.0": {
+    "version": "3.0.0",
+    "integrity": "sha512-umCQid3jKbDmVjx8jGaW7uUykm4DEUeyV21hPxNMo2nV955DhUThwqyOIDtreepP31hl84X7G5U9ZfsWvIB3Pg==",
+    "licence": "BSD-2-Clause",
+    "installScript": false,
+    "maintainers": [
+      "fb55"
+    ],
+    "reviewer": "ci",
+    "date": "2026-12-25"
   },
   "domhandler@5.0.3": {
     "version": "5.0.3",
@@ -92,16 +114,27 @@
     "reviewer": "ci",
     "date": "2026-11-20"
   },
-  "domutils@3.2.2": {
-    "version": "3.2.2",
-    "integrity": "sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw==",
+  "domhandler@6.0.1": {
+    "version": "6.0.1",
+    "integrity": "sha512-gYzvtM72ZtxQO0T048kd6HWSbbGCNOUwcnfQ01cqIJ4X2IYKFFHZ5mKvrQETcFXxsRObZulDaKmy//R7TPtsBg==",
     "licence": "BSD-2-Clause",
     "installScript": false,
     "maintainers": [
-      "feedic"
+      "fb55"
     ],
     "reviewer": "ci",
-    "date": "2026-11-20"
+    "date": "2026-12-25"
+  },
+  "domutils@4.1.2": {
+    "version": "4.1.2",
+    "integrity": "sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==",
+    "licence": "BSD-2-Clause",
+    "installScript": false,
+    "maintainers": [
+      "fb55"
+    ],
+    "reviewer": "ci",
+    "date": "2026-12-25"
   },
   "encoding-japanese@2.5.0": {
     "version": "2.5.0",
@@ -135,6 +168,17 @@
     ],
     "reviewer": "ci",
     "date": "2026-11-20"
+  },
+  "entities@9.0.0": {
+    "version": "9.0.0",
+    "integrity": "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg==",
+    "licence": "BSD-2-Clause",
+    "installScript": false,
+    "maintainers": [
+      "fb55"
+    ],
+    "reviewer": "ci",
+    "date": "2026-12-25"
   },
   "he@1.2.0": {
     "version": "1.2.0",
