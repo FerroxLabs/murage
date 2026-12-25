@@ -1,0 +1,43 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('first start of the Intel engine {0}', github.sha) }}
+# THROWAWAY: times only. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-b4daae49faf1']
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: first start ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+      - name: Rosetta
+        run: /usr/bin/arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+      - name: Fetch both engines by their pins
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/get.mjs" <<'EOF'
+          import { FUIGO_ASSETS, FUIGO_VERSION } from "@P@";
+          import { createHash } from "node:crypto"; import { writeFileSync } from "node:fs";
+          for (const t of ["darwin-arm64", "darwin-x64"]) {
+            const a = FUIGO_ASSETS[t], name = a.package.split("/").pop();
+            const r = await fetch(`https://registry.npmjs.org/${a.package}/-/${name}-${FUIGO_VERSION}.tgz`); const b = Buffer.from(await r.arrayBuffer());
+            if (createHash("sha256").update(b).digest("hex") !== a.tarballSha256) throw new Error(`${t}: not the pinned file (${r.status})`);
+            writeFileSync(`${process.env.RUNNER_TEMP}/${t}.tgz`, b);
+          }
+          EOF
+          sed -i '' "s#@P@#$GITHUB_WORKSPACE/scripts/prepare-fuigo.mjs#" "$RUNNER_TEMP/get.mjs"; node "$RUNNER_TEMP/get.mjs"
+          for t in darwin-arm64 darwin-x64; do mkdir "$RUNNER_TEMP/$t"; tar xzf "$RUNNER_TEMP/$t.tgz" -C "$RUNNER_TEMP/$t"; f=$(find "$RUNNER_TEMP/$t" -name '*.br' | head -1); node -e 'const fs=require("fs"),z=require("zlib");fs.writeFileSync(process.argv[2],z.brotliDecompressSync(fs.readFileSync(process.argv[1])),{mode:0o755})' "$f" "$RUNNER_TEMP/fuigo-$t"; done; ls -la "$RUNNER_TEMP"/fuigo-*
+      - name: Measure
+        run: node scripts/measure.mjs "$RUNNER_TEMP/fuigo-darwin-arm64" "$RUNNER_TEMP/fuigo-darwin-x64"

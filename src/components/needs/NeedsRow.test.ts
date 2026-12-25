@@ -13,6 +13,7 @@ import { NeedsRow } from "./NeedsRow";
 import { offerSnoozeUndo } from "./snooze-undo";
 import { createUndoHost } from "@/lib/undo";
 import { composeTop, needsPageSummary, needsTopRows } from "./NeedsYouPage";
+import { formatClock } from "@/lib/clock-format";
 import { needsLines, type NeedsLinesInput } from "@/lib/today-needs";
 import type { InboxItem, InboxPage } from "../../../shared/inbox";
 
@@ -111,7 +112,7 @@ describe("Today's rows", () => {
     const now = new Date(2026, 10, 3, 12).getTime();
     const rows = needsTopRows([item("d", now - 1), item("a", now - 4), item("x", now - 9, false), item("b", now - 3), item("c", now - 2)], now, () => undefined);
     expect(rows.map(row => row.id)).toEqual(["a", "b", "c"]);
-    expect(rows[0]!.meta).toMatch(/^Max · waiting since \d\d:\d\d$/);
+    expect(rows[0]!.meta).toBe(`Max · waiting since ${formatClock(now - 4)}`);
   });
 
   it("give Today every owed row with its segment, the split and the restore rows from the same read, and leave top as it was (1.0.18)", () => {

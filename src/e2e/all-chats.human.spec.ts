@@ -157,7 +157,8 @@ test("search opens an old chat at the hit and omits a forgotten reply", async ({
   await open(page);
   await page.getByRole("textbox", { name: "Search all chats", exact: true }).fill("cerulean");
   const hit = page.locator(`[data-chat-hit="${ids.old}"]`);
-  await expect(hit).toContainText("cerulean lease renewal clause");
+  // 1.0.27: the hit marks the row's title, which is the button; the matched words are the line under it.
+  await expect(page.locator(".lk-item", { has: hit })).toContainText("cerulean lease renewal clause");
   await expect(page.locator("[data-chat-hit]")).toHaveCount(1);
   await expect(page.getByText("cerulean forgotten clause", { exact: false })).toHaveCount(0);
   await hit.click();

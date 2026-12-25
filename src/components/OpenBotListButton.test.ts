@@ -111,9 +111,12 @@ describe("where the button is mounted", () => {
   });
 
   it("is on every other main view a phone can reach", () => {
-    for (const file of ["./TeamMapPage.tsx", "./SkillRecorderPage.tsx", "./BrowserWorkspace.tsx", "./LocalVmWorkspace.tsx", "./today/TodayView.tsx", "./needs/NeedsYouPageBody.tsx", "./health/HealthPageBody.tsx"]) {
+    for (const file of ["./TeamMapPage.tsx", "./SkillRecorderPage.tsx", "./BrowserWorkspace.tsx", "./LocalVmWorkspace.tsx", "./today/TodayView.tsx", "./needs/NeedsYouPageBody.tsx"]) {
       expect(read(file), file).toContain("<OpenBotListButton />");
     }
+    // Health hands its button to the one header both its states draw (HealthExit.tsx HealthHeadTop), with that row's own size
+    expect(read("./health/HealthPageBody.tsx")).toContain("menu={<OpenBotListButton className={HEALTH_MENU} />}");
+    expect(read("./health/HealthExit.tsx")).toContain("menu={<OpenBotListButton className={HEALTH_MENU} />}");
     expect(read("./NoEngines.tsx")).toContain("<PhoneBotListBar />");
     expect(read("../App.tsx")).toContain("<PhoneBotListBar />");
   });
