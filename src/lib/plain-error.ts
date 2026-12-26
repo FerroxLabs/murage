@@ -7,7 +7,7 @@
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { plainTurnError } from "../../shared/turn-error-code.ts";
-import { ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
+import { CLAUDE_NO_ANSWER_SENTENCE, ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
 import { SIDEBAR_TEXT_CHARS } from "../../shared/sidebar-line.ts";
 
 const namedCloseMessages = [
@@ -24,6 +24,7 @@ export function localizedEngineClose(message: string, sidebar = false): string |
   const matches = (sentence: string) => line === sentence || (truncated &&
     [...`${marker}${sentence}`].slice(0, SIDEBAR_TEXT_CHARS).join("") === message);
   if (matches(ENGINE_STOP_UNCONFIRMED_SENTENCE)) return t("engineClose.stopUnconfirmed");
+  if (matches(CLAUDE_NO_ANSWER_SENTENCE)) return t("engineClose.noAnswer");
   if (line === RESTORE_ENGINE_NOT_CLOSED_ERROR) return t("engineClose.restoreBlocked");
   const separator = line.indexOf(" has not finished closing");
   if (separator <= 0) return undefined;

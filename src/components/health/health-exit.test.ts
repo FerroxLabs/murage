@@ -43,7 +43,7 @@ describe("Health's Back and close buttons", () => {
 
   it("leaves Health on a click of either button", () => {
     const onLeave = vi.fn();
-    const [back, close] = (HealthExitButtons({ onLeave }) as any).props.children;
+    const [back, , close] = (HealthExitButtons({ onLeave }) as any).props.children; // the title sits between them
     back.props.onClick();
     expect(onLeave).toHaveBeenCalledTimes(1);
     close.props.onClick();
@@ -53,15 +53,15 @@ describe("Health's Back and close buttons", () => {
   it("is in the Health header on every screen, phones next to the bot-list button", () => {
     const top = read("./HealthExit.tsx");
     const head = top.slice(top.indexOf("export function HealthHeadTop"), top.indexOf("export function HealthFrame"));
-    expect(head).toContain("<HealthExitButtons onLeave={onLeave} />");
+    expect(head).toContain("<HealthExitButtons onLeave={onLeave}>");
     expect(head).toContain('<div className="md:hidden">{menu}</div>');
     // the buttons are not inside the phone-only wrapper
     expect(head).not.toMatch(/md:hidden[^\n]*HealthExitButtons/);
     // the loaded page draws that same header
     const body = read("./HealthPageBody.tsx");
-    expect(body.slice(body.indexOf("<BoxHead"), body.indexOf("</BoxHead>"))).toContain("<HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton />} dot={<StatusDot level={dotLevel} />} />");
+    expect(body.slice(body.indexOf("<BoxHead"), body.indexOf("</BoxHead>"))).toContain("<HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton className={HEALTH_MENU} />} />");
     // and so does the loading and failed frame
-    expect(top.slice(top.indexOf("export function HealthFrame"))).toContain("<HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton />} />");
+    expect(top.slice(top.indexOf("export function HealthFrame"))).toContain("<HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton className={HEALTH_MENU} />} />");
   });
 });
 
@@ -77,7 +77,7 @@ describe("Health while it loads or after it failed to load", () => {
     expect(html).not.toContain("fixed inset-0");
   };
 
-  it("keeps the header, Back and close on screen while loading, with the spinner in the body", () => {
+  it("keeps the header, Back and close on screen while loading, with the shape of the page in the body", () => {
     const html = renderToStaticMarkup(page.props.children.props.fallback as ReactElement);
     expectWayOut(html);
     expect(html).toContain('aria-label="Loading Health"');

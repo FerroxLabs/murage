@@ -113,6 +113,24 @@ describe("scripts/safe-wipe.sh refuses", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
+  it("a temp directory itself, and a folder that holds one, and still admits what is inside", () => {
+    const own = join(scratch, "own-tmp"); mkdirSync(join(own, "run"), { recursive: true });
+    // `rm` is a recorder here: a script that admits the temp folder must not reach a real delete.
+    const recorded = (target: string, env: Record<string, string> = {}) => spawnSync("bash", ["-c", 'source "$0" && rm() { printf "RECORDED %s\\n" "$*"; } && safe_wipe "$1"', SCRIPT, target], {
+      windowsHide: true, cwd: "/", env: { PATH: process.env.PATH, HOME: FAKE_HOME, TMPDIR: own, ...env }, encoding: "utf8",
+    });
+    for (const target of [own, `${own}/`, join(own, "run", ".."), scratch, "/tmp", "/var/tmp", "/var/folders"]) {
+      const run = recorded(target);
+      expect(run.stdout, target).toBe("");
+      expect(run.stderr, target).toMatch(/is or contains the OS temp directory/);
+      expect(run.status, target).toBe(2);
+    }
+    // neither a scratch name nor SAFE_WIPE_WITHIN admits it
+    expect(recorded(own, { SAFE_WIPE_WITHIN: scratch }).stderr).toMatch(/is or contains the OS temp directory/);
+    expect(recorded(join(own, "run")).stdout).toBe(`RECORDED -rf -- ${join(own, "run")}\n`);
+    expect(existsSync(join(own, "run"))).toBe(true);
+  });
+
   it("a symlink under scratch that points at a protected directory", () => {
     const link = join(scratch, "link-scratch");
     spawnSync("ln", ["-s", join(FAKE_HOME, ".murage"), link], { windowsHide: true });
