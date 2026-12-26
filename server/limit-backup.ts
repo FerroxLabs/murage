@@ -8,7 +8,7 @@
 // said so for routines and it runs on a plan or key the owner already pays
 // for: never on Flux credit, never on a billing nobody can name.
 
-import type { ModelSelection } from "./contracts.ts";
+import type { ModelCatalog, ModelSelection, ProviderSnapshot } from "./contracts.ts";
 import { fluxIdIsRoutable } from "./flux-surface.ts";
 
 export type EngineBilling = "own-subscription" | "own-key" | "flux" | "unknown";
@@ -51,6 +51,13 @@ export function limitBackupAllowed(from: ModelSelection, fromFacts: BillingFacts
   if (from.instanceId === to.instanceId && from.model === to.model && (from.connectionId ?? "") === (to.connectionId ?? "")) return false;
   const a = subscriptionOf(from, fromFacts), b = subscriptionOf(to, toFacts);
   return !(a && b && a === b);
+}
+
+/** The picker's rule for an engine's own row (src/lib/provider-model-picker.ts pickerModels), asked of the list and sign-in state the picker
+ * is given: the engine is there, the model is on its list, and the engine is not signed out. A custom row (a local model) needs no sign-in. */
+export function engineRowUsable(engine: { snapshot: ProviderSnapshot; models: ModelCatalog }, model: string): boolean {
+  const row = engine.models.options.find(option => option.id === model);
+  return engine.snapshot.state === "available" && row !== undefined && (engine.snapshot.authenticated !== false || row.custom === true);
 }
 
 /** A routine may continue on this backup: "also for routines", and own plan or own key. */

@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { setIntegrityFlags } from "./memory/integrity-flags.ts";
+import { forgetVacuumRefused } from "./memory/root-set-compaction.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { desktopHeaders, healthOk, startServer, waitExited } from "./testing/strict-fs.ts";
@@ -121,4 +123,24 @@ it("HANDBACK-GAP the owner's hand-back rewrites messages.db and leaves each line
     if (run) { run.child.kill("SIGTERM"); await waitExited(run); }
     removeTempDirSync(root);
   }
+});
+
+// The one rewrite an owed Forget waits for is refused by exactly these facts, and allowed again as soon as each is over: the wait
+// (memory/forget-one.ts finishOwedForgetVacuum) asks this same function.
+it("FORGET-REWRITE-RULES each fact that refuses a forget's rewrite refuses it only while it lasts", () => {
+  const root = mkdtempSync(join(tmpdir(), "forget-rewrite-")), db = new DatabaseSync(join(root, "messages.db"));
+  const room = () => 1e15, seen: Record<string, boolean[]> = {};
+  try {
+    db.exec("CREATE TABLE memory_scope_bindings(id TEXT PRIMARY KEY,subject_type TEXT,subject_id TEXT); CREATE TABLE memory_revoke_jobs(revoke_id INTEGER PRIMARY KEY,state TEXT)");
+    const facts: Array<[string, () => void, () => void]> = [
+      ["integrity", () => setIntegrityFlags(db, { pending: true }), () => setIntegrityFlags(db, { pending: false })],
+      ["transaction", () => db.exec("BEGIN"), () => db.exec("COMMIT")],
+      ["revocation", () => db.exec("INSERT INTO memory_scope_bindings VALUES('r','system','memory-revocation')"), () => db.exec("DELETE FROM memory_scope_bindings")],
+      ["marker active", () => db.exec("INSERT INTO memory_revoke_jobs VALUES(1,'active')"), () => db.exec("UPDATE memory_revoke_jobs SET state='done'")],
+      ["marker undoing", () => db.exec("UPDATE memory_revoke_jobs SET state='undoing'"), () => db.exec("UPDATE memory_revoke_jobs SET state='undone'")],
+    ];
+    for (const [name, on, off] of facts) { const said = [forgetVacuumRefused(db, room)]; on(); said.push(forgetVacuumRefused(db, room)); off(); said.push(forgetVacuumRefused(db, room)); seen[name] = said; }
+    seen.disk = [forgetVacuumRefused(db, room), forgetVacuumRefused(db, () => 0), forgetVacuumRefused(db, () => null), forgetVacuumRefused(db, room)];
+    expect(seen).toEqual({ integrity: [false, true, false], transaction: [false, true, false], revocation: [false, true, false], "marker active": [false, true, false], "marker undoing": [false, true, false], disk: [false, true, true, false] });
+  } finally { db.close(); removeTempDirSync(root); }
 });

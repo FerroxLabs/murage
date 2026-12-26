@@ -4,7 +4,7 @@ import type { FolderTrustNotice } from "../../shared/folder-trust";
 import { t } from "@/lib/i18n";
 import { isPhoneClient } from "@/lib/phone-client";
 import { api } from "@/state/store";
-import { CHIP, CHIP_NAME } from "@/lib/transcript-chrome";
+import { CHIP } from "@/lib/transcript-chrome";
 
 /** A turn that ran with its folder's own files held back — the person said
  * "Don't trust", or nobody has decided yet and the engine asked on its own —
@@ -24,6 +24,7 @@ export function FolderTrustRow({ kind, sources, forgetKey, botId, threadId, phon
   const passed = kind === "process" ? t("folderTrust.processLabel") : kind === "level" ? t("folderTrust.levelLabel", { sources }) : kind === "passed" ? t("folderTrust.passedLabel", { key: forgetKey ?? "" }) : kind === "storedNo" ? t("folderTrust.storedNoLabel") : null;
   const [state, setState] = useState<"idle" | "busy" | "done" | "error">("idle");
   const canTrust = withheld && !phone && Boolean(botId && threadId);
+  const trusted = canTrust && state === "done";
   const trust = async () => {
     setState("busy");
     try {
@@ -39,30 +40,30 @@ export function FolderTrustRow({ kind, sources, forgetKey, botId, threadId, phon
         role="status"
         data-testid="folder-trust-row"
         data-folder-trust={kind}
-        title={kind === "process" ? t("folderTrust.processDescription") : passed ?? (withheld ? t("folderTrust.withheldDescription") : kind === "chosen" ? t("folderTrust.chosenDescription") : t("folderTrust.lateDescription"))}
+        title={trusted ? undefined : kind === "process" ? t("folderTrust.processDescription") : passed ?? (withheld ? t("folderTrust.withheldDescription") : kind === "chosen" ? t("folderTrust.chosenDescription") : t("folderTrust.lateDescription"))}
         className={`${CHIP} text-ink-secondary`}
       >
         <span className="shrink-0" aria-hidden="true">
-          {withheld || (passed && kind !== "process") ? <ShieldOff size={12} className="opacity-70" /> : <ShieldCheck size={12} className="opacity-70" />}
+          {trusted || (!withheld && (!passed || kind === "process")) ? <ShieldCheck size={12} className="opacity-70" /> : <ShieldOff size={12} className="opacity-70" />}
         </span>
-        <span className={CHIP_NAME}>
-          {passed ?? (withheld ? t("folderTrust.withheldLabel", { sources }) : kind === "chosen" ? t("folderTrust.chosenLabel", { sources }) : t("folderTrust.lateLabel", { sources }))}
-          {kind === "process" && <> {t("folderTrust.processDescription")}</>}
-          {forgetKey && !passed ? ` ${t("folderTrust.forgetToAsk", { key: forgetKey })}` : ""}
+        {/* One flow of words, never a second box beside it: a long shrink-0 text took the row's width and left the label one letter wide. */}
+        <span className="min-w-0 [overflow-wrap:anywhere]">
+          {trusted ? <span data-testid="folder-trust-row-done">{t("folderTrust.trustedNextTurn")}</span> : <>
+            {passed ?? (withheld ? t("folderTrust.withheldLabel", { sources }) : kind === "chosen" ? t("folderTrust.chosenLabel", { sources }) : t("folderTrust.lateLabel", { sources }))}
+            {kind === "process" && <> {t("folderTrust.processDescription")}</>}
+            {forgetKey && !passed ? ` ${t("folderTrust.forgetToAsk", { key: forgetKey })}` : ""}
+            {canTrust && <> <button
+              type="button"
+              data-testid="folder-trust-row-trust"
+              onClick={() => void trust()}
+              disabled={state === "busy"}
+              className="rounded-md px-1.5 text-left text-ink underline-offset-2 hover:underline disabled:opacity-50"
+            >
+              {t("folderTrust.trust")}
+            </button></>}
+            {canTrust && state === "error" && <> <span className="text-danger" data-testid="folder-trust-row-error">{t("folderTrust.trustError")}</span></>}
+          </>}
         </span>
-        {canTrust && state !== "done" && (
-          <button
-            type="button"
-            data-testid="folder-trust-row-trust"
-            onClick={() => void trust()}
-            disabled={state === "busy"}
-            className="shrink-0 rounded-md px-1.5 text-ink underline-offset-2 hover:underline disabled:opacity-50"
-          >
-            {t("folderTrust.trust")}
-          </button>
-        )}
-        {canTrust && state === "done" && <span className="shrink-0" data-testid="folder-trust-row-done">{t("folderTrust.trustedNextTurn")}</span>}
-        {canTrust && state === "error" && <span className="shrink-0 text-danger">{t("folderTrust.trustError")}</span>}
       </div>
     </div>
   );

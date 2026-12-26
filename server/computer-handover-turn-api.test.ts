@@ -9,7 +9,7 @@ import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
+import { fakeBrowserEngineProgram, fakeBrowserEngineMark, FAKE_ENGINE_CHECK_MS } from "./testing/fake-browser-engine.ts";
 import { BROWSER_UNAVAILABLE_PREFIX } from "../shared/browser-unavailable.ts";
 import { shouldMountLocalComputer } from "./local-routing.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
@@ -43,14 +43,7 @@ ${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { FIXTURE_
 const mode = path.join(dataDir, 'engine-mode');
 fs.writeFileSync(mode, 'hang\\n');
 const binary = path.join(dataDir, 'fake-agent-browser');
-fs.writeFileSync(binary, [
-  '#!/bin/sh',
-  'if [ "$1" != "--version" ]; then exit 1; fi',
-  'read current < ' + JSON.stringify(mode),
-  'if [ "$current" = "hang" ]; then exec /bin/sleep 30; fi',
-  'echo "agent-browser ${AGENT_BROWSER_VERSION}"',
-  '',
-].join('\\n'), { mode: 0o755 });
+fs.writeFileSync(binary, ${fakeBrowserEngineProgram("mode")}, { mode: 0o755 });
 process.env.MURAGE_AGENT_BROWSER_PATH = binary;
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 registerHooks({ load(url, context, nextLoad) {
@@ -67,7 +60,7 @@ registerHooks({ load(url, context, nextLoad) {
     const anchors = [/AGENT_BROWSER_VERIFY_TIMEOUT_MS = [0-9_]+/, 'export function agentBrowserIntegration('];
     for (const anchor of anchors) if (!(typeof anchor === 'string' ? source.includes(anchor) : anchor.test(source))) throw new Error('Browser engine fixture anchor changed: ' + anchor);
     // A short version-check budget so a hanging check fails inside the test.
-    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = 750')
+    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = ${FAKE_ENGINE_CHECK_MS}')
       // Container hosts refuse real engine launches; the native relay above is fake, so mount a stub spec instead.
       .replace(anchors[1], 'function unusedRealAgentBrowserIntegration(')
       + String.fromCharCode(10) + 'export function agentBrowserIntegration(input) { return { command: input.binaryPath, args: [], env: { HOME: input.dataDir, AGENT_BROWSER_SESSION: input.session, AGENT_BROWSER_SOCKET_DIR: input.dataDir } }; }';
@@ -94,7 +87,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 /** Set the next check's answer and change the binary, so the next turn really runs a fresh check whatever ran before. */
 const setEngine = (mode: "hang" | "ok") => {
   writeFileSync(join(fixture.info.dataDir, "engine-mode"), `${mode}\n`);
-  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), `# ${mode} ${Date.now()}\n`);
+  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), fakeBrowserEngineMark(`${mode} ${Date.now()}`));
 };
 /** The quiet browser-unavailable notes the turn left in its conversation. */
 const unavailableNotes = async (threadId: string) =>
@@ -216,14 +209,14 @@ it.runIf(LOCAL_MOUNTS)("the same failed check on Auto under No limits after the 
 
 // Auto still mounts this computer for native steps. A failed browser check offers a retry for web steps.
 // The browser failure does not consume the one-time consent for this computer.
-it.runIf(LOCAL_MOUNTS)("a failed built-in browser on Auto allows computer tools only for non-web steps", async () => {
+it.runIf(LOCAL_MOUNTS)("a failed built-in browser on Auto tells the bot the screen may do the web steps", async () => {
   setEngine("hang");
   const bot = await createBot("Handover Auto native-step fixture", { computer: null });
   expect((await api("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id).computer).toBeUndefined();
   const turn = await runTurn(bot, "read the web listing and check the native file dialog");
   expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
   expect(turn.servers.browser).toBeUndefined();
-  expect(turn.system).toContain("Use computer tools only for steps outside the browser, such as a native app or file dialog.");
+  expect(turn.system).toContain("Do web pages with the browser tools first. If they cannot do a step, or this turn has no working browser, do it on the screen with the computer tools: they can use a browser window and its file dialog like any other app.");
   expect(turn.system).not.toContain("Switching to the computer:");
 }, 60_000);
 

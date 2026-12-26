@@ -156,6 +156,17 @@ describe("GrokDriver turns (fake fetch)", () => {
     expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true, turnId });
   }, 20_000);
 
+  it.each([{ cost_usd: 0.1, tokens: 6, requests: 1 }, { cost_usd: undefined, tokens: 6, requests: 1 }, { cost_usd: undefined, tokens: 0, requests: 2 }])("sends $requests request(s) when the first one ends in an error after its usage ($tokens tokens, charge $cost_usd)", async ({ cost_usd, tokens, requests }) => {
+    script = [{ sse: [
+      `data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: tokens, completion_tokens: tokens && 2, ...(cost_usd ? { cost_usd } : {}) } })}`,
+      `data: ${JSON.stringify({ error: { message: "The server is overloaded" } })}`, "", ""].join("\n\n") }];
+    await create();
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-usage-then-error", text: "go" });
+    const completed = await recorder.until((e) => e.type === "turn.completed");
+    expect(calls).toBe(requests);
+    expect(completed).toMatchObject(requests === 1 ? { ok: false, ...(cost_usd ? { charge: 0.1 } : {}), usage: { input: 6, output: 2 } } : { ok: true });
+  }, 20_000);
+
   it("stops at the attempt cap and settles as failed", async () => {
     script = [{ status: 500 }, { status: 500 }, { status: 500 }];
     await create();

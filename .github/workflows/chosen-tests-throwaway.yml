@@ -1,0 +1,45 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-a5ff3ee61af19']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Run the chosen files
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: |
+          mkdir out
+          v() { node node_modules/vitest/vitest.mjs run --reporter=verbose server/desktop-quick-send-1027-api.test.ts "${@:2}" > out/$1.txt 2>&1; }
+          v alone1 -t "took back"; v alone2 -t "took back"
+          for r in 1 2; do for p in 1 2 3 4 5 6 7 8; do v whole$r-$p & done; wait; done
+          for f in out/*.txt; do sed -i.bak 's/\x1b\[[0-9;]*m//g' "$f"; echo "$f | $(grep -m1 '^TAKEBACK' "$f") | $(grep -cE '^ +✓' "$f") ok | $(grep -E '^ +× ' "$f" | tr '\n' ';') | clean stop broken: $(grep -c 'FAIL.*test.ts \[' "$f") | steer refused $(grep -c 'reason=steer-refused' "$f") | $(grep -hE '^event=server-(shutdown|child)' "$f" | sort -u | sed 's/event=//' | tr '\n' ' ') | no process list $(grep -c 'process list gave no answer' "$f")"; done
