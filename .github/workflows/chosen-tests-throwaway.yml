@@ -1,0 +1,49 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-0256840a6ef1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: twenty times (${{ matrix.which }}, ${{ matrix.what }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, which: push5, what: cd, rounds: 4, limit: 900, files: 'server/chat-delete-cut-short-1027.test.ts' }
+          - { os: macos-latest, which: shipped, what: cd, rounds: 4, limit: 900, files: 'server/chat-delete-cut-short-1027.test.ts' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.which == 'shipped' && '55fa93d213f3fd93f71f1581d7cc8a00401ba8a9' || github.sha }}
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The whole file seven times (server/chat-delete-cut-short-1027.test.ts)
+        shell: bash
+        run: |
+          P=""
+          if [ "${{ matrix.which }}" = shipped ]; then git fetch -q --depth 1 origin ${{ github.sha }}; git show FETCH_HEAD:server/chat-delete-cut-short-1027.test.ts > server/chat-delete-cut-short-1027.test.ts; fi
+          for i in $(seq 1 ${{ matrix.rounds }}); do s=$SECONDS; timeout -k 10 ${{ matrix.limit }} node node_modules/vitest/vitest.mjs run --reporter=verbose --tags-filter='!nightly && !perf-budget' ${{ matrix.files }} > "$RUNNER_TEMP/r.log" 2>&1 && c=0 || c=$?
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/r.log" > "$RUNNER_TEMP/c.log"
+            echo "R$i ${{ matrix.which }} ${{ matrix.what }} code=$c sec=$((SECONDS-s)) |$(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"
+            grep -aE "^(FOLDER|OUT) " "$RUNNER_TEMP/c.log" | cut -c1-400 || true; grep -aE '^ *(✓|×)' "$RUNNER_TEMP/c.log" | cut -c1-120 || true; if [ "$c" != 0 ]; then tail -n 200 "$RUNNER_TEMP/c.log" | cut -c1-600; fi
+          done
+          for p in $P; do kill "$p" || true; done

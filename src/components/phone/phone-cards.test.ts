@@ -127,7 +127,8 @@ describe("PhoneAlertsCard", () => {
   it("loads in its own chunk on a phone's Today only", () => {
     const today = read("../today/TodayView.tsx");
     expect(today).toContain('retryableLazy(() => import("@/components/phone/PhoneAlertsCard")');
-    expect(today).toContain("{remote && <div className=\"mt-5 empty:hidden md:hidden\">");
+    // the page's own stack gives the gap now (1.0.27, ui/PageArea), so the wrapper has no margin of its own
+    expect(today).toContain("{remote && <div className=\"empty:hidden md:hidden\">");
     expect(today).not.toMatch(/import \{[^}]*PhoneAlertsCard[^}]*\} from/);
   });
 });
