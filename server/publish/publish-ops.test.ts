@@ -603,3 +603,131 @@ it("a bot whose site list is full is refused before a new site is made", async (
   await expect(f.operations.publish(f.actor, { folder: "site", name: "brand-new" })).rejects.toMatchObject({ code: "bad-name" });
   expect(net.calls).toEqual([]);
 });
+
+// ---- a turn stopped while the new version of an existing site goes up ----
+/** An existing site; the turn ends while the upload is on its way. `published` is the version Netlify serves afterwards. */
+async function stoppedUpdate(published: string, stop: "signal" | "turn" = "signal", upload: () => Response = () => json(200, { id: "dep-2", site_id: SITE_ID, ssl_url: "https://my-shop.netlify.app" })) {
+  const net = netlify(); const f = await fixture({ net, sites: [owned()] });
+  let over = false; f.actor.assertActive = () => { if (over) throw new Error("turn is over"); };
+  const original = net.fetchImpl.getMockImplementation()!;
+  let sent = false;
+  net.fetchImpl.mockImplementation(async (input, init) => {
+    const url = String(input), method = init?.method ?? "GET";
+    if (method === "POST" && url.endsWith("/deploys")) { net.calls.push(`${method} ${url}`); sent = true; if (stop === "signal") f.controller.abort(); else over = true; return upload(); }
+    if (method === "GET" && sent && url.endsWith(`/sites/${SITE_ID}`)) return json(200, { id: SITE_ID, ssl_url: "https://my-shop.netlify.app", published_deploy: { id: published } });
+    return original(input, init);
+  });
+  const { message, result } = await publishAndAllow(f, { folder: "site", siteId: SITE_ID });
+  expect(net.calls.filter(call => call.startsWith("DELETE"))).toEqual([]);
+  expect((result as Error).message).toBe(f.store.messageById(f.bot.threadId, message.id)!.card!.detail);
+  return f.store.messageById(f.bot.threadId, message.id)!.card!.detail!;
+}
+
+it("a stop after the new version went live says it is live, and where", async () => {
+  const live = "This turn ended after the new version was uploaded. It is live at https://my-shop.netlify.app.";
+  expect(await stoppedUpdate("dep-2")).toBe(live);
+  // The turn is over before the request notices it.
+  expect(await stoppedUpdate("dep-2", "turn")).toBe(live);
+});
+
+it("a stop before Netlify shows the new version says it may still go live, and where", async () => {
+  const unsure = "This turn ended after the upload to Netlify had started, so the new version may still go live. Open https://my-shop.netlify.app to check.";
+  expect(await stoppedUpdate("dep-1")).toBe(unsure);
+  // The upload's answer never came: nobody knows whether Netlify took it.
+  expect(await stoppedUpdate("dep-1", "signal", () => { throw new TypeError("fetch failed"); })).toBe(unsure);
+});
+
+it("a stop does not call a new site gone when Netlify would not remove it", async () => {
+  const net = netlify(); const f = await fixture({ net });
+  const original = net.fetchImpl.getMockImplementation()!;
+  net.fetchImpl.mockImplementation(async (input, init) => {
+    if (init?.method === "DELETE") return json(500, {});
+    const response = await original(input, init);
+    if (String(input).endsWith("/deploys")) f.controller.abort();
+    return response;
+  });
+  const { message } = await publishAndAllow(f, { folder: "site", name: "my-shop" });
+  const detail = f.store.messageById(f.bot.threadId, message.id)!.card!.detail!;
+  expect(detail).toContain("could not be removed yet");
+  expect(detail).not.toContain("Nothing is left online");
+});
+
+it("a stop while Netlify refuses the upload keeps the refusal, because nothing went up", async () => {
+  expect(await stoppedUpdate("dep-1", "signal", () => json(429, {}))).toBe("Netlify is limiting how often I can publish. Please try again in a minute.");
+});
+
+// ---- the upload was sent and nobody knows what Netlify did with it ----
+type Lost = "no answer" | "server error" | "unreadable answer";
+const LOST: Record<Lost, () => Response> = {
+  "no answer": () => { throw new TypeError("fetch failed"); },
+  "server error": () => json(502, {}),
+  "unreadable answer": () => json(200, {}),
+};
+/** Netlify may keep the files of an upload whose answer is lost. `stop` ends the turn while the upload is on its way. */
+async function lostUpload(o: { site: "new" | "update"; lost: (f: Awaited<ReturnType<typeof fixture>>) => Response; stop?: "signal" | "turn"; level?: "ask" | "unlimited"; removal?: number }) {
+  const net = netlify(); const f = await fixture({ net, level: o.level, sites: o.site === "update" ? [owned()] : undefined });
+  let over = false; f.actor.assertActive = () => { if (over) throw new Error("turn is over"); };
+  const original = net.fetchImpl.getMockImplementation()!;
+  net.fetchImpl.mockImplementation(async (input, init) => {
+    const url = String(input), method = init?.method ?? "GET";
+    if (method === "DELETE") { net.calls.push(`${method} ${url}`); return o.removal === 204 ? new Response(null, { status: 204 }) : json(o.removal ?? 500, {}); }
+    if (method === "POST" && url.endsWith("/deploys")) { if (o.stop === "signal") f.controller.abort(); else if (o.stop === "turn") over = true; return o.lost(f); }
+    return original(input, init);
+  });
+  const input = { folder: "site", ...(o.site === "update" ? { siteId: SITE_ID } : { name: "my-shop" }) };
+  let told: string | undefined;
+  if (o.level === "unlimited") {
+    await f.operations.publish(f.actor, input).catch(() => {});
+    expect(f.store.messagesFor(f.bot.threadId).some(row => row.card?.kind === "publish")).toBe(false);
+  } else {
+    const { message } = await publishAndAllow(f, input);
+    told = f.store.messageById(f.bot.threadId, message.id)!.card!.detail;
+  }
+  return { f, net, told, lines: f.store.messagesFor(f.bot.threadId).filter(row => row.kind === "text" && row.text?.includes("Netlify") || row.text?.includes("netlify.app")).map(row => row.text!) };
+}
+const losses = (["no answer", "server error", "unreadable answer"] as const).flatMap(lost => ([undefined, "signal", "turn"] as const).map(stop => ({ lost, stop })));
+
+it.each(losses)("a new site whose upload got $lost and that could not be removed may be online (stop: $stop)", async ({ lost, stop }) => {
+  const { f, told } = await lostUpload({ site: "new", lost: LOST[lost], stop });
+  expect(told).toContain("The site may be online at https://my-shop.netlify.app, and it could not be removed yet.");
+  expect(told).not.toMatch(/nothing/i);
+  expect(f.operations.sitesFor(f.bot.id)).toEqual([expect.objectContaining({ siteId: "site-1", needsAttention: true })]);
+});
+
+it.each(losses)("an update whose upload got $lost may be live (stop: $stop)", async ({ lost, stop }) => {
+  const { net, told } = await lostUpload({ site: "update", lost: LOST[lost], stop });
+  expect(told).toContain("the new version may still go live. Open https://my-shop.netlify.app to check.");
+  expect(told).not.toMatch(/nothing/i);
+  expect(net.calls.filter(call => call.startsWith("DELETE"))).toEqual([]);
+});
+
+it.each((["new", "update"] as const).flatMap(site => ([undefined, "signal", "turn"] as const).map(stop => ({ site, stop }))))("at No limits the chat says once that the $site site may be online (stop: $stop)", async ({ site, stop }) => {
+  const { lines } = await lostUpload({ site, lost: LOST["no answer"], stop, level: "unlimited" });
+  expect(lines).toEqual([expect.stringContaining(site === "new" ? "The site may be online at https://my-shop.netlify.app, and it could not be removed yet." : "the new version may still go live. Open https://my-shop.netlify.app to check.")]);
+});
+
+it("at No limits the chat says a new site could not be removed when Netlify stopped accepting the connection", async () => {
+  const { lines } = await lostUpload({ site: "new", lost: () => json(401, {}), removal: 401, level: "unlimited" });
+  expect(lines).toEqual([expect.stringContaining("The new site https://my-shop.netlify.app was made on Netlify and could not be removed yet.")]);
+});
+
+it("a chat deleted while the upload is on its way gets no new line", async () => {
+  const { f, lines } = await lostUpload({ site: "update", lost: f => { expect(f.store.deleteBot(f.bot.id)).toBe(true); throw new TypeError("fetch failed"); }, stop: "signal", level: "unlimited" });
+  expect(f.store.bot(f.bot.id)).toBeNull();
+  expect(lines).toEqual([]);
+});
+
+it("a plain refusal, and a new site that was removed, still say that nothing was changed", async () => {
+  expect((await lostUpload({ site: "update", lost: () => json(400, {}), stop: "signal" })).told).toBe("Netlify refused the request. Nothing was changed.");
+  expect((await lostUpload({ site: "new", lost: LOST["no answer"], removal: 204 })).told).toMatch(/Nothing was changed/);
+});
+
+it("an update whose record could not be saved, or whose address is odd, does not hide that the version was uploaded", async () => {
+  const f = await fixture({ sites: [owned()] });
+  const patch = vi.spyOn(f.store, "patchBot").mockImplementation(() => { throw new Error("disk full"); });
+  const { message } = await publishAndAllow(f, { folder: "site", siteId: SITE_ID });
+  patch.mockRestore();
+  expect(f.store.messageById(f.bot.threadId, message.id)!.card!.detail).toContain("the new version may still go live. Open https://my-shop.netlify.app to check.");
+  const odd = (await lostUpload({ site: "update", lost: () => json(200, { id: "dep-2", ssl_url: "https://site.internal" }) })).told;
+  expect(odd).toBe("The new version was uploaded, but Netlify gave an address I will not open. Open https://my-shop.netlify.app to check.");
+});

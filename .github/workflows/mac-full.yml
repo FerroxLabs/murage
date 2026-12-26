@@ -3,10 +3,10 @@ run-name: ${{ format('mac-full {0}', github.sha) }}
 
 # MAIN-RULING r202 (Sean: "Full Mac run on final only"). Per-change CI (ci.yml) runs only the Mac-specific GATE files on
 # macOS (ci/mac-tests.txt). This workflow runs the full Mac Vitest gate, the same files and tag filter as a ci.yml shard,
-# split into the measured 55 duration-balanced shards of ci/mac-full-plan.tsv (about 42 min each with setup) under the
+# split into the measured 73 duration-balanced shards of ci/mac-full-plan.tsv (at most about 44 min each with setup) under the
 # same 45-minute cap. The files with their own Vitest config take about 5.5 min on macOS, more than any planned shard has
-# left, so they run in one job beside the 55. Dispatch it once on the final release candidate; it counts only when all
-# 55 shards and the own-config job ran and are green.
+# left, so they run in one job beside the 73. Dispatch it once on the final release candidate; it counts only when all
+# 73 shards and the own-config job ran and are green.
 # scripts/ci-mac-split.test.mjs holds it to every Mac gate file, each once.
 on:
   workflow_dispatch:
@@ -20,11 +20,12 @@ concurrency:
 
 jobs:
   vitest:
-    name: ${{ matrix.vitest_shard == 'own-config' && 'Vitest mac-full own-config files' || format('Vitest mac-full shard {0}/55', matrix.vitest_shard) }} (macos-latest)
+    name: ${{ matrix.vitest_shard == 'own-config' && 'Vitest mac-full own-config files' || format('Vitest mac-full shard {0}/73', matrix.vitest_shard) }} (macos-latest)
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
-        vitest_shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, own-config]
+        vitest_shard: [own-config, 1, 20, 23, 28, 33, 48, 49, 52, 68, 47, 58, 65, 56, 53, 11, 45, 18, 27, 10, 69, 17, 4, 60, 15, 35, 41, 43, 36, 38, 25, 30, 31, 14, 40, 16, 39, 44, 32, 26, 46, 54, 50, 29, 24, 51, 8, 13, 21, 22, 61, 37, 59, 55, 7, 9, 62, 6, 34, 57, 42, 70, 12, 19, 5, 67, 72, 66, 71, 63, 73, 64, 3, 2]
     runs-on: macos-latest
     timeout-minutes: 45
     steps:
@@ -60,14 +61,14 @@ jobs:
         shell: bash
         env:
           MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
-          SHARD: ${{ matrix.vitest_shard }}/55
+          SHARD: ${{ matrix.vitest_shard }}/73
         run: |
           node scripts/ci-test-tiers.mjs list --tier gate --os mac --plan mac-full --shard "$SHARD" \
             --skip server/installation-windows-backup-roundtrip.test.ts --skip server/cloud-home/placeholder-launcher-root.test.ts > "$RUNNER_TEMP/vitest-args.txt"
           args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
           test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for mac-full shard $SHARD"; exit 1; }
           echo "GATE files for mac-full shard $SHARD: ${#args[@]} arguments"
-          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" "${args[@]}"
+          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" --reporter=./scripts/ci-file-start-reporter.mjs "${args[@]}"
       - name: Run the GATE files that have their own Vitest config
         # As in ci.yml: a file a root vitest.*.config.ts names runs only through that config.
         if: matrix.vitest_shard == 'own-config'
@@ -78,19 +79,20 @@ jobs:
         run: |
           mkdir -p "$WAL_PROD_HEAD_DIR/server"
           for f in server/wal-maintenance.ts server/io-budget.ts server/admission-shared.ts; do git show "HEAD:$f" > "$WAL_PROD_HEAD_DIR/$f"; done
+          failed=""
           for config in vitest.wal.config.ts vitest.walguard.config.ts vitest.walprod.config.ts vitest.walrecovery.config.ts; do
             node scripts/ci-test-tiers.mjs list --tier gate --os mac --config $config > "$RUNNER_TEMP/vitest-config-args.txt"
             args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-config-args.txt"
             if [ "${#args[@]}" -eq 0 ]; then echo "no GATE files for mac in $config"; continue; fi
             echo "GATE files for mac through $config: ${#args[@]} arguments"
             filter=(); if grep -q 'from "./vite.config.ts"' "$config"; then filter=(--tags-filter='!nightly && !perf-budget'); fi
-            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}"
+            node node_modules/vitest/vitest.mjs run --config $config "${filter[@]}" --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate-$config.json" "${args[@]}" || failed="$failed $config"
           done
+          # Every config runs, so one red never hides the results of the others.
+          test -z "$failed" || { echo "::error::red through:$failed"; exit 1; }
       - name: List GATE files whose tests all skipped
-        # As in ci.yml (warnings only, ledger SC11b).
         if: ${{ !cancelled() }}
-        continue-on-error: true
         shell: bash
         run: |
           reports=(); for report in "$RUNNER_TEMP"/vitest-gate*.json; do if [ -e "$report" ]; then reports+=(--report "$report"); fi; done
-          node scripts/ci-test-tiers.mjs skipped --os mac "${reports[@]}"
+          node scripts/ci-test-tiers.mjs skipped --error --os mac "${reports[@]}"

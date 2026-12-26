@@ -942,6 +942,7 @@ export const GATE_UNASKED: ReadonlyArray<readonly [string, readonly string[]]> =
     "create_bot", "update_bot", "archive_bot", "restore_bot", "move_bot", "set_team_lead",
     "send_voice_note", "generate_image", "email_send", "email_reply", "email_trust_offer", "venue_post", "save_prompt_block", "save_reference_pack",
   ]],
+  ["own:browser", ["agent_browser_upload"]],
   ["own:dweb", ["dweb_status", "dweb_repo_status", "dweb_opencode_models"]],
   // the gate imports nothing of Murage's, so the names are spelled here (a test pins them to PHONE_TOOL_NAMES through OWN_UNASKED)
   ["own:phoneJobs", [

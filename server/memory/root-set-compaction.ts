@@ -31,7 +31,7 @@ import { isCloudHome } from "../cloud-home/role.ts";
 import { CLOUD_HOME_FREE_SPACE_STEP } from "../db-busy.ts";
 import { reclaimVacuumWaiting, readTimeJudgeRetired, nextReclaimStep, reclaimApplies, reclaimCertified, reclaimShortOfDisk, rootSetReclaimStatus } from "./root-set-reclaim.ts";
 import { ensureRootSetWorklist, ROOT_SET_WORKLIST_TABLE } from "./upgrade-app-tables.ts";
-import { verifyDerivedRows } from "../branch-index.ts";
+import { REWRITE_FILE_JS, rewriteFile, verifyDerivedRows } from "../branch-index.ts";
 import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 import { DISK_FLOOR_BYTES } from "../disk-space.ts";
 import { FORGET_VACUUM, FORGET_VACUUM_DDL } from "./forgotten-phrases.ts";
@@ -602,7 +602,7 @@ export function reclaimLineageSpace(db: DatabaseSync, options: StartupStorageOpt
     }
     // later frees come back in small steps (incremental vacuum in the idle sweep)
     db.exec("PRAGMA auto_vacuum=INCREMENTAL");
-    db.exec("VACUUM");
+    rewriteFile(db);
     verifyDerivedRows(db); // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     db.prepare("UPDATE memory_root_set_compaction SET reclaimed_at=? WHERE id=1").run(Date.now());
@@ -625,6 +625,7 @@ function diskFullByCode(error: unknown): boolean {
 const RECLAIM_WORKER_SOURCE = `
 const { workerData, parentPort } = require("node:worker_threads");
 ${WORKER_OPEN_SQLITE}
+${REWRITE_FILE_JS}
 const fs = require("node:fs");
 let db;
 try {
@@ -646,7 +647,7 @@ try {
   if (worthwhile) {
     if (workerData.forget) db.exec("PRAGMA temp_store=FILE");
     db.exec("PRAGMA auto_vacuum=INCREMENTAL");
-    db.exec("VACUUM");
+    rewriteFile(db);
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
   db.close();
@@ -676,7 +677,7 @@ export function reclaimLineageSpaceInWorker(db: DatabaseSync, options: StartupSt
     if (ok) {
       try { db.prepare("UPDATE memory_root_set_compaction SET reclaimed_at=? WHERE id=1").run(Date.now()); } catch { /* the next start settles it */ }
       diskShort.delete(db); result.vacuumed = vacuumed;
-      if (vacuumed) { try { verifyDerivedRows(db); } catch { /* the next start checks again */ } } // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
+      if (vacuumed) { try { verifyDerivedRows(db); } catch { /* the mark stays: the next start fills again */ } } // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
     } else if (message !== SEALED) { if (diskFullByCode(failure)) { result.skippedForDisk = true; diskShort.add(db); } console.warn(`[memory] the space hand-back was skipped (${message ?? "unknown"}); it can be tried again`); }
     return result;
   });
@@ -806,17 +807,21 @@ let forgetVacuumInFlight: Promise<{ ok: boolean; vacuumed: boolean; message?: st
 /** MAIN-RULING n4:26298 (N1): a forget that arrives while that VACUUM runs (the start's owed one, or another forget's) waits for it here,
  *  asynchronously and before its first write, instead of meeting its writer hold (503). Never rejects. */
 export function forgetVacuumSettled(): Promise<void> { return forgetVacuumInFlight ? forgetVacuumInFlight.then(() => undefined, () => undefined) : Promise.resolve(); }
+/** What the one VACUUM may not run beside now, all of it over later by itself: a transaction on the connection, the same rules as the owner's
+ * hand-back (rowid floors of a running integrity pass, a waiting revocation job's cursors), or a disk without room for the rewrite. Three
+ * short reads. Whoever owes the VACUUM asks this again until it is false (forget-one.ts finishOwedForgetVacuum), never once. */
+export function forgetVacuumRefused(db: DatabaseSync, freeDiskBytes: (path: string) => number | null = diskFree): boolean {
+  if (db.isTransaction || integrityFlags(db).pending || revocationJobWaiting(db) || markerJobsWaiting(db)) return true;
+  const file = mainFile(db), available = file ? freeDiskBytes(file) : null;
+  return available === null || available < 2 * fileBytes(file) + DISK_FLOOR_BYTES;
+}
 export async function clearFreedPages(db: DatabaseSync, options: { freeDiskBytes?: (path: string) => number | null; hold?: (on: boolean) => void } = {}): Promise<boolean> {
   try {
     if (db.isTransaction) return false;
     if (forgetVacuumOwed(db)) {
-      // the same rules as the owner's hand-back: rowid floors of a running integrity pass, a waiting revocation job's cursors
-      if (integrityFlags(db).pending || revocationJobWaiting(db) || markerJobsWaiting(db)) return false;
-      const file = mainFile(db), total = file ? fileBytes(file) : 0;
-      const available = (options.freeDiskBytes ?? diskFree)(file);
-      if (!file || available === null || available < 2 * total + DISK_FLOOR_BYTES) return false;
+      if (forgetVacuumRefused(db, options.freeDiskBytes)) return false;
       // one VACUUM at a time: a second forget (by id, by words, the start's) awaits the one in flight, never a second worker (Opus r11 High 2)
-      const done = await (forgetVacuumInFlight ??= reclaimWorker({ file, forget: true }, options.hold).finally(() => { forgetVacuumInFlight = null; }));
+      const done = await (forgetVacuumInFlight ??= reclaimWorker({ file: mainFile(db), forget: true }, options.hold).finally(() => { forgetVacuumInFlight = null; }));
       if (!done.ok || !done.vacuumed) return false;
       verifyDerivedRows(db); // a rewrite that moved rowids sends the derived transcript tables back to be filled
       markForgetVacuumDone(db);

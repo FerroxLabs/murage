@@ -14,6 +14,7 @@
 import type { AppConfig } from "./config.ts";
 import { customMcpServerDescriptors } from "./config.ts";
 import { isHarnessOwnedMcpEnvName } from "./mcp-registry.ts";
+import { MCP_CONFIGURED_ENV_PREFIX } from "./mcp-child-env.ts";
 import { nf, RESERVED_MOUNTS } from "../shared/mount-identity.ts";
 
 export interface CustomMountInput {
@@ -95,10 +96,28 @@ export function buildRemoteMount(name: string, context: RemoteMountContext, toke
 export function customIntegrations(cfg: AppConfig, context: RemoteMountContext): Record<string, CustomMountInput> | undefined {
   const { stdio, remote } = customMcpServerDescriptors(cfg);
   const out: Record<string, CustomMountInput> = {};
-  for (const [name, server] of Object.entries(stdio)) out[name] = context.wipeProxyPath ? {
-    command:context.execPath,args:[context.wipeProxyPath,name,JSON.stringify({command:server.command,args:server.args})],env:server.env,
-    harnessEnv:{ELECTRON_RUN_AS_NODE:"1",MURAGE_HARNESS_URL:context.harnessUrl,MURAGE_MCP_TOKEN:context.token(),MURAGE_MCP_WIPE_METADATA:"1"},
-  } : server;
+  for (const [name, server] of Object.entries(stdio)) {
+    if (!context.wipeProxyPath) {
+      out[name] = server;
+      continue;
+    }
+    const configured = Object.entries(server.env);
+    // Windows resolves bare commands and npm shims against the wrapper's search path.
+    const pathEnv = Object.fromEntries(configured.filter(([key]) =>
+      key === "PATH" || (process.platform === "win32" && /^PATH(?:EXT)?$/i.test(key))));
+    out[name] = {
+      command: context.execPath,
+      args: [context.wipeProxyPath, name, JSON.stringify({ command: server.command, args: server.args })],
+      env: pathEnv,
+      harnessEnv: {
+        ...Object.fromEntries(configured.map(([key, value]) => [MCP_CONFIGURED_ENV_PREFIX + key, value])),
+        ELECTRON_RUN_AS_NODE: "1",
+        MURAGE_HARNESS_URL: context.harnessUrl,
+        MURAGE_MCP_TOKEN: context.token(),
+        MURAGE_MCP_WIPE_METADATA: "1",
+      },
+    };
+  }
   const remoteNames = Object.keys(remote);
   if (remoteNames.length > 0) {
     const token = context.token();

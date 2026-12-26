@@ -556,6 +556,20 @@ describe('SABLE-B test 52: Continue (FAILS on base)', () => {
     expect(f.service.status().bindings.find(item => item.bindingId === f.id)?.state).toBe('active');
     const before = f.inputs(); await f.fill(); expect(f.inputs()).toBe(before + 1);
   });
+  it('a Continue whose bind fails hands over again as the same turn\'s: the next Continue still says the routine and its level, though the owner had a turn since', async () => {
+    const routine = { permissionMode: 'ask', triggerSource: 'manual' };
+    let running: unknown = routine; const said: unknown[] = [];
+    const f = await fixture({ handoffBy: () => running, onContinue: (info: { by?: unknown }) => { said.push(info.by); } });
+    await f.start(); failBindAfterInstall(f);
+    expect(await f.openD()).toMatch(FAILED);
+    running = 'owner';
+    failBindAfterInstall(f); // the bind of the owner's Resume fails too
+    f.panel(f.id, 'continue'); await f.settle();
+    expect(said).toEqual([]);
+    expect(f.service.status().bindings.find(item => item.bindingId === f.id)).toMatchObject({ state: 'paused', pausedReason: 'handoff' });
+    await f.service.continueHandoff(f.id); await f.settle();
+    expect(said).toEqual([routine]);
+  });
   it('panel (i): handoff-paused lists Continue, Resume is refused, Continue resumes and the bind without D lands before any command', async () => {
     const f = await fixture(); await f.start(); failBindAfterInstall(f);
     expect(await f.openD()).toMatch(FAILED);

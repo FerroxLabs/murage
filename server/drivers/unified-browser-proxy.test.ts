@@ -419,6 +419,14 @@ it("P7 F32 climb: an ordinary rung-1 call that never climbed keeps the rung-1 de
   } finally { child.kill(); }
 }, 120_000);
 
+// BROWSERUPLOAD-1027: below No limits an upload waits for the owner's answer to its card. On the rung-1 deadline the proxy gave up and lost the browser.
+it("an upload whose answer takes longer than the rung-1 deadline still reaches the bot", async () => {
+  const { base } = await ladderRoute({ url: "https://ladder-plain.test/apply", title: "Attached" }, true, 0, 61_000);
+  const [attached] = await exchange(base, [ladderCall(1, "agent_browser_upload", { files: ["/work/cv.pdf"], site: "ladder-plain.test" })], false, [], { role: "unifiedBrowser", path: PROXY });
+  expect(attached.result?.isError).toBeUndefined();
+  expect(attached.result?.content?.[0]?.text).toBe("ran agent_browser_upload");
+}, 120_000);
+
 it("P2 F32 climb: a login path is reported as a login wall; a refused climb hands the bot the page result unchanged", async () => {
   const page = { url: "https://ladder-login.test/oauth/authorize?client=fixture", title: "Sign in" };
   const { base, seen } = await ladderRoute(page, false);
