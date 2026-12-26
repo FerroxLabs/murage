@@ -51,7 +51,7 @@ import { featureOffLine } from './feature-off.ts';
 // MAIN Q2: an input still checking:pending waits for its own obligation only (no foreground or global drain). The alias keeps the
 // direct rebuild's settlement boundary name, which its unit oracle (fence-pending-rebuild.test.ts) controls.
 import { awaitExactPendingCheck as settleRefusedFence, OWNER_PENDING_WAIT_MS } from "./memory/fence-pending.ts";
-import { recoverSignalPark, assertSignalLinkAllowed, enumerateSignalBundles, type ParkVerdict } from "./channels/signal/park.ts";
+import { signalParkAtStart, assertSignalLinkAllowed, enumerateSignalBundles, type ParkVerdict } from "./channels/signal/park.ts";
 import { signalReplacementHold, keepBothAndLinkAgain, replaySignalReplacements, type SignalLocalAuthority } from "./channels/signal/park-replacement.ts";
 import { SignalKeptHoldService } from "./channels/signal/kept-hold.ts";
 import { SignalParkError, parkReason, ParkFs } from "./channels/signal/park-fs.ts";
@@ -349,8 +349,9 @@ import { rememberedMomentsAwaitingReply, rememberedMomentsForJob, threadAwaitsRe
 import { forgetBotLearningData, sweepLearningRetention } from "./memory/evolution-forgetting.ts";
 import { consolidateCompletedMemorySource, consolidateMemorySource, judgeOwnerMessagesAtTurnEnd, pendingMemoryConsolidationJobs, promoteDueSkippedSlices } from "./memory/consolidate.ts";
 import { captureBotReveals, pendingBotRevealJobs } from "./memory/reveal-capture.ts";
-import { liveProjectRoom, memoryOwnerRoute, memoryExtractorInstanceId } from "./memory/settings.ts";
+import { finishNotebookForgetsAtStart, liveProjectRoom, memoryOwnerRoute, memoryExtractorInstanceId } from "./memory/settings.ts";
 import { dropNotebookForgetOwed } from "./memory/notebook-forget-owed.ts";
+import { owedNotebookLine } from "./memory/kept-passes.ts";
 import { memcoreOn } from "./memcore/door.ts";
 import { keepMemoryDrop, MEMORY_DROP_FOLDER_LINE, MEMORY_DROP_KEPT_LINE, memoryDropFileName, memoryDropItems, memoryDropMainLine, memoryDropNothingLine, memoryDropPrompt, memoryDropSourceLine, memoryDropText, readDroppedPath } from "./project-memory-drop.ts";
 import { settingRefFor } from "./settings/refusal-refs.ts";
@@ -414,7 +415,7 @@ import { cloudEmailBackend, createCloudEmailSaver } from "./cloud-home/email-key
 import { EMAIL_TOOLS_ENV } from "./drivers/email-tool-schemas.ts";
 import { applyPhoneShellMessage, isPhoneShellMessage, loadPhoneSecretsFromEnv, phoneCallsSupported, phoneKeyPresent } from "./phone-calls/phone-secrets.ts";
 import { PHONE_TOOLS_ENV } from "./drivers/phone-tool-schemas.ts";
-import { PhoneCallService, trustedAskPreview } from "./phone-calls/service.ts";
+import { heldCallLine, PhoneCallService, trustedAskPreview } from "./phone-calls/service.ts";
 import { phoneMount, servePhoneTool } from "./phone-calls/admission.ts";
 import { PHONE_BOT_DEFAULT, type PhoneAdmissionDeps } from "./phone-calls/contracts.ts";
 import { forgetPhoneThread, recordPhoneTurn } from "./phone-calls/phone-turns.ts";
@@ -476,7 +477,7 @@ import { interruptOpenTurn, recordMemorySettlement } from "./memory/settlement.t
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { parseRuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
 import { appendFileSync } from "./counted-fs.ts";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, opendirSync, rmSync, unlinkSync, lstatSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, opendirSync, rmSync, unlinkSync, lstatSync, statSync, realpathSync, promises as fsPromises } from "node:fs";
 import { availableParallelism, homedir, hostname as osHostname, tmpdir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { familyOffered, offeredAnswer, phoneFamily, phonesOffered, shareAskOffered } from "./phones/offered.ts";
@@ -564,9 +565,10 @@ import { buildEagerIndexes, buildOptionalIndexesWhenIdle } from "./memory/option
 import { releasePreListenHealth } from "./memory/upgrade-health.ts";
 import { setBusy, BACKGROUND_BUSY_MS, isLowDisk } from "./db-busy.ts";
 import { database, databaseGeneration, holdWritersForIndexBuild, gateWriteRequest, guardedWriter, awaitWriterGateForeground, awaitWriterGate, writersHeldForIndexBuild, DatabaseBusyError, DATABASE_BUSY_RETRY_AFTER_S, isDatabaseBusy, isLockBusy, OWNER_BUSY_MS, OWNER_SEND_QUEUE_MS, retryWhileBusy, transaction } from "./database.ts";
+import { clearRefusedSend, noteRefusedSend, openRefusedSends, refusalNoted, refusedSends } from "./refused-sends.ts";
 import { DISK_FLOOR_OWNER_COPY, DiskFloorRefusal, READ_ONLY_OWNER_COPY, isWriteRequest } from "./db-busy.ts";
-import { assertRequiredIndexesForReadOnlyStart } from "./read-only-index-gate.ts";
-import { bootCaught, bootLockWaitLeft, bootStep, bootStepAsync, diskLowStatus, ensureReserve, isReadOnly, skippedAtStart, startMode } from "./read-only-start.ts";
+import { assertReadableForReadOnlyStart } from "./read-only-index-gate.ts";
+import { bootCaught, bootLockWaitLeft, bootStep, bootStepAsync, diskLowStatus, ensureReserve, isReadOnly, skippedAtStart, startMode, watchForRoom } from "./read-only-start.ts";
 import { startRevocationIndexBackfill } from "./memory/revocation-index.ts";
 import { createFreshStartOwner, loadFreshStartPolicy } from "./memory/gh18-fresh-start-owner.ts";
 import { GH18_SCHEMA_DOWNGRADE_COMPATIBLE } from "./memory/schema.ts";
@@ -634,6 +636,9 @@ import { inboxRequest, inboxRequestSnoozed, inboxBadgeRequest, inboxDecisionsByB
 import { bumpMessagesVersion, frameChangesInbox, onMessagesChanged } from "./inbox-version.ts";
 import { memoryWaitingRows, withMemoryWaiting } from "./inbox-memory-waiting.ts";
 import { clearAnsweredProposals, waitingSummary } from "./memory/review.ts";
+import { connectionHoldCode } from "./memory/integrity-flags.ts";
+import { MEMORY_OPEN_HOLD, memoryHeldForDisk } from "./memory/open-set-aside.ts";
+import { DELETION_HELD_CODE } from "../shared/deletion-held.ts";
 import { WaitingMonitor } from "./memory/waiting-monitor.ts";
 import { ioBudget, routeSource, startWriteTrace, stopWriteTrace, writeStatementCount } from "./io-budget.ts";
 import { ownerFirst, ownerFirst as ownerFirstGate } from "./owner-first.ts";
@@ -827,7 +832,7 @@ import { browserOwnerSessionRequest } from './browser-owner-session.ts';
 import { BrowserLifecycleGate } from './browser-lifecycle-gate.ts';
 import { registerBrowserBinding, reusableBinding } from './browser-binding-registration.ts';
 import { browserRefusal, isBrowserRefusal, type BrowserProtection } from "./browser-lock.ts";
-import { BrowserEngineError } from "./browser-engine-error.ts";
+import { browserStartFailed } from "./browser-engine-error.ts";
 import { isBrowserArgumentsRefusal } from "./browser-engine-policy.ts";
 import { enableLinuxBrowserSandbox, isLinuxSandboxEnableProblem, LINUX_SANDBOX_ENABLE_CODE } from "./browser-sandbox.ts";
 import { unifiedBrowserSystemPrompt, warmBrowserEngineCheck, settledBrowserEngineStatus, TURN_BROWSER_WAIT_MS, browserEngineEncryptionKey, browserSessionId, userChromeSessionId, agentBrowserIntegration, verifyAgentBrowserBinary, type AgentBrowserSpec } from "./browser-engine.ts";
@@ -1017,7 +1022,7 @@ import { SEQ_INDEX, seqProgress } from "./transcript-seq.ts";
 import { parseGroupedContinuation, parseSearchBefore, sealSearchPosition, searchChatThreads } from "./chat-search.ts";
 import { readGenericThreadSummary, threadSummaryPending } from "./thread-summary.ts";
 import { CHAT_PAGE_DEFAULT, chatFiltersFromQuery, chatSearchRows, pageChats, type ChatSource } from "./chat-list.ts";
-import { isEngineOutput, readActiveLeafOrNewest, rebaseMessageAttachmentPaths, closeMessageDbForShutdown, startBackfill as startMessageBackfill, setupFactsFor, readMessage, setAttachmentAdoptionObserver, setBotReplyObserver, deleteThread as deleteThreadRows, readThreadNewest, openApprovalCardMessages, openQuestionCardMessages, messagesHighWater, cardSweepThrough, keepCardSweepThrough, searchMessagesWithMeta, threadsReferencingAttachment, storedMessage, toolCardSweepRange, keepToolCardSweepRange, openCardIndexDone, LONG_WAY_REQUEST_ROWS, withLongWayBudget, endDirectTurnTracking, directTurnReadmitted, trackedDirectTurnInputs } from "./message-db.ts";
+import { anotherPersonWroteInPieces, isEngineOutput, readActiveLeafOrNewest, rebaseMessageAttachmentPaths, closeMessageDbForShutdown, startBackfill as startMessageBackfill, setupFactsFor, readMessage, setAttachmentAdoptionObserver, setBotReplyObserver, deleteThread as deleteThreadRows, readThreadNewest, openApprovalCardMessages, openQuestionCardMessages, messagesHighWater, cardSweepThrough, keepCardSweepThrough, searchMessagesWithMeta, threadsReferencingAttachment, storedMessage, toolCardSweepRange, keepToolCardSweepRange, openCardIndexDone, LONG_WAY_REQUEST_ROWS, withLongWayBudget, endDirectTurnTracking, directTurnReadmitted, trackedDirectTurnInputs } from "./message-db.ts";
 import { forgetHeldRequest, forgottenForEngine } from "./forget-refs.ts";
 import { clearCardAnswerSendStamps } from "./owner-card-answer-stamps-1026.ts";
 import { FORGET_HELD_MESSAGE } from "./forget-queues.ts";
@@ -1046,7 +1051,7 @@ import { QUESTION_FENCE } from "../shared/ask-wording.ts";
 import { closedFences, WIDGET_FENCE } from "../shared/murage-fences.ts";
 import { promptWithReply, replySpeaker, transcriptText } from "./replies.ts";
 import { ownWordsOf, plainMentions, readsMentions } from "./drivers/outsider-turn.ts";
-import { _loadPending, onOwedHandoffReply, FINALIZER_WRITES, discardDelegations, forgetDelegationsForThreads, drainDelegations, settleQueuedDelegations, dropUnreachableDelegations, findDelegationReceipt, pendingDelegationInfo, pendingDelegationSnapshot, pendingThreads, recordDelegationReceipt, markAskTicketAccepted, startedTicket, releaseDelegationsWaitingOn, releaseParkedDelegations, hasActiveDelegationWork, DRAIN_PAGE, stopWaitingDelegation, settleStartedDelegations, joinBootSettle, type HeldPartnerCancel, resendHeldDelegation, dismissHeldDelegation, HELD_PARTNER_LIVE, heldLineId, appendHeldLine, releaseHeld, idleReleaseHasMore, DELEGATION_DELETED, DELEGATION_NOT_STARTABLE, DELEGATION_REQUEST_ENDED, DELETED_NOTE, alreadyPickedUpText, settleHeldOfEndedRequest, type HeldDelegation, type PendingDelegationItem, type QueuedDelegation, type DelegationOrigin } from "./delegations.ts";
+import { _loadPending, onOwedHandoffReply, FINALIZER_WRITES, discardDelegations, forgetDelegationsForThreads, drainDelegations, settleQueuedDelegations, settleEndedSendingTurns, sendingTurnStopped, retryOwedRemovals, dropUnreachableDelegations, findDelegationReceipt, pendingDelegationInfo, pendingDelegationSnapshot, pendingThreads, recordDelegationReceipt, markAskTicketAccepted, startedTicket, releaseDelegationsWaitingOn, releaseParkedDelegations, hasActiveDelegationWork, DRAIN_PAGE, stopWaitingDelegation, settleStartedDelegations, joinBootSettle, type HeldPartnerCancel, resendHeldDelegation, dismissHeldDelegation, HELD_PARTNER_LIVE, heldLineId, appendHeldLine, releaseHeld, idleReleaseHasMore, DELEGATION_DELETED, DELEGATION_NOT_STARTABLE, DELEGATION_REQUEST_ENDED, DELETED_NOTE, alreadyPickedUpText, settleHeldOfEndedRequest, type HeldDelegation, type PendingDelegationItem, type QueuedDelegation, type DelegationOrigin } from "./delegations.ts";
 import { configureCloudComputerLines, recoverCloudComputerTurns } from "./cloud-computer-turns.ts";
 import {
   cancelSteeredMessage,
@@ -1071,6 +1076,7 @@ import { SCOPED_TURN_STOP, SEND_ACTION_CONTRACT, TURN_STATE_CONTRACT, type TurnS
 import { askTurnState, queuedCancelState, parseResendAction, type TurnStateDeps } from "./ask-turn-state.ts";
 import { resentBy, restoreRelease, useSendAttemptDatabase, type BindingKey, type CleanupEffect } from "./send-attempt-state.ts";
 import { prepareRebootRelease } from "./owed-reboot.ts";
+import { openEngineRecord } from "./earlier-engines.ts";
 import { writeRoutineRunCard } from "./routine-run-card.ts";
 import { recoverOwnerSends as recoverOwnerSendsAtBoot, recoverVenuePostsAtBoot } from "./boot-recoveries.ts";
 import { admitAutoRetry, countForgetArriving, readForgetStampForPage, setForgetStampAnnounce } from "./memory/forget-stamp.ts";
@@ -1125,7 +1131,7 @@ import {
   requeueRoomRequest,
   requeueSpendHeldRoomRequest,
   roomRequest,
-  roomRequestByKey,
+  roomRequestByKey, roomCardRequest,
   handoffRequest,
   queuedRoomRequests,
   wakeRetainedRoomRequests,
@@ -1140,6 +1146,7 @@ import { APP_CLOSED_STOP_REASON, FORGET_HELD_NOTE, ownerWordsOwed, parentlessAsk
 import { handoffPhaseOf } from "./delegations.ts";
 import { OWED_SETTLE_BATCH, clearRoomRequestOwed, dismissOwedSharedResult, settleDismissalReceipts, settleOwedFanouts, settleOwedSharedResults, wakeOwedSharedResults } from "./room-request-owed.ts";
 import { type ContinuationResultLine, type ReviewedFile, REVIEW_FILE_CHARS, REVIEW_FILES_CHARS, cardAskText, projectCardPrompt, projectReviewPrompt, reviewAnswerLines, continuationResultsPrompt, goalWakePrompt, queuedRoomTurnPrompt, redirectPrompt, roomCardName, roomToolsLine, routineRoomTurnPrompt } from "./project-prompt.ts";
+import { lineStanding, type LineFacts } from "./press-origin.ts";
 import { automationAncestry, configureAutomationAncestryFile, hopAutomationAncestry, phoneAncestry, recordAutomationAncestry, recordRequestAncestry, requestAutomationAncestry, threadAutomationAncestry } from "./automation-ancestry.ts";
 import { isAutomationThread, mayMessage, messageAllowBodySchema, normalizeMessageAllow, reverseGrantPatches, targetsOf, setAutomationProbe } from "./message-allow.ts";
 import { partitionSessionAudience, PooledSessionAudiences, sessionAudienceChanged, sessionContractChanged, turnSessionAudience } from "./session-audience.ts";
@@ -1329,7 +1336,9 @@ import { namesForDoor, targetForDoor } from "./voice/cleanup-names.ts";
 import {
   ensureWorkspace,
   ensureTaskWorkspace,
+  chooseRoomTurnFolder,
   chooseTurnFolder,
+  ownFolderTurnEnded,
   opensWorkspaces,
   selectFileWorkspace,
   listMemoryTopics,
@@ -1515,7 +1524,7 @@ import { applyNotificationPreferences, notificationDropReason, quietHoursActive,
 import { ProjectTurnLeases } from "./project-turn-leases.ts";
 import { providerCloseDeadlineMs } from "./drivers/child-teardown.ts";
 import { TelegramService, TelegramTokenRefusal } from "./telegram-service.ts";
-import { REMOTE_CHANNELS, RemoteControl, pausableApprovals, remoteActions, remoteRunChannel, type RemoteActionThread, type RemoteChannel } from "./remote-control.ts";
+import { ChannelCapacityError, REMOTE_CHANNELS, RemoteControl, pausableApprovals, remoteActions, remoteRunChannel, type RemoteActionThread, type RemoteChannel } from "./remote-control.ts";
 import type { TelegramApproval, TelegramApprovalActions } from "./telegram-approvals.ts";
 import { SlackService } from "./channels/slack/service.ts";
 import { SlackSocketTransport } from "./channels/slack/transport.ts";
@@ -1551,7 +1560,7 @@ import { listWorkspaceDirectoryAt, nativeWorkspaceFileAt, readWorkspaceTextAt, W
 import { mediaAssetsRoute } from "./media-assets.ts";
 import { resolveImageReferenceRoute } from "./image-reference-resolver.ts";
 import { BrowserCheckTurns, runBrowserCheck } from "./browser-check-state.ts";
-import { deniedTurnStopReason, turnAskStopped, turnEndedByClose, turnOutcome, turnStopped, turnSucceeded, TURN_INTERRUPTED_NOTE, TURN_STOPPED_DESKTOP_ACTION_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
+import { stepMayHaveRun, deniedTurnStopReason, turnAskStopped, turnEndedByClose, turnOutcome, turnStopped, turnSucceeded, TURN_INTERRUPTED_NOTE, TURN_STOPPED_DESKTOP_ACTION_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
 import { emptyTurnLine, failedTurnLine, turnErrorShown, turnProducedSomething, turnWroteText, wantsEmptyTurnLine, wantsFailedTurnLine } from "./failed-turn-line.ts";
 import { hostStoppedActivityName, hostStoppedReason } from "../shared/host-stop.ts";
 import { decisionInterrupt } from "./decision/host-stop-interrupt.ts";
@@ -1600,7 +1609,7 @@ import { installServerChildCrashObserver, installServerChildExitNote } from "./s
 // initialising happens before there is an observer to see it. Everything from
 // the lease acquisition and store construction below — which is where boot
 // actually does work that can fail — is covered.
-installServerChildCrashObserver({ absorbed: isLockBusy });
+installServerChildCrashObserver({ absorbed: absorbedWriteFault });
 // Build-time load check only (scripts/cloud-home-bundle-load-check.mjs): every module of the server graph has loaded, so say so
 // and stop before the lease, the data directory or any port is touched. Nothing that starts the server sets MURAGE_LOAD_CHECK.
 if (process.env.MURAGE_LOAD_CHECK === "1") { console.log("server load-ok"); process.exit(0); }
@@ -1615,11 +1624,16 @@ holdSearchIndexUntil(startupWritesReady());
 holdSessionUpkeepUntil(startupWritesReady());
 // H110: the saved secrets arrive over the parent port; nothing below reads a key before they are in (workspace-secrets.ts).
 await workspaceSecretsReady;
-// The one top-level catch: a lock held past the busy wait, thrown (or rejected) out of a callback nobody awaits, never ends the server; the
-// room sweep and the next start pick up the rest. Any other fault is raised again exactly as without this listener.
+// The one top-level catch: a lock held past the busy wait, or a write a read-only start refused, thrown (or rejected) out of a callback nobody
+// awaits, never ends the server; the room sweep and the next start pick up the rest. Any other fault is raised again exactly as without this listener.
 process.on("uncaughtException", absorbLockBusy);
+/** A read-only start (a full disk) refuses every write: a gate with its own refusal, or the engine itself (SQLITE_READONLY) when no caller asked first. */
+function readOnlyWrite(error: unknown): boolean { return isReadOnly() && (isLowDisk(error) || (Number((error as { errcode?: unknown } | null)?.errcode) & 0xff) === 8); }
+/** The faults absorbLockBusy absorbs: not a crash (server-child-crash.mjs). */
+function absorbedWriteFault(error: unknown): boolean { return isLockBusy(error) || readOnlyWrite(error); }
 function absorbLockBusy(error: unknown): void {
   if (isLockBusy(error)) { console.warn(`[db] a write met another writer's lock and was not retried: ${(error as Error)?.message ?? error}`); return; }
+  if (readOnlyWrite(error)) { console.warn(`[db] a write was refused in a read-only start: ${(error as Error)?.message ?? error}`); return; }
   process.off("uncaughtException", absorbLockBusy);
   // Node can exit before the queued throw runs when boot fails with an empty loop.
   if (!process.exitCode) process.exitCode = 1;
@@ -1686,22 +1700,23 @@ const MIME: Record<string, string> = {
 startMode(DATA_DIR);
 // A lock still held at any boot step after the one boot-writer wait is a clean exit 1, not a raw SQLITE_BUSY; it ends at listen.
 const endBootBusyExit = bootBusyExit();
-assertRequiredIndexesForReadOnlyStart(DATA_DIR); // A5: a read-only start that cannot serve stops before any write
+assertReadableForReadOnlyStart(DATA_DIR); // A5: a read-only start that cannot read its file stops before any write
 const dataDirLease = acquireDataDirLeaseForProcess(DATA_DIR);
 // S5-DATADIR-PATHS r4.1 P1 + DR2: the root record and each data root's boot kind, once, after the lease.
 bootDataRoots();
 // Custody reconciliation precedes Store, runtime, storage inspection and the auth-missing heuristic, even with Signal disabled.
-let signalParkVerdict: ParkVerdict = await recoverSignalPark(DATA_DIR);
+let signalParkVerdict: ParkVerdict = signalParkAtStart(DATA_DIR, isReadOnly());
 if(signalParkVerdict.state==='ready'&&signalParkVerdict.durabilityLimited)console.warn("Signal files are kept. This disk cannot confirm directory updates after power loss.");
 let signalCustodyHeld = signalParkVerdict.state === "held";
 let signalAuthorityReplayHeld=signalParkVerdict.state==="held"&&signalParkVerdict.pendingReplacement===true;
 // sites 6 and 7: config.json configDir and managed cli rebased (or re-homed) before any account or engine use
 rebaseConfigPaths();
-recoverPackageImportTransaction(DATA_DIR, { assertOwned: () => {
+bootStep("packages.recoverImport", () => { recoverPackageImportTransaction(DATA_DIR, { assertOwned: () => {
   if (!dataDirLease) throw new Error("Installation ownership is required");
-} });
+} }); }, undefined);
 assertRestoreReviewed(DATA_DIR);
 let dataWritersStopped = false;
+let dataWritersClosing = false; // a restore began to close the writers (never taken back: the server restarts); every other close is a Quit first (quit-latch.ts)
 let slack: SlackService | undefined;
 let slackBinding: SlackBinding | undefined;
 let slackOperationBusy = false;
@@ -1726,7 +1741,7 @@ atProcessExit(() => {
   catch { /* Retain the lease on uncertain ownership; never remove another's. */ }
 });
 ensureDirs();
-if (!isReadOnly()) ensureReserve(DATA_DIR);
+if (!isReadOnly()) { ensureReserve(DATA_DIR); openRefusedSends(DATA_DIR); }
 assertRestoreReviewed(DATA_DIR);
 // q1025-bootlock (MAIN-RULING :14873): another writer still holding messages.db (the previous Murage closing) is waited out once, before
 // the first write of the start (restore-marker, then new Store). It is a boot step: a disk that fills during the start turns it read-only, as at restore-marker.
@@ -2283,7 +2298,8 @@ function botShapesView(bot: BotRecord) {
     aboutMe: aboutMe ? { on: bot.aboutMe !== false, text: aboutMe } : null,
     persona: directPersona(bot),
     teamBrief: brief ? { on: bot.teamBrief !== false, text: brief, team: sectionContextLabel(bot.section) } : null,
-    memory: memorySystemPrompt(bot.id, { fileTools: driver !== "grok" && driver !== "boxAgent" }),
+    // as a turn gets it (standing-context.ts): none while memory is not on
+    memory: memoryState().mode !== "active" ? "" : memorySystemPrompt(bot.id, { fileTools: driver !== "grok" && driver !== "boxAgent", withheld: owedNotebookLine(database(), bot.id) }),
     chiefGuide: chiefGuide ? { on: attachedSkillOn(bot, CHIEF_GUIDE_ID), text: renderSkillInstructions([chiefGuide]) } : null,
     skills: listSkills(bot.id).map((skill) => ({ name: skill.name, description: skill.description, enabled: skill.enabled, text: readSkillFile(bot.id, skill.name) ?? "" })),
     learned: renderLearnedBlock(database(), { botId: bot.id, threadId: bot.threadId, ownerAudience: true }).text,
@@ -2672,6 +2688,8 @@ const internalTurnOwners = new Map<string, {
   /** The turn's words were not proven to be the owner's: its memory claim
    * reads as a non-owner audience (server/memory/policy.ts). */
   notOwnerAudience?: boolean;
+  /** The sender is not proven to be the owner: the turn's memory reads only its own thread (server/memory/policy.ts). */
+  ownThreadOnly?: boolean;
   /** Everyone the turn answered to was the owner, decided at dispatch. A
    * room reply without a request reads its audience here, never as the
    * owner's by default. */
@@ -3946,9 +3964,10 @@ function baseEngineVerdict(registration: Readonly<Registration>, shellEvent?: Re
               // The bot reading its own files (SOUL.md, skills, memory, its
               // conversation folders), only in a turn the owner is behind (at
               // the desktop, their own channel message, their routine run):
-              // never a guest's, a webhook's or anyone else's, since the
+              // never a guest's, a webhook's, a demo phone's or anyone else's, since the
               // folder holds the owner's memory.
-              ownFileRead: isWorkspaceOwner(threadHumanPrincipal(event.threadId)) && fullAccessTurnOrigin(event.threadId) !== "other" && isOwnFileRead({
+              ownFileRead: isWorkspaceOwner(threadHumanPrincipal(event.threadId)) && fullAccessTurnOrigin(event.threadId) !== "other"
+                && internalTurnOwners.get(event.threadId)?.senderSubject !== "" && isOwnFileRead({
                 dataDir: DATA_DIR,
                 botId: asker.id,
                 threadId: event.threadId,
@@ -4057,7 +4076,7 @@ function internalToken(botId: string, threadId: string, generation: string, kind
   }
   const token = internalCapabilities.mint({ botId, threadId, generation: owner.generation,
     depth: owner.depth, skillAuthoring: owner.skillAuthoring, kind, humanPrincipal:threadHumanPrincipal(threadId),
-    ...(owner.notOwnerAudience ? { notOwnerAudience: true as const } : {}) });
+    ...(owner.notOwnerAudience ? { notOwnerAudience: true as const } : {}), ...(owner.ownThreadOnly ? { ownThreadOnly: true as const } : {}) });
   owner.tokens[kind] = token;
   return token;
 }
@@ -4190,6 +4209,7 @@ function admitLedgerLease(botId: string, threadId: string, generation: string, t
   };
   const lease = createLedgerLease({ botId, threadId, dispatchGeneration: generation,
     lineageTurnIds: [turn.turnId], adapterLeaseId: generation }, {
+    endUnstarted: () => boundary.endUnstarted(),
     seal() {
       stopConfirmedAtFreeze = confirmedStopGenerations.has(generation);
       engineStopNotedAtFreeze = engineStopNoted.get(threadId) === generation;
@@ -5377,7 +5397,7 @@ const serverStartedAt = Date.now();
 startupMark("module.loaded");
 // WIN-NOBASH-DESIGN-r2 section 14 / 14.2 N2, boot crash recovery: the private Claude overlays the last Murage process left
 // behind (they hold restated settings values) are removed by their manifest before any turn runs.
-try { sweepClaudePrivate(join(DATA_DIR, "claude-private")); } catch { /* the next boot tries again */ }
+try { bootStep("claude.sweepPrivate", () => { sweepClaudePrivate(join(DATA_DIR, "claude-private")); }, undefined); } catch { /* the next boot tries again */ }
 // A push hook that fails leaves one content-free line (hook and error class,
 // once a minute per hook) and never fails what raised it. Declared here, up
 // top, so hooks that run while the module is still loading can use it.
@@ -5508,6 +5528,17 @@ const engineSignInOwed = new EngineSignInOwed();
 /** 1.0.25 U1: the owner messages a signed-out engine stopped, run once by the sign-in confirmation (engine-signin-resume.ts, resumeStoppedSend). */
 const engineSignInResume = new EngineSignInResume();
 const SIGN_IN_RESUMED_LINE = "You are signed in again, so Murage sent your message again.";
+/** 1.0.27: the folder, engine, model and payer a message of this chat is sent with now, as one digest (it covers keys, so it is never kept in the
+ * clear). The payer is the engine's own sign-in as it is set up (its saved settings and environment) and the connection or Flux key it uses. */
+function resumeTarget(selection: ModelSelection, botId: string, threadId: string): string {
+  const instance = instanceConfigs(cfg)[selection.instanceId];
+  const connection = selection.connectionId ? providerConnections.resolve(selection.connectionId) : undefined;
+  return createHash("sha256").update(JSON.stringify([store.taskByThread(botId, threadId)?.cwd ?? store.bot(botId)?.cwd ?? null,
+    selection.instanceId, selection.model, selection.connectionId ?? null, instance?.driver, instance?.config, instance?.environment,
+    connection && [connection.baseUrl, connection.key], spendKeyForSelection(selection)])).digest("hex");
+}
+/** The stored fingerprint of a line a sign-in runs again binds its words to that target, so it outlives a restart with the waiting row. */
+const resumeFingerprint = (message: Pick<Message, "text" | "replyToId">, target: string): string => JSON.stringify([sendFingerprint(message.text ?? "", message.replyToId), target]);
 /** The stopped message runs once, through the owner's own send path under a send id made from the message. Nothing runs when the thread has
  * moved on (the owner sent something after it, so the line was sent again by hand or is no longer wanted) or the line is a share or ask-intent. */
 function resumeStoppedSend(source: ResumeSource): void {
@@ -5515,6 +5546,8 @@ function resumeStoppedSend(source: ResumeSource): void {
   const message = bot ? store.messageById(source.threadId, source.messageId, { buildIndex: false }) : undefined;
   if (!bot || !message || message.role !== "user" || typeof message.text !== "string" || !message.text.trim() || message.via) return;
   if (store.newestMessages(source.threadId, RECENT_SEND_ROWS).messages.some(row => row.role === "user" && row.id !== message.id && (row.at ?? 0) >= (message.at ?? 0))) return;
+  const task = store.taskByThread(bot.id, source.threadId);
+  if (!task || resumeTarget(resolveTurnFor(task, bot, false).selection, bot.id, source.threadId) !== source.target) return;
   const replyTo = message.replyToId ? store.messageById(source.threadId, message.replyToId) : undefined;
   const sendId = `${SIGN_IN_RESUME_SEND_PREFIX}${message.id}`;
   // H201: a resume already recorded under this id is spent for good (no run and no note again); otherwise the line runs once
@@ -5527,7 +5560,7 @@ function resumeStoppedSend(source: ResumeSource): void {
   if (recorded()) return;
   // q1026-askphone (:43256): the resume carries the first line's device while it is still known, else falls under the turn-start rule
   const sendDevice = sentDeviceOf(source.threadId, message.sendId), unknownAsker = unknownSentAsker(source.threadId, message.sendId);
-  void acceptBotSend({ bot, threadId: source.threadId, text: message.text, sendId, guard: () => { if (recorded()) throw resendNoteRefusal("forget_held"); }, ownerResend: false, replayed: true, replyTo, ...(sendDevice ? { sendDevice } : {}), ...(unknownAsker ? { unknownAsker } : {}), ...failoverSendProof(message.origin), senderSubject: message.senderSubject, phoneCarry: { held: false }, ownerActs: false, isolated: true, queueOnly: true, fromLine: message.id })
+  void acceptBotSend({ bot, threadId: source.threadId, text: message.text, sendId, guard: () => { if (recorded()) throw resendNoteRefusal("forget_held"); }, ownerResend: false, replayed: true, replyTo, ...(sendDevice ? { sendDevice } : {}), ...(unknownAsker ? { unknownAsker } : {}), ...failoverSendProof(message.origin), senderSubject: message.senderSubject, phoneCarry: { held: false }, ownerActs: false, isolated: true, queueOnly: true, fromLine: message.id, fingerprint: resumeFingerprint(message, source.target) })
     .then(() => { store.appendMessage(source.threadId, murageLine({ role: "bot", kind: "activity", tool: { name: SIGN_IN_RESUMED_LINE, ok: true } })); })
     .catch((error) => { console.error("sign-in resume: the stopped message could not be sent again", error); });
 }
@@ -5841,7 +5874,7 @@ function requeueStrandedRoomRequests(): void {
   if (!roomEngine.ready) return;
   for (const [key, settle] of failedSendSettles) {
     try { settle(); failedSendSettles.delete(key); }
-    catch (error) { if (!isLockBusy(error)) failedSendSettles.delete(key); console.warn(`[sends] the owed settle ${key} failed: ${(error as Error)?.message ?? error}`); }
+    catch (error) { if (!isLockBusy(error) && !isLowDisk(error) && !key.startsWith("send:")) failedSendSettles.delete(key); console.warn(`[sends] the owed settle ${key} failed: ${(error as Error)?.message ?? error}`); }
   }
   // live: an admission claim, a member turn recording the request (a goal run's turn holds no claim), a turn's generation mapped to it, a turn in its thread
   const turning = new Set<string | undefined>([...roomTurnRequests.values(), ...[...pendingRoomTurnRequests.values()].map(pending => pending.requestId),
@@ -6094,6 +6127,7 @@ interruptProjectTarget.prepare = (target: ProjectInterruptTarget) => target.requ
 async function interruptDirectThread(botId:string,threadId:string,expectedGeneration?:string,stopNote?:string,ownerStop=false,captureStop=false):Promise<boolean|undefined>{
   if (expectedGeneration && (directRuns.get(threadId)?.generation ?? internalTurnOwners.get(threadId)?.generation) !== expectedGeneration) return;
   const selected=botForDirectThread(botId,threadId);if(!selected)return;
+  noteStopPressed(threadId, expectedGeneration);
   // LLS S1: the captured generation g is read once; a refused g is joined (its R.teardown), not stopped again, cancelled or noted.
   const g = expectedGeneration ?? directRuns.get(threadId)?.generation ?? internalTurnOwners.get(threadId)?.generation;
   const refusedEarly = ownedRefusalOf(g);
@@ -6424,10 +6458,15 @@ function clearDirectTurnDispatch(threadId: string, claimId: string): void {
   if (directTurnDispatchClaims.get(threadId)?.id === claimId) directTurnDispatchClaims.delete(threadId);
 }
 
+/** A Stop was pressed on this conversation: what its running turn has handed on is marked as stopped, before any step of the Stop that may wait for the database. */
+function noteStopPressed(threadId: string, generation = directRuns.get(threadId)?.generation ?? internalTurnOwners.get(threadId)?.generation): void {
+  if (generation) sendingTurnStopped(threadId, generation);
+}
 function cancelDirectTurnDispatch(botId: string, expectedThreadId?: string, stopNote?: string, ownerStop = false): DirectTurnDispatchClaim | null {
   const threadId=expectedThreadId??store.bot(botId)?.threadId;
   if(!threadId)return null;
   const run=directRuns.get(threadId);
+  noteStopPressed(threadId);
   if(ownerStop && run?.phase==="rebuilding" && refusedTurnOf(run.generation))return null;
   const generation = run?.generation ?? internalTurnOwners.get(threadId)?.generation;
   const requestId = generation ? turnRequestByGeneration.get(generation) : undefined;
@@ -7219,9 +7258,16 @@ const store: Store = new Store({ fuigo: () => registry.instances().filter(instan
 memcoreOpenAtStart();
 // DESIGN-FORGETONE2-1026 section 2: a forget a crash left owed is finished here, before any turn, routine tick or delivery and before the
 // routine manager is made. No row: one read. One that cannot be finished holds every turn and the start goes on (MAIN-RULING n4:21198 floor).
-finishOwedForgetsAtStart();
-// TURNKEEP restart (MAIN-RULING :33102): the notebook pass of a kept owner turn the restart ended runs now, before any turn
-finishKeptPassesAtStart();
+// (a read-only start runs neither, nor any turn: both rewrite notebooks, which the engine's read-only connection does not stop)
+bootStep("memory.owedForgets", () => {
+  finishOwedForgetsAtStart();
+  // TURNKEEP restart (MAIN-RULING :33102): the notebook pass of a kept owner turn the restart ended runs now, before any turn
+  finishKeptPassesAtStart();
+}, undefined);
+// Notebook clean-up rows an earlier build's Forget left: deleted, no notebook read (MAIN :17234 (1)). Then the notebook pass of a Settings Forget
+// that a crash cut off after its commit (its saved mark), before any turn reads a notebook (MAIN-RULING r356 (1), row FORGETNOTEKILL)
+try { bootStep("memory.notebookForgets", () => { dropNotebookForgetOwed(database()); finishNotebookForgetsAtStart(store); }, undefined); }
+catch (error) { console.warn("[memory] a forget's notebook pass is left for the next start:", error instanceof Error ? error.message : String(error)); }
 setForgetStops({
   bots: () => store.bots.map(bot => bot.id),
   stopBot: (botId, done) => stopBotEverywhere(botId, true, done),
@@ -7253,6 +7299,7 @@ setForgetStops({
     }
   },
   keptWaiting: botId => [...keptNotebookPasses].some(pass => pass.botId === botId),
+  filesHeld: () => dataWritersClosing || backupRestartAdmission.held() || Boolean(backupRunner.status().running),
 });
 // Settings > Skills sees a bot this way (skills-api.ts). F10/E1: a new bot gets every "Every bot" skill once its create commits.
 function skillsApiBot(bot: BotRecord): SkillsApiBot {
@@ -8518,6 +8565,10 @@ const sendSequencer = new SendSequencer();
 const threadAdmission = new ThreadAdmission();
 sendStore.use(() => database());
 useSendAttemptDatabase(() => database());
+/** Settles once the engines an earlier run left running are over (earlier-engines.ts); until then no bot chat starts a waiting or typed message. */
+const earlierEnginesEnding = cloudHome || isReadOnly() ? undefined : openEngineRecord(DATA_DIR);
+let earlierEnginesLeft = earlierEnginesEnding !== undefined;
+void earlierEnginesEnding?.then(() => { earlierEnginesLeft = false; });
 const releaseAfterReboot = isReadOnly() ? undefined : prepareRebootRelease(DATA_DIR, dataDirLease.earlierOwnerBoot,
   () => sendStore.attempts()?.owedReleases() ?? []);
 // A refused chip is only ever made for a conversation (and owner) that still exists.
@@ -8741,6 +8792,34 @@ function settleNowOrInOwnerLine(generation: string, threadId: string, settle: ()
   waitInLine();
   return true;
 }
+/** How long a message left waiting by an earlier run may still go out by itself. */
+const LEFTOVER_SEND_MS = 15 * 60_000;
+let leftoversSorted = false;
+/** Once per start, before the first drain or the first release given back: of what waited in the chats an earlier run left held, only the owner's own messages (typed on the
+ * desktop or a proven phone, never shared words) younger than 15 minutes still go out by themselves. A read that failed is asked again. */
+function sortLeftovers(): void {
+  if (leftoversSorted || cloudHome || isReadOnly()) return;
+  const held = new Set(sendStore.attempts()?.owedReleases().filter(note => !directAttemptBatches.has(note.generation)).map(note => note.threadId));
+  const now = Date.now();
+  sendStore.holdLeftovers([...held], (row, acceptedAt) => isOwnerOrigin(row.origin as MessageOrigin) && !row.via && row.senderSubject !== ""
+    && acceptedAt <= now && now - acceptedAt < LEFTOVER_SEND_MS);
+  leftoversSorted = true;
+}
+/** Can no engine of this ended turn be left? A turn of this run: once no run of the chat stands for it, because a direct run is given up only
+ * when its engine closed or never started (a room gives its own turns back when they end). A turn of an earlier run: now, because that run's
+ * engines are over before anything starts (SendStore.startHeld); on a Cloud home they are not looked for here. */
+function releaseOver(note: CleanupEffect): boolean {
+  if (directAttemptBatches.has(note.generation)) {
+    return Boolean(store.botByThread(note.threadId)) && directRuns.get(note.threadId)?.generation !== note.generation && !roomSettlesWaiting.has(note.generation);
+  }
+  if (cloudHome) return note.status === "unstarted"; // no engine ever had that turn
+  sortLeftovers();
+  return leftoversSorted;
+}
+sendStore.setReleaseOver(releaseOver, () => earlierEnginesLeft);
+/** The same for a message the owner types. On a Cloud home an earlier run's note holds only the queue, as in 1.0.26. */
+const typedStartHeld = (threadId: string): boolean => sendStore.startHeld(threadId)
+  && (!cloudHome || sendStore.attempts()!.owedReleases(threadId).some(note => directAttemptBatches.has(note.generation)));
 const directEffectRetries = new Set<string>();
 const wakeAfterDirectCleanup = guardedWriter("direct-attempt-cleanup", drainQueuedSends);
 function finishDirectAttemptEffects(generation: string, stopThreadId?: string, rebootRelease?: CleanupEffect): boolean {
@@ -8748,7 +8827,7 @@ function finishDirectAttemptEffects(generation: string, stopThreadId?: string, r
   if (!threadId || directEffectRetries.has(generation)) return false;
   try {
     const attempts = sendStore.attempts()!;
-    if (rebootRelease) return attempts.flushRebootRelease(rebootRelease);
+    if (rebootRelease) { sortLeftovers(); return sendStore.closeRelease(rebootRelease) === "closed"; }
     if (stopThreadId && attempts.ownerStopOwed(threadId, generation)
       && store.botByThread(threadId) && !conversationDeletions.isDeleting(threadId)) {
       noteOwnerStopTerminal(generation, () => {
@@ -9009,11 +9088,11 @@ function takeUncertainSteer(steerId: string): Attempt | undefined {
 }
 
 /** The engine answered a steer after the response deadline (server/steer-late.ts). */
-function reconcileLateSteer(input: LateSteerInput & { seq: number; steerId: string }, late: SteerDelivery, attempt?: Attempt): void {
+function reconcileLateSteer(input: LateSteerInput & { seq: number; queueId: string; steerId: string }, late: SteerDelivery, attempt?: Attempt): void {
   if (late === "uncertain") return;
   const once = () => {
     const row = sendStore.bySeq(input.seq);
-    if (!row || (row.status !== "unconfirmed" && row.status !== "dispatched")) {
+    if (!row || row.queueId !== input.queueId || (row.status !== "unconfirmed" && row.status !== "dispatched")) {
       sendStore.releaseLateAnswer(input.seq);
       return;
     }
@@ -9058,20 +9137,28 @@ function reconcileLateSteer(input: LateSteerInput & { seq: number; steerId: stri
             store.appendMessage(threadId, sendNoticeLine("lateRefused"));
           });
         } catch (error) {
-          if (isLockBusy(error)) throw error;
+          if (isLockBusy(error) || isLowDisk(error)) throw error;
           sendStore.settle(seq, "failed", messageId, "lateRefused");
         }
       },
       release: (seq) => sendStore.releaseLateAnswer(seq),
       drain: () => { void wakeAfterDirectCleanup(); },
-      lockBusy: isLockBusy,
+      retryable: (error) => isLockBusy(error) || isLowDisk(error),
     }, { ...input, messageId, turnId }, late);
   };
-  try { once(); }
+  // a full disk is not waited out in the owner write line: the answer stays owed until the chat's next send, its drain or the room sweep writes it
+  const write = () => {
+    try { once(); }
+    catch (error) {
+      if (isLockBusy(error) || isLowDisk(error)) sendStore.holdForLateAnswer(input.seq, true);
+      if (!isLowDisk(error)) throw error;
+      failedSendSettles.set(owedSendKey(input.threadId, input.queueId), once);
+    }
+  };
+  try { write(); }
   catch (error) {
     if (!isLockBusy(error)) throw error;
-    sendStore.holdForLateAnswer(input.seq, true);
-    inOwnerLineUntilDone("late steer", once);
+    inOwnerLineUntilDone("late steer", write);
   }
 }
 // With bots in place the engine probe (about 2 s) runs after listen: a start
@@ -9223,7 +9310,7 @@ async function setupLiveState({ seat = true, timing }: { seat?: boolean; timing?
     ...(mayLookForMoveIn && grokCountPending() ? { moveInPending: true } : {}),
     // Still reading after the Flux hold ended: the poll goes on (bounded by the reading's own limit) so a late answer lands.
     ...(mayLookForMoveIn && grokCountReading() ? { moveInReading: true } : {}),
-    flux: { configured: flux.configured, conflict: flux.conflict, looksValid: fluxKeyLooksValid(fluxKey()) },
+    flux: { configured: flux.configured, conflict: flux.conflict, looksValid: fluxKeyLooksValid(fluxKey()), undecided: fluxConnectionTransaction.open || fluxKeyState() === "refused" },
     bundledEngine: bundledEngineStatus(),
     connectedApps: connected.count,
     connectedAppIds: connected.ids,
@@ -10621,6 +10708,7 @@ function cancelGroupTurnOperations(
     detail: "Stopped by you.",
   },
 ) {
+  noteStopPressed(threadId);
   recordMemorySettlement(threadId, `group-stop:${store.activeLeaf(threadId)}`, "cancelled");
   revokeInternalThread(threadId);
   void import("./memory/revoke-wake.ts").then(module => module.raise(WINDOW_WAKE));
@@ -10856,7 +10944,7 @@ function sidebarLineFor(threadId: string, head: "leaf" | "newest", ownerOnly = f
   }
   // q1026-h122-transcript: a head row from another sender context than the reader's gives that reader no line (its words never show)
   const shown = row && !skipsSidebarLine(row) && !senderWithheld(row, viewer) && withholdHiddenReply(row, hiddenReply);
-  return shown ? sidebarLineOf(sanitizeBotDisplayMessage(shown, storedRowReadMetadata(shown, ownerOnly, undefined, threadId)) as unknown as Message) : undefined;
+  return shown ? sidebarLineOf(sanitizeBotDisplayMessage(shown, storedRowReadMetadata(shown, ownerOnly, undefined, threadId, viewer)) as unknown as Message) : undefined;
 }
 
 /** A bot as the boot roster (`view=sidebar`) carries it: the record, its task window and the one sidebar line; no transcript rows. The first
@@ -11410,18 +11498,8 @@ function chatSource(desktop: boolean, viewer?: string): ChatSource {
   };
 }
 
-/** SU04: a deleted routine, or one the owner switched off, asks for no reconnect. A one-time routine past its time and a
- * finished watch switch themselves off once they have run (server/routines.ts), so their failure still asks. */
 function inboxRoutineLive(id: string): boolean {
-  if (!routines) return true;
-  const routine = routines.routineById(id);
-  if (!routine) return false;
-  if (routine.enabled) return true;
-  const now = Date.now(), watch = routine.watch?.state;
-  // A one-time routine switches itself off at its occurrence, and the scheduler then has a run for that time (routines.ts
-  // newRun at schedule.at). With no such run the owner paused it before its time; a later edit does not change that.
-  if (routine.schedule.type === "once") { const at = routine.schedule.at; return at <= now && routines.listRuns(at, at).some(run => run.routineId === id && !run.manual); }
-  return watch !== undefined && (now >= watch.definition.expiresAt || watch.checks.length >= watch.definition.maxChecks);
+  return routines?.inboxRoutineLive(id) ?? true;
 }
 function inboxRoutineRuns(): InboxRoutineRun[] {
   return inboxRoutineRecords(database(), store, routines, legacyInboxRoutineRuns);
@@ -11733,10 +11811,10 @@ function turnImageDelivery(
 /** A turn whose bot cannot see the pictures attached to it says so in the
  * conversation, once, before the reply (shared/images-left-out.ts). The
  * bytes were never sent: an unsighted plan collects none. */
-function noteImagesLeftOut(threadId: string, bot: { id: string; name: string; color: string }, plan: ImageDelivery, text: string, modelAcceptsImages: boolean | undefined): void {
-  // Only for a model that cannot see: an engine that cannot carry a picture
-  // to a sighted model is a different fact, and "can't see" would be false.
-  if (plan !== "unsighted" || modelAcceptsImages !== false) return;
+function noteImagesLeftOut(threadId: string, bot: { id: string; name: string; color: string }, plan: ImageDelivery, text: string): void {
+  // Whether the model or its engine takes no pictures, this bot is not shown
+  // the picture: the owner is told either way.
+  if (plan !== "unsighted") return;
   const count = new Set(splitTranscriptAttachments(text).images).size;
   if (!count) return;
   try {
@@ -12463,7 +12541,7 @@ async function answerAsSendReply(threadId: string, requestId: string, body: Reco
   try {
     const admit = () => {
       const admitted = room
-        ? sendStore.accept({ kind: "group", ownerId: room.id, threadId, sendId, status: "queued", mode: "chat", fingerprint: sendFingerprint(text, undefined, "chat", responderId), text, origin, ...(senderSubject !== undefined ? { senderSubject } : {}), ...(responderId ? { responderId } : {}) })
+        ? sendStore.accept({ kind: "group", ownerId: room.id, threadId, sendId, status: "queued", mode: "chat", fingerprint: sendFingerprint(text, undefined, "chat", responderId), text, origin: senderSubject === "" ? "unproven" : origin, ...(senderSubject !== undefined ? { senderSubject } : {}), ...(responderId ? { responderId } : {}) })
         : sendStore.accept({ kind: "bot", ownerId: owner!.id, threadId, sendId, fingerprint: sendFingerprint(text), text, origin, ...(senderSubject !== undefined ? { senderSubject } : {}), ...(late ? { status: "queued", queueOnly: true } : {}) });
       if (admitted.kind !== "new") throw Object.assign(new Error("already settled"), { alreadySettled: true });
       row = admitted.row;
@@ -13402,7 +13480,8 @@ async function respondToCard(io: { req: IncomingMessage; url: URL; res: ServerRe
     const displaySubmission = { ...body }; delete displaySubmission.threadId;
     const resolved = resolveDisplaySubmission({ id: stored.id, requestType: question ? "question" : "permission",
       questions: questionsForCard(stored.card),
-      live: legacySwitch || (pushCardOpen(threadId, stored.card.requestId) && (registeredOpen || askMessageByRequest.get(`${threadId}:${stored.card.requestId}`) === stored.id)),
+      // the trust service itself checks a trust offer: an Add that Flux did not take stays open under its answered record (resolveTrust)
+      live: legacySwitch || (isTrustRequestId(stored.card.requestId) && !stored.card.orphaned) || (pushCardOpen(threadId, stored.card.requestId) && (registeredOpen || askMessageByRequest.get(`${threadId}:${stored.card.requestId}`) === stored.id)),
     }, displaySubmission);
     if (!resolved.ok) {
       // A card no run holds any more (a crash restart): refuse fail-closed, deliver and grant nothing, but the owner is still told
@@ -13474,7 +13553,7 @@ async function respondToCard(io: { req: IncomingMessage; url: URL; res: ServerRe
   if (leftTriageScope()) return;
   if (limitAnswer) return json(res, limitAnswer.status, limitAnswer.body);
   if (bulk && special.email()) return bulkSkip(res, "special-card:email");
-  if (isEmailRequestId(requestId)) { const answer = await answerEmailCard(req, url, threadId, requestId, body, behavior); return json(res, answer.status, answer.body); }
+  if (isEmailRequestId(requestId)) { const answer = await answerEmailCard(req, url, threadId, requestId, body, behavior, displayApproval); return json(res, answer.status, answer.body); }
   if (bulk && special.highlevel()) return bulkSkip(res, "special-card:highlevel");
   if (requestId.startsWith("highlevel-")) return json(res, 200, { ok: true, outcome: "unavailable" });
   // VENUE-POST-1017: a venue card carries no card class, so bulkEligibility refuses it before this point (pre/1018 merge)
@@ -14003,12 +14082,15 @@ const pushRouteDeps: PushRouteDeps = {
   relay: pushRelay,
   authorized: companionAuthorized,
   visible: (threadId) => visibleToCompanion(store, { scope: "thread", threadId }),
-  detail: (event, headers) => pushDetail(event, {
+  // A phone paired with the demo code comes without the owner's proof. Several can be paired at once and a row does not say which of them its
+  // words are for, so none of them reads any.
+  shown: (_event, headers) => !profileSubject || pairedProfileAuthorized(headers),
+  detail: (event) => pushDetail(event, {
     previewContent: pushStore.binding(event.bindingId)?.previewContent,
     bot: (botId) => store.bot(botId) ?? undefined,
     message: (threadId, messageId) => {
       const row = messageId ? store.messageById(threadId, messageId) : undefined;
-      return senderWithheld(row, profileSubject && !pairedProfileAuthorized(headers) ? "" : profileSubject) ? undefined : row;
+      return senderWithheld(row, profileSubject) ? undefined : row;
     },
     prefs: cfg.notifications,
     phoneMarked: (threadId) => store.threadPhoneMarked(threadId),
@@ -14160,8 +14242,10 @@ function storedLineReplayRefused(threadId: string, source: Message, pressed: Sen
   const words = (source.text ?? "").trim(), parentId = source.parentId ?? null;
   // the whole thread, not its newest rows (Astra r24): the line a fork was made from can be far older than the fork
   return store.scanNewest(threadId, (line) => line.id !== source.id && line.role === "user" && line.kind === "text" && (line.parentId ?? null) === parentId
-    && (line.text ?? "").trim() === words && storedLineReplayRefused(threadId, line, pressed, false), Number.POSITIVE_INFINITY);
+    && ((line.text ?? "").trim() === words || lineStanding(line, words, "unproven", lineFacts(threadId)).low) && storedLineReplayRefused(threadId, line, pressed, false), Number.POSITIVE_INFINITY);
 }
+/** The facts press-origin.ts reads beside the line itself. */
+const lineFacts = (threadId: string): LineFacts => ({ guest: !isWorkspaceOwner(threadHumanPrincipal(threadId)), cloudHome });
 /** The device that sent the line with this send id, while this run still knows it: a failover copy or a sign-in resume carries it on. */
 function sentDeviceOf(threadId: string, sendId: string | undefined): SentDevice | undefined {
   const row = sendId ? sendStore.bySendId(threadId, sendId) : undefined;
@@ -14585,13 +14669,26 @@ const STEER_QUEUE_MIRROR = join(DATA_DIR, "queued-messages.json");
 bootStep("sends.importLegacyQueue", () => importLegacyQueueFile(STEER_QUEUE_MIRROR, store, { threadIsLive, ownerDeleted: (threadId) => ownerDeletedThread(database(), threadId) }), undefined);
 try { unlinkSync(join(DATA_DIR, "send-ledger.json")); } catch { /* already gone */ }
 setSteerQueueObserver(broadcastSends);
-bootStep("sends.recoverOwner", () => recoverOwnerSends(), undefined);
+bootStep("sends.recoverOwner", () => {
+  recoverOwnerSends();
+  try { sortLeftovers(); } catch (error) { console.error("[sends] what an earlier run left waiting could not be read, asked again", error); }
+}, undefined);
 // 1.0.26 F5 upgrade repair (owner-card-answer-stamps-1026.ts): a card answer's "bots no longer see this" note written only because its
 // send was still on its way is cleared; every Forget, deny and stopped or refused send keeps its note.
 // After the sends are recovered (a line a kill left unlinked is linked there), before rooms.boot writes this start's stop lines.
 bootStep("ownerStamps.cardAnswer", () => {
-  const cleared = clearCardAnswerSendStamps({ db: database(), isRoomThread: id => Boolean(store.groupByThread(id)), clear: (threadId, messageId) => { store.patchMessage(threadId, messageId, { withheldFromBots: undefined }); }, arrived: attemptId => sendStore.attempts()!.arrivedInRoom(attemptId) });
-  if (cleared) console.log(`[owner-stamps] card answers shown again: ${cleared}`);
+  const cleared = clearCardAnswerSendStamps({
+    db: database(), isRoomThread: id => Boolean(store.groupByThread(id)),
+    clear: (threadId, messageId, within) => {
+      if (within) {
+        const current = store.messageById(threadId, messageId, { buildIndex: false });
+        if (!current) return;
+        store.patchMessage(threadId, messageId, { withheldFromBots: undefined }, within, current);
+      } else store.patchMessage(threadId, messageId, { withheldFromBots: undefined });
+    },
+    arrived: attemptId => sendStore.attempts()!.arrivedInRoom(attemptId),
+  });
+  if (cleared) console.log(`[owner-stamps] room lines shown again: ${cleared}`);
 }, undefined);
 /** q1026-askphone: rows up to this seq were accepted by an earlier run, whose in-memory send devices (phoneSendDevices) are gone. Unreadable: every row counts as earlier (fail closed). */
 const sendSeqAtBoot = (() => { try { return sendStore.lastSeq(); } catch { return Number.MAX_SAFE_INTEGER; } })();
@@ -14621,6 +14718,7 @@ for (let attempt = 0; attempt < 5 && !openTurnsBootCounted && !isReadOnly(); att
 // history can take minutes to read, and the window waits for /api/health. Until then a pending conversation stays out of sight.
 let deletionBacklog: string[] = [];
 try {
+  bootStep("conversations.finishDeleted", () => store.finishDeletedChats({ committed: removeCopyAfterDelete }), 0);
   deletionBacklog = bootStep("conversations.deletionTriage", () => conversationDeletions.triage(threadIsLive, deleteThreadRows), []);
 } catch (error) {
   console.error("conversation deletion: boot reconcile failed", error);
@@ -15045,7 +15143,7 @@ const restoreJobs = new RestoreJobStore({
   try { const standing = restoreJobs.read(); if (standing?.phase === "aborted") noteRestoreAborted(standing); } catch { /* unreadable: the boot verdict already reports it */ }
 }
 /** Set when a restore finished (or failed after the store closed): the server must restart to open the restored home, so it leaves with a code the service restarts on. */
-let restoreRestartPending = false;
+let restartAsked = false;
 /** Bot email (1.0.9, server/email/runtime.ts). Dark: only the capability probe runs until Flux answers enabled: true. */
 const emailRuntime = new EmailRuntime({
   authorityFor:(threadId,botId)=>{const bound=internalTurnOwners.get(threadId);return bound?.botId===botId?decisionAuthorities.get(threadId):undefined;},
@@ -16174,6 +16272,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
   if (event.type !== "request.opened") accountProjectEvent(event);
   if (shouldIgnoreProviderEvent(event)) return;
   const attemptRun = directRuns.get(event.threadId);
+  engineSignInResume.observe(event); // before anything below holds or drops an event: what a turn did counts whether or not the chat shows it
   if (event.turnId && attemptRun && terminalDispatchFor(executionEvent)?.identity.dispatchGeneration === attemptRun.generation && (attemptRun.providerTurnId === event.turnId || (attemptRun.phase === "dispatching" && !attemptRun.providerTurnId))) directAttemptProvider(attemptRun.generation, event.turnId);
   const speechTurn = callSpeech.provider(event.threadId, event.turnId);
   const guarded = replyGuardContext(event.threadId);
@@ -16444,7 +16543,6 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
 
   // 1.0.22 (field gate): the engine's own sign-in facts, for the line of a send refused after them (signInRefusedLine)
   engineSignInOwed.observe(event.providerInstanceId, event);
-  engineSignInResume.observe(event);
   switch (event.type) {
     case "turn.started":
       ioBudget.noteForegroundActivity();
@@ -16593,7 +16691,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
             // rebuilt whole: a late completion clears the turn-end "No result" mark (1.0.18 U6 E15)
             // Display previews flatten result fields. Action receipts use the
             // validated execution result and retain only known operation outcomes.
-            tool: completedToolRow(existing, event.ok, audienceMasked() ? undefined : event.result, ownerShown("detail")),
+            tool: completedToolRow(existing, event.ok, audienceMasked() ? undefined : event.result, ownerShown("detail"), { notRun: event.notRun, notRunFile: ownerShown("notRunFile") }),
           });
           toolMessageByItem.delete(itemKey);
         }
@@ -16828,6 +16926,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       // still inside sendTurn (phase "dispatching", no id yet — the Claude
       // driver waits there for exactly this close) is safe from it too.
       const { threadRun, directRun, releasedStop } = terminalDirectContext(executionEvent);
+      const turnLease = directRun && terminalDispatchFor(executionEvent);
       const commandLease = event.ok ? undefined : terminalDispatchFor(executionEvent);
       const dispatchedCommand = commandLease && dispatchedEngineCommands.get(commandLease);
       const command = dispatchedCommand?.command;
@@ -16954,6 +17053,8 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       terminalPublications.set(event.threadId, publishing);
       routinePublicationStarted(event.threadId, publishing);
       void publishing.finally(() => { if (terminalPublications.get(event.threadId) === publishing) terminalPublications.delete(event.threadId); });
+      // Between turns the Files panel shows the folder the owner chose, also after a turn that worked in the conversation's own.
+      if (!replacementOwnsThread) void publishing.then(ownFolderTurnEnded(event.threadId));
       const reply = replacementOwnsThread ? "" : (lastReply.get(event.threadId) ?? "");
       // A bot's own conversation banks into its task tally here; a room turn has no task of the speaker's, so it is
       // banked into the speaker's month below (addRoomTurnUsage). A routine's turn also lands in that routine's share.
@@ -17051,7 +17152,10 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
           const teardownAdapter=directRun&&directRuns.current(directRun)
             ? registry.get(event.providerInstanceId??directRun.snapshot.modelSelection.instanceId)?.adapter
             : undefined;
-          if(!directRun||!teardownAdapter?.awaitTurnTeardown){releaseDirect();return;}
+          // No engine ever had this turn, and the driver watches no child of it: a close waited for here never comes.
+          const neverStarted=turnLease!==undefined&&event.turnId!==undefined&&teardownAdapter?.turnChildTracked?.(event.threadId,event.turnId)===false
+            &&turnLease.endUnstarted()===true;
+          if(!directRun||!teardownAdapter?.awaitTurnTeardown||neverStarted){releaseDirect();return;}
           // Captured before the bounded wait: the adapter forgets a child once it closed.
           const lateClose=teardownAdapter.awaitTurnClose?.(event.threadId,event.turnId);
           // A rejected close watch can precede the bounded teardown result.
@@ -17962,14 +18066,45 @@ function retryDelegationsWaitingOn(botId: string): void {
  * releaseParkedDelegations). Runs when a room turn ends and on a timer, so a
  * handoff whose wake-up passed while its teammate was still held is never
  * left waiting for a restart. */
-/** Stop on a conversation: the owner's messages still waiting there are not run by a restart (send-store.ts markStopped). Never fails the Stop. */
-function markSendsStopped(threadId: string, queueIds?: readonly string[]): void {
-  try { sendStore.markStopped(threadId, queueIds); } catch (error) { console.error("[sends] could not mark the waiting messages of a stopped conversation", error); }
+/** Stop on a conversation: the owner's messages still waiting there are not run by a restart (send-store.ts markStopped). Never fails the Stop.
+ * With `queueIds` (the messages the owner keeps) the others leave the line now; when that cannot be written, they are held until it is.
+ * Answers with the error to show when a restart could still send them: neither the database nor the note beside it took the Stop. */
+function markSendsStopped(threadId: string, queueIds?: readonly string[]): DatabaseBusyError | undefined {
+  try { sendStore.markStopped(threadId, queueIds); }
+  catch (error) {
+    console.error("[sends] could not mark the waiting messages of a stopped conversation", error);
+    if (queueIds !== undefined && !holdStoppedSends(threadId, queueIds)) return isLowDisk(error) ? new DiskFloorRefusal("disk-floor") : new DatabaseBusyError("stop-waiting-messages", 0);
+  }
+  return undefined;
+}
+/** The messages this Stop took out of the line, while messages.db cannot take that: noted outside it (refused-sends.ts: neither this run nor the
+ * next start sends them), and the mark is owed, so the chat's queue waits for it (settleOwedSends). A message sent after the Stop is not among them.
+ * False when a note could not be written: they are held in this run only. */
+function holdStoppedSends(threadId: string, keep: readonly string[]): boolean {
+  const waiting = () => sendStore.pending(threadId).filter(row => (row.status === "sending" || row.status === "queued") && !row.dispatched).map(row => row.queueId);
+  const stopped = new Set(waiting().filter(queueId => !keep.includes(queueId)));
+  if (!stopped.size) return true;
+  const noted = [...stopped].map(queueId => noteRefusedSend(queueId)).every(Boolean);
+  failedSendSettles.set(owedSendKey(threadId, `stop-${randomUUID()}`), () => {
+    sendStore.markStopped(threadId, waiting().filter(queueId => !stopped.has(queueId)));
+    for (const queueId of stopped) clearRefusedSend(queueId);
+    closeStoppedReceipts(threadId);
+  });
+  return noted;
+}
+/** The stopped messages are chips by now, so a receipt that cannot be closed holds nothing in the chat: it is only tried again. */
+function closeStoppedReceipts(threadId: string): void {
+  const settle = () => sendStore.closeStoppedWaitingReceipts(threadId);
+  try { settle(); } catch (error) {
+    failedSendSettles.set(`stop-sends:${threadId}`, settle);
+    console.error("[sends] could not close the receipts of stopped messages", error);
+  }
 }
 /** The Stop button's steps on one direct conversation, shared by the Stop route and a typed stop (designs/TYPED-STOP-107.md).
  * An engine that does not confirm the stop throws provider_stop_unconfirmed, after its chip is written in the conversation. */
 async function stopDirectThreadForOwner(bot: BotRecord, threadId: string, queueIds?: readonly string[]): Promise<void> {
-  if (queueIds !== undefined) markSendsStopped(threadId, queueIds);
+  noteStopPressed(threadId);
+  const unkept = queueIds !== undefined ? markSendsStopped(threadId, queueIds) : undefined; // every step below still runs: the turn ends either way
   cancelBusyResend(threadId, "stop"); // Sean 12-12: a Stop during the wait means no resend
   // Volatile call authority and buffered playback cannot depend on a durable write.
   callSpeech.invalidate(threadId);
@@ -17994,9 +18129,11 @@ async function stopDirectThreadForOwner(bot: BotRecord, threadId: string, queueI
     const stoppedGeneration = directRuns.get(threadId)?.generation;
     cancelDirectTurnDispatch(bot.id, threadId, undefined, true);
     await routines!.cancelRun(routine.id, stoppedGeneration);
+    if (unkept) throw unkept;
     return;
   }
   await interruptDirectThread(bot.id, threadId, undefined, undefined, true);
+  if (unkept) throw unkept;
 }
 /** A typed stop (designs/TYPED-STOP-107.md, section 3): the owner's own plain "stop", from a proven device, with work running on this
  * direct conversation. Read inside the conversation's admission. */
@@ -18029,6 +18166,7 @@ function retryParkedDelegations(): void {
   askerWakes.retryWrites(); // a wake change (a Stop's cancellation above all) whose write the disk refused is written again here
   for (const threadId of askerWakes.threads()) wakeAsker(threadId);
   settleAbandonedHeldHandoffs();
+  settleEndedSendingTurns(commsBus, approvalBus);
   for (const waitingThread of releaseParkedDelegations((_botId, _sourceThreadId, handoffId) => handoffCanStartNow(handoffId))) {
     drainDelegations(commsBus, approvalBus, waitingThread);
   }
@@ -18327,8 +18465,9 @@ function serveShareAsk(claim: { botId: string; threadId: string }, body: Record<
     if (!result.ok) return { status: 403, body: { error: result.error } };
     if (result.share && result.autoRun) {
       const released=shareRequestedExcerpts(database(),shareRoster(),{message:venuePostStored,append:(threadId,line,stableId,within,refs)=>store.appendMessage(threadId,line,stableId,within,undefined,refs)},result.share,operation=>transaction(operation));
-      if (!released.ok) return {status:released.status,body:{error:released.error}};
-      return {status:200,body:{text:released.status === "shared" ? "Shared the matching excerpts." : "No matching excerpts are available."}};
+      // not run after all, and still open: the owner's card below asks
+      if (!released.ok && roomShare(database(), result.share.id)?.status !== "pending") return {status:released.status,body:{error:released.error}};
+      if (released.ok) return {status:200,body:{text:released.status === "shared" ? "Shared the matching excerpts." : "No matching excerpts are available."}};
     }
     if (result.share) postShareAsk(result.share);
     return { status: 200, body: { text: result.toolText }, shareId: result.share?.id };
@@ -18356,13 +18495,42 @@ function serveShareRelease(id: string, origin: MessageOrigin, body: Record<strin
   if (share) broadcastGroup(share.roomId);
   return { status: 200, body: { status: outcome.status } };
 }
+/** The answer to a send that could not be recorded: a full disk says so, so the owner knows what to do; anything else is the general notice. */
+const notRecordedError = (error: unknown): Error => isLowDisk(error) ? new DiskFloorRefusal("disk-floor") : sendNoticeError("notRecorded", 503);
+/** The answer where the refusal could be kept nowhere: after a restart the message may go out, so it does not say "not sent". */
+const unconfirmedSendError = (): Error => Object.assign(new Error("Your words are still here. Murage could not yet confirm whether your message was sent. Press Send again in a moment."), { status: 503, code: "send_unconfirmed" });
+const owedSendKey = (threadId: string, queueId: string): string => `send:${threadId}:${queueId}`;
+/** Make what this chat's sends still owe the database (failedSendSettles). False while something is still owed: its queue does not drain. */
+function settleOwedSends(threadId: string): boolean {
+  let clear = true;
+  for (const [key, settle] of failedSendSettles) if (key.startsWith(owedSendKey(threadId, ""))) { try { settle(); failedSendSettles.delete(key); } catch { clear = false; } }
+  if (!clear) return false;
+  // ...and a refusal an earlier run noted that this start's recovery could not write (a lock that outlasted it): the same rows recover() refuses
+  // (one that has its line in the chat was stopped: it leaves the line as the Stop's own mark takes it out, without that link)
+  if (refusedSends().ids.length) for (const row of sendStore.pending(threadId)) {
+    if (!refusalNoted(row.queueId) || failedSendSettles.has(owedSendKey(threadId, row.queueId)) || !(row.status === "sending" || row.status === "queued")) continue;
+    try {
+      if (row.existingMessageId) sendStore.markStopped(threadId, sendStore.pending(threadId).map(other => other.queueId).filter(queueId => queueId !== row.queueId)); else sendStore.refuse(row.seq);
+      clearRefusedSend(row.queueId);
+    } catch { clear = false; }
+  }
+  return clear;
+}
 interface DirectSendAdmission { bot: BotRecord; threadId: string; row: SendRow; text: string; replyTo?: Message; sendId?: string; origin: MessageOrigin; unprovenSend: boolean; answer?: { turnId?: string; queueOnly?: boolean }; ownerActs: boolean; phoneCarry?: { held: boolean }; queueOnly?: boolean; postTo?: PostTo; quoteMessageId?: string; busyFirst?: BusyFirstFact }
 function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, unprovenSend, answer, ownerActs: ownerActsFact, phoneCarry, queueOnly, postTo, quoteMessageId, busyFirst }: DirectSendAdmission) {
   return threadAdmission.run(threadId, async () => {
           const promptFor = () => promptWithReply(text, replyForPrompt(threadId, replyTo, unprovenSend && isWorkspaceOwner(threadHumanPrincipal(threadId))), cfg.profile?.name?.trim() || "User");
+          const owedKey = owedSendKey(threadId, row.queueId);
+          /** The engine has the words (or may have them): whatever fails after that, this send is never refused. */
+          let engineHasIt = false;
           try {
+          // What this chat still owes the database comes first, so nothing waits behind it. This send's own refusal is made here or this
+          // throws again: a repeat of the same send never runs what the owner was told was not sent, only a Send again of the chip does.
+          settleOwedSends(threadId);
+          if (refusalNoted(row.queueId)) (failedSendSettles.get(owedKey) ?? (() => { sendStore.refuse(row.seq); clearRefusedSend(row.queueId); }))();
           // Forget or Dismiss can settle this row while it waits for an earlier send's admission.
           const stored = sendStore.bySeq(row.seq);
+          if (stored?.status === "started" && stored.messageId && stored.queueId === row.queueId) return { ok: true as const, threadId, message: store.messageById(threadId, stored.messageId, { buildIndex: false }) };
           if (stored?.status === "refused") return { ok: true as const, queued: true as const, held: true as const, queueId: stored.queueId, threadId };
           if (stored?.status === "cancelled") return { ok: true as const, cancelled: true as const, threadId };
           if (replyTo) replyTo = store.messageById(threadId, replyTo.id, { buildIndex: false });
@@ -18450,7 +18618,7 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
           // Only a live failover's carried line (never a via line: its route passes no phoneCarry) may start now, into an idle thread.
           if (queueOnly) {
             if (!carriedLine || currentAtStart.busy || directThreadBusy(bot.id, threadId)
-              || queuedStartPending(threadId) || sendStore.blockedByEarlier(threadId, row.seq) || activeGroupTurnForBot(bot.id)) {
+              || typedStartHeld(threadId) || queuedStartPending(threadId) || sendStore.blockedByEarlier(threadId, row.seq) || activeGroupTurnForBot(bot.id)) {
               const q = queueIt();
               drainQueuedSends();
               return q;
@@ -18460,12 +18628,14 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
           // steer that may still be refused): this send goes behind it, never ahead, with
           // no time limit that could let it pass.
           // ...and so does a drained batch still being started: this send must not be admitted ahead of it.
-          if (sendStore.blockedByEarlier(threadId, row.seq) || queuedStartPending(threadId)) {
+          // ...and so does a chat where an engine of an earlier turn may still be writing (the queue asks the same, SendStore.startHeld).
+          const engineLeft = !currentAtStart.busy && typedStartHeld(threadId);
+          if (engineLeft || sendStore.blockedByEarlier(threadId, row.seq) || queuedStartPending(threadId)) {
             const s2 = await import("./drivers/claude-s2-pending.ts");
             const earlier = sendStore.database().prepare("SELECT seq FROM owner_sends WHERE thread_id=? AND seq<? AND status IN ('sending','queued','dispatched','unconfirmed')").all(threadId, row.seq) as Array<{ seq: number }>;
             // Only rows already owned by THIS pending turn may join its FIFO.
             // Every other earlier row and every queued start keeps its fence.
-            if (queuedStartPending(threadId) || !s2.claudeS2OwnsEarlier(threadId, earlier.map(r => Number(r.seq)))) {
+            if (engineLeft || queuedStartPending(threadId) || !s2.claudeS2OwnsEarlier(threadId, earlier.map(r => Number(r.seq)))) {
               const queuedBehind = queueIt();
               drainQueuedSends();
               return queuedBehind;
@@ -18550,7 +18720,7 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
             const steerAllowed = !isEngineCommand && !unprovenSend && memorySessionHolds;
             // The durable marker goes down before the engine is asked, so a crash
             // from here on shows the message as unconfirmed and never sends it again.
-            if (steerAllowed && !sendStore.markDispatched(row.seq, dispatchRead)) return heldAtDispatch();
+            if (steerAllowed && !sendStore.markDispatched(row.seq, dispatchRead, true)) return heldAtDispatch();
             // The quoted reply's roots are taken with the rendered text and
             // recorded on this running turn and its session inside the fence,
             // right before the write (v6): never after the acknowledgement,
@@ -18588,6 +18758,7 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
             const unconfirmed = delivery === "uncertain";
             steered = delivery === "steer" || unconfirmed;
             if (steered) {
+              engineHasIt = true;
               // The engine may already have the words. They are recorded against the
               // ORIGINAL thread whatever has happened since (the turn ending, a task
               // switch): never a retryable error that could run them twice.
@@ -18625,17 +18796,20 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
                 });
                 try { message = write(); }
                 catch (error) {
-                  lineBusy = isLockBusy(error);
-                  if (lineBusy) inOwnerLineUntilDone("steer line", () => {
+                  lineBusy = isLockBusy(error) || isLowDisk(error);
+                  const writeLate = () => {
                     if (lateAnswer) return;
                     const pending = sendStore.bySeq(row.seq);
-                    if (pending?.status !== "dispatched" && pending?.status !== "unconfirmed") return;
+                    if (pending?.queueId !== row.queueId || pending.status !== "dispatched" && pending.status !== "unconfirmed") return;
                     if (pending.messageId || !store.taskByThread(bot.id, threadId)) return;
                     const landed = write();
                     // A line written late joins the running turn's inputs too, as below (directRunInputs): a late refusal then keeps the run's other inputs tracked.
                     const joined = directRuns.get(threadId), inputs = joined && directRunInputs.get(joined.generation); if (joined && inputs) directRunInputs.set(joined.generation, [...inputs, landed.id]);
                     if (!unconfirmed && steerAttempt && !landed.dispatchedIn) turnAttribution.addDelivered(steerAttempt, landed.id);
-                  });
+                  };
+                  // a full disk is not waited out in the owner write line: the chat's next send or the room sweep writes it
+                  if (isLowDisk(error)) failedSendSettles.set(owedKey, writeLate);
+                  else if (lineBusy) inOwnerLineUntilDone("steer line", writeLate);
                 }
               }
               // The steer joined the running turn: its line is that run's input too, so the run's release ends its tracking (directRunInputs).
@@ -18647,7 +18821,7 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
               if (message && delivery === "steer" && steerAttempt && !message.dispatchedIn) turnAttribution.addDelivered(steerAttempt, message.id);
               if (unconfirmed) {
                 lateApply = (late) => {
-                  reconcileLateSteer({ botId: bot.id, threadId, seq: row.seq, steerId }, late, takeUncertainSteer(steerId) ?? steerAttempt);
+                  reconcileLateSteer({ botId: bot.id, threadId, seq: row.seq, queueId: row.queueId, steerId }, late, takeUncertainSteer(steerId) ?? steerAttempt);
                 };
                 if (lateAnswer) lateApply(lateAnswer);
               }
@@ -18693,12 +18867,16 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
           }
           return await runIt(PHONE_IDLE_ENTRY);
           } catch (error) {
-            // No row is left "sending" with nobody working on it. A settle that meets a lock past the busy wait is made by the room sweep
-            // (MAIN-RULING n4:17787 (1)): the same decision, never the words run again (the owner was told it failed).
+            // No row is left "sending" with nobody working on it. A settle that meets a lock past the busy wait, or a full disk, is made by the
+            // chat's next send or the room sweep (MAIN-RULING n4:17787 (1)): the same decision, never the words run again (the owner was told it
+            // failed). Until then the refusal is noted outside the database, so a restart does not run them either (refused-sends.ts).
             const settleFailedSend = () => {
               const now = sendStore.bySeq(row.seq);
               // only this send's own row (H298: a deleted newest row's seq goes to the next send, which this failure never settles)
-              if (now && now.queueId === row.queueId && (now.status === "sending" || now.status === "dispatched")) {
+              // (a queued one without a line is a Send again's replacement: told "not sent", it is refused like the rest, never drained)
+              if (now && now.queueId === row.queueId && engineHasIt) {
+                if (now.status === "dispatched") sendStore.settle(row.seq, "unconfirmed");
+              } else if (now && now.queueId === row.queueId && (now.status === "sending" || now.status === "dispatched" || (now.status === "queued" && !now.existingMessageId))) {
                 const notice = (error as { noticeCode?: unknown } | null)?.noticeCode;
                 if (notice === "compactNeedsSession" || notice === "commandNeedsSession") {
                   sendStore.refuse(row.seq, notice);
@@ -18714,15 +18892,20 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
                   else sendStore.refuse(row.seq);
                 }
               }
+              clearRefusedSend(row.queueId);
             };
-            try { settleFailedSend(); }
-            catch (settleError) { if (isLockBusy(settleError)) failedSendSettles.set(`send:${row.queueId}`, settleFailedSend); /* else the row stays; the same send id picks it up again */ }
+            const settle = !engineHasIt && failedSendSettles.get(owedKey) || settleFailedSend; // a repeat that fails again owes the first refusal, as it was
+            let known = true;
+            try { settle(); failedSendSettles.delete(owedKey); }
+            catch { known = engineHasIt || noteRefusedSend(row.queueId); if (!failedSendSettles.has(owedKey)) failedSendSettles.set(owedKey, settle); }
             // H117 N-14 B (MAIN-RULING n4:26419: 202 means exactly one line): a lock or the log's ceiling here (typed DATABASE_BUSY, status 503)
             // came after the row was accepted. Unless the settle above found its line (started: the next try answers 202 with that line), the row
             // is the refused chip or still owes its settle, so the owner write line must never try it again (its next try finds the terminal
             // receipt and answers 202 with no line): it is the not-recorded answer, as an untyped lock here already is
             const landedLine = isLockBusy(error) && sendStore.bySeq(row.seq)?.status === "started";
-            if (error && typeof error === "object" && (typeof (error as { status?: unknown }).status !== "number" || isLockBusy(error) && !landedLine)) throw sendNoticeError("notRecorded", 503);
+            const unnamed = Boolean(error) && typeof error === "object" && (typeof (error as { status?: unknown }).status !== "number" || isLockBusy(error) && !landedLine);
+            if (!known || engineHasIt && unnamed) throw unconfirmedSendError();
+            if (unnamed) throw notRecordedError(error);
             throw error;
           }
   });
@@ -18809,11 +18992,12 @@ function drainQueuedSends() {
           // the chip keeps the row's own words as the Forget scrubbed them (send-store.ts forgetInOwnerSends), never the line's
           for (const message of forgotten) { const row = rowOf(message); if (row) sendStore.holdForgottenStart(row.seq, row.text); }
           drained = drained.filter((message) => !forgotten.includes(message));
-          for (const message of drained) { const row = rowOf(message); if (row?.status === "started") sendStore.requeueStarted(row.seq, message.id, message.text ?? "", row.prompt ?? undefined); }
+          sendStore.within(() => { for (const message of drained) { const row = rowOf(message); if (row?.status === "started") sendStore.requeueStarted(row.seq, message.id, message.text ?? "", row.prompt ?? undefined); } });
           return;
         }
-        // a share or ask-intent batch is always unproven, whatever its message says
-        const unproven = batch.via !== null || drained.some((message) => message.origin === "unproven");
+        // a share or ask-intent batch is always unproven, whatever its message says; so is a line Murage runs again by itself (batch.fromLine)
+        // unless its stored origin is the owner's, as failoverSendProof handed it over
+        const unproven = batch.via !== null || drained.some((message) => message.origin === "unproven" || (batch.fromLine !== undefined && !isOwnerOrigin(message.origin)));
         const prompt = drained.map((message) => promptWithReply(message.text ?? "", replyForPrompt(threadId, message.replyToId ? store.messageById(threadId, message.replyToId) : undefined, unproven && isWorkspaceOwner(threadHumanPrincipal(threadId))), cfg.profile?.name?.trim() || "User")).join("\n");
         // A plain attended turn — no automationSource, no unattended, no comms
         // depth: exactly what typing the same words into an idle bot would run.
@@ -18863,7 +19047,8 @@ function drainQueuedSends() {
     // a bot idle in this thread can still be speaking in a room
     // (1.0.22: and a closing server starts nothing from the queue, on any path, the queue's own retry after a start that did not
     // run included: its engines are going away, and what waits is run by the next start)
-    (botId) => appClosing || Boolean(activeGroupTurnForBot(botId)),
+    // (1.0.27: nor while a send of the chat still owes its refusal: a Send again's waiting row would run after the owner read "not sent")
+    (botId, threadId) => appClosing || Boolean(activeGroupTurnForBot(botId)) || !settleOwedSends(threadId),
     // a held line binds its own uploads as it lands, like any other send
     (threadId, text) => turnImages.promote(threadId, text),
     // the direct run holds the thread before the busy flag shows it
@@ -20678,11 +20863,11 @@ async function startTurnAdmitting(
       const ownSendId = opts.fromLine ? opts.sendId : undefined;
       const rowOf = (message: Message | undefined) => message ? sendStore.rowOfStart(botId, threadId, message, ownSendId) : undefined;
       for (const { now } of forgotten) { const row = rowOf(now); if (row) sendStore.holdForgottenStart(row.seq, recordedNow.message(row.existingMessageId ?? row.messageId ?? "") ? row.text : now?.text ?? ""); }
-      for (const { id } of waitingWords.lines) {
+      sendStore.within(() => { for (const { id } of waitingWords.lines) {
         if (forgotten.some(line => line.id === id)) continue;
         const message = store.messageById(threadId, id), row = rowOf(message);
         if (row?.status === "started") sendStore.requeueStarted(row.seq, id, message?.text ?? "", row.prompt ?? undefined);
-      }
+      } });
       return undefined;
     }
   } else {
@@ -20692,6 +20877,11 @@ async function startTurnAdmitting(
       // not sent, in its old or its rewritten words; it ends as the refused chip (pendingItem: noticeDetail forgotten)
       throw sendNoticeError("refused", 409);
     }
+  }
+  // The owner may have changed the chat while a message a sign-in runs again waited for its turn, also across a restart.
+  if (opts?.fromLine && opts.userMessage && opts.sendId === SIGN_IN_RESUME_SEND_PREFIX + opts.userMessage.id) {
+    const row = sendStore.bySendId(threadId, opts.sendId);
+    if (!row || engineSignInResume.workedSince(opts.userMessage.id) || !sendStore.matches(row, resumeFingerprint(opts.userMessage, resumeTarget(bot.modelSelection, bot.id, threadId)))) throw new DirectTurnSetupCancelled(SEND_NOTICE_ENGLISH.refused);
   }
   // q1026-forgetwindow r4/r5, every start (also one with no waiting send to read again: a hand-off, a routine or webhook run, a card's
   // continuation): each forget that crossed this start (begun after it, or running as it began: forget-one.ts forgetMark) masks the words IT
@@ -20820,7 +21010,7 @@ async function startTurnAdmitting(
     ? { trigger: opts.automationSource, routineName: redactSecretsInText(routineRunName) }
     : undefined;
   // who this turn is for, as Full access reads it (fullAccessTurnOrigin)
-  const fullAccessOrigin: FullAccessOrigin = !humanIsOwner ? "other"
+  const fullAccessOrigin: FullAccessOrigin = !humanIsOwner || (opts?.userMessage?.senderSubject ?? opts?.senderSubject ?? storedSender(store, threadId, opts?.continuationCardId)) === "" ? "other"
     : opts?.automationSource === "channel" ? opts?.notOwnerAudience === true ? "other" : "owner-channel"
     : opts?.unattended ? "other" // (an explicitly unattended turn never had a routine level or an inherited ceiling before wakes did)
     : routineLevel || inheritedRoutine ? "routine"
@@ -21749,6 +21939,7 @@ async function startTurnAdmitting(
           busyResends.release(threadId, retry);
         }
       },
+      process: () => { if (attemptBatch) sendStore.attempts()!.transaction(() => { for (const key of attemptBatch.keys) sendStore.attempts()!.oweClose(key); }); },
     });
     // Every check (the caller's and every added one) passed: the prompt is released to the engine's write (turn-attribution.ts).
     // A pre-write failure (a fence passed, the write never happened) takes the release back (I14).
@@ -21958,6 +22149,7 @@ async function startTurnAdmitting(
         const desk = ensureTaskWorkspace(bot.id, threadId);
         cwd = legacyProjectDesk ? desk : store.pinTaskCwd(bot.id, threadId, desk) ?? undefined;
       }
+      const sentWith = resumeTarget(bot.modelSelection, bot.id, threadId);
       // A legacy task (a thread from before folders existed, with a provider session) is pinned to null ON PURPOSE (store.pinTaskCwd): its session lives under
       // the owner's home, and moving the folder under a live session breaks resume. That recorded pin names the folder, so the launch resolves it here, by
       // name, and hands botFolderOrThrow a real directory. It is the task's own folder, never a default for a task that has none (those still refuse).
@@ -22766,7 +22958,7 @@ async function startTurnAdmitting(
       const endAssertImages = pre.span("assert.images");
       memoryReceipt?.assertCurrent();
       endAssertImages();
-      noteImagesLeftOut(threadId, bot, imagePlan, imageText, routedModelAcceptsImages(providerRoute, model));
+      noteImagesLeftOut(threadId, bot, imagePlan, imageText);
       // Images past the count or the bytes are left out of the turn, not the
       // turn out of the conversation: their tags leave what the bot reads,
       // and the owner gets one plain line.
@@ -23466,6 +23658,7 @@ async function startTurnAdmitting(
         prepareSubmit: validate => submissionBoundary.prepare(() => { directFencePreparing = true; try { validate(); } finally { directFencePreparing = false; } }),
         beforePrepare: () => { directFencePreflight = true; try { submissionBoundary.beforePrepare(validateDirectSubmission); } finally { directFencePreflight = false; } },
         beforeSubmit: () => submissionBoundary.beforeSubmit(validateDirectSubmission),
+        processStarting: () => submissionBoundary.processStarting(),
         ...(firstBusy || opts?.busyResend ? {
           fuigoBusyDispatchKey: (key: string | undefined) => { busyDispatchKey = key; },
           fuigoBusyContext: (digest: string | undefined, credential: string | undefined, retiredMount: boolean) => {
@@ -23571,11 +23764,14 @@ async function startTurnAdmitting(
       });
       releaseEngineStart();
       // 1.0.25 U1: the owner-typed message (directHumanInput: no routine, delegation, peer, card or outside-input run) of every dispatch the engine answered with a turn id, before any early return (an engine may end its turn, auth_required, before it hands the id back)
-      if (!opts?.busyResend && directHumanInput !== undefined && !opts?.fromLine) engineSignInResume.dispatched(dispatch.value.turnId, { instanceId: instance.instanceId, botId: bot.id, threadId, messageId: userMessage.id });
+      if (!opts?.busyResend && directHumanInput !== undefined && !opts?.fromLine) engineSignInResume.dispatched(dispatch.value.turnId, { instanceId: instance.instanceId, botId: bot.id, threadId, messageId: userMessage.id, target: sentWith });
       if (dispatch.cancelled) {
         retireProviderTurn(dispatch.value.turnId);
         throw new DirectTurnSetupCancelled("turn stopped during provider setup");
       }
+      // The turn ended before its id came back, so its send is over too. A claim left here reads as a send still under way: a later Stop would hold
+      // the chat's next message for a handshake that never comes, and Murage would not count as idle.
+      if (!acceptedDirectTurn) clearDirectTurnDispatch(threadId, dispatchClaimId);
       if (!acceptedDirectTurn) return;
       try {
         const accepted = dispatch.value;
@@ -24298,10 +24494,11 @@ function giveBackAdmittedTurn(run: DirectThreadRun<BotRecord>, botId: string, th
       if (keptForNextStart || settled) return;
       try { settleDirectAttempts(generation, "failed"); }
       catch (settleError) {
-        // a settle that meets the lock past the busy wait is made by the room sweep, which then gives the thread back the same way (release,
+        // a settle that meets the lock past the busy wait, or a full disk, is made by the room sweep, which then gives the thread back the same way (release,
         // the failure card, the drains): the owner is never left with a held thread and no failure (MAIN-RULING n4:17674 (4))
-        if (isLockBusy(settleError)) failedSendSettles.set(`turn:${generation}`, () => {
-          if (!directRuns.current(run)) return;
+        if (isLockBusy(settleError) || isLowDisk(settleError)) failedSendSettles.set(`turn:${generation}`, () => {
+          // (a run its own failure handling already let go still owes its card and the chat's idle state, until a Stop or a newer turn has the chat)
+          if (!directRuns.current(run) && !state.rejectionOwner.current()) return;
           settleDirectAttempts(generation, "failed");
           giveBackAdmittedTurn(run, botId, threadId, state, phase, error, onDispatchError, true);
         });
@@ -24341,8 +24538,8 @@ function giveBackAdmittedTurn(run: DirectThreadRun<BotRecord>, botId: string, th
             }));
             state.failureCardWritten = true;
           };
-          // a card write that meets a lock past the busy wait is made by the room sweep: the failure is never silent (MAIN-RULING n4:17674 (4))
-          try { writeCard(); } catch (cardError) { if (!isLockBusy(cardError)) throw cardError; failedSendSettles.set(`card:${generation}`, writeCard); }
+          // a card write that meets a lock past the busy wait, or a full disk, is made by the room sweep: the failure is never silent (MAIN-RULING n4:17674 (4))
+          try { writeCard(); } catch (cardError) { if (!isLockBusy(cardError) && !isLowDisk(cardError)) throw cardError; failedSendSettles.set(`card:${generation}`, writeCard); }
         }
       } finally {
         if (!state.dispatchErrorCalled) {
@@ -25106,7 +25303,7 @@ routines = new RoutineManager({
   },
 });
 // G1: a Move all that stopped between the routine file and the roster is finished (or dropped) before anything serves a request
-try { const pending = noLimitsMove(); if (pending) recoverNoLimitsMove(pending); } catch (error) { pushWarn("no-limits-move-recovery", error); }
+try { bootStep("permissions.recoverMove", () => { const pending = noLimitsMove(); if (pending) recoverNoLimitsMove(pending); }, undefined); } catch (error) { pushWarn("no-limits-move-recovery", error); }
 procedureReviews = createProcedureReviewHost({
   store,
   // A skill that could reach a connected channel is not contained: it only changes after one tap.
@@ -25130,7 +25327,7 @@ procedureReviews = createProcedureReviewHost({
 // as soon as the procedure host exists. One pass at boot (after the server listens: a timer), then every minute and on the first tick after a wake.
 // Every pass is background work on the serving thread: under the `recovery` source its writes take the background lock budget (a held lock is
 // "try again on the next tick", not an error), and no pass starts while a writer hold is in force (database.ts invariants 1 and 2).
-const recoveryScheduler = startRecoveryScheduler({ db: () => database(), outbox: (db, after, limit) => ioBudget.withSource("recovery", () => reconcileOutstandingChangesPass(db, after, limit)), proofs: (budget, sliceMs) => ioBudget.withSource("recovery", () => advanceRootSetProofs(budget, sliceMs)), upkeep: () => { ioBudget.withSource("recovery", () => { ensureScopeOwnerIndex(database()); clearAnsweredProposals(database()); }); }, held: () => backupRestartAdmission.held() || writersHeldForIndexBuild(),
+const recoveryScheduler = startRecoveryScheduler({ db: () => database(), outbox: (db, after, limit) => ioBudget.withSource("recovery", () => reconcileOutstandingChangesPass(db, after, limit)), proofs: (budget, sliceMs) => ioBudget.withSource("recovery", () => advanceRootSetProofs(budget, sliceMs)), upkeep: () => { if (connectionHoldCode(database()) === MEMORY_OPEN_HOLD) return; /* memory set aside at open: its rows wait for the next start */ ioBudget.withSource("recovery", () => { ensureScopeOwnerIndex(database()); clearAnsweredProposals(database()); }); }, held: () => backupRestartAdmission.held() || writersHeldForIndexBuild(),
   // the owner goes first: nothing runs while an owner turn waits for its preparation or runs, or while the I/O budget holds background work back
   busy: () => turnOutputRoots.size > 0 || workAdmission.liveTurns({}).some(turn => turn.kind === "owner_direct"), onError: error => { if (!isDatabaseBusy(error)) console.warn(`[recovery] pass failed: ${error instanceof Error ? error.message : String(error)}`); } });
 procedureEvolution=createProcedureEvaluator({...evolutionRuntimeOptions,...(verificationProcedureEvaluator?{worker:verificationProcedureEvaluator.worker,evaluate:verificationProcedureEvaluator.evaluate}:{}),host:procedureReviews.host,readInstruction:procedureReviews.readInstruction,
@@ -25543,7 +25740,7 @@ const telegram: TelegramService = new TelegramService({ dataDir: DATA_DIR,
     const webhookId = "telegram:" + connectionId;
     const duplicate = routines!.findWebhookDelivery(webhookId, input.deliveryId);
     if (duplicate) return duplicate;
-    if (routines!.activeWebhookRunCount(webhookId) >= 3) throw new Error("Telegram has three unfinished tasks; review them in Murage.");
+    if (routines!.activeWebhookRunCount(webhookId) >= 3) throw new ChannelCapacityError("Telegram has three unfinished tasks; review them in Murage.");
     return routines!.enqueueWebhook({ webhookId, telegramConnectionId: connectionId, webhookName: "Telegram message",
       botId: targetBotId, runOn: "ember", receivedAt: Date.now(), ...input,humanPrincipal });
   },
@@ -25991,6 +26188,7 @@ if (!cloudHome && cfg.whatsapp?.targetBotId) {
 async function releaseCloudBotForDeletion(id: string) {
   const bot = store.bot(id);
   if (!bot) return;
+  store.assertCanDelete(store.threadIdsForBot(id), id);
   cleanBotSetAside(database(), id, [...new Set([bot.threadId, ...(bot.tasks ?? []).map(task => task.threadId)])]);
   await releaseCloudBotState(id);
 }
@@ -26702,7 +26900,7 @@ async function answerEmailCard(req: IncomingMessage, url: URL, threadId: string,
     if (!add && !(body.emailTrust === "not_now" || behavior === "deny")) return { status: 400, body: { error: "Choose Add or Not now." } };
     if (add) {
       if (!mayApprove(req, url)) return { status: 403, body: { error: APPROVAL_NEEDS_OWNER } };
-      const refused = await freshAuthRefusal(req, url, threadId, requestId, "allow", body);
+      const refused = await freshAuthRefusal(req, url, threadId, requestId, "allow", body, display);
       if (refused) return { status: refused.status, body: refused.body as Record<string, unknown> };
     }
     const result = await cards.resolveTrust(threadId, requestId, add ? "add" : "not_now");
@@ -26825,7 +27023,7 @@ type GroupTurnOrchestration = {
   senderSubject?: string;
   systemInstructions: string;
   followMentions: boolean;
-  result: { replyText?: string; outcome?: GroupMemberTurnOutcome; stopReason?: string | null; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; murageStartFailure?: true };
+  result: { replyText?: string; outcome?: GroupMemberTurnOutcome; stopReason?: string | null; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; murageStartFailure?: true; /** a step of this turn ran or may have run (stepMayHaveRun): running the turn again could do it twice */ stepRan?: true };
   onClaimed?: () => void;
   onTurnStarted?: (turnId: string) => void;
   /** The originating goal's provenance, passed to the member's dispatch explicitly. */
@@ -27275,6 +27473,9 @@ const commsBus: CommsBus = { store, broadcast, turnOf: runningProviderTurnOf, ca
   canStartHandoff: (botId, sourceThreadId, destinationThreadId) => handoffCanStart(handoffAdmission, botId, sourceThreadId, destinationThreadId),
   handoffRunning: (threadId, handoffId) => directRuns.get(threadId) !== undefined && delegationWatch.get(threadId)?.taskId === handoffId,
   deferProjectDelegation,
+  // a turn being stopped has lost its authority already, but its run is there until the engine has ended it
+  sendingTurnLive: (threadId, turnId, generation) => generation ? internalTurnOwners.get(threadId)?.generation === generation || directRuns.get(threadId)?.generation === generation
+    : turnId !== null && runningProviderTurnOf(threadId) === turnId,
   prepareDelegation: (fromBotId, toBotId, sourceThreadId, message, id, held) => {
     beginRoomAsk(fromBotId, toBotId, sourceThreadId, message, `ask:delegation:${id}`, "queued", undefined, held?.eventId ?? undefined, held);
     const request = handoffRequest(database(), id);
@@ -27308,9 +27509,6 @@ let disposeChatsPublisher: (() => void) | undefined = registerChatsGenPublisher(
 onDatabaseClose(() => { disposeChatsPublisher?.(); disposeChatsPublisher = undefined; });
 // Derived project text citing a forgotten message goes stale and the message leaves the event log (forgotten-messages-hook.ts: the same
 // body the one-time clean-up command registers, memory-reset-hidden-rules.ts).
-// Notebook clean-up rows an earlier Forget left: deleted, no notebook read (MAIN :17234 (1); Forget no longer touches notebooks)
-try { bootStep("memory.notebookForgets", () => dropNotebookForgetOwed(database()), undefined); }
-catch (error) { console.warn("[memory] notebook forget rows left:", error instanceof Error ? error.message : String(error)); }
 onMemoryMessagesForgotten(forgottenMessagesHook({ roster: () => ({ bots: store.bots, groups: store.groups }), messageAt: (_db, thread, id) => store.messageById(thread, id)?.at, fluxForgetOwed: () => fluxMemoryForget.poke() }));
 registerProjectMemoryTools({
   captureAttribution: (threadId, botId, turn) => {
@@ -27684,6 +27882,8 @@ const settleStartedHandoffs = async (): Promise<void> => {
 };
 // Pages over the threads that run or wait on a teammate; a parked item is left to the due query. Later pages follow after the event loop has had its turn.
 const drainBootPage = (after: string): void => {
+  // a Stop whose removal was still owed when Murage closed comes first
+  if (!after) retryOwedRemovals(commsBus);
   const page = pendingThreads(after, DRAIN_PAGE);
   if (!page.length) return;
   if (!after) console.log("delegations: queued handoffs from a previous run, draining");
@@ -27735,6 +27935,7 @@ onDelegationAdmissionOpen(settleThenDrain);
 const roomTurnRequestKey = (threadId: string, botId: string) => `${threadId}\n${botId}`;
 /** The request each running member turn is doing, by room thread and bot. */
 const roomTurnRequests = new Map<string, string>();
+store.setCardRequest((threadId, botId) => roomTurnRequests.get(roomTurnRequestKey(threadId, botId)));
 /** Room turns the dispatcher admitted, waiting for their member turn to claim. */
 const pendingRoomTurnRequests = new Map<string, { requestId: string; claim: AdmissionClaim; prompt: string; diagnostic?: string; startWhy?: StartWhy }>();
 /** The arbiter's claim for each running member turn (bot Stop, ceilings). */
@@ -27942,13 +28143,16 @@ async function acceptBotSend(input: { bot: BotRecord; threadId: string; text: st
   sendDevice?: { id: string; app: boolean };
   /** H201: Murage's own re-run of this stored line (resumeStoppedSend, resendFailover only; no request body sets it). */
   fromLine?: string;
+  /** resumeStoppedSend only: the row's fingerprint, which names what the line may run on (resumeFingerprint). */
+  fingerprint?: string;
   /** q1026-askphone: that re-run's line named no asker (unknownSentAsker), so this copy names none either (no request body sets it). */
   unknownAsker?: boolean;
   /** Delayed D7: a reference-only Send again's claim, run inside the acceptance's transaction (SendStore AcceptInput.guard). */
   guard?: () => void }) {
   const { senderSubject } = input;
+  settleOwedSends(input.threadId); // a refusal still owed is made before this press reads the row: outside its transaction
   const { bot, threadId, text, sendId, ownerResend, presentedGeneration, presentedStop, actionId, replyTo, origin, unprovenSend, typedStop, phoneCarry, ownerActs: ownerActsFact, isolated, queueOnly, via, viaDevice, attachments, postTo, quoteMessageId, fromLine } = input;
-  const fingerprint = sendFingerprint(text, replyTo?.id);
+  const fingerprint = input.fingerprint ?? sendFingerprint(text, replyTo?.id);
   let stopBot: BotRecord | null = null;
   const accept = (line?: string) => {
     // Typed stop (designs/TYPED-STOP-107.md): decided before the row exists, never behind the thread's admission. From here to the start
@@ -27972,7 +28176,7 @@ async function acceptBotSend(input: { bot: BotRecord; threadId: string; text: st
     try { claimed = accept(line); }
     catch (error) {
       if (sendId && isLockBusy(error) || refusedBeforeAccept(error, threadId) || resendNoteRefused(error)) throw error;
-      throw sendNoticeError("notRecorded", 503);
+      throw notRecordedError(error);
     }
     if (claimed.kind !== "new") throw Object.assign(new Error("sendId already belongs to another message"), { status: 409 });
     // A question claim starts Stop only once both its answer and the stop row commit, before the first await.
@@ -28030,7 +28234,7 @@ async function acceptBotSend(input: { bot: BotRecord; threadId: string; text: st
       } catch (error) {
         // a held lock is waited out in the owner write line (the route's retryWhileBusy); the send id makes the next try the same send
         if (sendId && isLockBusy(error) || refusedBeforeAccept(error, threadId) || resendNoteRefused(error)) throw error;
-        throw sendNoticeError("notRecorded", 503);
+        throw notRecordedError(error);
       }
       if (admitted.kind === "conflict") {
         throw Object.assign(new Error("sendId already belongs to another message"), { status: 409 });
@@ -28044,7 +28248,7 @@ async function acceptBotSend(input: { bot: BotRecord; threadId: string; text: st
       if (row.mode === "typedStop" && admitted.kind === "new") return claimedStop ?? startTypedStop();
       // held for the owner (a restore neutralized it, or it was waiting when they pressed Stop and a restart followed): a retry gets the held chip back, never a run
       if (admitted.kind === "existing" && (row.restoreHeld || (row.stopped && row.status === "refused"))) return { ok: true as const, queued: true as const, held: true as const, queueId: row.queueId, threadId };
-      if (admitted.kind === "existing" && row.status !== "sending") {
+      if (admitted.kind === "existing" && row.status !== "sending" && !refusalNoted(row.queueId)) {
         // The first attempt's outcome, however the world changed since: a repeat
         // never dispatches the words again.
         const landed = row.messageId ? store.messageById(threadId, row.messageId) : undefined;
@@ -28506,6 +28710,11 @@ function roomRootFor(groupId: string, threadId: string): string {
   return id;
 }
 
+/** Did anyone but the owner ever write in this room conversation? Asked of every line of it, in pieces: the app goes on meanwhile. */
+function roomHasOtherPerson(threadId: string): Promise<boolean> {
+  return anotherPersonWroteInPieces(threadId);
+}
+
 /** The room request a bot is doing in this room thread right now: the parent
  * of any ask or handoff it makes (SPEC-P 5.2 wait edges). */
 function sourceExecutionAudience(fromBotId: string | undefined, threadId: string, boundOnly = false) {
@@ -28962,6 +29171,8 @@ async function stopBotEverywhere(botId: string, needProof = false, done?: Set<st
   if (!bot) return { stopped, unconfirmed };
   // FORGET-DIRECTSTOP (Sean): a forget's Stop (`done`) leaves the owner's own direct turn running, its spoken reply too
   const kept = done && new Set(directRuns.forBot(botId).filter(forgetKeepsRun).map(run => run.threadId));
+  for (const run of directRuns.forBot(botId)) if (!kept?.has(run.threadId)) noteStopPressed(run.threadId, run.generation);
+  for (const [threadId, speaker] of groupSpeakers) if (speaker.botId === botId) noteStopPressed(threadId);
   for (const task of store.tasks(botId)) if (!kept?.has(task.threadId)) replyState.invalidate(task.threadId);
   for (const threadId of store.threadIdsForBot(botId)) if (!kept?.has(threadId)) cancelBusyResend(threadId, "stop");
   askerWakes.dropBot(botId); // Stop everything: a teammate's late reply restarts nothing
@@ -29435,6 +29646,7 @@ async function stopProjectEverything(group: GroupRecord, requireInterrupt = fals
   const db = database();
   const now = Date.now();
   let requests = 0, turns = 0;
+  for (const operation of groupTurnOperations.get(group.id) ?? []) if (!operation.cancelled) noteStopPressed(operation.threadId);
   projectCardExecutor.cancelBackoffs({ groupId: group.id });
   projectHooks.setRunState(db, { groupId: group.id, runState: "paused", reason: "Stopped by you", now });
   for (const [id, handoff] of projectHandoffs) if (handoff.groupId === group.id) dropProjectHandoff(id);
@@ -29654,7 +29866,7 @@ function roomSetupRowEnded(requestId: string): boolean {
   return isTerminalRoomRequestState(roomRequest(database(), requestId)?.state ?? "cancelled");
 }
 
-function claimRoomTurnRequest(group: GroupRecord, threadId: string, botId: string, hop: number, claim: AdmissionClaim | undefined, continuation = false, heldCardId?: string): { requestId: string; prompt: string } {
+function claimRoomTurnRequest(group: GroupRecord, threadId: string, botId: string, hop: number, claim: AdmissionClaim | undefined, continuation = false, heldCardId?: string, notOwner = false, answered?: { owners: boolean; sourceMessageId: string | null }): { requestId: string; prompt: string } {
   const mark = continuation ? "continuation:" : ""; // a card's continuation is never the owner's send
   const db = database();
   const key = roomTurnRequestKey(threadId, botId);
@@ -29668,10 +29880,15 @@ function claimRoomTurnRequest(group: GroupRecord, threadId: string, botId: strin
     roomTurnClaims.set(key, pending.claim);
     return { requestId: pending.requestId, prompt: pending.prompt };
   }
-  const source = latestRoomUserMessage(threadId);
+  // the turn after an answered card keeps the line its card's own turn answered, not the newest one: a restart of it, or a Retry, reads this
+  const source = answered ? answered.sourceMessageId ? store.messageById(threadId, answered.sourceMessageId) : undefined : latestRoomUserMessage(threadId);
   const rootId = roomRootFor(group.id, threadId);
   const now = Date.now();
   // A held card must never claim a queued answer to the latest owner message (or vice versa).
+  // a turn that carries on another person's records that, so a card it raises is not taken for the owner's either
+  const narrowed = notOwner ? { narrow: roomLineage(threadId, "unproven") } : {};
+  // the owner's answered card under another person's newer line is its own root: a parent narrows, and that line is not what it answers
+  const under = answered?.owners && roomRequest(db, rootId)?.notOwnerAudience ? { lineage: roomLineage(threadId, undefined) } : { parentId: rootId };
   const admissionKey = heldCardId ? `room_turn:held:${heldCardId}` : `room_turn:${mark}${source?.id ?? rootId}:${botId}`;
   let inserted = insertRoomRequest(db, {
     groupId: group.id,
@@ -29680,7 +29897,7 @@ function claimRoomTurnRequest(group: GroupRecord, threadId: string, botId: strin
     projectGoalId: activeRoomGoal(group.id),
     toBotId: botId,
     targetThreadId: threadId,
-    parentId: rootId,
+    ...under, ...narrowed,
     sourceMessageId: source?.id ?? null,
     admissionKey,
     priority: "coordinator",
@@ -29690,7 +29907,7 @@ function claimRoomTurnRequest(group: GroupRecord, threadId: string, botId: strin
   if (!inserted.created && !markRequestDispatched(db, inserted.request.id, { now })) {
     // this member already answered this message once (a second round, a chain): its own row
     inserted = insertRoomRequest(db, {
-      groupId: group.id, verb: "room_turn", fromKind: hop === 0 ? "owner" : "bot", toBotId: botId, targetThreadId: threadId, parentId: rootId,
+      groupId: group.id, verb: "room_turn", fromKind: hop === 0 ? "owner" : "bot", toBotId: botId, targetThreadId: threadId, ...under, ...narrowed,
       sourceMessageId: source?.id ?? null, admissionKey: `${admissionKey}:${randomUUID()}`, priority: "coordinator", state: "running", now,
     });
   }
@@ -30845,8 +31062,8 @@ const roomDispatcher = createRoomDispatcher({
         afterRoomCompletion(completeRequest(database(), request.id, { state: "failed", now: Date.now(), outcomeNote: "could not start", ending: status("delegated_turn_could_not_start", { why: "setup" }), diagnostic: words }, roomCompletionHooks));
         roomRequestsChanged(request.groupId, threadId);
       };
-      // a close that meets the lock past the busy wait is made by the room sweep: the request is never left running (MAIN-RULING n4:17674 (4))
-      try { fail(); } catch (failError) { if (!isLockBusy(failError)) throw failError; failedSendSettles.set(`room:${request.id}`, fail); }
+      // a close that meets the lock past the busy wait, or a full disk, is made by the room sweep: the request is never left running (MAIN-RULING n4:17674 (4))
+      try { fail(); } catch (failError) { if (!isLockBusy(failError) && !isLowDisk(failError)) throw failError; failedSendSettles.set(`room:${request.id}`, fail); }
     }
     queueMicrotask(() => pumpRoomDispatcher());
   },
@@ -31184,6 +31401,12 @@ async function runGroupMemberTurnDispatch(
   if (isCancelled?.() || setupRowEnded()) return false;
   // the room's branch and line indexes are complete before its member reads them (branch-store.ts)
   await store.prepareThread(threadId);
+  // A card's answer carries on the turn that raised the card, whatever was written in the room since: another person's turn stays theirs, and the
+  // owner's stays the owner's. A card whose
+  // turn no record proves is nobody's: with another person in the room its answer does not run as the owner's.
+  const answeredCard = continuationCardId ? store.messageById(threadId, continuationCardId) : undefined;
+  const cardRequest = answeredCard ? roomCardRequest(database(), threadId, botId, answeredCard) : null;
+  const cardOfAnother = answeredCard !== undefined && (cardRequest ? cardRequest.notOwnerAudience : await roomHasOtherPerson(threadId));
   // fd-roomclose3-ARB C: once the close began a member setup stops at its awaits, writes nothing and never claims its row (rooms.boot ends it)
   const stopAtClose = () => appClosing;
   if (isCancelled?.() || setupRowEnded() || stopAtClose()) return false;
@@ -31289,7 +31512,12 @@ async function runGroupMemberTurnDispatch(
   const roomSender = inheritedSender ?? orchestration?.senderSubject ?? round?.senderSubject
     ?? storedSender(store, threadId, continuationCardId)
     ?? roomLineageRow?.senderSubject ?? roomLineageSource?.senderSubject;
-  const roomOwnerAudience = !inheritedNotOwner && turnAudienceIsOwner(threadId, { origin: latestUser?.origin }) && !roomLineageRow?.notOwnerAudience
+  if (cardOfAnother) inheritedNotOwner = true;
+  const ownersCard = answeredCard !== undefined && !inheritedNotOwner;
+  const answered = answeredCard ? { owners: ownersCard, sourceMessageId: cardRequest?.sourceMessageId ?? null } : undefined;
+  const answeredOrigin = ownersCard ? undefined : latestUser?.origin;
+  // GUESTRECALL: an unsigned door context ("": a demo pairing, transcriptSender) is not the owner, whatever origin its send carried
+  const roomOwnerAudience = roomSender !== "" && !inheritedNotOwner && turnAudienceIsOwner(threadId, { origin: answeredOrigin }) && !roomLineageRow?.notOwnerAudience
     && (!roomLineageSource || turnAudienceIsOwner(threadId, { origin: roomLineageSource.origin }));
   const roomHumanInput = roomLineageSource ?? latestUser;
   const roomMinimalInput = roomHumanInput?.role === "user" && !roomHumanInput.automation && !orchestration && hop === 0 && !turnAutomation && !continuationPrompt ? roomHumanInput.text : undefined;
@@ -31417,7 +31645,7 @@ async function runGroupMemberTurnDispatch(
       orchestration.result.outcome = "unavailable";
       orchestration.result.stopReason = fuigoRefusal.message;
     } else {
-      roomTurnRequest = claimRoomTurnRequest(group, threadId, bot.id, hop, roomClaim, roomContinuationTurn);
+      roomTurnRequest = claimRoomTurnRequest(group, threadId, bot.id, hop, roomClaim, roomContinuationTurn, undefined, inheritedNotOwner, answered);
     }
     roomMurageLine(threadId, fuigoRefusal.message, { kind: "failure" }, { requestId: roomTurnRequest?.requestId });
     if (continuationKind === "card") onDispatchError?.(fuigoRefusal.message, fuigoRefusal);
@@ -31441,7 +31669,7 @@ async function runGroupMemberTurnDispatch(
   const roomInitiator: Initiator = telegramRun ? { k: "owner-channel-dm", channel: "telegram" } : decisionInitiator({
     parentSteer: retrySteer,
     ownerTyped: !continuationPrompt && isOwnerOrigin(latestRoomUserMessage(threadId)?.origin) && hop === 0 && !decisionRoomRequest,
-    ownerOrigin: isOwnerOrigin(latestRoomUserMessage(threadId)?.origin), memoryRedispatch: memoryRedispatch > 0,
+    ownerOrigin: !inheritedNotOwner && isOwnerOrigin(latestRoomUserMessage(threadId)?.origin), memoryRedispatch: memoryRedispatch > 0,
     cardContinuation: Boolean(continuationPrompt) && continuationKind === 'card',
     // Admission/readiness retries keep the durable request even when no
     // continuation prompt was supplied. Resolve its original proof in both
@@ -31458,6 +31686,11 @@ async function runGroupMemberTurnDispatch(
     ? requestTrace(database(), decisionRoomRequest)?.commsDepth ?? hop : hop;
   beginInternalTurn(roomProvenance, bot.id, threadId, internalGeneration, roomCommsDepth, skillAuthoring, undefined, undefined, !roomOwnerAudience, roomOwnerAudience, false,
     telegramRun && (() => telegramProjectCurrent(telegramRun)));
+  // GUESTRECALL: the app shows a sender who is not proven to be the owner only its own words, so its turn recalls this thread alone. The line this
+  // turn answers decides, before the newest one: the owner's queued turn stays the owner's. A Telegram project turn is the owner's linked account.
+  // A turn that carries on another person's (their answered card, a bot their turn called) is theirs too, whatever the newest line is.
+  if (!roomOwnerAudience && !telegramRun && (inheritedNotOwner || roomSender === "" || (roomLineageRow?.origin ?? (roomLineageSource ?? latestUser)?.origin) === "unproven"))
+    internalTurnOwners.get(threadId)!.ownThreadOnly = true;
   if (roomOwnerAudience && !telegramRun && (!continuationPrompt || continuationKind === "request")) {
     const turn = internalTurnOwners.get(threadId)!;
     // A project routine can already be completed in the scheduler while its admitted room request runs.
@@ -31559,6 +31792,7 @@ async function runGroupMemberTurnDispatch(
       write: ordinal => sendStore.attempts()!.transaction(() => {
         for (const key of batch.keys) sendStore.attempts()!.releaseWrite(key, sendStore.attempts()!.byId(key.attemptId)!.revision, ordinal);
       }),
+      process: () => sendStore.attempts()!.transaction(() => { for (const key of batch.keys) sendStore.attempts()!.oweClose(key); }),
     });
     submissionBoundary.alsoOnNotWritten(() => withdrawDirectAttempts(internalGeneration));
   }
@@ -31568,13 +31802,17 @@ async function runGroupMemberTurnDispatch(
   roomReader = memoryLastResort || roomMemoryMode !== "active" ? finalizeRoomReader([]) : undefined;
   // the last rebuild is message-only (MAIN RULING INT-CONFLICT-DEFAULT fa4cb76449c): no agents mount
   // MAIN-RULING :32646: nor for a turn words nobody proved started (the door): as a direct one, it keeps no right to message other bots
-  const roomUnproven = inheritedNotOwner === true || latestUser?.origin === "unproven" || roomLineageSource?.origin === "unproven";
+  const roomUnproven = inheritedNotOwner === true || answeredOrigin === "unproven" || roomLineageSource?.origin === "unproven";
   if (instance.adapter.capabilities.agentsMcp === true && !memoryLastResort && !roomUnproven) {
     // CROSS-CHAT-READ-1019 2.1: the share tool rides only an owner-audience room turn the mount predicate admits (re-checked at every call)
     const roomShareListed = roomOwnerAudience && Boolean(shareMounts(database(), store, bot.id, threadId));
     integrations.agents = agentsIntegration(bot.id, threadId, hop, skillAuthoring, internalGeneration, roomProjectRole(group, bot.id, roomOwnerAudience), false, undefined, null, roomShareListed);
   }
   const procedureHolder = group.dm ? group : store.groupTaskByThread(group.id, threadId)!;
+  // Does this bot work in its own whole folder here, as in a room from before rooms had folders of their own? A bot with a pin keeps its answer
+  // when it is pinned again (another person's turn, a skill switched off); without one, only a room that is not known to be new does.
+  const pinnedBefore = procedureHolder.procedurePins?.[bot.id];
+  const legacyRoom = pinnedBefore ? pinnedBefore.legacyRoomWorkspace === true : !procedureHolder.ownRoomFolders && procedureHolder.pinnedCwd !== undefined;
   sweepBotSkills(bot.id); // a blocked skill is off, and its pins released, before this turn reuses or makes a pin
   const oldProcedurePin = procedureHolder.procedurePins?.[bot.id];
   // The owner's own skills ride, in the prompt and on disk, only a turn that answers the owner (skillsForAudience):
@@ -31584,7 +31822,7 @@ async function runGroupMemberTurnDispatch(
   if (oldProcedurePin && !oldPinFits) store.releaseGroupProcedures(group.id,threadId,bot.id);
   const procedurePin = (oldPinFits ? oldProcedurePin : undefined) ?? store.pinGroupProcedures(group.id, threadId, bot.id,
     {...createProcedurePin(bot.id, threadId, availableSkills(), bot.playbooks ?? [], procedureRoutineSnapshot(threadId), procedureContext(bot.id,threadId), pinAudience),
-      ...(procedureHolder.pinnedCwd !== undefined ? {legacyRoomWorkspace:true as const} : {})});
+      ...(legacyRoom ? {legacyRoomWorkspace:true as const} : {})});
   const pinnedProcedures = preparePinnedProcedures(bot.id, threadId, procedurePin, false, procedureContext(bot.id,threadId));
   if (pinnedProcedures.leftOutNotice) roomMurageLine(threadId, pinnedProcedures.leftOutNotice, { kind: "status" });
   const skills = pinnedProcedures.catalogue;
@@ -31718,7 +31956,7 @@ async function runGroupMemberTurnDispatch(
   orchestration?.onClaimed?.();
   if (!orchestration) {
     const roomCardId = cardPrompt ? heldContinuation?.id ?? continuationCardId ?? randomUUID() : undefined;
-    roomTurnRequest = claimRoomTurnRequest(group, threadId, bot.id, hop, roomClaim, roomContinuationTurn, roomCardId);
+    roomTurnRequest = claimRoomTurnRequest(group, threadId, bot.id, hop, roomClaim, roomContinuationTurn, roomCardId, inheritedNotOwner, answered);
     turnRequestByGeneration.set(internalGeneration, roomTurnRequest.requestId);
     // The claimed request is authoritative, including when its ancestry cannot be reconstructed.
     const owner = internalTurnOwners.get(threadId);
@@ -31896,16 +32134,21 @@ async function runGroupMemberTurnDispatch(
   // but must not decide the pin: the room's desk is a property of the
   // room, not of whichever member happened to speak first.
   let roomPinnedCwd: string | null = null;
-  let cwd = groupTurnCwd(workspace ?? (instance.driverKind === "grok" ? ensureTaskWorkspace(bot.id, threadId) : undefined), () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));
+  const memberFolder = workspace ?? (instance.driverKind === "grok" ? ensureTaskWorkspace(bot.id, threadId) : undefined);
+  let cwd = groupTurnCwd(memberFolder, () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));
   if (workspace && bot.partitionedAt !== undefined && !isHomePartition(threadPartition(bot, threadId)) && (!cwd || partitionFileRefusal(bot, threadId, [cwd]))) cwd = workspace;
   // The folder may have changed since this turn was admitted.
   const claimedRoot = roomUsesLegacyWorkRoot(group, threadId) ? roomTurnClaims.get(roomRequestKey)?.writerRoot : undefined;
   if (workspace && claimedRoot) cwd = claimedRoot.canonicalPath;
+  // A chosen folder that opens the bot's notes or other conversations is for the owner's turns only (as a direct turn's, chooseTurnFolder);
+  // a project's work folder is never one (canonicalProjectRoots).
+  const ownFolderTurn = chooseRoomTurnFolder(bot.id, threadId, roomPinnedCwd, roomOwnerAudience || !memberFolder);
+  if (ownFolderTurn) cwd = memberFolder;
   if (workspace && cwd) cwd = admitFinalCwd(cwd, groupSnapshot);
   // the room's own folder or a claimed work root is the owner's; only the desk Murage made is not
-  const roomCwdOwnerPicked = roomPinnedCwd !== null || Boolean(workspace && claimedRoot);
+  const roomCwdOwnerPicked = !ownFolderTurn && (roomPinnedCwd !== null || Boolean(workspace && claimedRoot));
   // a pooled engine process on this room thread is not reused across audiences (SPEC-P 13.1)
-  const roomSessionAudience = partitionSessionAudience(roomLineageRow?.notOwnerAudience ? roomLineageRow.audienceFingerprint : turnSessionAudience(threadId, { origin: latestUser?.origin }, inheritedNotOwner), bot, threadId, cwd, roomSender);
+  const roomSessionAudience = partitionSessionAudience(roomLineageRow?.notOwnerAudience ? roomLineageRow.audienceFingerprint : turnSessionAudience(threadId, { origin: answeredOrigin }, inheritedNotOwner), bot, threadId, cwd, roomSender);
   const roomSessionMoved = pooledSessionAudiences.changed(threadId, instance.instanceId, roomSessionAudience);
   // a peer this room turn asks or delegates to inherits the answer
   ownerSurfacesByThread.set(threadId, roomOwnerAudience);
@@ -32312,6 +32555,7 @@ async function runGroupMemberTurnDispatch(
     let ownerSendOutcome: TerminalOutcome = "failed";
     let unsub = () => {};
     let unregisterStall = () => {};
+    const murageItems = new Set<string>();
     const finish = (value: GroupMemberTurnOutcome) => {
       if (done) return;
       done = true;
@@ -32376,6 +32620,7 @@ async function runGroupMemberTurnDispatch(
         return;
       }
       if (ownerSend && e.turnId) directAttemptProvider(internalGeneration, e.turnId);
+      if (orchestration && stepMayHaveRun(e, murageItems)) orchestration.result.stepRan = true;
       if (e.type === "item.started" && e.itemType === "tool" && e.origin === "engine") {
         openTools.started(e.itemId);
         watchdog.setRunningLimit(threadId, internalGeneration, roomTurnSilenceMs(currentSilenceMinutes()));
@@ -32490,7 +32735,7 @@ async function runGroupMemberTurnDispatch(
       if (abandoned || isCancelled?.() || internalTurnOwners.get(threadId)?.generation !== internalGeneration) throw new Error("turn stopped before image dispatch");
       memoryReceipt?.assertCurrent();
       if (!providerRouteIsCurrent(providerRoute)) throw new Error("The AI service picked for this bot changed just before sending. Send your message again.");
-      noteImagesLeftOut(threadId, bot, imagePlan, imageSelectionText, routedModelAcceptsImages(providerRoute, bot.modelSelection.model));
+      noteImagesLeftOut(threadId, bot, imagePlan, imageSelectionText);
       // Same as the direct path: left-out images leave the text, one line says so.
       const stripRoomImages = (value: string) => leftOut.paths.length || removedImages.length ? withoutImageTags(value, [...leftOut.paths, ...removedImages]) : value;
       const roomTurnText = stripRoomImages(text);
@@ -32716,6 +32961,7 @@ async function runGroupMemberTurnDispatch(
         prepareSubmit: validate => submissionBoundary.prepare(() => { roomFencePreparing = true; try { validate(); } finally { roomFencePreparing = false; } }),
         beforePrepare: () => { roomFencePreflight = true; try { submissionBoundary.beforePrepare(validateRoomSubmission); } finally { roomFencePreflight = false; } },
         beforeSubmit: () => submissionBoundary.beforeSubmit(validateRoomSubmission),
+        processStarting: () => submissionBoundary.processStarting(),
         images: roomTurnImages,
         providerRoute,
         memoryContext:roomLastResort || roomSelectiveDropped ? undefined : memoryReceipt?.bundle,
@@ -33294,7 +33540,7 @@ async function runGroupGoalStep(args: {
   skillAuthoringClaim: { claimed: boolean };
   coordinator: boolean;
   instructions: string;
-}): Promise<{ ran: boolean; replyText: string; outcome?: GroupMemberTurnOutcome; stopReason?: string | null }> {
+}): Promise<{ ran: boolean; replyText: string; outcome?: GroupMemberTurnOutcome; stopReason?: string | null; /** the turn failed after a step of it ran: its caller goes on from there, never the same turn again */ endedAfterSteps?: boolean }> {
   const run = args.operation.goalRun;
   if (!run || args.operation.cancelled || run.turnCount >= run.maxTurns) {
     return { ran: false, replyText: "" };
@@ -33365,13 +33611,16 @@ async function runGroupGoalStep(args: {
       // One retry for a transient provider failure: a 13-turn goal must not
       // die on a single blip at turn 11. The retry claims the bot again and
       // so costs a turn like any other model call — budget is spent, never
-      // stretched, and the cap still holds.
+      // stretched, and the cap still holds. Only a turn that did no step
+      // is safe to run again: a step it already did (a sent e-mail) would be
+      // done twice, whatever ended the turn.
       const outcome = result.outcome;
       const transient =
         outcome === "provider_failed" ||
         outcome === "dispatch_failed" ||
         outcome === "stalled";
-      if (transient && !isFluxTerminal(result.fluxDecision) && result.stopReason !== "flux_refusal" && !result.murageStartFailure && !retriedTransient) {
+      const retryable = transient && !isFluxTerminal(result.fluxDecision) && result.stopReason !== "flux_refusal" && !result.murageStartFailure;
+      if (retryable && !result.stepRan && !retriedTransient) {
         retriedTransient = true;
         // A claimed attempt spent a turn. Its runtime was not time waiting
         // for a slot; only pre-claim retries keep the old wait deadline.
@@ -33387,6 +33636,7 @@ async function runGroupGoalStep(args: {
         replyText: result.replyText ?? "",
         outcome: result.outcome,
         stopReason: result.stopReason,
+        endedAfterSteps: retryable && result.stepRan === true,
       };
     } finally {
       // Membership here means this bot is part of the room operation NOW,
@@ -33469,6 +33719,15 @@ async function runGroupGoalOperation(args: {
         args.operation,
         "blocked",
         `${coordinatorResult.stopReason ?? `${args.coordinator.name} stayed busy`}: send the goal again when they are free.`,
+      );
+      return;
+    }
+    if (coordinatorResult.endedAfterSteps) {
+      finishGroupGoalRun(
+        args.groupId,
+        args.operation,
+        "failed",
+        `${args.coordinator.name}'s turn ended early after some of its steps already ran, so the goal stopped here instead of doing them twice. Check what is done, then send a goal for what is left.`,
       );
       return;
     }
@@ -33578,6 +33837,16 @@ async function runGroupGoalOperation(args: {
         "Reassign it to another available member, do it yourself if you can, or report blocked.";
       continue;
     }
+    if (workerResult.endedAfterSteps) {
+      // Told to the lead as data, like a busy teammate: what was done stays
+      // done, and the lead decides what is left.
+      updateGroupGoalRunProgress(args.operation, `${workerBot.name}'s turn ended early. ${args.coordinator.name} is checking what is left.`);
+      coordinatorNote =
+        `${workerBot.name}'s turn ended early and is not complete, but some of its steps already ran. ` +
+        "Do not assign the same work again: anything already sent, saved or changed would be done twice. " +
+        "Check what is done, then assign only what is left, or report what you cannot confirm.";
+      continue;
+    }
     if (!workerResult.ran || workerResult.outcome !== "settled" || !workerResult.replyText.trim()) {
       const reason = workerResult.stopReason?.trim();
       const failureCopy = reason && murageStartFailureCopyKey(reason);
@@ -33632,18 +33901,26 @@ type StartGroupTurnOptions = {
 /** Ask the decision model who answers an unaddressed message in an `auto`
  * room. Never throws; anything but a confident answer is `{ kind: "fallback" }`. */
 async function autoRoomRoute(args: {
-  group: GroupRecord; threadId: string; text: string; availableMembers: BotRecord[]; messageId: string; signal: AbortSignal;
+  group: GroupRecord; threadId: string; text: string; availableMembers: BotRecord[]; message: Message; signal: AbortSignal;
 }): Promise<RoomRoute> {
   try {
     const owner = cfg.profile?.name?.trim() || "Owner";
-    // the newest 12 text lines, read back from the newest row: never the room's history
-    const lines: Message[] = [];
-    // G0 (fenceg1 row 20): the routing model is an engine reader; a line a Forget recorded is left out whole, read fresh for this decision
-    const forgotten = forgottenForEngine(database(), args.threadId);
-    store.scanNewest(args.threadId, (m) => {
-      if (m.id !== args.messageId && !forgotten.message(m.id) && m.kind === "text" && typeof m.text === "string" && m.text.trim()) lines.unshift(m);
-      return lines.length >= 12;
+    // The newest 12 text lines, from the rows a member of this turn reads and by the same rules (roomFloorNow, renderRoomContext): the routing
+    // model is an engine reader too. A line withheld from bots is left out whole, read fresh for this decision (G0, fenceg1 row 20). Its answer
+    // is about every member, so it is sent only the lines that each of them may read.
+    const { threadId } = args, sender = args.message.senderSubject;
+    const ownerAudience = sender !== "" && turnAudienceIsOwner(threadId, { origin: args.message.origin });
+    const { rows } = roomTurnRows(threadId);
+    const floor = roomTranscriptWithoutMemory(LineageAllowance.tool(), threadId, rows, ownerAudience, undefined, !ownerAudience && isWorkspaceOwner(threadHumanPrincipal(threadId)),
+      { byId: (id) => store.messageById(threadId, id), room: true });
+    const available = (floor?.messages ?? rows).filter((m) => m.id !== args.message.id && m.kind === "text" && typeof m.text === "string" && m.text.trim()
+      && !floor?.withheld.has(m.id) && !m.withheldFromBots && !m.notTurnInput && !isMurageVoice(m) && !senderWithheld(m, sender));
+    const read = args.availableMembers.map((member) => {
+      let count = 0;
+      return botWindow(database(), botViewer(member.id), threadId, available, () => ++count >= GROUP_CONTEXT_MESSAGES, ROOM_TRANSCRIPT_EXAMINED_ROWS,
+        ownerAudience ? {} : { audience: { owner: false, scopeIds: [] } }).window.filter((m) => linkedRowShown(database(), member.id, threadId, m));
     });
+    const lines = (read[0] ?? []).filter((m) => read.every((own) => own.some((other) => other.id === m.id))).slice(-12);
     const recent = lines.map((m) => ({ from: m.role === "user" ? owner : m.from?.name ?? "Bot", text: m.text as string }));
     const route = await decideRoomResponder(appDecider(), {
       room: args.group.name,
@@ -33882,7 +34159,7 @@ function startGroupTurn(
       try {
       if (autoRoute) {
         // Fail-open: any route but a confident member/everyone keeps `responders` as is.
-        const route = await autoRoomRoute({ group: current ?? group, threadId, text, availableMembers, messageId: message.id, signal: operation.cancellation.signal });
+        const route = await autoRoomRoute({ group: current ?? group, threadId, text, availableMembers, message, signal: operation.cancellation.signal });
         if (!operation.cancelled && route.kind !== "fallback") {
           const chosen = route.kind === "everyone" ? availableMembers : availableMembers.filter((member) => member.id === route.botId);
           if (chosen.length) {
@@ -34226,6 +34503,7 @@ function fullAccessTurnOrigin(threadId: string): FullAccessOrigin {
   // RULING-R3 R3: room text has multiple participants, even on an owner send.
   if (store.groupByThread(threadId)) return "other";
   if (!isWorkspaceOwner(threadHumanPrincipal(threadId))) return "other";
+  if (internalTurnOwners.get(threadId)?.senderSubject === "") return "other"; // a phone paired with the demo code (transcriptSender)
   if (routinePeerSources.has(threadId) && !isUnattended(threadId)) return "routine";
   const run = routines?.activeRunOrigin(threadId);
   // 1.0.10 (NOLIMITS-CARDS r3): only the owner's own DM; a group or any audience besides the owner stays "other"
@@ -34242,6 +34520,7 @@ function ownerBehindTurn(botId: string, threadId: string): boolean {
     const turn = internalTurnOwners.get(threadId);
     // who the turn answers to, decided at dispatch: a contact, a caller nobody proved, and any chain either started carry the not-owner mark
     if (!turn || turn.botId !== botId || turn.ownerAudience !== true || turn.notOwnerAudience === true) return false;
+    if (turn.senderSubject === "") return false; // a phone the door gave no owner proof: one paired with the demo code
     if (!isWorkspaceOwner(threadHumanPrincipal(threadId))) return false;
     const initiator = decisionProvenance.get(turn.generation)?.initiator;
     if (!initiator || initiator.k === "webhook") return false;
@@ -37493,11 +37772,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // audit A-01), dropped by normalizeCaptureFailure unless it is one.
       // `folder`: the backup folder's own name, never its path, so the Inbox
       // names the missing folder the way Settings does (0.1.60 Windows final L1).
-      const input=z.object({action:z.enum(["report","clear"]),stage:z.string().max(40).optional(),code:z.string().max(80).optional(),path:z.string().max(1024).optional(),folder:z.string().max(120).optional(),notify:z.boolean().optional(),next:z.enum(["paused","retry","off"]).optional()}).strict().safeParse(await readBody(req));
+      const input=z.object({action:z.enum(["report","clear"]),stage:z.string().max(40).optional(),code:z.string().max(80).optional(),path:z.string().max(1024).optional(),object:z.object({type:z.string().max(20),name:z.string().max(128)}).strict().optional(),folder:z.string().max(120).optional(),notify:z.boolean().optional(),next:z.enum(["paused","retry","off"]).optional()}).strict().safeParse(await readBody(req));
       if(!input.success)return json(res,400,{error:"INVALID_BACKUP_FAILURE_NOTICE"});
       // The notice counts in the Inbox `decisions` badge: say it changed.
       if(input.data.action==="clear"){backupFailedNotice=null;backupRunner.clearNotice();announceInboxChanged();return json(res,200,{cleared:true});}
-      const failure=normalizeCaptureFailure({stage:input.data.stage,code:input.data.code,path:input.data.path});
+      const failure=normalizeCaptureFailure(input.data);
       if(!failure)return json(res,400,{error:"INVALID_BACKUP_FAILURE_NOTICE"});
       // Backups that can't run at all say what to do in their own words;
       // there is nothing to clear (0.1.60 Windows final D1).
@@ -39608,7 +39887,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           if (body?.method === "tools/list") {
             const cause = (error as { code?: unknown } | null)?.code ?? (error instanceof Error ? error.name : "error");
             // H02: a launch that failed is said as that, never "not running" (the step path says the same, browser-control.ts dispatch).
-            const refusal = browserRefusal(error instanceof BrowserEngineError && error.kind === "start" ? "browser_not_started" : "browser_not_running");
+            const refusal = browserRefusal(browserStartFailed(error) ? "browser_not_started" : "browser_not_running");
             console.warn(`[browser] tools/list failed; answered ${refusal.code} cause=${String(cause).replace(/[^A-Za-z0-9_.-]+/g, "-").slice(0, 40)}`);
             return localJson(res, 503, { error: refusal.message, code: refusal.code });
           }
@@ -41072,6 +41351,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
     }
     const runMatch = path.match(/^\/api\/routine-runs\/([\w-]+)\/(cancel|seen)$/);
     if (runMatch && method === "POST") {
+      const pressed = runMatch[2] === "cancel" ? routines!.runById(runMatch[1]!) : null;
+      if (pressed?.threadId && isOpenRoutineRunStatus(pressed.status)) noteStopPressed(pressed.threadId);
       const run = runMatch[2] === "cancel"
         ? await routines!.cancelRun(runMatch[1])
         : routines!.markSeen(runMatch[1]);
@@ -41407,7 +41688,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const row = sendStore.bySendId(threadId, sendId);
       if (!row) return json(res, 404, { error: "no such send" });
       // a typed stop reads as acknowledged ("stopped"), never as a dismissal that would keep its words as a draft
-      return json(res, 200, { status: row.mode === "typedStop" ? "stopped" : row.status });
+      // A refusal the database does not have yet: the words never ran and no chip holds them, so the box must keep them ("failed" keeps its pin).
+      const unrecorded = refusalNoted(row.queueId) && row.status !== "refused" && row.status !== "cancelled";
+      return json(res, 200, { status: row.mode === "typedStop" ? "stopped" : unrecorded ? "failed" : row.status });
     }
 
     m = path.match(/^\/api\/threads\/([\w-]+)\/messages$/);
@@ -43040,6 +43323,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
     if (m && method === "DELETE") {
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such channel" });
+      store.assertCanDelete([m[2]]);
       if (group.dm) return json(res, 400, { error: "bot-to-bot channels keep one canonical conversation" });
       if (channelThreadBlocked(group, m[2])) {
         return json(res, 409, { error: "this channel is working or waiting on you: finish that turn first" });
@@ -43094,6 +43378,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if (typeof body.bulletin !== "string") return json(res, 400, { error: "bulletin must be a string" });
         if (body.bulletin.length > 12_000) {
           return json(res, 400, { error: "bulletin must be at most 12000 characters" });
+        }
+        // The text the editor started from, when it says so: another device's newer instructions are never written over unseen.
+        const instructionsNow = groupInstructions(existing);
+        if (typeof body.expectedBulletin === "string" && body.expectedBulletin !== instructionsNow && body.bulletin !== instructionsNow) {
+          return json(res, 409, { error: "The instructions were changed somewhere else, so this was not saved. Save again to replace them.", instructionsNow });
         }
         patch.bulletin = body.bulletin;
       }
@@ -43261,6 +43550,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const answer = roomDeletionAnswer(deleteGroupId);
         return json(res, answer.status, answer.body);
       }
+      store.assertCanDelete([group.threadId, ...(group.tasks ?? []).map((task) => task.threadId)]);
       if (groupIsWorking(group)) {
         return json(res, 409, { error: "this channel is working, so stop that turn first" });
       }
@@ -43552,7 +43842,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
               // one transaction: nothing was queued, so a held lock is waited out in the owner write line (the send id keeps it one send)
               if (sendId && isLockBusy(error)) throw error;
               if (typeof (error as { status?: unknown })?.status === "number" && !(error instanceof SpeechRefusal) && !isLockBusy(error)) throw error;
-              throw sendNoticeError("notRecorded", 503);
+              throw notRecordedError(error);
             }
             if (queued.status === "cancelled") return { ok: true as const, cancelled: true as const, threadId };
             await holdCloseForAcceptedSend(true);
@@ -44903,6 +45193,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // thread is cancelled before any of them releases the screen to a
       // thread still queued for it.
       const stopThread = async (threadId: string, botId: string) => {
+        noteStopPressed(threadId);
         cancelBusyResend(threadId, "stop"); // Opus M3 / Astra 2: every owner Stop path ends a pending busy resend first
         const held = hostComputerThreads.get(threadId);
         try {
@@ -44986,6 +45277,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if (botDeleted(database(), deleteBotId)) return json(res, 200, { ok: true, alreadyDeleted: true, ...responseSeq(deleteBotId) });
         return json(res, 404, { error: "no such bot" });
       }
+      store.assertCanDelete(store.threadIdsForBot(bot.id), bot.id);
       const ifArchived = url.searchParams.get("ifArchived") === "1";
       // The archived-bots list deletes with `ifArchived=1`: what the person
       // confirmed was an ARCHIVED bot, so if another client restored it in
@@ -44993,9 +45285,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // delete is refused whole. The sidebar's own Delete on an active bot
       // sends no precondition and is unchanged.
       const restoredRefusal = () => json(res, 409, {
-        error: `${bot.name} is no longer archived (it was restored elsewhere), so nothing was deleted. Archive it again to delete it.`,
+        error: afterCalls(`${bot.name} is no longer archived (it was restored elsewhere), so nothing was deleted. Archive it again to delete it.`),
       });
-      const runningRefusal = () => json(res, 409, { error: "Stop this bot's threads before deleting it" });
+      const runningRefusal = () => json(res, 409, { error: afterCalls("Stop this bot's threads before deleting it") });
+      // Calls this DELETE has already cancelled: a refusal after that says so.
+      let cancelledCalls = 0;
+      const afterCalls = (line: string) => cancelledCalls === 0 ? line
+        : `${line.replace(/[^.]$/, "$&.")} ${cancelledCalls === 1 ? "One planned phone call of this bot was" : `${cancelledCalls} planned phone calls of this bot were`} already cancelled.`;
       if (ifArchived && !bot.hidden) return restoredRefusal();
       const activeRoutine = routines!.activeRunForBot(bot.id);
       if (activeRoutine) {
@@ -45013,6 +45309,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // specific guidance above names the control that actually stops it.
       if (directRuns.forBot(bot.id).length) return runningRefusal();
       const releaseBusyDeletion = holdBusyDeletion(store.threadIdsForBot(bot.id));
+      let raisedCallFence = false;
       try {
       if (localVmMode(cfg) === "per-bot") {
         const target = perBotLocalVmTarget(bot.id);
@@ -45042,6 +45339,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // A failure after the deletion committed is answered as the deletion it was, with a warning (r6 §4 step 6).
       let warning: string | undefined;
       try {
+        // Its phone calls are stopped first, as Archive does: a call nobody can find any more must not dial.
+        if (phoneKeyPresent() || existsSync(phoneDbPath)) {
+          raisedCallFence = !archivingBots.has(bot.id);
+          archivingBots.add(bot.id);
+          // A history that failed to open is tried again, not remembered as failed until a restart.
+          if (phoneCallStartFailed) phoneCallStart = undefined;
+          const calls = await (await startPhoneCalls())?.stopForDeletion(bot.id);
+          cancelledCalls = calls?.cancelled ?? 0;
+          if (!calls || calls.held.length) {
+            if (browserCleanupRequest) browserCleanup.abort(browserCleanupRequest);
+            return json(res, 409, { code: "delete_stop_unconfirmed", error: calls ? afterCalls(heldCallLine(calls.held))
+              : "Murage couldn't open its call history, so nothing was deleted." });
+          }
+        }
         // a running turn dies with its bot
         const directClaim = cancelDirectTurnDispatch(bot.id);
         await releaseBrowserCapabilitiesForBot(bot.id);
@@ -45059,7 +45370,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           try { await releaseCloudBotForDeletion(bot.id); }
           catch (error) {
             if (browserCleanupRequest) browserCleanup.abort(browserCleanupRequest);
-            return json(res, 409, { error: cloudBotStateRefusalCopy(error) });
+            return json(res, 409, { error: afterCalls(cloudBotStateRefusalCopy(error)) });
           }
         }
         // its project desks' messages are forgotten for their projects too
@@ -45109,7 +45420,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if (atCommit.refusal) {
           // Nothing was removed: the browser cleanup intent is withdrawn and nothing after the commit runs.
           if (browserCleanupRequest) browserCleanup.abort(browserCleanupRequest);
-          if (atCommit.refusal === "chief") return json(res, 409, CHIEF_TRANSFER_REQUIRED);
+          if (atCommit.refusal === "chief") return json(res, 409, { ...CHIEF_TRANSFER_REQUIRED, error: afterCalls(CHIEF_TRANSFER_REQUIRED.error) });
           if (atCommit.refusal === "restored") return restoredRefusal();
           if (atCommit.refusal === "running") return runningRefusal();
           // Removed by another path meanwhile: the deletion this DELETE asked for happened.
@@ -45122,6 +45433,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         // Still in the registry: nothing was deleted, and the refusal is the server's own error.
         if (store.bot(bot.id)) {
           if (browserCleanupRequest) browserCleanup.abort(browserCleanupRequest);
+          if (error instanceof Error) error.message = afterCalls(error.message);
           throw error;
         }
         console.error(`bot ${bot.id} was deleted, but a step after the deletion failed:`, error);
@@ -45145,7 +45457,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         ...deletionLeftovers(deletionReport),
         ...(warning ? { warning } : {}),
       });
-      } finally { releaseBusyDeletion(); }
+      } finally {
+        releaseBusyDeletion();
+        // A bot that stays may phone again, unless an unfinished Archive raised the fence.
+        if (raisedCallFence || !store.bot(bot.id)) archivingBots.delete(bot.id);
+      }
       });
     }
 
@@ -45817,7 +46133,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (!subject || !(kind === "bot" ? store.taskByThread(subject.id, action.threadId) : store.groupTaskByThread(subject.id, action.threadId) || subject.threadId === action.threadId)) return json(res, 404, { error: "no such conversation" });
       const scope = { ownerId: subject.id, botId: subject.id, threadId: action.threadId };
       let result;
-      const pressOrigin = requestOrigin(req, url);
+      const pressOrigin = requestOrigin(req, url), pressedDevice = sendDeviceFrom(req, url);
+      let sameDevice = false;
       try {
         // an owner-clicked Send again waits out a held lock in the owner write line (OWNER_BUSY_MS), one transaction per try
         result = await retryWhileBusy(() => sendStore.resendAction(scope, action, old => {
@@ -45826,8 +46143,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           // its receipt would copy them into a fresh send: refused with the Forget's own code, nothing queued
           if (old.messageId && forgottenForEngine(database(), old.threadId).message(old.messageId)) throw Object.assign(new Error("held by a Forget"), { code: "forget_held", status: 409 });
           // q1026-askphone (ARBITER :43716 (3)): a line that names no asker is never sent again from its receipt, nothing queued
-          if (kind === "bot" && sourceNamesNoAsker(old.threadId, old.sendId)) throw Object.assign(new Error("its asker is not known"), { code: "stale_action", status: 409 });
+          if (kind === "bot" && sourceNamesNoAsker(old.threadId, old.sendId)) throw Object.assign(new Error("its asker is not known"), { code: "stale_action", status: 409, fromBox: true });
           const line = old.messageId ? store.messageById(old.threadId, old.messageId) : undefined;
+          sameDevice = kind === "bot" && !row?.via && pressedDevice !== undefined && keptSendDevice(row) === pressedDevice.id;
           if (!row || (!line?.text && !row.text)) throw Object.assign(new Error("target payload unavailable"), { code: "stale_action", status: 409 });
           return { kind, ownerId: subject.id, threadId: old.threadId, fingerprint: sendFingerprint(line?.text ?? row.text, row.replyToId ?? undefined, kind === "group" ? row.mode === "goal" ? "goal" : "chat" : undefined, kind === "group" ? row.responderId ?? undefined : undefined), text: line?.text ?? row.text,
             // q1026-askphone (ARBITER :43716 (4)): a press not from this desktop stores its own origin on the replacement, never the row's desktop
@@ -45836,14 +46154,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
             mode: row.mode ?? undefined, responderId: row.responderId ?? undefined, via: row.via ?? undefined, viaDevice: row.viaDevice ?? undefined, attachments: row.attachments };
         }), OWNER_BUSY_MS);
       } catch (error) {
-        const failure = error as { code?: string; status?: number };
+        const failure = error as { code?: string; status?: number; fromBox?: boolean };
         if (!failure.code || isLockBusy(error)) throw error;
-        return json(res, failure.status ?? 409, { code: failure.code });
+        // fromBox: this button can never send the line (after a restart the phone that sent it is not known), the message box can: the app
+        // puts the words there, and what the owner sends from it names the device it is sent on
+        return json(res, failure.status ?? 409, { code: failure.code, ...(failure.fromBox ? { fromBox: true } : {}) });
       }
       // the line's one send went out under another press (resendAttempt sentFrom): nothing new runs, and this press is told so; the app
       // accepts only its own replacement (send-delivery.ts), so a 202 naming another would be retried, a 409 is final there
       if (result.existing && result.replacementSendId !== action.replacementSendId) return json(res, 409, { code: "stale_action" });
       const state = directTurnState(subject.id, action.threadId, result.replacementSendId, undefined, kind);
+      // a line sent again from the phone that sent it is still that phone's (its phone tools, its done push), as from its note or its chip;
+      // from anywhere else the copy names no device (MAIN-RULING :43721)
+      const replacement = sameDevice ? sendStore.bySendId(action.threadId, result.replacementSendId) : undefined;
+      if (replacement && pressedDevice) phoneSendDevices.set(String(replacement.seq), replacement.threadId, pressedDevice.id, pressedDevice.app, replacement.queueId);
       if (kind === "bot") drainQueuedSends(); else drainQueuedChannelSends();
       return json(res, 202, { actionId: action.actionId, replacementSendId: result.replacementSendId, replacementAttemptId: result.replacementAttemptId, receipt: state.status === 200 ? state.body : null });
     }
@@ -45919,7 +46243,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // The words are read here from the exact line the row names (resendOf) and read again, with the row's claim, inside the acceptance's
       // own transaction (resendNoteGuard): a Forget that commits while the press is on its way refuses it (409 forget_held), a second press is
       // resend_used, and a retry of the same send id (a lost answer) finds its own row and is that one send. Nothing falls back to client words.
-      let resendGuard: (() => void) | undefined;
+      let resendGuard: (() => void) | undefined, resendSource: Message | undefined;
       if (body.resendNote !== undefined) {
         if (typeof body.resendNote !== "string" || !/^[\w-]{1,120}$/.test(body.resendNote) || text || body.commandHandle !== undefined || body.resend === true || !sendId || viaStanding) return json(res, 400, { error: "invalid_resend_note" });
         const viewer = transcriptViewer(req, url);
@@ -45927,8 +46251,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if ("code" in found) return json(res, 409, { code: found.code });
         // q1026-askphone (ARBITER :43716 (3), MAIN-RULING :43724): refused before acceptance, nothing sent, when the source names no asker or
         // is a phone line not pressed on the phone that sent it
-        if (sourceNamesNoAsker(threadId, found.source.sendId) || phoneLineResendRefused(threadId, found.source, sendDeviceFrom(req, url))) return json(res, 409, { code: "resend_unavailable" });
+        // press-origin 1.0.27: or when the line is an outside event's
+        if (sourceNamesNoAsker(threadId, found.source.sendId) || phoneLineResendRefused(threadId, found.source, sendDeviceFrom(req, url)) || lineStanding(found.source, found.source.text!, "unproven", lineFacts(threadId)).outside) return json(res, 409, { code: "resend_unavailable" });
         text = found.source.text!.trim();
+        resendSource = found.source;
         resendGuard = resendNoteGuard(threadId, body.resendNote, bot.id, found.source.id, viewer);
       }
       // Only the owner's Send again on a chip says so; an automatic retry of the same id never does.
@@ -45940,14 +46266,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // q1026-askphone (ARBITER :43716 (3)): the chip's Send again copies its stored line (send-store.ts accept, resend): refused when that line names no asker
       // MAIN-RULING :43724 :43856: and, as at the note door, a line that is not a desktop line only from the phone that sent it, in this run
       // (a press that names no device, or another phone, is refused; a via chip stays a shared line with no phone authority, as before)
-      if (actionId && sendId && sendStore.bySendId(threadId, sendId) && (sourceNamesNoAsker(threadId, sendId) || (!viaStanding && phoneLineResendRefused(threadId, { sendId }, sendDeviceFrom(req, url))))) return json(res, 409, { code: "resend_unavailable" });
+      if (actionId && sendId && sendStore.bySendId(threadId, sendId) && (sourceNamesNoAsker(threadId, sendId) || (!viaStanding && phoneLineResendRefused(threadId, { sendId }, sendDeviceFrom(req, url))))) return json(res, 409, { code: "resend_unavailable", fromBox: true });
       const replyTo = resolveReplyTarget(threadId, body.replyToId);
       // A send with no desktop or phone proof is not the owner at the
       // keyboard: its turn runs like a webhook turn (unattended, so Full
       // access and Auto's grants do not apply) and it never runs an engine
       // command.
       // A Send again on a via chip stays a shared line: unproven whoever presses it, queue-only, its own files, no phone authority.
-      const origin: MessageOrigin = viaStanding ? "unproven" : requestOrigin(req, url);
+      // press-origin 1.0.27: a resend row's Send again runs the line it names, with that line's standing
+      const origin: MessageOrigin = viaStanding || resendSource && lineStanding(resendSource, text, requestOrigin(req, url), lineFacts(threadId)).low ? "unproven" : requestOrigin(req, url);
       const unprovenSend = origin === "unproven";
       // TEACH-ENTRY D9.2: the owner's own client drew a Teach card for this send; the turn reads it once (never a via or unproven line).
       if (!viaStanding && !unprovenSend) noteTeachCardSend(sendId, body.teachCard);
@@ -46046,7 +46373,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (recorded.message(source.id) || (source.replyToId && recorded.message(source.replyToId))) return json(res, 409, { code: "forget_held", error: FORGET_HELD_MESSAGE });
       // q1026-askphone (ARBITER :44106, MAIN-RULING r175): the line's own words are a replay, refused where Send again is; changed words stay an
       // edit at the editing device (:43256). Below the retry match, so an accepted edit's retry keeps its 202. Ask again shows on via lines only.
-      if (text === (source.text ?? "").trim() && storedLineReplayRefused(bot.threadId, source, sendDeviceFrom(req, url))) {
+      // press-origin 1.0.27: whose line this is, by the one check both doors use
+      const standing = lineStanding(source, text, requestOrigin(req, url), lineFacts(bot.threadId));
+      if (standing.outside || (standing.low || text === (source.text ?? "").trim()) && storedLineReplayRefused(bot.threadId, source, sendDeviceFrom(req, url))) {
         return json(res, 409, { code: "resend_unavailable", error: SEND_NOTICE_ENGLISH.refused });
       }
       // everything from here down is synchronous, so two racing edits can
@@ -46058,7 +46387,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           error: unavailableModelMessage(bot.modelSelection.instanceId),
         });
       }
-      const editOrigin = requestOrigin(req, url);
+      const editOrigin = standing.origin;
       if (editOrigin === "unproven" && wouldRunEngineCommand(bot, text, source.replyToId ? resolveReplyTarget(bot.threadId, source.replyToId) : undefined)) {
         return json(res, 403, { error: ENGINE_COMMAND_NEEDS_OWNER });
       }
@@ -46405,6 +46734,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const target = state.body;
         if (!prior && (target.attemptId !== body.attemptId || target.receiptRevision !== body.receiptRevision || target.bindingEpoch !== body.bindingEpoch || target.turnId !== body.turnId)) return json(res, 409, { code: "stale_action" });
         if (!run || run.botId !== bot.id || run.providerTurnId !== body.turnId) return json(res, 409, { code: "stale_action" });
+        noteStopPressed(body.threadId, run.generation);
         if (!prior) attempts.transaction(() => {
           db.prepare(`INSERT INTO send_actions(owner_id,action_id,bot_id,thread_id,kind,target_attempt_id,target_revision,target_binding_epoch,target_provider_turn_id,fingerprint,status,created_at)
             VALUES (?,?,?,?,'stop',?,?,?,?,?,'pending',?)`).run(bot.id, body.actionId, bot.id, body.threadId, body.attemptId, body.receiptRevision, body.bindingEpoch, body.turnId, fingerprint, Date.now());
@@ -46450,13 +46780,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           if(stop.code!=="provider_stop_unconfirmed")throw error;
           return json(res,409,{error:stop.message,code:stop.code});
         } finally {
-          if (queueIds !== undefined) {
-            const settle = () => sendStore.closeStoppedWaitingReceipts(threadId);
-            try { settle(); } catch (error) {
-              failedSendSettles.set(`stop-sends:${threadId}`, settle);
-              console.error("[sends] could not close the receipts of stopped messages", error);
-            }
-          }
+          if (queueIds !== undefined) closeStoppedReceipts(threadId);
         }
         return json(res,200,{ok:true});
       }
@@ -46711,6 +47035,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
     }
     if (m && method === "DELETE") {
       const bot = store.bot(m[1]);
+      if (bot) store.assertCanDelete([m[2]]);
       const work = bot?.tasks?.find(task => task.threadId === m![2])?.sharedWork;
       if (work) return json(res, 409, { error: `This conversation holds ${bot!.name}'s work for ${teamLabel(work.teamId)}. You can archive it.` });
       if (bot && (directThreadBusy(bot.id,m[2]) || routines!.isActiveThread(m[2]))) {
@@ -47297,8 +47622,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const answer = await restoreOwnerRoute({
         jobs: restoreJobs,
         heldAlerts: () => heldOutboxEvents(),
-        closeForSwap: () => dataWriterGate.stop(),
-        restart: () => { restoreRestartPending = true; serverExitNote.closeRequested("restart"); setTimeout(() => gracefulShutdown(), 1500).unref?.(); },
+        closeForSwap: () => { dataWritersClosing = true; return dataWriterGate.stop(); },
+        restart: () => { restartAsked = true; serverExitNote.closeRequested("restart"); setTimeout(() => gracefulShutdown(), 1500).unref?.(); },
       }, {
         method, path, body: restoreBody, surface: requestSurface(req.headers, url.searchParams) === "desktop" ? "desktop" : ownerActs(req.headers) ? "phone" : null,
         botCredential: Boolean(req.headers.authorization && internalCapabilities.resolve(req.headers.authorization)),
@@ -47333,6 +47658,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const body = await readBody(req);
       if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "Invalid Flux connection update." });
       const update = body as Record<string, unknown>;
+      if (update.phase === "check") return json(res, 200, fluxConnectionTransaction.check(update.action));
       if (update.phase === "begin") return json(res, 200, fluxConnectionTransaction.begin(update.input));
       if (update.phase === "commit") { const committed = await fluxConnectionTransaction.commit(update.lease, true); requestFluxKeyRecheck(); await refreshLegacyFluxCatalog(); await repickAfterKeySave(); return json(res, 200, fluxConnectionStatus(committed)); }
       if (update.phase === "rollback") return json(res, 200, await fluxConnectionTransaction.rollback(update.lease, true));
@@ -47592,7 +47918,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // Local credential shape cannot clear a rejection; a real reply, settings change or TTL can.
       if (parsed.data.signedIn && authenticated === true && !snapshot?.signInAnswerIsLocalHint) forgetInstanceMark(parsed.data.instanceId);
       if (parsed.data.signedIn && authenticated === true && !snapshot?.signInAnswerIsLocalHint) engineSignInOwed.clear(parsed.data.instanceId);
-      if (parsed.data.signedIn && authenticated === true && !snapshot?.signInAnswerIsLocalHint) for (const stopped of engineSignInResume.take(parsed.data.instanceId)) resumeStoppedSend(stopped);
+      if (parsed.data.signedIn && authenticated === true && !snapshot?.signInAnswerIsLocalHint) for (const stopped of engineSignInResume.take(parsed.data.instanceId)) {
+        // signed in with a key that pays per use: who pays may not be who paid when the message was sent, so the owner sends it again
+        if (snapshot?.billing !== "metered") resumeStoppedSend(stopped);
+      }
       const apiKeyConfigured = registry.get(parsed.data.instanceId)?.driverKind === "codex"
         && authenticated === true && snapshot?.billing === "metered";
       return json(res, 200, { authenticated, ...(apiKeyConfigured ? { apiKeyConfigured } : {}) });
@@ -49023,7 +49352,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         group: (id) => {
           if (!isOwnersComputer(req.headers, url.searchParams)) return null;
           const g = store.group(id);
-          return g && !g.hidden ? { id: g.id, name: g.name, threadId: g.threadId, memberIds: g.memberIds, busyBotId: g.busyBotId ?? null, tasks: g.tasks?.map((task) => wireDone(g.id, task)) } : null;
+          return g && !g.hidden ? { id: g.id, name: g.name, threadId: g.threadId, memberIds: g.memberIds, workingThreads: workingThreadsOf(g), tasks: g.tasks?.map((task) => wireDone(g.id, task)) } : null;
         },
         activePath: (threadId, sinceAt) => voiceBranchTail(threadId, sinceAt),
         requestReceipt: (groupId, requestId) => {
@@ -49806,7 +50135,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         return res.end(method === "HEAD" ? undefined : data);
       };
       try {
-        let data: Buffer = readFileSync(file);
+        let data: Buffer = await fsPromises.readFile(file); // off this thread: on Windows the first open of a new file can be slow
         const headers: Record<string, string> = { "content-type": MIME[extname(file)] ?? "application/octet-stream" };
         // The chat's diagram frame (scripts/vite-render-plugin.ts). The app
         // loads it in <iframe sandbox="allow-scripts">; this header makes it
@@ -49826,7 +50155,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       } catch {
         // SPA fallback
         try {
-          const indexHtml = withCloudHomeId(readFileSync(join(STATIC_DIR, "index.html")));
+          const indexHtml = withCloudHomeId(await fsPromises.readFile(join(STATIC_DIR, "index.html")));
           setupResponder?.served();
           return send(200, { "content-type": "text/html" }, indexHtml);
         } catch (indexError) {
@@ -49867,7 +50196,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // A full disk (or one whose free space could not be read) carries its code, so a client can offer storage settings.
       const diskCode = [(e as { code?: unknown })?.code, (e as { reason?: unknown })?.reason].find(isDiskSpaceCode);
       const code = (e as { code?: unknown })?.code;
-      return localJson(res, status, { error: e instanceof Error ? e.message : String(e), ...(noticeCode ? { noticeCode } : {}), ...(diskCode ? { code: diskCode } : {}), ...(code === "bot_staged" || code === "fuigo_pending" ? { code } : {}) });
+      return localJson(res, status, { error: e instanceof Error ? e.message : String(e), ...(noticeCode ? { noticeCode } : {}), ...(diskCode ? { code: diskCode } : {}), ...(code === "bot_staged" || code === "fuigo_pending" || code === DELETION_HELD_CODE || code === "send_unconfirmed" ? { code } : {}) });
     };
     try { return answer(); } catch (refusal) {
       let failure = refusal;
@@ -50061,9 +50390,12 @@ if (cloudAuth) {
   // The only websocket the harness serves. Same loopback-Host rule as every HTTP
   // route (isLoopbackHost): the companion connects from 127.0.0.1.
   server.on("upgrade", (req, socket, head) => {
+    let url: URL;
+    // An address that cannot be read closes this connection only.
+    try { url = new URL(req.url ?? "/", `http://127.0.0.1:${PORT}`); } catch { socket.destroy(); return; }
     // the bot call channel (BOT-CALLS-109 5.7): its own path, proven by a single-use ticket bound to the session's device
     if (callChannel.handleUpgrade(req, socket, head)) return;
-    void vpsMcpRelay(req, socket, head, new URL(req.url ?? "/", `http://127.0.0.1:${PORT}`)).then(handled => {
+    void vpsMcpRelay(req, socket, head, url).then(handled => {
       if (!handled && !handleStreamUpgrade(req, socket, head, streamRouteDeps)) socket.destroy();
     }, () => socket.destroy());
   });
@@ -50094,7 +50426,7 @@ if (isCloudHome() && !refreshOwnServerFiles()) console.warn("[startup] own-serve
 // S4 power (design section 4): on a Linux desktop the bus stub is bound at startup, before the port opens and so before any turn;
 // until it is bound, or when it cannot be, a wrapped engine turn is refused. Not in the Cloud home, whose launcher is its own boundary.
 if (process.platform === "linux" && !cloudHome) { void startHostPowerStub(); void probeHostPowerEnvironment(); }
-for (const bot of store.bots) if (bot.browserRelease) void browserChoices.recover(bot.id).catch(error => console.warn('[browser] release recovery:', error));
+if (!isReadOnly()) for (const bot of store.bots) if (bot.browserRelease) void browserChoices.recover(bot.id).catch(error => console.warn('[browser] release recovery:', error));
 void releasePreListenHealth().catch(() => undefined).then(async () => { startLoopLagMonitor(); await bootStepAsync("writer.ownWriteHolds", () => ownWriteHolds.recover(), undefined);
 const ownWriteRecoveryTimer = setInterval(() => { void ownWriteHolds.tick().catch(error => console.error("[writer] recovery failed", error)); }, 30_000);
 ownWriteRecoveryTimer.unref();
@@ -50102,6 +50434,10 @@ server.once("close", () => clearInterval(ownWriteRecoveryTimer));
 server.listen(PORT, "127.0.0.1", () => {
   store.closeBootRecoveries(); // from here a working goal receipt may belong to this run: the boot-only reconcile no longer acts
   endBootBusyExit();
+  // 1.0.27: once the owner has made room, chats take changes again and memory comes back without their hand. Only where something starts this
+  // server again (the desktop app, a Cloud home's supervisor), by the restart both already make when asked (exit 75, as after a restore).
+  if (isCloudHome() || process.env.MURAGE_DESKTOP_PARENT === "1") watchForRoom(() => { restartAsked = true; serverExitNote.closeRequested("restart"); gracefulShutdown(); },
+    undefined, undefined, memoryHeldForDisk() ? { bytes: statSync(join(DATA_DIR, "messages.db"), { throwIfNoEntry: false })?.size ?? 0, busy: engineSwitchWouldInterrupt } : undefined);
   phoneCallsListening = true;
   // 1.0.26 update steps 4-5 (design r4 7.2): old desk files copied after boot, one project at a time; no owner message waits for it.
   setImmediate(() => bringInOldFiles());
@@ -50171,6 +50507,7 @@ server.listen(PORT, "127.0.0.1", () => {
         console.log(`[turn] ${freed} chat(s) an earlier run left owed: the computer restarted since Murage last ran, freed`);
         void wakeAfterDirectCleanup();
       }
+      void earlierEnginesEnding?.then(() => { void wakeAfterDirectCleanup(); drainQueuedChannelSends(); });
     } },
     { name: "interruptedTurns", run: () => {
       // Opus M1, ruling 02:27Z: nothing re-arms a busy resend after a start, so no row may still read "trying again": the card at once
@@ -50511,7 +50848,7 @@ const gracefulShutdown = createGracefulShutdown({
   finalCleanup: () => { sealOutsideStore(); shutdownStep("sealed"); },
   // Every clean exit passes the writer gate: a stop that arrived before the writers started (or whose writer step was skipped by an
   // earlier job failing) stops them here, so the lease is released on this path too. A stalled writer still keeps the lease.
-  exit: (code) => { joinAttentionShutdown(); void dataWriterGate.stop().finally(() => exitWithChildIoReceipt(restoreRestartPending ? 75 : code)); },
+  exit: (code) => { joinAttentionShutdown(); void dataWriterGate.stop().finally(() => exitWithChildIoReceipt(restartAsked ? 75 : code)); },
 });
 
 /** Every conversation with engine work in flight, and the bot doing it: the

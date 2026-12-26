@@ -14,7 +14,9 @@ import { createGzip, createGunzip } from "node:zlib";
 import { type DatabaseSync, openSqlite, sqliteFilePath } from "./sqlite-open.ts";
 import { BOT_CREATE_JOURNAL_NAME, classifyDataDirEntryForBackup } from "./data-dir-inventory.ts";
 import { decryptBackupFile, encryptBackupStream } from "./installation-backup-encryption.ts";
-import { sanitizeStagedEmailRows, sanitizeStagedFolderTrustActivity, sanitizeStagedRestoreMarks } from "./installation-database-snapshot.ts";
+import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
+import { dropSqliteRecoveryTables, sanitizeStagedEmailRows, sanitizeStagedFolderTrustActivity, sanitizeStagedRestoreMarks } from "./installation-database-snapshot.ts";
+import { dropRetiredSearchTables } from "./settle-copy.ts";
 
 export interface BackupChildJob { id: string; dataDir: string; scratch: string; folder: string; ageExecutable: string; recipient: string; keyFile: string; reason: string; keyName: string; startedAt: number; statusFile: string;
   /** S2 key file back: ONLY the proof is run on this NOT PROVEN file of the folder; nothing new is written. */
@@ -175,10 +177,13 @@ function listData(dataDir: string): { items: Item[]; leftOut: string[] } | null 
     const entry = classifyDataDirEntryForBackup(name);
     if (entry.backup === "refused" && name === ".package-import-transaction") return null;
     if (LEFT_OUT_BY_NAME.has(name) || !INCLUDED.has(entry.backup)) { if (entry.skip === "unrecognised") leftOut.push(name); continue; }
-    const p = join(dataDir, name), st = lstatSync(p);
+    const p = join(dataDir, name), st = lstatSync(p), db = st.isFile() && isDatabase(p);
+    // GitHub #50: a name the list calls a database is copied only as a database. When it cannot be read as one now (a failed header read,
+    // an ordinary file there), the run fails and the next one tries again: a plain copy lacks its log and skips the cleaning.
+    if (entry.backup === "database" && !db) throw new StepError(`DATABASE_UNREADABLE:${name}`);
     if (st.isSymbolicLink()) items.push({ name, path: p, kind: "link", link: readLink(p) });
     else if (st.isDirectory()) { items.push({ name, path: p, kind: "dir" }); walk(name); }
-    else if (st.isFile()) items.push({ name, path: p, kind: isDatabase(p) ? "db" : "file" });
+    else if (st.isFile()) items.push({ name, path: p, kind: db ? "db" : "file" });
   }
   return { items, leftOut };
 }
@@ -319,6 +324,8 @@ async function proveTar(tarGz: string, proofDir: string): Promise<string | null>
   for (let i = 0; i < seen.length; i++) {
     const want = manifest.entries[i], got = seen[i];
     if (want.name !== got.name || want.sha256 !== got.sha256 || want.size !== got.size) return `the entry ${got.name} does not match`;
+    // A file an earlier version left not proven can hold a plain copy of a known database: never proven.
+    if (want.kind !== "db" && classifyDataDirEntryForBackup(got.name).backup === "database") return `the entry ${got.name} was not copied as a database`;
     // Every entry the list calls a database was opened with quick_check above (a file that starts like a database is checked too).
     if (want.kind !== got.kind && !(want.kind === "file" && got.kind === "db")) return `the entry ${got.name} is not the kind its list says`;
   }
@@ -612,6 +619,9 @@ export async function runBackupChild(job: BackupChildJob): Promise<BackupChildMe
       // H264, as above: the rows deleted here and the rewrite's own split pages leave no image in the staged copy
       db.exec("PRAGMA secure_delete=ON");
       if (Number(Object.values(db.prepare("PRAGMA secure_delete").get() ?? {})[0]) !== 1) throw new Error("secure_delete is not on for the rewrite");
+      // an earlier build's search index that is still being emptied fails the proof's quick_check; no copy keeps it (settle-copy.ts)
+      dropRetiredSearchTables(db);
+      if (dropSqliteRecoveryTables(db).length) leftOut.push(RECOVERED_ROWS_NOTICE);
       sanitizeStagedEmailRows(db); sanitizeStagedRestoreMarks(db); sanitizeStagedFolderTrustActivity(db); db.exec("VACUUM");
     }
     catch { throw new StepError("CLEANING_FAILED"); } finally { db.close(); }

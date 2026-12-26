@@ -25,6 +25,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { sendStore, pendingItem, forgetHeld, rowOrigin, type SendRow } from "./send-store.ts";
 import { isLockBusy } from "./db-busy.ts";
+import { noteQueueStop } from "./queue-stop-log.ts";
 import { murageLine } from "./murage-line.ts";
 import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { database } from "./database.ts";
@@ -141,14 +142,21 @@ export function _resetQueuedStarts(): void {
   watches.clear();
 }
 
+/** Whether this drained row is still the started one. Its number alone does not say so: a deleted chat's newest number goes to the next message
+ * of any chat, so a write that is made later names the row's own queue id and thread too. */
+function stillStarted(row: SendRow): boolean {
+  const now = sendStore.bySeq(row.seq);
+  return now?.status === "started" && now.queueId === row.queueId && now.threadId === row.threadId;
+}
+
 /** The rows of a start that never ran go back to the queue in place: the same seq (so they stay ahead of everything accepted after
- * them), the same via, device and origin, and the transcript line each already has (the next drain runs from it, never a copy). */
+ * them), the same via, device and origin, and the transcript line each already has (the next drain runs from it, never a copy).
+ * All of them or none: a write that fails throws. A row that moved on (cancelled, settled or deleted) has nothing to put back. */
 function requeueInPlace(rows: SendRow[], lines: Message[]): void {
-  rows.forEach((row, i) => {
+  sendStore.within(() => rows.forEach((row, i) => {
     const line = lines[i];
-    if (!line) return;
-    try { sendStore.requeueStarted(row.seq, line.id, line.text ?? row.text, row.prompt ?? undefined); } catch { /* the row moved on (cancelled or settled): nothing to put back */ }
-  });
+    if (line && stillStarted(row)) sendStore.requeueStarted(row.seq, line.id, line.text ?? row.text, row.prompt ?? undefined);
+  }));
 }
 
 /** Try a re-queued thread again after a short back-off (doubling, capped), then keep looking at the cap while its line still waits.
@@ -193,10 +201,10 @@ function watch(threadId: string, again: () => void): void {
  * crash after the marker never sends it again. */
 /** A drained row whose line write and then its refusal met a lock past the busy wait: left dispatched with no line, it would hold every later
  * send of its thread. The room sweep makes that refusal (MAIN-RULING n4:17787 (1)); nothing runs the words. A restart leaves it to recovery. */
-const owedRefusals = new Set<number>();
+const owedRefusals = new Map<number, string>(); // the row's number and its queue id (see stillStarted)
 export function settleOwedRefusals(): void {
-  for (const seq of owedRefusals) {
-    try { const now = sendStore.bySeq(seq); if (now?.status === "dispatched" && !now.messageId) sendStore.refuse(seq); owedRefusals.delete(seq); }
+  for (const [seq, queueId] of owedRefusals) {
+    try { const now = sendStore.bySeq(seq); if (now?.queueId === queueId && now.status === "dispatched" && !now.messageId) sendStore.refuse(seq); owedRefusals.delete(seq); }
     catch (error) { if (!isLockBusy(error)) owedRefusals.delete(seq); }
   }
 }
@@ -232,7 +240,8 @@ export function drainSteeredMessages<Command>(
   // are drainable now and the thread goes again (each pass settles at least the rows it refused, so the passes end).
   const drainOne = (threadId: string): boolean => {
     let waiting;
-    try { waiting = sendStore.queuedRows(threadId, "bot"); } catch { return false; }
+    const stop = (why: string): false => { noteQueueStop(threadId, why); return false; };
+    try { waiting = sendStore.queuedRows(threadId, "bot"); } catch { return stop("the queue could not be read"); }
     const first = waiting[0];
     if (!first) return false;
     const bot = store.bot(first.ownerId);
@@ -242,25 +251,26 @@ export function drainSteeredMessages<Command>(
       for (const row of waiting) { try { sendStore.refuse(row.seq); } catch { /* retried at the next drain */ } }
       return false;
     }
-    if (store.taskByThread ? store.taskByThread(bot.id, threadId)?.busy : bot.busy) return false;
-    if (isBlocked?.(first.ownerId, threadId)) return false;
-    if (starting.has(threadId)) return false;
+    if (store.taskByThread ? store.taskByThread(bot.id, threadId)?.busy : bot.busy) return stop("the bot is working in this chat");
+    if (isBlocked?.(first.ownerId, threadId)) return stop("the bot is speaking in a room, Murage is closing, or a refusal is not written yet");
+    if (starting.has(threadId)) return stop("an earlier message is being started");
     // a re-queued start goes again only once its back-off has passed (its timer tries it then)
     const retry = retries.get(threadId);
-    if (retry && Date.now() < retry.at) return false;
+    if (retry && Date.now() < retry.at) return stop("a refused start waits to be tried again");
     // a turn holds the thread though the busy flag does not show it yet: nothing is drained into it (its end drains; a timer looks too)
-    if (occupied(first.ownerId, threadId)) { watch(threadId, again); return false; }
+    if (occupied(first.ownerId, threadId)) { watch(threadId, again); return stop("a turn holds this chat"); }
     // The turn is over, so an unconfirmed steer can no longer be folded into it:
     // it stays unconfirmed (never re-sent) and stops holding the line.
     sendStore.releaseThreadLate(threadId);
     const rows = drainBatch(sendStore.drainable(threadId, "bot"), row => Boolean(commands?.recognize(row)));
     if (!rows.length) return false;
+    const lead = rows[0]!; // whose device and way in this start carries: not always the first that waits (a leftover that may not go)
     const command = rows.length === 1 ? commands?.recognize(rows[0]!) : null;
     let noSessionAllowed = false, commandStale = false;
     if (command && commands) {
       const decision = commands.admit(rows[0]!, command);
       if (decision.notice && !rows[0]!.existingMessageId) {
-        try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return false; }
+        try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return stop("a refused command could not be written"); }
         return true;
       }
       noSessionAllowed = decision.noSessionAllowed === true;
@@ -276,7 +286,7 @@ export function drainSteeredMessages<Command>(
         if ((error as { code?: unknown } | null)?.code === "forget_held") return true;
         console.error(`send: a stopped line could not be run again from where it is (${error instanceof Error ? error.message : String(error)}); nothing ran`);
         // nothing ran and K is finished: the rows behind it drain in the next pass (if even that write failed, K waits for the next drain)
-        try { sendStore.failFromLine(fromLineRow.seq, fromLine.id); } catch { return false; }
+        try { sendStore.failFromLine(fromLineRow.seq, fromLine.id); } catch { return stop("a failed line could not be written"); }
         // The line's earlier attempt never finished (Murage closed under it), so it still holds the line and the re-run that was
         // announced cannot run: say so once, with the existing interrupted words and the boot sweep's id. Nothing is transferred.
         // H223's boot sweep (store.ts markInterruptedDirectTurn, after listen) says so for a line still tracked in flight, or already did
@@ -298,7 +308,7 @@ export function drainSteeredMessages<Command>(
       return settleStart(started, [fromLineRow], [fromLine]);
     }
     // committed to draining: the marker is durable before anything runs
-    try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return false; }
+    try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return stop("the start could not be written"); }
     const appended: Message[] = [];
     // The engine is told only what committed: a row whose line could not be written became a
     // refused chip, and its words must never also run (the chip would offer a duplicate).
@@ -351,7 +361,7 @@ export function drainSteeredMessages<Command>(
           // The line could not be written (the thread went away, the write failed or met a lock): the accepted
           // words are kept as a refused row, a chip the owner can send again or dismiss. Pending
           // sends and startup recovery both list refused rows.
-          try { sendStore.refuse(row.seq); } catch (refuseError) { if (isLockBusy(refuseError)) owedRefusals.add(row.seq); }
+          try { sendStore.refuse(row.seq); } catch (refuseError) { if (isLockBusy(refuseError)) owedRefusals.set(row.seq, row.queueId); }
           continue;
         }
       }
@@ -380,7 +390,7 @@ export function drainSteeredMessages<Command>(
         prompt,
         last,
         appended.map((message) => message.id),
-        { via: first.via, viaDevice: first.via ? first.viaDevice : null, viaProof: first.via === "ask-intent" && committed.length === 1 ? committed[0]!.viaProof : null, ...(first.isolated ? { isolated: true } : {}), ...(command ? { command, noSessionAllowed, commandStale } : {}), ...(sendStore.attempts() ? { seqs: committed.map(row => row.seq) } : {}) },
+        { via: lead.via, viaDevice: lead.via ? lead.viaDevice : null, viaProof: lead.via === "ask-intent" && committed.length === 1 ? committed[0]!.viaProof : null, ...(lead.isolated ? { isolated: true } : {}), ...(command ? { command, noSessionAllowed, commandStale } : {}), ...(sendStore.attempts() ? { seqs: committed.map(row => row.seq) } : {}) },
       );
     } catch {
       // Settle by captured queue identities, including anonymous sends.
@@ -395,11 +405,22 @@ export function drainSteeredMessages<Command>(
       const token = Symbol(threadId);
       starting.set(threadId, token);
       const ownerId = committed[0]!.ownerId;
+      /** The rows' own outcome is written before anything else may start on the thread. While messages.db cannot take it (a lock, a full
+       * disk) the thread stays held and the same write is tried again; nothing runs the words meanwhile. */
+      const once = (write: () => void, then: () => void, attempt = 0): void => {
+        if (starting.get(threadId) !== token) return;
+        try { write(); }
+        catch (error) {
+          if (attempt === 0) console.warn(`[sends] the outcome of a queued start could not be written yet: ${error instanceof Error ? error.message : String(error)}`);
+          setTimeout(() => once(write, then, attempt + 1), Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** attempt)).unref?.();
+          return;
+        }
+        then();
+      };
       const settle = (outcome: unknown) => {
         if (starting.get(threadId) !== token) return;
         starting.delete(threadId);
         if (outcome === START_REQUEUE) {
-          requeueInPlace(committed, appended);
           scheduleRetry(threadId, again, true);
           return;
         }
@@ -409,12 +430,13 @@ export function drainSteeredMessages<Command>(
       };
       // A start that failed (it resolves "failed": the line says it could not start) or rejected settles its rows failed with their lines,
       // so none stays started with its attempt open (MAIN-RULING q1025-int :14242). Only a row still started: one the close put back to
-      // waiting meanwhile (index.ts keepQueuedOwnerStarts) runs on the next start. A receipt failure retains the starting barrier.
-      const fail = () => {
-        try { sendStore.within(() => committed.forEach((row, i) => { if (sendStore.bySeq(row.seq)?.status === "started") sendStore.settle(row.seq, "failed", appended[i]?.id); })); } catch { return false; }
-        return true;
-      };
-      Promise.resolve(started).then((outcome) => { if (outcome !== "failed" || fail()) settle(outcome); }, () => { if (fail()) settle(undefined); });
+      // waiting meanwhile (index.ts keepQueuedOwnerStarts) runs on the next start.
+      const fail = () => sendStore.within(() => committed.forEach((row, i) => { if (stillStarted(row)) sendStore.settle(row.seq, "failed", appended[i]?.id); }));
+      Promise.resolve(started).then((outcome) => {
+        if (outcome === "failed") once(fail, () => settle(outcome));
+        else if (outcome === START_REQUEUE) once(() => requeueInPlace(committed, appended), () => settle(outcome));
+        else settle(outcome);
+      }, () => once(fail, () => settle(undefined)));
     } else {
       clearRetry(threadId);
     }

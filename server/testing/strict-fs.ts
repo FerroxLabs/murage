@@ -90,3 +90,14 @@ export function snapshot(dataDir: string): Snapshot {
   walk(dataDir);
   return { tables, inventory, json, bytes };
 }
+/** A full disk at one statement of a real server (NODE_OPTIONS --import of this text, FULL_AT its pattern): SQLite's own error (errcode 13); every other write works. */
+export const FULL_DISK_PRELOAD = `
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import { isMainThread } from "node:worker_threads";
+if (isMainThread && process.env.FULL_AT) {
+  const at = new RegExp(process.env.FULL_AT), check = sql => { if (at.test(sql)) throw Object.assign(new Error("database or disk is full"), { code: "ERR_SQLITE_ERROR", errcode: 13, errstr: "database or disk is full" }); };
+  const sqlOf = new WeakMap(), prepare = DatabaseSync.prototype.prepare, exec = DatabaseSync.prototype.exec, run = StatementSync.prototype.run;
+  DatabaseSync.prototype.prepare = function (sql, ...rest) { const st = prepare.call(this, sql, ...rest); sqlOf.set(st, String(sql)); return st; };
+  DatabaseSync.prototype.exec = function (sql, ...rest) { check(String(sql)); return exec.call(this, sql, ...rest); };
+  StatementSync.prototype.run = function (...args) { check(sqlOf.get(this) ?? ""); return run.apply(this, args); };
+}`;

@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, statSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -188,8 +189,7 @@ it("W-REPLAY-NOTES a crash after forgetting room notes leaves their index remova
     encoding: "utf8", timeout: 120_000,
   });
   const output = `${cut.stdout}${cut.stderr}`;
-  // Windows has no signals: a process that kills itself ends with exit code 1.
-  expect(cut.signal ?? cut.status, output).toBe(process.platform === "win32" ? 1 : "SIGKILL");
+  expect(crashSignal(cut.signal, cut.status, output), output).toBe("SIGKILL");
   expect(output).toContain("FORGETKILL-POINT after:0");
   expect(database().prepare("SELECT count(*) AS n FROM memory_tombstones WHERE target_type='record' AND target_id=?").get(notes)?.n, "the Forget was committed before the crash").toBeGreaterThan(0);
   closeDatabase();
