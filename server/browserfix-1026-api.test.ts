@@ -66,8 +66,10 @@ for await (const line of rl) {
 }`;
 
 // BF-E: the extension broker's socket lands over the 100-byte limit, so starting it fails (socket_path_too_long).
+// Windows has no such limit (a named pipe), so there the folder it needs is a file: starting it fails too.
 const BROKEN_BROKER = `process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT = path.join(dataDir, 'r'.repeat(120));
-fs.mkdirSync(process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT, { recursive: true, mode: 0o700 });
+if (process.platform === 'win32') fs.writeFileSync(process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT, '');
+else fs.mkdirSync(process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT, { recursive: true, mode: 0o700 });
 `;
 const instrumentation = `
 const fs = await import('node:fs');
@@ -95,6 +97,12 @@ const record = \`function record(kind, session, extra) {
   fs.renameSync(\${JSON.stringify(sessionLog + '.next')}, \${JSON.stringify(sessionLog)});
 }\`;
 registerHooks({ load(url, context, nextLoad) {
+  // H02: the bundle and sandbox check is outside this fixture (Windows has no bundle here); <data>/sandbox-refuses makes it refuse.
+  if (url.endsWith('/server/browser-sandbox.ts')) {
+    const loaded = nextLoad(url, context), source = String(loaded.source), anchor = 'export async function ensureBrowserSandboxAccess(spec: AgentBrowserSpec): Promise<void> {';
+    if (!source.includes(anchor)) throw new Error('Browser sandbox fixture anchor changed');
+    return { ...loaded, source: source.replace(anchor, anchor + ' if (' + JSON.stringify(fs.existsSync(path.join(dataDir, 'sandbox-refuses'))) + ') throw new Error("Windows browser file access needs repair. Reinstall Murage or repair its bundled browser permissions."); if (process.platform === "win32") return;') };
+  }
   // This native-session fixture represents Chrome already open and approved.
   // Process/Allow observation is tested independently by browser-direct-readiness
   // and browser-direct-owner-api; there is no real Chrome in this container.
@@ -186,9 +194,11 @@ if (fs.existsSync(seed)) {
 // computer; each launch of it is logged to <data>/chrome-opens.log and nothing runs. The route and the opener are the real ones.
 {
   const fsCjs = fs.default, cp = (await import('node:child_process')).default, { EventEmitter } = await import('node:events');
-  const chromeBins = ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome'];
+  // Windows: any chrome.exe the opener looks for under the folders Windows names.
+  const chromeExe = path.join('Google', 'Chrome', 'Application', 'chrome.exe');
+  const isChrome = (p) => process.platform === 'win32' ? String(p).endsWith(path.sep + chromeExe) : ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome'].includes(String(p));
   const realExists = fsCjs.existsSync, realSpawn = cp.spawn;
-  fsCjs.existsSync = (p) => chromeBins.includes(String(p)) ? realExists(path.join(dataDir, 'chrome-installed')) : realExists(p);
+  fsCjs.existsSync = (p) => isChrome(p) ? realExists(path.join(dataDir, 'chrome-installed')) : realExists(p);
   // A Mac (<data>/chrome-darwin): only the opener sees darwin, and macOS \`open\` is faked as it behaves: it starts, then exits 0
   // when Google Chrome is installed and 1 ("Unable to find application named 'Google Chrome'") when it is not.
   // On a real Mac the rows without <data>/chrome-darwin are the Linux rows, so there the opener sees linux and never starts the machine's Chrome.
@@ -197,10 +207,13 @@ if (fs.existsSync(seed)) {
   Object.defineProperty(process, 'platform', { configurable: true, get: () => String(new Error().stack).includes('browser-open-chrome') ? openerPlatform() : realPlatform });
   cp.spawn = (command, args, options) => {
     const macOpen = command === '/usr/bin/open' && realExists(path.join(dataDir, 'chrome-darwin'));
-    if (!chromeBins.includes(command) && !macOpen) return realSpawn(command, args, options);
+    if (!isChrome(command) && !macOpen) return realSpawn(command, args, options);
     fsCjs.appendFileSync(path.join(dataDir, 'chrome-opens.log'), JSON.stringify([command, ...(args ?? [])]) + String.fromCharCode(10));
     const child = new EventEmitter(); child.unref = () => undefined;
-    setImmediate(() => { child.emit('spawn'); if (macOpen) setTimeout(() => child.emit('exit', realExists(path.join(dataDir, 'chrome-installed')) ? 0 : 1, null), 50); });
+    // <data>/chrome-open-ms: how long macOS \`open\` takes to end; "never" = it hangs until it is closed (logged to chrome-open-closed).
+    const takes = macOpen && realExists(path.join(dataDir, 'chrome-open-ms')) ? fsCjs.readFileSync(path.join(dataDir, 'chrome-open-ms'), 'utf8') : '50';
+    child.kill = () => { fsCjs.appendFileSync(path.join(dataDir, 'chrome-open-closed'), 'closed '); setImmediate(() => child.emit('exit', null, 'SIGTERM')); return true; };
+    setImmediate(() => { child.emit('spawn'); if (macOpen && takes !== 'never') setTimeout(() => child.emit('exit', realExists(path.join(dataDir, 'chrome-installed')) ? 0 : 1, null), Number(takes)); });
     return child;
   };
   (await import('node:module')).syncBuiltinESMExports();
@@ -477,6 +490,30 @@ it.each([
     rmSync(join(fixture.info.dataDir, "direct-readiness"), { force: true });
     rmSync(installed, { force: true });
     rmSync(join(fixture.info.dataDir, "chrome-darwin"), { force: true });
+    expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200);
+  }
+}, 60_000);
+
+// OPENWAIT (MAIN 2026-12-23T16:27Z (8)): the owner's Connect button waits for this route, so a Mac `open` that never ends must still be
+// answered, with the same plain line as a failed one. The hung `open` is closed, a slow one is still waited for, and the next press works.
+it("OPENWAIT a Mac `open` that hangs is answered with the plain line, and the next press opens Chrome", async () => {
+  const bot = await makeBot("Browserfix opener hang", { computer: "off", useMyChrome: true });
+  const data = (name: string) => join(fixture.info.dataDir, name);
+  const press = () => Promise.race([
+    api("POST", `/api/bots/${bot.id}/browser-choice/open-chrome`, { page: "store" }),
+    new Promise<string>((resolve) => setTimeout(() => resolve("no answer in 20 s"), 20_000)),
+  ]);
+  rmSync(data("chrome-open-closed"), { force: true });
+  for (const name of ["chrome-installed", "chrome-darwin"]) writeFileSync(data(name), "");
+  try {
+    writeFileSync(data("chrome-open-ms"), "never");
+    expect(await press(), "a hung open").toEqual({ status: 409, body: { error: "Open Google Chrome on this computer, then try again." } });
+    expect(existsSync(data("chrome-open-closed")) ? readFileSync(data("chrome-open-closed"), "utf8") : "left running", "the hung open").toBe("closed ");
+    writeFileSync(data("chrome-open-ms"), "4000");
+    expect(await press(), "a slow open").toEqual({ status: 200, body: { opened: true, page: "store" } });
+    expect(readFileSync(data("chrome-open-closed"), "utf8"), "a slow open is not closed").toBe("closed ");
+  } finally {
+    for (const name of ["chrome-open-ms", "chrome-open-closed", "chrome-installed", "chrome-darwin"]) rmSync(data(name), { force: true });
     expect((await api("PATCH", `/api/bots/${bot.id}`, { useMyChrome: false })).status).toBe(200);
   }
 }, 60_000);
@@ -827,7 +864,9 @@ it("BF-F each bot's browser mode survives a restart of the app, and its next tur
   expect(turns[own.name].notes).toEqual([]);
   expect(turns[direct.name].notes.map(codeOf), JSON.stringify(turns[direct.name].notes)).toEqual([expect.stringMatching(/^(chrome_closed|debugging_off|allow_not_given|chrome_status_unknown)$/u)]);
   // (Here the extension's broker cannot start, see BF-E, so its turn records not_ready; the unpaired card is BF-C3 in the ladder fixture.)
-  expect(turns[extension.name].notes.map(codeOf), JSON.stringify(turns[extension.name].notes)).toEqual([expect.stringMatching(/^browser_extension_(setup_required|not_ready)$/u)]);
+  expect(turns[extension.name].notes.map(codeOf), JSON.stringify(turns[extension.name].notes)).toEqual([expect.stringMatching(process.platform === "win32"
+    ? /^windows_browser_private_storage_unavailable$/u // there BF-E breaks the broker's private folder, and the turn names that
+    : /^browser_extension_(setup_required|not_ready)$/u)]);
   for (const bot of [direct]) {
     chat.bots = [await state(bot.id)];
     const markup = await drawNote({ reason: turns[bot.name].notes[0], botId: bot.id, botName: bot.name });
@@ -1461,6 +1500,27 @@ it("H02 a browser launch that fails is said as 'could not start' to the bot and 
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
     rmSync(join(fixture.info.dataDir, "real-relay"), { force: true });
   }
+}, 120_000);
+
+// H02b: the same words when Murage cannot prepare its own browser (Windows: its files or their permissions need repair). The bot was
+// told that its next call starts the browser, so it tried for ever. The owner still reads the repair itself.
+it("H02b a browser Murage cannot prepare is said as 'could not start' to the bot, never 'your next call starts it'", async () => {
+  const marks = ["real-relay", "sandbox-refuses"].map((name) => join(fixture.info.dataDir, name));
+  for (const mark of marks) writeFileSync(mark, "1");
+  try {
+    await fixture.restart();
+    headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
+    const bot = await makeBot("Browserfix prepare fails", { computer: "off" });
+    try {
+      rmSync(fixture.fixtureDumpPath, { force: true });
+      expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "__fixture_hold_authority__ open the news h02b" })).status).toBe(202);
+      await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain("open the news h02b");
+      const browser = dump()?.mcpConfig?.mcpServers?.browser;
+      expect(browser, "no browser mounted for the bot's own browser").toBeDefined();
+      const answer = await (await fetch(`${fixture.info.url}/api/internal/unified-browser`, { method: "POST", headers: { authorization: `Bearer ${browser.env.MURAGE_CONTROL_TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/list" }) })).json() as { code?: string };
+      expect(answer.code, JSON.stringify(answer)).toBe("browser_not_started");
+    } finally { await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined); }
+  } finally { for (const mark of marks) rmSync(mark, { force: true }); }
 }, 120_000);
 
 // BF-P1 (B08, Astra eeb5463907 High: the r3 witness browserfix-1026-panel-frame.test.ts called browserOwnerSessionRequest with a
