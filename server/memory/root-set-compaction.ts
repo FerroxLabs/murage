@@ -31,7 +31,7 @@ import { isCloudHome } from "../cloud-home/role.ts";
 import { CLOUD_HOME_FREE_SPACE_STEP } from "../db-busy.ts";
 import { reclaimVacuumWaiting, readTimeJudgeRetired, nextReclaimStep, reclaimApplies, reclaimCertified, reclaimShortOfDisk, rootSetReclaimStatus } from "./root-set-reclaim.ts";
 import { ensureRootSetWorklist, ROOT_SET_WORKLIST_TABLE } from "./upgrade-app-tables.ts";
-import { verifyDerivedRows } from "../branch-index.ts";
+import { REWRITE_FILE_JS, rewriteFile, verifyDerivedRows } from "../branch-index.ts";
 import { WORKER_OPEN_SQLITE } from "../sqlite-open.ts";
 import { DISK_FLOOR_BYTES } from "../disk-space.ts";
 import { FORGET_VACUUM, FORGET_VACUUM_DDL } from "./forgotten-phrases.ts";
@@ -602,7 +602,7 @@ export function reclaimLineageSpace(db: DatabaseSync, options: StartupStorageOpt
     }
     // later frees come back in small steps (incremental vacuum in the idle sweep)
     db.exec("PRAGMA auto_vacuum=INCREMENTAL");
-    db.exec("VACUUM");
+    rewriteFile(db);
     verifyDerivedRows(db); // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     db.prepare("UPDATE memory_root_set_compaction SET reclaimed_at=? WHERE id=1").run(Date.now());
@@ -625,6 +625,7 @@ function diskFullByCode(error: unknown): boolean {
 const RECLAIM_WORKER_SOURCE = `
 const { workerData, parentPort } = require("node:worker_threads");
 ${WORKER_OPEN_SQLITE}
+${REWRITE_FILE_JS}
 const fs = require("node:fs");
 let db;
 try {
@@ -646,7 +647,7 @@ try {
   if (worthwhile) {
     if (workerData.forget) db.exec("PRAGMA temp_store=FILE");
     db.exec("PRAGMA auto_vacuum=INCREMENTAL");
-    db.exec("VACUUM");
+    rewriteFile(db);
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
   db.close();
@@ -676,7 +677,7 @@ export function reclaimLineageSpaceInWorker(db: DatabaseSync, options: StartupSt
     if (ok) {
       try { db.prepare("UPDATE memory_root_set_compaction SET reclaimed_at=? WHERE id=1").run(Date.now()); } catch { /* the next start settles it */ }
       diskShort.delete(db); result.vacuumed = vacuumed;
-      if (vacuumed) { try { verifyDerivedRows(db); } catch { /* the next start checks again */ } } // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
+      if (vacuumed) { try { verifyDerivedRows(db); } catch { /* the mark stays: the next start fills again */ } } // a rewrite of the file that moved rowids sends the derived transcript tables back to be filled
     } else if (message !== SEALED) { if (diskFullByCode(failure)) { result.skippedForDisk = true; diskShort.add(db); } console.warn(`[memory] the space hand-back was skipped (${message ?? "unknown"}); it can be tried again`); }
     return result;
   });

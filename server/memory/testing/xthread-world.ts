@@ -68,11 +68,11 @@ export function resetWorld(): void {
   setMemoryMode("active");
 }
 
-export function access(botId: string, thread: string, options: { notOwnerAudience?: boolean; human?: HumanPrincipal } = {}): MemoryAccess {
+export function access(botId: string, thread: string, options: { notOwnerAudience?: boolean; ownThreadOnly?: true; human?: HumanPrincipal } = {}): MemoryAccess {
   reconcileMemoryRoster(roster,{unlessUnchanged:true});
   settleReaders();
   const registry = new InternalCapabilities(); registry.begin(botId, thread, "g", options.human);
-  const token = registry.mint({ botId, threadId: thread, generation: "g", depth: 0, kind: "memory", skillAuthoring: false, ...(options.notOwnerAudience ? { notOwnerAudience: true as const } : {}), ...(options.human ? { humanPrincipal: options.human } : {}) });
+  const token = registry.mint({ botId, threadId: thread, generation: "g", depth: 0, kind: "memory", skillAuthoring: false, ...(options.notOwnerAudience ? { notOwnerAudience: true as const } : {}), ...(options.ownThreadOnly ? { ownThreadOnly: true as const } : {}), ...(options.human ? { humanPrincipal: options.human } : {}) });
   const access = memoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
   readers.set(JSON.stringify([botId,thread,options.notOwnerAudience===true]),{bot:botId,thread,notOwner:options.notOwnerAudience===true,epoch:recallAuthorityEpoch(database())});
   return access;

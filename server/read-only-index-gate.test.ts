@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
-import { TURN_INDEX, TurnIndexNotReadyError } from "./message-tables.ts";
-import { assertRequiredIndexesForReadOnlyStart } from "./read-only-index-gate.ts";
+import { TURN_INDEX } from "./message-tables.ts";
+import { assertReadableForReadOnlyStart } from "./read-only-index-gate.ts";
 import { enterReadOnly, isReadOnly } from "./read-only-start.ts";
 
 describe("the read-only start's index look", () => {
@@ -17,23 +17,22 @@ describe("the read-only start's index look", () => {
 
   it("a normal start does not look", () => {
     expect(isReadOnly()).toBe(false);
-    expect(() => assertRequiredIndexesForReadOnlyStart(dirWith("normal", file => writeFileSync(file, "not a database, sixteen bytes and more")))).not.toThrow();
+    expect(() => assertReadableForReadOnlyStart(dirWith("normal", file => writeFileSync(file, "not a database, sixteen bytes and more")))).not.toThrow();
   });
 
-  it("read-only: no file passes, the index present passes, the index missing stops the start, an unreadable file stops the start", () => {
+  it("read-only: no file passes, the index present passes, the index missing passes too (1.0.27: the app opens and reads without it), an unreadable file stops the start", () => {
     enterReadOnly("index-gate-fixture");
-    expect(() => assertRequiredIndexesForReadOnlyStart(mkdtempSync(join(root, "first-")))).not.toThrow();
+    expect(() => assertReadableForReadOnlyStart(mkdtempSync(join(root, "first-")))).not.toThrow();
     const seeded = (index: boolean) => dirWith(index ? "present" : "missing", file => {
       const db = new DatabaseSync(file);
       db.exec("CREATE TABLE messages(thread_id TEXT, json TEXT)"); if (index) db.exec(`CREATE INDEX ${TURN_INDEX} ON messages(thread_id)`);
       db.close();
     });
-    expect(() => assertRequiredIndexesForReadOnlyStart(seeded(true))).not.toThrow();
-    expect(() => assertRequiredIndexesForReadOnlyStart(seeded(false))).toThrow(TurnIndexNotReadyError);
+    expect(() => assertReadableForReadOnlyStart(seeded(true))).not.toThrow();
+    expect(() => assertReadableForReadOnlyStart(seeded(false))).not.toThrow();
     const unreadable = dirWith("unreadable", file => writeFileSync(file, "not a database, sixteen bytes and more".repeat(200)));
     let thrown: unknown;
-    try { assertRequiredIndexesForReadOnlyStart(unreadable); } catch (error) { thrown = error; }
+    try { assertReadableForReadOnlyStart(unreadable); } catch (error) { thrown = error; }
     expect(thrown, "the look's own failure is not swallowed").toBeInstanceOf(Error);
-    expect(thrown).not.toBeInstanceOf(TurnIndexNotReadyError);
   });
 });

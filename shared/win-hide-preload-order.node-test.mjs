@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnNodeFreshRealm } from '../server/testing/win-hide-fresh-realm.mjs';
 import { removeTempDir } from '../server/testing/cleanup.ts';
 
 test('guard precedes competing require/import preloads in Worker, fork and spawned node', async () => {
- const dir=mkdtempSync(join(tmpdir(),'hide preload space '));
+ const dir=realpathSync(mkdtempSync(join(tmpdir(),'hide preload space ')));
  const importProbe='data:text/javascript,'+encodeURIComponent("import assert from 'node:assert/strict';assert.ok(process[Symbol.for('murage.windowsHide.installed')]);globalThis.importObserved=true;");
  try {
   // Platform/boundary simulation belongs to the harness, never production.
