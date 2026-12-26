@@ -12,6 +12,7 @@
 // FN5 (MAIN-RULING :17060 (2)) on a real small filesystem (it-remote IT_DOCKER_EXTRA "--tmpfs /strict:size=256m"): below the server's write
 //     floor the press is refused before anything is written (existing 507 disk refusal); with room again, the press finishes.
 // FN4 time of one Forget with 100 bots holding long notebooks (reported, not asserted).
+import { spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -22,6 +23,7 @@ import { resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
 import { activateInstallation, reviewInstallation } from "../installation-activation.ts";
 import { writeInstallationArchive } from "../installation-archive.ts";
+import { carryRestoredMemoryDeletions, heldLineKeys, keepLineForgetRequester } from "./restore.ts";
 import { restoreInstallation, rollbackInstallationRestore } from "../installation-restore.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
@@ -35,6 +37,10 @@ import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import { stopMemoryRevocation } from "./memory-revocation.ts";
 import { reconcileMemoryRoster, type MemoryRoster } from "./policy.ts";
 import { insertMemoryRecord } from "./record-write.ts";
+import { ownerMemoryTicket } from "./authority.ts";
+import { forgetMemory } from "./forget.ts";
+import { forgottenLineKeys } from "./line-keys.ts";
+import { finishNotebookForgetsAtStart } from "./settings.ts";
 import { setMemoryMode } from "./repository.ts";
 
 const NOW = Date.now() - 3_600_000;
@@ -164,6 +170,32 @@ it("FN3 a Forget whose commit landed before a crash cut the notebook pass short:
   expect(read("wren", "memory", "house.md")).toBe(`## House\n\n* The boiler is in the hall.\n`);
   expect(again.status, JSON.stringify(again.body)).toBe(200);
   expect(prompt("finch")).not.toContain(LINE);
+});
+
+/** Every place beside its home where a bot keeps notes: another team's, a project's and a room's (execution-audience.ts partitionRoots). */
+const PLACES = [{ kind: "team", teamId: "team-a" }, { kind: "project", groupId: "project-a" }, { kind: "room", groupId: "room-a" }] as const;
+it("FN14 the Memory screen's press reaches every place a bot keeps notes, and its next prompt there", { timeout: 240_000 }, async () => {
+  notebooks(); fact();
+  for (const place of PLACES) { writeMemoryFile("finch", FINCH, place); writeFileSync(join(notebookRoot("finch", place), "memory", "house.md"), WREN_TOPIC); writeMemoryFile("robin", ROBIN, place); }
+  const at = (bot: string, place: typeof PLACES[number], ...parts: string[]) => readFileSync(join(notebookRoot(bot, place), ...(parts.length ? parts : ["MEMORY.md"])), "utf8");
+  const promptAt = (place: typeof PLACES[number]) => { closeDatabase(); setMemoryMode("active"); return standingContextParts({ id: "finch", section: "Ops" }, { ownerAudience: true, fileTools: true, partition: place }).memory; };
+  for (const place of PLACES) expect(promptAt(place)).toContain(LINE);
+  const answer = await onServer(action => action(PRESS));
+  expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+  expect(PLACES.map(place => [place.kind, at("finch", place), at("finch", place, "memory", "house.md"), promptAt(place).includes(LINE), at("robin", place)]))
+    .toEqual(PLACES.map(place => [place.kind, `# Memory\n\n- The plant on my desk is a fern.\n`, `## House\n\n* The boiler is in the hall.\n`, false, ROBIN]));
+});
+
+it("FN15 a press cut short is finished in every place by the step back to 1.0.26, for a bot with no home folder too", { timeout: 300_000 }, async () => {
+  notebooks(); fact();
+  rmSync(notebookRoot("robin"), { recursive: true });
+  for (const place of PLACES) writeMemoryFile("robin", FINCH, place);
+  await interruptNotebookSweep(PRESS);
+  const at = () => PLACES.map(place => readFileSync(join(notebookRoot("robin", place), "MEMORY.md"), "utf8"));
+  expect(at(), "setup: the press was cut before this bot").toEqual(PLACES.map(() => FINCH));
+  expect(existsSync(notebookRoot("robin")), "setup: no home folder").toBe(false);
+  const ran = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/installation-recovery.ts", import.meta.url)), "memory-downgrade", "--data-dir", DATA_DIR, "--to", "16"], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+  expect({ status: ran.status, notes: at() }, ran.stderr.slice(0, 800)).toEqual({ status: 0, notes: PLACES.map(() => `# Memory\n\n- The plant on my desk is a fern.\n`) });
 });
 
 it.each([1, 10, 100])("FN4 time of one Forget with %i bots holding long notebooks", { timeout: 300_000 }, async count => {
@@ -385,3 +417,91 @@ it("FN13 an Undo after a Forget in the restored copy takes the line out of the o
       "the original's notebooks and the next prompt hold no forgotten line after the Undo, a similar line keeps every byte").toEqual([false, false, false, ROBIN, false]);
   } finally { removeTempDirSync(root); }
 });
+
+// Two computers that began as copies of one home count their own presses, so the same or a higher count on one says nothing about the other.
+it.each(["restore", "undo"] as const)("FN16 two homes that began as one: a %s across them keeps what the owner did on each", { timeout: 300_000 }, async way => {
+  const flower = "The lily is by the pond.", others = ["fixture-flower", "fixture-bicycle"];
+  notebooks(); fact(); fact(others[0], flower); fact(others[1], OTHER);
+  writeMemoryFile("finch", `# Memory\n\n- ${LINE}\n- ${flower}\n- ${OTHER}\n- ${PARAPHRASE}\n`);
+  await onServer(async () => {}); closeDatabase(); await stopWalMaintenance();
+  const root = mkdtempSync(join(dirname(DATA_DIR), "forget-note-twin-")), first = join(root, "first"), twin = join(root, "twin");
+  const swap = (from: string) => { removeTempDirSync(DATA_DIR); cpSync(from, DATA_DIR, { recursive: true }); resetDataRootsForTest(); };
+  const epoch = (dir: string) => { const db = new DatabaseSync(join(dir, "messages.db"), { readOnly: true }); try { return Number(db.prepare("SELECT deletion_epoch AS n FROM memory_meta").get()!.n); } finally { db.close(); } };
+  try {
+    cpSync(DATA_DIR, first, { recursive: true });
+    // the second computer: two other presses, then its backup
+    for (const id of others) expect((await onServer(action => action({ ...PRESS, id }), roster, { existing: true })).status).toBe(200);
+    closeDatabase(); await stopWalMaintenance();
+    const archive = join(root, "backup.zip"), backup = await writeInstallationArchive(DATA_DIR, archive);
+    cpSync(DATA_DIR, twin, { recursive: true });
+    // the first computer: this press only
+    swap(first);
+    expect((await onServer(action => action(PRESS), roster, { existing: true })).status).toBe(200);
+    closeDatabase(); await stopWalMaintenance();
+    expect(epoch(twin), "setup: the second computer's count is not lower").toBeGreaterThanOrEqual(epoch(DATA_DIR));
+    if (way === "restore") await restoreInstallation(DATA_DIR, archive, backup.sha256);
+    else { carryRestoredMemoryDeletions(DATA_DIR, twin, { activated: true }); swap(twin); }
+    resetDataRootsForTest();
+    expect([read("finch"), read("wren"), read("wren", "memory", "house.md"), read("robin")])
+      .toEqual([`# Memory\n\n- ${PARAPHRASE}\n`, `# Notes\n\nWren waters the fern on Fridays.\n`, `## House\n\n* The boiler is in the hall.\n`, ROBIN]);
+  } finally { removeTempDirSync(root); }
+});
+
+// The bot's own memory_forget (routes.ts) and the Memory screen's press, on two computers that began as one home. `tell` is the owner saying the
+// line again in the chat and the bot noting it. The last of the owner's words about the line decides.
+type Step = "forget" | "tell" | "routine" | "others" | "copy" | "forget in 1.0.26";
+const TWINS: Array<[string, Array<["first" | "twin", Step]>, boolean]> = [
+  ["forgotten and told again on the backup's computer, then forgotten on this one", [["twin", "forget"], ["twin", "tell"], ["first", "forget"]], false],
+  ["forgotten here first, then forgotten and told again there", [["first", "forget"], ["twin", "forget"], ["twin", "tell"]], true],
+  ["forgotten there, forgotten here, then told again there", [["twin", "forget"], ["first", "forget"], ["twin", "tell"]], true],
+  ["told again there, forgotten here, then only a routine's prompt says it there", [["twin", "forget"], ["twin", "tell"], ["first", "forget"], ["twin", "routine"]], false],
+  ["told again there, forgotten here, then the owner writes of something else there", [["twin", "forget"], ["twin", "tell"], ["first", "forget"], ["twin", "others"]], false],
+];
+// one computer: 1.0.26 counts a stamp on from the last one, which is no time
+const STEPPED_BACK: typeof TWINS = [["forgotten, told again, backed up, stepped back and forgotten in 1.0.26", [["first", "forget"], ["first", "tell"], ["twin", "copy"], ["first", "forget in 1.0.26"]], false]];
+for (const by of ["bot", "screen"] as const) for (const way of ["restore", "undo"] as const) it.each(by === "bot" ? [...TWINS, ...STEPPED_BACK] : TWINS)(`FN17 [${by}, ${way}] %s`, { timeout: 300_000 }, async (_name, steps, stays) => {
+  notebooks(); fact(); fact("fixture-again");
+  closeDatabase(); await stopWalMaintenance();
+  const root = mkdtempSync(join(dirname(DATA_DIR), "forget-note-last-")), homes = { first: join(root, "first"), twin: join(root, "twin") };
+  const swap = (from: string) => { removeTempDirSync(DATA_DIR); cpSync(from, DATA_DIR, { recursive: true }); resetDataRootsForTest(); };
+  try {
+    for (const at of Object.values(homes)) cpSync(DATA_DIR, at, { recursive: true });
+    for (const [at, step] of steps) {
+      swap(homes[step === "copy" ? "first" : at]);
+      const said = (id: string, text: string, by: object) => { const now = Date.now(); database().prepare("INSERT INTO messages(thread_id, id, at, role, kind, text, json) VALUES('finch-direct',?,?,'user','text',?,?)").run(id, now, text, JSON.stringify({ id, role: "user", kind: "text", text, at: now, ...by })); };
+      if (step === "routine") said("m-routine", `Morning note: ${LINE}`, { automated: true });
+      else if (step === "others") said("m-others", "Junipers grow in the spare-rooms, codename garden.", { origin: "desktop" });
+      else if (step === "forget in 1.0.26") {
+        const last = Number(database().prepare("SELECT max(cursor) AS n FROM transcript_index_state WHERE name LIKE 'forgotten_requester_1026:%'").get()!.n);
+        await forgetByBot("finch", "fixture-again");
+        database().prepare("UPDATE transcript_index_state SET cursor=? WHERE name LIKE 'forgotten_requester_1026:%'").run(last + 1);
+      } else if (step === "forget") {
+        if (by === "screen") expect((await onServer(action => action(PRESS))).status).toBe(200);
+        else await forgetByBot("finch", "fixture-juniper");
+      } else if (step === "tell") {
+        // in the owner's own words; the bot notes it as it did before
+        said("m-again", "The code of the spare-room is Juniper again, please.", { origin: "desktop" });
+        writeMemoryFile("finch", FINCH);
+        await sleep(5);
+      }
+      closeDatabase(); await stopWalMaintenance();
+      removeTempDirSync(homes[at]); cpSync(DATA_DIR, homes[at], { recursive: true });
+    }
+    swap(homes.twin);
+    expect(read("finch").includes(LINE), "setup: the backup's notebook holds the line").toBe(true);
+    if (way === "restore") {
+      const archive = join(root, "backup.zip"), backup = await writeInstallationArchive(DATA_DIR, archive);
+      swap(homes.first);
+      expect(read("finch").includes(LINE), "setup: forgotten on this computer").toBe(false);
+      await restoreInstallation(DATA_DIR, archive, backup.sha256);
+    } else { carryRestoredMemoryDeletions(homes.first, homes.twin, { activated: true }); swap(homes.twin); }
+    resetDataRootsForTest();
+    expect({ line: read("finch").includes(LINE), fern: read("finch").includes("fern"), robin: read("robin") }).toEqual({ line: stays, fern: true, robin: ROBIN });
+  } finally { removeTempDirSync(root); }
+});
+/** What memory_forget does for one saved memory (routes.ts): the store's commit with this bot as the line's requester, then this bot's notebook. */
+async function forgetByBot(bot: string, id: string) {
+  forgetMemory(ownerMemoryTicket(), { kind: "record", id }, false, tx => keepLineForgetRequester(tx, [...forgottenLineKeys(LINE), ...heldLineKeys(LINE)], bot, true));
+  finishNotebookForgetsAtStart(roster);
+  await new Promise(resolve => setTimeout(resolve, 5));
+}

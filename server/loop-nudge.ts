@@ -177,6 +177,8 @@ export function createLoopNudge(deps: LoopNudgeDeps) {
       const key = per?.calls.get(event.itemId);
       if (!per || !key || staleTurn(per, event.turnId)) return undefined;
       per.calls.delete(event.itemId);
+      // never run (a cut-off answer): neither a failure nor a success of this call; the engine counts and ends those itself
+      if (event.notRun) return undefined;
       if (event.ok) {
         for (const [streakKey, streak] of per.streaks) if (streak.callKey === key) per.streaks.delete(streakKey);
         return undefined;
