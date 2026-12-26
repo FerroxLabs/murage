@@ -363,7 +363,9 @@ export function createCallChannel(deps: CallChannelDeps) {
   return {
     /** False for any other path, so the caller goes on to the next upgrade handler. */
     handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
-      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      // An address URL() rejects (`//`) is not this path; a throw in the server's upgrade listener would end the process.
+      let url: URL;
+      try { url = new URL(req.url ?? "/", "http://127.0.0.1"); } catch { return false; }
       const m = CALL_CHANNEL_PATH.exec(url.pathname);
       if (!m) return false;
       const session = getSession(deps.db(), m[1]);

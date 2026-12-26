@@ -14,7 +14,7 @@ import { captureMessage } from "./memory/capture.ts";
 import { setMemoryCaptureRoster } from "./memory/capture-scope.ts";
 import { ensureScope, reconcileMemoryRoster } from "./memory/policy.ts";
 import { setMemoryMode } from "./memory/repository.ts";
-import { askOwnerToShare as askOwnerToShareProduct, installRoomShareApprovalDelivery, shareAskRowText, shareSources, declineRoomShare, dropRoomShares, recoverRoomShares, roomShare, shareCard, shareDigest, shareMounts, shareRoomExcerpts,
+import { askOwnerToShare as askOwnerToShareProduct, roomShareApprovalQueue, shareAskRowText, shareSources, declineRoomShare, dropRoomShares, recoverRoomShares, roomShare, shareCard, shareDigest, shareMounts, shareRoomExcerpts,
   SHARE_ASKED_LINE, SHARE_DRAFTS, SHARE_TTL_MS, SHARE_UNAVAILABLE, type ShareDeps } from "./room-shares.ts";
 import { Store, dropUnprovenShare, type BotRecord, type GroupRecord, type Message, type MessageOrigin } from "./store.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -45,7 +45,7 @@ const deps: ShareDeps = {
 const run = <T,>(operation: () => T) => transaction(() => operation());
 function askOwnerToShare(...[db, roster, input, now]: Parameters<typeof askOwnerToShareProduct>) {
  if(now!==undefined)vi.setSystemTime(now);
- producer.queue(installRoomShareApprovalDelivery(db, () => roster, deps, run));
+ producer.queue(roomShareApprovalQueue(db));
  return askOwnerToShareProduct(db, roster, {...input,authority:producer.authorityFor(input.threadId,input.botId)}, now);
 }
 function ask(query = "zebra canary", threadId = "room", botId = "dax", now = NOW) {
@@ -296,26 +296,19 @@ it("MurageMain cut (R4): Share queues NO automatic bot reply; the bot reads the 
   expect(card).toMatch(/t\("roomShare\.shared", \{ name: card\.botName \}\)/);
 });
 
-it("a supplied share clock does not freeze later registered queue deliveries", () => {
+it("a supplied share clock does not freeze later answers", () => {
   const first=ask().share!,later=ask().share!;
-  let clock=NOW;
-  const queue=installRoomShareApprovalDelivery(database(),()=>roster,deps,run,()=>clock);
   expect(release(first.id)).toMatchObject({ok:true,status:"shared"});
-  clock+=SHARE_TTL_MS+1;
-  const item=queue.pendingApprovals().find(item=>item.ref===later.id)!;
-  expect(queue.answerNow(item.approvalId,{behavior:"allow",updatedInput:{origin:"desktop",nonce:later.nonce,digest:shareDigest(later),keep:later.excerpts.map(e=>e.messageId)}}).state).toBe("failed");
+  expect(release(later.id,"desktop",{},NOW+SHARE_TTL_MS+1)).toMatchObject({ok:false,status:409});
   expect(roomShare(database(),later.id)!.status).toBe("unavailable");
   expect(written).toHaveLength(1);
 });
 
-it("a share answer does not retain its roster for later queued releases", () => {
+it("a share answer does not retain its roster for later releases", () => {
   const first=ask().share!,later=ask().share!;
-  const queue=installRoomShareApprovalDelivery(database(),()=>roster,deps,run,()=>NOW);
   expect(release(first.id)).toMatchObject({ok:true,status:"shared"});
   roster={...roster,groups:roster.groups.map(group=>({...group,memberIds:group.memberIds.filter(id=>id!=="dax")}))};
-  const item=queue.pendingApprovals().find(item=>item.ref===later.id)!;
-  const answer=queue.answerNow(item.approvalId,{behavior:"allow",updatedInput:{origin:"desktop",nonce:later.nonce,digest:shareDigest(later),keep:later.excerpts.map(e=>e.messageId)}});
-  expect(answer.state).toBe("accepted");
+  expect(release(later.id)).toMatchObject({ok:true,status:"unavailable"});
   expect(roomShare(database(),later.id)!.status).toBe("unavailable");
   expect(written).toHaveLength(1);
 });
