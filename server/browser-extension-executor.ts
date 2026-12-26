@@ -15,7 +15,8 @@ const PAY_ONCE_TEXT = PAY_TEXT.once;
 import { ACCOUNT_OWNER_PHRASE, FLOOR_OWNER_PHRASE } from "../shared/browser-floor-signatures.ts";
 import { withoutSecretValues } from "./browser-recipient-safety.ts";
 import { ReadLayerError, type ReadLayer } from "./browser-extension-snapshot.ts";
-import { canonicalUrl, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
+import { canonicalUrl, UPLOAD_TOOL, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
+import { EXTENSION_NO_UPLOAD_TEXT } from "./browser-extension-prompt.ts";
 import { BrowserExtensionPolicyError } from "./browser-extension-policy.ts";
 import { redactSecretUrl } from "../shared/browser-secret-classifier.ts";
 
@@ -692,6 +693,8 @@ export class BrowserExtensionExecutor {
   async call(name:unknown,args:unknown,outerScope?:CallScope):Promise<unknown>{
     // Some engines call an element reference `ref`; this tool names it `selector` (a reference starts with @).
     if(args&&typeof args==='object'&&!Array.isArray(args)&&typeof (args as Json).ref==='string'&&(args as Json).selector===undefined){const {ref,...rest}=args as Json;args={...rest,selector:String(ref).startsWith('@')?ref:`@${ref}`};}
+    // Before the arguments are judged: what the bot needs to hear is that this browser has no upload, not how to spell the call.
+    if(name===UPLOAD_TOOL)throw Object.assign(new Error(EXTENSION_NO_UPLOAD_TEXT),{code:-32602,status:400});
     let call=validateHeadlessBrowserCall(name,args);
     // SABLE-B 6.1: the URL enters in its one canonical form, before the digest, so every approval binding, card and policy destination carries it.
     // CHROME-OWNER-NAMED-SITE A2: the bare-origin check reads the bot's own spelling (https://google.com:443 or /%2e is not bare).

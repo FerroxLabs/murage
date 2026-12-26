@@ -102,7 +102,7 @@ describe("a protected browser explains itself",()=>{
     await f.controller.input("shared","owner",held.generation,{type:"input_keyboard",eventType:"char",text:"x"});
     await f.controller.release("shared","owner",(f.controller.status("shared")).generation);
     const listed=await f.controller.dispatch("shared","tools/list",{},()=>true) as {tools:Array<{name:string}>};
-    expect(listed.tools.map(tool=>tool.name)).toEqual(["agent_browser_snapshot","agent_browser_open"]);
+    expect(listed.tools.map(tool=>tool.name)).toEqual(["agent_browser_snapshot","agent_browser_open","agent_browser_upload"]);
     expect(f.controller.status("shared")).toMatchObject({protectedDocument:true,protectedReason:"owner-input"});
     const refused=await refusalOf(f.controller.dispatch("shared","tools/call",snapshot,()=>true));
     expect(refused.code).toBe("browser_protected_owner_input");
@@ -163,7 +163,7 @@ describe("a protected browser explains itself",()=>{
   it("keeps listing tools while the owner holds control, and says the owner has it",async()=>{
     const f=fixture();await f.controller.take("shared","owner");
     const listed=await f.controller.dispatch("shared","tools/list",{},()=>true) as {tools:unknown[]};
-    expect(listed.tools).toHaveLength(2);
+    expect(listed.tools).toHaveLength(3); // the engine's two and Murage's own upload
     const refused=await refusalOf(f.controller.dispatch("shared","tools/call",snapshot,()=>true));
     expect(refused.code).toBe("browser_held");
     expect(refused.message).toContain("The owner has taken control of this browser");

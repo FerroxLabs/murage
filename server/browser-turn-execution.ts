@@ -20,6 +20,7 @@ type Execution = {
   handedBack?: Map<string, number>;
   changed: Set<() => void>;
 };
+const SNAPSHOT_FIRST = "The browser was released while waiting for your answer. Take a fresh browser snapshot and reconsider the step; previous page references and approvals are stale.";
 type ResumeApproval = (releaseAfter?: boolean, signal?: AbortSignal) => Promise<void>;
 type BrowserCall = {
   authorized: () => boolean;
@@ -28,6 +29,8 @@ type BrowserCall = {
    * verify about:blank on its live document before allowing that navigation. */
   bootstrapOnly: boolean;
   within: <T>(work: () => T) => T;
+  /** For a step that carries on after its card: refuses it as begin() refuses a new one when another conversation used the browser meanwhile. */
+  stillFresh: () => void;
 };
 /** What is known of the engine side of a run that holds the browser (BROWSERQ-1020, MAIN ruling). */
 export type TurnGoneEvidence = {
@@ -180,7 +183,7 @@ export class BrowserTurnExecution {
     const snapshot = method === "tools/call" && name === "agent_browser_snapshot";
     const bootstrapOnly = entry.snapshotRequired && extension && method === "tools/call" && name === "agent_browser_open";
     if (entry.snapshotRequired && method === "tools/call" && !snapshot && !bootstrapOnly) {
-      throw new BrowserExecutionRefusal("browser_snapshot_required", "The browser was released while waiting for your answer. Take a fresh browser snapshot and reconsider the step; previous page references and approvals are stale.");
+      throw new BrowserExecutionRefusal("browser_snapshot_required", SNAPSHOT_FIRST);
     }
     // Claim atomically without releasing unrelated computer/folder resources.
     // If busy, return a plain reason; a retry must revalidate this generation.
@@ -244,7 +247,8 @@ export class BrowserTurnExecution {
         });
       })();
     };
-    return { authorized, bootstrapOnly, within: work => this.call.run({ threadId: owner.threadId, suspend }, work), finish: success => {
+    const stillFresh = () => { if (entry.snapshotRequired) throw new BrowserExecutionRefusal("browser_snapshot_required", SNAPSHOT_FIRST); };
+    return { authorized, bootstrapOnly, stillFresh, within: work => this.call.run({ threadId: owner.threadId, suspend }, work), finish: success => {
       if (finished) return;
       if (success && snapshot && authorized()) entry.snapshotRequired = false;
       finished = true;

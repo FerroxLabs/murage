@@ -23,7 +23,7 @@ function inventory(dir: string): string[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(entry => {
     const full = join(entry.parentPath, entry.name); const stat = statSync(full);
-    return `${full.slice(dir.length)}:${stat.size}:${stat.mtimeMs}:${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
+    return `${full.slice(dir.length).replaceAll("\\", "/")}:${stat.size}:${stat.mtimeMs}:${createHash("sha256").update(readFileSync(full)).digest("hex")}`;
   }).sort();
 }
 
