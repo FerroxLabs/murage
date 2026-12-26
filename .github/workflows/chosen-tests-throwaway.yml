@@ -1,0 +1,50 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-4a9a8f28a5f5']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: twenty times (${{ matrix.which }}, ${{ matrix.what }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, which: push5, what: doora, rounds: 10, limit: 540, files: 'server/memcore-door-1025-api.test.ts -t "W-OFF4 .no-bring-over|W-FORGET-RACE-ROOM-SHARED"' }
+          - { os: windows-latest, which: shipped, what: doora, rounds: 10, limit: 540, files: 'server/memcore-door-1025-api.test.ts -t "W-OFF4 .no-bring-over|W-FORGET-RACE-ROOM-SHARED"' }
+          - { os: windows-latest, which: push5, what: doorb, rounds: 10, limit: 540, files: 'server/memcore-door-1025-api.test.ts -t "W-OFF4 .no-bring-over|W-FORGET-RACE-ROOM-SHARED"' }
+          - { os: windows-latest, which: shipped, what: doorb, rounds: 10, limit: 540, files: 'server/memcore-door-1025-api.test.ts -t "W-OFF4 .no-bring-over|W-FORGET-RACE-ROOM-SHARED"' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.which == 'shipped' && '55fa93d213f3fd93f71f1581d7cc8a00401ba8a9' || github.sha }}
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Two rows ten times (server/memcore-door-1025-api.test.ts)
+        shell: bash
+        run: |
+          P=""
+          for i in $(seq 1 ${{ matrix.rounds }}); do s=$SECONDS; timeout -k 10 ${{ matrix.limit }} node node_modules/vitest/vitest.mjs run --reporter=verbose --tags-filter='!nightly && !perf-budget' ${{ matrix.files }} > "$RUNNER_TEMP/r.log" 2>&1 && c=0 || c=$?
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/r.log" > "$RUNNER_TEMP/c.log"
+            echo "R$i ${{ matrix.which }} ${{ matrix.what }} code=$c sec=$((SECONDS-s)) |$(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"
+            grep -aE '^ *(✓|×)' "$RUNNER_TEMP/c.log" | cut -c1-120; if [ "$c" != 0 ]; then tail -n 90 "$RUNNER_TEMP/c.log" | cut -c1-600; fi
+          done
+          for p in $P; do kill "$p" || true; done
