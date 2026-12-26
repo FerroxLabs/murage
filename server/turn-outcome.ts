@@ -62,3 +62,22 @@ export function deniedTurnStopReason(deniedBy: "user" | "timeout" | "system"): s
   if (deniedBy === "user") return "the engine ended the turn after the request was declined. Send a message to carry on.";
   return "the engine ended the turn after a request could not be answered. Send a message to carry on.";
 }
+
+/** Whether this event shows that a step of the turn ran, or may have run, so the same turn is not safe to run again. Engines tell it in
+ * different ways: a started tool; a finished tool whose start was never told (ACP); a helper's work (Codex, Claude, ACP); a tool that came
+ * before a failed start (Codex); a running call no permission covered (gate_incident). `murageItems` belongs to one turn and holds Murage's
+ * own lines, which are no step of the engine. */
+export function stepMayHaveRun(event: RuntimeEvent, murageItems: Set<string>): boolean {
+  switch (event.type) {
+    case "item.started":
+      if (event.itemType !== "tool") return false;
+      if (event.origin === "engine") return true;
+      if (event.itemId) murageItems.add(event.itemId);
+      return false;
+    case "item.completed": return event.itemType === "tool" && !(event.itemId && murageItems.has(event.itemId));
+    case "turn.subtask": return true;
+    case "runtime.error": return event.stepsMayHaveRun === true;
+    case "turn.completed": return event.stopReason === "gate_incident";
+    default: return false;
+  }
+}
