@@ -106,6 +106,8 @@ export class BrowserExtensionIntegration {
     /** T22: the owner answered a card after its call had returned WAITING (or after a restart). Start the continuation turn: the approved step
      * is repeated by the bot and used once, or the owner's decline is told to it. Return false when the bot is busy; it is tried again. */
     continueCard?: (info: ContinuationInfo & { bot: BotRecord }) => boolean | void | Promise<boolean | void>;
+    /** A site card was put to the owner in this conversation, or came back with any answer but Allow. The owner's Share raises one outside a browser call. */
+    siteAsked?: (threadId: string) => void;
     /** T20: a task ended (End task, Stop, idle, 8 hours, routine end, takeover). T34's end-of-task offer reads the status; this is the push. */
     taskEnded?: (info: { context: BindingContext; bot: BotRecord; taskId: string; reason: string }) => void;
     /** T20/T37: this conversation is an unattended routine run. A routine never asks, so it never mints a grant. */
@@ -222,9 +224,11 @@ export class BrowserExtensionIntegration {
         askSite: async (context, origin, binding) => {
           const bot = this.options.bot(context.botId);
           if (!bot) return "never";
+          this.options.siteAsked?.(context.threadId);
           const state = await this.approvals.ask({ bot, threadId: context.threadId, bindingId: context.bindingId, generation: context.generation,
             digest: createHash("sha256").update(JSON.stringify(["site", context, origin])).digest("hex"),
             summary: `Let ${bot.name} read and work on ${origin}? Site access is remembered for this browser task. It does not approve purchases, messages or other changes.`, scope: "site", call:{tool:"browser_site",input:{origin}}, waitMs: HUMAN_WAIT_MS, binding, kind: "site", title: `${bot.name} wants to use ${(() => { try { return new URL(origin).host || origin; } catch { return origin; } })()}` });
+          if (state !== "allow") this.options.siteAsked?.(context.threadId);
           return state === "allow" ? "allow" : state === "waiting" ? "waiting" : "ask";
         },
         askAction: async (context, action, binding) => {
@@ -427,6 +431,13 @@ export class BrowserExtensionIntegration {
       if (!service.stoppedByExtension(binding.bindingId) && held()) throw new Error('Chrome has not acknowledged stopping the old task.');
     }
   }
+  /** When the owner last stopped browser work in this conversation, until they press Start again there. Read from the saved file while the
+   * service has not started since a restart. */
+  ownerStoppedAt(threadId: string): number | undefined {
+    if (this.service) return this.service.ownerStoppedAt(threadId);
+    try { return (JSON.parse(readFileSync(join(this.options.dataDir, "browser-extension", "state.json"), "utf8")) as { ownerStops?: Record<string, number> }).ownerStops?.[threadId]; }
+    catch { return undefined; /* nothing saved */ }
+  }
   /** A saved task record of this bot (state.json, or its unconfirmed write). Unreadable counts as saved: fail closed. */
   private savedBindingFor(botId: string): boolean {
     const file = join(this.options.dataDir, "browser-extension", "state.json");
@@ -490,7 +501,9 @@ export class BrowserExtensionIntegration {
   async ownerAction(bindingId: string, action: string, input: { origin?: string; access?: "allow" | "ask" | "never"; surface?: "desktop" | "phone" | "panel"; generation?: number } = {}) {
     const service = this.service;
     if (!service) throw new Error("Browser connection is unavailable.");
-    if (action === "stop" || action === "pause") { this.approvals.cancelBinding(bindingId); return service[action](bindingId); }
+    // The owner's own press names its surface; Murage's stops (a switch, Off, a revoked client) name none.
+    if (action === "stop") { this.approvals.cancelBinding(bindingId); return service.stop(bindingId, input.surface !== undefined); }
+    if (action === "pause") { this.approvals.cancelBinding(bindingId); return service.pause(bindingId); }
     // RES-003: a new task after Stop is the owner's to start. It gives no authority back (a new binding, no grants), so the desktop, the panel and the phone may all do it; a bot call never reaches here.
     if (action === "start" || action === "newtask") {
       const binding=service.status().bindings.find(b=>b.bindingId===bindingId);

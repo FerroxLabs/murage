@@ -186,6 +186,8 @@ export class UnifiedBrowserController {
   }
   private rawEntry(key: string): Entry { const e = this.entries.get(key); if (!e || e.deleted) throw new Error('Browser profile is unavailable'); return e; }
   private entry(key: string): Entry { const e = this.rawEntry(key); if (!e.spec && !e.closeFailed && e.closing === undefined) throw new Error('Browser profile is unavailable'); return e; }
+  /** The owner has control of this browser. */
+  holds(key: string): boolean { return this.entries.get(key)?.held === true; }
   status(key: string): BrowserStatus {
     const e = this.rawEntry(key);
     return { generation: e.generation, held: e.held, owner: e.owner, connected: e.connected, protectedDocument: e.protectedDocument, protectedReason: e.protectedReason, url: e.url, notRunning: e.notRunning, control: e.controlEpoch ?? 0, closing: e.closing !== undefined || e.forgetting !== undefined, closeFailed: e.closeFailed === true,

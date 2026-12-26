@@ -132,8 +132,10 @@ const markFenced = (output: unknown): unknown => {
   return { ...(output as object), content: content.map(item => item && typeof item === "object" ? { ...(item as object), murage: true } : item) };
 };
 const refuse = (message: string): never => { throw Object.assign(new Error(message), { code: "browser_extension_refused", status: 409 }); };
+/** The page or the element is gone or cannot be read: its own code, because it opens the screen and no refusal does (screen-bind.ts opensScreen). */
+const failed = (message: string): never => { throw Object.assign(new Error(message), { code: "browser_extension_failed", status: 409 }); };
 // These refusals already explain a control change. An inspection fallback must not replace them with a page handoff.
-const isAuthorityRefusal = (error: unknown) => ["browser_extension_refused", "uncertain", "stale_binding", "stale_generation", "binding_inactive", "binding_unauthorized", "host_offline", "stale_document"].includes(String((error as { code?: unknown })?.code));
+const isAuthorityRefusal = (error: unknown) => ["browser_extension_refused", "browser_extension_failed", "uncertain", "stale_binding", "stale_generation", "binding_inactive", "binding_unauthorized", "host_offline", "stale_document"].includes(String((error as { code?: unknown })?.code));
 const sameDocument = (a: ExtensionDocument, b: ExtensionDocument) => a.profileId === b.profileId && a.tabId === b.tabId && a.frameId === b.frameId && a.navigationEpoch === b.navigationEpoch && a.origin === b.origin;
 // Reviewing a long email body is normal; the card shows it collapsed. Beyond this the action is not reviewable.
 const MAX_REVIEW_CHARS = 12000;
@@ -279,7 +281,7 @@ export class BrowserExtensionExecutor {
         if (attempt === 0 && !isAuthorityRefusal(error)) { this.worlds.delete(document.tabId); continue; }
         throw error;
       }
-      if (response.exceptionDetails) refuse("The page could not be inspected.");
+      if (response.exceptionDetails) failed("The page could not be inspected.");
       return response.result?.value;
     }
   }
@@ -295,7 +297,7 @@ export class BrowserExtensionExecutor {
     }
     const state = await this.evaluate(document, `${BROWSER_DOCUMENT_GUARD_SOURCE};globalThis.__murageGuard.enable(true);globalThis.__murageGuard()`, true);
     await this.stable(document);
-    if (typeof state !== "boolean") refuse("The page protection check is unavailable.");
+    if (typeof state !== "boolean") failed("The page protection check is unavailable.");
     this.protectedUnsure = false;
     if (state) return true;
     // BRLOCK19: a frame from another origin is a page the owner must use directly; frames that cannot be listed are the same doubt.
@@ -385,14 +387,14 @@ export class BrowserExtensionExecutor {
   }
   private backend():BrowserExtensionEngineBackend{
     this.engine??=this.options.createEngine?.({beforeCommand:(document,method,params)=>this.beforeEngineCommand(document,method,params),beforeDestination:(url,document)=>this.destination(url,document,this.scope)});
-    return this.engine??refuse("The pinned browser engine adapter is not connected.");
+    return this.engine??failed("The pinned browser engine adapter is not connected.");
   }
   private async resolveObject(target:EngineObject){
     await this.stable(target.document);
     let resolved:any;
     try{resolved=await this.send(target.document,"DOM.resolveNode",{backendNodeId:target.backendNodeId,...(this.options.noLimits?.()?{}:{executionContextId:await this.world(target.document)})});}
-    catch(error){if(isAuthorityRefusal(error))throw error;this.worlds.delete(target.document.tabId);refuse("The approved target is no longer available, or it is inside an embedded frame. Take over if you need it.");}
-    if(!resolved.object?.objectId)refuse("The approved target is no longer available.");return resolved.object.objectId as string;
+    catch(error){if(isAuthorityRefusal(error))throw error;this.worlds.delete(target.document.tabId);failed("The approved target is no longer available, or it is inside an embedded frame. Take over if you need it.");}
+    if(!resolved.object?.objectId)failed("The approved target is no longer available.");return resolved.object.objectId as string;
   }
   private async nodeCall(target:EngineObject,fn:string,args:unknown[]=[]){
     const response=await this.send(target.document,"Runtime.callFunctionOn",{objectId:await this.resolveObject(target),functionDeclaration:fn,arguments:args.map(value=>({value})),returnByValue:true});
@@ -400,18 +402,18 @@ export class BrowserExtensionExecutor {
       const said=String(response.exceptionDetails.exception?.description??response.exceptionDetails.text??"");
       if(said.includes("MURAGE_FRAME"))refuse("This target is inside an embedded frame, which Murage does not act in. Take over to continue.");
       if(said.includes("MURAGE_CLOSED_SHADOW"))refuse("This target is inside protected page content. Take over to continue.");
-      refuse("The approved target could not be inspected.");
+      failed("The approved target could not be inspected.");
     }
     return response.result?.value;
   }
   private async activeTarget(document:ExtensionDocument):Promise<EngineObject>{
     const response=await this.send(document,"Runtime.evaluate",{expression:"document.activeElement||document.body",contextId:await this.world(document),returnByValue:false});
-    let objectId=response.result?.objectId as string|undefined;if(!objectId)refuse("The focused browser target is unavailable.");
+    let objectId=response.result?.objectId as string|undefined;if(!objectId)failed("The focused browser target is unavailable.");
     // Through open shadow roots, to the element that really has focus.
     const inner=await this.send(document,"Runtime.callFunctionOn",{objectId,functionDeclaration:COMPOSED_ACTIVE_SOURCE,returnByValue:false});
     if(typeof inner.result?.objectId==="string")objectId=inner.result.objectId;
     const described=await this.send(document,"DOM.describeNode",{objectId,depth:1,pierce:true});
-    if(!Number.isSafeInteger(described.node?.backendNodeId))refuse("The focused browser target is unavailable.");
+    if(!Number.isSafeInteger(described.node?.backendNodeId))failed("The focused browser target is unavailable.");
     const name=String(described.node?.nodeName??"").toUpperCase();
     if(!this.options.noLimits?.()&&["IFRAME","FRAME","OBJECT","EMBED"].includes(name))refuse("Keyboard focus is inside an embedded frame, which Murage does not act in. Take over to continue.");
     if(!this.options.noLimits?.()&&(described.node?.shadowRoots??[]).some((root:any)=>root?.shadowRootType==="closed"))refuse("Keyboard focus is inside protected page content. Take over to continue.");
@@ -678,12 +680,12 @@ export class BrowserExtensionExecutor {
   private async activeHtml(document:ExtensionDocument){
     try {
       const total=Number(await this.evaluate(document,HTML_LENGTH_EXPRESSION));
-      if(!Number.isSafeInteger(total)||total<0)refuse("The page could not be read.");
+      if(!Number.isSafeInteger(total)||total<0)failed("The page could not be read.");
       if(total>2*1024*1024)refuse("The page exceeds the read transport limit. No partial document was returned.");
       const slice=120_000;let out="";
       for(let at=0;at<total;at+=slice){
         const chunk=await this.evaluate(document,htmlSliceExpression(at,Math.min(total,at+slice)));
-        if(typeof chunk!=="string"||chunk.length!==Math.min(slice,total-at))refuse("The saved page could not be read in full.");
+        if(typeof chunk!=="string"||chunk.length!==Math.min(slice,total-at))failed("The saved page could not be read in full.");
         out+=chunk;
       }
       return out;

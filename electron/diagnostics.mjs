@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import { maskSecretLabelsToEnd } from "../shared/md-secret-label.mjs";
+import { KEY_PREFIXES } from "../shared/provider-secret-mask.mjs";
 
 // CREDENTIAL_ENV_NAMES mirrors WORKSPACE_CREDENTIAL_ENV (server/config.ts).
 // Duplicated because the desktop shell cannot import TypeScript; a test
@@ -69,6 +70,7 @@ const CREDENTIAL_TOKEN_FORMATS = [
   /\bAKIA[0-9A-Z]{16}\b/g,
   /\bAIza[0-9A-Za-z_-]{30,}/g,
   /\bnpm_[A-Za-z0-9]{20,}/g,
+  ...KEY_PREFIXES, // the app's one list: a key added there is masked here too
 ];
 // A quote may close the name first: JSON spells the header {"Authorization":"Basic ..."}.
 const AUTHORIZATION =

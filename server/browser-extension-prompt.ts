@@ -7,7 +7,7 @@ import { computerHandoverMounted } from "./computer-handover.ts";
  * DESIGN-JOURNEY-1024 W3 (P3, no setup inside a job): the bot is never told to request a connection, end its turn or have
  * the task sent again; it carries on, and Murage tells the owner about the browser itself. */
 export function extensionBrowserUnavailablePrompt(reason: string): string {
-  return `OWNER'S BROWSER: the owner's own browser (Murage for Chrome) is not ready for this conversation, so no browser tools are mounted this turn. ${reason.trim().slice(0, 200)} Do not say you browsed or can browse now. Do not ask the owner to set up or connect a browser; Murage tells them about it. Continue the task without it.`;
+  return `OWNER'S BROWSER: the owner's own browser (Murage for Chrome) is not ready for this conversation, so no browser tools are mounted this turn. ${reason.trim().slice(0, 200)} Do not say you used it. If you have computer tools, do the web steps with them in a browser window; if Murage refuses that, leave those steps. Do not ask the owner to set up or connect a browser; Murage tells them about it. Continue the task without it.`;
 }
 
 /** What the retired bot route answers (W3): a bot cannot ask for browser setup. */

@@ -50,7 +50,7 @@ export function parsePwsh(text:string, depth=0):Script {
   return {raw:text.slice(start,i),parts:parts.length?parts:[{k:'lit',s:'',quoted:true}]};
  };
  while(i<text.length){const ch=text[i]!;
-  if(/[ \t\r\f\v]/.test(ch)){i++;continue;}
+  if(/[^\S\n]/.test(ch)){i++;continue;} // every blank that ends a word (read), or the loop never ends
   if(ch==='#'){while(i<text.length&&text[i]!=='\n')i++;continue;}
   if(text.startsWith('<#',i)){const e=text.indexOf('#>',i+2);if(e<0){incompleteTail=true;break;}i=e+2;continue;}
   if(ch==='|'&&text[i+1]!=='|'){flush();i++;/* a pipeline continues on the next line after its pipe */while(i<text.length&&/\s/.test(text[i]!))i++;continue;}

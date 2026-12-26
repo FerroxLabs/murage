@@ -13,6 +13,8 @@ type Execution = {
   epoch: number;
   calls: number;
   suspended: boolean;
+  /** Browser calls of this turn that wait for the owner's answer to their own card. */
+  parked: number;
   snapshotRequired: boolean;
   /** Set when a wait handed the browser back: how often each releasable resource had changed hands then. The fresh-snapshot
    * fence trips only if another holder took one since (1.0.20 brsnap); an instant auto-answered ask nobody else used it in
@@ -82,7 +84,7 @@ export class BrowserTurnExecution {
   register(owner: TurnOwner, resources: readonly string[], releasable: readonly string[]): void {
     // Replaced, not released: the same generation registering again keeps the claims it has just taken.
     this.remove(owner.threadId);
-    this.entries.set(owner.threadId, { owner, resources: [...resources], releasable: [...releasable], questions: new Set(), epoch: 0, calls: 0, suspended: false, snapshotRequired: false, changed: new Set() });
+    this.entries.set(owner.threadId, { owner, resources: [...resources], releasable: [...releasable], questions: new Set(), epoch: 0, calls: 0, suspended: false, parked: 0, snapshotRequired: false, changed: new Set() });
   }
   forget(owner: TurnOwner): void { this.forgetThread(owner.threadId, owner.generation); }
   /** The turn's browser use is over (Stop, turn end, engine reload): nothing can call the browser for it again. A stopped run's
@@ -154,6 +156,8 @@ export class BrowserTurnExecution {
   private proven(owner: TurnOwner): boolean {
     try { return this.gone?.(owner) === true; } catch { return false; }
   }
+  /** A browser call of this turn waits for the owner's answer to its card. */
+  asking(threadId: string): boolean { return !!this.entries.get(threadId)?.parked; }
   /** begin() once no step of this turn is executing, so the next step of a batch delivered at once starts after the one before it
    * and is checked afresh (q1026-browserbatch, board :16068). The check and begin() run in one synchronous turn, so of several waiting
    * steps only one starts and the rest wait again. A step parked on an owner card is not executing, and a question waiting for the
@@ -189,12 +193,14 @@ export class BrowserTurnExecution {
     entry.handedBack = undefined;
     let epoch = entry.epoch;
     entry.calls++;
-    let finished = false, counted = true;
+    let finished = false, counted = true, parked = false;
+    const unpark = () => { if (parked) entry.parked--; parked = false; };
     const authorized = () => !signal?.aborted && !finished && counted && this.current(entry) && entry.epoch === epoch && !entry.questions.size
       && entry.resources.every(resource => this.runs.owns(owner, resource));
     const suspend = (requestId: string): ResumeApproval => {
       if (!authorized()) throw new BrowserExecutionRefusal("browser_not_authorized", "This browser turn has ended.");
       this.waiting(owner, requestId, true);
+      if (!parked) { parked = true; entry.parked++; }
       // Nothing is executing in this RPC while it awaits its card. Preserve its
       // stack and approval binding, but remove it from the active-call drain.
       counted = false;
@@ -202,6 +208,7 @@ export class BrowserTurnExecution {
       this.drain(entry);
       let resuming: Promise<void> | undefined;
       return (releaseAfter = false, approvalSignal?: AbortSignal) => resuming ??= (async () => {
+        unpark();
         this.waiting(owner, requestId, false);
         await new Promise<void>((resolve, reject) => {
           let settled = false;
@@ -247,7 +254,7 @@ export class BrowserTurnExecution {
     return { authorized, bootstrapOnly, within: work => this.call.run({ threadId: owner.threadId, suspend }, work), finish: success => {
       if (finished) return;
       if (success && snapshot && authorized()) entry.snapshotRequired = false;
-      finished = true;
+      finished = true; unpark();
       if (counted) entry.calls--;
       counted = false;
       this.drain(entry);

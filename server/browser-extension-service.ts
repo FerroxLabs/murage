@@ -356,13 +356,16 @@ export async function createBrowserExtensionService(options: {
     // False: the log is still there. No screen says it was deleted; this line is the report.
     try { if (browserActivityStore()?.deleteBinding(entry.context.bindingId) === false) console.warn('[browser-extension] a retired binding\'s activity log could not be removed'); } catch { /* best effort */ }
   };
+  /** When the owner last pressed Stop in a conversation (never a fault's stop, a switch or Off). It belongs to the conversation, so no end of a
+   * task takes it away; only Start again does (a message of the owner is read from the conversation itself). A build without this field ignores it. */
+  const ownerStops = new Map<string, number>();
   let saving = Promise.resolve();
   /** The last state queued for writing, without the activity clock. A write that would change nothing but the clock is not made; the debounced save (force) still keeps the clock fresh. */
   let queuedSignature: string | undefined;
   const persist = (force = false) => {
     // Finished (retired) tasks are kept for a while so their Stop stays final, then forgotten oldest first.
     for (const [id, entry] of entries) { if (entries.size <= 192) break; if (entry.retired && entry.state === 'stopped') { retire(entry); entries.delete(id); } }
-    const document = { version: STATE_VERSION, bindings: [...entries.values()].map(entry => {
+    const document = { version: STATE_VERSION, ...(ownerStops.size ? { ownerStops: Object.fromEntries(ownerStops) } : {}), bindings: [...entries.values()].map(entry => {
       const { context, state, sites, retired } = entry; const task = entry.task;
       // A stopped or retired task holds nothing. A running one keeps its id, its clock and exactly the grants it holds now.
       const live = task && state !== 'stopped' && !retired;
@@ -421,6 +424,7 @@ export async function createBrowserExtensionService(options: {
     if (stored && typeof stored === 'object' && Number.isSafeInteger(stored.version) && stored.version > STATE_VERSION) fail('newer_state');
     // Version 1 (before T22) has no task or grants and loads as it always did. Anything else that is not a file this code wrote is set aside (below), never guessed at.
     if (!stored || typeof stored !== 'object' || (stored.version !== 1 && stored.version !== STATE_VERSION) || !Array.isArray(stored.bindings) || stored.bindings.length > 256) fail('invalid_service_state');
+    for (const [threadId, at] of Object.entries((stored as { ownerStops?: Record<string, number> }).ownerStops ?? {})) if (Number.isSafeInteger(at)) ownerStops.set(threadId, at);
     const upgraded = stored.version === STATE_VERSION;
     const restoredEnds: { entry: Entry; taskId: string; reason: TaskEndReason }[] = [];
     let repair = false;
@@ -876,6 +880,8 @@ export async function createBrowserExtensionService(options: {
     }
     if (message.event === 'takeover' || message.event === 'disconnected' || message.event === 'stopped') await endTask(entry, message.event === 'stopped' ? 'stop' : message.event).catch(() => {});
     entry.revision++;
+    // A Stop the server did not send itself was pressed in the browser: the side panel, the page or the extension's Off.
+    if (message.event === 'stopped' && entry.state !== 'stopped') ownerStops.set(entry.context.threadId, now());
     if (['stopped', 'paused', 'takeover', 'disconnected'].includes(message.event)) {
       entry.state = message.event === 'stopped' ? 'stopped' : entry.state === 'stopped' ? 'stopped' : 'paused'; await persist();
     }
@@ -1669,7 +1675,9 @@ export async function createBrowserExtensionService(options: {
       if (old.state !== 'stopped') fail('not_stopped');
       const profile = broker.profiles().find(item => item.profileId === old.context.profileId) ?? fail('host_offline');
       if (!['scoped_cdp', 'durable_stop', 'explicit_share', 'manual_pause', 'engine_cdp_v1', 'unexpected_input_pause', 'ordered_requests_v1'].every(capability => profile.capabilities.includes(capability))) fail('incompatible_capabilities');
-      return { ...(await freshBinding(old.context, authorize)).context };
+      const fresh = await freshBinding(old.context, authorize);
+      if (ownerStops.delete(old.context.threadId)) await persist().catch(() => {});
+      return { ...fresh.context };
     },
     /** SABLE-B 5.7: the broker accepted a hello for this profile. Every entry of that profile runs each registered hello step, in order,
      * none awaited; this returns at once. */
@@ -1903,13 +1911,14 @@ export async function createBrowserExtensionService(options: {
       if (taken.length) await persist().catch(() => {});
       return [...new Set(taken)];
     },
+    ownerStoppedAt(threadId: string) { return ownerStops.get(threadId); },
     async expireTasks() { for (const entry of entries.values()) await expireDue(entry).catch(() => {}); },
     stoppedByExtension(bindingId: string): boolean {
       const entry = entries.get(bindingId);
       return entry?.state === 'stopped' && entry.runtimeState === 'stopped';
     },
-    async stop(bindingId: string) {
-      const entry = entryFor(bindingId); const already = entry.state === 'stopped' && entry.runtimeState === 'stopped';
+    async stop(bindingId: string, byOwner = false) {
+      const entry = entryFor(bindingId); if (byOwner) ownerStops.set(entry.context.threadId, now()); const already = entry.state === 'stopped' && entry.runtimeState === 'stopped';
       // Round 10 (R10-03): the extension is fenced FIRST, before any file is written. Stop is never delayed by a disk write.
       entry.state = 'stopped'; entry.revision++; const rev = entry.revision;
       // Stopping what is already stopped asks the extension for nothing: each stop advances its generation.

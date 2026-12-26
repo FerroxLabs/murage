@@ -1064,6 +1064,7 @@ src/components/ProcedureVersionHistory.test.ts	extended
 src/components/ProjectBoardDialog.test.ts	extended
 src/components/project-page-1026.dom.test.ts	extended
 src/components/project-page-1026.server.dom.test.ts	extended
+src/components/ProjectSettingsStale-1027.server.dom.test.ts	extended
 src/components/room-share-entry-1026.server.dom.test.ts	extended
 src/components/ComposerAttachMenu-1026.server.dom.test.ts	extended
 src/components/project-resume-1026.store.server.dom.test.ts	extended
@@ -1566,6 +1567,7 @@ electron/setup-page.electron.test.mjs	extended
 server/static-ui-reason.test.ts	extended
 server/static-ui-setup-page.test.ts	extended
 server/static-ui-setup-page.e2e.test.ts	extended
+server/static-ui-first-open-1026.test.ts	extended
 
 server/c11-refused-resend-api.test.ts
 server/drivers/acp/opencode-pinned-catalog.test.ts
@@ -1589,6 +1591,8 @@ server/low-disk-repro.test.ts	extended
 server/low-disk-restarters.test.ts	extended
 server/low-disk-sites.test.ts	extended
 server/low-disk-start.test.ts	extended
+server/low-disk-open-1027.test.ts	extended	real starts: an update or another start write that does not fit the disk leaves the app open, never an app that ends at each start
+server/first-message-after-install-1027-api.test.ts	extended	real server: the first messages after an install meet no index build holding the write lock
 server/low-disk-strict.test.ts	extended
 server/wal-disk-recovery-1021.test.ts	extended
 server/read-only-authority.test.ts	extended
@@ -1703,6 +1707,7 @@ server/memcore-migrate-busy-1025-api.test.ts	extended	real server + the 1.0.24 b
 server/memcore-migrate-crash-1025-api.test.ts	extended	real server + the 1.0.24 build (needs .memv2-compat-old-1024 = rc/1024-rc14b 70966297e2): killed inside the bring-over transaction and right after it commits, the server comes back with each live 1.0.24 record a note exactly once
 server/memcore-migrate-reup-1025-api.test.ts	extended	real server: after memory-downgrade --to 14, the next 1.0.25 open brings the from-1.0.25.md notebook notes back once and removes the file and its pointer
 server/memcore-migrate-reupsep-1025-api.test.ts	extended	real server: a note with U+2028, U+2029 or a lone CR comes back at the re-upgrade after memory-downgrade --to 14 and leaves no line in the notebook
+server/older-format-start-1026-api.test.ts	extended	real server and release folders from 1.0.11, 1.0.17, 1.0.21 and 1.0.25: chats and routines work with memory off, and shipped 1.0.26 reopens the folder after an interrupted update
 server/memcore-reupgrade-redact-1026-api.test.ts	extended	real server: a step-back notebook line holding a secret comes back as a note with the secret masked, and a line matching a live unmasked 1.0.24 note is not brought back twice
 server/memcore-migrate-flagged-1025-api.test.ts	extended	real server: memory-downgrade --to 14 adds every chat holding a no-memory line to the 1.0.24 excluded list
 server/memcore-step-back-desktop-1025.test.ts	extended	the desktop Help item for 1.0.24 runs memory-downgrade --to 14 through main.mjs prepare, the real runner and worker; the 1.0.18 prepare with a core file names the 1.0.24 step first
@@ -1729,6 +1734,7 @@ server/toolgaps2-1024-api.test.ts	extended
 scripts/readme-facts.test.mjs	extended
 server/memcore-backup-restore-1026-api.test.ts	extended	real server + recovery command: a backup after the 1.0.24 copy was purged, restored and booted, keeps the core notes once; a backup with no core file restored over one brings the records over once (W14)
 server/memcore-restore-forgets-1026-api.test.ts	extended	real server + recovery command, core on: a phrase forgotten through the core stays forgotten in memcore.db across Undo (W-UNDO) and across a restore of an older backup (W-FWD); an unreadable live core file refuses the restore with nothing moved (W-REFUSE); a note forgotten by id leaves the restored notebook file at the first start (W-NOTEBOOK)
+server/memcore-stepback-refused-1026-api.test.ts	extended	real server + the 1.0.24 build (needs .memv2-compat-old-1024 = rc/1024-rc14b 70966297e2): after a 1.0.24 step back refused for a forget still owed, 1.0.24 cannot open the folder and reads no forgotten note
 server/owner-display-1024.test.ts	extended
 src/state/stream-region-1024.test.ts	extended
 server/memforget2-phrase-1025-api.test.ts	extended	M2 WF1 real server: a phrase forget leaves no copy in any table, column or raw byte of the data dir; sibling stays (RED until the M2 forget lands; moves to gate when GREEN)
@@ -1873,8 +1879,10 @@ server/memory/forget-orphan-overflow-1026.test.ts	extended	q1026-l5revokewalk M1
 server/h95-keyrefused-copy-1026-api.test.ts	extended	H95 booted server: a bare Flux 401 with no reason never tells the owner to check the key, keeps the key, and the next message runs
 server/drivers/acp/fuigo-turn-summary-1026.test.ts	extended	H96 a real Fuigo engine (FUIGO_REAL_ENGINE_BINARY, opt-in) makes no turn-summary or title-refresh call over 7 turns; an owner FUIGO_TURN_SUMMARY=1 is kept
 server/drivers/acp/fuigo-warm-real-1026.test.ts	extended	P15 a real Fuigo engine (FUIGO_REAL_ENGINE_BINARY, opt-in; FUIGO_REAL_ENGINE_REQUIRED=1 fails when missing): 10 plain turns = 1 spawn, wrong frame, Stop, model change, other chat, 10 min idle, slow server, 1.0.50 floor; mounted turns cold on 1.0.51
+server/drivers/acp/fuigo-slow-server-real-1027.test.ts	extended	#54 #31 #25 on the real Fuigo binary (FUIGO_REAL_ENGINE_BINARY, opt-in; FUIGO_REAL_ENGINE_REQUIRED=1 fails when missing): slow, hung and late MCP servers beside Murage's own
 server/owedreboot-release-1026.test.ts	extended	real server + real kill -9 + real restart: a chat stuck by a crash is freed at start only when the boot id differs from the one the last start stored; same id, first start, clock moved and owner Stop stay held (H98 SMALL)
 server/downgrade-1025-gate.test.ts	extended (H100 downgrade gate: public ffc62f8bb9 or DOWNGRADE_1025_OLD_BUILD)
+server/downgrade-1026-gate.test.ts	extended	H100 the step back to 1.0.26: its shipped server opens the folder, nothing is lost and no forgotten word comes back (also after a killed Forget and with a queued message)
 server/memory/revokestorm-bindpass-route-1026.test.ts	extended	Protects deletion cleanup on the booted app: three conversations deleted by the owner's DELETE route run one bindings pass between their queued jobs and every copied binding is revoked (q1026-revokestorm M03, ASTRA n4:23414)
 server/memory/revokestorm-lessonwords-route-1026.test.ts	extended	Protects forgetting on the booted app: a conversation deleted by the owner's DELETE route erases the words of every lesson row resting on it and of every copy, in any state or version, and Keep after it answers 409 (q1026-revokestorm M23, MAIN-RULING n4:23564)
 server/memory/revokestorm-lessonfan-route-1026.test.ts	extended	Protects forgetting on the booted app: a conversation deleted by the DELETE route erases a lesson's copies one page a runner step, and no row keeps words after an owner Undo or edit through the lesson routes or an app restart between two pages, at 10 and 1000 copies (q1026-revokestorm M23, MAIN-RULING n4:23564 (4))
@@ -1884,7 +1892,7 @@ server/memhold-set-aside-1026-api.test.ts	extended	q1026-memhold-build SR07 (DES
 server/memhold-tool-forget-1026-api.test.ts	extended	q1026-memhold-build SR07 round 3 (FABLE :22415 H1/H2) the bot forget tool and the words forget reach the set-aside place in the asking bot's reach only, booted server, core on
 server/setasideoff-1026-api.test.ts	extended	q1026-setasideoff (MAIN-RULING 2026-12-15T23:54:44Z) POST /api/memory/action set-aside-damaged refused 409 until SR07 is finished, booted server with a held fixture
 server/sr17-signal-hold-booted-1026.test.ts	extended	On a running app, a held Signal recovery still lets a scheduled routine run and a run limit stop a long run (about 5 minutes)
-server/drivers/acp/fuigo-title-call-1026.test.ts	extended	H102 a real Fuigo engine (FUIGO_REAL_ENGINE_BINARY, opt-in) makes exactly one model request per plain answer in Murage's private homes (automatic, No limits, routed), counted by body over turns 1-3, resumed and a new chat
+server/drivers/acp/fuigo-title-call-1026.test.ts	extended	H102 a real Fuigo engine (FUIGO_REAL_ENGINE_BINARY, opt-in) makes exactly one model request per plain answer in owner, automatic, No limits and routed homes, counted by body over turns 1-3, restart, a fresh engine session and a new chat
 server/memory/revokestorm-slicefill-route-1026.test.ts	extended	Protects the revoke runner's commit count on the booted app: a conversation deleted by the DELETE route has its job stepped in slices that fill their deadline, about work / budget commits, not the old 2-4 ms band (q1026-revokestorm M03, M02-TRACE n4:23353, MAIN-RULING n4:23537)
 server/extra-protection-1026.test.ts	extended	Diagnostics says whether extra protection is on for this computer, and never the word sandbox (H71)
 server/memory-reclaim-disk-honesty.test.ts	extended	H56 booted server: a space hand-back that fails on a held lock (not disk) leaves the button available and never says the disk is short
@@ -1957,3 +1965,5 @@ server/resendwords-1026-api.test.ts	extended	q1026-resendwords Send again (or a 
 server/resendwords-roads-1026-api.test.ts	extended	q1026-resendwords Send again after a project ended or a backup was restored while the message waited, and with the newer room queue off
 server/resendwords-delivery-1026-api.test.ts	extended	q1026-resendwords a busy bot answers the resent line later with all of it; a written line counts as delivered after a Stop or a kill
 server/resendwords-withheld-1026-api.test.ts	extended	q1026-resendwords a message waiting behind that round stays out of its prompts; a Send again stopped in setup calls no engine and reads as an ordinary stopped line (active, paused, never-memory)
+server/room-wait-upgrade.test.ts	extended	Completed queued room turns survive an upgrade before later prompts use their history
+server/claude-flux-tools-first-request-api.test.ts	extended	opt-in real Claude Code (MURAGE_REAL_CLI_DIR + CODEX_FIXTURE_TLS) on a booted server: which tools a Flux launch offers in its first request, with asks and the deny list unchanged

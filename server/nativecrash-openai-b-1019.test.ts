@@ -122,6 +122,21 @@ it('OAM: a refused turn whose MCP tree outlives the stop closes unconfirmed (tim
   const R = await waitFor(() => refusalsOf('nc-oam')[0], 'the append refusal');
   const result = await R.teardown;
   const held = Number(readFileSync(pids, 'utf8').split('\n')[1]); stray.add(held);
+  if (process.platform === 'win32') {
+    // Windows: the server's job object holds every descendant, one that left its session too (chat-mcp-client.ts H6), so no tree
+    // outlives the stop. A confirmed close must therefore mean the descendant is really gone, and the turn ends once, as refused.
+    expect(result, 'the job ended the whole tree').toEqual({ confirmed: true });
+    expect(held, 'the descendant had started').toBeGreaterThan(0);
+    expect(alive(held), 'confirmed only with the descendant gone').toBe(false);
+    expect([R.site, R.closer]).toEqual(['openai.append', 'driver']);
+    expect(await x.recorder.until(e => e.type === 'turn.completed' && e.turnId === sent.turnId)).toMatchObject({ ok: false, stopReason: 'memory-refused' });
+    await new Promise(r => setTimeout(r, 100));
+    expect(x.completed(sent.turnId), 'one terminal').toHaveLength(1);
+    expect(await instance!.adapter.awaitTurnTeardown!('nc-oam', sent.turnId)).toEqual({ closeConfirmed: true });
+    expect(refusalsOf('nc-oam'), 'one R').toHaveLength(1);
+    expect(x.watch.escaped).toEqual([]);
+    return;
+  }
   expect(result, 'the one close waited its budget and did not confirm').toEqual({ confirmed: false, reason: 'timeout' });
   expect([R.site, R.closer]).toEqual(['openai.append', 'driver']);
   expect(alive(held), 'the refusal only waits: the held descendant was never killed').toBe(true);

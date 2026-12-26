@@ -4,7 +4,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { applyLoginProfileArguments } from "./background-login.mjs";
+import { applyLoginProfileArguments, createBackgroundLogin, settleLoginProfile } from "./background-login.mjs";
+import { prepareUpdaterRestart } from "./updater-restart.mjs";
 import { CLOSED_DUE_FLAG, CLOSED_DESCRIPTOR_FLAG, parseClosedBackupArguments, readClosedBackupDescriptor, closedProfileEnvironment, assertClosedProfileBinding } from "./backup-closed-profile.mjs";
 import { enforceProxyLaunchGuard } from "./proxy-launch-guard.mjs";
 import { createOsShell } from "./os-shell.mjs";
@@ -21,8 +22,8 @@ assert(start>=0&&end>start,"Actual isolated startup block must exist");
 // MAIN RULING c27f55e312: startup also builds the OS shell boundary; inject its
 // real factory so the full profile-isolation block still runs unchanged.
 const closedProfile={enforceProxyLaunchGuard,createOsShell,electronShell:{},CLOSED_DUE_FLAG,CLOSED_DESCRIPTOR_FLAG,parseClosedBackupArguments,readClosedBackupDescriptor,closedProfileEnvironment,assertClosedProfileBinding};
-const run=new Function("app","process","fs","path","applyLoginProfileArguments",...Object.keys(closedProfile),source.slice(start,end));
-function context(env,argv=[]){const calls=[];return {calls,env,run:()=>run({setPath:(key,value)=>calls.push([key,value]),setAppLogsPath:value=>calls.push(["logs",value])},{env,argv,exit:code=>{throw new Error(`unexpected exit ${code}`);}},fs,path,applyLoginProfileArguments,...Object.values(closedProfile))};}
+const run=new Function("app","process","fs","path","applyLoginProfileArguments","settleLoginProfile",...Object.keys(closedProfile),source.slice(start,end));
+function context(env,argv=[],paths={home:"/fixture/home",userData:"/fixture/home/user-data"}){const calls=[];return {calls,env,run:()=>run({getPath:name=>paths[name],setPath:(key,value)=>calls.push([key,value]),setAppLogsPath:value=>calls.push(["logs",value])},{env,argv,exit:code=>{throw new Error(`unexpected exit ${code}`);}},fs,path,applyLoginProfileArguments,settleLoginProfile,...Object.values(closedProfile))};}
 
 test("ordinary installed launches keep default user data, session and log paths",()=>{
   const fixture=context({});fixture.run();assert.deepEqual(fixture.calls,[]);
@@ -72,5 +73,35 @@ test("invalid or unpaired roots fail before any Electron path changes",()=>{
       {MURAGE_USER_DATA:user,MURAGE_DATA_DIR:link},
       {MURAGE_USER_DATA:path.join(root,"missing"),MURAGE_DATA_DIR:data},
     ]){const fixture=context(env);assert.throws(fixture.run);assert.deepEqual(fixture.calls,[]);}
+  }finally{safeWipeSync(root);}
+});
+
+// The arguments the Settings switch really registers, handed to the startup block as the sign-in launch would.
+async function signInArguments(profileDir,userDataDir){
+  let args;
+  const app={getLoginItemSettings:()=>({launchItems:[]}),setLoginItemSettings:value=>{args=value.args;}};
+  await createBackgroundLogin({platform:"win32",app,installed:true,profileDir,userDataDir,executable:"C:\\Murage\\Murage.exe"}).write(true);
+  return ["Murage",...args];
+}
+const updateReady=async environment=>{let closed=0;await prepareUpdaterRestart({environment,isClosing:()=>false,isCleanedUp:()=>false,readActivity:async()=>({bots:[],groups:[]}),cleanup:async()=>{closed++;}});return closed;};
+
+test("the ordinary installation started at sign-in can restart to update; another profile still says so",async()=>{
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(),"murage-memory-profile-")));
+  try{
+    const home=path.join(root,"home"),data=path.join(home,".murage"),userData=path.join(home,"user-data"),other=path.join(root,"other");
+    for(const directory of [data,userData,other])fs.mkdirSync(directory,{recursive:true});
+    const link=path.join(root,"home-link");fs.symlinkSync(home,link,process.platform==="win32"?"junction":"dir");
+    for(const at of [home,link]){
+      const paths={home:at,userData:path.join(at,"user-data")};
+      const ordinary=context({},await signInArguments(data,userData),paths);ordinary.run();
+      assert.equal(await updateReady(ordinary.env),1);
+      assert.deepEqual(ordinary.calls,[],"the default folders are used as in any launch");
+    }
+    const custom=context({},await signInArguments(other,userData),{home,userData});custom.run();
+    assert.equal(custom.env.MURAGE_DATA_DIR,other);
+    await assert.rejects(updateReady(custom.env),{code:"UPDATER_CUSTOM_PROFILE"});
+    // A folder the person set themselves is a custom profile, also when it is spelled like the default one.
+    const chosen=context({MURAGE_DATA_DIR:data,MURAGE_USER_DATA:userData},[],{home,userData});chosen.run();
+    await assert.rejects(updateReady(chosen.env),{code:"UPDATER_CUSTOM_PROFILE"});
   }finally{safeWipeSync(root);}
 });
