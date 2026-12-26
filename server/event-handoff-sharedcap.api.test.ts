@@ -111,7 +111,14 @@ describe("a queued hand-off to a shared bot whose queue is full", () => {
     const row = await until(() => { const r = rowFor(asker.id, target.id); return r?.target_thread_id && ["done", "failed"].includes(r.state) ? r : null; });
     // The target busy in its own chat: the ask takes the busy fallback (a delegate queues either way).
     const held = run.call("/api/internal/ask-bot", { toBotId: target.id, message: `HOLD${targetTag} keep the shared bot busy` });
-    await until(() => { try { readFileSync(dataFile("seen" + targetTag)); return true; } catch { return false; } });
+    await until(() => { try { readFileSync(dataFile("seen" + targetTag)); return true; } catch { return false; } }).catch(async (error: Error) => {
+      const rows = withDb(false, db => db.prepare("SELECT id, verb, state, substr(payload_text,1,30) AS words, target_thread_id AS t, created_at AS at FROM room_requests WHERE to_bot_id=? ORDER BY created_at").all(target.id));
+      const answer = await Promise.race([held.then(async r => r.status + " " + (await r.text()).slice(0, 300), (e: Error) => "failed " + e.message), sleep(500).then(() => "no answer yet")]);
+      const bots = ((await api("GET", "/api/bots")).body?.bots as any[]).map(b => ({ name: b.name, busy: b.busy }));
+      console.log("STUCK " + JSON.stringify({ site: path, now: Date.now(), rows, answer, bots }));
+      console.log("STUCKLOG " + JSON.stringify(readFileSync(fixture.info.logPath, "utf8").split("\n").slice(-25)));
+      throw error;
+    });
     const busy = async () => ((await api("GET", "/api/bots")).body?.bots as Array<{ id: string; busy?: boolean }> | undefined)?.find(bot => bot.id === target.id)?.busy === true;
     for (let i = 0; i < 100 && !(await busy()); i++) await sleep(100);
     expect(await busy()).toBe(true);

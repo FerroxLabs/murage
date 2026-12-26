@@ -122,7 +122,8 @@ export function runWhatsNewAction(action: WhatsNewAction, dispatch: (action: Act
       dispatch({ type: "toggleAppSettings", open: true, section: "engines" });
       return true;
     case "backups":
-      dispatch({ type: "toggleAppSettings", open: true, section: "backups" });
+    case "storage":
+      dispatch({ type: "toggleAppSettings", open: true, section: action });
       return true;
     // 1.0.15. Needs you, on its decisions: every request waiting on you.
     case "needsYou":

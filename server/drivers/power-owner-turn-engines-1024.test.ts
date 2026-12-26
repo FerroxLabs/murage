@@ -17,7 +17,7 @@ import { bindOpenAIFixture } from '../testing/bound-openai-fixture.ts';
 import { fixtureBotFolder } from '../testing/bot-folder-fixture.ts';
 import { fixtureMountTurn, admittedFixtureInstance } from '../testing/mcp-admission-fixture.ts';
 import { useOutsideStoreFixture } from '../testing/outside-store-fixture.ts';
-import { resetShutdownDropForTests } from '../procs.ts';
+import { resetShutdownDropForTests, type EngineTurnSpawn } from '../procs.ts';
 import { OpenAICompatDriver } from './openai-compat.ts';
 import { ClaudeDriver } from './claude.ts';
 import { CodexDriver } from './codex.ts';
@@ -37,7 +37,7 @@ vi.mock('../procs.ts', async importOriginal => {
     engineJob: (options?: Parameters<typeof real.engineJob>[0]) => (globalThis as Record<symbol, unknown>)[Symbol.for('power.win32')] === true ? win32(() => real.engineJob(options)) : real.engineJob(options),
     hostPowerKeyField: (options?: Parameters<typeof real.hostPowerKeyField>[0]) => (globalThis as Record<symbol, unknown>)[Symbol.for('power.win32')] === true ? win32(() => real.hostPowerKeyField(options)) : real.hostPowerKeyField(options),
     spawnCli: ((command: string, args: string[], options: object, job?: { name?: string; hostPower?: boolean }, ...rest: unknown[]) => {
-      if ((globalThis as Record<symbol, unknown>)[Symbol.for('power.win32')] === true) { seen.jobs.push({ job, threadId: rest[1] }); return (real.spawnCli as (...a: unknown[]) => unknown)(command, args, options, undefined, ...rest); }
+      if ((globalThis as Record<symbol, unknown>)[Symbol.for('power.win32')] === true) { seen.jobs.push({ job, threadId: (rest[1] as EngineTurnSpawn | undefined)?.threadId }); return (real.spawnCli as (...a: unknown[]) => unknown)(command, args, options, undefined, ...rest); }
       return (real.spawnCli as (...a: unknown[]) => unknown)(command, args, options, job, ...rest);
     }) as typeof real.spawnCli,
   };

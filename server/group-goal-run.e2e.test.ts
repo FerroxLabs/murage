@@ -1817,7 +1817,7 @@ describe("goal-driven channel runs", () => {
     // thirteen engine turns, each a fresh CLI process: Windows starts a process
     // several times slower than Linux, so the wait grows with every turn taken
     const goalRun = await pollWhileProgressing(async () => {
-      const state = (await api("GET", "/api/bots?messages=40")).body;
+      const state = (await api("GET", "/api/bots?messages=200")).body; // (thirteen turns make about forty messages, and the card is the second)
       const current = state.groups.find((candidate: { id: string }) => candidate.id === room.id);
       return current?.messages.find((message: { kind: string }) => message.kind === "goal.run")?.goalRun;
     }, GOAL_RUN_WAIT(85_000));

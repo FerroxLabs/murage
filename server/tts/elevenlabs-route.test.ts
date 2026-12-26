@@ -50,6 +50,18 @@ it("the isolated app speaks Thai and listens after saving an own ElevenLabs key"
   expect(upload.key).toBe("fixture-voice"); expect(upload.body).toContain("scribe_v2"); expect(upload.body).toContain('filename="clip.webm"');
   console.log("isolated ElevenLabs fixture: key saved, Thai v3 audio received, Scribe transcript received, public config contains no key");
 });
+it("a key saved in Settings in its real shape reaches ElevenLabs whole and is never shown back", async () => {
+  const key = "s" + "k_" + "0fa1b2c3d4e5".repeat(4);
+  const patch = (value: string) => fetch(`${fixture.info.url}/api/config`, { method: "PATCH", headers: { "content-type": "application/json", ...desktop }, body: JSON.stringify({ tts: { provider: "elevenlabs", key: value, voice: "fixtureVoice" } }) });
+  expect((await patch(key)).status).toBe(200);
+  try {
+    expect(await (await fetch(`${fixture.info.url}/api/config`, { headers: desktop })).text()).not.toContain(key.slice(0, 12));
+    requests.length = 0;
+    const speech = await fetch(`${fixture.info.url}/api/tts/speak`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "Hello again" }) });
+    expect(speech.status).toBe(200);
+    expect(requests.find(request => request.path.startsWith("/v1/text-to-speech/"))!.key).toBe(key);
+  } finally { await patch("fixture-voice"); }
+});
 it("the isolated transcription route refuses to replay the owner's audio or key across a redirect", async () => {
   let received = 0;
   const recipient = createServer((_req, res) => { received++; res.end(); });

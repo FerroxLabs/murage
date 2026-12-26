@@ -1,0 +1,350 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1027-looktoday-copyrev",
+    "account": "claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed"
+  },
+  "author": "cl-1027-looktoday",
+  "date": "2026-12-25",
+  "base": "a9df3402e49",
+  "scope": "Today in the one look",
+  "strings": {
+    "en:ux.l2a.today.tag.nothingToDecide": {
+      "text": "Nothing to decide",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.engineStops": {
+      "text": "{n} bots use it and cannot answer until this is fixed.",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.engineStopsOne": {
+      "text": "1 bot uses it and cannot answer until this is fixed.",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.look.busy": {
+      "text": "The service it needs is busy",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.done.failed": {
+      "text": "Did not finish",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.done.last": {
+      "text": "Last result",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.lead.need": {
+      "text": "{n} need you",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.lead.needOne": {
+      "text": "1 needs you",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.lead.working": {
+      "text": "{n} working",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.today.lead.failed": {
+      "text": "{n} did not finish",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.tag.nothingToDecide": {
+      "text": "Nichts zu entscheiden",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.look.busy": {
+      "text": "Der benötigte Dienst ist ausgelastet",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.done.failed": {
+      "text": "Nicht fertig geworden",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.done.last": {
+      "text": "Letztes Ergebnis",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.lead.need": {
+      "text": "{n} brauchen dich",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.lead.needOne": {
+      "text": "1 braucht dich",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.lead.working": {
+      "text": "{n} bei der Arbeit",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.lead.failed": {
+      "text": "{n} nicht fertig geworden",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.tag.nothingToDecide": {
+      "text": "Nada que decidir",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.engineStops": {
+      "text": "{n} bots lo usan y no pueden responder hasta que se arregle.",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.engineStopsOne": {
+      "text": "1 bot lo usa y no puede responder hasta que se arregle.",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.look.busy": {
+      "text": "El servicio que necesita está ocupado",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.done.failed": {
+      "text": "No terminó",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.done.last": {
+      "text": "Último resultado",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.lead.need": {
+      "text": "{n} te necesitan",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.lead.needOne": {
+      "text": "1 te necesita",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.lead.working": {
+      "text": "{n} trabajando",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.tag.nothingToDecide": {
+      "text": "Rien à décider",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.engineStops": {
+      "text": "{n} bots l'utilisent et ne peuvent pas répondre tant que ce n'est pas réglé.",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.engineStopsOne": {
+      "text": "1 bot l'utilise et ne peut pas répondre tant que ce n'est pas réglé.",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.look.busy": {
+      "text": "Le service nécessaire est occupé",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.done.failed": {
+      "text": "Non terminée",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.done.last": {
+      "text": "Dernier résultat",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.lead.working": {
+      "text": "{n} au travail",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.tag.nothingToDecide": {
+      "text": "तय करने को कुछ नहीं",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.engineStops": {
+      "text": "{n} बॉट इसका उपयोग करते हैं और इसके ठीक होने तक जवाब नहीं दे सकते।",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.engineStopsOne": {
+      "text": "1 बॉट इसका उपयोग करता है और इसके ठीक होने तक जवाब नहीं दे सकता।",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.look.busy": {
+      "text": "ज़रूरी सेवा अभी व्यस्त है",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.done.failed": {
+      "text": "पूरा नहीं हुआ",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.done.last": {
+      "text": "पिछला नतीजा",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.lead.need": {
+      "text": "{n} को आपकी ज़रूरत है",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.lead.needOne": {
+      "text": "1 को आपकी ज़रूरत है",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.tag.nothingToDecide": {
+      "text": "判断が必要なものはありません",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.engineStops": {
+      "text": "{n} 体のボットがこれを使っていて、解決するまで返答できません。",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.engineStopsOne": {
+      "text": "1 体のボットがこれを使っていて、解決するまで返答できません。",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.look.busy": {
+      "text": "必要なサービスが混み合っています",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.done.failed": {
+      "text": "未完了",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.done.last": {
+      "text": "前回の結果",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.lead.need": {
+      "text": "対応待ち {n} 件",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.lead.needOne": {
+      "text": "対応待ち 1 件",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.lead.working": {
+      "text": "作業中 {n} 件",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.today.lead.failed": {
+      "text": "{n} 件は未完了",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.tag.nothingToDecide": {
+      "text": "Nada para decidir",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.look.busy": {
+      "text": "O serviço necessário está ocupado",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.done.failed": {
+      "text": "Não terminou",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.done.last": {
+      "text": "Último resultado",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.lead.need": {
+      "text": "{n} precisam de você",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.lead.needOne": {
+      "text": "1 precisa de você",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.lead.working": {
+      "text": "{n} trabalhando",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.tag.nothingToDecide": {
+      "text": "没有需要决定的事",
+      "en": "Nothing to decide",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.engineStops": {
+      "text": "{n} 个机器人使用它，修复之前无法回答。",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.engineStopsOne": {
+      "text": "1 个机器人使用它，修复之前无法回答。",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.look.busy": {
+      "text": "所需的服务正忙",
+      "en": "The service it needs is busy",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.done.failed": {
+      "text": "未完成",
+      "en": "Did not finish",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.done.last": {
+      "text": "上次结果",
+      "en": "Last result",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.lead.working": {
+      "text": "{n} 个正在工作",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.lead.failed": {
+      "text": "{n} 个未完成",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

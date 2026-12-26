@@ -122,6 +122,30 @@ describe("q1026-roomshare: a room share drafts and asks the owner on both entry 
     expect((await transcript(room.threadId)).some(m => JSON.stringify(m).includes("Remember the blue kettle."))).toBe(true);
   }, 240_000);
 
+  it("W-ONE-CARD a room share asks on its own card only: no approval row beside it, for the owner's Find and the bot's own ask, and 33 asks leave the room open", async () => {
+    const { bot, room } = await botInRoom("Fixture one card bot");
+    const approvals = async () => (await transcript(room.threadId)).filter(m => m.card || m.kind === "options").map(m => m.card?.tool ?? m.kind);
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "Find the kettle note. __fixture_hold_authority__ ONECARDTAG" })).status).toBeLessThan(300);
+    const turn = await turnFor("ONECARDTAG");
+    const env = Object.values(turn.mcpConfig?.mcpServers ?? {}).map(server => server.env ?? {}).find(e => e.MURAGE_ROOM_SHARE === "1");
+    try {
+      const res = await fetch(`${fixture.info.url}/api/internal/room-share/ask`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${env!.MURAGE_COMMS_TOKEN}` }, body: JSON.stringify({ query: "kettle", from: "my-chats" }) });
+      expect(res.status).toBe(200);
+      const row = (await transcript(room.threadId)).find(m => typeof m.roomShareId === "string");
+      expect({ asked: typeof row?.roomShareId, approvals: await approvals() }, "the bot's ask").toEqual({ asked: "string", approvals: [] });
+      // the one card works while the turn still runs: what the owner picked, and only that, reaches the room
+      const card = await api("GET", `/api/room-shares/${row!.roomShareId}`);
+      const picked = (card.body.share.excerpts as Array<{ messageId: string; text: string }>).filter(e => e.text === "Remember the blue kettle.");
+      const shared = await api("POST", `/api/room-shares/${row!.roomShareId}/share`, { nonce: card.body.share.nonce, digest: card.body.share.digest, keep: picked.map(e => e.messageId) });
+      expect([shared.status, shared.body?.status, await quoteTexts(room.threadId)], shared.text).toEqual([200, "shared", ["> Remember the blue kettle."]]);
+    } finally { finish(turn); }
+    for (let i = 0; i < 33; i++) {
+      const asked = await api("POST", `/api/groups/${room.id}/room-shares`, { botId: bot.id, query: "kettle", from: "my-chats" });
+      expect([asked.status, typeof asked.body?.shareId, await approvals()], `Find ${i + 1}: ${asked.text}`).toEqual([200, "string", []]);
+      expect((await api("POST", `/api/room-shares/${asked.body.shareId}/decline`)).status).toBe(200);
+    }
+  }, 240_000);
+
   // q1026-pillsui (Astra High on 554f4dddbc9): the owner's own Find never shares what the owner has not picked, also on No limits. The
   // composer's "Add from a private chat" promises a pick; the ask ends on the owner's card (no approval card), and Don't share leaves the room
   // without the line. Supersedes the earlier "runs at once" witness here; the bot's own ask on No limits is unchanged.

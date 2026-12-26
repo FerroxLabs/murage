@@ -432,6 +432,19 @@ if ($Group -eq 'Receipt') {
     $env:GIT_CONFIG_GLOBAL=Join-Path $Scratch 'gitconfig'; $env:GIT_CONFIG_SYSTEM=$env:GIT_CONFIG_GLOBAL
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL,'')
     $repo=Join-Path $Scratch 'repository'; $null=New-Item -ItemType Directory -Path $repo; Push-Location $repo
+    # The helper asks git about the same few commits hundreds of times here, and on a busy Windows machine each new process costs
+    # 100 ms or more. A lookup that worked is asked of the real git once and kept until any other git command runs.
+    $gitExe=@(Get-Command git -CommandType Application)[0].Source; $gitAnswers=@{}
+    function git {
+        if ($args[0] -cnotin @('rev-parse','rev-list')) { $gitAnswers.Clear(); & $gitExe @args; return }
+        $key=$args -join "`n"
+        if (-not $gitAnswers.ContainsKey($key)) {
+            $answer=& $gitExe @args
+            if ($LASTEXITCODE -ne 0) { return $answer }
+            $gitAnswers[$key]=$answer
+        }
+        $global:LASTEXITCODE=0; $gitAnswers[$key]
+    }
     try {
         & git init -q
         $paths=@{collector='infra/windows-signing/collector';signingProcess='infra/windows-signing/boundary/SigningProcess.cs';processApi='infra/windows-signing/boundary/WindowsSigningProcessApi.cs';plan='scripts/windows-signing-witness/plan.json';workflow='.github/workflows/windows-qualsign.yml';helper='infra/windows-signing/qualsign/Write-QualsignReceipt.ps1';packs='infra/windows-signing/qualsign/packs.sha512.json'}
@@ -789,7 +802,19 @@ if ($Group -eq 'Callers') {
     # Every Build.ps1 invocation and every Invoke-Clean call must pass the restored package root; no default exists.
     $callerBase = if ($CallerRoot) { $CallerRoot } else { [IO.Path]::GetFullPath("$PSScriptRoot/..") }
     $sites = 0
-    foreach ($script in @(Get-ChildItem -LiteralPath $callerBase -Recurse -File -Include '*.ps1' | Where-Object { $_.FullName -notmatch '[\\/](node_modules|\.git)[\\/]' })) {
+    # Installed packages and git's own folder are never entered, nor is a linked folder. .NET's listing, because Get-ChildItem makes an
+    # object of every entry and opens every folder to look for a link: on Windows that walk alone took 90 s.
+    $visible = [IO.EnumerationOptions]@{ AttributesToSkip = 'Hidden'; IgnoreInaccessible = $false }
+    $entered = [IO.EnumerationOptions]@{ AttributesToSkip = 'Hidden, ReparsePoint'; IgnoreInaccessible = $false }
+    $folders = [Collections.Generic.Stack[string]]::new(); $folders.Push($callerBase)
+    $scripts = while ($folders.Count) {
+        $folder = $folders.Pop()
+        foreach ($path in [IO.Directory]::GetFiles($folder, '*.ps1', $visible)) { [IO.FileInfo]::new($path) }
+        foreach ($path in [IO.Directory]::GetDirectories($folder, '*', $entered)) {
+            if ([IO.Path]::GetFileName($path) -notin @('node_modules','.git')) { $folders.Push($path) }
+        }
+    }
+    foreach ($script in @($scripts)) {
         $callerAst = [Management.Automation.Language.Parser]::ParseFile($script.FullName,[ref]$tokens,[ref]$parseErrors)
         if ($parseErrors.Count) { throw "Caller parse failed: $($script.Name)" }
         foreach ($command in $callerAst.FindAll({param($node) $node -is [Management.Automation.Language.CommandAst]}, $true)) {
