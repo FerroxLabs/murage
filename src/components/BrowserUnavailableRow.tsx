@@ -1,6 +1,6 @@
 import { BrowserRecoveryAction } from './BrowserRecoveryAction';
 import { writeComputerPanelView } from '@/lib/computer-panel-view';
-import { readBrowserFailure } from '../../shared/browser-choice-eligibility';
+import { readBrowserFailure, switchWaits } from '../../shared/browser-choice-eligibility';
 import { api, useStore } from '@/state/store';
 import {useState, type ReactNode} from 'react';
 import { BrowserChoice } from './BrowserChoice';
@@ -35,7 +35,7 @@ const NO_DETAILS = new Set<string>(["user-chrome", "user-chrome-allow", "held", 
  * Wrapping is ordinary word wrapping; `overflow-wrap: anywhere` breaks only a
  * token too long for the line (a URL, an error code). The tool chips' shared
  * `break-all` split plain words mid-word on a 390px phone. */
-export function BrowserUnavailableRow({ reason, botName, botId }: { reason: string; botName?: string; botId?:string }) {
+export function BrowserUnavailableRow({ reason, botName, botId, threadId }: { reason: string; botName?: string; botId?:string; threadId?:string }) {
   const kind = browserUnavailableKind(reason), failure=readBrowserFailure(reason);
   // 1.0.26 (Sean spec c): the chosen browser not connected is ONE card with the one action that connects it, and nothing else
   // (no second chooser, no engine details). Connect opens Chrome; remote debugging off is Connect with its two ticking steps (B05); the extension's
@@ -43,7 +43,7 @@ export function BrowserUnavailableRow({ reason, botName, botId }: { reason: stri
   if(failure&&NOT_READY.has(failure.code)&&botId){
     const code=failure.code;
     return <NotReadyCard text={t(OPENS_CHROME.has(code)&&code!=='allow_not_given'?'browser.cause.host_offline.message':failure.messageKey)}>
-      {code==='host_offline'?<ConnectOfflineBrowser botId={botId}/>:OPENS_CHROME.has(code)?<ConnectMyChrome botId={botId}/>:code==='debugging_off'?<ConnectChromeSteps botId={botId}/>:code==='browser_extension_setup_required'?<BrowserFinishSetup botId={botId}/>:<BrowserRecoveryAction botId={botId} code={code}/>}
+      {code==='host_offline'?<ConnectOfflineBrowser botId={botId}/>:OPENS_CHROME.has(code)?<ConnectMyChrome botId={botId}/>:code==='debugging_off'?<ConnectChromeSteps botId={botId}/>:code==='browser_extension_setup_required'?<BrowserFinishSetup botId={botId}/>:<BrowserRecoveryAction botId={botId} code={code} threadId={threadId}/>}
     </NotReadyCard>;
   }
   return (
@@ -55,11 +55,11 @@ export function BrowserUnavailableRow({ reason, botName, botId }: { reason: stri
       >
         <span className="mt-[3px] shrink-0" aria-hidden="true"><GlobeLock size={12} className="opacity-70" /></span>
         <div className="min-w-0 [overflow-wrap:anywhere]">
-          <span>{failure?.code==='browser_release_failed'?t('browser.releaseFailed',{name:botName||t('browserUnavailable.thisBot')}):failure?t(failure.messageKey):t(SUMMARY_KEY[kind], { bot: botName || t("browserUnavailable.thisBot") })}</span>{failure&&" "}
-          {failure&&(failure.code==='browser_extension_setup_required'&&botId?<BrowserFinishSetup botId={botId}/>:failure.code==='browser_release_failed'&&botId?<BrowserReleaseRetry botId={botId}/>:<BrowserRecoveryAction botId={botId??''} code={failure.code}/>)}
+          <span>{failure?.code==='browser_release_failed'?t('browser.releaseFailed',{name:botName||t('browserUnavailable.thisBot')}):failure?t(failure.messageKey,{name:botName||t('browserUnavailable.thisBot'),value0:botName||t('browserUnavailable.thisBot')}):t(SUMMARY_KEY[kind], { bot: botName || t("browserUnavailable.thisBot") })}</span>{failure&&" "}
+          {failure&&(failure.code==='browser_extension_setup_required'&&botId?<BrowserFinishSetup botId={botId}/>:failure.code==='browser_release_failed'&&botId?<BrowserReleaseRetry botId={botId}/>:<BrowserRecoveryAction botId={botId??''} code={failure.code} threadId={threadId}/>)}
           {failure?.offer&&botId&&<BrowserFailureChoice botId={botId}/>}
           {/* Chrome waiting for Allow says it all in plain words with its action; its details are engine text (LEDGER B14: never shown). */}
-          {failure?.code !== 'allow_not_given' && !NO_DETAILS.has(kind) && (
+          {failure?.code !== 'allow_not_given' && !switchWaits(failure?.code) && !NO_DETAILS.has(kind) && (
             <details className="mt-0.5 text-[12px]">
               <summary className="cursor-pointer select-none">{t("browserUnavailable.details")}</summary>
               <span className="font-mono">{failure?.details??reason}</span>

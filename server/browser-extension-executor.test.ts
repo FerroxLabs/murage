@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 import { BrowserExtensionExecutor, type ExtensionDocument, type ExtensionAction } from "./browser-extension-executor.ts";
+import { opensScreen } from "./screen-bind.ts";
 
 function fixture(extra: Record<string, unknown> = {}) {
   let current: ExtensionDocument = { profileId: "profile", tabId: 1, frameId: "frame", navigationEpoch: 1, origin: "https://example.test", url: "https://example.test/" };
-  let active = true, protectedPage = false, siteAllowed = true, denyAfterNavigation=false;
+  let gone = "", active = true, protectedPage = false, siteAllowed = true, denyAfterNavigation=false;
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   let docCount = 0;
   const decisions: ExtensionAction[] = [];
@@ -28,6 +29,7 @@ function fixture(extra: Record<string, unknown> = {}) {
       document: async () => { docCount++; return { ...current }; },
       send: async (method, params) => {
         calls.push({ method, params });
+        if (method === gone) return method === "Runtime.evaluate" ? { exceptionDetails: {} } : {};
         if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "frame", loaderId: "L" } } };
         if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
         if (method === 'DOM.getDocument') return { root: { nodeType: 9, children: [] } };
@@ -46,10 +48,21 @@ function fixture(extra: Record<string, unknown> = {}) {
       },
     },
   });
-  return { executor, calls, decisions, docCount: () => docCount, setActive: (v: boolean) => { active = v; }, setSiteAllowed: (v: boolean) => { siteAllowed = v; }, setProtected: (v: boolean) => { protectedPage = v; }, denyAfterNavigation:()=>{denyAfterNavigation=true;}, setAdmit: (fn: typeof admit) => { admit = fn; }, navigate: () => { current = { ...current, navigationEpoch: current.navigationEpoch + 1 }; } };
+  return { setGone: (method: string) => { gone = method; }, executor, calls, decisions, docCount: () => docCount, setActive: (v: boolean) => { active = v; }, setSiteAllowed: (v: boolean) => { siteAllowed = v; }, setProtected: (v: boolean) => { protectedPage = v; }, denyAfterNavigation:()=>{denyAfterNavigation=true;}, setAdmit: (fn: typeof admit) => { admit = fn; }, navigate: () => { current = { ...current, navigationEpoch: current.navigationEpoch + 1 }; } };
 }
 
 describe("extension executor authority boundary", () => {
+  it.each([
+    ["a page that could not be read", "browser_extension_failed", (f: ReturnType<typeof fixture>) => { f.setGone("Runtime.evaluate"); return f.executor.call("agent_browser_get_text", { selector: "button" }); }],
+    ["a target that is gone", "browser_extension_failed", (f: ReturnType<typeof fixture>) => { f.setGone("DOM.resolveNode"); return f.executor.call("agent_browser_click", { selector: "button" }); }],
+    ["a reference from an old snapshot", "browser_extension_refused", (f: ReturnType<typeof fixture>) => f.executor.call("agent_browser_click", { selector: "@e9" })],
+    ["the owner's No to the site", "browser_extension_refused", (f: ReturnType<typeof fixture>) => { f.setSiteAllowed(false); return f.executor.call("agent_browser_click", { selector: "@e9" }); }],
+    ["a page the owner must use", "browser_extension_refused", (f: ReturnType<typeof fixture>) => { f.setProtected(true); return f.executor.call("agent_browser_snapshot", {}); }],
+  ] as const)("%s is refused as %s, and only a failure opens the screen", async (_what, code, run) => {
+    const error = await run(fixture()).then(() => undefined, (refused: { code?: string }) => refused);
+    expect(error?.code).toBe(code);
+    expect(opensScreen(error)).toBe(code === "browser_extension_failed");
+  });
   it("refuses arbitrary evaluation before touching the transport", async () => {
     const f = fixture();
     await expect(f.executor.call("agent_browser_eval", { script: "document.cookie" })).rejects.toThrow("not permitted");

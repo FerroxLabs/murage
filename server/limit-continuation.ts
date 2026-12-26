@@ -55,6 +55,10 @@ export interface LimitTurn {
   textActivity?: boolean;
   /** that text, capped: a failed turn whose only text is a limit refusal is the refusal, not model activity */
   text?: string;
+  /** the engine's driver said with its error that it wrote no prompt of this turn */
+  nothingSent?: boolean;
+  /** no prompt of this turn went out, by the driver's word or the turn's own submission record, and Murage's own gates did not refuse it */
+  unsent?: (driverSays: boolean) => boolean;
   /** the last runtime error the engine reported in this turn */
   errorText?: string;
   /** structured facts of that error (ACP engines relay only sanitised prose): Fuigo's error_kind, the engine's own code, a reset time */
@@ -95,12 +99,14 @@ export class LimitTurns {
   private readonly prompts = new Map<string, PromptSM>();
   private readonly terminal = new Map<string, { key: string; decision: Decision }>();
   begin(turn: LimitTurn): void {
-    const key = turn.refusalKey ?? turn.sourceMessageId;
-    const stopped = this.terminal.get(turn.threadId);
-    if (stopped?.key === key) throw new Error("Flux refused this prompt. Send a new message to try again.");
+    if (this.refusedForGood(turn)) throw new Error("Flux refused this prompt. Send a new message to try again.");
     this.terminal.delete(turn.threadId);
     this.turns.set(turn.threadId, turn);
     this.prompts.set(turn.threadId, new PromptSM(false));
+  }
+  /** This message got a refusal that is final for it: no engine takes it again, so nothing may offer to try. */
+  refusedForGood(turn: Pick<LimitTurn, "threadId" | "refusalKey" | "sourceMessageId">): boolean {
+    return this.terminal.get(turn.threadId)?.key === (turn.refusalKey ?? turn.sourceMessageId);
   }
   /** B8: the shared submission chokepoint, including late writes by an active adapter. */
   assertCanSubmit(threadId: string): void {
@@ -130,7 +136,7 @@ export class LimitTurns {
     return turn;
   }
   /** Fold one engine event into the thread's record. */
-  observe(event: { type: string; threadId: string; providerInstanceId?: string; turnId?: string; eventId?: string; streamKind?: string; itemType?: string; itemId?: string; origin?: string; message?: string; errorKind?: unknown; engineCode?: unknown; gatewayCode?: unknown; fluxDecision?: Decision; httpStatus?: unknown; gatewayResetsAt?: unknown; providerError?: { httpStatus?: unknown } | null; limitResetsAt?: unknown; fluxWaitSeconds?: unknown; delta?: unknown; text?: unknown; input?: unknown; output?: unknown; cachedInput?: unknown; usageAccounting?: { inputComplete: boolean; cacheComplete: boolean } }, source?: object): void {
+  observe(event: { type: string; threadId: string; providerInstanceId?: string; turnId?: string; eventId?: string; streamKind?: string; itemType?: string; itemId?: string; origin?: string; message?: string; errorKind?: unknown; nothingSent?: unknown; engineCode?: unknown; gatewayCode?: unknown; fluxDecision?: Decision; httpStatus?: unknown; gatewayResetsAt?: unknown; providerError?: { httpStatus?: unknown } | null; limitResetsAt?: unknown; fluxWaitSeconds?: unknown; delta?: unknown; text?: unknown; input?: unknown; output?: unknown; cachedInput?: unknown; usageAccounting?: { inputComplete: boolean; cacheComplete: boolean } }, source?: object): void {
     const turn = this.turns.get(event.threadId);
     if (!turn || turn.providerSource && source !== turn.providerSource || turn.providerInstanceId && event.providerInstanceId !== turn.providerInstanceId) return;
     if (event.type === "turn.started") { if (event.turnId && !turn.providerTurnId) turn.providerTurnId = event.turnId; return; }
@@ -149,6 +155,7 @@ export class LimitTurns {
     if (event.type === "runtime.error" && typeof event.message === "string") {
       if (turn.errorText !== undefined) turn.multipleErrors = true;
       turn.errorEventId = event.eventId;
+      if (event.nothingSent === true) turn.nothingSent = true;
       turn.errorText = event.message.slice(0, 2000);
       turn.fluxDecision = event.fluxDecision;
       if (event.fluxDecision) this.prompts.get(turn.threadId)?.respond("main", typeof event.httpStatus === "number" ? event.httpStatus : 0, event.fluxDecision);

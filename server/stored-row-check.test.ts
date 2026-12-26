@@ -86,6 +86,7 @@ describe("every reader of the messages json column uses the one decoder", () => 
     ["server/testing/browser-display-fixture.ts", "SELECT json FROM messages WHERE json_extract(json,'$.card.requestId')", "browser fixture locates the question card being answered"],
     ["server/testing/display-fixture.ts", "SELECT thread_id,json FROM messages WHERE id=?", "desktop fixture binds displayed evidence to its stored chat and card"],
     ["server/testing/display-fixture.ts", "SELECT json FROM messages WHERE json_extract(json,'$.card.requestId')", "desktop fixture reads the original question when no observed card was supplied"],
+    ["server/testing/fence-pending-turn-fixture.ts", "SELECT l.lsn,l.turn_lsn,m.id,m.role,m.json FROM memory_line_lineage l", "fence fixture logs the lines of its own isolated folder for the legacy cursor rows; nothing is decoded"],
     ["server/testing/internal-authority-fixture.ts", "SELECT json FROM messages WHERE thread_id=? AND id=?", "fixture verifies its own writer card against the hold"],
     ["server/testing/internal-dispatch-fixture.ts", "SELECT json FROM messages WHERE thread_id=? AND id=?", "fixture reads the exact row before patching its isolated dispatch"],
     ["server/testing/internal-dispatch-fixture.ts", "UPDATE messages SET json=? WHERE thread_id=? AND id=?", "fixture writes the patched dispatch row back on its test connection"],

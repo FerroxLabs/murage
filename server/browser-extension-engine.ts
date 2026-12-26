@@ -12,6 +12,7 @@ import { startHeadlessEngine, type EngineClient } from "./drivers/headless-brows
 import { listHeadlessBrowserTools, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
 import { ReadLayer } from "./browser-extension-snapshot.ts";
 import { extensionRefusal } from "./browser-extension-refusals.ts";
+import { browserRefusal } from "./browser-lock.ts";
 import type { ExtensionDocument } from "./browser-extension-executor.ts";
 
 type Json = Record<string, unknown>;
@@ -108,7 +109,7 @@ export class BrowserExtensionEngine {
   /** Optional engine probes may recover from CDP errors. An authority or policy refusal cannot be recovered that way: it belongs to the tool call in flight. */
   private keepRefusal(error:unknown,refusal:{first?:unknown}|undefined){
     const code=(error as {code?:string})?.code;
-    if(refusal&&refusal.first===undefined&&(extensionRefusal(error)||code==="browser_extension_refused"||this.closed||!this.options.authorize()))refusal.first=error;
+    if(refusal&&refusal.first===undefined&&(extensionRefusal(error)||code==="browser_extension_refused"||code==="browser_extension_failed"||this.closed||!this.options.authorize()))refusal.first=error;
   }
   /** An alert or a beforeunload, answered by Murage itself. The pinned engine would accept these from a background task that, on Windows,
    * never sends the answer: the task first writes to its daemon's stderr, a pipe from the short-lived CLI that started the daemon (only Unix
@@ -127,7 +128,7 @@ export class BrowserExtensionEngine {
       const code = (error as { code?: string })?.code;
       const known = extensionRefusal(error);
       this.keepRefusal(error, refusal);
-      const reason = known?.error ?? (code === "browser_extension_refused" && error instanceof Error ? error.message : "Browser authority, document or operation refused.");
+      const reason = known?.error ?? ((code === "browser_extension_refused" || code === "browser_extension_failed") && error instanceof Error ? error.message : "Browser authority, document or operation refused.");
       if(command?.id!==undefined)this.emit({id:command.id,...(command.sessionId?{sessionId:command.sessionId}:{}),error:{code:-32000,message:this.relaySecret?reason.replaceAll(this.relaySecret,"private-browser-connection"):reason}});
     }};
     // The answer to a dialog is the one command that must not wait its turn: the command ahead of it (the click that opened the
@@ -242,7 +243,7 @@ export class BrowserExtensionEngine {
         const valid= !req.headers.origin&&req.headers.host===`127.0.0.1:${address.port}`&&typeof req.url==="string"&&Buffer.byteLength(req.url)===Buffer.byteLength(route)&&timingSafeEqual(Buffer.from(req.url),Buffer.from(route))&&!this.socket;
         if(!valid){socket.destroy();return;}sockets.handleUpgrade(req,socket,head,ws=>{this.socket=ws;ws.on("message",raw=>{this.dispatchWire(raw.toString(),()=>ws.close(1013));});ws.on("error",()=>{});ws.on("close",()=>{if(this.socket===ws)this.socket=undefined;});});
       });
-      const status=await settledBrowserEngineStatus({dataDir:this.options.dataDir});this.authorized();if(status.kind!=="ready")throw Error(status.reason);
+      const status=await settledBrowserEngineStatus({dataDir:this.options.dataDir});this.authorized();if(status.kind!=="ready"){console.warn(`[browser-extension] the engine is not ready: ${status.reason}`);throw browserRefusal("browser_not_started");}
       const spec=agentBrowserIntegration({binaryPath:status.binaryPath,session:`mbe-${createHash("sha256").update(this.options.bindingId).digest("hex").slice(0,28)}`,encryptionKey:browserEngineEncryptionKey(this.options.dataDir),dataDir:this.options.dataDir,realmId:this.options.realmId,attachCdpUrl:`ws://127.0.0.1:${address.port}${route}`,persistent:false});
       await verifyAgentBrowserBinary(spec.command,spec.env);this.authorized();
       // Supported pinned engine target record: avoid creating an unrelated blank tab
@@ -254,7 +255,7 @@ export class BrowserExtensionEngine {
       // role is a turn child's: here it has no release door, so the first reply was refused, the open failed uncoded (HTTP 500) and the
       // refusal sealed that role for the rest of the server's life.
       this.client=(this.options.engineFactory??(engineSpec=>startHeadlessEngine(engineSpec)))(spec);
-      await this.client.request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"murage-browser",version:"1"}});
+      await this.client.request("initialize",{protocolVersion:"2024-11-05",capabilities:{},clientInfo:{name:"murage-browser",version:"1"}}).catch(()=>{this.authorized();throw browserRefusal("browser_not_started");});
       const listed=await this.client.request("tools/list") as {tools?:unknown};const actual=listHeadlessBrowserTools(listed.tools).map(tool=>tool.name).sort();const expected=extensionEngineTools().map(tool=>tool.name).sort();if(JSON.stringify(actual)!==JSON.stringify(expected))throw Error("Pinned browser tool contract changed.");
     })();
     try{await this.starting;}catch(error){await this.dispose();throw error;}
