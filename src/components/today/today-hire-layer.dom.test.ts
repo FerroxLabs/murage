@@ -21,6 +21,7 @@ vi.mock('../../lib/connected-apps-preload', () => ({ cachedConnectorStatus: () =
 vi.mock('../FirstRunChrome', () => ({ useSetupView: () => ({ view: null }) }));
 vi.mock('../OpenBotListButton', () => ({ OpenBotListButton: () => null }));
 const { TodayView } = await import('./TodayView');
+await import('./board-parts'); // the board loads after the first paint since 1.0.27
 
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });
