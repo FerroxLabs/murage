@@ -92,7 +92,7 @@ it.each([false,true])("the locked resource editor and NSIS callers produce, sign
     restore=f.adapters.install(library);
     await f.writer.package("app",async()=>{
       await f.adapters.prepareTransientResources();
-      if(resources)expect(await windows.getNsisPluginsPath()).toContain("retained/transient/nsis");
+      if(resources)expect(await windows.getNsisPluginsPath()).toContain(path.join("retained","transient","nsis"));
       const packager={config:{extraMetadata:{},electronDist:f.root},projectDir:f.root,appInfo:{productName:"Murage",copyright:"Fixture",
         shortVersion:"1.0.19",buildVersion:"1.0.19",shortVersionWindows:"1.0.19"},platformSpecificBuildOptions:{requestedExecutionLevel:"asInvoker"},
         getIconPath:async()=>null,getResource:async()=>null,debugLogger:{isEnabled:false}};

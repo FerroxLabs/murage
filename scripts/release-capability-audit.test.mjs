@@ -8,7 +8,7 @@ import { auditReleaseCapabilities, RELEASE_WORKFLOW as file, RELEASE_ACTIONS, RE
 import { BROWSER_ASSEMBLY_WORKFLOW, DRAFT_ASSEMBLY_REASON } from './release-assembly-inventory.mjs';
 import { interpreterInvocations } from './release-interpreter-invocations.mjs';
 let root, repository;
-beforeAll(() => { repository = gitFixture(); root = repository.root; }, 120_000);
+beforeAll(() => { repository = gitFixture(undefined, {contents: false}); root = repository.root; }, 120_000);
 afterAll(() => repository?.dispose());
 let repositoryReport;
 const auditRepository = () => repositoryReport ??= auditReleaseCapabilities(root);
@@ -496,14 +496,21 @@ it('G-A Windows download takes only the staged assets of the same run, fails clo
     writeFileSync(join(scratch,'scripts/windows-sac-promotion.mjs'),'throw Error("verifier loaded by download")');
     writeFileSync(join(scratch,'package.json'),'{}');
     const gh = join(scratch,'bin/gh');
-    writeFileSync(gh,`#!${process.execPath}
-const fs=require('node:fs'); const args=process.argv.slice(2);
+    const answer = `const fs=require('node:fs'); const args=process.argv.slice(process.platform==='win32'?1:2); args[0]=require('node:path').basename(args[0]);
 fs.appendFileSync('calls',JSON.stringify(args)+'\\n');
 const name=args[args.indexOf('--name')+1];
 if(name==='release-staged-assets-2')fs.writeFileSync('assets/Murage-setup.exe','neutral installer');
 if(/sac/i.test(name))process.exit(2);
-`); chmodSync(gh,0o755);
-    const result = spawnSync(process.execPath,['scripts/release-guard.mjs','download'], {cwd:scratch,encoding:'utf8',env:{PATH:join(scratch,'bin'),GITHUB_RUN_ID:'123',GITHUB_RUN_ATTEMPT:'2',GITHUB_REPOSITORY:'neutral/repo'}});
+`;
+    const ghEnv = {};
+    if (process.platform === 'win32') {
+      // Windows starts only a real .exe: this node under the name gh.exe, answering before it would read its arguments as a script.
+      const { copyFileSync } = await import('node:fs');
+      copyFileSync(process.execPath, `${gh}.exe`);
+      writeFileSync(join(scratch,'gh.cjs'),`if(require('node:path').basename(process.execPath)==='gh.exe'){${answer}process.exit(0);}`);
+      ghEnv.NODE_OPTIONS = `--require="${join(scratch,'gh.cjs').replaceAll('\\','/')}"`;
+    } else { writeFileSync(gh,`#!${process.execPath}\n${answer}`); chmodSync(gh,0o755); }
+    const result = spawnSync(process.execPath,['scripts/release-guard.mjs','download'], {cwd:scratch,encoding:'utf8',env:{...ghEnv,PATH:join(scratch,'bin'),GITHUB_RUN_ID:'123',GITHUB_RUN_ATTEMPT:'2',GITHUB_REPOSITORY:'neutral/repo'}});
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
     const calls = readFileSync(join(scratch,'calls'),'utf8').trim().split('\n').map(JSON.parse);
@@ -511,7 +518,7 @@ if(/sac/i.test(name))process.exit(2);
     expect(calls.some(call => call.some(arg => /sac/i.test(arg)))).toBe(false);
     expect(calls[0]).toEqual(['run','download','123','--repo','neutral/repo','--name','release-staged-assets-2','--dir','assets']);
     expect(calls[1]).toEqual(['run','download','123','--repo','neutral/repo','--name','release-ci-review-2','--dir','release-review']);
-    const invalid = spawnSync(process.execPath,['scripts/release-guard.mjs','download'], {cwd:scratch,encoding:'utf8',env:{PATH:join(scratch,'bin'),GITHUB_RUN_ID:'../foreign',GITHUB_RUN_ATTEMPT:'2',GITHUB_REPOSITORY:'neutral/repo'}});
+    const invalid = spawnSync(process.execPath,['scripts/release-guard.mjs','download'], {cwd:scratch,encoding:'utf8',env:{...ghEnv,PATH:join(scratch,'bin'),GITHUB_RUN_ID:'../foreign',GITHUB_RUN_ATTEMPT:'2',GITHUB_REPOSITORY:'neutral/repo'}});
     expect(invalid.status).not.toBe(0);
     expect(readFileSync(join(scratch,'calls'),'utf8').trim().split('\n')).toHaveLength(2);
   } finally { rmSync(scratch,{recursive:true}); }

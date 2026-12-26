@@ -23,7 +23,7 @@ def fabricated_receipt(root,change=None):
 
 class RunnerTests(unittest.TestCase):
  def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory(prefix='nolim-runner-');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name)
+  self.tmp=tempfile.TemporaryDirectory(prefix='nolim-runner-');self.addCleanup(self.tmp.cleanup);self.root=Path(self.tmp.name).resolve()
  def test_missing_stale_partial_or_synthetic_receipt_refused(self):
   for sentinel in [None,{}, {'status':'PASS','kind':'synthetic'}, {'status':'PASS','files':{'COMPLETE.json':{'sha256':'a'*64,'size':1}}}]:
    if sentinel is not None:(self.root/'COMPLETE.json').write_text(json.dumps(sentinel))

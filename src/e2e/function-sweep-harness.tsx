@@ -49,9 +49,10 @@ export function SweepTodayHarness() {
   const lines = needsLines({ now: Date.now(), count: kept.count, rows: kept.rows, restore: [], reconnectApps: [], handoffs: [], routines: [], runs: [], bots: [], botNames: { sable: "Sable", orion: "Orion" }, cap: NEEDS_LINE_CAP });
   return <>
     <p data-sweep-badge>{count ?? "?"}</p>
-    <NeedsBlock needs={lines} count={kept.count} mode="calm" expanded={expanded} onExpand={() => setExpanded(true)} onCollapse={() => setExpanded(false)}
+    {/* the page area it lies in on Today: the row's layout follows that box's width */}
+    <div className="lk-page"><NeedsBlock needs={lines} count={kept.count} mode="calm" expanded={expanded} onExpand={() => setExpanded(true)} onCollapse={() => setExpanded(false)}
       onOpenLine={(line: NeedsLine) => { window.opened = line.id; }} onOpenDoor={() => { window.opened = "door"; }}
-      quickAnswer={todayQuickAnswer} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
-      said={said} onSaid={(line, text) => setSaid((current) => ({ ...current, [line.id]: text }))} />
+      quickAnswer={todayQuickAnswer} answered={answered} onAnswered={(line) => setAnswered((current) => new Set(current).add(line.id))}
+      said={said} onSaid={(line, text) => setSaid((current) => ({ ...current, [line.id]: text }))} /></div>
   </>;
 }

@@ -1,7 +1,7 @@
 import {serviceThreadNoLimits} from './service-no-limits.ts';
 import { inertBot } from './store.ts';
 import { ProducerApprovalQueue, producerBase, type ServiceAuthority, type OpenProducerRequest } from "./narrow-denials.ts";
-import { readApproval, type PendingQueueApproval, type ApprovalAnswer } from "./decision/index.ts";
+import type { PendingQueueApproval, ApprovalAnswer } from "./decision/index.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -162,34 +162,19 @@ export function recoverRoomShares(db: DatabaseSync, hasLine: (roomThreadId: stri
   db.prepare("UPDATE room_shares SET status='unavailable', excerpts='[]' WHERE status='pending'").run();
 }
 
+// A share request asks the owner on ONE card, its own (shareCard: the excerpts, Share, Don't share), answered from its `room_shares` row. It is
+// never put in the approval queue: that drew a second, general card beside it, whose Allow names no excerpts and which every approval
+// surface offered. The decision only says whether the bot's ask runs at once (No limits); that run is held here until it is released.
 const shareExecutions=new Map<string,OpenProducerRequest>();
-// the owner's own asks a No limits run turned into a pick card (no approval): answered by the owner's Share or Don't share only
-const ownerPicks=new Set<string>();
-const shareDatabases=new Map<string,DatabaseSync>();
-const roomShareResults=new Map<string,ShareOutcome>();
 const shareQueues=new WeakMap<DatabaseSync,ProducerApprovalQueue>();
-const shareDeliveries=new WeakMap<DatabaseSync,(item:PendingQueueApproval,answer:ApprovalAnswer)=>void>();
+/** Registers the decisions of `ask_owner_to_share`, and ends the cards an earlier Murage left queued: nothing it holds can be allowed. */
 export function roomShareApprovalQueue(db:DatabaseSync):ProducerApprovalQueue {
  let queue=shareQueues.get(db);if(queue)return queue;
  const accept=(item:PendingQueueApproval,answer:ApprovalAnswer)=>{
-  if(answer.behavior!=='allow'){db.prepare("UPDATE room_shares SET status='declined',excerpts='[]' WHERE id=? AND status='pending'").run(item.ref);return;}
-  const delivery=shareDeliveries.get(db);if(!delivery)throw new Error('approval-queue-delivery-unavailable');delivery(item,answer);
+  if(answer.behavior==='allow')throw new Error('approval-queue-delivery-unavailable');
+  db.prepare("UPDATE room_shares SET status='declined',excerpts='[]' WHERE id=? AND status='pending'").run(item.ref);
  };
  queue=new ProducerApprovalQueue('room-share',undefined,accept,accept);shareQueues.set(db,queue);return queue;
-}
-export function pendingRoomShareApprovals(db:DatabaseSync){return roomShareApprovalQueue(db).pendingApprovals();}
-export function installRoomShareApprovalDelivery(db:DatabaseSync,roster:()=>Roster,deps:ShareDeps,run:<T>(operation:()=>T)=>T,now:()=>number=Date.now,context:{viewer?:string;sender?:string}={}):ProducerApprovalQueue {
- shareDeliveries.set(db,(item,answer)=>{
-  const share=roomShare(db,item.ref);if(!share)throw new Error('approval-queue-conflict');
-  const input=answer.updatedInput;
-  const sender=(item.call.input as {sender?:string}).sender;
-  const automatic=input?.origin!=='desktop'&&input?.origin!=='companion';
-  const result=automatic
-    ? releaseAutomaticShare(db,roster(),deps,share,run,now(),sender)
-    : releaseShare(db,roster(),deps,{id:item.ref,origin:input.origin as MessageOrigin,nonce:input.nonce,digest:input.digest,keep:input.keep,viewer:context.viewer,sender:context.sender},run,now());
-  if(!result.ok)throw new Error(result.error);
-  roomShareResults.set(item.ref,result);if(roomShareResults.size>256)roomShareResults.delete(roomShareResults.keys().next().value!);
- });return roomShareApprovalQueue(db);
 }
 export type AskResult = { ok: true; share: RoomShare | null; toolText: string; autoRun?: boolean } | { ok: false; error: string };
 /** The bot's call (2.2/2.3), or the owner's composer entry (8a.1, `byOwner`): mount re-checked, draft cap, picker, frozen row. */
@@ -210,23 +195,17 @@ export function askOwnerToShare(db: DatabaseSync, roster: Roster, input: { autho
   const id = `rshare-${randomUUID()}`;
   const share: RoomShare = { id, botId: bot.id, roomId: room.id, roomThreadId: room.threadId, originThreadId: input.threadId, query, excerpts, excerptsHash: excerptsHashOf(excerpts),
     nonce: randomBytes(18).toString("base64url"), status: "pending", stableId: `rshare-line-${id.slice(7)}`, createdAt: now, expiresAt: now + SHARE_TTL_MS };
-  if(shareDatabases.size>=256)shareDatabases.delete(shareDatabases.keys().next().value!);
-  shareDatabases.set(id,db);
   const queue=roomShareApprovalQueue(db);
-  const opened=queue.open({authority:input.authority,ref:id,tool:'ask_owner_to_share',input:{share,sender:input.sender},
+  // The owner's own Find asks no permission: it ends on the owner's card at every level (No limits never shares unpicked excerpts).
+  const opened=input.byOwner===true?null:queue.open({authority:input.authority,ref:id,tool:'ask_owner_to_share',input:{share,sender:input.sender},
     action:{requestId:id,tool:'ask_owner_to_share',options:['Share',"Don't share"]},
     view:{title:shareAskRowText(bot.name),subtitle:""},base:producerBase(true)});
-  // the owner's own Find promises a pick: a run (No limits) never shares unpicked excerpts; it ends on the owner's card, with no approval card.
-  // What runs is the ask itself (the card), so its decision entry is retired here, not left holding one of the room's request slots.
-  const outcome=input.byOwner===true&&opened.outcome.kind==='run'?queue.executeNow(opened,()=>true):opened.outcome;
-  if(outcome.kind==='refuse'){db.prepare("UPDATE room_shares SET status='unavailable' WHERE id=?").run(id);return {ok:false,error:outcome.message};}
-  if(outcome.kind==='card'||outcome.kind==='question')queue.stage(opened,outcome.ref);
+  if(opened?.outcome.kind==='refuse')return {ok:false,error:opened.outcome.message};
   db.prepare("INSERT INTO room_shares(id,bot_id,room_id,room_thread_id,origin_thread_id,query,excerpts,excerpts_hash,nonce,status,stable_id,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
     .run(share.id, share.botId, share.roomId, share.roomThreadId, share.originThreadId, share.query, JSON.stringify(share.excerpts), share.excerptsHash, share.nonce, share.status,
       share.stableId, share.createdAt, share.expiresAt);
-  if(outcome.kind==='executed'){if(ownerPicks.size>=256)ownerPicks.delete(ownerPicks.values().next().value!);ownerPicks.add(id);}
-  else if(outcome.kind==='run'){if(shareExecutions.size>=256)throw new Error('approval-queue-capacity');shareExecutions.set(id,opened);autoRun=true;}
-  else queue.presentNow(opened,outcome.ref);
+  if(opened?.outcome.kind==='run'){if(shareExecutions.size>=256)throw new Error('approval-queue-capacity');shareExecutions.set(id,opened);autoRun=true;}
+  else if(opened)queue.drop(opened);
   return { ok: true, share, toolText: SHARE_ASKED_LINE, autoRun };
 }
 
@@ -236,9 +215,7 @@ export function shareDigest(share: Pick<RoomShare, "nonce" | "roomThreadId" | "b
 }
 /** The card body, for an owner session only (the route checks isOwnerOrigin). */
 export function shareCard(share: RoomShare, botName: string, sourceName: (threadId: string) => string) {
-  const db=shareDatabases.get(share.id), item=db&&roomShareApprovalQueue(db).pendingApprovals().find(item=>item.ref===share.id);
-  const record=item&&readApproval(item.approvalId);
-  return { ...(record?{approvalId:record.ref.approvalId,requestRef:record.requestId,actionHash:record.actionHash}:{}), id: share.id, botId: share.botId, botName, roomId: share.roomId, query: share.query, status: share.status, expiresAt: share.expiresAt,
+  return { id: share.id, botId: share.botId, botName, roomId: share.roomId, query: share.query, status: share.status, expiresAt: share.expiresAt,
     copy: SHARE_CARD_COPY, nonce: share.nonce, digest: shareDigest(share),
     excerpts: share.excerpts.map(e => ({ messageId: e.messageId, source: sourceName(e.threadId), text: e.text })) };
 }
@@ -267,36 +244,14 @@ export function projectRoomShare(db: DatabaseSync, share: RoomShare, viewer: str
 export function shareRoomExcerpts(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: { id: string; origin: MessageOrigin; nonce: unknown; digest: unknown; keep: unknown; viewer?: string; sender: string | undefined },
   run: <T>(operation: () => T) => T, _now = Date.now()): ShareOutcome {
   if (input.origin !== "desktop" && input.origin !== "companion") return { ok: false, status: 403, error: "Only you can share this, from Murage on your computer or phone." };
-  expireRoomShares(db,_now);
-  const share=roomShare(db,input.id);
-  if(!share||share.status!=='pending')return {ok:false,status:409,error:'This share request is no longer open.'};
-  const invalid=shareProofError(projectRoomShare(db,share,input.viewer,deps.message),input);if(invalid)return invalid;
-  if(ownerPicks.has(input.id)){
-    const outcome=releaseShare(db,roster,deps,{id:input.id,origin:input.origin,nonce:input.nonce,digest:input.digest,keep:input.keep,viewer:input.viewer,sender:input.sender},run,_now);
-    if(roomShare(db,input.id)?.status!=='pending')ownerPicks.delete(input.id);
-    return outcome;
-  }
-  const previousDelivery=shareDeliveries.get(db);
-  try {
-    const queue=installRoomShareApprovalDelivery(db,()=>roster,deps,run,()=>_now,{viewer:input.viewer,sender:input.sender});
-    const item=queue.pendingApprovals().find(item=>item.ref===input.id);
-    if(!item)return {ok:false,status:409,error:'This share request is no longer open.'};
-    const delivery=queue.answerNow(item.approvalId,{behavior:'allow',updatedInput:{nonce:input.nonce,digest:input.digest,keep:input.keep,origin:input.origin}});
-    if(delivery.state==='failed')return {ok:false,status:409,error:'This share request is no longer open.'};
-    return roomShareResults.get(input.id)??{ok:true,status:'unavailable'};
-  } finally {
-    // A synchronous answer uses its captured snapshot only for that answer.
-    // Later queue deliveries keep the installed live clock and roster source.
-    if(previousDelivery)shareDeliveries.set(db,previousDelivery);else shareDeliveries.delete(db);
-  }
-
+  return releaseShare(db,roster,deps,{id:input.id,origin:input.origin,nonce:input.nonce,digest:input.digest,keep:input.keep,viewer:input.viewer,sender:input.sender},run,_now);
 }
 /** A requested share authorized by the bound turn's final decision. No owner
  * click is invented; the released quotation is attributed to the bot. */
 export function shareRequestedExcerpts(db: DatabaseSync, roster: Roster, deps: ShareDeps, share: RoomShare, run: <T>(operation: () => T) => T): ShareOutcome {
   const request=shareExecutions.get(share.id);
   if(!request)return {ok:false,status:403,error:'Share needs approval.'};
-  const queue=installRoomShareApprovalDelivery(db,()=>roster,deps,run);
+  const queue=roomShareApprovalQueue(db);
   const result=queue.executeNow(request,call=>{
     const frozen=call.input as {share:RoomShare;sender?:string};
     return releaseAutomaticShare(db,roster,deps,frozen.share,run,Date.now(),frozen.sender);
@@ -304,7 +259,8 @@ export function shareRequestedExcerpts(db: DatabaseSync, roster: Roster, deps: S
   shareExecutions.delete(share.id);
   if(result.kind==='executed')return result.value;
   if(result.kind==='refuse')return {ok:false,status:403,error:result.message};
-  queue.presentNow(request,result.ref);return {ok:false,status:409,error:'Share needs approval.'};
+  // the level changed since the ask: the owner's card decides, as for any other ask
+  queue.drop(request);return {ok:false,status:409,error:'Share needs approval.'};
 }
 function releaseAutomaticShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, share: RoomShare, run: <T>(operation: () => T) => T, now: number, sender?: string): ShareOutcome {
   const preview=projectRoomShare(db,share,sender,deps.message);
@@ -362,9 +318,7 @@ function releaseShare(db: DatabaseSync, roster: Roster, deps: ShareDeps, input: 
 /** 3.3: Don't share. Returns true when the row moved (the caller writes the room note once). */
 export function declineRoomShare(db: DatabaseSync, id: string, origin: MessageOrigin): boolean {
   if (origin !== "desktop" && origin !== "companion") return false;
-  if(ownerPicks.delete(id))return db.prepare("UPDATE room_shares SET status='declined',excerpts='[]' WHERE id=? AND status='pending'").run(id).changes===1;
-  const queue=roomShareApprovalQueue(db),item=queue.pendingApprovals().find(item=>item.ref===id);
-  return !!item&&queue.answerNow(item.approvalId,{behavior:'deny'}).state!=='failed';
+  return db.prepare("UPDATE room_shares SET status='declined',excerpts='[]' WHERE id=? AND status='pending'").run(id).changes===1;
 }
 /** Stop/delete of the bot or the room. */
 export function dropRoomShares(db: DatabaseSync, match: { botId?: string; roomId?: string }): void {

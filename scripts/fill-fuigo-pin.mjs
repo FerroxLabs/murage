@@ -1,6 +1,6 @@
 // Fill only after publication. Never execute downloaded code or install scripts.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -103,7 +103,9 @@ export function fillSource(text, packages) {
 export async function fillFuigoPin(args, {
   root = ROOT,
   fetcher = fetch,
-  refreshLock = () => execFileSync("pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--offline"], { cwd: root, stdio: "inherit" }),
+  refreshLock = () => process.platform === "win32" // pnpm is a .cmd there, which only the command shell starts
+    ? execSync("pnpm install --lockfile-only --ignore-scripts --offline", { cwd: root, stdio: "inherit" })
+    : execFileSync("pnpm", ["install", "--lockfile-only", "--ignore-scripts", "--offline"], { cwd: root, stdio: "inherit" }),
 } = {}) {
   const reviewed = reviewedHashes(args); // Validate before any I/O.
   assert.notEqual(process.platform, "darwin", "fill on an isolated Linux build host");

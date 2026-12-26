@@ -63,13 +63,25 @@ it.each([
     decisionContinuationInitiator: continuation, decisionRoomRequest: request,
     roomLineageSource: { origin: sourceOrigin }, roomOwnerAudience: audience,
     continuationPrompt: undefined, continuationKind: "card", continuationCardId: undefined,
-    memoryRedispatch: 0, hop: 0, threadId: "room", bot: { id: "member" }, internalGeneration: "generation", roomRoutineRun: undefined,
+    memoryRedispatch: 0, inheritedNotOwner: undefined, hop: 0, threadId: "room", bot: { id: "member" }, internalGeneration: "generation", roomRoutineRun: undefined,
     // the dispatch's retrySteer parameter (d9582218e8): a first attempt carries no prior steering
     retrySteer: undefined,
   });
   expect(result.roomInitiator).toEqual(expected);
   expect(continuation).not.toHaveBeenCalled();
 });
+
+it.each([["another person's", true, { k: "other-human" }], ["the owner's", undefined, { k: "owner-typed" }]] as const)(
+  "the turn after %s answered card, started again over its memory while the owner's line is the newest", (_name, inheritedNotOwner, expected) => {
+    const result = roomWiring(["roomInitiator"], {
+      ...wiring(["decisionRoomRequestInitiator"], { isOwnerOrigin }), decisionInitiator,
+      isOwnerOrigin, latestRoomUserMessage: () => ({ origin: "desktop" }), decisionContinuationInitiator: () => undefined,
+      decisionRoomRequest: { verb: "room_turn", fromKind: "owner" }, roomLineageSource: undefined, roomOwnerAudience: !inheritedNotOwner, inheritedNotOwner,
+      continuationPrompt: "Continue", continuationKind: "card", continuationCardId: "card", memoryRedispatch: 1,
+      hop: 0, threadId: "room", bot: { id: "member" }, internalGeneration: "generation", roomRoutineRun: undefined, retrySteer: undefined,
+    });
+    expect(result.roomInitiator).toEqual(expected);
+  });
 
 function stopFixture(observe = vi.fn(async (_thread: string, _turn: string) => ({ closeConfirmed: false })),
   adapter: { interruptTurn: ReturnType<typeof vi.fn<(thread: string, turn: string) => Promise<unknown>>>; awaitTurnTeardown: typeof observe } = { interruptTurn: vi.fn(async (_thread: string, _turn: string) => ({ closeConfirmed: false })), awaitTurnTeardown: observe },
@@ -162,7 +174,7 @@ it("owner cancellation reaches the room invocation after cancelling every queued
   });
   const cancel = wiring(["cancelGroupTurnOperations"], {
     recordMemorySettlement: vi.fn(), revokeInternalThread: vi.fn(), store: { activeLeaf: () => "leaf" },
-    groupTurnOperations: new Map([["group", new Set(operations)]]), finishGroupGoalRun: vi.fn(),
+    noteStopPressed: vi.fn(), groupTurnOperations: new Map([["group", new Set(operations)]]), finishGroupGoalRun: vi.fn(),
     roomStopRequests: new Map([["room", stop]]),
   }).cancelGroupTurnOperations;
   expect(cancel("group", "room")).toBe(closed);

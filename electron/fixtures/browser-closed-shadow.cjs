@@ -8,10 +8,11 @@ const { app, BrowserWindow, WebContentsView, ipcMain, nativeImage } = require("e
 const { createBrowserSurfaceManager } = require("../browser-surface.cjs");
 process.stdout.write("fixture-modules-loaded\n");
 
-// The preload reads the desktop secret with a synchronous IPC call that main
-// always answers. Without a listener here the renderer blocks for about 30 s
+// The preload reads the desktop secret and the launch id with synchronous IPC
+// calls that main always answers. Without a listener here the renderer blocks for about 30 s
 // before Electron gives up, which on a slow runner outlasts the test deadline.
 ipcMain.on("desktop:surface-secret", (event) => { event.returnValue = ""; });
+ipcMain.on("desktop:server-launch", (event) => { event.returnValue = ""; });
 
 // Linux CI runs under Xvfb as root. The dedicated Windows fixture job receives
 // the restricted-package filesystem ACL it needs from the test wrapper and

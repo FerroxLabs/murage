@@ -2,13 +2,12 @@
 // Shutdown witness owner: q1026-w2final. Memory index and grant owner: scperf-p1. Split ruling: MAIN :30369.
 import {
   accepted, ASK_IDLE_EXIT, dbFile, diagnostics, entryRows, event, finalExit, firstRun, fixture,
-  formatTrace, indexed, indexText, meter, modelDirectory, noGrant, preload, root, sameReceipt, say, sleep,
-  stalledBeforeSeal, start, state, status, waitFor, writePressure, type Event, type Message, type Run,
+  chargeAck, formatTrace, indexed, indexText, meter, modelDirectory, preload, root, sameReceipt, say, sleep,
+  stalledBeforeSeal, start, state, status, waitFor, writePressure, type Message, type Run,
 } from "../testing/idle-final-receipt-real.fixture.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { database } from "../database.ts";
@@ -236,26 +235,24 @@ it.skip.each([10, 1_000])("W7 T%i: a late clean idle exit writes no index frame 
   expect(fixture.children[1]!.events[0]!.at).toBeGreaterThanOrEqual(rest);
 }, 290_000);
 
-it("W9b stop: a dirty log whose seal grant is refused reports unknown without a failed start", async () => {
+it("W9b stop: a dirty WAL whose truncate is busy reports unknown without a failed start", async () => {
   const controller = start({ preload: "" });
   const run = await firstRun();
   await indexed(run);
-  await noGrant(controller);
-  state.idle = false;
+  const reader = new DatabaseSync(dbFile, { readOnly: true });
   const io = accepted(controller);
-  const bytes = Buffer.alloc(50 * 1024 * 1024, 1);
-  let asks = 0;
-  fixture.beforeReceive = message => {
-    if (message.type !== "bg-grant-request" || message.purpose !== "exit-seal") return;
-    writePressure(bytes);
-    asks++;
-  };
-  const stopped = controller.stop();
-  await waitFor(() => expect(run.exited, diagnostics(run)).toBeDefined(), 85_000);
-  expect(sameReceipt(controller, io, run), diagnostics(run)).toEqual({ ...finalExit, final: false, meter: false });
-  expect({ asks, last: io.last, wal: statSync(dbFile + "-wal").size > 0 }).toEqual({ asks: 2, last: "unsealed:grant", wal: true });
-  expect(indexText().join(" ")).toContain("fixture backup preference 0");
-  await stopped;
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT count(*) FROM entries").get();
+    const stopped = controller.stop();
+    await waitFor(() => expect(run.exited, diagnostics(run)).toBeDefined(), 85_000);
+    expect(sameReceipt(controller, io, run), diagnostics(run)).toEqual({ ...finalExit, final: false, meter: false });
+    expect({ last: io.last, wal: statSync(dbFile + "-wal").size > 0 }).toEqual({ last: "unsealed:busy", wal: true });
+    expect(indexText().join(" ")).toContain("fixture backup preference 0");
+    await stopped;
+  } finally {
+    reader.close();
+  }
 }, 140_000);
 
 it.skip("W9a ladder: an unneeded idle slot retries its refused exit seal at the next admission", async () => {
@@ -306,37 +303,49 @@ it("W11 stop: io-stop during a real in-flight index open waits for the open's he
   await stopped;
 }, 100_000);
 
-it("W1a stop: a real async index batch write paused 10 s per slice for 150 s, one granted page charge per slice, finishes with FINAL and no kill", async () => {
+it("W1a stop: a named index batch paused 10 s per slice for 150 s settles before FINAL", async () => {
   const armed = join(DATA_DIR, "arm-slow-write");
   const writing = join(DATA_DIR, "slow-write-entered");
-  const settled = join(DATA_DIR, "pool-settled-before-write");
-  // Forced ordering (MAIN-RULING 2026-11-23T08:02:31Z; fixture owner: idle-w1a-fable, grant owners: scperf-p1): the batch sent before
-  // io-stop is held in its 15 charged slices, then the pool it was sent under is settled BEFORE its write asks. The write's own ask is
-  // therefore always made by a stopping helper; no run can finish the write inside the earlier pool.
+  const settled = join(DATA_DIR, "slow-write-settled");
+  const swept = join(DATA_DIR, "slow-write-age-sweep-done");
+  const attempts = join(DATA_DIR, "slow-write-attempts");
   const controller = start({ preload: preload(`
     const charge = IndexWalWriter.prototype.chargeBeforeAttempt;
-    let writer, paused = false;
+    let writer, paused = false, slices = 0;
+    const results = [];
     IndexWalWriter.prototype.chargeBeforeAttempt = function (bytes) { writer = this; return charge.call(this, bytes); };
+    const sweep = MemoryIndex.prototype.sweepAgeRowids;
+    MemoryIndex.prototype.sweepAgeRowids = function (...args) {
+      const result = sweep.apply(this, args);
+      if (result.done) writeFileSync(${JSON.stringify(swept)}, "");
+      return result;
+    };
     const applyBatch = MemoryIndex.prototype.applyBatch;
     MemoryIndex.prototype.applyBatch = async function (...args) {
-      if (!paused && existsSync(${JSON.stringify(armed)})) {
+      if (!existsSync(${JSON.stringify(armed)})) return applyBatch.apply(this, args);
+      if (!paused) {
         paused = true;
         writeFileSync(${JSON.stringify(writing)}, String(Date.now()));
-        for (let slice = 0; slice < 15; slice++) {
+        for (; slices < 15; slices++) {
           await wait(10_000);
           if (!(await charge.call(writer, 4096))) break;
         }
-        stopHelperAdmission();
-        writeFileSync(${JSON.stringify(settled)}, "");
       }
-      return applyBatch.apply(this, args);
+      const result = await applyBatch.apply(this, args);
+      results.push(result);
+      writeFileSync(${JSON.stringify(attempts)}, JSON.stringify(results));
+      if (result.status === "done") writeFileSync(${JSON.stringify(settled)}, JSON.stringify({ at: Date.now(), slices }));
+      return result;
     };
-  `) + `import { stopHelperAdmission } from ${JSON.stringify(pathToFileURL(resolve("server/memory/helper-admission.ts")).href)};` });
+  `) });
   const run = await firstRun();
   await indexed(run);
+  await waitFor(() => expect(existsSync(swept), diagnostics(run)).toBe(true));
+  await waitFor(async () => expect(await controller.requestCheckpoint(), diagnostics(run)).toBe(true));
   writeFileSync(armed, "");
   say(1);
   await waitFor(() => expect(existsSync(writing), diagnostics(run)).toBe(true), 60_000);
+  const batch = run.events.filter(e => e.direction === "out" && e.message.type === "index").at(-1);
   const io = accepted(controller);
   const began = Date.now();
   const stopped = controller.stop();
@@ -344,19 +353,22 @@ it("W1a stop: a real async index batch write paused 10 s per slice for 150 s, on
   console.log("[W1a production IPC]", formatTrace(run.events));
   expect(sameReceipt(controller, io, run), diagnostics(run)).toEqual(finalExit);
   expect({ midWrite: began - Number(readFileSync(writing, "utf8")) < 30_000, waited: run.exited!.at - began >= 115_000 }).toEqual({ midWrite: true, waited: true });
-  // The forced ordering really ran: the pool the batch was sent under was settled while stopping, before the batch's write.
-  const stop = run.events.findIndex(e => e.direction === "out" && e.message.type === "io-stop");
-  const pool = run.events.findIndex((e, at) => at > stop && e.direction === "in" && e.message.type === "bg-grant-settle");
-  expect({ settled: existsSync(settled), stopSent: stop > 0, poolSettledWhileStopping: pool > stop }, diagnostics(run))
-    .toEqual({ settled: true, stopSent: true, poolSettledWhileStopping: true });
+
+  const stop = event(run, "out", "io-stop");
+  expect(typeof batch?.message.requestId, diagnostics(run)).toBe("string");
+  expect(stop?.message.batch, diagnostics(run)).toBe(batch?.message.requestId);
+  expect(existsSync(settled), readFileSync(attempts, "utf8")).toBe(true);
+  const { at: writtenAt, slices } = JSON.parse(readFileSync(settled, "utf8")) as { at: number; slices: number };
+  expect(slices, diagnostics(run)).toBe(15);
+  const charges = run.events.filter(e => e.direction === "in" && e.message.type === "charge"
+    && e.message.bytes === 4096 && e.at >= stop!.at && e.at <= writtenAt);
+  expect(charges.length, diagnostics(run)).toBeGreaterThanOrEqual(15);
+  for (const charge of charges) expect(chargeAck(run, charge.message)?.message.granted, diagnostics(run)).toBe(true);
+  const final = run.events.filter(e => e.direction === "in" && e.message.final === true);
+  expect(final.map(e => e.message.outcome)).toEqual(["sealed"]);
+  expect(final[0]!.at).toBeGreaterThanOrEqual(writtenAt);
   const text = indexText().join(" ");
   for (let id = 0; id <= 1; id++) expect(text, diagnostics(run)).toContain(`fixture backup preference ${id}`);
-  // The write ran under one named grant asked after that settle; every unnamed bg ask of the stopping helper stays a refusal (W4 stop, W4 batch).
-  const after = run.events.slice(pool);
-  const named = after.filter(e => e.direction === "in" && e.message.type === "bg-grant-request" && e.message.batch === run.events[stop]!.message.batch);
-  const granted = after.filter(e => e.direction === "out" && e.message.type === "bg-grant" && e.message.ticket
-    && (e.message.ticket as { purpose?: string }).purpose !== "exit-seal");
-  expect({ named: named.length > 0 && typeof run.events[stop]!.message.batch === "string", granted: granted.length }, diagnostics(run)).toEqual({ named: true, granted: 1 });
   await stopped;
 }, 300_000);
 
@@ -422,36 +434,37 @@ it.skip("W8 ladder: the exit seal's synchronous PASSIVE checkpoint makes disk pr
 
 // (the thread's checkpoint row rolls forward with each new capture, so exactly-once counts message rows: id without the checkpoint: prefix)
 const messageRows = (all: { id: string; version: number }[]) => all.filter(row => !row.id.startsWith("checkpoint:"));
-// CHANGED-EXPECTATION (c) (MAIN-RULING 2026-11-25T11:49:12Z): quit or restart while idle with a capture pending. No helper starts on the
-// idle minutes before or after the restart (DO LESS); after the restart and one ACTIVE minute the capture's receipt lands exactly once.
-it("W-RESTART-IDLE: a capture pending across a quit and restart while idle lands exactly once on the first active minute after the restart", async () => {
+// :39980 preserves the restart cut and removes the retired no-work-while-idle rule.
+it("W-RESTART-IDLE: an owed capture lands exactly once after an idle restart", async () => {
   state.idle = true;
   say(0);
   expect(meter()).toBe(true);
   const options = { startHoldMs: 0, modelDirectory, manifest: state.manifest, wasmIdleExitMs: 3_000 };
   state.live = new MemoryWorkerController(options);
-  state.live.start();
-  await sleep(2_500);
-  const beforeQuit = { helpers: fixture.children.length, captured: status().filter(s => s === "complete").length };
-  await state.live.stop();
+  const release = state.live.holdForTurn();
+  try {
+    state.live.start();
+    await sleep(2_500);
+    expect({ jobs: status().length, captured: status().filter(s => s === "complete").length }).toEqual({ jobs: 1, captured: 0 });
+    await state.live.stop();
+  } finally {
+    release();
+  }
+  expect({ jobs: status().length, captured: status().filter(s => s === "complete").length }).toEqual({ jobs: 1, captured: 0 });
+  const earlierHelpers = fixture.children.length;
   state.live = new MemoryWorkerController(options);
   state.live.start();
-  await sleep(2_500);
-  expect({ beforeQuit, afterRestart: { helpers: fixture.children.length, captured: status().filter(s => s === "complete").length }, jobs: status().length },
-    "idle minutes around the quit and restart: no helper starts, nothing is captured, the job is still owed").toEqual({
-    beforeQuit: { helpers: 0, captured: 0 }, afterRestart: { helpers: 0, captured: 0 }, jobs: 1 });
-  state.idle = false;
-  state.clockOffset += 60_000;
-  await waitFor(() => expect(fixture.children).toHaveLength(1), 75_000);
-  const run = fixture.children[0]!;
+  await waitFor(() => expect(fixture.children).toHaveLength(earlierHelpers + 1), 75_000);
+  const run = fixture.children[earlierHelpers]!;
   await indexed(run);
   await sleep(2_000);
   expect({
-    helpers: fixture.children.length, boot: run.boot, jobs: status(),
-    results: fixture.children.flatMap(r => r.events).filter(e => e.direction === "in" && e.message.type === "index-result").length,
-  }, "the first active minute after the restart: one ordinary start, the receipt lands once").toEqual({
-    helpers: 1, boot: 1024 * 1024, jobs: ["complete"], results: 1,
+    idle: state.idle, helpers: fixture.children.length - earlierHelpers, jobs: status(),
+    results: run.events.filter(e => e.direction === "in" && e.message.type === "index-result").length,
+  }, "the restarted idle controller lands the owed receipt once").toEqual({
+    idle: true, helpers: 1, jobs: ["complete"], results: 1,
   });
+  state.idle = false;
   // (active-only control, OPUS/FABLE 37ec40e7da H1: message 1, said on this active minute with no idle span or restart before its
   // capture, indexes as this many message rows; the capture that was pending across the idle quit and restart must index as the same)
   say(1);
@@ -466,103 +479,84 @@ it("W-RESTART-IDLE: a capture pending across a quit and restart while idle lands
     `exactly once: the capture pending across the idle quit and restart indexes as many message rows as the active-only control, none in two versions ${JSON.stringify({ pending, control: entryRows(1) })}`).toEqual({ count: control, doubled: [] });
 }, 150_000);
 
-// CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T12:35:30Z, QUESTION 12:30:32Z; rewrite owner = q1022-idlequiet-opus). RETIRED as
-// unreachable, by name: DO LESS refuses the idle start these rows began with (refusal witnessed by firstRun (a) and W-RESTART-IDLE):
-// W10 ladder, W1b ladder, W3 ladder, W5 ladder, W7 T10, W7 T1000, W9a ladder, W2 ladder (synchronous step under an open grant),
-// W6 ladder beats, W6 ladder stdout, W2 ladder (exit-seal checkpoint blocked 40 s), W6 ladder beats after io-stop,
-// W6 ladder stdout after io-stop, W8 ladder. REPLACED by R-A and R-B: an ACTIVE-started helper whose owner leaves and which asks its own
-// idle exit writes nothing while idle; its final receipt and seal land exactly once on the next active minute (R-A), and after a quit
-// while idle with that receipt pending, a restart and one active minute (R-B).
+// R-A and R-B retain the seal/restart cuts under :39980 with the current charged checkpoint.
 const finals = (runs: Run[]) => runs.flatMap(r => r.events).filter(e => e.direction === "in" && e.message.final === true);
-// (MAIN-RULING 2026-11-25T12:52:20Z (b)) a bg grant the controller issued (ticket, not a refusal)
-const issued = (e: Event) => e.direction === "out" && e.message.type === "bg-grant" && e.message.ticket !== null && e.message.ticket !== undefined;
-// heldPath (r13, OPUS/FABLE 37ec40e7da Medium (b)): the owner leaves the moment the helper's first grant request after its index-result
-// arrives, before the controller reads it, so every grant asked after the batch is asked on the idle minute (the HELD path, every run).
-// (Not at the index-result itself: the controller's receipt writes for it would then wait for the next active minute, and with them the
-// idle exit.) Without it the flip comes after the test has seen the batch indexed (either path, by timing).
-async function activeHelperLeaves(heldPath = false) {
-  let flipAt = 0, indexResult = false;
-  const flip = () => { flipAt = Date.now(); state.idle = true; state.clockOffset += 60_000; };
-  if (heldPath) fixture.beforeReceive = message => {
-    if (message.type === "index-result") indexResult = true;
-    else if (indexResult && message.type === "bg-grant-request" && flipAt === 0) flip();
-  };
-  const controller = start({ preload: preload("") });
+async function holdExit(leaveBeforeExit: boolean, beforeSeal = false) {
+  const marker = join(DATA_DIR, "exit-checkpoint-entered");
+  const release = join(DATA_DIR, "exit-checkpoint-release");
+  const controller = start({ preload: preload(`
+    const hold = () => {
+      writeFileSync(${JSON.stringify(marker)}, "");
+      while (!existsSync(${JSON.stringify(release)})) block(10);
+    };
+    ${beforeSeal ? `
+    MemoryIndex.prototype.prepareExit = function () { hold(); return prepare.call(this); };
+    ` : `
+    walTestHooks.checkpoint = (db, mode) => {
+      if (sealing && !existsSync(${JSON.stringify(marker)})) hold();
+      return db.prepare("PRAGMA wal_checkpoint(" + mode + ")").get();
+    };
+    `}
+  `) });
   const run = await firstRun();
-  expect({ boot: run.boot, idleStart: Reflect.get(controller, "idleStartChild") === run.child }, diagnostics(run))
-    .toEqual({ boot: 1024 * 1024, idleStart: false });
   await indexed(run);
   const rows = entryRows(0);
-  expect(rows.length, diagnostics(run)).toBeGreaterThan(0);
-  // (the helper's accepted io, taken before the flip: a FINAL paid on the idle minute ends the child and the controller drops it)
+  expect(messageRows(rows).length, diagnostics(run)).toBeGreaterThan(0);
   const io = accepted(controller);
-  if (flipAt === 0) flip();
+  state.idle = leaveBeforeExit;
   writeFileSync(ASK_IDLE_EXIT, "");
   await waitFor(() => expect(event(run, "out", "idle-exit"), diagnostics(run)).toBeDefined(), 30_000);
+  await waitFor(() => expect(existsSync(marker), diagnostics(run)).toBe(true));
   await sleep(10_000);
-  // CHANGED-EXPECTATION (MAIN-RULING 2026-11-25T12:52:20Z (b)): a 4 KiB exit seal paid by a grant ISSUED on the active minute (before the
-  // flip, still open at the flip) is not a new idle admission, so a FINAL may land while idle only when the grant it spends was issued
-  // before the flip; any grant issued while idle fails. Each FINAL names the issue time of the last grant its helper held before it.
-  const all = fixture.children.flatMap(r => r.events);
-  const paidBy = finals(fixture.children).map(final => {
-    const before = all.filter(e => e.at <= final.at);
-    const grant = before.filter(issued).at(-1);
-    const settledBeforeFlip = grant !== undefined && before.some(e => e.direction === "in" && e.message.type === "bg-grant-settle" && e.at > grant.at && e.at < flipAt);
-    return { grantIssuedBeforeFlip: grant !== undefined && grant.at < flipAt, openAtFlip: grant !== undefined && !settledBeforeFlip };
-  });
-  expect({
-    grantsIssuedWhileIdle: all.filter(e => issued(e) && e.at >= flipAt).map(e => ({ at: e.at - flipAt, message: e.message })),
-    paidBy, exited: paidBy.length > 0 ? "after a FINAL" : run.exited ?? null, rows: entryRows(0),
-  }, `the owner has left: the helper asked its own idle exit, no grant is issued and nothing is received while idle (DO LESS) except a FINAL paid by a grant issued before the flip ${JSON.stringify(finals(fixture.children).map(e => e.message))} ${diagnostics(run)}`)
-    .toEqual({ grantsIssuedWhileIdle: [], paidBy: paidBy.map(() => ({ grantIssuedBeforeFlip: true, openAtFlip: true })),
-      exited: paidBy.length > 0 ? "after a FINAL" : null, rows });
-  return { controller, run, rows, io, paidBy };
+  const charge = run.events.find(e => e.direction === "in" && e.message.type === "charge" && e.message.purpose === "exit-seal");
+  if (beforeSeal) {
+    expect(charge, diagnostics(run)).toBeUndefined();
+  } else {
+    expect(charge, diagnostics(run)).toBeDefined();
+    expect(chargeAck(run, charge!.message)?.message.granted, diagnostics(run)).toBe(true);
+  }
+  expect({ finals: finals([run]), exited: run.exited, rows: entryRows(0) }, diagnostics(run))
+    .toEqual({ finals: [], exited: undefined, rows });
+  return { controller, run, rows, io, release };
 }
-async function finalOnNextActiveMinute({ controller, run, rows, io }: Awaited<ReturnType<typeof activeHelperLeaves>>) {
-  state.idle = false;
+
+it.each([
+  ["R-A", true], ["R-A paid-before-flip", false],
+] as const)("%s: the held checkpoint seals once during idle", async (_name, leaveBeforeExit) => {
+  const { controller, run, rows, io, release } = await holdExit(leaveBeforeExit);
+  state.idle = true;
   state.clockOffset += 60_000;
+  writeFileSync(release, "");
   await waitFor(() => expect(run.exited, diagnostics(run)).toBeDefined(), 120_000);
   await sleep(3_000);
   expect({
     receipt: sameReceipt(controller, io, run),
     finals: finals(fixture.children).map(e => e.message.outcome),
     rows: entryRows(0), jobs: status(),
-  }, `R-A next active minute: one FINAL, sealed, none lost, none doubled ${diagnostics(run)}`).toEqual({
-    receipt: finalExit, finals: ["sealed"], rows, jobs: ["complete"],
+  }, diagnostics(run)).toEqual({ receipt: finalExit, finals: ["sealed"], rows, jobs: ["complete"] });
+}, 260_000);
+
+it("R-B: Quit with a seal pending, then the restarted idle helper lands the next capture and FINAL once", async () => {
+  const { createGracefulShutdown } = await import("../graceful-shutdown.ts");
+  const { resetServerQuitForTest } = await import("../quit-latch.ts");
+  const { controller, run, rows } = await holdExit(true, true);
+  let workerAtQuit: Run["exited"];
+  const shutdown = createGracefulShutdown({
+    cleanup: [() => controller.stop()],
+    exit: () => { workerAtQuit = run.exited; },
   });
-}
-it("R-A: an active-started helper's final receipt and seal, held while idle, land exactly once on the next active minute", async () => {
-  const left = await activeHelperLeaves(true);
-  expect(left.paidBy, `R-A takes the held path: the flip came at the first grant request after the index-result, no FINAL lands on the idle minute ${diagnostics(left.run)}`).toEqual([]);
-  await finalOnNextActiveMinute(left);
-}, 260_000);
-// (the paid-before-flip row, kept: the flip after the test has seen the batch indexed, so a grant issued on the active minute may still be
-// open at the flip and pay the exit seal while idle; activeHelperLeaves' idle assert admits exactly that FINAL and no other)
-it("R-A paid-before-flip: an exit seal paid by a grant issued before the owner left lands once, and nothing else is admitted while idle", async () => {
-  await finalOnNextActiveMinute(await activeHelperLeaves());
-}, 260_000);
-// R-B re-derived (MAIN-RULING 2026-11-25T12:52:20Z (a)): a restart does not seal an unsealed index left by a quit (same on base
-// 50c4d674fc; 1.0.23 row q1023-boot-seal-orphan); the seal lands with the next capture. So: quit while idle with the receipt pending,
-// restart while idle, ONE capture after the restart, one active minute: that capture lands exactly once, the earlier rows are kept, and
-// the helper that indexed it seals on its exit (exactly one sealed FINAL after the restart).
-it("R-B: quit while idle with the receipt pending, restart, one capture, one active minute: the capture lands and the seal lands exactly once", async () => {
-  const { run, rows, paidBy } = await activeHelperLeaves(true);
-  // closes ASTRA a662f67f08 part 2 ("R-B does not require a pending receipt"): R-B now takes the held path and asserts the quit finds the
-  // receipt PENDING (nothing paid on the idle minute), or "lands exactly once after the restart" has nothing carried across the restart
-  expect(paidBy, `R-B takes the held path: no FINAL on the idle minute, the receipt is pending at the quit ${diagnostics(run)}`).toEqual([]);
-  const options = { startHoldMs: 0, modelDirectory, manifest: state.manifest, wasmIdleExitMs: 3_000 };
-  await state.live!.stop();
-  await waitFor(() => expect(run.exited, diagnostics(run)).toBeDefined(), 60_000);
+  try {
+    shutdown();
+    await waitFor(() => expect(workerAtQuit?.signal, diagnostics(run)).toBe("SIGKILL"), 60_000);
+    expect(finals([run]), diagnostics(run)).toEqual([]);
+  } finally {
+    resetServerQuitForTest();
+  }
   unlinkSync(ASK_IDLE_EXIT);
-  state.live = new MemoryWorkerController(options);
-  state.live.start();
+  fixture.preload = preload("");
+  state.live = new MemoryWorkerController({ startHoldMs: 0, modelDirectory, manifest: state.manifest, wasmIdleExitMs: 3_000 });
   say(1);
-  await sleep(2_500);
-  expect({ helpers: fixture.children.length, rows: entryRows(0), captured: entryRows(1).length, jobs: status().map(s => s === "complete") },
-    "quit, restart and one capture while idle: no new helper, nothing captured on the idle minute, the index unchanged").toEqual({
-    helpers: 1, rows, captured: 0, jobs: [true, false] });
-  state.idle = false;
-  state.clockOffset += 60_000;
+  state.live.start();
   await waitFor(() => expect(fixture.children, diagnostics(run)).toHaveLength(2), 75_000);
   const next = fixture.children[1]!;
   await waitFor(() => {
@@ -572,18 +566,16 @@ it("R-B: quit while idle with the receipt pending, restart, one capture, one act
   writeFileSync(ASK_IDLE_EXIT, "");
   await waitFor(() => expect(next.exited, diagnostics(next)).toBeDefined(), 120_000);
   await sleep(3_000);
-  const captured = entryRows(1);
-  // ("kept" counts message rows (messageRows); a later helper that the controller starts after this clean exit may seal its own empty
-  // session but indexes nothing)
+  const captured = messageRows(entryRows(1));
   const indexResults = (runs: Run[]) => runs.flatMap(r => r.events).filter(e => e.direction === "in" && e.message.type === "index-result").length;
   expect({
-    boot: next.boot, exit: { code: next.exited?.code, signal: next.exited?.signal },
-    sealedByNext: finals([next]).filter(e => e.message.outcome === "sealed").length,
-    rows: messageRows(entryRows(0)), captured: { count: messageRows(captured).length, doubled: captured.filter((row, i, all) => all.findIndex(r => r.id === row.id) !== i) },
+    idle: state.idle, exit: { code: next.exited?.code, signal: next.exited?.signal },
+    finals: finals(fixture.children).map(e => e.message.outcome),
+    rows: messageRows(entryRows(0)), captured: { count: captured.length, distinct: new Set(captured.map(row => row.id)).size },
     indexResults: { next: indexResults([next]), later: indexResults(fixture.children.slice(2)) }, jobs: status(),
-  }, `R-B one capture and one active minute after the restart: the capture lands once, the seal lands once, none lost, none doubled ${diagnostics(next)}`).toEqual({
-    boot: 1024 * 1024, exit: { code: 0, signal: null }, sealedByNext: 1,
-    // (active-only control: message 0, captured on an ordinary active start in this test, indexed as this many message rows)
-    rows: messageRows(rows), captured: { count: messageRows(rows).length, doubled: [] }, indexResults: { next: 1, later: 0 }, jobs: ["complete", "complete"],
+  }, diagnostics(next)).toEqual({
+    idle: true, exit: { code: 0, signal: null }, finals: ["sealed"], rows: messageRows(rows),
+    captured: { count: messageRows(rows).length, distinct: messageRows(rows).length },
+    indexResults: { next: 1, later: 0 }, jobs: ["complete", "complete"],
   });
 }, 360_000);

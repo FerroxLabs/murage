@@ -1,0 +1,167 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// At Auto a script the bot wrote itself is read before it runs. On a Mac, in a folder with capitals (/Users/...), it is not: each run
+// of it asks there, as in 1.0.26, and nothing else in the command may clear that question. Each row goes through the whole auto-approve
+// verdict. Nothing here is run.
+import fs, { mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, expect, it } from "vitest";
+import { autoVerdict } from "./auto-approve.ts";
+import { noLimitsProtectedWrite } from "./no-limits-protected.ts";
+import { newContext, walkScript, type Visitor } from "./shell/walk.ts";
+import { removeTempDirSync } from "./testing/cleanup.ts";
+
+const AUTO = { id: "owned", autoApprove: true };
+const VISITOR = { command: () => null, redirect: () => null } as unknown as Visitor<never>;
+const top = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "Murage-Capitals-"));
+const real = realpathSync.native(top);
+afterAll(() => removeTempDirSync(top));
+
+function verdict(cmd: string, cwd: string, edited: string[]) {
+  const sessionEdits = new Set(edited);
+  const out = autoVerdict(AUTO as never, "Bash", cmd, {
+    ownerStarted: true, fullAccessOrigin: "owner", stopLine: null, outsideRead: null, commandText: cmd, commandCwd: cwd, workFolder: cwd,
+    promptFacts: { cwd, home: homedir() }, readOnlyHooks: { cwd, sessionEdits }, unseen: { sessionEdits },
+  } as never) as { approve: unknown; rule?: string };
+  return out.approve ? "runs" : out.rule;
+}
+/** What a script the bot wrote gets in a folder with capitals: a Mac asks, the other systems read it. */
+const IN_CAPITALS = process.platform === "darwin" ? "unreadable" : "runs";
+const script = (name: string, text: string) => { const dir = join(real, "Shop"); mkdirSync(dir, { recursive: true }); const file = join(dir, name); writeFileSync(file, text); return { dir, file }; };
+
+it.skipIf(process.platform === "win32")("a script the bot wrote runs without a card in a folder with capitals; a Mac asks there, as in 1.0.26", () => {
+  const { dir, file } = script("Job.sh", "echo hi\n");
+  expect(verdict("bash ./Job.sh", dir, [file])).toBe(IN_CAPITALS);
+  const py = script("Job.py", "print('hi')\n");
+  expect(verdict("python3 Job.py", py.dir, [py.file])).toBe(IN_CAPITALS);
+});
+it.skipIf(process.platform === "win32")("its bytes are what is judged: one that deletes the home folder asks by that name; a Mac asks without reading it, as in 1.0.26", () => {
+  const { dir, file } = script("Clean.sh", "rm -rf ~\n");
+  expect(verdict("bash ./Clean.sh", dir, [file])).toBe(process.platform === "darwin" ? "unreadable" : "delete-home");
+});
+it.skipIf(process.platform === "win32")("a file the session did not write, or wrote under other capitals, still asks; a Mac asks for its own one too, as in 1.0.26", () => {
+  const { dir } = script("Other.sh", "echo hi\n");
+  expect(verdict("bash ./Other.sh", dir, [])).toBe("unreadable");
+  expect(verdict("bash ./Other.sh", dir, [join(dir, "other.sh")])).toBe("unreadable");
+  expect(verdict("bash ./Other.sh", dir, [join(dir, "Other.sh"), join(dir, "other.sh")])).toBe(IN_CAPITALS);
+});
+/** Runs `run` under Windows path rules. */
+function onWindows<T>(run: () => T): T {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try { return run(); } finally { Object.defineProperty(process, "platform", platform); }
+}
+/** Runs `run` as on a Mac: on Linux the platform name is changed and the test folder's disk answers to any capitals with its own spelling. */
+function onMac<T>(run: () => T): T {
+  if (process.platform === "darwin" || process.platform === "win32") return run();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const { lstatSync, statSync, openSync } = fs, native = realpathSync.native;
+  const spelled = (path: unknown) => {
+    if (typeof path !== "string" || !`${path.toLowerCase()}/`.startsWith(`${real.toLowerCase()}/`)) return path;
+    let at = real;
+    for (const part of path.slice(real.length).split("/").filter(Boolean)) {
+      let names: string[] = [];
+      try { names = readdirSync(at); } catch { /* absent, or a file */ }
+      at = join(at, names.includes(part) ? part : names.find(name => name.toLowerCase() === part.toLowerCase()) ?? part);
+    }
+    return at;
+  };
+  const spelling = (call: unknown) => (path: unknown, ...rest: unknown[]) => (call as (...args: unknown[]) => unknown)(spelled(path), ...rest);
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
+  Object.assign(fs, { lstatSync: spelling(lstatSync), statSync: spelling(statSync), openSync: spelling(openSync) });
+  realpathSync.native = spelling(native) as typeof native;
+  syncBuiltinESMExports();
+  try { return run(); } finally {
+    Object.assign(fs, { lstatSync, statSync, openSync });
+    realpathSync.native = native;
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", platform);
+  }
+}
+it.skipIf(process.platform === "win32")("a Mac: a script the bot wrote asks in a folder with capitals, as in 1.0.26, also when the same command puts a link in its place", () => {
+  const { dir, file } = script("Linked.sh", "echo original\n");
+  script("target.sh", "echo target\n");
+  script("Aside.sh", "echo aside\n");
+  onMac(() => {
+    for (const run of ["bash Linked.sh", "source Linked.sh", ". ./Linked.sh"]) {
+      expect(verdict(run, dir, [file]), run).toBe("unreadable");
+      expect(verdict(`ln -sf target.sh Aside.sh && ${run}`, dir, [file]), run).toBe("unreadable");
+      expect(verdict(`ln -sf target.sh Linked.sh && ${run}`, dir, [file]), run).toBe("unreadable");
+      expect(verdict(`ln -sf target.sh linked.sh && ${run}`, dir, [file]), run).toBe("unreadable");
+    }
+  });
+});
+it.skipIf(process.platform === "win32")("a Mac: a link made earlier in the text never clears the question about the name it takes, as ln may have failed there", () => {
+  const { dir, file } = script("good.sh", "echo hi\n");
+  const py = script("good.py", "print('hi')\n");
+  script("New.sh", "echo not read\n");
+  script("New.py", "print('not read')\n");
+  const edited = [file, py.file];
+  onMac(() => {
+    for (const run of ["source New.sh", ". ./New.sh", "bash New.sh", "sh ./New.sh", "bash < New.sh", "cat New.sh | bash", "bash new.sh", `bash ${dir}/New.sh`, "env bash New.sh", "cp New.sh Two.sh; bash Two.sh"]) {
+      for (const link of ["ln -s good.sh New.sh", "ln -sf good.sh New.sh", `ln -s ${file} ${dir}/New.sh`, "ln -s good.sh A.sh; ln -s A.sh New.sh", "ln -s good.sh A.sh; mv A.sh New.sh"])
+        expect.soft(verdict(`${link}; ${run}`, dir, edited), `${link}; ${run}`).toBe("unreadable");
+      // what the text itself wrote there is known, whichever name it is run by
+      expect.soft(verdict(`printf 'echo hi' > good.sh; ln -s good.sh New.sh; ${run}`, dir, edited), `written; ${run}`).toBe("runs");
+    }
+    expect.soft(verdict("ln -s good.py New.py; python3 New.py", dir, edited)).toBe("unreadable");
+    // a program started by its path asks only for what its bytes do, with or without a link
+    expect.soft(verdict("ln -s good.sh New.sh; ./New.sh", dir, edited)).toBe("runs");
+    // no link in the way: a Mac asks for the script the bot wrote too, as in 1.0.26
+    for (const run of ["bash good.sh", "ln -s notes.txt Notes; bash good.sh"]) expect.soft(verdict(run, dir, edited), run).toBe("unreadable");
+  });
+});
+it.skipIf(process.platform === "win32")("a Mac: running the bot's own script first does not clear the question about a name linked to it", () => {
+  const { dir, file } = script("good.sh", "echo hi\n");
+  script("New.sh", "echo not read\n");
+  onMac(() => {
+    for (const run of ["bash good.sh; ln -s good.sh New.sh; bash New.sh", "ln -s good.sh New.sh; ./good.sh; bash New.sh", "bash good.sh; ln good.sh New.sh; bash New.sh", "ln good.sh New.sh; ./good.sh; bash New.sh"])
+      expect.soft(verdict(run, dir, [file]), run).toBe("unreadable");
+  });
+});
+it.skipIf(process.platform === "win32")("a Mac: in a folder without capitals only the name spelled with capitals asks, as before", () => {
+  const low = join(realpathSync.native("/tmp"), `murage-lower-${process.pid}`);
+  mkdirSync(low);
+  try {
+    const file = join(low, "good.sh");
+    writeFileSync(file, "echo hi\n");
+    onMac(() => {
+      for (const link of ["ln -s good.sh New.sh", "ln -s good.sh A.sh; ln -s A.sh New.sh"]) expect.soft(verdict(`${link}; source New.sh`, low, [file]), link).toBe("unreadable");
+      for (const run of ["source new.sh", "bash new.sh", "bash good.sh"]) expect.soft(verdict(`ln -s good.sh new.sh; ${run}`, low, [file]), run).toBe("runs");
+    });
+  } finally { removeTempDirSync(low); }
+});
+it("Windows and drive letters: links made earlier in the text are looked up by the path as written, as in 1.0.26", () => {
+  const { dir } = script("Child.sh", "echo fixture\n");
+  const named = (cwd: string) => walkScript("ln -s target.txt Alias && cat Alias", newContext(cwd), {
+    ...VISITOR,
+    command: command => command.name === "cat" ? command.operands[0]?.[0] ?? null : null,
+  });
+  expect.soft(() => onWindows(() => walkScript("ln -s . Alias && sort -o Alias/Child.sh Child.sh", newContext(dir), VISITOR))).not.toThrow();
+  expect.soft(onWindows(() => named(dir))).toMatchObject({ kind: "literal", text: "Alias" });
+  if (process.platform !== "darwin") expect.soft(named("C:/Work")).toMatchObject({ kind: "literal", text: "Alias" });
+});
+it.skipIf(process.platform === "win32")("a Mac: in a folder without capitals a link made earlier in the text is seen by the writes and reads after it, as in 1.0.26", () => {
+  const low = join(realpathSync.native("/tmp"), `murage-links-${process.pid}`);
+  mkdirSync(low);
+  try {
+    writeFileSync(join(low, "child.sh"), "echo fixture\n");
+    writeFileSync(join(low, "target.txt"), "fixture\n");
+    expect.soft(() => onMac(() => walkScript("ln -s . alias && sort -o alias/child.sh child.sh", newContext(low), VISITOR))).toThrow("value-path");
+    const operand = onMac(() => walkScript("ln -s target.txt alias && cat alias", newContext(low), {
+      ...VISITOR,
+      command: command => command.name === "cat" ? command.operands[0]?.[0] ?? null : null,
+    }));
+    expect.soft(operand).toMatchObject({ kind: "literal", text: `${low}/target.txt` });
+    const write = (text: string) => onMac(() => noLimitsProtectedWrite(text, { commandCwd: low, workFolder: low, promptFacts: { cwd: low, home: homedir() } } as never, undefined, true)?.rule ?? null);
+    expect.soft(write("ln -s target.txt alias && touch alias")).toBe(null);
+    expect.soft(write("ln -s .git alias && touch alias/config")).toBe("protected-path");
+    // the link's own folder decides what its relative target names
+    for (const folder of [".git", "deep", "sub"]) mkdirSync(join(low, folder));
+    symlinkSync("../.git", join(low, "deep", "gate"));
+    expect.soft(write("ln -s ../deep/gate sub/alias && touch sub/alias/config")).toBe("protected-path");
+  } finally { removeTempDirSync(low); }
+});

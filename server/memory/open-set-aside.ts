@@ -7,13 +7,14 @@
 // told in one plain line. Before the start carries on, the data folder's top-level files (messages.db and the lists) are copied as
 // they are, once, beside it (the rescue copy), so nothing a later repair does can lose what was there.
 //
-// What still ends the start: a full disk (its own words, nothing changed), a read-only start that would have to migrate, and memory
-// written by a NEWER Murage (the install-the-newer-version screen; this build cannot know what that data means).
+// What still ends the start: memory written by a NEWER Murage (the install-the-newer-version screen; this build cannot know what that data
+// means) and a lock another writer holds. A full disk sets memory aside too since 1.0.27, in its own words and with no copy.
 import { closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statfsSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { DiskFloorRefusal, isLockBusy, isLowDisk } from "../db-busy.ts";
+import { CLOUD_HOME_FREE_SPACE_STEP, isLockBusy, isLowDisk } from "../db-busy.ts";
+import { isCloudHome } from "../cloud-home/role.ts";
 import { setBootStep } from "../boot-progress.ts";
 import { START_FLOOR_BYTES } from "../read-only-start.ts";
 
@@ -23,11 +24,33 @@ export const MEMORY_OPEN_HOLD = "MEMORY_UNREADABLE_AT_OPEN";
 export const MEMORY_OPEN_HOLD_MESSAGE = "Murage could not read its memory when it started, so memory is set aside for now. Your chats, bots and files work as usual and nothing was deleted. A copy of your chats and settings is kept beside your data folder.";
 /** The same line while the rescue copy is not complete (no room on the disk for all of it, or it failed): it never claims a copy. */
 export const MEMORY_OPEN_HOLD_MESSAGE_NO_COPY = "Murage could not read its memory when it started, so memory is set aside for now. Your chats, bots and files work as usual and nothing was deleted. Murage could not finish a copy of your chats and settings yet: free some disk space and it makes one the next time it starts.";
-let rescueKept = false;
+/** The same line while another program using the data holds the copy back (database.ts rescueCopy): the true reason, never disk space. */
+export const MEMORY_OPEN_HOLD_MESSAGE_HELD = "Murage could not read its memory when it started, so memory is set aside for now. Your chats, bots and files work as usual and nothing was deleted. Murage could not make a copy of your chats and settings yet, because another program is using your Murage data: close that program and Murage makes the copy the next time it starts.";
+let rescueKept = false, rescueHeld = false;
+/** What the owner does about a full disk. */
+export const freeSpaceStep = (): string => isCloudHome() ? CLOUD_HOME_FREE_SPACE_STEP : "Free some space, then restart Murage.";
+/** The same line when only a full disk held memory back: nothing is damaged, no copy is made, and the next start with room goes on. */
+export const MEMORY_OPEN_HOLD_MESSAGE_DISK = `Your disk is almost full, so memory is set aside for now. Nothing was deleted. ${freeSpaceStep()}`;
+/** memoryOpenFailureCode for a full disk. */
+export const LOW_DISK_ASIDE = "LOW_DISK";
+let heldForDisk = false;
+export function noteMemoryHeldForDisk(held: boolean): void { heldForDisk = held; }
+export function memoryHeldForDisk(): boolean { return heldForDisk; }
 /** The owner line for this run: it says a copy is kept only when this data folder's rescue copy is complete. */
-export function memoryOpenHoldMessage(): string { return rescueKept ? MEMORY_OPEN_HOLD_MESSAGE : MEMORY_OPEN_HOLD_MESSAGE_NO_COPY; }
+export function memoryOpenHoldMessage(): string { return heldForDisk ? MEMORY_OPEN_HOLD_MESSAGE_DISK : rescueKept ? MEMORY_OPEN_HOLD_MESSAGE : rescueHeld ? MEMORY_OPEN_HOLD_MESSAGE_HELD : MEMORY_OPEN_HOLD_MESSAGE_NO_COPY; }
 /** A start that makes no copy (read-only): the owner line still says a copy is kept when an earlier start completed one. */
-export function noteRescueCopyKept(dataDir: string): void { rescueKept = copyKnownComplete(readRescueMarker(dataDir)); }
+export function noteRescueCopyKept(dataDir: string): void { rescueKept = copyKnownComplete(readRescueMarker(dataDir)); rescueHeld = false; }
+/** A start that had to make the copy and could not make a clean one (another program held the file, or the disk was full): the marker
+ * remembers it is owed, with whatever an earlier start kept, and the next start that can makes it, memory set aside or not. Never throws. */
+export function noteRescueCopyOwed(dataDir: string, why: "held" | "disk"): void {
+  const earlier = readRescueMarker(dataDir);
+  rescueKept = copyKnownComplete(earlier); rescueHeld = why === "held";
+  if (rescueKept) return;
+  try { writeRescueMarker(dataDir, { path: earlier?.path ?? null, at: new Date().toISOString(), attempt: earlier?.attempt ?? 0, kept: earlier?.kept ?? [], owed: true, state: "owed" }); }
+  catch (error) { console.error(`[startup] the owed rescue copy could not be noted (${(error as NodeJS.ErrnoException).code ?? "unknown"})`); }
+}
+/** Whether an earlier start left the copy owed (above) and it is still not complete. */
+export function rescueCopyOwed(dataDir: string): boolean { const marker = readRescueMarker(dataDir); return marker?.owed === true && !copyKnownComplete(marker); }
 /** A marker saying complete is trusted only when what it names is there: its folder with every file it kept, and no publish left
  * unfinished beside it (Astra 3826359de9 High: a marker whose own flush failed, and whose putting back to "copying" failed too, can be
  * left saying complete; the next start then checks the copy instead of trusting the word). */
@@ -40,17 +63,19 @@ function copyKnownComplete(marker: { path: string | null; state: string; kept: s
 /** The one-shot marker (in the data folder): the rescue copy is made once per data folder, never on every start. */
 export const RESCUE_MARKER = "memory-rescue.json";
 
-/** Whether a memory open failure is set aside (true) or still ends the start (false). `from` is the memory version the file says. A lock
+/** Whether a memory open failure is set aside (true) or still ends the start (false). `from` is the memory version the file says. A full disk
+ * is set aside too: the next start meets the same step with the same room, so ending here would end every start until space is made. A lock
  * another writer still holds is not a memory failure (q1025-bootlock, MAIN-RULING n4 heartbeat 03:44 Spain (1)): it ends the start the one clean
  * way (boot-writer-wait.ts bootBusyExit), never a memory-off run and a byte copy of the data folder before that same exit. */
 export function setsMemoryAside(error: unknown, from: number | null, newest: number): boolean {
-  if (isLowDisk(error) || error instanceof DiskFloorRefusal || isLockBusy(error)) return false;
+  if (isLockBusy(error)) return false;
   if (from !== null && from > newest) return false;
   return true;
 }
 
 /** A short, path-free code for the log line. */
 export function memoryOpenFailureCode(error: unknown): string {
+  if (isLowDisk(error)) return LOW_DISK_ASIDE;
   const message = error instanceof Error ? error.message : String(error);
   const code = /^[A-Z][A-Z0-9_]{3,80}/.exec(message)?.[0];
   if (code) return code;
@@ -216,11 +241,11 @@ function copyOne(from: string, to: string, progress: (bytes: number) => void): "
   return "bytes";
 }
 
-function readRescueMarker(dataDir: string): { path: string | null; state: string; attempt: number; kept: string[] } | null {
+function readRescueMarker(dataDir: string): { path: string | null; state: string; attempt: number; kept: string[]; owed: boolean } | null {
   try {
-    const raw = JSON.parse(readFileSync(join(dataDir, RESCUE_MARKER), "utf8")) as { path?: unknown; state?: unknown; attempt?: unknown; kept?: unknown };
+    const raw = JSON.parse(readFileSync(join(dataDir, RESCUE_MARKER), "utf8")) as { path?: unknown; state?: unknown; attempt?: unknown; kept?: unknown; owed?: unknown };
     const kept = Array.isArray(raw.kept) ? raw.kept.filter((name): name is string => typeof name === "string" && basename(name) === name && name !== "." && name !== "..") : [];
-    return { path: typeof raw.path === "string" ? raw.path : null, state: String(raw.state), attempt: Number.isInteger(raw.attempt) ? Number(raw.attempt) : 1, kept };
+    return { path: typeof raw.path === "string" ? raw.path : null, state: String(raw.state), attempt: Number.isInteger(raw.attempt) ? Number(raw.attempt) : 1, kept, owed: raw.owed === true };
   } catch { return null; }
 }
 const freeBytes = (dir: string) => { const fs = statfsSync(dir); return Number(fs.bavail) * Number(fs.bsize); };
@@ -236,14 +261,16 @@ export type RescueResult = { status: "copied"; path: string; method: "clone" | "
  * refused): a group that does not fit is left out, the marker says "partial", the owner line does not claim a copy, and the next start
  * tries again. Never throws: the start goes on either way. */
 export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult {
-  rescueKept = false;
+  rescueKept = false; rescueHeld = false;
   try {
+    let owed = {}; // carried by every marker until the copy is complete (noteRescueCopyOwed)
     let attempt = 1, target: string | null = null, kept: string[] = [], lost: string[] = [];
     if (existsSync(join(dataDir, RESCUE_MARKER))) {
       const earlier = readRescueMarker(dataDir);
       if (copyKnownComplete(earlier)) { rescueKept = true; return { status: "skipped", reason: "already-made" }; }
       if (earlier) {
         attempt = earlier.attempt + 1;
+        if (earlier.owed) owed = { owed: true };
         // only the sibling the marker names, and only a real folder (never a link)
         if (earlier.path && dirname(earlier.path) === dirname(dataDir) && basename(earlier.path).startsWith(`${basename(dataDir)}-rescue-`) && existsSync(earlier.path) && lstatSync(earlier.path).isDirectory()) {
           target = earlier.path;
@@ -265,7 +292,7 @@ export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult 
       for (let n = 2; taken(target); n++) target = `${named}-${n}`;
     }
     // the marker keeps naming a file it lost until its group is copied again: a stop before that leaves the next start knowing the copy is short
-    writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], state: "copying" });
+    writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], ...owed, state: "copying" });
     setBootStep(RESCUE_COPY_STEP);
     if (!existsSync(target)) mkdirSync(target, { mode: 0o700 });
     let done = 0;
@@ -324,13 +351,13 @@ export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult 
       flushFolder(target);
       kept = [...kept.filter(name => !group.some(file => file.name === name)), ...group.map(file => file.name)];
       lost = lost.filter(name => !group.some(file => file.name === name) && !(name === "messages.db-wal" && group.some(file => file.name === "messages.db")));
-      writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], state: "copying" });
+      writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], ...owed, state: "copying" });
       if (aside.length) { keepEarlier(target, attempt, aside); rmdirSync(asideDir); }
       rmSync(journal, { force: true });
     }
     rmSync(stageOf(target), { recursive: true, force: true });
     if (leftOut.length) {
-      writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], leftOut, state: "partial" });
+      writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], leftOut, ...owed, state: "partial" });
       return { status: "partial", path: target, leftOut };
     }
     const method = methods.size === 1 ? [...methods][0]! : methods.size === 0 ? "clone" : "mixed";
@@ -338,6 +365,8 @@ export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult 
     rescueKept = true;
     return { status: "copied", path: target, method };
   } catch (error) {
+    // win32: another program has one of the files locked (a sharing violation): owed, and the owner reads that, not the disk
+    if ((error as NodeJS.ErrnoException | null)?.code === "EBUSY") noteRescueCopyOwed(dataDir, "held");
     return { status: "skipped", reason: `copy-failed ${error instanceof Error ? (error as NodeJS.ErrnoException).code ?? error.message.slice(0, 80) : "unknown"}` };
   } finally { setBootStep("database.memory"); }
 }
@@ -347,7 +376,7 @@ export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult 
  * memory is off takes the unqualified name on this connection, so those readers see memory off and nothing reads or writes the torn
  * pages. The file is not changed. Returns whether the stand-in was made. */
 export function standInForUnreadableMeta(db: DatabaseSync, schemaVersion: number): boolean {
-  try { db.prepare("SELECT * FROM main.memory_meta").all(); return false; } catch { /* unreadable: the stand-in below */ }
+  try { if (db.prepare("SELECT * FROM main.memory_meta").all().length) return false; } catch { /* unreadable, or its one row is gone: the stand-in below */ }
   const columns = db.prepare("PRAGMA main.table_info(memory_meta)").all() as Array<{ name: string; type: string }>;
   if (!columns.length) return false;
   const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;

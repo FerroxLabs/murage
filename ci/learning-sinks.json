@@ -90,6 +90,14 @@
    "reason": "not-learning"
   },
   {
+   "file": "server/earlier-engines.ts",
+   "fn": "save",
+   "anchor": "writeFileSync(`${file}.tmp`,`${JSON.stringify({v:1,boot:bootSession(),folder,engines:[...left,...running.values()]})}\\n`,{mode:0o600})",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "The engines this Murage started, for the next start: a version, the boot id, the data folder's path, and each engine's process number and start time only."
+  },
+  {
    "file": "server/host-power.ts",
    "fn": "markHostPowerGapNoticeShown",
    "anchor": "writeFileSync(marker,JSON.stringify({shownAt:newDate().toISOString(),cause:gapState.gap?.cause??null})+\"\\n\",{mode:0o600})",
@@ -1250,7 +1258,7 @@
   {
    "file": "server/drivers/acp/core.ts",
    "fn": "spawnFresh",
-   "anchor": "spawnCli(launchCli,argv,{cwd,env:spawnEnv,stdio:[\"pipe\",\"pipe\",\"pipe\"],},engineJob(hostPowerOptions),undefined,threadId)",
+   "anchor": "spawnCli(launchCli,argv,{cwd,env:spawnEnv,stdio:[\"pipe\",\"pipe\",\"pipe\"],},engineJob(hostPowerOptions),undefined,{threadId,processStarting:turn.processStarting})",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -2736,7 +2744,7 @@
   {
    "file": "server/engine-reply-check.ts",
    "fn": "<module>",
-   "anchor": "execFileSync(\"whoami\",[\"/user\",\"/fo\",\"csv\",\"/nh\"],{encoding:\"utf8\",windowsHide:true,timeout:10_000})",
+   "anchor": "execFileSync(windowsWhoamiPath(),[\"/user\",\"/fo\",\"csv\",\"/nh\"],{encoding:\"utf8\",windowsHide:true,timeout:10_000})",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -3472,7 +3480,7 @@
   {
    "file": "server/mcp-probe.ts",
    "fn": "probeMcpServer",
-   "anchor": "spawnCli(server.command,server.args,{cwd:probeFolder(),env:probeEnvironment(server),stdio:[\"pipe\",\"pipe\",\"pipe\"],})",
+   "anchor": "spawnCli(server.command,server.args,{cwd:probeFolder(),env:chatMcpChildEnv(server.env),stdio:[\"pipe\",\"pipe\",\"pipe\"],})",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -3500,7 +3508,7 @@
   {
    "file": "server/drivers/acp/custom-model-catalog.ts",
    "fn": "discoverAcpModels",
-   "anchor": "spawnCli(cli,args,{cwd,env,stdio:[\"pipe\",\"pipe\",\"pipe\"]},engineJob())",
+   "anchor": "spawnCli(cli,args,{cwd,env,stdio:[\"pipe\",\"pipe\",\"pipe\"]},engineJob({posixHostPower:discovery.posixHostPower}))",
    "kind": "spawn",
    "reason": "not-learning"
   },
@@ -4730,6 +4738,14 @@
    "kind": "stream-write",
    "reason": "not-learning",
    "review": "Fixed bridge refusal diagnostic."
+  },
+  {
+   "file": "server/channels/delivery-kill-child.fixture.ts",
+   "fn": "die",
+   "anchor": "writeSync(4,\"kill\")",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Writes only the fixed word \"kill\" to the kill-test parent's pipe before the fixture ends itself."
   },
   {
    "file": "server/channels/delivery-kill-child.fixture.ts",
@@ -6072,6 +6088,14 @@
    "kind": "fs-write",
    "reason": "not-learning",
    "review": "Copies the update's own state file (project-updates.json, ids and versions) beside that private copy; no learning content."
+  },
+  {
+   "file": "server/refused-sends.ts",
+   "fn": "writeAll",
+   "anchor": "writeSync(fd,text,at)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "review": "Refused-sends slots file: random queue ids of the server or blanks, no message words, no learning text, no engine."
   }
  ],
  "callers": [

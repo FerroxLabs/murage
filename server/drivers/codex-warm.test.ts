@@ -11,7 +11,8 @@ import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
 // a per-process 0600 file instead of the long-lived environment.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type ChildProcess } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -35,6 +36,7 @@ import { HELD_RELAY_PID, holdBotRelay } from "../testing/held-relay-fixture.ts";
 import { decorateOwnerTurnInstance, setOwnerTurnResolver } from "../harness/power-owner-adapter.ts";
 import { relayHeld } from "./cli-mount-relay.ts";
 import { W4 } from "../testing/sr11-words.ts";
+import { NATIVE_DIR } from "../config.ts";
 
 // The process probe, replaceable per test: `probe.override` answers instead of `ps`.
 const probe = vi.hoisted(() => ({ override: null as null | ((pid: number) => Promise<Set<number> | null>) }));
@@ -225,6 +227,65 @@ describe("CodexDriver warm app-server (fake app-server)", () => {
     recorder?.stop();
     await instance?.dispose();
     await removeTempDir(scratch);
+  });
+
+  const fragment = [4111, 1111, 1111].join(" ");
+  const cappedLine = `fatal ${fragment}\n`;
+  const reason = "fatal: fixture stream ended";
+  it.each([
+    { site: "stdout boundary", before: "api_" + "key=\n", value: "samplevalue17" },
+    { site: "locator boundary", before: "https://example.invalid/", value: "samplepath17" },
+    { site: "previous turn", prior: "api_" + "key=", value: "samplevalue17" },
+    { site: "parked process", parked: "api_" + "key=", value: "samplevalue17" },
+    { site: "capture cap", value: fragment, capped: true },
+  ])("crash diagnostics keep private text out at the $site", async ({ before, prior, parked, value, capped }) => {
+    vi.stubEnv("FAKE_CODEX_CRASH_TRACE", scratch);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    pinQuietProbe();
+    let observed = "";
+    const watch = (message: unknown) => {
+      const { process: child } = message as { process: ChildProcess };
+      // The channel reports a child before its arguments and pipes are set.
+      process.nextTick(() => {
+        if (child.spawnargs?.includes("app-server")) child.stderr?.on("data", chunk => { observed += String(chunk); });
+      });
+    };
+    subscribe("child_process", watch);
+    onTestFinished(() => { unsubscribe("child_process", watch); });
+    await create();
+    const threadId = "fixture-crash-" + randomUUID();
+    if (prior || parked) {
+      if (prior) {
+        writeFileSync(join(scratch, "prior"), prior);
+        setMode("stderr-reply");
+      }
+      expect((await run(threadId, "first", unmountedBase)).completed.ok).toBe(true);
+      if (parked) writeFileSync(join(scratch, "parked"), parked);
+      await eventually(() => observed.includes((prior ?? parked)!));
+    }
+    if (before) writeFileSync(join(scratch, "before"), before);
+    writeFileSync(join(scratch, "after"), capped
+      ? `${" ".repeat(256 * 1024 - cappedLine.length)}${cappedLine}${1111}\n`
+      : `${value}\n${reason}\n`);
+    setMode("stderr-exit");
+    const { turnId } = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "exit", ...unmountedBase, resumeCursor: sessions.get(threadId) });
+    if (before) {
+      await eventually(() => observed.endsWith(before));
+      writeFileSync(join(scratch, "output"), "");
+    }
+    await recorder.until(e => e.turnId === turnId && e.type === "content.delta" && e.streamKind === "reasoning_text");
+    writeFileSync(join(scratch, "exit"), "");
+    expect(await recorder.until(e => e.turnId === turnId && e.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    expect(spawns()).toHaveLength(1);
+    expect(observed).toContain(value);
+    if (capped) expect(observed.length).toBeGreaterThan(256 * 1024);
+    const errors = recorder.events.filter(e => e.turnId === turnId && e.type === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ message: expect.stringContaining("closed (exit code 1) before it finished its reply") });
+    expect(JSON.stringify(errors)).not.toContain(value);
+    expect(readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8")).not.toContain(value);
+    if (capped) expect(errors[0]).toMatchObject({ message: "Codex Warm Test closed (exit code 1) before it finished its reply: [Stderr capture truncated; later output omitted]" });
+    else expect(errors[0]).toMatchObject({ message: expect.stringContaining(reason) });
   });
 
   // MAIN-RULING warm-active-only through the real send path (OPUS 38cebb4cde High): an owner turn wakes its own bot and maps

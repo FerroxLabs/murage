@@ -112,13 +112,13 @@ function harness() {
       return { id: `v${sent.length}` };
     },
     // the Stop button's steps around the cancel
-    callSpeech: { invalidate: () => {} }, replyState: { invalidate: () => {} }, dropAskerWakes: () => {}, directRuns: { get: () => undefined },
+    callSpeech: { invalidate: () => {} }, replyState: { invalidate: () => {} }, dropAskerWakes: () => {}, noteStopPressed: () => {}, directRuns: { get: () => undefined },
     recordStopForThread: () => {}, database: () => ({}), markSendsStopped: () => {}, botCalls: { cancel: () => {} }, stopHeldVenuePosts: () => [],
     settleVenuePostCard: () => {}, routines: { activeBotRunForThread: () => undefined }, interruptDirectThread: async () => { events.push("interrupt"); },
   };
   fn = wiring(["limitTurnPreset", "gatewayBusyOfTurn", "markGatewayBusy", "putGatewayBusyRow", "busyResendSnapshot", "busyResendSource", "scheduleBusyResend",
     "busyResendReceipt", "showBusyCard", "cancelBusyResend", "busyResendStillDue", "assertBusyResend", "resendBusyTurn", "startDirectEdit", "limitRefusalInput", "briefRefusalOfTurn", "markBriefRefusal", "limitRefusalOfTurn",
-    "onDirectLimitTurnCompleted", "startTurn", "stopDirectThreadForOwner"], globals);
+    "onDirectLimitTurnCompleted", "unsentSwitchOf", "startTurn", "stopDirectThreadForOwner"], globals);
   let seq = 0;
   /** One Fuigo turn that ended refused (or well), with its error row as the driver writes it and its turn.completed money. */
   const complete = (over: Record<string, unknown> = {}, ok = false, money: Record<string, unknown> = ZERO) => {

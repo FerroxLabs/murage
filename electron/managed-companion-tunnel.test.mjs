@@ -226,7 +226,9 @@ describe("managed connector lifecycle", () => {
       ]);
       expect(JSON.stringify(args)).not.toContain(TOKEN);
       expect(options).toMatchObject({ shell: false, windowsHide: true });
-      expect(options.env).toEqual({ PATH: "/usr/bin", ELECTRON_RUN_AS_NODE: "1" });
+      // Windows adds one thing to every launch: the preload that hides a child's console window (shared/win-hide-child-process.cjs).
+      expect(options.env).toEqual({ PATH: "/usr/bin", ELECTRON_RUN_AS_NODE: "1",
+        ...(process.platform === "win32" ? { NODE_OPTIONS: expect.stringMatching(/^--require="[^"]*win-hide-child-process\.cjs"$/) } : {}) });
       return child;
     });
     const states = [];

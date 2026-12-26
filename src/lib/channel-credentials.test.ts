@@ -101,12 +101,12 @@ describe("Opus Low 5: a Cloud save of a locked card or of blank fields does noth
 });
 
 describe("MAIN-RULING 2026-12-17T00:15Z: the WhatsApp disclosure an older home keeps is the approved text, byte for byte", () => {
-  it("is the tail of the approved Cloud line (WHATSAPP_CLOUD_COPY.local) and of this computer's en.json whatsapp.risk.local", async () => {
+  it("is the tail of the approved Cloud line (WHATSAPP_CLOUD_COPY.local) and of this computer's whatsapp.risk.local", async () => {
     const generic = (credentials.WHATSAPP_CLOUD_COPY as Record<string, string>).localGeneric;
     expect(typeof generic, "the constant exists").toBe("string");
     expect(generic.length).toBeGreaterThan(40);
     expect(credentials.WHATSAPP_CLOUD_COPY.local.endsWith(` ${generic}`)).toBe(true);
-    const en = (await import("../locales/en.json")).default as Record<string, string>;
+    const en = (await import("../locales/en-settings/settings.json")).default as Record<string, string>;
     expect(en["whatsapp.risk.local"].endsWith(` ${generic}`)).toBe(true);
   });
 });

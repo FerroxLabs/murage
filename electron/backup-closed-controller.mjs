@@ -1,9 +1,10 @@
-import {lstatSync,mkdirSync,readFileSync,realpathSync,rmSync,writeFileSync} from "node:fs";
+import {lstatSync,mkdirSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from "node:fs";
 import path from "node:path";
 import {assertClosedProfileBinding,closedDigest,closedProfileAppFileShared,closedProfileFolderShared,closedProfileId,closedTriggerDigest,readClosedPrivateFile} from "./backup-closed-profile.mjs";
 import {disableClosedBackupJob,installClosedBackupJob,readClosedBackupStage,readLegacyClosedBackupStage,removeClosedBackupStage,stageClosedBackupJob} from "./backup-closed-jobs.mjs";
 import {recordedPreviousDataRoots} from "./data-root-history.mjs";
 import {rebaseStoredPath} from "../shared/stored-root-path.mjs";
+import {sentinelWindowsHideFiles} from "./sentinel-windows-hide-stage.mjs";
 
 const refuse=()=>{throw Error("BACKUP_CLOSED_REVIEW_REQUIRED");};
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
@@ -113,17 +114,36 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
     }catch{return{...common,state:"unavailable"};}
   }
   async function exclusive(fn){if(running)throw Error("BACKUP_BUSY");running=true;try{return await fn();}finally{running=false;}}
+  /** The bundled trigger as it is staged. Its first line imports a file beside
+   * it in the package; copied alone it could not start, so that file goes with
+   * it and the digest is of the bytes that really run. */
+  function bundledTrigger(){
+    const digest=closedTriggerDigest(triggerSource),bytes=readFileSync(triggerSource);if(closedDigest(bytes)!==digest)refuse();
+    const {entry,files}=sentinelWindowsHideFiles(triggerSource,bytes,"./shared/win-hide-child-process.mjs");
+    return{entry,files,digest:closedDigest(entry)};
+  }
+  const holds=(file,bytes)=>{try{return readFileSync(file).equals(bytes);}catch{return false;}};
+  /** A superseded trigger and the files staged with it are this app's litter. */
+  function dropTrigger(entry){
+    try{
+      rmSync(entry,{force:true});const directory=path.dirname(entry);
+      for(const name of readdirSync(directory))if(/^win-hide-[a-f0-9]{64}\.[cm]js$/.test(name))rmSync(path.join(directory,name),{force:true});
+    }catch{/* A trigger left behind never blocks the new job. */}
+  }
   /** Write the bundled trigger into the private control folder and stage the
    * job definition that runs it. Shared by staging and by re-staging after an
    * upgrade, so both write exactly the same thing. */
   function stageCurrent(){
     if(!supported())refuse();if(volumeProblem())throw Error("BACKUP_CLOSED_VOLUME_UNREADABLE");const p=profile(),uid=p.owner.uid,control=location();
     ensurePrivateDirectory(path.dirname(control),uid);ensurePrivateDirectory(control,uid);
-    const digest=closedTriggerDigest(triggerSource),triggerEntry=path.join(control,`closed-trigger-${digest}.mjs`);
+    const {entry,files,digest}=bundledTrigger(),triggerEntry=path.join(control,`closed-trigger-${digest}.mjs`);
+    for(const file of files){
+      const target=path.join(control,file.name);if(holds(target,file.bytes))continue;
+      rmSync(target,{force:true});writeFileSync(target,file.bytes,{flag:"wx",mode:0o600,flush:true});
+    }
     try{if(closedTriggerDigest(triggerEntry)!==digest)refuse();}catch(error){
       if(error.code!=="ENOENT")throw error;
-      const bytes=readFileSync(triggerSource);if(closedDigest(bytes)!==digest)refuse();
-      writeFileSync(triggerEntry,bytes,{flag:"wx",mode:0o600,flush:true});
+      writeFileSync(triggerEntry,entry,{flag:"wx",mode:0o600,flush:true});
       if(closedTriggerDigest(triggerEntry)!==digest)refuse();
     }
     const staged=stageClosedBackupJob({...p,triggerEntry,triggerSha256:digest},{stagingRoot:control,backupSupported:true});
@@ -137,7 +157,7 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
     const prior=readStage({forRemoval:true});if(!prior?.moved&&!prior?.legacy)return;
     if((await provider.read(prior))!==null&&(await disableClosedBackupJob(prior,{disableSchedule:async()=>{},...provider})).state!=="disabled")refuse();
     removeClosedBackupStage(prior.directory,{legacy:prior.legacy===true});
-    try{rmSync(prior.descriptor.triggerEntry,{force:true});}catch{/* Rewritten by the next stage when it is the same trigger. */}
+    dropTrigger(prior.descriptor.triggerEntry);// Rewritten by the next stage when it is the same trigger.
   }
   async function stage(){return exclusive(async()=>{await dropMovedStage();stageCurrent();return status();});}
   /** Carry an existing registration across an app upgrade.
@@ -150,9 +170,9 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
    *
    * Nothing here asks again: the person already said yes to a background job,
    * and this replaces that job with the same job built from the version they
-   * are now running. It only ever runs when a stage already exists and its
-   * trigger is not the bundled one, and it re-registers only what was
-   * registered before. */
+   * are now running. It only ever runs when a stage already exists, and it
+   * registers only what was registered before or what the schedule still has
+   * on. */
   async function restageForUpgrade(){return exclusive(async()=>{
     if(!supported())return status();
     let current;
@@ -168,15 +188,24 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
       }
       return status();
     }
-    let digest;
-    try{digest=closedTriggerDigest(triggerSource);}catch{return status();}
-    // Three reasons to rebuild the job: a new trigger (an upgrade), a new app
-    // file (an AppImage downloaded by hand has a new versioned name; the job
-    // follows the copy of Murage the person now opens), or a registered job
-    // whose command no longer runs.
-    const registration=await provider.read(current).catch(()=>null);
-    if(!current.moved&&!current.legacy&&current.descriptor.triggerSha256===digest&&!registration?.failing)return status();
-    const registered=Boolean(registration?.registered);
+    let bundled;
+    try{bundled=bundledTrigger();}catch{return status();}
+    const beside=path.dirname(current.descriptor.triggerEntry);
+    const complete=current.descriptor.triggerSha256===bundled.digest&&bundled.files.every(file=>holds(path.join(beside,file.name),file.bytes));
+    // Reasons to rebuild the job: a new trigger (an upgrade), one staged
+    // without a file it needs, a new app file (an AppImage downloaded by hand
+    // has a new versioned name; the job follows the copy of Murage the person
+    // now opens), a registered job whose command no longer runs, or no job at
+    // all where the schedule still says on. Linux takes a job down when its
+    // first run fails, for a passing reason too, and only a confirmed job could
+    // make the schedule say on: it is tried again here, once per start. null is
+    // "no such job". A job that could not be read may still run the staged
+    // files, so they stay as they are and the next start tries again.
+    const registration=await provider.read(current).catch(()=>undefined),schedule=backup()?.internalStatus();
+    if(registration===undefined)return status();
+    const on=schedule?.enabled===true&&schedule.schedule?.closedApp===true;
+    if(!current.moved&&!current.legacy&&complete&&!registration?.failing&&!(registration===null&&on))return status();
+    const registered=Boolean(registration?.registered),wanted=registered||on;
     if(registered){
       // The authoritative schedule is NOT touched: this is the same job, not a
       // withdrawal of consent.
@@ -186,10 +215,10 @@ export function createClosedBackupController({profile,triggerSource,backupSuppor
     removeClosedBackupStage(current.directory,{legacy:current.legacy===true});
     // The superseded trigger file is this app's litter, and the data folder is
     // not allowed to hold files Murage cannot account for.
-    try{rmSync(current.descriptor.triggerEntry,{force:true});}catch{/* A trigger left behind never blocks the new job. */}
+    dropTrigger(current.descriptor.triggerEntry);
     try{
       const staged=stageCurrent();
-      if(registered){await installClosedBackupJob(staged,provider);lastState="installed";}
+      if(wanted){await installClosedBackupJob(staged,provider);lastState="installed";}
       wontRun=false;rebuildFailed=null;
     }catch(error){
       // Never a silent stop: the old job is down, so say why on the page.

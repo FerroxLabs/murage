@@ -59,7 +59,12 @@ function holdingVendor(boundary: "request" | "answer") {
   let held!: () => void;
   const holding = new Promise<void>(resolve => { held = resolve; });
   const hold = async (r: { method: string; path: string }) => { if (r.method === "POST" && r.path === "/call") { held(); await gate; } };
-  const options = boundary === "request" ? { beforeBody: async (r: { method: string; path: string }) => { await hold(r); } } : { beforeReply: hold };
+  let first = true;
+  const options = boundary === "request" ? { beforeBody: async (r: { method: string; path: string }, gone: Promise<void>) => {
+    // The killed caller's request is only withheld for good once this vendor has seen it end; before that it would still book the call.
+    // Only the create it holds: a later one is booked, and so counted, at once.
+    if (first && r.method === "POST" && r.path === "/call") { first = false; await hold(r); await gone; }
+  } } : { beforeReply: hold };
   return { options, holding, release };
 }
 
@@ -177,6 +182,23 @@ it("P12g deleting history never reopens a cancelled booking", async () => {
       expect(await b.service.place(cancelArgs(booking), { botId: BOT })).toMatchObject({ ok: false, error: "no_such_booking" });
       b.db.close();
     });
+  } finally { await vendor.close(); }
+});
+
+it("P7a the vendor withholds only the create it held: a later one is booked while its caller still waits", async () => {
+  const hold = holdingVendor("request");
+  const vendor = await startFakeVapi(hold.options);
+  try {
+    const post = (signal?: AbortSignal) => fetch(`${vendor.origin}/call`, { method: "POST", body: "{}", signal });
+    const caller = new AbortController();
+    const killed = post(caller.signal).catch(() => "killed");
+    await hold.holding;
+    caller.abort();
+    expect(await killed).toBe("killed");
+    hold.release();
+    const retry = post().catch(() => undefined);
+    await expect.poll(() => creates(vendor)).toHaveLength(1);
+    expect((await retry)?.status).toBe(201);
   } finally { await vendor.close(); }
 });
 

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fluxCredentialRevision, fluxCredentialStatus, planFluxCredentialChange, type FluxCredentialState } from "../electron/flux-credential-policy.mjs";
+import { parseProviderBank } from "../electron/provider-connections.mjs";
 
 /** A single idle-workspace reservation, held across the desktop encrypted write. */
 export class FluxConnectionTransaction {
@@ -19,6 +20,19 @@ export class FluxConnectionTransaction {
     this.pending = { lease, before, next, timer };
     return { lease, next };
   }
+  /** Would a key that is made now be kept? Refuses exactly as `begin` would, holds nothing, and answers the revision to save at.
+   * `flux` moves only when a Flux key does, so a sign-in can tell a key saved since from another service being connected.
+   * A browser sign-in asks before Flux makes the key: one refused afterwards would exist on the person's account and nowhere else. */
+  check(action: unknown) {
+    if (this.pending) throw Object.assign(new Error("Flux credentials are already being changed."), { status: 409 });
+    this.hooks.assertIdle();
+    const state = this.hooks.read(), revision = fluxCredentialRevision(state);
+    planFluxCredentialChange(state, { action, revision, key: "sk-flux-" + "0".repeat(32) });
+    const bank = JSON.stringify(parseProviderBank(state.bank).filter(row => row.preset === "flux"));
+    return { revision, flux: fluxCredentialRevision({ ...state, bank }) };
+  }
+  /** A key change is between its reservation and its end. */
+  get open(): boolean { return Boolean(this.pending); }
   private owned(lease: unknown) {
     if (typeof lease !== "string" || !this.pending || lease !== this.pending.lease) throw Object.assign(new Error("Flux save reservation expired or changed. Refresh before saving."), { status: 409 });
     return this.pending;

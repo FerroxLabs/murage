@@ -15,14 +15,14 @@ contextBridge.exposeInMainWorld("attentionWindow", {
     ? ipcRenderer.invoke("attention-window:act", token, action, text)
     : ipcRenderer.invoke("attention-window:act", token, action),
   open: token => ipcRenderer.invoke("attention-window:open", token),
-  sendToChief: text => ipcRenderer.invoke("attention-window:send-to-chief", text),
+  sendToChief: (text, sendId) => ipcRenderer.invoke("attention-window:send-to-chief", text, sendId),
   pauseAutomations: () => ipcRenderer.invoke("attention-window:pause-automations"),
-  sendToPinned: text => ipcRenderer.invoke("attention-window:send-to-pinned", text),
+  sendToPinned: (text, sendId) => ipcRenderer.invoke("attention-window:send-to-pinned", text, sendId),
   hideForAnHour: () => ipcRenderer.invoke("attention-window:hide-for-an-hour"),
   setExpanded: expanded => ipcRenderer.invoke("attention-window:set-expanded", expanded),
   fitHeight: height => ipcRenderer.invoke("attention-window:fit-height", height),
   resizeFloat: height => ipcRenderer.invoke("attention-window:resize-float", height),
-  sendToFloatBot: (token, text) => ipcRenderer.invoke("attention-window:send-to-float-bot", token, text),
+  sendToFloatBot: (token, text, sendId) => ipcRenderer.invoke("attention-window:send-to-float-bot", token, text, sendId),
   onChange: cb => subscribe("attention-window:changed", cb, false),
   onPanelState: cb => subscribe("attention-window:panel", cb, true),
 });

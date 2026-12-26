@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import "../../shared/win-hide-child-process.mjs";
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmdirSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmdirSync } from 'node:fs';
 import { Worker, MessageChannel, receiveMessageOnPort, type MessagePort } from 'node:worker_threads';
 import { createServer, type Socket } from 'node:net';
 import { basename, dirname, isAbsolute, join, win32 } from 'node:path';
 import { decide, faultVerdict } from '../wipe/decide.ts';
-import { effectsOf } from '../wipe/programs.ts';
+import { effectsOf, grammars, readOptions } from '../wipe/programs.ts';
 import { registeredWipeProjects } from '../wipe/registry.ts';
-import { BoundedPathPort, canonicalPath, RootClassifier } from '../wipe/roots.ts';
+import { BoundedPathPort, canonicalPath, physicalPath, RootClassifier } from '../wipe/roots.ts';
 import { known, type Verdict, type WipeContext, type WipeEffect } from '../wipe/types.ts';
-import { secureGuardFilePath, writeGuardFile } from './guard-file.ts';
+import { keepGuardFolder, secureGuardFilePath, writeGuardFile, type KeptGuard, type WrittenGuard } from './guard-file.ts';
 import { loadExclusionAddon } from '../engine-exclusion.ts';
 
 export const GUARD_LIMITS = Object.freeze({ requestBytes: 64 * 1024, strings: 256, stringBytes: 4096,
@@ -44,7 +44,11 @@ export interface GuardTurnOptions {
 }
 export interface GuardTurn {
   readonly file: string;
+  /** This turn's file, for arming a kept process with it. */
+  readonly written: WrittenGuard;
   approveOnce(operation: GuardOperation): boolean;
+  /** The process this turn started serves later turns: end() leaves the file (nobody answers there, so a wipe is refused). */
+  keep(): KeptGuard;
   end(): Promise<void>;
 }
 const absolute = (value: string) => isAbsolute(value) || win32.isAbsolute(value);
@@ -170,6 +174,34 @@ export class GuardProbes extends BoundedPathPort {
   }
 }
 
+/** One thing that gets another name in the folder it is in: that folder loses nothing. Both folders are read as they are on
+ * disk, so a link on the way out is seen. Anything unclear or unreadable counts as a move away. */
+function renamedInPlace(r: GuardOperation, probes: GuardProbes): boolean {
+  let source: string | undefined, target: string | undefined;
+  if (r.tool === 'mv') {
+    const options = readOptions(r.argv.map(known), grammars.mv!), names = options.positionals.map(v => v.k === 'known' ? v.s : '');
+    if (names.length === 2 && !options.uncertain && !options.flags.has('t') && !options.flags.has('target-directory')) [source, target] = names;
+  } else if (r.tool.toLowerCase() === 'move-item') {
+    // The PowerShell guard sends the bound parameters by name; a second value would not start with a dash.
+    const value = (name: string) => { const at = r.argv.indexOf(name); return at >= 0 && (at + 2 === r.argv.length || r.argv[at + 2]!.startsWith('-')) ? r.argv[at + 1] : undefined; };
+    source = value('-LiteralPath') ?? value('-Path'); target = value('-Destination');
+    if (source && /[*?[\]]/.test(source)) return false;
+  }
+  if (!source || !target) return false;
+  const folder = (value: string) => {
+    let full = absolute(value) ? value : r.cwd + '/' + value;
+    if (process.platform === 'win32') full = full.replaceAll('\\', '/');
+    const slashed = full.endsWith('/');
+    full = full.replace(/\/+$/, '');
+    const at = full.lastIndexOf('/');
+    // A name of dots is another folder; a link named with a slash behind it is what it points to.
+    if (at < 0 || /^\.{0,2}$/.test(full.slice(at + 1)) || slashed && probes.lstat(full)?.isSymbolicLink?.()) return null;
+    return physicalPath(probes, full.slice(0, at) || '/');
+  };
+  try { const from = folder(source); return from !== null && from === folder(target); }
+  catch { probes.failed = false; return false; }
+}
+
 /** Never parse expanded argv as shell text: a literal '$HOME', '*', or ';' is data. */
 function inspect(r: GuardOperation, ctx: WipeContext, probes: GuardProbes) {
   const classifier = new RootClassifier({ ...ctx, cwd: r.cwd }, ctx.registry ?? registeredWipeProjects, true);
@@ -223,7 +255,7 @@ function inspect(r: GuardOperation, ctx: WipeContext, probes: GuardProbes) {
     entries += names.length;
     const total = names.length;
     const matched = names.filter(name => selected.has(pathOf(join(parent, name), r.cwd, ctx.platform))).length;
-    if (total > 0 && matched / total >= 0.9 && (matched >= 2 || matched === total))
+    if (total > 0 && matched / total >= 0.9 && (matched >= 2 || matched === total) && !renamedInPlace(r, probes))
       effects.push({ k: 'delete', target: known(parent), recursive: true, follow: true });
   }
   return { verdict: decide(effects, classifier), effects };
@@ -254,7 +286,7 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
   const socketPath = process.platform === 'win32' ? '\\\\.\\pipe\\murage-wipe-' + randomBytes(24).toString('hex') : join(directory, 's.sock');
   const file = join(directory, 'guard.json');
   const abort = new AbortController(), sockets = new Set<Socket>(), seen = new Set<string>(), approvals = new Map<string, number>();
-  let ended = false, admissions = 0, active = 0, endPromise: Promise<void> | undefined, removeFile: (() => void) | undefined;
+  let ended = false, kept: KeptGuard | undefined, admissions = 0, active = 0, endPromise: Promise<void> | undefined, removeFile: WrittenGuard | undefined;
   const probes = new GuardProbes();
   const pruneApprovals = () => { for (const [key, until] of approvals) if (until <= Date.now()) approvals.delete(key); };
   const roots = new Set(options.roots.map(p => canonicalPath(p)));
@@ -382,7 +414,12 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
       const forced = setTimeout(() => { for (const socket of sockets) socket.destroy(); }, 100);
       server.close(() => {
         clearTimeout(forced);
-        try { removeFile?.(); rmdirSync(directory); resolveEnd(); } catch (error) { rejectEnd(error); }
+        try {
+          // A kept folder that still holds its file is not empty and stays.
+          if (kept) kept.sweep();
+          else { removeFile?.(); rmdirSync(directory); }
+          resolveEnd();
+        } catch (error) { rejectEnd(error); }
       });
     });
     return endPromise;
@@ -390,6 +427,7 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
   const onAbort = () => { void end().catch(() => {}); }; // Explicit end() still reports cleanup failure.
   try {
     chmodSync(directory, 0o700);
+    const made = { folder: lstatSync(directory), parent: lstatSync(dirname(directory)) };
     secureGuardFilePath(directory);
     if (process.platform !== 'win32' && Buffer.byteLength(socketPath) >= 104) throw Error('wipe-guard-socket-path-too-long');
     await new Promise<void>((resolveListen, reject) => {
@@ -401,11 +439,11 @@ export async function startWipeGuardTurn(options: GuardTurnOptions): Promise<Gua
     server.on('error', onAbort);
     if (process.platform !== 'win32') chmodSync(socketPath, 0o600);
     else secureWindowsGuardPipe(socketPath);
-    removeFile = writeGuardFile(file, { v: 1, socket: socketPath, threadId: options.threadId, token,
+    const written = removeFile = writeGuardFile(file, { v: 1, socket: socketPath, threadId: options.threadId, token,
       roots: [...options.roots], client: options.client, realTools: options.realTools, off: false });
     options.signal?.addEventListener('abort', onAbort, { once: true });
     if (!live()) await end();
-    return Object.freeze({ file, end, approveOnce(r: GuardOperation) {
+    return Object.freeze({ file, written, end, keep: () => kept ??= keepGuardFolder(written, made), approveOnce(r: GuardOperation) {
       pruneApprovals();
       if (!live() || !enabled() || approvals.size >= GUARD_LIMITS.approvals || !operation(r)) return false;
       try { probes.begin(); approvals.set(fingerprint(r, context(), probes), Date.now() + GUARD_LIMITS.approvalMs); return true; } catch { return false; }

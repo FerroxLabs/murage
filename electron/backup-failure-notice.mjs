@@ -12,6 +12,7 @@
 // or not, and the row stays up after the review is cleared until a backup
 // actually succeeds. Nothing new is stored: the job, the existing failure note
 // and the announced key say all of it.
+import { RECOVERED_ROWS, RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 import {readFileSync,writeFileSync,renameSync} from "node:fs";
 import path from "node:path";
 import {backupSentenceKey,normalizeCaptureFailure} from "../shared/backup-capture-failure.mjs";
@@ -39,7 +40,7 @@ export function backupFailureNotice(status,announcedKey,folderName){
  // The item inside the data folder, when the refusal names one (audit A-01).
  // The missing folder by its own name, as Settings says it (0.1.60 Windows final L1).
  const folder=failure.code==="BACKUP_FOLDER_MISSING"&&typeof folderName==="string"&&folderName.length<=120?folderName:null;
- const detail={action:"report",stage:failure.stage,code:failure.code,...(failure.path?{path:failure.path}:{}),...(folder?{folder}:{})};
+ const detail={action:"report",...failure,...(folder?{folder}:{})};
  // Already announced before the owner cleared it: the row stays, no second notification.
  // A daily backup that waited its whole day and was replaced unrun is a missed
  // one, told once by its own job (H10-3); its row too stays until a backup succeeds.
@@ -107,8 +108,10 @@ export function backupResultNotice(status,announcedKey,folderName){
  const key=job.id.slice(0,200);
  if(key===announcedKey)return null;
  const folder=typeof folderName==="string"&&folderName.length>0&&folderName.length<=120?folderName:"your backup folder";
- const count=Number.isSafeInteger(status.lastSkipped?.count)&&status.lastSkipped.count>0?status.lastSkipped.count:0;
- const left=count?` ${count} ${count===1?"item was":"items were"} left out. Settings → Backups lists ${count===1?"it":"them"}.`:"";
+ // GitHub #50: rows SQLite recovered are said in full, not counted with the items.
+ const recovered=Array.isArray(status.lastSkipped?.items)&&status.lastSkipped.items.some(item=>item?.reason===RECOVERED_ROWS);
+ const count=Number.isSafeInteger(status.lastSkipped?.count)&&status.lastSkipped.count>0?status.lastSkipped.count-(recovered?1:0):0;
+ const left=(recovered?` ${RECOVERED_ROWS_NOTICE}`:"")+(count?` ${count} ${count===1?"item was":"items were"} left out. Settings → Backups lists ${count===1?"it":"them"}.`:"");
  return{key,title:"Backup saved and checked",body:`Your workspace is backed up to ${folder}.${left}`};
 }
 

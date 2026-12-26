@@ -597,6 +597,12 @@ wg_target() {
         done
     fi
     if [ "$wg_hit" = 0 ] && wg_alias_root "$wg_path"; then wg_match=$wg_path; fi
+    # Another name in the same folder: that folder loses nothing.
+    if [ -n "$wg_stays" ]; then
+        # A link named with a slash behind it is what it points to.
+        case $1 in */) wg_leaves=$wg_path ;; *) wg_leaves=$wg_entry ;; esac
+        [ "${wg_leaves%/*}/" != "$wg_stays" ] || return 0
+    fi
     case $wg_tool in rm|rmdir|mv)
         wg_select_child "$wg_path"
         [ "$wg_entry" = "$wg_path" ] || wg_select_child "$wg_entry" ;;
@@ -633,7 +639,7 @@ wg_mkfs_value_option() {
 
 wg_argv() {
     wg_options=1; wg_recursive=0; wg_pending=; wg_operands=0; wg_destination=0; wg_disk_command=; wg_disk_sub=
-    wg_parents=0
+    wg_parents=0; wg_stays=
     for wg_arg do
         case $wg_arg in
             --) break ;;
@@ -717,13 +723,20 @@ wg_argv() {
                 wg_operands=$((wg_operands + 1))
                 eval "wg_operand_$wg_operands=\$wg_arg" ;;
             diskutil)
-                if [ -z "$wg_disk_command" ]; then wg_disk_command=$wg_arg
+                # The verb is read as diskutil reads it.
+                if [ -z "$wg_disk_command" ]; then [ "$wg_arg" = quiet ] || wg_disk_command=$wg_arg
                 elif [ -z "$wg_disk_sub" ]; then wg_disk_sub=$wg_arg
                 fi ;;
             *) wg_target "$wg_arg" || return 1 ;;
         esac
     done
     if [ "$wg_tool" = mv ]; then
+        # mv one other: the folder other is in, as it is on disk. A folder that cannot be read counts as elsewhere.
+        if [ "$wg_destination:$wg_operands" = 0:2 ]; then
+            if wg_canon "$wg_operand_2"; then wg_stays=${wg_entry:-$wg_path}; wg_stays=${wg_stays%/*}/
+            else CDPATH= cd -P -- "$wg_cwd" 2>/dev/null || return 1
+            fi
+        fi
         [ "$wg_destination" = 1 ] || wg_operands=$((wg_operands - 1))
         wg_k=1
         while [ "$wg_k" -le "$wg_operands" ]; do
@@ -736,7 +749,7 @@ wg_argv() {
         [ "$wg_targets" -eq 0 ] || wg_match=$wg_path
     elif [ "$wg_tool" = diskutil ]; then
         case $wg_disk_command:$wg_disk_sub in
-            erase*:*|secureErase:*|zeroDisk:*|randomDisk:*|partitionDisk:*|resetFusion:*|apfs:deleteVolume|apfs:deleteContainer|apfs:eraseVolume)
+            erase*:*|secureErase:*|zeroDisk:*|randomDisk:*|partitionDisk:*|reformat:*|resetFusion:*|apfs:deleteVolume|apfs:deleteContainer|apfs:eraseVolume|ap:deleteVolume|ap:deleteContainer|ap:eraseVolume)
                 wg_match=$wg_disk_command
                 # Preserve diskutil operands as callback targets as well.
                 for wg_arg do wg_last=$wg_arg; done

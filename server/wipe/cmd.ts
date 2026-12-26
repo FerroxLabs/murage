@@ -19,7 +19,7 @@ export function parseCmd(text:string):Script {
   put();incompleteTail ||= quote;return {raw:text.slice(start,i),parts:parts.length?parts:[{k:'lit',s:'',quoted:true}]};
  };
  while(i<text.length){const ch=text[i]!;
-  if(ch===' '||ch==='\t'||ch==='\r'){i++;continue;}
+  if(/[^\S\n]/.test(ch)){i++;continue;} // every blank that ends a word (read), or the loop never ends
   if('&|\n'.includes(ch)){flush();i+=text[i+1]===ch?2:1;continue;}
   if(ch==='@'&&!c.words.length){i++;continue;}
   // Parentheses group commands; a FOR set stays inside its own command.

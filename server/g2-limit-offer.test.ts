@@ -6,8 +6,8 @@ import { wiring } from './decision-wiring/fixture.ts';
 import { limitOfferCard } from './limit-continuation.ts';
 import { postKept } from './limit-backup-gate.ts';
 
-it.each(['current', 'hidden-after-list', 'principal-changed', 'not-owner'])('limit publication registers an Ask card at the final choice check: %s', async mode => {
-  let principal = { personId: 'workspace-owner', revision: 1 };
+it.each(['current', 'hidden-after-list', 'principal-changed', 'not-owner', 'stopped'])('limit publication registers an Ask card at the final choice check: %s', async mode => {
+  let principal = { personId: 'workspace-owner', revision: 1 }, epoch = 0;
   let release!: (choices: unknown[]) => void;
   const choices = new Promise<unknown[]>(resolve => { release = resolve; });
   const context = new AsyncLocalStorage<any>(), proofs = new WeakMap();
@@ -36,16 +36,17 @@ it.each(['current', 'hidden-after-list', 'principal-changed', 'not-owner'])('lim
       return claim;
     },
     saveContinuation: async (proof: object) => { durableProof = proof; }, deleteContinuation: remove,
-    limitChoicesFor: () => choices, postKept, limitOfferCard,
+    limitChoicesFor: () => choices, limitChatOf: () => ({ noLimits: false }), limitApplications: { epoch: () => epoch }, postKept, limitOfferCard,
     backupUsable: () => { order.push('check'); return mode !== 'hidden-after-list'; },
     serviceQueue: () => ({ open, presentNow }), producerQueue: () => ({ pendingApprovals: () => open.mock.calls.length ? [{ proof: durableProof }] : [] }),
     rememberCarry: vi.fn(), limitCardPhoneCarry: new Map(),
   });
   const pending = postLimitOffer({ ownerDirect: true, routine: false, botId: 'bot', threadId: 'thread', selection: { instanceId: 'from', model: 'model' }, engineName: 'Fixture', sourceMessageId: 'source' }, 'limit-fixture', { until: 100, resetsAt: null }, 1);
+  if (mode === 'stopped') epoch += 1;
   if (mode === 'principal-changed') principal = { ...principal, revision: 2 };
   release([{ engine: 'Backup', selection: { instanceId: 'backup', model: 'model' }, billing: 'own-key' }]);
   await pending;
-  if (mode === 'principal-changed' || mode === 'not-owner') {
+  if (mode === 'principal-changed' || mode === 'not-owner' || mode === 'stopped') {
     expect(open).not.toHaveBeenCalled(); expect(presentNow).not.toHaveBeenCalled();
   } else {
     // No asynchronous handoff separates the last live engine check from S1.

@@ -38,6 +38,7 @@ vi.mock("./PushToTalk", () => ({ PushToTalk: () => null, browserPushToTalkFacts:
 const LEAD = "Automatic is now the default.";
 const BODY = "Murage checks risky actions (deleting a lot at once, money a web page, email or file pushes it to spend, messaging new people, posting where others will see it) and asks first; otherwise your bot just gets on with it. Switch a bot to Ask first any time.";
 const HELP_FIRST_LINE = "Automatic lets a bot read, write and run things in its own folders and on your computer without stopping to ask you.";
+const SETUP_CARD = { step: "hello", variant: "welcome", key: "hello:welcome" };
 const ANSWERED = { type: "automaticNoticeAnswered" };
 const FULL = { autoApprove: true, fullAccess: true, fullAccessAcknowledgedAt: 1 };
 const ASK = { autoApprove: false, fullAccess: false };
@@ -98,6 +99,21 @@ it("shows the notice inline directly above the message box, one paragraph, a Lea
   expect(card!.querySelectorAll("p")[0]!.textContent).toBe(`${LEAD} ${BODY} Learn more`);
   expect([...card!.querySelectorAll("button")].map((b) => b.textContent), "one button: Got it").toEqual(["Got it"]);
   expect([...card!.querySelectorAll("a")].map((a) => a.textContent), "Learn more is a link").toEqual(["Learn more"]);
+});
+
+it("waits, still unanswered, while the newest message is a card of the first start, and shows once the person has written", () => {
+  const setupCard = { id: "m1", role: "bot", kind: "text", text: "", card: { setup: SETUP_CARD } };
+  start({ ...FULL, messages: [setupCard] });
+  expect(notice(), "nothing lies over the card's buttons").toBeNull();
+  expect(posts(), "waiting is not an answer").toBe(0);
+  current = { ...current, messages: [setupCard, { id: "m2", role: "user", kind: "text", text: "hello" }] } as unknown as Bot;
+  fixture.state = { ...fixture.state, bots: [current] };
+  rerender();
+  expect(notice(), "it was only waiting").not.toBeNull();
+});
+it("shows while the newest message is a card of the first start that is already settled", () => {
+  start({ ...FULL, messages: [{ id: "m1", role: "bot", kind: "text", text: "", card: { setup: { ...SETUP_CARD, settled: true } } }] });
+  expect(notice(), "a finished card has no buttons to keep free").not.toBeNull();
 });
 
 it("Learn more only opens the help; Got it stores the answer once and closes", async () => {

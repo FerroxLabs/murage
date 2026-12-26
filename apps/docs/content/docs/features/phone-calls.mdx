@@ -40,4 +40,8 @@ The bot gets only the outcome: the status, done or not done, a short reason, whe
 
 Recent calls in the card show each call with its transcript, which only you see. Press Share transcript with bot to add it to your next message. You can cancel a scheduled call there, and View in Vapi opens the call in your Vapi dashboard.
 
+## Deleting a bot that has calls planned
+
+When you delete a bot, Murage first cancels its planned calls at Vapi. The bot is deleted once Vapi confirms that each of its calls has ended, was cancelled or no longer exists. If a call can't be confirmed, the bot stays, and the message names the call, when it is due and where to end it in your Vapi dashboard. End it there, then delete the bot again. If you changed to another Vapi account since the call was placed, save the first account's key again before you delete.
+
 If you also add Vapi's own connector (MCP), calls made through it do not use these settings, and it never gets this key.

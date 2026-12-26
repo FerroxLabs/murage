@@ -19,6 +19,8 @@ import { sectionContextKey, sectionContextSystemPrompt } from "./section-context
 import { loadMemory, memorySystemPrompt, notebookCutNote, notebookSize } from "./workspace.ts";
 import { maskFinancialIdentifiers } from "../shared/financial-ids.ts";
 import { memoryState } from "./memory/repository.ts";
+import { owedNotebookLine } from "./memory/kept-passes.ts";
+import { database } from "./database.ts";
 
 //
 // A turn nobody is watching (a routine, a webhook, a goal run) reads the
@@ -51,7 +53,7 @@ export function standingContextParts(bot: StandingBot, opts: StandingOptions): {
     aboutMe: ownerOnly("about-me", owner, () => bot.aboutMe === false || opts.webhook ? "" : aboutMePrompt()),
     teamBrief: ownerOnly("team-brief", owner, () => bot.teamBrief === false || section == null ? "" : sectionContextSystemPrompt(section)),
     // the notebook is pinned owner notes (MAIN-RULING 2026-11-28T21:15:33Z, s6 "pinned notes: no"): none while memory is not on
-    memory: ownerOnly("memory-md", owner, () => memoryState().mode !== "active" ? "" : memorySystemPrompt(bot.id, { fileTools: opts.fileTools && !opts.unattended }, partition) + (partition.kind !== "isolated" && opts.partition ? generalNotes(bot.id) : "")),
+    memory: ownerOnly("memory-md", owner, () => memoryState().mode !== "active" ? "" : memorySystemPrompt(bot.id, { fileTools: opts.fileTools && !opts.unattended, withheld: owedNotebookLine(database(), bot.id) }, partition) + (partition.kind !== "isolated" && opts.partition ? generalNotes(bot.id) : "")),
   };
 }
 
@@ -85,7 +87,7 @@ function generalNotesWhole(botId: string): boolean {
 }
 
 function generalNotes(botId: string): string {
-  const general = loadMemory(botId, { kind: "general" });
+  const general = loadMemory(botId, { kind: "general" }, owedNotebookLine(database(), botId));
   if (!general) return "";
   const rendered = Buffer.from(general.text).subarray(0, GENERAL_NOTES_RENDER_BYTES).toString("utf8").replace(/\uFFFD+$/, "");
   // q1024-memtruth (PEERS pick 3): a cut (by the load cap or this render cap) says how much is shown and that the file has the rest

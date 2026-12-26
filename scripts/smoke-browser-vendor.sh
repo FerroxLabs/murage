@@ -43,7 +43,7 @@ check "ws no header" "$(code "${UP[@]}" http://127.0.0.1:$PORT/)" 401
 check "ws wrong bearer" "$(code "${UP[@]}" -H "Authorization: Bearer $WRONG" http://127.0.0.1:$PORT/)" 401
 check "ws right bearer" "$(code --max-time 3 "${UP[@]}" -H "Authorization: Bearer $TOKEN" http://127.0.0.1:$PORT/ || true)" 101
 # Launch contract (own session): fresh get cdp-url gives the address or "Browser not launched"; get url starts Chrome.
-node "$REPO/scripts/check-engine-launch-contract.mjs" "$NBIN" || { echo "FAIL launch contract"; fail=1; }
+LAUNCH_CONTRACT_TARGET="$TARGET" node "$REPO/scripts/check-engine-launch-contract.mjs" "$NBIN" || { echo "FAIL launch contract"; fail=1; }
 "$BIN" close > "$D/close.out" 2>&1; crc=$?
 head -3 "$D/close.out"
 [ "$crc" -eq 0 ] || { echo "FAIL close exited $crc"; fail=1; }

@@ -186,6 +186,16 @@ function sweepDiscardedSeparateInstallations(storage, selector, selectedId) {
   }
 }
 
+/** The folder a separately restored copy was made for, from the copy's own record (also once the copy was undone); null for any other folder. */
+export function requestedRootOfCopy(userData, dataDirectory) {
+  try {
+    const container = path.dirname(dataDirectory), id = path.basename(container);
+    if (path.basename(dataDirectory) !== "data" || !uuid.test(id) || canonical(path.dirname(container)) !== path.join(canonical(userData), "recovered-installations")) return null;
+    const record = parse(bytes(path.join(container, "selection-record.json")));
+    return record.id === id && path.isAbsolute(record.requestedRoot) ? record.requestedRoot : null;
+  } catch { return null; }
+}
+
 /** Selection is scoped to the exact requested root. Never falls back when a
  * selected installation is missing, redirected or lacks its restore barrier,
  * except after that installation's restore was undone (see undone()). */

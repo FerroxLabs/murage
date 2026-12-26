@@ -365,7 +365,10 @@ if (process.env.FAKE_AGY_EXTRA_STEPS === "1") {
 // A genuine crash: the child dies mid-turn with no `result` and nobody
 // asked it to stop (STOP1 pins this as exit_before_result, unlike a Stop).
 if (process.env.FAKE_AGY_CRASH_BEFORE_RESULT === "1") {
-  process.stderr.write(`${process.env.FAKE_AGY_CRASH_STDERR ?? "fake agy: simulated crash"}\n`);
+  // Blank text in front, so the crash words can sit anywhere in the capture (one environment value cannot be this long).
+  // An exit drops what a full pipe has not taken yet, so the text is delivered first.
+  const text = `${" ".repeat(Number(process.env.FAKE_AGY_CRASH_STDERR_PAD ?? 0))}${process.env.FAKE_AGY_CRASH_STDERR ?? "fake agy: simulated crash"}\n`;
+  await new Promise((resolve) => process.stderr.write(text, resolve));
   process.exit(3);
 }
 

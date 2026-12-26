@@ -41,10 +41,12 @@ vi.mock("./consolidate.ts", async original => {
 
 const T = "t-0", THREADS = ["t-0", "t-1", "t-2", "t-3", "t-4"];
 let controller: MemoryWorkerController | undefined;
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
   vi.setSystemTime(new Date("2026-11-21T00:00:00Z"));
-  freshDataDir("active"); reconcileMemoryRoster({ memoryRosterRevision: 1, bots: THREADS.map((threadId, n) => ({ id: `bot-${n}`, threadId })), groups: [] });
+  freshDataDir("active");
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
+  reconcileMemoryRoster({ memoryRosterRevision: 1, bots: THREADS.map((threadId, n) => ({ id: `bot-${n}`, threadId })), groups: [] });
   const fixture = new WritetimeFixture(database()).cert(true);
   for (const thread of THREADS) fixture.ready(thread, true);
   resetHealthScan(); resetRetentionScan();
@@ -61,7 +63,6 @@ async function owedToolRow(db: DatabaseSync, threads = [T]) {
     captureMessage(db, thread, { at: 1, id: "tool-1", role: "bot", kind: "activity", turnId: "turn-1", text: "notes.md: 3 lines kept", tool: { name: "read_file", ok: true } } as unknown as Message);
   } });
   expect(debts(db), "fixture: each tool row owes its thread's checkpoint marker").toBe(threads.length);
-  await stopWalMaintenance();
   setMemoryMode("capture");
   controller = new MemoryWorkerController({});
   controller.start();

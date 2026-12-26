@@ -61,11 +61,12 @@ function readSh(text: string, depth: number, noCertainty: boolean): {script:Scri
   const add=(s:string,quoted:boolean)=>{if(lit&&litQuoted!==quoted)flush();litQuoted=quoted;lit+=s;};
   const substitution=(end:string)=>{flush();parts.push({k:'subst',body:nested(end),quoted:!!quote});};
   while(i<text.length){
+   // Only a blank the loop below skips ends a word (to a shell a no-break space is a letter); any other would add empty words for ever.
    // Consume literal runs together; a long executable word remains linear.
-   if(!quote){const chunk=/^[^\s;|&()<>'"\\$`~*?\[]+/.exec(text.slice(i));if(chunk){add(chunk[0],false);i+=chunk[0].length;continue;}}
+   if(!quote){const chunk=/^[^ \t\r\n;|&()<>'"\\$`~*?\[]+/.exec(text.slice(i));if(chunk){add(chunk[0],false);i+=chunk[0].length;continue;}}
    if(quote==="'"){const end=text.indexOf("'",i);const stop=end<0?text.length:end;if(stop>i){add(text.slice(i,stop),true);i=stop;if(i===text.length)break;}}
    const ch=text[i]!;
-   if(!quote&&(/[\s;|&()<>]/.test(ch))&&!(ch==='<'&&text[i+1]==='(')&&!(ch==='>'&&text[i+1]==='('))break;
+   if(!quote&&(/[ \t\r\n;|&()<>]/.test(ch))&&!(ch==='<'&&text[i+1]==='(')&&!(ch==='>'&&text[i+1]==='('))break;
    if(ch==='\\'&&quote!=="'"){
     const next=text[i+1];
     if(next==='\n'){i+=2;continue;}

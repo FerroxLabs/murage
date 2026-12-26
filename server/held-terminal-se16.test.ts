@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 let fixture: VerificationServer, headers: Record<string, string>;
 const at = (name: string) => join(fixture.info.dataDir, name);
@@ -24,7 +25,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 let seq = 0;
 const seam = async (op: string, ...args: unknown[]): Promise<any> => {
   const id = `${op}-${++seq}`;
-  writeFileSync(at(`seam-cmd-${id}`), JSON.stringify({ id, op, args }));
+  writeWhole(at(`seam-cmd-${id}`), JSON.stringify({ id, op, args }));
   let answer: any;
   for (const end = Date.now() + 30000; !(answer = lines("seam-out").map(line => JSON.parse(line)).find(row => row.id === id)); ) {
     if (Date.now() > end) throw new Error(`seam ${op}: no answer in 30 s`);

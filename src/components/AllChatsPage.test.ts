@@ -100,7 +100,7 @@ describe("All chats view", () => {
     expect(html.slice(at("channels"))).toContain("Launch room");
     expect(html.slice(at("channels"))).toContain("Show less");
     expect(html).toContain("Show older chats (4 of 30000 shown)");
-    expect(html).toContain("· 30000");
+    expect(html).toMatch(/class="lk-badge lk-count"[^>]*>30000</);
     // one row each for Ember, the project and the channel, plus Ember's two chats opened: never the list flat
     expect(html.match(/data-chat-row=/g)).toHaveLength(5);
     // a bot-to-bot room is not a place to filter by; an archived bot is offered only under Archived
@@ -169,7 +169,7 @@ describe("All chats view", () => {
     const html = render({ held, filters: { archived: true } });
     expect(html).toContain(">Archived<");
     expect(html).toContain("Old (archived)");
-    for (const label of ["Pinned", "Unread", "Archived", "Include routine runs"]) expect(html).toMatch(new RegExp(`aria-pressed="(true|false)"[^>]*>${label}<`));
+    for (const label of ["Pinned", "Unread", "Archived", "Routine runs"]) expect(html).toMatch(new RegExp(`aria-pressed="(true|false)"[^>]*><span>${label}<`));
     expect(html).toContain("Clear filters");
     expect(html).toContain('aria-label="Bot"');
     expect(html).toContain('aria-label="Project or channel"');
@@ -193,7 +193,7 @@ describe("All chats view", () => {
   });
 
   it("explains an empty list in plain words", () => {
-    expect(render()).toContain("No chats yet. Start one with any bot.");
+    expect(render().replace(/<[^>]*>/g, " ")).toMatch(/No chats yet\s+Start one with any bot\./);
     expect(render({ filters: { pinned: true } })).toContain("No chats match these filters.");
     expect(render({ query: "zz" })).toContain("No chat titles match “zz”. Try a shorter word, or clear the filters.");
   });
@@ -203,17 +203,16 @@ describe("All chats view", () => {
     const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
     const back = header.match(/<button[^>]*data-all-chats-back[^>]*>.*?<\/button>/)?.[0] ?? "";
     const close = header.match(/<button[^>]*data-all-chats-close[^>]*>.*?<\/button>/)?.[0] ?? "";
-    expect(back).toContain(">Back</button>");
+    expect(back.replace(/<[^>]*>/g, "")).toBe("Back");
     expect(back).toContain('title="Back (Esc)"');
     expect(close).toContain('aria-label="Close"');
-    // a 40 px hit area that never shrinks, the app's hover and focus ring
-    for (const button of [back, close]) for (const cls of ["shrink-0", "hover:bg-raised", "focus-visible:outline-focus"]) expect(button).toContain(cls);
-    expect(close).toContain("size-10");
-    expect(back).toContain("min-h-10");
+    // the shared quiet button: 36 px (32 for the X) with a mouse, 44 on touch and on a narrow page, never shrinking, one hover and focus ring
+    for (const button of [back, close]) expect(button).toMatch(/data-kind="quiet"[^>]*class="lk-btn"/);
+    expect(close).toContain('data-icon-only=""');
     // Back comes before the title; close is the header's last control, after the search box
     expect(header.indexOf("data-all-chats-back")).toBeLessThan(header.indexOf('id="all-chats-title"'));
     expect(header.indexOf("data-all-chats-close")).toBeGreaterThan(header.indexOf('role="search"'));
-    expect(header.slice(header.indexOf("data-all-chats-close")).match(/<button/g)).toBeNull();
+    expect(header.slice(header.indexOf("data-all-chats-close"), header.indexOf('aria-label="Filters"')).match(/<button/g)).toBeNull();
     for (const pattern of BANNED) expect(header).not.toMatch(pattern);
   });
 
@@ -241,12 +240,20 @@ describe("All chats view", () => {
     }
   });
 
-  it("stacks on a phone: the time moves under the title below the small breakpoint", () => {
+  it("keeps the time at the right of its row, also on a phone (the picture of 25 December)", () => {
     const held = appendChatPage(NO_CHATS, { chats: [row("a", 1)], next: null, total: 1 }, true);
     const html = render({ held });
-    expect(html).toContain("grid-cols-[28px_1fr]");
-    expect(html).toContain("sm:grid-cols-[28px_1fr_auto]");
-    expect(html).toContain("col-start-2");
+    expect(html).toMatch(/<div class="lk-row-trail"><time dateTime="[^"]+">/);
+  });
+
+  it("shows previews and matches without markdown marks, and never loses the words", () => {
+    const page = appendChatPage(NO_CHATS, { chats: [row("a", 1, { snippet: "Good morning. **Three things** matter. Moss needs **two inv" }), row("b", 1, { snippet: "```sh ls -la```" }), row("c", 1, { snippet: "2 * 3 * 4 is 24" })], next: null, total: 3 }, true);
+    const html = render({ held: page });
+    expect(html).toContain("Good morning. Three things matter. Moss needs two inv<");
+    expect(html, "a reply that is only code keeps its text").toContain("```sh ls -la```<");
+    expect(html).toContain("2 * 3 * 4 is 24<");
+    const hit: SearchHit = { threadId: "a", messageId: "m1", botId: "ember", name: "Ember", role: "bot", kind: "text", at: NOW, snippet: "the **lease** runs", matchStart: 6, matchLength: 5 };
+    expect(render({ query: "lease", hitRows: [{ threadId: "a", hit, count: 1, countComplete: true }] }).replace(/<[^>]*>/g, "")).toContain("the lease runs");
   });
 });
 

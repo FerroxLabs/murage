@@ -38,7 +38,7 @@ const REVIEWED_EDGES=new Map([
  ["server/memory/automatic-learning.ts|activateGroundedMemory|queue|holdMemoryCandidate#5","Learning hold from the owner's own learning settings (review mode, automatic off, default review): not a permission ask."],
  ["server/memory/routes.ts|<callback>|queue|holdMemoryCandidate#1","Learning hold on a correction proposal; the No Limits request already returned earlier through openMemoryRequest -> decide."],
  ["server/phones/jobs.ts|request|wait|new Promise<approval>#1","The job's result promise waiting for the phone to report back; the permission decision is approvals.open (decide)."],
- ["server/room-shares.ts|askOwnerToShare|queue|db.prepare(\"INSERT INTO room_shares(id,b#1","Draft row inserted after queue.open -> decide(); on run the share runs with no card, presentNow only when the outcome is not run."],
+ ["server/room-shares.ts|askOwnerToShare|queue|db.prepare(\"INSERT INTO room_shares(id,b#1","Draft row inserted after queue.open -> decide(); on run the share runs with no card, otherwise the row is the owner's one share card."],
 ]);
 const gateNames=new Set(['finalDecision','approvalDecision','finalizeNoLimits','autoVerdict','routineTurnApproval','commandFolderVerdict','noLimitsSend','applyRequestedMemory','waitForProducerApproval']);
 export function inventory(root,reviewed=REVIEWED_EDGES) {

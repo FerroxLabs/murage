@@ -178,6 +178,14 @@ function failure(event: Json): UpstreamStreamError {
   return new UpstreamStreamError(typeof error.message === "string" ? error.message : "The model service ended the answer with an error.", typeof error.code === "string" ? error.code : undefined);
 }
 
+/** The chat finish_reason of a Responses answer. An answer that ended early says so also when it holds a tool call: the call may
+ * be half a file, and an engine told "tool_calls" would run it. */
+function chatFinish(response: unknown, incomplete: boolean, hasCalls: boolean): string {
+  if (!incomplete) return hasCalls ? "tool_calls" : "stop";
+  const details = record(response) && record(response.incomplete_details) ? response.incomplete_details.reason : undefined;
+  return details === "content_filter" ? "content_filter" : "length";
+}
+
 /** Responses stream events to chat completion chunks, one event at a time. */
 export function createChatStreamTranslator(model: string, id: string, created: number, includeUsage: boolean) {
   const tools = new Map<string, { index: number; argsSent: boolean }>();
@@ -205,8 +213,8 @@ export function createChatStreamTranslator(model: string, id: string, created: n
       } else if (type === "response.completed" || type === "response.incomplete") {
         finished = true;
         const usage = record(event.response) ? chatUsage(event.response.usage) : undefined;
-        const reason = tools.size ? "tool_calls" : type === "response.incomplete" ? "length" : "stop";
-        out.push(chunk({}, reason, includeUsage && usage ? { usage } : {}));
+        const incomplete = type === "response.incomplete" || (record(event.response) && event.response.status === "incomplete");
+        out.push(chunk({}, chatFinish(event.response, incomplete, tools.size > 0), includeUsage && usage ? { usage } : {}));
       } else if (type === "response.failed" || type === "error") throw failure(event);
       return out;
     },
@@ -223,7 +231,7 @@ export function collectResponse(events: Json[], maxBytes = 8 * 1024 * 1024): Jso
     bytes += Buffer.byteLength(JSON.stringify(event));
     if (bytes > maxBytes) throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"), { code: "MEMORY_CONTEXT_REVOKED" });
     if (event.type === "response.output_item.done" && record(event.item)) items.push(event.item);
-    else if ((event.type === "response.completed" || event.type === "response.incomplete") && record(event.response)) completed = event.response;
+    else if ((event.type === "response.completed" || event.type === "response.incomplete") && record(event.response)) completed = event.type === "response.incomplete" ? { ...event.response, status: "incomplete" } : event.response;
     else if (event.type === "response.failed" || event.type === "error") throw failure(event);
   }
   if (!completed) throw new UpstreamStreamError("The model service stopped before the answer finished.");
@@ -243,7 +251,7 @@ export function responseToChatCompletion(response: Json, model: string, id: stri
   const usage = chatUsage(response.usage);
   return {
     id, object: "chat.completion", created, model,
-    choices: [{ index: 0, message: { role: "assistant", content: content || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) }, finish_reason: toolCalls.length ? "tool_calls" : response.status === "incomplete" ? "length" : "stop" }],
+    choices: [{ index: 0, message: { role: "assistant", content: content || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) }, finish_reason: chatFinish(response, response.status === "incomplete", toolCalls.length > 0) }],
     ...(usage ? { usage } : {}),
   };
 }

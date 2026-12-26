@@ -10,7 +10,7 @@ import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
+import { fakeBrowserEngineProgram, fakeBrowserEngineMark, FAKE_ENGINE_CHECK_MS } from "./testing/fake-browser-engine.ts";
 import { shouldMountLocalComputer } from "./local-routing.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
@@ -44,14 +44,7 @@ ${fakeHostDescriptorSource({ driverSource: fakeHostSource, driverEnv: { CUA_DRIV
 const mode = path.join(dataDir, 'engine-mode');
 fs.writeFileSync(mode, 'ok\\n');
 const binary = path.join(dataDir, 'fake-agent-browser');
-fs.writeFileSync(binary, [
-  '#!/bin/sh',
-  'if [ "$1" != "--version" ]; then exit 1; fi',
-  'read current < ' + JSON.stringify(mode),
-  'if [ "$current" = "hang" ]; then exec /bin/sleep 30; fi',
-  'echo "agent-browser ${AGENT_BROWSER_VERSION}"',
-  '',
-].join('\\n'), { mode: 0o755 });
+fs.writeFileSync(binary, ${fakeBrowserEngineProgram("mode")}, { mode: 0o755 });
 process.env.MURAGE_AGENT_BROWSER_PATH = binary;
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1'; process.env.FAKE_CLAUDE_PERM_TOOL = 'mcp__computer__health_report'; process.env.FAKE_CLAUDE_PERM_INPUT = '{}'; process.env.FAKE_CLAUDE_PERM_DISPATCH = '1'; process.env.FAKE_CLAUDE_MCP_LIST_LOG = path.join(dataDir, 'mcp-list.log');
 registerHooks({ load(url, context, nextLoad) {
@@ -66,7 +59,7 @@ registerHooks({ load(url, context, nextLoad) {
     const source = fs.readFileSync(new URL(url), 'utf8');
     const anchors = [/AGENT_BROWSER_VERIFY_TIMEOUT_MS = [0-9_]+/, 'export function agentBrowserIntegration('];
     for (const anchor of anchors) if (!(typeof anchor === 'string' ? source.includes(anchor) : anchor.test(source))) throw new Error('Browser engine fixture anchor changed: ' + anchor);
-    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = 750')
+    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = ${FAKE_ENGINE_CHECK_MS}')
       .replace(anchors[1], 'function unusedRealAgentBrowserIntegration(')
       + String.fromCharCode(10) + 'export function agentBrowserIntegration(input) { return { command: input.binaryPath, args: [], env: { HOME: input.dataDir, AGENT_BROWSER_SESSION: input.session, AGENT_BROWSER_SOCKET_DIR: input.dataDir } }; }';
     return { format: 'module-typescript', shortCircuit: true, source: patched };
@@ -88,7 +81,7 @@ const api = async (method: string, path: string, body?: unknown) => {
 };
 const setEngine = (mode: "hang" | "ok") => {
   writeFileSync(join(fixture.info.dataDir, "engine-mode"), `${mode}\n`);
-  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), `# ${mode} ${Date.now()}\n`);
+  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), fakeBrowserEngineMark(`${mode} ${Date.now()}`));
 };
 const dump = () => { try { return withTurnSecrets(JSON.parse(readFileSync(fixture.fixtureDumpPath, "utf8"))); } catch { return null; } };
 const taskOf = async (bot: any) =>

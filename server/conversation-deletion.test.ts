@@ -1479,7 +1479,7 @@ describe("engine cleanup survives an interruption and is never reported done whi
     seeded.exec("PRAGMA wal_checkpoint(TRUNCATE)"); seeded.close();
     const reader = new DatabaseSync(index);
     reader.exec("BEGIN"); reader.prepare("SELECT count(*) FROM session_docs").get();
-    try { const blocked = scrubSearch(index, ["gone-1"], []).ran!; expect(blocked.failed).toEqual([index]); expect(blocked.reasons[index]).toMatch(/checkpoint/); }
+    try { const blocked = scrubSearch(index, ["gone-1"], []).ran!; expect(blocked.failed).toEqual([index]); expect(blocked.reasons[index]).toBe(`the log of ${index} could not be checkpointed yet`.slice(0, 160)); }
     finally { reader.exec("COMMIT"); reader.close(); }
     expect(scrubSearch(index, ["gone-1"], []).changed).toBe(false); // nothing left to delete, and now the log is clean
     expect(fileHas(index, MARKER_TEXT)).toBe(false);

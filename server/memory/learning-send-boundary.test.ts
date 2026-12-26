@@ -77,29 +77,89 @@ function fnName(node: ts.Node): string {
   return "<module>";
 }
 
-/** One parse of each file for the whole run: the base program parses the server once, and every planted program reuses those trees,
- *  parsing only the files it overrides (each program still gets its own checker). Without it each plant that adds a file (so
- *  TypeScript cannot reuse the old program's structure) re-parsed the whole server and its typings, and the macOS runner's worker
- *  ran out of memory. */
+/** What other files can see of a server file: its text without the bodies of functions whose result type is written down. Such a body
+ *  cannot change what an importer is told. A body without a result type, a constructor and a static block stay, because types are
+ *  inferred from them, and so does every import, so a program holds the same files either way. All files as a whole need 1.7 GB of
+ *  parsed trees and up to 1.3 GB of checker, more than a 2 GB worker holds, so a program holds outlines and reads as a whole only the
+ *  files it is asked to check. */
+interface Source { whole: string; shape: string; imports: string[] }
+const sources = new WeakMap<ts.SourceFile, Source>();
+const outlined = new WeakSet<ts.SourceFile>();
+const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+function outlineOf(sf: ts.SourceFile): string {
+  let out = "", at = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isClassStaticBlockDeclaration(node)) return;
+    if (ts.isFunctionLike(node) && "body" in node && node.body) {
+      const body = node.body as ts.Node;
+      if (ts.isBlock(body) && !ts.isConstructorDeclaration(node) && (node.type || ts.isSetAccessor(node))) { out += sf.text.slice(at, body.getStart(sf)) + "{}"; at = body.end; }
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  if (!at) return sf.text;
+  return out + sf.text.slice(at) + [...new Set(importsOf(sf))].map(specifier => `\nvoid import(${JSON.stringify(specifier)});`).join("");
+}
+function importsOf(sf: ts.SourceFile): string[] {
+  const out: string[] = [];
+  const add = (node: ts.Node | undefined): void => { if (node && ts.isStringLiteralLike(node)) out.push(node.text); };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) add(node.moduleSpecifier);
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal);
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0]);
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+/** The files whose syntax the chain, writer and fence checks read in every program. */
+const WRITER_CONTRACT_FILES = ["server/drivers/stop-gate.ts", "server/drivers/acp/core.ts", "server/drivers/acp/approval-delivery.ts", "server/drivers/codex.ts", "server/drivers/claude.ts", "server/drivers/pi.ts", "server/drivers/antigravity.ts", "server/drivers/cli-memory-learning.ts", "server/drivers/engine-input.ts"];
+const alwaysWhole = new Set([...WRITER_CONTRACT_FILES, "server/consuming-turn-response.ts"]);
+{
+  const listed = JSON.parse(readFileSync(PINS_FILE, "utf8")) as Pins;
+  for (const hop of listed.chains.flatMap(chain => chain.hops)) { alwaysWhole.add(hop.file); if (hop.emit) alwaysWhole.add(hop.emit.file); }
+  for (const pin of [...listed.pinnedCallers, ...listed.validators ?? [], ...listed.logicalOwners ?? []]) alwaysWhole.add(pin.file);
+}
+/** One parse of each outline (and of each file above) for the whole run; every program reuses those trees and has its own checker.
+ *  The trees of `whole`, read for one batch of a scan, go with their program. */
 const parsedFiles = new Map<string, ts.SourceFile>();
-function program(extra: Record<string, string> = {}, old?: ts.Program): ts.Program {
-  const parsed = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined })!;
+const programExtras = new WeakMap<ts.Program, Record<string, string>>();
+const parsed = ts.getParsedCommandLineOfConfigFile(join(ROOT, "tsconfig.server.json"), {}, { ...ts.sys, onUnRecoverableConfigFileDiagnostic: () => undefined })!;
+const serverRoots = parsed.fileNames.filter(f => !isTest(f) && f.includes("/server/"));
+function program(extra: Record<string, string> = {}, old?: ts.Program, whole: ReadonlySet<string> = new Set()): ts.Program {
   const host = ts.createCompilerHost(parsed.options, true);
+  host.jsDocParsingMode = ts.JSDocParsingMode.ParseNone;
   const over = new Map(Object.entries(extra).map(([k, v]) => [fwd(join(ROOT, k)), v]));
   const getSourceFile = host.getSourceFile.bind(host);
+  const readFile = host.readFile.bind(host), fileExists = host.fileExists.bind(host);
   host.getSourceFile = (name, lang, onError, fresh) => {
-    if (over.has(name)) return ts.createSourceFile(name, over.get(name)!, lang, true);
-    const hit = parsedFiles.get(name);
+    const rel = relFwd(name), planted = over.get(name), inBatch = planted === undefined && whole.has(rel);
+    const hit = planted === undefined && !inBatch ? parsedFiles.get(name) : undefined;
     if (hit) return hit;
-    const sf = getSourceFile(name, lang, onError, fresh);
-    if (sf) parsedFiles.set(name, sf);
+    let sf: ts.SourceFile | undefined;
+    if (!rel.startsWith("server/") || !/\.ts$/.test(rel) || /\.d\.ts$/.test(rel)) sf = planted === undefined ? getSourceFile(name, lang, onError, fresh) : ts.createSourceFile(name, planted, lang, true);
+    else {
+      const text = planted ?? readFile(name);
+      if (text === undefined) return undefined;
+      const full = ts.createSourceFile(name, text, lang, true), known = parsedFiles.get(name);
+      if (inBatch && known) { sf = full; sources.set(sf, sources.get(known)!); }
+      else {
+        const shape = outlineOf(full), outline = ts.createSourceFile(name, shape, lang, true);
+        sf = planted !== undefined || inBatch || alwaysWhole.has(rel) ? full : outline;
+        if (sf === outline) outlined.add(sf);
+        sources.set(sf, { whole: sha(text), shape: sha(shape), imports: importsOf(full) });
+      }
+    }
+    if (sf && planted === undefined && !inBatch) parsedFiles.set(name, sf);
     return sf;
   };
-  const readFile = host.readFile.bind(host), fileExists = host.fileExists.bind(host);
   host.readFile = name => over.get(name) ?? readFile(name);
   host.fileExists = name => over.has(name) || fileExists(name);
-  const roots = [...new Set([...parsed.fileNames.filter(f => !isTest(f) && f.includes("/server/")), ...over.keys()].filter(f => !isTest(f)))];
-  return ts.createProgram({ rootNames: roots, options: { ...parsed.options, noEmit: true }, host, oldProgram: old });
+  const roots = [...new Set([...serverRoots, ...over.keys()].filter(f => !isTest(f)))];
+  const prog = ts.createProgram({ rootNames: roots, options: { ...parsed.options, noEmit: true }, host, oldProgram: old });
+  programExtras.set(prog, extra);
+  return prog;
 }
 
 const FS_WRITES = new Set(["writeFile", "writeFileSync", "appendFile", "appendFileSync", "write", "writeSync", "writev", "writevSync", "createWriteStream", "copyFile", "copyFileSync", "cp", "cpSync"]);
@@ -322,63 +382,72 @@ interface FileObservation {
   sinks: Pin[]; callers: CallerPin[]; problems: string[]; admitted: Pin[];
   learner: boolean; declared: boolean; sendsDirect: boolean; runner?: boolean; failClosed?: boolean;
 }
-const observations = new Map<string, FileObservation>();
+// Keep one observation per file while still invalidating it on dependency edits.
+const observations = new Map<string, FileObservation & { key: string }>();
 const sourceHashes = new WeakMap<ts.SourceFile, string>();
-const sourceImports = new WeakMap<ts.SourceFile, ts.StringLiteralLike[]>();
-const checkerObservationKeys = new WeakMap<ts.Program, Map<ts.SourceFile, string>>();
+const checkerObservationKeys = new WeakMap<ts.Program, ReadonlyMap<string, string>>();
 const writerContractObservations = new Map<string, string[]>();
 const syntaxContractCounts = new Map<string, number>();
 const syntaxTailContracts = new Map<string, boolean>();
-const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 function sourceHash(sf: ts.SourceFile): string {
   let hash = sourceHashes.get(sf); if (!hash) { hash = sha(sf.text); sourceHashes.set(sf, hash); } return hash;
 }
-function observationKeys(prog: ts.Program, pins: Pins): Map<ts.SourceFile, string> {
-  const checker = prog.getTypeChecker(), files = prog.getSourceFiles();
-  const dependencies = new Map<ts.SourceFile, ts.SourceFile[]>();
-  for (const sf of files) {
-    let imports = sourceImports.get(sf);
-    if (!imports) {
-      imports = [];
-      const collect = (node: ts.Node): void => {
-        if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) imports!.push(node.moduleSpecifier);
-        if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteralLike(node.argument.literal)) imports!.push(node.argument.literal);
-        if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) imports!.push(node.arguments[0]);
-        ts.forEachChild(node, collect);
-      };
-      collect(sf); sourceImports.set(sf, imports);
-    }
-    const imported: ts.SourceFile[] = [];
-    for (const specifier of imports) {
-      let symbol = checker.getSymbolAtLocation(specifier);
-      if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-      for (const declaration of symbol?.declarations ?? []) imported.push(declaration.getSourceFile());
-    }
-    dependencies.set(sf, imported);
-  }
+/** A file's findings depend on its own whole text, on the outline of every file it can reach by imports, and on the packages and
+ *  ambient declarations (in `common`, with the pins). Read once for the program, by path, and handed to its batches. */
+function observationKeys(prog: ts.Program, pins: Pins): Map<string, string> {
+  const files = prog.getSourceFiles(), own = files.filter(sf => !sf.fileName.includes("/node_modules/")).sort((a, b) => a.fileName < b.fileName ? -1 : 1);
+  const sourceOf = (sf: ts.SourceFile): Source => {
+    let source = sources.get(sf);
+    if (!source) { const hash = sourceHash(sf); source = { whole: hash, shape: hash, imports: importsOf(sf) }; sources.set(sf, source); }
+    return source;
+  };
+  const reached = (sf: ts.SourceFile): ts.SourceFile[] => sourceOf(sf).imports.filter(specifier => specifier.startsWith(".")).flatMap(specifier => {
+    const path = fwd(join(sf.fileName, "..", specifier));
+    const hit = [path, path.replace(/\.js$/, ".ts"), path + ".ts", path + ".tsx", path + "/index.ts", path.replace(/\.([cm]?)js$/, ".d.$1ts")].find(name => prog.getSourceFile(name));
+    return hit ? [prog.getSourceFile(hit)!] : [];
+  });
+  const dependencies = new Map(own.map(sf => [sf, reached(sf)]));
   // Ambient/global declarations affect files without an explicit import edge.
-  const globals = files.filter(sf => !ts.isExternalModule(sf) || /declare\s+(?:global|module\s+["'])/.test(sf.text));
-  const common = sha(JSON.stringify(prog.getCompilerOptions()) + JSON.stringify(pins) + globals.map(sf => sf.fileName + ":" + sourceHash(sf)).sort().join("|"));
-  const keys = new Map<ts.SourceFile, string>();
-  for (const sf of files) {
+  const globals = files.filter(sf => sf.fileName.includes("/node_modules/") || !ts.isExternalModule(sf) || /declare\s+(?:global|module\s+["'])/.test(sf.text));
+  const common = sha(JSON.stringify(prog.getCompilerOptions()) + JSON.stringify(pins) + globals.map(sf => sf.fileName + ":" + (sources.get(sf)?.shape ?? sourceHash(sf))).sort().join("|"));
+  const shapes = new Map(own.map(sf => [sf, sf.fileName + ":" + sourceOf(sf).shape]));
+  const keys = new Map<string, string>();
+  for (const sf of own) {
     const rel = relFwd(sf.fileName);
     if (!rel.startsWith("server/") || isTest(rel)) continue;
-    const seen = new Set<ts.SourceFile>(), pending = [sf];
+    const seen = new Set<ts.SourceFile>(), pending = [...dependencies.get(sf)!];
     while (pending.length) {
       const current = pending.pop()!;
       if (seen.has(current)) continue;
       seen.add(current); pending.push(...(dependencies.get(current) ?? []));
     }
     // Modules in one import cycle share a transitive closure, but never observations.
-    keys.set(sf, sha(rel + "\0" + common + [...seen].map(dep => dep.fileName + ":" + sourceHash(dep)).sort().join("|")));
+    keys.set(rel, sha(rel + "\0" + common + sourceOf(sf).whole + own.filter(dep => seen.has(dep)).map(dep => shapes.get(dep)).join("|")));
   }
   checkerObservationKeys.set(prog, keys);
   return keys;
 }
 
+/** How much source one batch reads as a whole, in characters: with the outlines it stays inside a 2 GB worker. */
+const BATCH = 4_000_000;
+/** The scan of every file. Files with no current observation are read as a whole in batches, each with a program and a checker of its
+ *  own that are free again before the next; the last pass takes every file's findings together. */
 function scan(prog: ts.Program, pins: Pins): Scan {
+  const keys = observationKeys(prog, pins);
+  let batch = new Set<string>(), size = 0;
+  const readBatch = (): void => { if (batch.size) scanProgram(program(programExtras.get(prog), prog, batch), pins, keys, true); batch = new Set(); size = 0; };
+  for (const [rel, key] of keys) {
+    if (!outlined.has(prog.getSourceFile(join(ROOT, rel))!) || observations.get(rel)?.key === key) continue;
+    const length = readFileSync(join(ROOT, rel), "utf8").length;
+    if (size + length > BATCH) readBatch();
+    batch.add(rel); size += length;
+  }
+  readBatch();
+  return scanProgram(prog, pins, keys, false);
+}
+
+function scanProgram(prog: ts.Program, pins: Pins, cacheKeys: ReadonlyMap<string, string>, batch: boolean): Scan {
   const checker = prog.getTypeChecker();
-  const cacheKeys = observationKeys(prog, pins);
   const sinks: Pin[] = [], callers: CallerPin[] = [], problems: string[] = [], admitted: Pin[] = [];
   const resolve = (node: ts.Node): ts.Symbol | undefined => {
     let s = checker.getSymbolAtLocation(node);
@@ -759,9 +828,10 @@ function scan(prog: ts.Program, pins: Pins): Scan {
   for (const sf of prog.getSourceFiles()) {
     const rel = relFwd(sf.fileName);
     if (!rel.startsWith("server/") || isTest(rel)) continue;
-    const cacheKey = cacheKeys.get(sf)!;
-    const cached = observations.get(cacheKey);
-    if (cached) {
+    const cacheKey = cacheKeys.get(rel);
+    if (cacheKey === undefined) throw new Error(`the scan has no key for ${rel}`);
+    const cached = observations.get(rel);
+    if (cached?.key === cacheKey) {
       sinks.push(...cached.sinks); callers.push(...cached.callers); problems.push(...cached.problems); admitted.push(...cached.admitted);
       if (cached.learner) learners.add(rel);
       if (cached.declared) declared.add(rel);
@@ -770,6 +840,7 @@ function scan(prog: ts.Program, pins: Pins): Scan {
       if (cached.failClosed !== undefined) failClosed = cached.failClosed;
       continue;
     }
+    if (outlined.has(sf)) { if (batch) continue; throw new Error(`the scan never read ${rel} as a whole`); }
     const initial = { sinks: sinks.length, callers: callers.length, problems: problems.length, admitted: admitted.length };
     const freshGate: string[] = [];
     const local = localSinkNames(sf);
@@ -863,7 +934,8 @@ function scan(prog: ts.Program, pins: Pins): Scan {
     };
     visit(sf);
     if (rel !== "server/drivers/stop-gate.ts") problems.push(...freshGate);
-    observations.set(cacheKey, {
+    observations.set(rel, {
+      key: cacheKey,
       sinks: sinks.slice(initial.sinks), callers: callers.slice(initial.callers), problems: problems.slice(initial.problems), admitted: admitted.slice(initial.admitted),
       learner: learners.has(rel), declared: declared.has(rel), sendsDirect: sendsDirect.has(rel),
       ...(rel === "server/drivers/engine-input.ts" ? { runner: fenceRunner } : {}),
@@ -1240,8 +1312,8 @@ function lintChains(prog: ts.Program, pins: Pins): string[] {
  * path below each dispatcher is still walked by lintHop. */
 function lintWriterContracts(prog: ts.Program): string[] {
   const checked = checkerObservationKeys.get(prog);
-  const files = ["server/drivers/stop-gate.ts", "server/drivers/acp/core.ts", "server/drivers/acp/approval-delivery.ts", "server/drivers/codex.ts", "server/drivers/claude.ts", "server/drivers/pi.ts", "server/drivers/antigravity.ts", "server/drivers/cli-memory-learning.ts", "server/drivers/engine-input.ts"];
-  const cacheKey = checked && sha(files.map(file => { const sf = prog.getSourceFile(join(ROOT, file)); return sf ? checked.get(sf) ?? sourceHash(sf) : "missing:" + file; }).join("|"));
+  const files = WRITER_CONTRACT_FILES;
+  const cacheKey = checked && sha(files.map(file => { const sf = prog.getSourceFile(join(ROOT, file)); return sf ? checked.get(file) ?? sourceHash(sf) : "missing:" + file; }).join("|"));
   const cached = cacheKey && writerContractObservations.get(cacheKey);
   if (cached) return cached;
   const out: string[] = [];
@@ -1656,7 +1728,9 @@ export function release(raw: Writable) { return releaseNativeWire(null, "fixture
       const text = `import type { Gate } from "./__cache_gate__.ts"; export function send(gate: Gate) { return gate.send(() => fetch("https://fixture.invalid")); }`;
       const clean = { [file]: text, [dependency]: gate };
       expect(planted(clean).filter(problem => problem.includes(file))).toEqual([]);
+      const cachedFiles = observations.size;
       expect(planted({ ...clean, [dependency]: gate.replace("check(): void", "gone(): void") }).join("\n")).toMatch(/unpinned sink: .*__cache_sink__/);
+      expect(observations.size).toBe(cachedFiles);
       expect(planted(clean).filter(problem => problem.includes(file))).toEqual([]);
     }, 600_000);
     it("mutually importing files retain separate sink observations", () => {

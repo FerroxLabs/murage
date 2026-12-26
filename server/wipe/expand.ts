@@ -104,6 +104,15 @@ export const streams=(v:Value|undefined):Value[]=>v?.k==='opaque'&&v.why==='stdi
 /** H203 value side (DESIGN-H203-VALUES-1026 S1, S2): the texts a $(...) of an either stdin may print, each candidate of each known
  * stream with its trailing newlines cut as $(...) cuts them. None for any other value: an unknown value is never a target by itself. */
 export const eitherTexts=(v:Value|undefined):string[]=>v?.k==='opaque'&&v.why==='stdin-either'?[...new Set(streams(v).flatMap(s=>s.k==='known'?s.candidates?.length?s.candidates:[s.s]:[]).map(s=>s.replace(/\n+$/,'')).filter(Boolean))]:[];
+/** A value that names something. An empty one, or one that starts at a separator (`\\*`, `/Users`), may only be what is left after a variable this
+ * check doesn't know (`"$OUT_DIR\\*"`). Git Bash's `/c/Users` and a UNC name do name something. */
+const namesPlace=(s:string)=>/^\.\.?(?:[\\/]|$)|[\p{L}\p{N}]/u.test(s)&&!/^[\\/](?![\\/]\w|[a-z][\\/]\w)/i.test(s);
+/** The text sh or PowerShell hands a Windows child for a double-quoted word: each variable as its value. A piece with no value to go by gets a
+ * name of its own, so it is never a target and the rest is still read. Git Bash on Windows has the system drive's names too, also when the caller's environment
+ * leaves them out. */
+export const childText=(value:Value,word:Word,st:ShellState):string=>{let whole=value.k==='known';
+ const text=word.parts.map(p=>{if(p.k==='lit')return p.s;if(p.k==='var'&&!p.op&&st.dialect==='sh'&&!st.env.has(p.name)&&/^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR)$/.test(p.name)){whole=false;return lookup({...st,dialect:'cmd'},p.name)!;}const v=expandWord({raw:'',parts:[p]},st);if(v.k==='known'&&(v.candidates??[v.s]).every(namesPlace))return v.s;whole=false;return 'unread-piece';}).join('');
+ return whole&&value.k==='known'?value.s:text;};
 /** Conservative literal-only producers; this never runs a process or reads a file. */
 // Item 4(b): ~user names a user home; a server whose own home sits elsewhere (/root, a service dir) still reads it as one.
 const otherHome=(home:string,user:string,platform?:NodeJS.Platform)=>{const base=home.replace(/[\\/][^\\/]+$/,'');return (/^(?:\/home|\/Users|[a-z]:[\\/]Users)$/i.test(base)?base:platform==='darwin'?'/Users':platform==='win32'?base:'/home')+'/'+user;};
@@ -134,6 +143,10 @@ export function literalOutput(script:Script,st:ShellState):Value {
   if(!picked.length)return opaque('producer');
   const listed=known(picked.map(p=>p.w).join('\n')+'\n');
   return picked.some(p=>dirGlob(p.j))?{...listed,entryAlternatives:picked.map(p=>dirGlob(p.j)?{...known('./'),wholeDirGlob:true,dirsOnly:true}:known(p.w))}:listed;}
+ // Not in a guessed shell, which adds no question.
+ // Windows: Git Bash's cygpath prints the path it was given, and PowerShell's `$($env:NAME)` is that variable.
+ if(st.platform==='win32'&&!st.guessed&&st.dialect==='sh'&&program==='cygpath'){const paths=words.filter(w=>!/^-[amuwl]+$|^--(?:windows|unix|mixed|absolute|long-name)$/.test(w));if(paths.length===1&&namesPlace(paths[0]!)&&!paths[0]!.startsWith('-'))return known(paths[0]!);}
+ if(st.platform==='win32'&&!st.guessed&&st.dialect==='pwsh'&&node.c.words.length===1&&node.c.words[0]!.parts.length===1&&node.c.words[0]!.parts[0]!.k==='var')return args[0]!;
  if(program==='join-path'&&words.length===2)return known(words[0]!.replace(/[\\/]$/,'')+'/'+words[1]);
  if(['echo','write-output','write'].includes(program??'')){let newline=true,escapes=false;while(words[0]&&/^-[neE]+$/.test(words[0])){const flags=words.shift()!;newline&&!flags.includes('n')||(newline=false);escapes=flags.includes('e');}const output=words.join(' ');return known((escapes?output.replace(/\\([nrt\\])/g,(_,s:string)=>({n:'\n',r:'\r',t:'\t','\\':'\\'}[s]??s)):output)+(newline?'\n':''));}
  if(program==='printf'){

@@ -63,8 +63,11 @@ enabled tools on its next turn.
   prefer tokens scoped to the one server.
 - **Testing is bounded.** The test command is stopped after the handshake (or
   eight seconds), its output is capped, and its stderr is never sent to the UI.
-  It inherits none of Murage's workspace or provider credentials; only the
-  environment variables configured for that MCP server are added.
+- **Command environment.** Chats and Test give the command standard system
+  settings, such as the executable search path, home folder and language,
+  plus the environment variables configured for that server. Add any value
+  your command usually gets from your terminal to its environment settings,
+  then press **Test**.
 - `"enabled": false` parks an entry without deleting it.
 - Stdio servers only for now; `url` transports are a planned follow-up and
   are skipped with a note.

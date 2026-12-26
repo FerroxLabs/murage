@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { IMAGE_GENERATION_REFERENCE_MAX } from "../../shared/media-assets";
 import { builtInImageCapabilities } from "../../shared/image-capabilities";
+import "@/lib/settings-copy";
 import { ImageSettingsView, imageModelCapability, imageModelCheckLines, imageModelLimits, imageModelOptionLabel, relativeTime, type ImageModel, type ImageSettingsSnapshot } from "./ImageSettings";
 import { ImageLibraryView, libraryBlockLine, libraryPackLine } from "./ImageLibrary";
 

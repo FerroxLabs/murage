@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const WORDS = "saffron lanterns";
 let fixture: VerificationServer;
@@ -102,7 +103,7 @@ beforeAll(async () => {
       let reply;
       try { const body = await forgetOne(words, reach); reply = { status: 200, messages: body.messages }; }
       catch (error) { reply = { status: error.status ?? 500, message: String(error.message) }; }
-      fs.writeFileSync(result, JSON.stringify(reply));
+      fs.writeFileSync(result + '.part', JSON.stringify(reply)); fs.renameSync(result + '.part', result);
     }, 20).unref();
     // r5: a phrase forget through the real gate (forget-one.ts forgetPhraseStopped: stopFirst, the crossing record) whose door waits while
     // phrase-gate exists, so the test holds a forget RUNNING; phrase-running says the gate is shut. A phrase forget's words are not kept.
@@ -116,7 +117,8 @@ beforeAll(async () => {
       const done = forgetPhraseStopped(door, reach, phrase);
       while (forgetGateState() !== 'running') await new Promise(resolve => setTimeout(resolve, 5));
       fs.writeFileSync(at('phrase-running'), '1');
-      done.then(() => fs.writeFileSync(phraseResult, JSON.stringify({ status: 200 })), error => fs.writeFileSync(phraseResult, JSON.stringify({ status: error.status ?? 500, message: String(error.message) })));
+      const answer = value => { fs.writeFileSync(phraseResult + '.part', JSON.stringify(value)); fs.renameSync(phraseResult + '.part', phraseResult); };
+      done.then(() => answer({ status: 200 }), error => answer({ status: error.status ?? 500, message: String(error.message) }));
     }, 20).unref();
   ` });
   const proof = await api("GET", "/api/desktop-secret");
@@ -138,7 +140,7 @@ async function fluxBot(name: string) {
 }
 async function forgetWords(words: string[], reach: unknown) {
   rmSync(at("forget-result.json"), { force: true });
-  writeFileSync(at("forget-request.json"), JSON.stringify({ words, reach }));
+  writeWhole(at("forget-request.json"), JSON.stringify({ words, reach }));
   await expect.poll(() => existsSync(at("forget-result.json")), { timeout: 60_000 }).toBe(true);
   return JSON.parse(readFileSync(at("forget-result.json"), "utf8")) as { status: number; messages?: number; message?: string };
 }
@@ -146,7 +148,7 @@ async function forgetWords(words: string[], reach: unknown) {
 async function heldPhraseForget(phrase: string, reach: unknown) {
   for (const name of ["phrase-result.json", "phrase-running"]) rmSync(at(name), { force: true });
   writeFileSync(at("phrase-gate"), "1");
-  writeFileSync(at("phrase-request.json"), JSON.stringify({ phrase, reach }));
+  writeWhole(at("phrase-request.json"), JSON.stringify({ phrase, reach }));
   await expect.poll(() => existsSync(at("phrase-running")), { timeout: 30_000 }).toBe(true);
   return async () => {
     rmSync(at("phrase-gate"), { force: true });
@@ -742,7 +744,7 @@ it("H a from-line retry whose drain start waits at the Forget gate while a word 
   // a real word Forget records the line and is held running (its gate shut); then the drain start reaches its gate check
   writeFileSync(at("word-gate"), "1");
   rmSync(at("forget-result.json"), { force: true });
-  writeFileSync(at("forget-request.json"), JSON.stringify({ words: [WORDS], reach: { botId: bot.id, threadId: bot.threadId } }));
+  writeWhole(at("forget-request.json"), JSON.stringify({ words: [WORDS], reach: { botId: bot.id, threadId: bot.threadId } }));
   await expect.poll(() => existsSync(at("word-gate-seen")), { timeout: 30_000 }).toBe(true);
   // FLIPPED (cl-fencebuild4, ADDENDUM 2 item 1): the owner's line is byte-identical; the hold and the engine checks below carry the fence
   expect(await ownerRow(bot.threadId, said)).toBe(row);
@@ -806,7 +808,7 @@ it("I a sign-in resume whose drain start waits at the Forget gate while a word F
   const { bot, attempts, first } = await signedOutResume("Sign-in drain fixture", `Hang ${WORDS} by the porch`, sendId, "drain-pause");
   writeFileSync(at("word-gate"), "1");
   rmSync(at("forget-result.json"), { force: true });
-  writeFileSync(at("forget-request.json"), JSON.stringify({ words: [WORDS], reach: { botId: bot.id, threadId: bot.threadId } }));
+  writeWhole(at("forget-request.json"), JSON.stringify({ words: [WORDS], reach: { botId: bot.id, threadId: bot.threadId } }));
   await expect.poll(() => existsSync(at("word-gate-seen")), { timeout: 30_000 }).toBe(true);
   rmSync(at("drain-pause"), { force: true });
   await expect.poll(() => existsSync(at("drain-pause-gate")), { timeout: 30_000 }).toBe(true);

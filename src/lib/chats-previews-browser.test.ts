@@ -202,12 +202,12 @@ it("unrelated store and search loading updates preserve real page scroll and exp
   await page.evaluate(() => { const el=document.querySelector('.overflow-y-auto') as HTMLElement; el.style.height="80px"; el.style.overflowY="auto"; el.style.flex="none"; el.scrollTop=25; });
   expect(await page.locator('.overflow-y-auto').evaluate(el=>el.scrollTop)).toBe(25);
   await page.locator('#unrelated-update').click();
-  expect(await hit.getAttribute('aria-expanded')).toBe('true');
+  expect(await hit.locator('xpath=ancestor::button').getAttribute('aria-expanded')).toBe('true');
   expect(await page.locator('.overflow-y-auto').evaluate(el=>el.scrollTop)).toBe(25);
   // Starting another search page changes the parent's search-loading state.
   await page.getByRole('button',{name:'More results',exact:true}).evaluate((el:HTMLElement)=>el.click());
   await page.getByRole('button',{name:'Loading matches…',exact:true}).waitFor();
-  expect(await hit.getAttribute('aria-expanded')).toBe('true');
+  expect(await hit.locator('xpath=ancestor::button').getAttribute('aria-expanded')).toBe('true');
   expect(await page.locator('.overflow-y-auto').evaluate(el=>el.scrollTop)).toBe(25);
   await page.close();
 });

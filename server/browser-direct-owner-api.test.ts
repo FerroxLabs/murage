@@ -7,7 +7,8 @@ import {withTurnSecrets} from './testing/fixture-dump.ts';
 import {USER_CHROME_ALLOW_REASON} from '../shared/browser-unavailable.ts';
 const instrumentation=`
 import {registerHooks} from 'node:module';import {readFileSync,writeFileSync} from 'node:fs';import {join} from 'node:path';
-const dir=process.env.MURAGE_DATA_DIR,binary=join(dir,'fixture-engine');writeFileSync(binary,'#!/bin/sh\\nexit 0\\n',{mode:0o755});process.env.MURAGE_AGENT_BROWSER_PATH=binary;
+const dir=process.env.MURAGE_DATA_DIR,binary=join(dir,'fixture-engine');writeFileSync(binary,'#!/bin/sh\\nexit 0\\n',{mode:0o755});// Windows also compares the closing process's program with the engine's (browser-daemon-identity.ts), so there the engine is the idle process's own program.
+process.env.MURAGE_AGENT_BROWSER_PATH=process.platform==='win32'?process.execPath:binary;
 const cfg=JSON.parse(readFileSync(join(dir,'config.json'),'utf8'));cfg.features={browser:true};cfg.instances.verification.environment={...cfg.instances.verification.environment,FAKE_CLAUDE_DUMP_EACH_TURN:'1'};writeFileSync(join(dir,'config.json'),JSON.stringify(cfg));
 writeFileSync(join(dir,'bots.json'),JSON.stringify([{id:'direct',name:'Ava',threadId:'thread-direct',tasks:[],useMyChrome:true,modelSelection:{instanceId:'verification',model:'fake-model'}}]));writeFileSync(join(dir,'endpoint'),'one');
 registerHooks({load(url,context,next){
@@ -23,6 +24,8 @@ registerHooks({load(url,context,next){
 // FAKE_CLAUDE_DUMP_EACH_TURN (above): warm S2-R is on by default (warm-s2r-flag.ts, MAIN-RULING :19564), so a mounted turn may reuse
 // the previous turn's engine, which writes the fixture dump only when it starts. B14-W1 reads its own turn's browser token from the dump.
 let fixture:VerificationServer,headers:Record<string,string>;
+/** A real process that only waits, as the browser process of a close that is still running (Windows has no /bin/sleep). */
+const idleProcess=()=>spawn(process.execPath,['-e','setTimeout(()=>{},600000)'],{stdio:'ignore',windowsHide:true});
 const call=async(path:string,body?:unknown)=>{const response=await fetch(fixture.info.url+path,{headers:{...headers,'content-type':'application/json'},...(body?{method:'POST',body:JSON.stringify(body)}:{})});return{status:response.status,body:await response.json() as any};};
 const directMessages = async () => ((await call('/api/threads/thread-direct/messages?limit=200')).body.messages ?? []) as { id: string; tool?: { name?: string } }[];
 const stopDirect = () => call('/api/bots/direct/interrupt', { threadId: 'thread-direct' });
@@ -91,9 +94,9 @@ it.each([['rebind of the closing binding (index.ts:4561)','one']])('U6 a turn th
  writeFileSync(join(dir,'readiness'),'ready');
  expect((await call('/api/fixture/admission')).body.result.integration).toBeTruthy();
  expect((await call('/api/bots/direct/browser',{action:'restart',expectedKey:first.body.key,expectedRevision:0})).status).toBe(200);
- const helper=spawn('/bin/sleep',['600'],{stdio:'ignore'});
+ const helper=idleProcess();
  try{
-  const {captureDaemonIdentity}=await import('./browser-daemon-identity.ts');writeFileSync(join(dir,'identity.json'),JSON.stringify(await captureDaemonIdentity(helper.pid!,'/bin/sleep')));writeFileSync(join(dir,'failclose'),'1');
+  const {captureDaemonIdentity}=await import('./browser-daemon-identity.ts');writeFileSync(join(dir,'identity.json'),JSON.stringify(await captureDaemonIdentity(helper.pid!,process.execPath)));writeFileSync(join(dir,'failclose'),'1');
   expect((await call('/api/bots/direct/browser',{action:'restart',expectedKey:first.body.key,expectedRevision:0})).status).toBe(503);
   expect((await call('/api/bots/direct/browser')).body).toMatchObject({closing:true});
   rmSync(join(dir,'failclose'));writeFileSync(join(dir,'endpoint'),endpoint);
@@ -257,11 +260,11 @@ it('1024 a turn on the built-in browser while Restart browser is still closing i
 // Use-my-Chrome turn takes the FRESH bind into a closing entry. It waits for the close (here the old helper exits 8 s later) and gets the browser, no unavailable note.
 it('U6d a restart with a failed close still running: the first Use-my-Chrome turn waits for it and gets the browser (fresh bind, index.ts:4617)',async()=>{
  await fixture.close();
- const helper=spawn('/bin/sleep',['600'],{stdio:'ignore'});
+ const helper=idleProcess();
  try{
   const {captureDaemonIdentity}=await import('./browser-daemon-identity.ts');
-  const identity=await captureDaemonIdentity(helper.pid!,'/bin/sleep');
-  const seed=`import {createHash} from 'node:crypto';\nconst dir0=process.env.MURAGE_DATA_DIR;const key='murage-uc-'+createHash('sha256').update(JSON.stringify(['original-installation',['user-chrome','direct']])).digest('hex').slice(0,32);writeFileSync(join(dir0,'browser-control.json'),JSON.stringify([[key,{held:false,owner:null,generation:4,protectedDocument:false,protectedReason:null,closeFailed:true,closeRefused:false,daemonIdentity:${JSON.stringify(identity)},closeTarget:{botId:'direct',command:'/bin/sleep',socketDir:'/tmp/u6d-sock',session:'u6d'}}]]));writeFileSync(join(dir0,'readiness'),'ready');\n`;
+  const identity=await captureDaemonIdentity(helper.pid!,process.execPath);
+  const seed=`import {createHash} from 'node:crypto';\nconst dir0=process.env.MURAGE_DATA_DIR;const key='murage-uc-'+createHash('sha256').update(JSON.stringify(['original-installation',['user-chrome','direct']])).digest('hex').slice(0,32);writeFileSync(join(dir0,'browser-control.json'),JSON.stringify([[key,{held:false,owner:null,generation:4,protectedDocument:false,protectedReason:null,closeFailed:true,closeRefused:false,daemonIdentity:${JSON.stringify(identity)},closeTarget:{botId:'direct',command:${JSON.stringify(process.execPath)},socketDir:'/tmp/u6d-sock',session:'u6d'}}]]));writeFileSync(join(dir0,'readiness'),'ready');\n`;
   fixture=await launchVerificationServer(process.env,undefined,{instrumentationSource:seed+instrumentation});
   const proof=await(await fetch(fixture.info.url+'/api/desktop-secret')).json() as {secret:string};headers={'x-murage-surface':'desktop','x-murage-surface-secret':proof.secret};
   writeFileSync(join(fixture.info.dataDir,'readiness'),'ready');

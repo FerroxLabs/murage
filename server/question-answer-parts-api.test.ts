@@ -19,6 +19,7 @@ import { hash } from "./decision/bounds.ts";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { stepBackToR25 } from "./testing/step-back-to-r25.ts";
 import { installationRecoveryCommand } from "./installation-recovery-command.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const posixOnly = describe.skipIf(process.platform === "win32");
@@ -130,7 +131,7 @@ const instrumentation = (serverDir: string, search = false) => `
       catch(error){reply={status:error.status,message:error.message};}
       const childRows=db.prepare("SELECT count(*) AS n FROM forget_fixture_child").get().n;
       db.exec("DROP TRIGGER forget_fixture_reject; DROP TABLE forget_fixture_child; DROP TABLE forget_fixture_parent");
-      fs.writeFileSync(result,JSON.stringify({...reply,childRows}));
+      fs.writeFileSync(result+'.part',JSON.stringify({...reply,childRows}));fs.renameSync(result+'.part',result);
     },20).unref();
     // rule 4 (MC63 H103 v4): with ask/busy-once present, the next send row meets a held lock once, so the server tries again by itself
     const { SendStore } = await import(${JSON.stringify(pathToFileURL(join(serverDir, "send-store.ts")).href)});
@@ -850,7 +851,7 @@ posixOnly("H103: every part of an answer-as-send question is in the owner's line
       expect(stored.prepare("SELECT 1 FROM owner_sends WHERE thread_id=? AND send_id='parts-rollback-two'").get(bot.threadId)).toBeUndefined();
     } finally { stored.close(); }
 
-    writeFileSync(join(askDir(), "forget-request.json"), JSON.stringify({ word, reach: { botId: bot.id, threadId: bot.threadId } }));
+    writeWhole(join(askDir(), "forget-request.json"), JSON.stringify({ word, reach: { botId: bot.id, threadId: bot.threadId } }));
     const result = join(askDir(), "forget-result.json");
     await expect.poll(() => existsSync(result), { timeout: 15_000 }).toBe(true);
     expect(JSON.parse(readFileSync(result, "utf8"))).toEqual({ status: 500, message: expect.stringContaining("FOREIGN KEY constraint failed"), childRows: 0 });

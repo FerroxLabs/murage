@@ -1,8 +1,8 @@
 import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
-import { captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
+import { captureFailureObject, captureFailurePath, normalizeCaptureCause } from "../shared/backup-capture-failure.mjs";
 import { awaitOwnedWork } from "./server-child-lifecycle.mjs";
 import { recoveryDesktopSummary } from "./installation-recovery-protocol.mjs";
-import { workPendingReason } from "./prepare-work-pending.mjs";
+import { stepBackReason } from "./prepare-work-pending.mjs";
 import { BACKUP_PROGRESS_MESSAGE, normalizeBackupProgress } from "../shared/backup-progress.mjs";
 
 const fail = code => Object.assign(new Error(code), { code });
@@ -78,19 +78,21 @@ export async function runInstallationRecoveryWorker({ fork, entry, args, env, tr
     // Redacted again here: the worker's record is not trusted to be clean.
     let captureCause=null;try{captureCause=normalizeCaptureCause(result.cause);}catch{/* Log detail never changes the result. */}
     const path=captureFailurePath(result.path);
-    const reason=code==="DOWNGRADE_WORK_PENDING"?workPendingReason(result.reason):undefined;
-    throw Object.assign(fail(code),reason?{reason}:{},(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{});
+    const object=captureFailureObject(code,result.object);
+    const reason=stepBackReason(code,result?.reason);
+    throw Object.assign(fail(code),reason?{reason}:{},result?.notebooksCleaned===true?{notebooksCleaned:true}:{},(process.platform==="win32"||code==="AGE_PROCESS_CLOSE_UNCONFIRMED")&&typeof result.retainedDirectory==="string"&&result.retainedDirectory.length<=8192?{retainedDirectory:result.retainedDirectory}:{},backupAgeAttestation?{backupAgeAttestation}:{},captureCause?{captureCause}:{},path?{path}:{},object?{object}:{});
   }
-  // memory-downgrade --to 14 (the 1.0.25 step back to 1.0.24) and --to 15 (the 1.0.26 step back to 1.0.25) answer as memory-step-back; any
+  // memory-downgrade --to 14 (to 1.0.24), --to 15 (to 1.0.25) and --to 16 (to 1.0.26) answer as memory-step-back; any
   // other answer to them is refused
-  const stepBack = args[0] === "memory-downgrade" && args[3] === "--to" && (args[4] === "14" || args[4] === "15") ? args[4] : null;
+  const stepBack = args[0] === "memory-downgrade" && args[3] === "--to" && ["14", "15", "16"].includes(args[4]) ? args[4] : null;
   const expected = stepBack ? "memory-step-back" : args[0];
   if (result.operation !== expected) throw fail("INVALID_RECOVERY_RESULT");
   // a downgrade answers for the version it was asked for: a 1.0.2 prepare (--to 10) never reads a --to 13 answer as done, nor the reverse
   if (expected === "memory-downgrade" && (args[3] !== "--to" || result.to !== Number(args[4]))) throw fail("INVALID_RECOVERY_RESULT");
   let summary;
   try { summary = recoveryDesktopSummary(result); } catch { throw fail("INVALID_RECOVERY_RESULT"); }
-  // and a step back answers for its own release: the 1.0.24 notebook fields to --to 14 only, the memory format alone to --to 15 only
-  if (stepBack && (stepBack === "14") !== (summary.exported !== undefined)) throw fail("INVALID_RECOVERY_RESULT");
+  // and a step back answers for its own release: the 1.0.24 notebook fields to --to 14 only, the memory format alone to --to 15 and 16,
+  // never one newer than the format that release reads
+  if (stepBack && ((stepBack === "14") !== (summary.exported !== undefined) || summary.memoryFormat?.to > Number(stepBack))) throw fail("INVALID_RECOVERY_RESULT");
   return summary;
 }

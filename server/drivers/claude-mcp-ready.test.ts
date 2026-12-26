@@ -118,7 +118,7 @@ describe("Claude turns wait for their required MCP servers", () => {
     for(let n=0;n<3;n++){
       let pending=false;
       const boundary=new TurnSubmissionBoundary();
-      boundary.setPersistenceGate({invocation:fenced=>{expect(fenced).toBe(true);},write:()=>{expect(pending).toBe(false);pending=true;order.push(`release:${n}`);}});
+      boundary.setPersistenceGate({process:()=>{},invocation:fenced=>{expect(fenced).toBe(true);},write:()=>{expect(pending).toBe(false);pending=true;order.push(`release:${n}`);}});
       boundary.started(true);
       const validate=()=>{expect(pending,'ordinary preparation cannot consume own pending').toBe(false);order.push(`validate:${n}`);};
       const start=await instance.adapter.sendTurn({cwd:fixtureBotFolder(),threadId:'checkpoint-order',text:`prompt-${n}`,integrations:{composio},

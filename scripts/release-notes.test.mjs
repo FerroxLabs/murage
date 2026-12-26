@@ -56,6 +56,17 @@ describe("curated release notes for the update card", () => {
     expect(bullets(site)).toEqual(app);
   });
 
+  it("says the same 1.0.27 lines on the update card and the site changelog", () => {
+    const root = tree();
+    mkdirSync(join(root, "release-notes"));
+    copyFileSync(new URL("../release-notes/1.0.27.md", import.meta.url), join(root, curatedNotesPath("1.0.27")));
+    const staged = readFileSync(stageReleaseNotes("1.0.27", { root, required: true }), "utf8");
+    const site = readFileSync(new URL("../apps/docs/content/docs/changelog/v1-0-27.mdx", import.meta.url), "utf8");
+    const bullets = (value) => value.split("## How to update")[0].split("\n").filter((line) => line.startsWith("- "));
+    expect(bullets(staged).length).toBeGreaterThan(0);
+    expect(bullets(site)).toEqual(bullets(staged));
+  });
+
   // MAIN r4 (q1026-gapsmall): SU11 shipped "sign in again with another account" (473638d48b), never a sign-out.
   it("never claims a local-engine sign-out in 1.0.26's update card or its site changelog", () => {
     const root = tree();

@@ -18,7 +18,11 @@ it.each([
  ["HOME=/tmp bash -c 'rm -rf ~'",false],['rm -rf /work/project/{*,.*}',true],['rm -rf /work/project/.*',false],
  ['rm -rf /work/project/*.log',false],['rm -rf /work/project/**/',true],
  ['cat <(rm -rf /)',true],['echo `rm -rf /`',true],['cat <<-EOF\n\trm -rf /\n\tEOF',false],
- ['diskutil list eraseDisk',false],['rm -rf "/work/project',true],['env -S "rm -rf /"',true],['sudo -g fixture rm -rf /',true],['sudo -D/tmp rm -rf .',false],
+ ['diskutil list eraseDisk',false],
+ ['diskutil quiet eraseDisk APFS X disk2',true],['diskutil resetFusion',true],['diskutil apfs deleteVolume disk2s1',true],['diskutil apfs eraseVolume disk2s1 -name X',true],
+ ['diskutil quiet apfs deleteVolume disk2s1',true],['diskutil ap deleteVolume disk2s1',true],['sudo diskutil quiet reformat disk2s1',true],
+ ['diskutil quiet list',false],['diskutil quiet',false],['diskutil apfs list',false],['diskutil quiet apfs list',false],['diskutil info quiet eraseDisk',false],['diskutil apfs addVolume disk2 APFS deleteVolume',false],
+['rm -rf "/work/project',true],['env -S "rm -rf /"',true],['sudo -g fixture rm -rf /',true],['sudo -D/tmp rm -rf .',false],
  ['rsync -a --delete ./src/ host:/home/u',false],['rsync -a --delete ./src/ /tmp/safe --log-file /home/u',false],
 ] as const)('%s', (text,card)=>expect(!!wipeBreaker(text,ctx)).toBe(card));
 it('parsers retain redirects, balanced substitutions and incomplete tails as syntax',()=>{

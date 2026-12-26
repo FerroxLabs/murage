@@ -4,9 +4,12 @@
 // One quiet, dismissible line when update checks have been failing for a day or more (the main process sets
 // `staleCheckSince`; electron/updater-health.mjs). Dismissal is remembered per streak in this browser only.
 import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
+import { composerNoticeSlot } from "@/lib/slot";
 import { useUpdaterState } from "@/lib/updater";
+import { cn } from "@/lib/cn";
 
 const DISMISSED_KEY = "murage.updateStaleNotice.dismissed";
 
@@ -31,19 +34,21 @@ export function UpdateStaleNotice() {
   const wants = Boolean(s && since && dismissed !== since && !bannerOpen);
   const turn = useNoticeTurn("update-stale", wants);
   const frame = useRef<HTMLDivElement>(null);
-  const clear = useClearOfComposer(frame, wants && turn);
+  // With a message box on screen it sits above the box, in the page's own flow. Without one (Today) it keeps the corner.
+  const above = composerNoticeSlot.use();
+  const clear = useClearOfComposer(frame, wants && turn && !above);
   if (!s || !since || !wants || !turn) return null;
   const updater = window.muragebox!.updater!;
-  return (
+  const notice = (
     <div
       ref={frame}
       role="status"
       data-testid="update-stale-notice"
-      style={clear}
-      className="fixed bottom-4 left-4 z-40 flex max-w-sm items-center gap-3 rounded-lg border border-hairline/40 bg-panel px-3 py-2 text-[12px] text-ink-secondary shadow-lg"
+      style={above ? undefined : clear}
+      className={cn("flex items-center gap-3 rounded-lg border border-hairline/40 bg-panel px-3 py-2 text-[12px] text-ink-secondary", above ? "mb-2" : "fixed bottom-4 left-4 z-40 max-w-sm shadow-lg")}
     >
-      <span>{staleNoticeText(since)}</span>
-      <button onClick={() => void updater.check()} className="text-ink underline underline-offset-2 hover:text-accent">
+      <span className="min-w-0 flex-1">{staleNoticeText(since)}</span>
+      <button onClick={() => void updater.check()} className="shrink-0 whitespace-nowrap text-ink underline underline-offset-2 hover:text-accent">
         Check now
       </button>
       <button
@@ -52,10 +57,11 @@ export function UpdateStaleNotice() {
           setDismissed(since);
           try { window.localStorage.setItem(DISMISSED_KEY, since); } catch { /* remembered for this session only */ }
         }}
-        className="rounded p-0.5 text-ink-secondary hover:text-ink"
+        className="shrink-0 rounded p-0.5 text-ink-secondary hover:text-ink"
       >
         <X size={12} />
       </button>
     </div>
   );
+  return above ? createPortal(notice, above) : notice;
 }

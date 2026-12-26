@@ -12,8 +12,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { formatDone, formatElapsed, formatTotal, tweenStep } from "../shared/upgrade-wait.mjs";
-import { lockupSvg } from "../shared/murage-lockup.mjs";
+import { formatElapsed } from "../shared/upgrade-wait.mjs";
+import { GALAXY_CORE, GALAXY_PATHS, GALAXY_STROKE, lockupSvg } from "../shared/murage-lockup.mjs";
 import { memoryUpgradeLocale } from "./memory-upgrade-status.mjs";
 
 // Said only when it is true: the first start of a new version is the slow one
@@ -31,7 +31,12 @@ export const SPLASH_MIN_DWELL_MS = 1200;
 export const SPLASH_FADE_AT_MS = 1600;
 export const SPLASH_FADE_MS = 800;
 export const SPLASH_SIZE = Object.freeze({ width: 480, height: 270 });
+/** The wait window during an upgrade; on a screen with less room it takes the room there is (`upgradeSize`). */
 export const UPGRADE_SIZE = Object.freeze({ width: 480, height: 470 });
+export function upgradeSize(area) {
+  const fit = (want, room) => (Number.isFinite(room) && room > 0 ? Math.min(want, Math.floor(room)) : want);
+  return { width: fit(UPGRADE_SIZE.width, area?.width), height: fit(UPGRADE_SIZE.height, area?.height) };
+}
 /** The splash screens: a daily start (one tip), the first start after an update, and a brand-new install. */
 export const SPLASH_MODES = Object.freeze(["tip", "update", "first"]);
 
@@ -132,6 +137,10 @@ const MARK = `<svg class="m" width="64" height="64" viewBox="0 0 24 24" role="im
   `<path d="M17 21h.01"/><path d="M7 3h.01"/><path d="M7.997 8.891a11.885 7.288-60.756 0111.977 8.107"/>` +
   `<circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>`;
 
+/** The same mark for the upgrade window, large and cut off at the top right (1.0.27). Decoration: the words say what is happening. */
+const BIG_MARK = `<svg class="big" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="${GALAXY_STROKE}" stroke-linecap="round" stroke-linejoin="round">` +
+  GALAXY_PATHS.map((d) => `<path d="${d}"/>`).join("") + `<circle cx="${GALAXY_CORE.cx}" cy="${GALAXY_CORE.cy}" r="${GALAXY_CORE.r}" fill="currentColor" stroke="none"/></svg>`;
+
 // One small glyph per tip, drawn here (never taken from the saved picture), keyed by the tip's id. An id with no glyph here gets a plain dot.
 const TIP_GLYPHS = Object.freeze({
   search: `<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>`,
@@ -150,39 +159,16 @@ const TIP_GLYPHS = Object.freeze({
 const GLYPH_DOT = `<circle cx="12" cy="12" r="3"/>`;
 
 // The page's own script. It receives every change as one object through `window.__set` (the shell calls it with executeJavaScript), so
-// the window is never reloaded between stages: nothing flashes, and the counters can glide. Four helpers are embedded from
-// shared/upgrade-wait.mjs (they are self-contained for exactly this). Everything on the page is text set with textContent.
+// the window is never reloaded between stages: nothing flashes. The elapsed-time helper is embedded from shared/upgrade-wait.mjs (it is
+// self-contained for exactly this). Everything on the page is text set with textContent.
 export const SPLASH_SCRIPT = `(() => {
 const $ = (id) => document.getElementById(id);
 const reduce = Boolean(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
-const formatDone = ${formatDone.toString()};
-const formatTotal = ${formatTotal.toString()};
 const formatElapsed = ${formatElapsed.toString()};
-const tweenStep = ${tweenStep.toString()};
-const GLIDE_MS = 600, ARIA_EVERY_MS = 10000;
-let locale = "en", counter = null, shown = 0, from = 0, glideAt = 0, raf = 0, elapsed = null, ticker = 0, mode = "", ariaAt = 0, ariaText = "", high = 0, sent = 0;
+const ARIA_EVERY_MS = 10000;
+let locale = "en", elapsed = null, ticker = 0, mode = "", heading = "", ariaAt = 0, ariaText = "", ariaTimer = 0, high = 0, sent = 0;
 const text = (id, value) => { const el = $(id); if (el && el.textContent !== value) el.textContent = value; };
-const paintCounter = () => {
-  if (!counter) { text("c", ""); return; }
-  if (counter.kind === "text") { text("c", counter.text); return; }
-  text("c", counter.template.replace("{done}", formatDone(shown, locale)).replace("{total}", formatTotal(counter.total, locale)));
-};
-const frame = (now) => {
-  raf = 0;
-  if (!counter || counter.kind !== "count") return;
-  shown = tweenStep(from, counter.done, now - glideAt, GLIDE_MS);
-  paintCounter();
-  if (shown < counter.done) raf = requestAnimationFrame(frame);
-};
-const setCounter = (next) => {
-  if (!next) { counter = null; shown = 0; paintCounter(); return; }
-  if (next.kind !== "count") { counter = next; paintCounter(); return; }
-  if (!counter || counter.kind !== "count") { shown = 0; from = 0; }
-  counter = next; from = Math.min(shown, next.done);
-  if (reduce) { shown = next.done; paintCounter(); return; }
-  glideAt = performance.now();
-  if (!raf) raf = requestAnimationFrame(frame);
-};
+const formatPercent = (n) => { try { return new Intl.NumberFormat(locale, { style: "percent" }).format(n / 100); } catch (e) { return n + "%"; } };
 const paintElapsed = () => { if (elapsed) text("e", formatElapsed(elapsed.base + (performance.now() - elapsed.at), locale)); };
 const setElapsed = (ms) => {
   if (typeof ms !== "number") { elapsed = null; text("e", ""); if (ticker) { clearInterval(ticker); ticker = 0; } return; }
@@ -191,22 +177,30 @@ const setElapsed = (ms) => {
   if (!reduce && !ticker) ticker = setInterval(paintElapsed, 1000);
 };
 // one bar for the whole wait, and it never goes back: start-up milestones carry no percent (the bar only shows activity) until the upgrade
-// reports real progress, and every figure after that can only move the single high-water mark forward
+// reports real progress, and every figure after that can only move the single high-water mark forward. The number beside the bar is that same
+// figure; with no figure now, or one below the mark, there is no number and the bar only shows movement.
 const setBar = (pct) => {
   const bar = $("bar"), box = $("pb");
-  if (typeof pct === "number" && Number.isFinite(pct)) high = Math.max(high, Math.max(0, Math.min(100, pct)));
+  const known = typeof pct === "number" && Number.isFinite(pct) && pct >= high;
+  if (known) high = Math.min(100, pct);
   if (bar) bar.style.width = high + "%";
-  if (box) { if (high > 0) box.setAttribute("aria-valuenow", String(Math.round(high))); else if (box.removeAttribute) box.removeAttribute("aria-valuenow"); }
+  text("pc", known && mode ? formatPercent(Math.round(high)) : "");
+  if (!box) return known;
+  if (known) box.setAttribute("aria-valuenow", String(Math.round(high))); else if (box.removeAttribute) box.removeAttribute("aria-valuenow");
+  if (box.classList) { box.classList.toggle("act", !known); box.classList.toggle("on", known && Boolean(mode) && high < 100); }
+  return known;
 };
-const activity = (on) => { const box = $("pb"); if (box && box.classList) box.classList.toggle("act", on); };
 const send = (action) => { sent += 1; document.title = "murage-splash:" + action + ":" + sent; };
 const onClick = (id, action) => { const el = $(id); if (el && el.addEventListener) el.addEventListener("click", () => send(action)); };
 onClick("min", "minimize"); onClick("quit", "quit"); onClick("wn", "whatsnew");
+// the bar always carries the sentence of now; it is spoken at most every ten seconds, and one that came too soon is spoken when they are up (a
+// view that does not change is not sent again, so nothing else would ever correct what was said last)
+const speak = () => { ariaTimer = 0; ariaAt = performance.now(); text("s", ariaText); };
 const announce = (sentence, force) => {
-  const now = performance.now();
-  if (!force && now - ariaAt < ARIA_EVERY_MS) return;
-  ariaAt = now;
-  if (sentence !== ariaText) { ariaText = sentence; text("s", sentence); const box = $("pb"); if (box) box.setAttribute("aria-valuetext", sentence); }
+  ariaText = sentence;
+  const box = $("pb"), wait = ariaAt + ARIA_EVERY_MS - performance.now();
+  if (box) box.setAttribute("aria-valuetext", sentence);
+  if (force || wait <= 0) { if (ariaTimer) clearTimeout(ariaTimer); speak(); } else if (!ariaTimer) ariaTimer = setTimeout(speak, wait);
 };
 const body = document.body, dataset = body && body.dataset ? body.dataset : null;
 const layout = dataset && dataset.layout ? dataset.layout : "";
@@ -216,10 +210,10 @@ window.__set = (state) => {
   if (!state || typeof state !== "object") return;
   if (state.kind === "show") { if (strip && !reduce) setElapsed(typeof state.elapsedMs === "number" ? state.elapsedMs : 0); return; }
   if (state.kind === "fade") { if (!reduce && dataset) dataset.fade = "1"; return; }
-  if (state.kind === "stage") { setBar(state.pct); activity(typeof state.pct !== "number"); text("p", state.line); return; }
-  // the inner step a slow start is in (1.0.21 N2 bootprog), in the counter slot; an upgrade view (mode set) owns that slot
+  if (state.kind === "stage") { setBar(state.pct); text("p", state.line); if (mode) { text("t", heading); announce(heading + ". " + state.line + "."); } return; }
+  // the inner step a slow start is in (1.0.21 N2 bootprog), in its own slot; an upgrade view (mode set) owns that slot
   if (state.kind === "step") { if (!mode) text("c", typeof state.text === "string" ? state.text : ""); return; }
-  if (state.kind === "bar") { setBar(state.pct); activity(false); if (counter && counter.kind === "count") { counter = { ...counter, done: counter.total }; shown = counter.total; paintCounter(); } return; }
+  if (state.kind === "bar") { setBar(state.pct); return; }
   if (state.kind !== "upgrade") return;
   locale = state.locale || "en";
   if (document.documentElement) document.documentElement.lang = locale;
@@ -227,17 +221,13 @@ window.__set = (state) => {
   mode = state.mode;
   document.body.dataset.mode = mode;
   document.body.dataset.layout = "upgrade";
-  const upg = typeof document.querySelector === "function" ? document.querySelector(".hero.upg") : null;
-  if (upg && typeof DOMParser === "function" && !upg.firstChild && upg.dataset.lockup) { try { const doc = new DOMParser().parseFromString(upg.dataset.lockup, "image/svg+xml"); if (doc.documentElement && doc.documentElement.nodeName === "svg") upg.appendChild(document.importNode(doc.documentElement, true)); } catch (e) { /* cosmetic */ } }
-  text("n", "");
-  text("t", state.title || ""); text("l", state.lead || ""); text("p", state.line || ""); text("f", state.footer || "");
-  setBar(state.percent);
-  activity(state.indeterminate === true || typeof state.percent !== "number");
+  heading = state.heading || state.title || "";
+  text("n", ""); text("c", ""); setElapsed(null);
+  text("t", state.title || ""); text("p", state.line || "");
+  const numbered = setBar(state.percent);
   const ctl = state.controls || {};
   text("min", ctl.minimize || ""); text("quit", ctl.quit || ""); text("q", ctl.quitNote || "");
-  setCounter(state.counter || null);
-  setElapsed(state.indeterminate ? state.elapsedMs : null);
-  announce(state.aria || state.line || "", changed);
+  announce((numbered ? state.aria : state.ariaPlain || state.aria) || state.line || "", changed);
 };
 })();`;
 
@@ -285,9 +275,9 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
   const width = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
   const bg = fresh ? (dark ? "#111" : "#f7f7f8") : (dark ? "#16171a" : "#f7f7f8");
   const fg = dark ? "#e8e8ea" : "#1b1b1f";
+  const quiet = dark ? "#a4a4ac" : "#5a5a62";
+  const orange = dark ? "#ff6b35" : "#e8541a";
   const hero = fresh ? heroBlock({ layout, picture, words, dark, platform, version }) : "";
-  // the memory upgrade reuses this window and takes the same calm look: the lockup (44 px, the Chief's face when there is a picture)
-  const upgradeHero = fresh ? `<div class="hero upg" data-lockup="${esc((() => { try { return lockupSvg({ size: 44, light: !dark, face: picture ? faceUri(picture.faceA) : undefined, ember: "static" }); } catch { return lockupSvg({ size: 44, light: !dark, ember: "static" }); } })())}"></div>` : "";
   const heading = layout === "update" ? esc(words.updating) : "";
   const pill = layout === "update" ? `<button type="button" id="wn" class="pill">${esc(words.whatsNew)}</button>` : "";
   const html = `<!doctype html><html lang="${esc(pageLanguage(language))}"><meta charset="utf-8"><title>Murage</title>` +
@@ -299,7 +289,6 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
     `.m{color:#e8541a}@media (prefers-color-scheme:dark){.m{color:#ff6b35}}` +
     `.r{display:flex;align-items:center;justify-content:center}` +
     `.bar{position:relative;width:200px;height:4px;border-radius:2px;background:${fg}26;overflow:hidden}` +
-    `body[data-mode] .bar{width:min(320px,100%);height:6px;border-radius:3px}` +
     `.bar b{display:block;height:100%;width:${width}%;background:#ff6b35;transition:width .4s ease-out}` +
     `.bar.act::after{content:"";position:absolute;top:0;bottom:0;width:30%;background:linear-gradient(90deg,transparent,#ffffff55,transparent);animation:s 1.6s ease-in-out infinite}` +
     `@keyframes s{from{left:-30%}to{left:100%}}` +
@@ -307,16 +296,10 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
     `margin-right:10px;opacity:.4;animation:p 1s ease-in-out infinite}` +
     `@keyframes p{50%{opacity:1}}` +
     `h1{font-size:17px;font-weight:600;margin:0}` +
-    `.l,.f,.n,.c,.e{opacity:.7;line-height:1.5;max-width:380px}` +
-    `.l{font-size:15px;opacity:.85}.f{font-size:13px}.c,.e{font-size:13px;font-variant-numeric:tabular-nums}` +
+    `.n,.c,.e{opacity:.7;line-height:1.5;max-width:380px}` +
+    `.c,.e{font-size:13px;font-variant-numeric:tabular-nums}` +
     `.n{font-size:12px;margin-top:-6px}.n:empty{display:none}` +
-    `.q{font-size:13px;opacity:.7;line-height:1.5;max-width:380px}` +
-    `.ctl{display:flex;gap:8px;-webkit-app-region:no-drag}` +
-    `.ctl button{font:inherit;font-size:13px;color:inherit;background:${fg}14;border:1px solid ${fg}33;border-radius:6px;padding:4px 12px;cursor:pointer;-webkit-app-region:no-drag}` +
-    `.ctl button:hover{background:${fg}26}.ctl button:focus-visible{outline:2px solid #ff6b35;outline-offset:2px}` +
-    `.ctl,.q{display:none}body[data-mode] .ctl{display:flex}body[data-mode] .q{display:block}` +
-    `body[data-mode=finishing] .ctl,body[data-mode=finishing] .q{display:none}.ctl button:empty,.q:empty{display:none}` +
-    `h1:empty,.l:empty,.c:empty,.e:empty,.f:empty{display:none}` +
+    `.ctl,.q,.big{display:none}h1:empty,.c:empty,.e:empty,.ctl button:empty{display:none}` +
     `.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}` +
     `.strip{display:contents}.hero,.pill{display:none}.ver{display:none}` +
     // the new screens: one hero, then a strip (a daily or first start) or the update lines
@@ -344,16 +327,34 @@ export function splashPage({ dark = false, pct = 0, line, note = "", language, m
     `body[data-layout=update] .ver{display:inline;white-space:pre}body[data-layout=update] .pill{order:5;display:block}` +
     `.pill{margin-top:14px;border:0;border-radius:999px;background:${dark ? "#f2f2f3" : "#1b1b1f"};color:${dark ? "#111" : "#fff"};font:600 12px/1 -apple-system,Segoe UI,sans-serif;padding:8px 16px;cursor:pointer;-webkit-app-region:no-drag}` +
     `.pill:focus-visible{outline:2px solid #ff6b35;outline-offset:2px}` +
-    `body[data-layout=upgrade] .hero:not(.upg),body[data-layout=upgrade] .pill{display:none}body[data-layout=upgrade] .m{display:block}` +
-    `body[data-layout=upgrade] .hero.upg{display:flex;margin-bottom:4px}body[data-layout=upgrade] .hero.upg~.m{display:none}` +
-    `body[data-layout=upgrade] #min{border:0;border-radius:999px;background:${dark ? "#f2f2f3" : "#1b1b1f"};color:${dark ? "#111" : "#fff"};font-weight:600;padding:8px 16px}` +
-    `body[data-layout=upgrade] #quit{border:0;background:none;text-decoration:underline;opacity:.8;padding:4px 6px}` +
-    `@media (prefers-reduced-motion:reduce){i,.bar.act::after{animation:none}.bar b{transition:none}.lkb{transition:none!important}}</style>` +
-    `<body data-layout="${layout}">${hero}${upgradeHero}${MARK}<h1 id="t">${heading}</h1><div class="l" id="l"></div>` +
+    // the upgrade window: the big mark behind, and everything else in one left-aligned column that stands on the bottom edge
+    `body[data-layout=upgrade]{align-self:stretch;align-items:stretch;justify-content:flex-end;gap:0;padding:0 32px 26px;text-align:left;overflow:hidden}` +
+    `body[data-layout=upgrade] .hero,body[data-layout=upgrade] .pill,body[data-layout=upgrade] .m,body[data-layout=upgrade] i{display:none}` +
+    `body[data-layout=upgrade] .big{--g:min(320px,68vh);display:block;pointer-events:none;position:fixed;width:var(--g);height:var(--g);top:calc(var(--g)*-.38);right:calc(var(--g)*-.11);color:${orange}}` +
+    `body[data-layout=upgrade] h1,body[data-layout=upgrade] .r,body[data-layout=upgrade] .q,body[data-layout=upgrade] .ctl{position:relative}` +
+    `body[data-layout=upgrade] h1{font-size:36px;font-weight:700;line-height:1.14;letter-spacing:-.025em;text-wrap:balance;overflow-wrap:break-word;word-break:auto-phrase}` +
+    `body[data-layout=upgrade] h1:lang(hi),body[data-layout=upgrade] h1:lang(ja),body[data-layout=upgrade] h1:lang(zh){font-size:32px;line-height:1.3;letter-spacing:0}` +
+    `body[data-layout=upgrade] .bar{flex:none;width:100%;height:8px;border-radius:4px;margin-top:18px;background:${dark ? "#48484c" : "#d6d6da"}}` +
+    `body[data-layout=upgrade] .bar b{background:${orange};border-radius:4px}` +
+    // no figure now: what was reached stays, dimmed, and an orange stretch moves over the whole bar
+    `body[data-layout=upgrade] .bar.act b{opacity:.4}body[data-layout=upgrade] .bar.act::after{border-radius:4px;background:${orange}}` +
+    // a figure that stands for a while: a quiet light passes over the bar, as in 1.0.26
+    `body[data-layout=upgrade] .bar.on::after{content:"";position:absolute;top:0;bottom:0;width:30%;background:linear-gradient(90deg,transparent,${dark ? "#ffffff55" : "#ffffffb3"},transparent);animation:s 2.4s ease-in-out infinite}` +
+    `body[data-layout=upgrade] .r{align-items:baseline;justify-content:space-between;gap:16px;margin-top:10px;font-size:15px;line-height:1.4;color:${quiet}}` +
+    `.pc{display:none}body[data-layout=upgrade] .pc{display:block;flex:none;font-weight:600;font-variant-numeric:tabular-nums;color:${fg}}` +
+    `body[data-layout=upgrade] .q{display:block;margin-top:22px;font-size:13px;line-height:1.5;color:${quiet};text-wrap:balance;word-break:auto-phrase}` +
+    `body[data-layout=upgrade] .ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;-webkit-app-region:no-drag}` +
+    `.ctl button{font:inherit;font-size:14px;font-weight:600;line-height:20px;color:${fg};background:${dark ? "#2c2c2f" : "#e4e4e8"};border:0;border-radius:8px;padding:8px 16px;cursor:pointer;-webkit-app-region:no-drag}` +
+    `.ctl button:hover{background:${dark ? "#3a3a3e" : "#d6d6da"}}.ctl #quit{background:none;color:${quiet}}.ctl #quit:hover{color:${fg}}` +
+    `.ctl button:focus-visible{outline:2px solid ${orange};outline-offset:2px}` +
+    // opening: nothing left to minimize or quit; the room stays, so the big sentence does not jump
+    `body[data-mode=finishing] .ctl,body[data-mode=finishing] .q{visibility:hidden}` +
+    `@media (max-height:400px){body[data-layout=upgrade]{padding-bottom:18px}body[data-layout=upgrade] .big{--g:50vh}body[data-layout=upgrade] h1,body[data-layout=upgrade] h1:lang(hi),body[data-layout=upgrade] h1:lang(ja),body[data-layout=upgrade] h1:lang(zh){font-size:26px}body[data-layout=upgrade] .q{margin-top:12px}}` +
+    `@media (prefers-reduced-motion:reduce){i,.bar.act::after{animation:none}.bar b{transition:none}body[data-layout=upgrade] .bar.act::after{left:0;width:100%;background:repeating-linear-gradient(90deg,${orange} 0 8px,transparent 8px 16px)}body[data-layout=upgrade] .bar.on::after{display:none}.lkb{transition:none!important}}</style>` +
+    `<body data-layout="${layout}">${hero}${BIG_MARK}${MARK}<h1 id="t">${heading}</h1>` +
     `<div class="strip"><div class="bar${width ? "" : " act"}" id="pb" role="progressbar" aria-label="Murage" aria-valuemin="0" aria-valuemax="100"${width ? ` aria-valuenow="${width}"` : ""}><b id="bar"></b></div>` +
-    `<div class="r"><i></i><span class="ver">Murage ${esc(version)} · </span><span id="p">${esc(line)}</span></div><div class="c" id="c" aria-hidden="true"></div><div class="e" id="e" aria-hidden="true"></div></div>` +
-    `<div class="f" id="f"></div>` +
-    `<div class="ctl" id="ctl"><button type="button" id="min"></button><button type="button" id="quit" aria-describedby="q"></button></div><div class="q" id="q"></div>` +
+    `<div class="r"><i></i><span class="ver">Murage ${esc(version)} · </span><span id="p">${esc(line)}</span><span class="pc" id="pc" aria-hidden="true"></span></div><div class="c" id="c" aria-hidden="true"></div><div class="e" id="e" aria-hidden="true"></div></div>` +
+    `<div class="q" id="q"></div><div class="ctl" id="ctl"><button type="button" id="min"></button><button type="button" id="quit" aria-describedby="q"></button></div>` +
     `<div class="n" id="n">${esc(note)}</div>${pill}` + `<div class="sr" id="s" role="status" aria-live="polite"></div><script>${SPLASH_SCRIPT}</script></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
@@ -368,9 +369,10 @@ const TITLE_ACTION = /^murage-splash:(minimize|quit|whatsnew):\d+$/;
  * max(ready, shownAt + dwell, fadeStart + fade), so the splash never flashes and never holds the window more than its dwell. A window
  * with `grace: 0` (the memory-upgrade window made when there was no splash) is drawn at once, as before.
  *
+ * `workArea(win)` gives the room on the window's screen, so the larger upgrade window never goes past a small one.
  * `timers` ({ now, setTimeout, clearTimeout }) is for tests.
  */
-export function createStartupSplash({ BrowserWindow, dark = false, icon, note = "", language, onUserClose, onWhatsNew, onMark, mode, picture = null, version = "", reducedMotion = false, platform = process.platform, sinceLaunchMs = 0, grace, timers } = {}) {
+export function createStartupSplash({ BrowserWindow, dark = false, icon, note = "", language, onUserClose, onWhatsNew, onMark, mode, picture = null, version = "", reducedMotion = false, platform = process.platform, workArea, sinceLaunchMs = 0, grace, timers } = {}) {
   // a monotonic clock: a system clock change mid-start can neither stretch nor cut the dwell
   const clock = { now: () => performance.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (handle) => clearTimeout(handle), ...timers };
   const layout = SPLASH_MODES.includes(mode) ? mode : "classic";
@@ -503,7 +505,8 @@ export function createStartupSplash({ BrowserWindow, dark = false, icon, note = 
         upgrading = true;
         cancel(fadeTimer); fadeTimer = null;
         showNow();
-        try { win.setSize?.(UPGRADE_SIZE.width, UPGRADE_SIZE.height); win.center?.(); } catch { /* cosmetic */ }
+        const size = upgradeSize(asked(() => workArea?.(win), null));
+        try { win.setSize?.(size.width, size.height); win.center?.(); } catch { /* cosmetic */ }
       }
       try { win.setMinimizable?.(view.keepOpen !== false); win.setSkipTaskbar?.(view.keepOpen === false); } catch { /* cosmetic */ }
       call({ ...view, kind: "upgrade" });

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: fix + witness = q1022-ctxrevoke-race; late-handback fixture engine = server/testing/fake-late-terminal-driver.ts; rulings = MAIN
 // (2026-11-25T15:47:42Z item 4, GATE-1022).
-// 1.0.22 heldrest C, late-write ladder (submissionBoundary.acceptedBy): an engine that hands its turn id back first and writes later (the
-// ACP and Codex shape) is refused at that late write from the second message on, at every memory-carrying send: the first dispatch, the
-// rebuild and the last resort (which still replays the recent lines). The owner's turn must still answer, from their message alone.
-// Each attempt is held at its late write (session gate, taken per attempt) and released only after it was handed back and accepted, so
-// every refusal arrives through the accepted-turn path, never the dispatch catch: the fence refuses only the engine's own late write.
+// 1.0.22 heldrest C, late write (submissionBoundary.acceptedBy): an engine that hands its turn id back first and writes later (the ACP and
+// Codex shape) meets a revoke at that late write. MAIN-RULING 2026-11-27T02:36:43Z REMOVAL (send-fence.ts readsSettledView): the owner's
+// own direct turn was judged when it was built and is sent as built, so the late write goes out once and the owner is answered, no card.
+// The attempt is held at its late write (session gate) and released only after it was handed back and accepted, so the revoke is in place
+// before the engine's own late write asks the fence; the fixture refuses only that write.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -17,7 +17,7 @@ const firstQuestion = "Fixture opening question";
 const secondQuestion = "Fixture follow-up question";
 const isReply = (m: any) => m.role === "bot" && m.kind === "text" && m.text === "Hello from late";
 
-it.skipIf(process.platform === "win32")("W-REVOKE-CONTINUE-LATE: a late write refused at every memory-carrying send still answers the owner's message (no card)", async () => {
+it.skipIf(process.platform === "win32")("W-REVOKE-CONTINUE-LATE: a revoke before the engine's late write does not refuse the owner's direct turn: written once, as built, and answered (no card)", async () => {
   const session = await launchVerificationServer(process.env, undefined, {
     instrumentationSource: `
       globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;
@@ -81,10 +81,11 @@ it.skipIf(process.platform === "win32")("W-REVOKE-CONTINUE-LATE: a late write re
     // the behaviour: the owner's follow-up is answered by the engine, with no card
     expect(after.filter(isReply), "the follow-up is answered").toHaveLength(1);
     expect(JSON.stringify(after)).not.toMatch(/couldn't start this reply|no longer available|MEMORY_CONTEXT_REVOKED/);
-    // only the revoked context was dropped: the written prompt carries the owner's words and none of the earlier lines
+    // written as built, once: one held attempt per message, and the follow-up still carries the chat it was built from
+    expect(released, "held late writes").toBe(2);
     const written = dumped.filter(row => row.prompt);
     expect(written).toHaveLength(2);
     expect(written[1].frame).toContain(secondQuestion);
-    expect(written[1].frame).not.toContain(firstQuestion);
+    expect(written[1].frame).toContain(firstQuestion);
   } finally { clearInterval(pump); await session.close(); }
 }, 150_000);

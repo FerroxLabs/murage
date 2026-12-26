@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { privateParkTemp } from "./testing/signal-park-fixture.ts";
 import { requireCommittedG0 } from "./channels/signal/g0-test-fixtures.ts";
 import { z } from "zod";
 import { signalActionFailure } from "./channels/signal/action-error.ts";
@@ -204,7 +205,7 @@ it("T-INVENTORY: every route, B0 problem and action has exactly one surface decl
   for (const row of inventory) { expect(row.why).not.toMatch(/[\r\n]/); if (row.path.endsWith("SignalSettings.tsx")) expect(ui).toContain(row.id); }
 });
 it("T-RL-DEADLINE / T-RESEND: the route uses B7's persisted cooldown after restart, then creates one replacement", async () => {
-  const home = mkdtempSync(join(tmpdir(), "signal-b8-route-"));
+  const home = privateParkTemp(join(tmpdir(), "signal-b8-route-"));
   const aci = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", deliveryId = "a".repeat(64), token = Symbol("fixture");
   let now = 1800000000000, event!: (event: HostEvent) => void, service: RealSignalService | undefined;
   const binding = { connectionId: "fixture", generation: 1, ownAci: aci, ownDeviceId: 2, linkedAt: now - 1000, chiefBotId: "chief" };
@@ -228,6 +229,8 @@ it("T-RL-DEADLINE / T-RESEND: the route uses B7's persisted cooldown after resta
     people: { linkOwner: async () => {}, revoke: async () => {} }, revokeRuns: async () => {},
   };
   const f = routeFixture();
+  // The service sends queued replies on its own one-second timer. Held still here: this case checks that the route itself sends nothing, however slow the requests are.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
     service = new RealSignalService(options); await service.start(); f.context.service = service;
     expect((await f.request("resend", { deliveryId })).body.result).toBe("too-early");
@@ -240,10 +243,10 @@ it("T-RL-DEADLINE / T-RESEND: the route uses B7's persisted cooldown after resta
     expect(records).toHaveLength(2); expect(records.find((row: { deliveryId: string }) => row.deliveryId === deliveryId)).toMatchObject({ state: "cancelled", error: "reviewed", prompt: "" });
     expect(records.find((row: { deliveryId: string }) => row.deliveryId !== deliveryId).response).toBe("fixture answer");
     expect(send).not.toHaveBeenCalled();
-  } finally { await service?.stop(); removeTempDirSync(home); }
+  } finally { await service?.stop(); vi.useRealTimers(); removeTempDirSync(home); }
 });
 it("T-CONTRACTS: B8 wiring and renderer type-check against the read-only service and scheduler APIs", () => {
-  const root = fileURLToPath(new URL("../", import.meta.url)), fixture = join(root, "server/signal-b8-contract-fixture.ts");
+  const root = fileURLToPath(new URL("../", import.meta.url)), fixture = join(root, "server/signal-b8-contract-fixture.ts").replaceAll("\\", "/"); // as TypeScript spells it on Windows too
   const index = readFileSync(join(root, "server/index.ts"), "utf8");
   const wiring = index.slice(index.indexOf("// B4 normalization"), index.indexOf("// B8 route adapter end"));
   const source = `
@@ -290,7 +293,7 @@ import { signalActionFailure } from "./channels/signal/action-error.ts";
   const ui = join(root, "src/components/SignalSettings.tsx");
   const program = ts.createProgram([fixture, ui, ...parsed.fileNames.filter(file => file.endsWith(".d.ts"))], options, host);
   const diagnostics = [fixture, ui].flatMap(file => {
-    const sf = program.getSourceFile(file)!; return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)];
+    const sf = program.getSourceFile(file); if (!sf) throw new Error(`Not in the program: ${file}`); return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)];
   });
   const messages=diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
   expect(messages,messages.join("\n")).toEqual([]);

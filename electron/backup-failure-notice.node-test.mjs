@@ -78,6 +78,9 @@ test("a manual backup that returned is announced once, with the folder label and
  assert.equal(notice.body,"Your workspace is backed up to Backups. 2 items were left out. Settings → Backups lists them.");
  assert.ok(!notice.body.includes("config.json"));
  assert.equal(backupResultNotice(done({lastSkipped:{count:1}}),null,null).body,"Your workspace is backed up to your backup folder. 1 item was left out. Settings → Backups lists it.");
+ const recovered={path:"messages.db",reason:"recovered-rows"};
+ assert.equal(backupResultNotice(done({lastSkipped:{count:1,items:[recovered]}}),null,null).body,"Your workspace is backed up to your backup folder. Recovered database fragments were not included. They are still on this computer.");
+ assert.equal(backupResultNotice(done({lastSkipped:{count:2,items:[recovered,{path:"a",reason:"special"}]}}),null,null).body,"Your workspace is backed up to your backup folder. Recovered database fragments were not included. They are still on this computer. 1 item was left out. Settings → Backups lists it.");
  assert.equal(backupResultNotice(done(),J,"Backups"),null,"the same backup is never announced twice");
 });
 

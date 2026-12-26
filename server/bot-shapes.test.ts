@@ -46,7 +46,7 @@ function expectedDirectSystem(v: {
       : computerKind === "vps"
         ? " You have your own self-hosted remote Linux computer through the computer tools. Its filesystem is disposable: everything on it is wiped whenever its container is recreated, so keep long-lived work somewhere durable (push it to a remote, or hand the results back in chat) instead of leaving it only on that computer. Inspect the desktop state before acting, prefer accessibility targets over raw coordinates, and act carefully."
         : computerKind === "local"
-        ? " Use computer tools only for steps outside the browser, such as a native app or file dialog. When consent is needed, let Murage ask once before the screen step. Read the window's accessibility tree first and take a screenshot second, prefer accessibility actions over raw coordinates, and act carefully."
+        ? " Do web pages with the browser tools first. If they cannot do a step, or this turn has no working browser, do it on the screen with the computer tools: they can use a browser window and its file dialog like any other app. When consent is needed, let Murage ask once before the screen step. Read the window's accessibility tree first and take a screenshot second, prefer accessibility actions over raw coordinates, and act carefully."
         : "") +
     (computerKind
       ? " When a computer-tool step needs sign-in, a password, MFA, CAPTCHA, or other protected input, stop and ask the user to complete it on the visible computer. Never type their password or ask them to paste a password or one-time code into chat."

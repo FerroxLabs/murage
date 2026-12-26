@@ -30,7 +30,7 @@ const rows = [
   ['M1-static', 'server/browser-control.ts', 'import { WebDocuments }', 'if (false) readWithBrowserAuthority({}, {});\nimport { WebDocuments }', 'server/browser-read-route-inventory.test.ts', 'T1-static'],
   ['M1-scope', 'server/browser-control.ts', 'options.readScope ??', '"constant-scope" ??', 'server/browser-read-route-inventory.test.ts', 'T1-scope'],
   ['M2-filter', 'src/components/ChatView.tsx', 'if (limit) return <EngineLimitRow', 'if (limit && showToolCalls) return <EngineLimitRow', 'src/components/EngineLimitRow.dom.test.ts', 'T2-render'],
-  ['M2-once', 'server/index.ts', `!database().prepare("SELECT 1 FROM messages INDEXED BY messages_engine_limit_notice WHERE thread_id=? AND kind='activity' AND json_valid(json) AND json_extract(json,'$.tool.name')=? LIMIT 1").get(turn.threadId, webReadLine)`, 'true', 'server/browser-read-route-inventory.test.ts', 'T2-once'],
+  ['M2-once', 'server/index.ts', `!database().prepare("SELECT 1 FROM messages INDEXED BY messages_engine_limit_notice WHERE thread_id=? AND kind='activity' AND json_valid(json) AND json_extract(json,'$.tool.name')=? LIMIT 1").get(turn.threadId, webReadLine)`, 'true', 'server/browser-read-route-inventory-http.test.ts', 'T2-once'],
   ['M2-settings', 'src/components/BotSettingsPane.tsx', 'section === "model" && engineLimit &&', 'false && engineLimit &&', 'src/components/EngineLimitRow.dom.test.ts', 'T2-settings'],
   ['M2-recognizer', 'shared/web-read-routing.ts', 'if (!name?.startsWith(ENGINE_LIMIT_PREFIX))', 'if (true)', 'src/components/EngineLimitRow.dom.test.ts', 'T2-render'],
   ['M2-dash', 'shared/web-read-routing.ts', 'can still use its own web reader,', 'can still use its own web reader—', 'server/browser-read-route-inventory.test.ts', 'T2-copy'],
@@ -90,7 +90,7 @@ if (selected === 'baseline') {
   const originals = new Map(Object.keys(baseline).map(path => [path, readFileSync(path, 'utf8')]));
   try {
     for (const [path, source] of Object.entries(baseline)) writeFileSync(path, source.replace('const MessagesList = memo', 'export const MessagesList = memo').replace('const Transcript = memo', 'export const Transcript = memo'));
-    const tests = spawnSync('node_modules/.bin/vitest', ['run', 'server/browser-read-route-inventory.test.ts', 'src/components/EngineLimitRow.dom.test.ts'], { encoding: 'utf8', timeout: 300000 });
+    const tests = spawnSync('node_modules/.bin/vitest', ['run', 'server/browser-read-route-inventory', 'src/components/EngineLimitRow.dom.test.ts'], { encoding: 'utf8', timeout: 300000 });
     writeEvidence(`${out}/baseline-tests.log`, (tests.stdout ?? '') + (tests.stderr ?? ''));
     const replay = spawnSync(process.execPath, ['--experimental-strip-types', 'scripts/web-read-replay/run.mjs', '--fake', '--out', `${out}/baseline-replay`], { env: { ...process.env, WEBREAD_REVISION: '740842495', WEBREAD_ENGINES: '' }, encoding: 'utf8', timeout: 480000 });
     writeEvidence(`${out}/baseline-replay.log`, (replay.stdout ?? '') + (replay.stderr ?? ''));

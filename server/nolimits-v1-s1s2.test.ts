@@ -960,7 +960,7 @@ describe("1.0.18 envfix: engine PATH, command folder, session edits, option vari
     mkdirSync(bin); mkdirSync(cwd);
     symlinkSync(process.execPath, join(bin, "runner"));
     await new Promise<void>((resolve) => {
-      const child = spawnCli(process.execPath, ["-e", "0"], { cwd: fixtureBotFolder(), env: { PATH: `${bin}${delimiter}${enginePath}` }, stdio: ["pipe", "pipe", "pipe"] }, undefined, undefined, "t1");
+      const child = spawnCli(process.execPath, ["-e", "0"], { cwd: fixtureBotFolder(), env: { PATH: `${bin}${delimiter}${enginePath}` }, stdio: ["pipe", "pipe", "pipe"] }, undefined, undefined, { threadId: "t1", processStarting: undefined });
       child.on("close", () => resolve());
       child.on("error", () => resolve());
     });

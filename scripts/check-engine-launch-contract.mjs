@@ -4,12 +4,17 @@
 // Chrome for that; 0.45 refuses with ENGINE_NOT_LAUNCHED, and the relay then starts Chrome
 // with `get url` and ask again. A new engine that does anything else on a fresh session fails here, on its own runner,
 // before it can ship. Uses its own session in a fresh socket folder and closes it.
+// The arm64 runners have no Chrome: there, and only there, the part that needs one is reported as not run.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ENGINE_NOT_LAUNCHED } from "../server/browser-engine-error.ts";
+
+const NO_CHROME_TARGETS = ["linux-arm64", "linux-musl-arm64"];
+const chromeOnPath = (path = "") => path.split(delimiter).some((dir) =>
+  dir && ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"].some((name) => existsSync(join(dir, name))));
 
 /** Runs the contract on `bin` (with `pre` before every command, e.g. an engine script run by node); returns the failures (empty = holds). */
 export function checkEngineLaunchContract(bin, env = process.env, pre = []) {
@@ -29,9 +34,17 @@ export function checkEngineLaunchContract(bin, env = process.env, pre = []) {
     if (!address(fresh) && !(fresh.status !== 0 && fresh.reply?.error === ENGINE_NOT_LAUNCHED))
       failures.push(`fresh get cdp-url must give the address or fail with exactly "${ENGINE_NOT_LAUNCHED}" (got exit ${fresh.status}, error ${JSON.stringify(fresh.reply?.error)})`);
     const launch = run("get", "url");
-    if (launch.status !== 0) failures.push(`get url must start Chrome (exit ${launch.status}, error ${JSON.stringify(launch.reply?.error)})`);
-    const after = run("get", "cdp-url");
-    if (!address(after)) failures.push(`get cdp-url after get url must give the address (exit ${after.status}, error ${JSON.stringify(after.reply?.error)})`);
+    const target = env.LAUNCH_CONTRACT_TARGET;
+    if (NO_CHROME_TARGETS.includes(target) && !chromeOnPath(env.PATH) && launch.status !== 0
+      && launch.reply?.error?.startsWith("engine_not_installed: Auto-launch failed: Chrome not found.")) {
+      const line = `launch contract not run: no Chrome on this runner (${target})`;
+      console.log(`::warning title=Not run::${line}`);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `- ${line}\n`);
+    } else {
+      if (launch.status !== 0) failures.push(`get url must start Chrome (exit ${launch.status}, error ${JSON.stringify(launch.reply?.error)})`);
+      const after = run("get", "cdp-url");
+      if (!address(after)) failures.push(`get cdp-url after get url must give the address (exit ${after.status}, error ${JSON.stringify(after.reply?.error)})`);
+    }
   } finally {
     run("close");
     rmSync(dir, { recursive: true, force: true });

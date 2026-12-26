@@ -3,7 +3,8 @@
 export function skillSwitchIngressFixtureSource(url: string, source: string): string {
   if(url.endsWith('/server/atomic.ts'))return "import {fixtureBeforeAtomic,fixtureAfterAtomic,fixtureAfterBarrier} from './testing/skill-switch-counts-fixture.mjs';\n"+source
     .replace('  writeFileAtomicInner(path, data, options);','  fixtureBeforeAtomic(path,data);writeFileAtomicInner(path, data, options);fixtureAfterAtomic(path,data);')
-    .replace('try { fsyncSync(fd); return "synced"; }','try { fsyncSync(fd); fixtureAfterBarrier(path); return "synced"; }');
+    .replace('try { fsyncSync(fd); return "synced"; }','try { fsyncSync(fd); fixtureAfterBarrier(path); return "synced"; }')
+    .replace('windowsFlush?.(dirname(path)) ? "synced"','windowsFlush?.(dirname(path)) ? (fixtureAfterBarrier(path), "synced")');
   if (url.endsWith('/server/skill-switch-settlement.ts')) {
     source = "import {appendFileSync as fixtureIngressWrite} from 'node:fs';import {join as fixtureIngressJoin} from 'node:path';import {DATA_DIR as fixtureIngressRoot} from './config.ts';\n" + source;
     source = source.replace('      const input = item.call.input as', `      const mode=(context.invocation as {headers?:Record<string,string>}).headers?.['x-fixture-issuer-mode'];

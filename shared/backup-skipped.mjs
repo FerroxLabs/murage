@@ -20,13 +20,19 @@ const REASONS = Object.freeze({
   unrecognised: "not recognised by Murage, so the backup leaves it out; it stays where it is, so move it somewhere you keep your files if it matters",
 });
 
+/** GitHub #50: the rows SQLite's recovery left in the chat database can hold mail or forgotten words, so no backup carries them. */
+export const RECOVERED_ROWS = "recovered-rows";
+export const RECOVERED_ROWS_NOTICE = "Recovered database fragments were not included. They are still on this computer.";
+
 /** One sentence per folder, or [] when nothing was left out. `skipped` is
  * { count, items: [{ path, reason }], bots: { id: name } }. */
 export function backupSkippedLines(skipped) {
   if (!skipped || typeof skipped !== "object" || !Number.isSafeInteger(skipped.count) || skipped.count < 1 || !Array.isArray(skipped.items)) return [];
   const bots = skipped.bots && typeof skipped.bots === "object" ? skipped.bots : {};
   const groups = new Map();
+  let recovered = 0;
   for (const item of skipped.items) {
+    if (item?.reason === RECOVERED_ROWS) { recovered = 1; continue; }
     if (!item || typeof item.path !== "string" || !Object.hasOwn(REASONS, item.reason)) continue;
     const bot = /^workspaces\/([^/]+)\/(.+)$/.exec(item.path);
     const where = bot ? (typeof bots[bot[1]] === "string" ? `${bots[bot[1]]}'s folder` : "a bot's folder") : "Murage's data folder";
@@ -35,7 +41,8 @@ export function backupSkippedLines(skipped) {
     groups.get(where).push(`${shown} (${REASONS[item.reason]})`);
   }
   const lines = [...groups].map(([where, entries]) => `Skipped ${entries.length} ${entries.length === 1 ? "item" : "items"} in ${where}: ${entries.join(", ")}.`);
-  const listed = [...groups.values()].reduce((total, entries) => total + entries.length, 0);
+  const listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
+  if (recovered) lines.unshift(RECOVERED_ROWS_NOTICE);
   if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"} for the same reasons.`);
   if (lines.length) lines.push("Everything else was backed up.");
   return lines;

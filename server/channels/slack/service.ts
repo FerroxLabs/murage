@@ -124,6 +124,8 @@ export class SlackService {
   }
   private makeLedger(binding: SlackBinding) {
     this.approvals?.clear();
+    // A send that still waits on the replaced connection must not go on beside the new ledger.
+    void this.ledger?.stop();
     const transport = this.transport!;
     this.approvals = this.options.approvals && transport.sendPermission && transport.settlePermission && transport.onPermissionAction
       ? new PermissionApprovals({ provider: "slack", applicationId: binding.appId, teamId: binding.teamId,

@@ -8,7 +8,8 @@
 // The witness is the static value-import graph, so it does not depend on the speed of the host.
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
-import { dirname, join, normalize } from "node:path";
+// Import paths are written with "/" on every OS, so they are worked out the same way.
+import { dirname, join, normalize } from "node:path/posix";
 import { expect, it } from "vitest";
 import ts from "typescript";
 import { SPAWNED_PROXY_FILES } from "../shared/spawned-proxies.mjs";

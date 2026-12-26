@@ -224,7 +224,7 @@ export class PrewarmRefused extends Error {
  * MCP config, settings, warm identity), without the message, its attachments, the
  * replay transcript or the caller's per-turn callbacks. */
 export function spawnInputsOf(turn: SendTurnInput): SendTurnInput {
-  return { ...turn, text: "", roomResumeText: undefined, images: undefined, engineCommand: undefined, transcript: undefined, prewarm: undefined, onToolSurface: undefined, beforePrepare: undefined, beforeSubmit: undefined, beforeRound: undefined, prepareSubmit: undefined, notWritten: undefined, attemptWritten: undefined, attemptUncertain: undefined, attemptNotWritten: undefined, attemptSettled: undefined, launchFence: undefined };
+  return { ...turn, text: "", roomResumeText: undefined, images: undefined, engineCommand: undefined, transcript: undefined, prewarm: undefined, onToolSurface: undefined, beforePrepare: undefined, beforeSubmit: undefined, beforeRound: undefined, prepareSubmit: undefined, notWritten: undefined, attemptWritten: undefined, attemptUncertain: undefined, attemptNotWritten: undefined, attemptSettled: undefined, launchFence: undefined, processStarting: undefined };
 }
 
 /** The spawn inputs of each thread's last real (user) turn, held in memory only,
@@ -332,8 +332,11 @@ function sampleDarwinAvailable(): Promise<void> {
   });
 }
 
+/** On a Mac without a reading yet, nothing says memory is low: os.freemem() there would close engines without need. */
+const availableMemory = (): number => darwinAvailable ?? (process.platform === "darwin" ? osTotalmem() : osFreemem());
+
 const defaults = (): WarmPoolDeps => ({
-  now: () => Date.now(), totalmem: osTotalmem, freemem: () => darwinAvailable ?? osFreemem(), sampleFree: sampleDarwinAvailable, measure: psMeasure, env: process.env,
+  now: () => Date.now(), totalmem: osTotalmem, freemem: availableMemory, sampleFree: sampleDarwinAvailable, measure: psMeasure, env: process.env,
   log: (line) => console.info(line), timer: true,
   schedule: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return () => clearTimeout(t); },
 });

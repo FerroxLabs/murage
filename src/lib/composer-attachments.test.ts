@@ -1,7 +1,7 @@
 // composeMessage with images, the image tag round-trip through
 // transcript attachment splitting, and the mime gate the composer pastes through.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   engineAcceptsImages,
@@ -11,6 +11,7 @@ import {
   clipboardHasImages,
   clipboardImageFiles,
   composeMessage,
+  intakeFiles,
   isImageFile,
   mediaHintForPath,
   splitAttachedImages,
@@ -464,5 +465,15 @@ describe("withoutAttachmentTagLines", () => {
   });
   it("keeps the indentation of lines with no leading tag", () => {
     expect(withoutAttachmentTagLines("  code\n\tmore")).toBe("  code\n\tmore");
+  });
+});
+
+describe("a file without a path", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  it.each([["darwin", "Finder"], ["win32", "File Explorer"], ["linux", "your file manager"]])("on %s the notice names %s", async (platform, name) => {
+    vi.stubGlobal("muragebox", { platform });
+    const file = { name: "figures.csv", size: 5_000_000, type: "text/csv", text: async () => "" };
+    const { attachments, notice } = await intakeFiles([file], { allowImages: true, getPath: () => "", uploadImage: async () => null });
+    expect([attachments, notice]).toEqual([[], `figures.csv; that file has no path on disk. Save it first, then attach it from ${name}.`]);
   });
 });

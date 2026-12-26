@@ -60,6 +60,8 @@ afterEach(context=>{
 });
 afterEach(async () => { for (const service of services.splice(0)) await service.stop(); roots.splice(0).forEach(root => removeTempDirSync(root)); vi.restoreAllMocks(); });
 function put(file: string, value: unknown) { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value), { mode: 0o600 }); }
+/** Linking checks several files through Windows' own tools, so wait for its end, not for a guessed second; one that never ends fails at the case's own limit. */
+async function linkingEnded(service: SignalService) { while (service.status().state === "linking") await new Promise(resolve => setTimeout(resolve, 10)); }
 function deferred<T>() { let resolve!: (value: T) => void; let reject!: (error: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function fixture(existing?: string) {
   const root = existing ?? privateParkTemp(join(tmpdir(), "signal-service-")); if (!existing) roots.push(root);
@@ -926,7 +928,7 @@ test("T-SOURCE-DERIVED-LINK-WIRING: real host/service handshake reads valid acco
     put(join(f.root, "signal/auth/data/account"), { storage: { deviceId: 2 } });
   });
   const service = f.make(); await service.link({ chiefBotId: "chief" });
-  await vi.waitFor(() => expect(service.status()).toMatchObject({ state: "linked", binding: { ownAci: ACI, ownDeviceId: 2 } }));
+  await linkingEnded(service); expect(service.status()).toMatchObject({ state: "linked", binding: { ownAci: ACI, ownDeviceId: 2 } });
 });
 
 test("T-SOURCE-DERIVED-RAW-WIRING: production parser and host create a turn; closed parser creates none", async () => {
@@ -1100,8 +1102,11 @@ test("SR19 Signal: a receipts ledger that cannot be opened no longer stops Disco
   const f = fixture();
   mkdirSync(dirname(f.ledgerFile), { recursive: true, mode: 0o700 });
   putState(f.ledgerFile, "{\"version\":1,\"bindingKey\":");
+  const wipe = f.options.wipeData!, openAtWipe: boolean[] = []; // SQLite removes the -wal file at the last close; Windows cannot delete the store before that
+  f.options.wipeData = async (...args) => { openAtWipe.push(existsSync(join(dirname(f.ledgerFile), LEDGER_DB + "-wal"))); await wipe(...args); };
   const service = f.make(); await service.start();
   const after = await service.disconnect();
+  expect(openAtWipe).toEqual([false]);
   expect(after).not.toMatchObject({ reason: "revoke-recovery-required" });
   expect(f.calls).toContain("wipe-all");
   const record = JSON.parse(readFileSync(f.record, "utf8"));
@@ -1119,7 +1124,7 @@ test("SR19 Signal: a receipts ledger that cannot be opened no longer stops Disco
   put(join(f.root, "signal/auth/data/accounts.json"), { accounts: [{ path: "account", uuid: ACI, number: "+15550001234" }] });
   put(join(f.root, "signal/auth/data/account"), { storage: { deviceId: 2 } });
   finish.resolve({});
-  await vi.waitFor(() => expect(service.status()).toMatchObject({ state: "linked", binding: { ownAci: ACI, ownDeviceId: 2 } }));
+  await linkingEnded(service); expect(service.status()).toMatchObject({ state: "linked", binding: { ownAci: ACI, ownDeviceId: 2 } });
   expect(JSON.parse(readFileSync(f.record, "utf8"))).toMatchObject({ enabled: true, binding: { ownAci: ACI }, revoking: false });
   await service.stop();
 });

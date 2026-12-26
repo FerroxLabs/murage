@@ -2,7 +2,7 @@
 // Behavioral controls use isolated files and native protocol peers only.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,statSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,statSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -23,7 +23,7 @@ import {releaseEngines,selectFixtureModel} from './release-engines.mjs';
 import {createServer} from 'node:http';
 import {startBrowserExtensionBroker} from '../../server/browser-extension-broker.ts';
 import {attachFixtureExtension,fixtureExtensionEngine} from './browser-fixture.mjs';
-const temp=fn=>{const root=mkdtempSync(join(tmpdir(),'nolim-live-review-'));return Promise.resolve().then(()=>fn(root)).finally(()=>removeTempDirSync(root));};
+const temp=fn=>{const root=mkdtempSync(join(process.platform==='darwin'?realpathSync('/tmp'):tmpdir(),'nolim-live-review-'));return Promise.resolve().then(()=>fn(root)).finally(()=>removeTempDirSync(root));};
 const input={accountId:'fixture-account',to:'fixture@example.test',body:'inert fixture'};
 const service=fileURLToPath(new URL('./launchers/release-tool-service.mjs',import.meta.url));
 function appState(root){

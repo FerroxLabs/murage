@@ -11,6 +11,9 @@ import { createOwnerSettlementRegistry } from "../skill-switch-settlement.ts";
 import { createSkillSwitchExecutor } from "../skill-switch-executor.ts";
 import { SetupAtSettle } from "../setup-at-settle.ts";
 import { OwnerLimitContinuations,LimitApplications } from "../owner-limit-continuation.ts";
+import { SendSequencer } from "../send-idempotency.ts";
+import { ThreadAdmission } from "../send-store.ts";
+import { PendingUnreadSteers } from "../steer-confirmation.ts";
 import { BotOutsideWrites } from "../bot-outside-writes.ts";
 import { turnOutsideRead } from "../email/external-marks.ts";
 import { cardAttention } from "../approval-attention.ts";
@@ -169,6 +172,11 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     // queued sends through the real guarded writer over the extracted drainQueuedSends, and asks the real deletion service
     // (production callbacks, this fixture's data directory and database) whether the thread is being deleted.
     port("directEffectRetries",()=>new Set<string>()),
+    // The once-per-start look at what an earlier run left waiting (index.ts sortLeftovers): not yet taken, as at production's module load, and its real time bound.
+    port("leftoversSorted",()=>false),
+    port("LEFTOVER_SEND_MS",()=>indexSourceData("LEFTOVER_SEND_MS")),
+    // The strict level of an automation's work whose own level is not known (index.ts handoffBy).
+    port("ASKS",()=>indexSourceData("ASKS")),
     port("wakeAfterDirectCleanup",()=>guardedWriter("direct-attempt-cleanup",context.production("drainQueuedSends"))),
     port("conversationDeletions",()=>new ConversationDeletions(callbacks<ConstructorParameters<typeof ConversationDeletions>[0]>(context,"conversationDeletions",{
       dataDir:context.dataDir,database:context.database,bootSettled,
@@ -178,6 +186,17 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
       dir:join(context.dataDir,"attachments"),database:context.database,
     }))),
     port("ownerLimitContinuations",()=>new OwnerLimitContinuations(context.production("ownerLimitSnapshotCurrent"))),
+    // A limit switch its engine turned down: the start-failure path reaches the way back and the next resend. Each at its index.ts initial
+    // value: empty containers, the real sequencer, admission and unread-steer classes, and one symbol of this fixture.
+    port("refusedBackups",()=>new Map()),
+    port("limitCardPhoneCarry",()=>new Map<string,boolean>()),
+    port("failoverPhoneCarry",()=>new Map<string,boolean>()),
+    port("sendSequencer",()=>new SendSequencer()),
+    port("sendsInFlight",()=>new Set<Promise<unknown>>()),
+    port("threadAdmission",()=>new ThreadAdmission()),
+    port("PHONE_IDLE_ENTRY",()=>Symbol("phone idle entry")),
+    port("pendingUnreadSteers",()=>new PendingUnreadSteers()),
+    port("uncertainSteers",()=>new Map()),
     port("routineRequestSourceSchema",()=>indexSourceData("routineRequestSourceSchema")),
     port("routineRequestEnvelopeSchema",()=>indexSourceData("routineRequestEnvelopeSchema")),
     port("webhookRequestEnvelopeSchema",()=>indexSourceData("webhookRequestEnvelopeSchema")),

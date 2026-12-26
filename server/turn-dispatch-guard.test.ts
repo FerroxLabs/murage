@@ -569,7 +569,7 @@ describe("submission attempts (1.0.19 D1-D4)", () => {
 
 it("F7-DB-GATE: invocation failure never evaluates the adapter and seals later writes", () => {
   const boundary = new TurnSubmissionBoundary(); let invoked = false;
-  boundary.setPersistenceGate({ invocation: () => { throw new Error("disk full"); }, write: () => {} });
+  boundary.setPersistenceGate({ invocation: () => { throw new Error("disk full"); }, write: () => {}, process: () => {} });
   expect(() => boundary.invoke(() => { invoked = true; }, false)).toThrow("disk full");
   expect(invoked).toBe(false); expect(boundary.canRetry).toBe(false);
   expect(() => boundary.beforeSubmit(() => {})).toThrow("disk full");
@@ -627,7 +627,7 @@ it.each([
   ["released write", true, (b: TurnSubmissionBoundary) => { b.started(true); b.beforeSubmit(() => {}); }],
   ["withdrawn write", true, (b: TurnSubmissionBoundary) => { b.started(true); b.attemptNotWritten(b.beforeSubmit(() => {})); }],
   ["confirmed write", true, (b: TurnSubmissionBoundary) => { b.started(true); b.noteEngineWrite(); }],
-  ["unfenced invocation", true, (b: TurnSubmissionBoundary) => { b.setPersistenceGate({ invocation: () => {}, write: () => {} }); b.started(false); }],
+  ["unfenced invocation", true, (b: TurnSubmissionBoundary) => { b.setPersistenceGate({ invocation: () => {}, write: () => {}, process: () => {} }); b.started(false); }],
 ] as const)("ledger seal refuses unproven retry: %s", (_name, fenced, prepare) => {
   const boundary = new TurnSubmissionBoundary();
   prepare(boundary);
@@ -644,7 +644,7 @@ it.each([
   ["false fence", false, (b: TurnSubmissionBoundary) => b.started(false)],
   ["released write", true, (b: TurnSubmissionBoundary) => { b.started(true); b.beforeSubmit(() => {}); }],
   ["confirmed write", true, (b: TurnSubmissionBoundary) => { b.started(true); b.noteEngineWrite(); }],
-  ["unfenced invocation", true, (b: TurnSubmissionBoundary) => { b.setPersistenceGate({ invocation: () => {}, write: () => {} }); b.started(false); }],
+  ["unfenced invocation", true, (b: TurnSubmissionBoundary) => { b.setPersistenceGate({ invocation: () => {}, write: () => {}, process: () => {} }); b.started(false); }],
 ] as const)("REVIEW H1: an invoked turn refused before hand-back is not proven not launched: %s", (_name, fenced, prepare) => {
   const boundary = new TurnSubmissionBoundary();
   prepare(boundary);
@@ -653,7 +653,7 @@ it.each([
 });
 it("REVIEW H1: a fenced adapter refused at its first write before hand-back is proven not launched", () => {
   const boundary = new TurnSubmissionBoundary();
-  boundary.setPersistenceGate({ invocation: () => {}, write: () => {} });
+  boundary.setPersistenceGate({ invocation: () => {}, write: () => {}, process: () => {} });
   boundary.started(true);
   expect(() => boundary.beforeSubmit(() => { throw new Error("MEMORY_CONTEXT_REVOKED"); })).toThrow();
   expect(boundary.provenNotLaunched(true)).toBe(true);

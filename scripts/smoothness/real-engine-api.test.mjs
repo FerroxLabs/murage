@@ -23,28 +23,35 @@ it('binds terminal receipts to the exact send and owned fixture thread', async (
 
 // The actual server owns cards, identity, transcript, steer and Stop. Only the
 // provider is fake; no model, external service or user's data is reachable.
-it('drives public execution cards, live steer, Stop and a bot recovery reply', async () => {
+// steer: the engine takes words into its running turn. queue: it cannot, so the server keeps them for a turn of their own (MAIN-RULING r267 (3)).
+it.each(['steer', 'queue'])('drives public execution cards, words sent mid-turn (%s), Stop and a bot recovery reply', async (mode) => {
+  const queue = mode === 'queue';
   const instrumentationSource = `
     const fs = await import('node:fs'); const path = await import('node:path');
     const {BUILT_IN_DRIVERS} = await import(${JSON.stringify(new URL('../../server/drivers/builtIn.ts', import.meta.url).href)});
     const {makeLateTerminalDriver} = await import(${JSON.stringify(new URL('../../server/testing/fake-late-terminal-driver.ts', import.meta.url).href)});
     const base = makeLateTerminalDriver();
     BUILT_IN_DRIVERS.push({...base, async create(input) {
-      const instance = await base.create(input), listeners = new Set(); let count = 0, current, answered = false;
+      const instance = await base.create(input), listeners = new Set(); let count = 0, current, answered = false, rerun = false, finishCommand;
       const emit = event => { for(const fn of listeners) fn({eventId:crypto.randomUUID(),provider:base.driverKind,providerInstanceId:input.instanceId,createdAt:new Date().toISOString(),...event},current.sourceContext); };
       Object.assign(instance.adapter, {
-        capabilities:{queueing:true,sessionModelSwitch:'unsupported'},
+        capabilities:{queueing:${!queue},sessionModelSwitch:'unsupported'},
         onEvent(fn) {listeners.add(fn); return ()=>listeners.delete(fn);},
         async sendTurn(turn) {
           current=turn; const attempt=turn.beforeSubmit?.();turn.attemptWritten?.(attempt); const turnId='probe-turn-'+(++count); current.turnId=turnId;
+          const reply=text=>{emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text,threadId:turn.threadId,turnId});emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});};
+          finishCommand=()=>reply('DONE');
           setTimeout(()=>{
             emit({type:'turn.started',threadId:turn.threadId,turnId});
-            if(count===1) emit({type:'request.opened',requestType:'permission',tool:'Bash',summary:'Run sleep 45',requestId:'probe-permission',threadId:turn.threadId,turnId});
-            else {emit({type:'item.completed',itemType:'assistant_text',origin:'engine',text:'RECOVERED',threadId:turn.threadId,turnId});emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});}
+            if(${queue}&&count!==3&&count!==1) reply(count===2?'QUEUE_ACK':'RECOVERED');
+            else if(count===1||${queue}) emit({type:'request.opened',requestType:'permission',tool:'Bash',summary:'Run sleep 45',requestId:'probe-permission'+(count===3?'-3':''),threadId:turn.threadId,turnId});
+            // the words added to the stopped turn run as their own turn and, like a real engine, ask before the command again
+            else if(String(turn.text??turn.input??JSON.stringify(turn)).includes('STEER_ACK')&&!rerun) {rerun=true;emit({type:'request.opened',requestType:'permission',tool:'Bash',summary:'Run sleep 45',requestId:'probe-permission-2',threadId:turn.threadId,turnId});}
+            else reply('RECOVERED');
           },25);
           return {turnId};
         },
-        async respondToRequest(_thread,id,decision) {answered=id==='probe-permission'&&decision.behavior==='allow';return answered?'allowed-once':'unavailable';},
+        async respondToRequest(_thread,id,decision) {answered=id.startsWith('probe-permission')&&id!=='probe-permission-2'&&decision.behavior==='allow';if(${queue}&&count===1&&answered)setTimeout(finishCommand,1500);return answered?'allowed-once':'unavailable';},
         async steer(_thread,_text,beforeWrite) {beforeWrite?.(); return answered;},
         async resetSession() {},
         async interruptTurn(threadId) {emit({type:'turn.completed',ok:false,stopReason:'cancelled',threadId,turnId:current.turnId});},
@@ -84,7 +91,9 @@ it('drives public execution cards, live steer, Stop and a bot recovery reply', a
       do {if(await check())return {ok:true}; await new Promise(r=>setTimeout(r,50));}while(Date.now()<end);
       return {ok:false};
     };
+    const state=(bot,sendId)=>call('GET',`/api/bots/${bot.id}/turn-state?${new URLSearchParams({threadId:bot.threadId,sendId})}`);
     const result=await probeEngine({
+      mustSteer:!queue, state,
       makeBot:async()=>{
         const created=await call('POST','/api/bots',{name:'Engine probe fixture',modelSelection:{instanceId:'probe',model:'late-1'}});
         expect(created.status).toBe(201);
@@ -94,7 +103,7 @@ it('drives public execution cards, live steer, Stop and a bot recovery reply', a
       setLevel:(bot,level)=>call('PATCH',`/api/bots/${bot.id}`,{autoApprove:level!=='ask'}),
       turn:(bot,text)=>engineTurn({bot,text,wait,
         send:(bot,text,sendId)=>call('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text,sendId}),
-        state:(bot,sendId)=>call('GET',`/api/bots/${bot.id}/turn-state?${new URLSearchParams({threadId:bot.threadId,sendId})}`),
+        state,
       }),
       openCards:async bot=>{
         const view=await call('GET',`/api/threads/${bot.threadId}/open-cards`);
@@ -105,7 +114,7 @@ it('drives public execution cards, live steer, Stop and a bot recovery reply', a
         return openCards(rows, { publicExecution: true });
       },
       respond:(bot,answer)=>call('POST',`/api/bots/${bot.id}/respond`,answer),
-      send:(bot,text)=>call('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text}),
+      send:(bot,text,sendId)=>call('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text,sendId}),
       busy,
       stop:async bot=>{
         const start=Date.now();const stopped=await call('POST',`/api/bots/${bot.id}/interrupt`,{threadId:bot.threadId});
@@ -116,7 +125,10 @@ it('drives public execution cards, live steer, Stop and a bot recovery reply', a
       messages,
       wait,
     });
-    expect(result).toMatchObject({cards:1,steers:1,stopped:1,completed:1});
+    expect(result).toMatchObject(queue?{cards:2,steers:0,queued:1,stopped:1,completed:1}:{cards:1,steers:1,stopped:1,completed:1});
+    // Stop's time is the stopped turn's, and the turn the added words ran as was ended by its own Stop.
+    expect(result.stopMs).toBeLessThan(3000);
+    expect(evidence.filter(row=>row.path.endsWith('/interrupt'))).toHaveLength(queue?1:2);
     const answer=evidence.find(row=>row.path.endsWith('/respond'));
     expect(answer.status).toBe(200);
     expect(evidence.some(row=>row.json.messages?.some(message=>message.role==='bot'&&message.text==='RECOVERED'))).toBe(true);

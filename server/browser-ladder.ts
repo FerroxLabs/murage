@@ -20,7 +20,7 @@ export type Rung = 1 | 2 | 3;
 const TECHNICAL_CODES = new Set([
   "browser_extension_setup_required", "browser_extension_not_ready", "host_offline", "incompatible_capabilities",
   "update_murage", "binding_capacity", "release_pending", "builtin_missing", "builtin_check_failed", "builtin_restart",
-  "browser_sandbox_enable", "browser_release_failed",
+  "browser_sandbox_enable", "browser_release_failed", "switch_paused", "switch_running",
 ]);
 // `connection_lost` is on the design's T3 list but is left out here on purpose: today it is the state of a binding whose step may or may not
 // have happened and that waits for the owner's Resume. Moving past it is the "uncertain action" rule (design section 2 step 4), not built yet.

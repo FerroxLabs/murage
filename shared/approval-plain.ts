@@ -17,7 +17,8 @@
 // it does not recognise is "run a command on your computer" or "use a tool".
 // Copy rules: plain words, no dashes as punctuation, never the name of the
 // connection service behind connected apps.
-import { connectedAppActions } from "./connected-app-calls.ts";
+import { approvalSummaryIsCut } from "./approval-summary.ts";
+import { connectedAppActions, connectedAppRows } from "./connected-app-calls.ts";
 import { plainConnectedAppText } from "./connected-app-tools.ts";
 import { parseReadOnlyCommand } from "./readonly-shell.ts";
 
@@ -36,6 +37,8 @@ const text = (value: unknown): string | undefined => typeof value === "string" &
 /** The label the server puts before the model's own reason (server/approval-text.ts). */
 const REASON_MARK = "\n\nModel's reason: ";
 const CUT_MARK = /\n\[truncated, \d+ bytes more\]$/;
+/** The mark server/approval-text.ts leaves in one value it shortened. */
+const CUT_VALUE = /…\[\d+ bytes more\]/;
 
 const SHELL_TOOLS = new Set(["bash", "shell", "execute", "powershell", "run_terminal_cmd", "run_terminal_command", "exec_command", "run_command", "terminal"]);
 const WRITE_TOOLS = new Set(["write", "write_file", "create_file", "write_text_file"]);
@@ -125,13 +128,203 @@ function fileNames(paths: readonly string[]): string {
   return `${names.length} files`;
 }
 
+/** The whole host of an address. Hosts are compared by this. */
+function fullHost(url: string): string | undefined {
+  try { return new URL(url).host || undefined; } catch { return undefined; }
+}
+/** A host as a card says it. Only for showing: `www.` can be another place. */
+const shownHost = (host: string): string => host.replace(/^www\./, "");
 function hostOf(url: string): string | undefined {
-  try { return new URL(url).host.replace(/^www\./, "") || undefined; } catch { return undefined; }
+  const host = fullHost(url);
+  return host && shownHost(host);
 }
 
 const ID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^[a-z]+-[0-9a-f-]{8,}$/i;
 
-/** A shell line, in words. Only a fully understood read is called a read. */
+const GENERIC_COMMAND = "run a command on your computer";
+
+/** Flags known to leave a program's plain title true. A flag that takes a
+ * value carries what that value must look like. Any flag that is not listed
+ * makes the title generic: a list of dangerous flags always misses one. */
+type KnownFlags = ReadonlyMap<string, RegExp | undefined>;
+/** A value never starts with a dash (a number may: `-mtime -7`), so a flag is never read as a value. */
+const VALUE = /^(?!-\D)/;
+/** The value of a flag that names what the command works on (`--url`): it counts as a target. */
+const TARGET = /^(?!-)/;
+function known(flags: string, valued = "", checked: Record<string, RegExp> = {}): KnownFlags {
+  return new Map<string, RegExp | undefined>([
+    ...flags.split(" ").filter(Boolean).map((flag) => [flag, undefined] as const),
+    ...valued.split(" ").filter(Boolean).map((flag) => [flag, VALUE] as const),
+    ...Object.entries(checked),
+  ]);
+}
+const DIGITS = "-0 -1 -2 -3 -4 -5 -6 -7 -8 -9";
+// PowerShell's names are lower-case here: it reads them in any case, and `ls`,
+// `cat`, `cp` and `mv` are its own names for the same commands. A flag whose
+// value is a file or an address (`-Path`) is listed without one, so that the
+// value still counts as what the command works on.
+const LIST_FLAGS = known(
+  "-a -A -b -B -c -C -d -f -F -g -G -h -H -i -k -l -L -m -n -o -p -q -r -R -s -S -t -T -u -U -v -x -X -1 --all --almost-all --human-readable --color --recursive --reverse --size --directory --classify --group-directories-first --full-time --sort --time --time-style"
+  + " -path -literalpath -recurse -force -file -directory -name -hidden", "-filter -include -exclude -depth -erroraction");
+const FIND_FLAGS = known(
+  "-L -P -H -a -o -and -or -not -print -print0 -ls -prune -empty -depth -mount -xdev -readable -writable -executable",
+  "-name -iname -path -ipath -wholename -regex -iregex -type -maxdepth -mindepth -size -mtime -mmin -ctime -cmin -atime -amin -newer -newermt -printf -user -group -perm");
+const TREE_FLAGS = known("-a -d -f -h -s -p -C -n --dirsfirst --du --gitignore", "-L -I -P --filelimit");
+const READ_FLAGS = known(
+  `${DIGITS} -A -b -e -E -f -F -i -n -N -q -r -R -s -S -t -T -u -v -X --follow --number --quiet -path -literalpath -raw -wait`,
+  "-tail -totalcount -encoding");
+const HEAD_TAIL_FLAGS: KnownFlags = new Map([...READ_FLAGS, ...known("", "-n -c --lines --bytes")]);
+const SEARCH_FLAGS = known(
+  `${DIGITS} -a -b -c -E -F -G -h -H -i -I -l -L -n -N -o -p -P -q -r -R -s -S -u -U -v -w -x --files --hidden --no-ignore --json --color --recursive --ignore-case --smart-case --line-number --no-heading --files-with-matches --count --fixed-strings --word-regexp --only-matching --invert-match --multiline --column --stats --files-without-match`
+  + " -path -literalpath -simplematch -casesensitive -list",
+  "-A -B -C -e -f -g -m -t -T --glob --iglob --type --type-not --include --exclude --exclude-dir --context --after-context --before-context --max-count --max-depth --sort --regexp -pattern -context");
+const COPY_FLAGS = known(
+  "-a -c -d -f -H -i -L -n -p -P -r -R -u -v -X --archive --recursive --verbose --no-clobber --update --preserve --force --interactive -path -literalpath -destination -recurse -force -verbose",
+  "-t --target-directory -filter -include -exclude");
+const RSYNC_FLAGS = known(
+  "-a -A -c -g -h -H -i -l -n -o -p -P -q -r -t -u -v -W -x -X -z --archive --checksum --compress --dry-run --human-readable --itemize-changes --partial --progress --quiet --recursive --stats --update --verbose",
+  "--exclude --include");
+const MOVE_FLAGS = known("-f -i -n -u -v --force --interactive --no-clobber --update --verbose -path -literalpath -destination -force -verbose", "-t --target-directory -newname");
+const FOLDER_FLAGS = known("-p -v --parents --verbose -path -force", "-m --mode");
+const TOUCH_FLAGS = known("-a -c -m --no-create", "-d -r -t --date --reference");
+const OPEN_FLAGS = known("-e -g -n -R -t", "-b", { "-a": /^(?!-)(?!.*(term|shell|script|automator))/i });
+/** Opening one of these runs it. */
+const RUNS_WHEN_OPENED = /\.(command|tool|terminal|scpt|workflow|sh|bat|cmd|com|ps1|vbs|js|wsf|hta|msi|exe|scr|lnk|jar|pkg|desktop)$/i;
+const CURL_FLAGS = known(
+  "-4 -6 -f -i -I -L -N -O -s -S -v -# --compressed --fail --head --include --location --no-buffer --progress-bar --remote-name --show-error --silent --verbose",
+  "-m -o --connect-timeout --max-time --output --retry --retry-delay",
+  // Accept headers only, and a report format that is not read from or written to a file.
+  { "--url": TARGET, "-H": /^accept(-[a-z]+)?:/i, "--header": /^accept(-[a-z]+)?:/i, "-w": /^(?![@-])(?!.*%output)/i, "--write-out": /^(?![@-])(?!.*%output)/i });
+/** The spelled-out ways to send, said as "send data to". Any other spelling is generic. */
+const CURL_SEND_FLAGS: KnownFlags = new Map([...CURL_FLAGS, ...known("-G --get",
+  "-d -F -H -T --data --data-ascii --data-binary --data-raw --data-urlencode --form --header --upload-file",
+  { "-X": /^(get|head|post)$/i, "--request": /^(get|head|post)$/i })]);
+const WGET_FLAGS = known("-4 -6 -c -N -nc -nv -q -S -v --continue --no-clobber --no-verbose --quiet --show-progress --timestamping", "-O -P -t -T --directory-prefix --output-document --timeout --tries");
+const WEB_REQUEST_FLAGS = known("-uri -usebasicparsing", "-outfile -timeoutsec", { "-method": /^(get|head)$/i });
+
+/** The words of one simple command, quotes removed; undefined when the quoting
+ * or a grouping could hide a flag from this reading. */
+function commandWords(line: string): string[] | undefined {
+  // An escaped quote or dash, PowerShell's curly quotes and long dashes.
+  if (/\\["'-]|[\u2010-\u2015\u2018-\u201f]/.test(line)) return undefined;
+  const bare = line.replace(/"[^"]*"|'[^']*'/g, "");
+  // A stray quote, PowerShell's (…) or the shell's {a,b}.
+  if (/["'(){}]/.test(bare)) return undefined;
+  return (line.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []).map((word) => word.replace(/"([^"]*)"|'([^']*)'/g, (_all, double?: string, single?: string) => double ?? single ?? ""));
+}
+
+/** What a command works on (its arguments without the flags), or undefined
+ * when it has a flag that is not in the list. */
+function understoodTargets(args: readonly string[], flags: KnownFlags): string[] | undefined {
+  const targets: string[] = [];
+  let ended = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    // After `--` every word is a target. One that looks like a flag must still be a known one, and never takes the next word.
+    if (ended) {
+      if (word.startsWith("-") && !understoodTargets([word, "x"], flags)) return undefined;
+      targets.push(word);
+      continue;
+    }
+    if (!word.startsWith("-") || word === "-") { if (word) targets.push(word); continue; }
+    if (word === "--") { ended = true; continue; }
+    const equals = word.startsWith("--") ? word.indexOf("=") : -1;
+    const name = equals < 0 ? word : word.slice(0, equals);
+    const flag = flags.has(name) ? name : name.length > 2 ? name.toLowerCase() : name;
+    if (flags.has(flag)) {
+      const shape = flags.get(flag);
+      if (!shape) continue;
+      const value = (equals < 0 ? args[++i] : word.slice(equals + 1)) ?? "-?";
+      if (!shape.test(value)) return undefined;
+      if (shape === TARGET) targets.push(value);
+      continue;
+    }
+    if (word.startsWith("--")) return undefined;
+    // `-la`, `-sSLo page.html`, `-n5`
+    for (let at = 1; at < word.length; at++) {
+      const letter = `-${word[at]}`;
+      if (!flags.has(letter)) return undefined;
+      const value = flags.get(letter);
+      if (!value) continue;
+      if (!value.test(word.slice(at + 1) || (args[++i] ?? "-?"))) return undefined;
+      break;
+    }
+  }
+  return targets;
+}
+
+/** "download from host", "download from the internet"; generic when the
+ * addresses are not all one plain web host. */
+function webAction(verb: string, addresses: readonly string[], unnamed: string): string {
+  const hosts = new Set<string>();
+  for (const address of addresses) {
+    if (/\\/.test(address)) return GENERIC_COMMAND;
+    if (/^[\w.-]+(:\d+)?([/?#].*)?$/.test(address)) {
+      if (addresses.length > 1) return GENERIC_COMMAND;
+      continue;
+    }
+    const host = fullHost(address);
+    if (!host || !/^https?:\/\/[^/?#@]+([/?#]|$)/i.test(address) || !/^[a-z0-9.-]+(:\d+)?$/i.test(host)) return GENERIC_COMMAND;
+    hosts.add(host);
+  }
+  return hosts.size > 1 ? GENERIC_COMMAND : hosts.size ? `${verb} ${shownHost([...hosts][0]!)}` : unnamed;
+}
+
+/** The title of a program whose first word says something mild. It is used
+ * only when every flag is known to leave it true; undefined = not such a program. */
+function mildAction(program: string, args: readonly string[]): string | undefined {
+  const said = (flags: KnownFlags, title: string | ((targets: string[]) => string)): string => {
+    const targets = understoodTargets(args, flags);
+    return !targets ? GENERIC_COMMAND : typeof title === "string" ? title : title(targets);
+  };
+  // Copying or moving to a network share or a device is more than that.
+  const files = (title: string) => (targets: string[]) => targets.some((target) => /^(\\\\|\/\/|\/dev\/)/.test(target)) ? GENERIC_COMMAND : title;
+  switch (program) {
+    case "mkdir": return said(FOLDER_FLAGS, "create a folder");
+    case "touch": return said(TOUCH_FLAGS, "create a file");
+    case "cp": case "copy": case "copy-item": return said(COPY_FLAGS, files("copy files"));
+    // `host:path` sends the files to, or takes them from, another computer.
+    case "rsync": return said(RSYNC_FLAGS, (targets) => targets.some((target) => target.includes(":")) ? GENERIC_COMMAND : files("copy files")(targets));
+    // not `rename`: on Linux its first word can be a program it runs
+    case "mv": case "move": case "move-item": return said(MOVE_FLAGS, files("move or rename files"));
+    case "ls": case "dir": case "get-childitem": return said(LIST_FLAGS, "list files");
+    case "find": return said(FIND_FLAGS, "list files");
+    case "tree": return said(TREE_FLAGS, "list files");
+    case "cat": case "head": case "tail": case "less": case "more": case "type": case "get-content":
+      // `less +!command` runs one.
+      return said(program === "head" || program === "tail" ? HEAD_TAIL_FLAGS : READ_FLAGS, (targets) => targets.some((target) => target.startsWith("+")) ? GENERIC_COMMAND : targets.length ? `read ${fileNames(targets)}` : "read a file");
+    case "grep": case "rg": case "ag": case "select-string": return said(SEARCH_FLAGS, "search through files");
+    case "curl": {
+      const sends = !understoodTargets(args, CURL_FLAGS);
+      // `-XPOST`, `-sd@file`: a sending flag joined to something else stays generic.
+      if (args.some((arg) => /^-[^-]./.test(arg) && !understoodTargets([arg, "x"], CURL_FLAGS))) return GENERIC_COMMAND;
+      return said(sends ? CURL_SEND_FLAGS : CURL_FLAGS, (targets) => webAction(sends ? "send data to" : "download from", targets, sends ? "send data over the internet" : "download from the internet"));
+    }
+    case "wget": return said(WGET_FLAGS, (targets) => webAction("download from", targets, "download from the internet"));
+    case "invoke-webrequest": case "invoke-restmethod": return said(WEB_REQUEST_FLAGS, (targets) => webAction("download from", targets, "download from the internet"));
+    // `start cmd /c …` runs a command: only one thing to open is named.
+    case "open": case "start": case "xdg-open": return said(OPEN_FLAGS, (targets) => targets.length > 1 || targets.some((target) => RUNS_WHEN_OPENED.test(target)) ? GENERIC_COMMAND : "open a file or app");
+    default: return undefined;
+  }
+}
+
+/** The line a shell tool's input runs: its command, or a program with its
+ * arguments as a list (each one kept a single word). */
+function commandLine(input: Json): string | undefined {
+  if (typeof input.args === "string") return text([input.command, input.args].filter((part) => typeof part === "string").join(" "));
+  if (input.args !== undefined && !Array.isArray(input.args)) return undefined;
+  if (!Array.isArray(input.command) && !input.args) return text(input.command);
+  const words: string[] = [];
+  for (const part of [input.command, input.args].flat()) {
+    if (part === undefined) continue;
+    if (typeof part !== "string" || (part.includes("'") && part.includes('"'))) return undefined;
+    words.push(/^[\w@%+=:,./-]+$/.test(part) ? part : part.includes("'") ? `"${part}"` : `'${part}'`);
+  }
+  return text(words.join(" "));
+}
+
+/** A shell line, in words. Only a fully understood read is called a read, and
+ * a mild title is used only when every flag is known to leave it true. */
 export function plainCommand(command: string): string {
   const line = command.trim();
   const read = parseReadOnlyCommand(line);
@@ -139,24 +332,24 @@ export function plainCommand(command: string): string {
     const looks = read.programs.some((program) => /^(python|jq|grep)/.test(program));
     return `${looks ? "look through" : "read"} ${fileNames(read.paths)}`;
   }
-  if (/&&|\|\||;|\n/.test(line)) return "run several commands on your computer";
+  if (/&&|\|\||;|[\r\n]/.test(line)) return "run several commands on your computer";
   // A pipe, a redirect, a substitution or a variable: what it does depends on
   // more than its first word, so it is not named by that word.
-  if (/[|<>&`$]/.test(line)) return "run a command on your computer";
+  if (/[|<>&`$]/.test(line)) return GENERIC_COMMAND;
   const parts = line.split(/\s+/);
   const program = (parts[0] ?? "").replace(/^.*[\\/]/, "").toLowerCase();
   const args = parts.slice(1);
   if (program === "sudo") return "run a command as an administrator on your computer";
-  if (program === "env" || /^[A-Z_][A-Z0-9_]*=/.test(parts[0] ?? "")) return "run a command on your computer";
-  const targets = args.filter((arg) => !arg.startsWith("-")).map((arg) => arg.replace(/^["']|["']$/g, ""));
+  if (program === "env" || /^[A-Z_][A-Z0-9_]*=/.test(parts[0] ?? "")) return GENERIC_COMMAND;
+  const words = commandWords(line);
+  const targets = (words?.slice(1) ?? args).filter((arg) => !arg.startsWith("-")).map((arg) => arg.replace(/^["']|["']$/g, ""));
   if (/^(rm|rmdir|unlink|del|remove-item|trash)$/.test(program)) return targets.length ? `delete ${fileNames(targets)}` : "delete files";
-  if (program === "mkdir") return "create a folder";
-  if (program === "touch") return "create a file";
-  if (/^(cp|copy|copy-item|rsync)$/.test(program)) return "copy files";
-  if (/^(mv|move|move-item|rename)$/.test(program)) return "move or rename files";
-  if (/^(ls|dir|find|tree|get-childitem)$/.test(program)) return "list files";
-  if (/^(cat|head|tail|less|more|type|get-content)$/.test(program)) return targets.length ? `read ${fileNames(targets)}` : "read a file";
-  if (/^(grep|rg|ag|select-string)$/.test(program)) return "search through files";
+  const mild = mildAction(program, words?.slice(1) ?? []);
+  if (mild) {
+    // A program at a path of its own (`./ls`) is not the one its name says.
+    const usual = !/[\\/]/.test(parts[0]!) || /^\/(usr\/(local\/)?|opt\/homebrew\/)?bin\/[^/\\]+$/.test(parts[0]!);
+    return words && usual ? mild : GENERIC_COMMAND;
+  }
   if (program === "git") return "use git";
   if (/^(npm|pnpm|yarn|pip|pip3|brew|apt|apt-get|gem|cargo|uv)$/.test(program)) {
     return args.some((arg) => /^(install|add|i)$/.test(arg)) ? "install software on your computer" : "run a developer tool";
@@ -164,15 +357,9 @@ export function plainCommand(command: string): string {
   if (/^(python|python3|node|ruby|perl|php|deno|bun|sh|bash|zsh|pwsh|powershell)$/.test(program)) {
     return args.some((arg) => /^-[ce]$/.test(arg)) ? "run a small script on your computer" : "run a script on your computer";
   }
-  if (/^(curl|wget|invoke-webrequest|invoke-restmethod)$/.test(program)) {
-    const host = targets.map(hostOf).find(Boolean);
-    const sends = args.some((arg) => /^(-d|--data.*|-F|--form|-X|--request|-T|--upload-file)$/.test(arg));
-    return host ? `${sends ? "send data to" : "download from"} ${host}` : sends ? "send data over the internet" : "download from the internet";
-  }
   if (/^(kill|pkill|killall|taskkill|stop-process)$/.test(program)) return "stop a running program";
   if (/^(chmod|chown|icacls)$/.test(program)) return "change who can open files";
-  if (program === "open" || program === "start" || program === "xdg-open") return "open a file or app";
-  return "run a command on your computer";
+  return GENERIC_COMMAND;
 }
 
 /** The facts about a message an owner decides on, from an app call's arguments. */
@@ -209,9 +396,12 @@ function connectedAppPlain(input: Json, tool: string): PlainApproval | undefined
   }
   const actions = connectedAppActions(input);
   if (!actions.length) return undefined;
-  const rows = Array.isArray(input.tools) ? input.tools.map(object) : [object(input.tool_input) ?? input];
+  // With an entry that was not recognised, the facts of one could be shown for
+  // another, so only the generic wording is left.
+  const rows = connectedAppRows(input).map(object);
+  if (actions.length !== rows.length) return { action: "use your connected apps", lines: [] };
   const first = rows[0];
-  const firstArgs = object(first?.arguments) ?? object(first?.input) ?? object(first?.params) ?? object(input.arguments);
+  const firstArgs = object(first?.arguments) ?? object(first?.input) ?? object(first?.params);
   if (actions.length === 1) {
     const { app, action } = actions[0]!;
     const lines = messageLines(firstArgs);
@@ -260,7 +450,8 @@ function words(name: string): string | undefined {
 export function plainApproval(tool: string | undefined, detail: string | undefined): PlainApproval | undefined {
   if (!tool || typeof detail !== "string" || MURAGE_CARD_TOOLS.has(tool)) return undefined;
   const reasonAt = detail.indexOf(REASON_MARK);
-  const body = (reasonAt < 0 ? detail : detail.slice(0, reasonAt)).replace(CUT_MARK, "");
+  const whole = reasonAt < 0 ? detail : detail.slice(0, reasonAt);
+  const body = whole.replace(CUT_MARK, "");
   const reason = reasonAt < 0 ? undefined : text(detail.slice(reasonAt + REASON_MARK.length));
   const withReason = (plain: PlainApproval): PlainApproval => ({
     action: plainConnectedAppText(plain.action),
@@ -280,10 +471,11 @@ export function plainApproval(tool: string | undefined, detail: string | undefin
 
   // A shell line.
   if (SHELL_TOOLS.has(key)) {
-    const command = input ? text(input.command) ?? (Array.isArray(input.command) ? input.command.join(" ") : undefined) : text(body);
-    if (!command) return withReason({ action: "run a command on your computer", lines: [] });
+    const command = input ? commandLine(input) : text(body);
     const description = input ? text(input.description) : undefined;
-    return withReason({ action: plainCommand(command), lines: description ? [`What it is for: ${shorten(description, 160)}`] : [] });
+    // What was cut off could be anything, so a cut command is not named by its start.
+    const cut = body !== whole || approvalSummaryIsCut(body) || CUT_VALUE.test(command ?? "");
+    return withReason({ action: !command || cut ? GENERIC_COMMAND : plainCommand(command), lines: description ? [`What it is for: ${shorten(description, 160)}`] : [] });
   }
 
   if (input) {

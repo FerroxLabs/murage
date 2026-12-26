@@ -113,7 +113,7 @@ async function launchDesktop() {
 /** main.mjs's boot from taking the data owner up to the backup host, sliced from its source and run. */
 function mainBoot(companion) {
   const source = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  const from = 'else if (currentMenu) { currentMenu.append(new MenuItem({ label: "Help", submenu: [prepareStepBack25Item, prepareStepBackItem, prepareItem, prepareOlderItem] })); Menu.setApplicationMenu(currentMenu); }\n  }\n';
+  const from = 'else if (currentMenu) { currentMenu.append(new MenuItem({ label: "Help", submenu: stepBackItems })); Menu.setApplicationMenu(currentMenu); }\n  }\n';
   const to = "  await initializeBackupScheduleHost();";
   const start = source.indexOf(from);
   const end = source.indexOf(to, start);

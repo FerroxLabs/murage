@@ -41,8 +41,9 @@ export function createGracefulShutdown({
     let expired = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<void>((resolve) => {
+      // Never unref'd: once the server and messages.db are closed, the cleanup may wait only for a worker thread that does not keep the process
+      // alive, and Node would then leave before the last steps (the lease kept, the record of turns not sealed). Cleared when the cleanup settles.
       timer = setTimeout(() => { expired = true; resolve(); }, timeoutMs);
-      timer.unref?.();
     });
     const settled = Promise.allSettled(cleanup.map((job) => Promise.resolve().then(job)))
       .then((results) => {

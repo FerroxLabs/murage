@@ -83,7 +83,8 @@ describe("learning launches in the bot folder on the production path (no fixture
     const spy = vi.spyOn(engineCheckHost, "systemRoot").mockReturnValue(systemRoot);
     try {
       expect(await checkEngineReply(instance as never, 5000)).toEqual({ result: "ready" });
-      expect(sent[0].cwd).toMatch(/murage-engine-check-[^/\\]+[/\\]run$/);
+      // Windows keeps the check folder under ProgramData (here systemRoot), one per user SID; Mac and Linux one per uid beside /tmp.
+      expect(sent[0].cwd).toMatch(process.platform === "win32" ? /\\Murage\\engine-check\\S-1-[\d-]+\\run$/ : /murage-engine-check-[^/\\]+[/\\]run$/);
       expect(sent[0].cwd).not.toBe(folder);
     } finally { spy.mockRestore(); removeTempDirSync(systemRoot); }
   });

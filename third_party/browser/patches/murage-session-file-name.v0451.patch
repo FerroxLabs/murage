@@ -1,0 +1,261 @@
+diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
+index a4eb778..5942cd2 100644
+--- a/cli/src/native/actions.rs
++++ b/cli/src/native/actions.rs
+@@ -30533,7 +30533,7 @@ pub(crate) mod tests {
+ 
+     #[cfg(not(windows))]
+     #[tokio::test]
+-    async fn test_auto_restore_skips_ambiguous_file_without_blocking_autosave() {
++    async fn test_auto_restore_keeps_the_v0450_file_and_does_not_block_autosave() {
+         let guard = EnvGuard::new(&[
+             "HOME",
+             "AGENT_BROWSER_NAMESPACE",
+@@ -30554,12 +30554,9 @@ pub(crate) mod tests {
+         state.session_name = Some("auth".to_string());
+         state.restore_save = "auto".to_string();
+         try_auto_restore_state(&mut state).await;
+-        assert_eq!(state.restore_status, "skipped_ambiguous");
+-        assert!(state
+-            .restore_status_detail
+-            .as_deref()
+-            .unwrap()
+-            .contains(ambiguous.to_str().unwrap()));
++        // Murage patch: the file is this name's own, as in v0.45.0, never skipped as ambiguous.
++        assert_ne!(state.restore_status, "skipped_ambiguous");
++        assert_eq!(state.restore_status_detail, None);
+         assert!(!state.restore_load_failed);
+         assert_eq!(auto_save_restore_state(&mut state).await.unwrap(), None);
+         assert_eq!(state.restore_save_status, "no_browser");
+diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
+index 64395e5..8489f48 100644
+--- a/cli/src/native/state.rs
++++ b/cli/src/native/state.rs
+@@ -1109,6 +1109,9 @@ fn decrypt_data(data: &[u8], key_str: &str) -> Result<Vec<u8>, String> {
+     Ok(plaintext)
+ }
+ 
++/// Murage patch: the file name of v0.45.0, `<name>-<id>`, not upstream's `v2@.<name>.<id>`, so a session
++/// saved by either version is the same file and nothing has to be moved. Murage's names have a fixed
++/// length and never hold another one's name plus a hyphen, so no two of them share a file.
+ pub(crate) fn state_base_name(session_name: &str, session_id: &str) -> Result<String, String> {
+     if !is_valid_session_name(session_name) {
+         return Err(session_name_error(session_name));
+@@ -1116,7 +1119,7 @@ pub(crate) fn state_base_name(session_name: &str, session_id: &str) -> Result<St
+     if !is_valid_session_name(session_id) {
+         return Err(format!("Invalid state session ID: {}", session_id));
+     }
+-    Ok(format!("v2@.{}.{}", session_name, session_id))
++    Ok(format!("{}-{}", session_name, session_id))
+ }
+ 
+ fn state_file_owner(fname: &str, name: &str) -> Option<bool> {
+@@ -1203,6 +1206,9 @@ fn find_state_file_by_ownership(session_name: &str, definite: bool) -> Option<St
+ 
+     let dir = get_sessions_dir();
+     let entries = fs::read_dir(&dir).ok()?;
++    // Murage patch: restore takes every `<name>-*` file, as v0.45.0 does; the ownership test stays for
++    // `state clear`, which keeps a file another name could own.
++    let prefix = format!("{}-", session_name);
+     let mut best_path: Option<(PathBuf, std::time::SystemTime)> = None;
+ 
+     for entry in entries.flatten() {
+@@ -1211,7 +1217,12 @@ fn find_state_file_by_ownership(session_name: &str, definite: bool) -> Option<St
+         if !(fname.ends_with(".json") || fname.ends_with(".json.enc")) {
+             continue;
+         }
+-        if state_file_owner(&fname, session_name) != Some(definite) {
++        let wanted = if definite {
++            fname.starts_with(&prefix)
++        } else {
++            state_file_owner(&fname, session_name) == Some(false)
++        };
++        if !wanted {
+             continue;
+         }
+         let Ok(metadata) = fs::metadata(&path) else {
+@@ -1225,7 +1236,7 @@ fn find_state_file_by_ownership(session_name: &str, definite: bool) -> Option<St
+     best_path.map(|(p, _)| p.to_string_lossy().to_string())
+ }
+ 
+-/// Find the newest unambiguously owned active state file for `session_name`.
++/// Find the newest active state file saved as `<session_name>-*`.
+ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+     find_state_file_by_ownership(session_name, true)
+ }
+@@ -1452,10 +1463,10 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn test_state_base_name_uses_validated_v2_components() {
++    fn test_state_base_name_is_the_v0450_name() {
+         assert_eq!(
+             state_base_name("auth-admin", "browser-one").unwrap(),
+-            "v2@.auth-admin.browser-one"
++            "auth-admin-browser-one"
+         );
+         for id in ["", "browser.one", "../browser"] {
+             assert!(state_base_name("auth", id).is_err());
+@@ -1488,6 +1499,49 @@ mod tests {
+         }
+     }
+ 
++    // Murage patch: a session saved by v0.45.0 is found, is saved again under the same name, and no other
++    // Murage session (a bot, a profile, a bot on the owner's Chrome) finds it.
++    #[cfg(not(windows))]
++    #[test]
++    fn test_murage_sessions_keep_the_v0450_file() {
++        let guard = crate::test_utils::EnvGuard::new(&[
++            "HOME",
++            "AGENT_BROWSER_NAMESPACE",
++            "AGENT_BROWSER_ENCRYPTION_KEY",
++        ]);
++        let dir = tempfile::tempdir().unwrap();
++        guard.set("HOME", dir.path().to_str().unwrap());
++        guard.remove("AGENT_BROWSER_NAMESPACE");
++        guard.set("AGENT_BROWSER_ENCRYPTION_KEY", "fixture-key");
++        let sessions = get_sessions_dir();
++        fs::create_dir_all(&sessions).unwrap();
++        let hex = "0123456789abcdef0123456789abcdef";
++        let one = format!("murage-{hex}");
++        let two = format!("murage-{}", hex.replace('0', "1"));
++        let chrome = format!("murage-uc-{hex}");
++
++        let old = sessions.join(format!("{one}-{one}.json.enc"));
++        write_state_fixture(&old);
++        assert_eq!(PathBuf::from(find_auto_state_file(&one).unwrap()), old);
++        assert!(find_auto_state_file(&two).is_none());
++        assert!(find_auto_state_file(&chrome).is_none());
++
++        let (candidate, target) = auto_state_paths(&one, &one).unwrap();
++        assert_eq!(target, old);
++        let candidate = PathBuf::from(format!("{}.enc", candidate.display()));
++        write_state_fixture(&candidate);
++        promote_auto_state_candidate(candidate.to_str().unwrap(), &target).unwrap();
++        let mut left: Vec<_> = fs::read_dir(&sessions)
++            .unwrap()
++            .map(|e| e.unwrap().file_name().into_string().unwrap())
++            .collect();
++        left.sort();
++        assert_eq!(
++            left,
++            [".tmp".to_string(), format!("{one}-{one}.json.enc")]
++        );
++    }
++
+     #[cfg(not(windows))]
+     #[test]
+     fn test_named_clear_keeps_ambiguous_legacy_files_and_reports_them() {
+@@ -1506,10 +1560,6 @@ mod tests {
+ 
+         assert_eq!(
+             PathBuf::from(find_auto_state_file("my-app").unwrap()),
+-            owned
+-        );
+-        assert_eq!(
+-            PathBuf::from(find_ambiguous_auto_state_file("my-app").unwrap()),
+             ambiguous
+         );
+ 
+@@ -1542,8 +1592,8 @@ mod tests {
+         let now = std::time::SystemTime::now();
+         for (i, file) in [
+             "auth-old.json",
+-            "v2@.auth.browser-current.json",
+-            "v2@.auth.browser-current-encrypted.json.enc",
++            "auth-current.json",
++            "auth-encrypted.json.enc",
+         ]
+         .iter()
+         .enumerate()
+@@ -1562,18 +1612,18 @@ mod tests {
+         }
+ 
+         for file in [
+-            "v2@.auth.backup.json.previous",
+-            "v2@.auth.backup.json.enc.previous",
+-            "v2@.auth-admin.browser.json",
++            "auth-backup.json.previous",
++            "auth-backup.json.enc.previous",
++            "authadmin-browser.json",
+         ] {
+             write_state_fixture(&sessions.join(file));
+         }
+         assert!(find_auto_state_file("auth")
+             .unwrap()
+-            .ends_with("v2@.auth.browser-current-encrypted.json.enc"));
+-        assert!(find_auto_state_file("auth-admin")
++            .ends_with("auth-encrypted.json.enc"));
++        assert!(find_auto_state_file("authadmin")
+             .unwrap()
+-            .ends_with("v2@.auth-admin.browser.json"));
++            .ends_with("authadmin-browser.json"));
+         assert!(find_auto_state_file("auth-ad").is_none());
+         assert!(dispatch_state_command(&json!({"action":"state_clear"}))
+             .unwrap()
+@@ -1582,13 +1632,13 @@ mod tests {
+             .unwrap()
+             .unwrap();
+         assert_eq!(cleared["deleted"], 5);
+-        assert!(sessions.join("v2@.auth-admin.browser.json").exists());
++        assert!(sessions.join("authadmin-browser.json").exists());
+         assert!(find_auto_state_file("auth").is_none());
+     }
+ 
+     #[cfg(not(windows))]
+     #[test]
+-    fn test_ambiguous_files_are_skipped_by_restore_and_by_named_clear() {
++    fn test_ambiguous_files_are_restored_and_kept_by_named_clear() {
+         let guard = crate::test_utils::EnvGuard::new(&[
+             "HOME",
+             "AGENT_BROWSER_NAMESPACE",
+@@ -1610,31 +1660,17 @@ mod tests {
+             }
+ 
+             for key in ["auth", "auth-worker"] {
+-                assert!(find_auto_state_file(key).is_none());
++                let found = find_auto_state_file(key).map(PathBuf::from);
+                 if suffix.ends_with(".previous") {
+-                    assert!(find_ambiguous_auto_state_file(key).is_none());
++                    assert_eq!(found, None);
+                 } else {
+-                    assert_eq!(
+-                        PathBuf::from(find_ambiguous_auto_state_file(key).unwrap()),
+-                        ambiguous
+-                    );
++                    assert_eq!(found, Some(ambiguous.clone()));
+                 }
+             }
+ 
+-            let definite = sessions.join("v2@.auth.browser.json");
+-            let definite_prefix = sessions.join("v2@.auth-worker.browser.json");
+-            for path in [&definite, &definite_prefix] {
+-                write_state_fixture(path);
+-                assert!(validate_state_file(path.to_str().unwrap()).is_ok());
++            for path in ["v2@.auth.browser.json", "v2@.auth-worker.browser.json"] {
++                write_state_fixture(&sessions.join(path));
+             }
+-            assert_eq!(
+-                PathBuf::from(find_auto_state_file("auth").unwrap()),
+-                definite
+-            );
+-            assert_eq!(
+-                PathBuf::from(find_auto_state_file("auth-worker").unwrap()),
+-                definite_prefix
+-            );
+ 
+             for key in ["auth", "auth-worker"] {
+                 let cleared = state_clear(None, Some(key), false).unwrap();
+diff --git a/cli/src/output.rs b/cli/src/output.rs
+index dcdcdd7..1938ba5 100644
+--- a/cli/src/output.rs
++++ b/cli/src/output.rs
+@@ -4953,7 +4953,7 @@ Examples:
+   agent-browser state save ./auth-state.json
+   agent-browser state load ./auth-state.json
+   agent-browser state list
+-  agent-browser state show ~/.agent-browser/sessions/v2@.myapp.default.json
++  agent-browser state show ~/.agent-browser/sessions/myapp-default.json
+   agent-browser state rename old-name new-name
+   agent-browser state clear myapp
+   agent-browser state clear --all

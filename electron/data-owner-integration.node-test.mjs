@@ -1,5 +1,5 @@
 import {createReturnAuthority,revokeReturn,joinExplicitQuit} from "./backup-offline-return.mjs";
-import { quitAnnouncement } from "./quit-notice.mjs";
+import { quitAnnouncement } from "./quit-notice.mjs"; import { helpStepBacks } from "./previous-release.mjs";
 import { showStillClosing } from "./quit-still-closing.mjs";
 import {backupStartupDispatch} from "./backup-startup.mjs";
 // Node runner: included by package.json test:electron, not Vitest discovery.
@@ -71,7 +71,7 @@ function bootstrapWiring({ menu = [], selectionActive = false } = {}) {
   // about their ordering override the host initializer.
   const inert = () => { throw new Error("backup branch must stay inert in an ordinary launch"); };
   return {
-    backupStartupDispatch, createServerConnections, openServerPrompt, dialog: { showErrorBox() {} }, BrowserWindow: null, session: null, Menu, mainWindow: null, desktopSelectionActive: selectionActive,
+    backupStartupDispatch, createServerConnections, helpStepBacks, openServerPrompt, dialog: { showErrorBox() {} }, BrowserWindow: null, session: null, Menu, mainWindow: null, desktopSelectionActive: selectionActive,
     createStartupSplash: () => ({ close() {} }), desktopMark: () => {}, readStartupPicture: () => null, splashMode: () => "tip", startupIpc: { requestWhatsNew() {} }, noteVersionStarted: () => {},  nativeTheme: { shouldUseDarkColors: false }, closedBackupRequested: false, initializeBackupScheduleHost: async () => {}, backupScheduleHost: null,
     // The Sentinel host (sentinel-host.mjs) starts right after ownership; tests that care about its order override it.
     initializeNotifySurfaces:()=>{},initializeAttentionActions:()=>{},initializeSentinelHost: async () => {}, sentinelHost: null,
@@ -89,7 +89,7 @@ function bootstrapWiring({ menu = [], selectionActive = false } = {}) {
 }
 function runBootstrap(scope, prelude = "", wiring = {}) {
   const full = { ...bootstrapWiring(wiring), ...scope };
-  full.process = { argv: [], ...full.process };
+  full.process = { argv: [], ...full.process }; full.app = { getVersion: () => "1.0.26", ...full.app }; // the menu block asks for the earlier releases
   return new AsyncFunction(...Object.keys(full), `${shutdownCauseWiring()}${prelude}${bootstrapBody()}`)(...Object.values(full));
 }
 const between = (start, end) => {

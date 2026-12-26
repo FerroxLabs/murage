@@ -211,12 +211,15 @@ export const IMAGE_PROBE_PROMPT = "A plain grey square.";
 const FLUX_CATALOGUE_TTL_MS = 6 * 60 * 60_000;
 const FLUX_CATALOGUE_RETRY_MS = 30 * 60_000;
 const REFERENCE_MIMES: readonly string[] = ["image/png", "image/jpeg", "image/webp"];
-/** Gemini API image models (Nano Banana), checked 2026-09-28 against
+/** Gemini API image models (Nano Banana), checked 2026-12-26 against
  * https://ai.google.dev/gemini-api/docs/image-generation and
- * https://ai.google.dev/gemini-api/docs/models. All three take text plus
- * reference images in one request, so all three edit. Imagen 4 is shut down
+ * https://ai.google.dev/gemini-api/docs/models. All of them take text plus
+ * reference images in one request, so all of them edit. Imagen 4 is shut down
  * on the Gemini API and is not offered. */
+const GOOGLE_DEFAULT_MODEL = "gemini-3.1-flash-image";
 const GOOGLE_MODELS = [
+  { id: "gemini-nano-banana-3", label: "Gemini Nano Banana 3" },
+  { id: "gemini-nano-banana-2.1", label: "Gemini Nano Banana 2.1" },
   { id: "gemini-3.1-flash-image", label: "Gemini 3.1 Flash Image" },
   { id: "gemini-3.1-flash-lite-image", label: "Gemini 3.1 Flash Lite Image" },
   { id: "gemini-3-pro-image", label: "Gemini 3 Pro Image" },
@@ -415,12 +418,13 @@ export function parseOpenRouterImageCatalog(payload: unknown): ImageModelOption[
   }
   return models;
 }
-function staticCatalog(connection: ImageConnection): ImageCatalog {
+/** The models a connection offers without asking its provider; the release check (scripts/model-freshness.mjs) reads them here. */
+export function staticCatalog(connection: Pick<ImageConnection, "id" | "provider">): ImageCatalog {
   const base = { connectionId: connection.id, provider: connection.provider };
   if (connection.provider === "openai") return { ...base, defaultModel: "gpt-image-2", models: OPENAI_IMAGE_MODELS.map(id => modelOption(id, id, builtInImageCapabilities("openai", id)!)) };
   if (connection.provider === "flux") return { ...base, defaultModel: "flux-image", capabilitySource: "built-in",
     models: fluxBuiltInModels().map(model => modelOption(model.id, model.label, model.capabilities, model.aliasOf ? { aliasOf: model.aliasOf } : {})) };
-  if (connection.provider === "google") return { ...base, defaultModel: GOOGLE_MODELS[0]!.id, models: GOOGLE_MODELS.map(model => modelOption(model.id, model.label, builtInImageCapabilities("google", model.id)!)) };
+  if (connection.provider === "google") return { ...base, defaultModel: GOOGLE_DEFAULT_MODEL, models: GOOGLE_MODELS.map(model => modelOption(model.id, model.label, builtInImageCapabilities("google", model.id)!)) };
   if (connection.provider === "xai") return { ...base, defaultModel: null, models: [modelOption("grok-imagine-image-2.0", "Grok Imagine Image 2.0", builtInImageCapabilities("xai", "grok-imagine-image-2.0")!, { editQualities: [] })] };
   return { ...base, defaultModel: "openai/gpt-image-2", models: [] };
 }

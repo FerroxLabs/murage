@@ -24,7 +24,7 @@ function runFixture({ marker, load, failing = false, skip = false }) {
     describe('inherited tag', { tags: ['perf-budget'] }, () => {
       it('wall-clock bound', ctx => { ${skip ? "ctx.skip('fixture skipped bound');" : ""} expect(${failing ? 51 : 49}).toBeLessThan(50); });
     });`);
-  writeFileSync(config, `export default { test: { include: [${JSON.stringify(spec)}], setupFiles: [${JSON.stringify(mock)}, ${JSON.stringify(join(root, 'server/testing/perf-budget-setup.ts'))}], sequence: { setupFiles: 'list' }, tags: [{ name: 'perf-budget' }], reporters: ['default', 'json'], outputFile: { json: ${JSON.stringify(report)} } } };`);
+  writeFileSync(config, `export default { test: { include: [${JSON.stringify(spec.replaceAll("\\", "/"))}], setupFiles: [${JSON.stringify(mock)}, ${JSON.stringify(join(root, 'server/testing/perf-budget-setup.ts'))}], sequence: { setupFiles: 'list' }, tags: [{ name: 'perf-budget' }], reporters: ['default', 'json'], outputFile: { json: ${JSON.stringify(report)} } } };`);
   const env = { ...process.env };
   if (marker === undefined) delete env.MURAGE_PERF_QUIET_HOST;
   else env.MURAGE_PERF_QUIET_HOST = marker;

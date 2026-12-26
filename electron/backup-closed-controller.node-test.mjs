@@ -16,7 +16,7 @@ import {closedVolumeProblem} from "./backup-closed-volume.mjs";
 import {pathToFileURL} from "node:url";
 import {createRequire,syncBuiltinESMExports} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
-import {createBackupScheduleHost} from "./backup-schedule-host.mjs";
+import {createBackupScheduleHost} from "./backup-schedule-host.mjs"; import {helpStepBacks} from "./previous-release.mjs";
 import {launchClosedCapture,runBackupScheduleTrigger} from "../scripts/backup-schedule-trigger.ts";
 // Closed backup is POSIX-only: win32 descriptors are refused (backup-closed-profile.mjs,
 // backup-closed-jobs.mjs). These cases need real POSIX owner uids and mode bits,
@@ -286,7 +286,7 @@ async function desktop({root,installation,userData,executable,resources,provider
   let closed={closedBackupRequested:false,closedBackupInvocation:null,closedBackupDescriptor:null};
   if(invoke)try{const invocation=parseClosedBackupArguments(invoke.args),descriptor=readClosedBackupDescriptor(invocation.descriptorPath);assertClosedProfileBinding(descriptor);closedProfileEnvironment(invocation,descriptor,invoke.env);
     closed={closedBackupRequested:true,closedBackupInvocation:invocation,closedBackupDescriptor:descriptor};}catch{return{status:"unavailable"};}
-  const context=vm.createContext({...closed,app:{isPackaged:true,whenReady:()=>Promise.resolve(),getPath:name=>({userData,home:root,exe:executable})[name]},desktopDataOwner:null,closedTrace:()=>{},
+  const context=vm.createContext({...closed,helpStepBacks,app:{isPackaged:true,getVersion:()=>"1.0.26",whenReady:()=>Promise.resolve(),getPath:name=>({userData,home:root,exe:executable})[name]},desktopDataOwner:null,closedTrace:()=>{},
     acquireDesktopDataOwner:()=>{context.desktopDataOwner={ownerPid:1,delegated:false,utilityServerLeaseEnvironment(){}};},initializeSentinelHost:async()=>{},browserNetworkConfiguration:null,takeLaunchCloudLink:async()=>false,
     cloudLive:{start(){}},desktopMark:()=>{},desktopUpdateLaunchPause:()=>({resume(){}}),BACKUP_MODE_ARGUMENT:"--murage-backup-mode",createServerConnections:()=>({}),BrowserWindow:null,session:null,
     Menu:{buildFromTemplate:()=>({items:[{}]}),getApplicationMenu:()=>null,setApplicationMenu(){}},initializeNotifySurfaces:()=>{throw Error(STARTUP_STOP);},backupStartupDispatch,finishClosedBackup:value=>finished(value),

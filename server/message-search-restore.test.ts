@@ -6,15 +6,20 @@
 // live, indexed installation is accepted and carries the index; the restored
 // copy answers search identically; an archive from before the index restores
 // and gets one; and a tampered index definition is still refused.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { ZipFile } from "yazl";
 
 import { DATA_DIR } from "./config.ts";
 import { database } from "./database.ts";
 import { inspectInstallationDatabase, snapshotInstallationDatabase } from "./installation-database-snapshot.ts";
+import { prepareInstallationRestore } from "./installation-restore-preparation.ts";
 import { closeMessageDb, deleteThread, insertMessage, searchMessages, updateMessage } from "./message-db.ts";
 import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { waitSearchFixture } from "./testing/message-search-fixture.ts";
@@ -52,6 +57,19 @@ function restoreInto(snapshot: string) {
   removeTempDirSync(DATA_DIR);
   mkdirSync(DATA_DIR, { recursive: true });
   copyFileSync(snapshot, join(DATA_DIR, "messages.db"));
+}
+/** A plain backup file that holds exactly this conversation database. */
+async function archiveOf(file: string, root: string): Promise<string> {
+  const bytes = readFileSync(file), sha256 = createHash("sha256").update(bytes).digest("hex"), archive = join(root, `${randomUUID()}.zip`);
+  const db = new DatabaseSync(file, { readOnly: true });
+  const count = (table: string) => Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
+  let counts; try { counts = { messages: count("messages"), threads: count("thread_state") }; } finally { db.close(); }
+  const zip = new ZipFile(), written = pipeline(zip.outputStream as Readable, createWriteStream(archive));
+  zip.addBuffer(Buffer.from(JSON.stringify({ format: "murage.installation", version: 1, snapshotId: randomUUID(), createdAt: new Date().toISOString(), restorePolicy: "paused-review-required",
+    files: [{ path: "messages.db", bytes: bytes.length, sha256 }], omitted: [], missing: [], database: { status: "copied", ...counts, bytes: bytes.length, sha256 } })), "manifest.json", { compress: false });
+  zip.addBuffer(bytes, "state/messages.db", { compress: false, mode: 0o100600 });
+  zip.end(); await written;
+  return archive;
 }
 
 beforeEach(() => { closeMessageDb(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
@@ -132,8 +150,6 @@ it.each([
   ["a different tokenizer", "DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(t, tokenize='porter', content='', contentless_delete=1, detail=none)"],
   ["an extra column", "DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(t, u, tokenize='trigram', content='', contentless_delete=1, detail=none)"],
   ["stored content", "DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(t, tokenize='trigram')"],
-  ["an extra shadow-looking table", "CREATE TABLE messages_fts_extra(x)"],
-  ["a trigger on the index", "CREATE TRIGGER hostile AFTER INSERT ON messages BEGIN DELETE FROM thread_state; END"],
 ])("still refuses an archive whose search index has %s", async (_name, sql) => {
   populate();
   await waitSearchFixture();
@@ -142,4 +158,28 @@ it.each([
   const target = join(stage(), "snapshot.db");
   await expect(snapshotInstallationDatabase(DATA_DIR, target)).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
   expect(existsSync(target)).toBe(false);
+});
+
+// GitHub #50: beside a sound index these are objects Murage did not make: they leave the private copy, named, and the search still answers.
+it.each([
+  ["an extra shadow-looking table", "CREATE TABLE messages_fts_extra(x)", "table messages_fts_extra"],
+  ["a trigger on the index", "CREATE TRIGGER hostile AFTER INSERT ON messages BEGIN DELETE FROM thread_state; END", "trigger hostile"],
+])("leaves %s out of the backup's copy", async (_name, sql, left) => {
+  populate();
+  await waitSearchFixture();
+  const before = answers();
+  expect(before.flat().length).toBeGreaterThan(0);
+  await legacyIndex();
+  database().exec(sql); closeMessageDb(); await stopWalMaintenance();
+  // an archive that holds the original shape is still refused by the restore, with the object's name
+  const root = stage(), [type, name] = left.split(" ");
+  await expect(prepareInstallationRestore(await archiveOf(join(DATA_DIR, "messages.db"), root), root)).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED", object: { type, name } });
+  const target = join(root, "snapshot.db");
+  expect(await snapshotInstallationDatabase(DATA_DIR, target)).toMatchObject({ status: "copied", foreign: [left] });
+  // the copy goes through the real restore, and the search answers as before
+  const prepared = await prepareInstallationRestore(await archiveOf(target, root), root);
+  restoreInto(join(prepared.stateDirectory, "messages.db"));
+  await waitSearchFixture();
+  expect(answers()).toEqual(before);
+  expect(database().prepare("SELECT name FROM sqlite_schema WHERE name=?").all(name)).toEqual([]);
 });
