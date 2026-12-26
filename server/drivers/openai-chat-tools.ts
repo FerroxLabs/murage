@@ -37,6 +37,19 @@ export const SCREENSHOT_NOT_SHOWN = "Screenshot not shown: this engine reads tex
 export const TOOL_CALLS_TO_HELPER = "provider returned tool calls to a text-only helper";
 export const NUDGE_ANNOUNCED_ACTION = "You said what you would do next but called no tool. Use your tools for only the remaining work, or reply with verified results if nothing is left to do. Never repeat an operation that succeeded, was denied, or may already have taken effect; inspect its state instead. Do not retry a destructive operation.";
 
+/** How many answers in a row may be cut off before the turn ends: the bot gets two more tries in smaller parts. */
+export const MAX_CUT_ANSWERS = 3;
+/** How to go on after a cut. A file that exists is never begun anew with a first part: a second cut would leave only that part of it. */
+export const SMALLER_PARTS = "Send the content in smaller parts. For a new file: write a short first part, then add the rest in further calls. If the file already exists: change it with several small edits that each keep the rest of its text, and never replace the whole file with a first part.";
+/** Told to the bot after an answer that ended at the output limit with a tool call in it. */
+export const ANSWER_CUT = "Your last answer was cut off at the output limit before it was complete, so none of its tool calls ran and they changed nothing. This is not a syntax mistake, and the same answer would be cut off again. " + SMALLER_PARTS;
+/** A tool result: the answer claimed a normal end, but this call's arguments stop in the middle. */
+export const ARGUMENTS_CUT = "The tool arguments stop in the middle, most likely because the answer was cut off, so nothing ran. The same call would be cut off again. " + SMALLER_PARTS + " Escape every quote inside the text.";
+/** The owner's line for such a step (the same words as toolChip.notRun). */
+export const STEP_NOT_RUN = "A step was cut off and not carried out. It changed nothing.";
+/** Some routers wrap arguments they could not read as valid JSON under this made-up name. */
+export const UNREADABLE_ARGUMENTS = "_raw_unparsed_arguments";
+
 // ── redaction (s8) ────────────────────────────────────────────────────────
 
 /** Known secrets, longest first so a secret that contains another is removed whole. Empty and very short values are skipped:
@@ -369,6 +382,41 @@ export function parseTextToolCalls(text: string, mounted: ReadonlyMap<string, un
   });
   if (!ok || !calls.length || calls.length > MAX_TEXT_CALLS_PER_REPLY) return null;
   return { calls, text: rest.trim() };
+}
+
+/** The mounted tool a cut-off text answer had begun to call (its markup may be unclosed), and the words before it. */
+export function cutTextToolCall(text: string, mounted: ReadonlyMap<string, unknown>): { name: string; text: string } | null {
+  const at = text.indexOf("<tool_call>");
+  if (at < 0) return null;
+  // read as JSON reads it: any letter of the name may be written as an escape
+  const call = text.slice(at).replace(/\\u([0-9a-f]{4})/gi, (_whole, code: string) => String.fromCharCode(parseInt(code, 16)));
+  const name = [...mounted.keys()].find((tool) => call.includes(`"${tool}"`));
+  return name === undefined ? null : { name, text: text.slice(0, at).trim() };
+}
+
+/** A field declared as text, and nothing else: null is no value of it. */
+const textOnly = (schema: unknown): boolean => {
+  const shape = object(schema), type = shape?.type;
+  if (shape?.nullable === true || shape?.default === null) return false; // the tool says itself that null is allowed
+  return type === "string" || Array.isArray(type) && type.length > 0 && type.every((kind) => kind === "string");
+};
+
+/** The fields of a call that hold no value although the tool's own schema asks for one: a required field that is absent, and null where
+ *  text is declared, also inside lists and objects. A file tool that trusts its input would write an empty file for either. */
+export function missingFields(schema: unknown, value: unknown, path = ""): string[] {
+  if (value === null) return textOnly(schema) ? [path] : [];
+  const shape = object(schema);
+  if (!shape) return [];
+  if (Array.isArray(value)) return value.flatMap((entry, index) => missingFields(shape.items, entry, `${path}[${index}]`));
+  const record = object(value);
+  if (!record) return [];
+  const properties = object(shape.properties) ?? {};
+  const at = (field: string) => path ? `${path}.${field}` : field;
+  const required = Array.isArray(shape.required) ? shape.required.filter((field): field is string => typeof field === "string") : [];
+  return [
+    ...required.filter((field) => !Object.hasOwn(record, field)).map(at),
+    ...Object.keys(properties).filter((field) => Object.hasOwn(record, field)).flatMap((field) => missingFields(properties[field], record[field], at(field))),
+  ];
 }
 
 /** The identity of a call for the loop stop: the name and the arguments with object keys in order. */

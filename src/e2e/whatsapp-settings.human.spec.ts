@@ -21,7 +21,7 @@ test.beforeAll(async () => {
       load(id) {
         if (id === "\0whatsapp-fixture-api") return `export async function api(path,init){const r=await fetch(path,init);if(!r.ok)throw new Error('fixture request failed');return r.json();}`;
         if (id !== "\0whatsapp-fixture") return;
-        return `import React from 'react';import {createRoot} from 'react-dom/client';import {WhatsAppSettings} from '/src/components/WhatsAppSettings.tsx';import '/src/styles.css';
+        return `import React from 'react';import {createRoot} from 'react-dom/client';import {WhatsAppSettings} from '/src/components/WhatsAppSettings.tsx';import '/src/lib/settings-copy.ts';import '/src/styles.css';
           createRoot(document.getElementById('root')).render(React.createElement(WhatsAppSettings));`;
       },
       configureServer(vite) { vite.middlewares.use((req, res, next) => {

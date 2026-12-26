@@ -29,7 +29,7 @@ export const WHATSAPP_CLOUD_COPY = Object.freeze({
   phoneCleanup: "If your phone still lists the old link, remove it there.",
   unlinkConfirm: "Unlink this number? The saved link is removed from your Cloud home and the bot stops replying on WhatsApp.",
   unreadable: "The saved WhatsApp link cannot be opened on your Cloud home. Relink to continue.",
-  /** The last two sentences of `local` and of en.json whatsapp.risk.local, byte for byte (MAIN-RULING 2026-12-17T00:15Z): true on
+  /** The last two sentences of `local` and of whatsapp.risk.local, byte for byte (MAIN-RULING 2026-12-17T00:15Z): true on
    *  every home, so a home that sends no `cloud` flag keeps them. */
   localGeneric: "Messages and audio use the model and transcription services you configure. Replies go only to chats that message first; there is no broadcasting.",
 });

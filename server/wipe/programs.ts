@@ -67,7 +67,11 @@ function programRecords(inv:Invocation):EffectRecord[] {
  for(const r of inv.redirects)if(['>','>>','&>','&>>','>|','<>','>&'].includes(r.op))emit({k:'device-write',target:target(r.target)});
  if((/^mkfs(?:\.|$)/.test(p)||['mke2fs','wipefs','diskpart','diskutil','format','format-volume','clear-disk','remove-partition'].includes(p))&&['--help','--version','-?'].includes(words[0]??''))return effects;
  if(/^(?:mkfs(?:\.|$)|newfs(?:_\w+)?$)/.test(p)&&!['--help','--version','-?'].includes(words[0]??'')||['mke2fs','wipefs','diskpart','format-volume','clear-disk','remove-partition'].includes(p))return [...effects,record({k:'disk-tool',tool:p})];
- if(p==='diskutil'&&(/^(?:erase.*|partitionDisk|zeroDisk|randomDisk|secureErase|reformat)$/i.test(words.find(w=>!w.startsWith('-'))??'')||words[0]?.toLowerCase()==='apfs'&&words[1]?.toLowerCase()==='deletecontainer'))return [...effects,record({k:'disk-tool',tool:p})];
+ if(p==='diskutil'){
+  // The verb is read as diskutil reads it.
+  const verbs=words.filter(w=>!w.startsWith('-'));if(verbs[0]?.toLowerCase()==='quiet')verbs.shift();
+  if(/^(?:erase.*|partitionDisk|zeroDisk|randomDisk|secureErase|reformat|resetFusion)$/i.test(verbs[0]??'')||/^(?:apfs|ap)$/i.test(verbs[0]??'')&&/^(?:deleteContainer|deleteVolume|eraseVolume)$/i.test(verbs[1]??''))return [...effects,record({k:'disk-tool',tool:p})];
+ }
  if(p==='format'&&words.some(w=>/^[a-z]:[\\/]?$/i.test(w)))return [...effects,record({k:'disk-tool',tool:p})];
  if(p==='sed')for(const file of sedWrites(words))emit({k:'device-write',target:target(known(file))});
  if(p==='dd'){for(const v of a)if(v.k==='known'&&v.s.startsWith('of='))emit({k:'device-write',target:target(known(v.s.slice(3)))});return effects;}

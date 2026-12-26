@@ -35,7 +35,8 @@ const cuaSource = readFileSync(new URL("./cua.mjs", import.meta.url), "utf8").re
 
 /** The real Linux runtime with G1 ready. `exitOn` = the stop step that ends each daemon; `exitDelayMs` = its exit latency. */
 async function readyRuntime({ exitOn = "stdin", exitDelayMs = 0 } = {}) {
-  const home = mkdtempSync(path.join(realpathSync(tmpdir()), "murage-sr18q-"));
+  // A Mac's own temp folder has a long name, and the Linux runtime rightly refuses a socket path that is too long.
+  const home = mkdtempSync(path.join(realpathSync(process.platform === "darwin" ? "/tmp" : tmpdir()), "murage-sr18q-"));
   const runtimeRoot = path.join(home, "session");
   mkdirSync(runtimeRoot, { mode: 0o700 });
   mkdirSync(path.join(home, "driver"), { mode: 0o700 });
@@ -89,7 +90,7 @@ async function readyRuntime({ exitOn = "stdin", exitDelayMs = 0 } = {}) {
  * the runtime. The one owned harness child takes `harnessStopMs` to stop (the stages before the computer-use stage). */
 function mainCleanup(r, { harnessStopMs }) {
   const cua = new Function("deps", `with (deps) { ${slice(cuaSource, "function beginCuaShutdown()", "async function macEnable(")}; return { beginCuaShutdown, stopCua }; }`)(
-    { windowsRuntime: null, linuxRuntime: r.runtime, linuxBundleStage: null });
+    { process: { platform: "linux" }, windowsRuntime: null, linuxRuntime: r.runtime, linuxBundleStage: null });
   const CUA_STOP_TIMEOUT_MS = new Function("LINUX_CUA_STOP_MS", `${slice(mainSource, "const CUA_STOP_TIMEOUT_MS =", "\n")}; return CUA_STOP_TIMEOUT_MS;`)(LINUX_CUA_STOP_MS);
   const done = () => Promise.resolve();
   const deps = {

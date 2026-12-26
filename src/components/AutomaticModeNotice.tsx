@@ -31,13 +31,14 @@ export const automaticNoticePending = (config: { automaticNotice?: { pending: bo
   config?.automaticNotice?.pending === true;
 
 /** Inline above the message box (Composer.tsx), never a modal. Learn more only opens the article; Got it is the one answer, and
- * it closes the card only once the server has stored it, so the mark is never left pending behind a closed card. */
-export function AutomaticModeNotice() {
+ * it closes the card only once the server has stored it, so the mark is never left pending behind a closed card. `held`: the
+ * first start is asking something in this chat, and on a phone this card lay over its buttons; it waits, still pending. */
+export function AutomaticModeNotice({ held = false }: { held?: boolean }) {
   const { state, dispatch } = useStore();
   const desktop = useDesktopSurface();
   const [article, setArticle] = useState(false);
   const [saving, setSaving] = useState(false);
-  if (desktop !== true || !automaticNoticePending(state.config)) return null;
+  if (held || desktop !== true || !automaticNoticePending(state.config)) return null;
   const gotIt = async () => {
     setSaving(true);
     try {
