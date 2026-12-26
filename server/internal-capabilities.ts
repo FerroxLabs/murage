@@ -20,6 +20,9 @@ export type InternalCapability = Readonly<{
   /** The turn's words were not proven to be the owner's: memory reads it as
    * a non-owner audience (server/memory/policy.ts). */
   notOwnerAudience?: true;
+  /** The turn's sender is not proven to be the owner (an unsigned door context, or words of unproven origin): memory reads only what was said
+   * in this thread (server/memory/policy.ts memoryAccessOwnThreadOnly). */
+  ownThreadOnly?: true;
 }>;
 type Budget = { committed: number; pending: number };
 type Generation = {

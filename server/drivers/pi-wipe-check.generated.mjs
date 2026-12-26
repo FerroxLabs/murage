@@ -12294,6 +12294,22 @@ var ambiguousStdin = (c, st, pipe, read2) => {
 };
 var streams = (v) => v?.k === "opaque" && v.why === "stdin-either" ? v.entryAlternatives ?? [] : v ? [v] : [];
 var eitherTexts = (v) => v?.k === "opaque" && v.why === "stdin-either" ? [...new Set(streams(v).flatMap((s) => s.k === "known" ? s.candidates?.length ? s.candidates : [s.s] : []).map((s) => s.replace(/\n+$/, "")).filter(Boolean))] : [];
+var namesPlace = (s) => /^\.\.?(?:[\\/]|$)|[\p{L}\p{N}]/u.test(s) && !/^[\\/](?![\\/]\w|[a-z][\\/]\w)/i.test(s);
+var childText = (value, word, st) => {
+  let whole = value.k === "known";
+  const text4 = word.parts.map((p) => {
+    if (p.k === "lit") return p.s;
+    if (p.k === "var" && !p.op && st.dialect === "sh" && !st.env.has(p.name) && /^(?:SYSTEMDRIVE|SYSTEMROOT|WINDIR)$/.test(p.name)) {
+      whole = false;
+      return lookup({ ...st, dialect: "cmd" }, p.name);
+    }
+    const v = expandWord2({ raw: "", parts: [p] }, st);
+    if (v.k === "known" && (v.candidates ?? [v.s]).every(namesPlace)) return v.s;
+    whole = false;
+    return "unread-piece";
+  }).join("");
+  return whole && value.k === "known" ? value.s : text4;
+};
 var otherHome = (home, user, platform) => {
   const base = home.replace(/[\\/][^\\/]+$/, "");
   return (/^(?:\/home|\/Users|[a-z]:[\\/]Users)$/i.test(base) ? base : platform === "darwin" ? "/Users" : platform === "win32" ? base : "/home") + "/" + user;
@@ -12324,6 +12340,11 @@ function literalOutput(script, st) {
     const listed = known(picked.map((p) => p.w).join("\n") + "\n");
     return picked.some((p) => dirGlob(p.j)) ? { ...listed, entryAlternatives: picked.map((p) => dirGlob(p.j) ? { ...known("./"), wholeDirGlob: true, dirsOnly: true } : known(p.w)) } : listed;
   }
+  if (st.platform === "win32" && !st.guessed && st.dialect === "sh" && program === "cygpath") {
+    const paths2 = words2.filter((w) => !/^-[amuwl]+$|^--(?:windows|unix|mixed|absolute|long-name)$/.test(w));
+    if (paths2.length === 1 && namesPlace(paths2[0]) && !paths2[0].startsWith("-")) return known(paths2[0]);
+  }
+  if (st.platform === "win32" && !st.guessed && st.dialect === "pwsh" && node4.c.words.length === 1 && node4.c.words[0].parts.length === 1 && node4.c.words[0].parts[0].k === "var") return args[0];
   if (program === "join-path" && words2.length === 2) return known(words2[0].replace(/[\\/]$/, "") + "/" + words2[1]);
   if (["echo", "write-output", "write"].includes(program ?? "")) {
     let newline = true, escapes = false;
@@ -13242,6 +13263,8 @@ function pagerCommands(args) {
   }
   return commands;
 }
+var CMD_LINE_MAX = 8191;
+var GLUED_SWITCH = /(^|[&|(@]|\b(?:call|do|else)\s|\bif\s+(?:not\s+)?exist\s+(?:"[^"]{0,300}"|[^\s"]{1,300})\s)(\s*)(rd|rmdir|del|erase)(?=\/[a-z](?![a-z0-9]))/gi;
 var quoteSh = (word) => /^[\w@%+=:,./-]+$/.test(word) ? word : "'" + word.replaceAll("'", "'\\''") + "'";
 function inspectHost(host, input, x) {
   const read2 = readHost(input, host, x.raw), argv = read2.argv, { child } = x;
@@ -13292,12 +13315,18 @@ function inspectHost(host, input, x) {
         const s = x.st.dialect === "sh" ? (str(value) ?? "").replace(/^\/\/(?=[a-z?]+(?::.*)?$)/i, "/") : str(value) ?? "";
         return j > 0 && /[\s;&|<>]/.test(s) ? '"' + s.replaceAll('"', '""') + '"' : s;
       }).join(" ");
-      const quoted = raw[i + 1]?.raw;
+      const quoted = raw[i + 1]?.raw, doubled = x.st.dialect === "pwsh" && !!quoted?.slice(1, -1).includes('""');
       if (argv.length === i + 2 && child.platform === "win32" && quoted?.startsWith('"') && quoted.endsWith('"')) source2 = [quoted.slice(1, -1), ...argv.slice(i + 2).map(str)].join(" ");
-      const attached = read2.cmd.attached;
-      if (attached) source2 = attached + (source2 ? " " + source2 : "");
-      if (source2.startsWith('"') && source2.endsWith('"')) source2 = source2.slice(1, -1);
-      x.run(source2, host, child, read2.setOpts);
+      const attached = read2.cmd.attached, whole = (s) => {
+        if (attached) s = attached + (s ? " " + s : "");
+        return s.startsWith('"') && s.endsWith('"') ? s.slice(1, -1) : s;
+      };
+      const typed = whole(source2);
+      x.run(typed, host, child, read2.setOpts);
+      if (child.platform === "win32" && !x.st.guessed && typed.length <= CMD_LINE_MAX && !doubled) {
+        const given = whole(argv.length === i + 2 && x.st.dialect !== "cmd" && quoted?.startsWith('"') && quoted.endsWith('"') ? childText(argv[i + 1], raw[i + 1], x.st) : source2).replace(GLUED_SWITCH, "$1$2$3 ");
+        if (given !== typed && given.length <= CMD_LINE_MAX) x.run(given.replace(/%(\w+)%/g, (all, name) => lookup({ ...child, dialect: "cmd" }, name) === void 0 ? "unread-piece" : all), host, child, read2.setOpts);
+      }
       return void 0;
     }
     if (host.style === "pwsh") {
@@ -13323,13 +13352,19 @@ function inspectHost(host, input, x) {
           if (j > 0 && /[\s;&|<>]/.test(s)) return "'" + s.replaceAll("'", "''") + "'";
           return s;
         });
+        let given;
         const quoted = raw[i + 1]?.raw;
-        if (argv.length === i + 2 && quoted && quoted.length > 1 && (child.platform === "win32" || x.st.dialect === "cmd") && quoted.includes('\\"') && quoted.startsWith('"') && quoted.endsWith('"')) source2[0] = quoted.slice(1, -1).replace(/(\\+)"/g, (_, slashes) => "\\".repeat(slashes.length >> 1) + '"');
+        if (argv.length === i + 2 && quoted && quoted.length > 1 && (child.platform === "win32" || x.st.dialect === "cmd") && quoted.includes('\\"') && quoted.startsWith('"') && quoted.endsWith('"')) {
+          const typed = quoted.slice(1, -1).replace(/(?<!\\)(\\+)"/g, (_, slashes) => "\\".repeat(slashes.length >> 1) + '"');
+          source2[0] = typed;
+          if (child.platform === "win32" && x.st.dialect !== "cmd" && !x.st.guessed && !(x.st.dialect === "pwsh" && typed.includes('""'))) given = childText(argv[i + 1], raw[i + 1], x.st);
+        }
         if (source2[0] === "-") {
           stdin();
           return;
         }
         if (source2.length && source2.every((v) => v !== void 0)) x.run(source2.join(" "), host, child, read2.setOpts, void 0, cwd);
+        if (given !== void 0 && given !== source2[0] && given.length <= CMD_LINE_MAX) x.run(given, host, child, read2.setOpts, void 0, cwd);
       };
       if (read2.end?.name === "encodedcommand") {
         const value = str(argv[read2.end.at + 1]);
@@ -13730,7 +13765,11 @@ function programRecords(inv) {
   for (const r of inv.redirects) if ([">", ">>", "&>", "&>>", ">|", "<>", ">&"].includes(r.op)) emit({ k: "device-write", target: target(r.target) });
   if ((/^mkfs(?:\.|$)/.test(p) || ["mke2fs", "wipefs", "diskpart", "diskutil", "format", "format-volume", "clear-disk", "remove-partition"].includes(p)) && ["--help", "--version", "-?"].includes(words2[0] ?? "")) return effects;
   if (/^(?:mkfs(?:\.|$)|newfs(?:_\w+)?$)/.test(p) && !["--help", "--version", "-?"].includes(words2[0] ?? "") || ["mke2fs", "wipefs", "diskpart", "format-volume", "clear-disk", "remove-partition"].includes(p)) return [...effects, record({ k: "disk-tool", tool: p })];
-  if (p === "diskutil" && (/^(?:erase.*|partitionDisk|zeroDisk|randomDisk|secureErase|reformat)$/i.test(words2.find((w) => !w.startsWith("-")) ?? "") || words2[0]?.toLowerCase() === "apfs" && words2[1]?.toLowerCase() === "deletecontainer")) return [...effects, record({ k: "disk-tool", tool: p })];
+  if (p === "diskutil") {
+    const verbs = words2.filter((w) => !w.startsWith("-"));
+    if (verbs[0]?.toLowerCase() === "quiet") verbs.shift();
+    if (/^(?:erase.*|partitionDisk|zeroDisk|randomDisk|secureErase|reformat|resetFusion)$/i.test(verbs[0] ?? "") || /^(?:apfs|ap)$/i.test(verbs[0] ?? "") && /^(?:deleteContainer|deleteVolume|eraseVolume)$/i.test(verbs[1] ?? "")) return [...effects, record({ k: "disk-tool", tool: p })];
+  }
   if (p === "format" && words2.some((w) => /^[a-z]:[\\/]?$/i.test(w))) return [...effects, record({ k: "disk-tool", tool: p })];
   if (p === "sed") for (const file of sedWrites(words2)) emit({ k: "device-write", target: target(known(file)) });
   if (p === "dd") {
@@ -14258,7 +14297,7 @@ function readSh(text4, depth, noCertainty) {
     };
     while (i < text4.length) {
       if (!quote) {
-        const chunk = /^[^\s;|&()<>'"\\$`~*?\[]+/.exec(text4.slice(i));
+        const chunk = /^[^ \t\r\n;|&()<>'"\\$`~*?\[]+/.exec(text4.slice(i));
         if (chunk) {
           add2(chunk[0], false);
           i += chunk[0].length;
@@ -14275,7 +14314,7 @@ function readSh(text4, depth, noCertainty) {
         }
       }
       const ch = text4[i];
-      if (!quote && /[\s;|&()<>]/.test(ch) && !(ch === "<" && text4[i + 1] === "(") && !(ch === ">" && text4[i + 1] === "(")) break;
+      if (!quote && /[ \t\r\n;|&()<>]/.test(ch) && !(ch === "<" && text4[i + 1] === "(") && !(ch === ">" && text4[i + 1] === "(")) break;
       if (ch === "\\" && quote !== "'") {
         const next = text4[i + 1];
         if (next === "\n") {
@@ -14872,7 +14911,7 @@ function parsePwsh(text4, depth = 0) {
   };
   while (i < text4.length) {
     const ch = text4[i];
-    if (/[ \t\r\f\v]/.test(ch)) {
+    if (/[^\S\n]/.test(ch)) {
       i++;
       continue;
     }
@@ -15067,7 +15106,7 @@ function parseCmd(text4) {
   };
   while (i < text4.length) {
     const ch = text4[i];
-    if (ch === " " || ch === "	" || ch === "\r") {
+    if (/[^\S\n]/.test(ch)) {
       i++;
       continue;
     }
@@ -16924,7 +16963,7 @@ function scriptBodyScan(scan, text4, ctx, home) {
   }
   return scan;
 }
-function readAs(text4, ctx) {
+function readAs(text4, ctx, guessed = false) {
   let state;
   try {
     if ((text4.includes("(") || text4.includes("function")) && /(?:^|[^\w:])[\w:]+\s*\(\s*\)\s*\{|\bfunction\b/.test(text4)) {
@@ -16955,7 +16994,7 @@ function readAs(text4, ctx) {
       }
     };
     const dialect = ctx.dialect ?? (ctx.shell === "pwsh" || ctx.lang === "pwsh" ? "pwsh" : /^\s*(?:[&.]\s+)?(?:Remove-Item|Move-Item|ri|mi|Set-Location|Push-Location|Pop-Location|sl|Get-ChildItem|gci|Format-Volume|Clear-Disk|Initialize-Disk|Rename-Item|Get-Item)\b/i.test(text4) ? "pwsh" : /^\s*(?:rd|rmdir|del|erase|move|robocopy|format)\s+\//i.test(text4) ? "cmd" : "sh");
-    state = { env, home, platform: ctx.platform, proc: {}, exported: new Set(env.keys()), exportedFns: /* @__PURE__ */ new Set(), noEnv: ctx.env === void 0, vars: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map(), functions: /* @__PURE__ */ new Map(), links: /* @__PURE__ */ new Map(), dirStack: [], drive: /^([a-z]:)/i.exec(cwd ?? "")?.[1], startCwd: cwd, lexicalProtected: protect, cwd: !ctx.cwdOpaque && cwd ? known(cwd) : opaque("cwd"), dialect, depth: 0 };
+    state = { env, home, platform: ctx.platform, proc: {}, exported: new Set(env.keys()), exportedFns: /* @__PURE__ */ new Set(), noEnv: ctx.env === void 0, vars: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map(), functions: /* @__PURE__ */ new Map(), links: /* @__PURE__ */ new Map(), dirStack: [], drive: /^([a-z]:)/i.exec(cwd ?? "")?.[1], startCwd: cwd, lexicalProtected: protect, cwd: !ctx.cwdOpaque && cwd ? known(cwd) : opaque("cwd"), dialect, depth: 0, guessed };
     if (ctx.lang === "py" || ctx.lang === "js") {
       const scan2 = interpreterEffects(text4, env.get("HOME") ?? env.get("USERPROFILE") ?? home), nested = [...scan2.shells.flatMap((body) => peel([known("sh"), known("-c"), known(body)], state)), ...scan2.argv.flatMap((argv) => peel(argv, state))];
       const origin = { program: ctx.lang, argv: [], rawArgv: [], redirects: [], ...state };
@@ -16984,7 +17023,7 @@ function inspectWipe(text4, ctx = {}) {
   if (first.hit || ctx.dialect || ctx.shell || ctx.lang || text4.length > 65536) return first;
   for (const dialect of [pwshMarker.test(text4) && !cmdSwitch.test(text4) ? "pwsh" : void 0, cmdMarker.test(text4) || hostEscapedQuote.test(text4) ? "cmd" : void 0]) {
     if (!dialect) continue;
-    const other = readAs(text4, { ...ctx, dialect });
+    const other = readAs(text4, { ...ctx, dialect }, true);
     if (other.hit) return other;
   }
   return first;
