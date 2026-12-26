@@ -83,7 +83,8 @@ it.each(TABLE)("after the shutdown close, a late $site of the real server does n
       expect(await waitExited(first), first.out().slice(-4000)).toBe(true);
       const db = new DatabaseSync(join(data, "messages.db"));
       try {
-        if (index) for (const name of [IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX, WAITING_REVIEW_INDEX, TOMBSTONE_FORGETS_INDEX]) db.exec(`DROP INDEX IF EXISTS ${name}`);
+        // (the counts row too: its last check is that no worker builds them into the restored file; a new installation makes them before it listens)
+        if (index || counts) for (const name of [IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX, WAITING_REVIEW_INDEX, TOMBSTONE_FORGETS_INDEX]) db.exec(`DROP INDEX IF EXISTS ${name}`);
         // (a file that still owes the scrub pass: the server starts its background upgrade work after listen, and with it the exact-counts thread)
         if (counts) db.exec(`DELETE FROM ${SCRUB_PASS_TABLE}`);
         if (publish) {

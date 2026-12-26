@@ -28,14 +28,15 @@
 // "Some health checks are waiting for fresh information." with the last complete check, never "No issues found" or a
 // stale "Checked" time. A missing or invalid file changes nothing (Cloud and self-host have no desktop host).
 import { join } from "node:path";
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { HEALTH_LIMITS } from "../../shared/health-protocol.mjs";
 import { sentinelInstallationIdOf } from "../../shared/sentinel-installation.mjs";
 import type { HealthDigest, HealthIssue, HealthIssuesResponse, HealthSummaryResponse } from "../../shared/sentinel-view.ts";
 import { ownerBrowserActs, type CloudRequestIdentity } from "../cloud-request-identity.ts";
 import { SENTINEL_OWNER_ROUTE, sentinelCloudDecision } from "../route-policy.ts";
 import { DESCRIPTOR_FILE, checkOwnedFile, defaultOutputRoot, loadDescriptor, readSmallVerified, type LoadOptions, type PlatformOptions } from "./paths.ts";
-import { readIssuesPage, readPublishedView, type IssueDetail } from "./publication.ts";
+import { VIEW_FILE, readIssuesPage, readPublishedView, type IssueDetail } from "./publication.ts";
+import { STORE_FILE } from "./store.ts";
 import type { SentinelView } from "./types.ts";
 
 export const SENTINEL_SUMMARY_PATH = "/api/sentinel/summary";
@@ -66,7 +67,8 @@ export function sentinelOwner(proof: OwnerProof): boolean {
 }
 
 export interface SentinelLocation { installationId: string; outputRoot: string }
-export type LocateResult = { ok: true; value: SentinelLocation } | { ok: false; reason: string };
+/** `outputRoot` with a missing descriptor: where the scanner's files are, so what it left there is not called "not set up". */
+export type LocateResult = { ok: true; value: SentinelLocation } | { ok: false; reason: string; outputRoot?: string };
 
 export interface LocateOptions extends LoadOptions {
   env?: NodeJS.ProcessEnv;
@@ -85,7 +87,7 @@ export function locateSentinel(dataDir: string, opts: LocateOptions = {}): Locat
   // The scanner may see the installation through a projected path (Cloud), so the installation root itself is not
   // required to exist here; the descriptor's id and output root must still be exactly this installation's.
   const loaded = loadDescriptor(join(outputRoot, DESCRIPTOR_FILE), { ...opts, requireInstallationRoot: opts.requireInstallationRoot ?? false });
-  if (!loaded.ok) return { ok: false, reason: loaded.reason };
+  if (!loaded.ok) return { ok: false, reason: loaded.reason, ...(loaded.reason === "descriptor-missing" ? { outputRoot } : {}) };
   if (loaded.value.installationId !== installationId || loaded.value.outputRoot !== outputRoot) return { ok: false, reason: "foreign" };
   return { ok: true, value: { installationId, outputRoot } };
 }
@@ -155,6 +157,20 @@ export function readOwnerView(location: SentinelLocation, platform?: NodeJS.Plat
   return viewWithHostStatus(view, readHostStatus(location.outputRoot, location.installationId, platform ? { platform } : {}));
 }
 
+/** A view file is on disk. One that is there and gave no view could not be read; one never written is only waiting. */
+function viewOnDisk(outputRoot: string): boolean {
+  return onDisk(outputRoot, VIEW_FILE);
+}
+function onDisk(outputRoot: string, file: string): boolean {
+  try { lstatSync(join(outputRoot, file)); return true; } catch (error) { return (error as NodeJS.ErrnoException)?.code !== "ENOENT"; }
+}
+/** The checker's store is there but does not open: a failure too, even before any view was published. */
+function storeBroken(location: { outputRoot: string; installationId: string }, platform?: NodeJS.Platform): boolean {
+  if (!onDisk(location.outputRoot, STORE_FILE)) return false;
+  const page = readIssuesPage(location.outputRoot, location.installationId, { state: "open", after: null, limit: 1 }, platform);
+  return !page.ok && page.reason === "unavailable";
+}
+
 /** Strips what is not for the owner surface: evidence references, source tokens, related fingerprints. */
 export function ownerIssue(item: IssueDetail): HealthIssue {
   const { evidence: _evidence, sourceKey: _sourceKey, relatedFingerprints: _related, ...rest } = item;
@@ -201,9 +217,14 @@ export function handleSentinelRead(method: string, path: string, query: URLSearc
       if ([...query.keys()].length > 0) return { status: 400, body: { error: "bad-request" } };
       const located = ctx.locate();
       const retirement = ctx.backgroundChecksRetired ? { backgroundChecksRetired: true as const } : {};
-      if (!located.ok) return { status: 200, body: { status: located.reason === "descriptor-missing" || located.reason === "output-root" ? "waiting" : "unavailable", view: null, ...retirement } satisfies HealthSummaryResponse };
+      if (!located.ok) {
+        // No descriptor is "not set up yet" only while nothing else is there: beside an existing view or store it is lost.
+        const lost = located.outputRoot !== undefined && !ctx.backgroundChecksRetired && (onDisk(located.outputRoot, VIEW_FILE) || onDisk(located.outputRoot, STORE_FILE));
+        const waiting = !lost && (located.reason === "descriptor-missing" || located.reason === "output-root");
+        return { status: 200, body: { status: waiting ? "waiting" : "unavailable", view: null, ...retirement } satisfies HealthSummaryResponse };
+      }
       const view = readOwnerView(located.value, ctx.platform);
-      return { status: 200, body: { status: view ? "ready" : "waiting", view, digest: ctx.digest?.() ?? null, ...retirement } satisfies HealthSummaryResponse };
+      return { status: 200, body: { status: view ? "ready" : viewOnDisk(located.value.outputRoot) || storeBroken(located.value, ctx.platform) ? "unavailable" : "waiting", view, digest: ctx.digest?.() ?? null, ...retirement } satisfies HealthSummaryResponse };
     }
     const parsed = parseIssuesQuery(query);
     if (!parsed) return { status: 400, body: { ok: false, reason: "bad-request" } satisfies HealthIssuesResponse };

@@ -53,6 +53,9 @@ it("what a verified backup left out is kept for that backup only", () => {
     const state = JSON.parse(readFileSync(join(directory, "backup-last-skipped.json"), "utf8"));
     expect(state).toEqual({ jobId: job, count: 1, items: [{ path: "workspaces/mira/site/node_modules", reason: "rebuildable" }], bots: { mira: "Mira" } });
     // Nothing left out: the old note goes.
+    const recovered = { count: 1, items: [{ path: "messages.db", reason: "recovered-rows" }], bots: {} };
+    coordinator.recordSkipped(job, recovered);
+    expect(JSON.parse(readFileSync(join(directory, "backup-last-skipped.json"), "utf8")), "the Backups page reads the recovered rows' line from here").toEqual({ jobId: job, ...recovered });
     coordinator.recordSkipped(job, undefined);
     expect(() => readFileSync(join(directory, "backup-last-skipped.json"))).toThrow();
     // A malformed list is not kept.
