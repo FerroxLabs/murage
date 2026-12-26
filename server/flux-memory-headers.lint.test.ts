@@ -63,6 +63,8 @@ const BUSYLOOP_NON_FLUX_TURNS: Record<string, string> = {
 
 /** Files that mention Flux but make no Flux model request of their own, and why. */
 const NO_REQUEST_OF_THEIR_OWN: Record<string, string> = {
+  "flux-connection-apply.ts": "the server half of saving a Flux key: reads fluxKey() and sets the environment; makes no request",
+  "tts/index.ts": "picks the voice engine and hands fetch to tts/flux-speech.ts, which makes the Flux request",
   "cloud-home/supervisor-session.ts": "wires device-code sign-in and sub-key delivery; no model request",
   "cloud-home/supervisor.ts": "wires the supervisor session's device-code client; no model request",
   ...BUSYLOOP_NON_FLUX_TURNS,
@@ -213,6 +215,8 @@ describe("stays out of the browser bundle", () => {
 // with the reason it makes no request of its own, or the reason its requests cannot be tagged.
 const TAGS_USAGE = /flux-usage-tags|fluxCallHeaders|fluxFetch\(|withFluxCallHeaders|fluxTurnDecision|fluxMemorySend|fluxMemoryAtSend/;
 const USAGE_NOT_TAGGED_HERE: Record<string, string> = {
+  "flux-connection-apply.ts": "the server half of saving a Flux key: reads fluxKey() and sets the environment; makes no request",
+  "tts/index.ts": "picks the voice engine and hands fetch to tts/flux-speech.ts, which makes the tagged request",
   "cloud-home/supervisor-session.ts": "wires device-code sign-in and sub-key delivery; no model request",
   "cloud-home/supervisor.ts": "wires the supervisor session's device-code client; no model request",
   "flux-engine-reach.ts": "read-only model-host and config classifier; never sends a request",
