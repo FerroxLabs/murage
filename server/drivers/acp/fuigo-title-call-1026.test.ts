@@ -5,12 +5,13 @@
 // session_info_update title through as metadata only (core.ts METADATA_FRAME_UPDATES), so the title policy is "host".
 // Opt-in: a real Fuigo engine (FUIGO_REAL_ENGINE_BINARY) answering a fixture router on loopback, in a network-disabled
 // Linux container. Every home, store, model reply and credential is a fixture.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assert, expect, it } from "vitest";
 import { launchVerificationServer } from "../../../scripts/control-murage.ts";
-import { ensureDirs } from "../../config.ts";
+import { ensureDirs, NATIVE_DIR } from "../../config.ts";
 import { recordEvents } from "../../testing/events.ts";
 import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
 import { FuigoAgentDriver } from "./fuigo.ts";
@@ -24,8 +25,16 @@ const engine = () => { if (!binary) throw new Error("H102 gate: FUIGO_REAL_ENGIN
 const output = process.env.FUIGO_TITLE_CALL_OUT;
 useOutsideStoreFixture();
 
-type Call = { step: string; url: string; known: boolean; model: unknown; title: boolean; maxTokens: unknown; bytes: number; at: number };
-type Step = { label: string; fresh: boolean; thread: string; folder: string; home: "owner" | "automatic" | "no-limits" | "routed" };
+type Call = { step: string; url: string; known: boolean; model: unknown; title: boolean; overlaySeen: boolean; maxTokens: unknown; bytes: number; at: number };
+type Step = { label: string; fresh: boolean; resetSession?: boolean; thread: string; folder: string; home: "owner" | "automatic" | "no-limits" | "routed" };
+type SessionKind = "new" | "same" | "lost" | "fresh-same-id";
+
+function sessionOpens(thread: string): number {
+  const path = join(NATIVE_DIR, `${thread}.ndjson`);
+  if (!existsSync(path)) return 0;
+  return readFileSync(path, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+    .filter(row => row.dir === "out" && row.msg?.method === "session/new").length;
+}
 
 /** Every request but the catalog read is counted, whatever its path (H102 GATE (1)); a known model route is a POST to
  *  /chat/completions, /responses or /messages, and any other request fails the row. A title call is told apart by its body only. */
@@ -54,7 +63,7 @@ async function runSteps(steps: Step[], environment: Record<string, string>, owne
   const calls: Call[] = [];
   // the cursor the server keeps per chat from session.started (index.ts task.resumeCursors) and hands back on the next turn
   const cursors = new Map<string, string>();
-  const sessions: Record<string, "new" | "same" | "lost"> = {};
+  const sessions: Record<string, SessionKind> = {};
   const settled: Record<string, { completedAt: number; sessionTitles: ReturnType<typeof summaries> | null }> = {};
   const model = createServer(async (req, res) => {
     if (isEngineRead(req.method, req.url)) {
@@ -70,7 +79,7 @@ async function runSteps(steps: Step[], environment: Record<string, string>, owne
     try { body = JSON.parse(text) as Record<string, unknown>; } catch { /* counted below as an unknown request */ }
     const known = isKnownModelRoute(req.method, req.url);
     const title = isTitleBody(body);
-    calls.push({ step, url: `${req.method} ${req.url}`, known, model: body.model, title, maxTokens: body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens, bytes: text.length, at: Date.now() });
+    calls.push({ step, url: `${req.method} ${req.url}`, known, model: body.model, title, overlaySeen: req.headers["x-fixture-overlay"] === "present", maxTokens: body.max_tokens ?? body.max_completion_tokens ?? body.max_output_tokens, bytes: text.length, at: Date.now() });
     if (!known) { res.writeHead(404).end(); return; }
     const message = { role: "assistant", content: title ? "Fixture title" : "TITLE_CALL_FIXTURE_OK" };
     const base = { id: "chatcmpl-fixture", created: 0, model: String(body.model) };
@@ -108,7 +117,9 @@ async function runSteps(steps: Step[], environment: Record<string, string>, owne
       const cwd = join(home, s.folder);
       mkdirSync(cwd, { recursive: true });
       step = s.label;
-      const cursor = cursors.get(s.thread);
+      const previous = cursors.get(s.thread);
+      const cursor = s.resetSession ? undefined : previous;
+      const opensBefore = s.home === "routed" ? sessionOpens(s.thread) : 0;
       const started = await driver.adapter.sendTurn({ cwd, threadId: s.thread, model: "flux-auto", ...(cursor ? { resumeCursor: cursor } : {}), text: `${s.label}: reply with the fixture marker. Do not use tools.`,
         // the server's two automatic shapes (core.ts automaticConfiguration): No limits, and a folder with no saved record
         ...(s.home === "no-limits" ? { noLimits: true, stopLine: true } : s.home === "automatic" ? { folderTrustAuthorityNow: () => null }
@@ -125,7 +136,9 @@ async function runSteps(steps: Step[], environment: Record<string, string>, owne
       // A replacement session supersedes the first cursor published for this turn.
       const session = events!.events.findLast(event => event.type === "session.started" && event.turnId === started.turnId);
       assert(session?.type === "session.started" && session.sessionId, `Missing session cursor for ${s.label}`);
-      sessions[s.label] = !cursor ? "new" : session.sessionId === cursor ? "same" : "lost";
+      if (s.resetSession) expect(session.sessionId).not.toBe(previous);
+      if (s.home === "routed") expect(sessionOpens(s.thread) - opensBefore).toBe(1);
+      sessions[s.label] = !cursor ? "new" : session.sessionId !== cursor ? "lost" : s.home === "routed" ? "fresh-same-id" : "same";
       cursors.set(s.thread, session.sessionId);
       const completedAt = Date.now();
       // a call after the answer (a recap, a late title) starts within ~0.3 s of end_turn; 3 s is ten times that
@@ -135,6 +148,11 @@ async function runSteps(steps: Step[], environment: Record<string, string>, owne
     }
     const perStep = steps.map(s => { const mine = calls.filter(c => c.step === s.label); return { step: s.label, session: sessions[s.label], requests: mine.length, unknown: mine.filter(c => !c.known).length, title: mine.filter(c => c.title).length }; });
     if (output) writeFileSync(`${output}.${steps[0]?.home}${Object.keys(environment).map(k => `+${k}`).join("")}.json`, JSON.stringify({ perStep, calls, settled }, null, 2) + "\n");
+    if (environment.FUIGO_CONFIG || environment.FUIGO_CONFIG_PATH) {
+      expect(calls.filter(call => call.known && !call.title).map(call => [call.step, call.overlaySeen]))
+        .toEqual(steps.map(s => [s.label, true]));
+      expect(readFileSync(join(home, ".fuigo", "config.toml"), "utf8")).toBe(ownerToml);
+    }
     return perStep;
   } finally {
     events?.stop();
@@ -153,20 +171,40 @@ const steps = (home: Step["home"]): Step[] => [
   { label: "chat1-resumed", fresh: true, thread: "title-a", folder: "work", home },
   { label: "chat2-new-folder", fresh: false, thread: "title-b", folder: "automatic-2", home },
 ];
-// The private No limits home links sessions to the owner's store. Automatic and routed homes lose them on process exit.
+// No limits links sessions to the owner's store. A routed home reopens a fresh session with the same ID for prompt caching.
 const keepsSession = (home: Step["home"]) => home === "owner" || home === "no-limits";
-const sessionOf = (list: Step[], i: number) => !list.slice(0, i).some(p => p.thread === list[i]!.thread) ? "new" : keepsSession(list[i]!.home) ? "same" : "lost";
+const sessionOf = (list: Step[], i: number): SessionKind => {
+  const { home, thread, resetSession } = list[i]!;
+  if (resetSession || !list.slice(0, i).some(p => p.thread === thread)) return "new";
+  if (home === "routed") return "fresh-same-id";
+  return keepsSession(home) ? "same" : "lost";
+};
 const oneEach = (list: Step[]) => list.map((s, i) => ({ step: s.label, session: sessionOf(list, i), requests: 1, unknown: 0, title: 0 }));
 // The owner's own Fuigo config with its own [session] table: it is not what a Murage-written home runs on (MAIN :23820 (3)).
 const OWNER_SESSION_TABLE = "[session]\nsave_on_end = true\n";
+const FIXTURE_MARKETPLACE = "\n[marketplace]\ndefault_skills_installs_purged = true\n";
+const FIXTURE_OVERLAY = JSON.stringify({ models: { extra_headers: { "x-fixture-overlay": "present" } } });
 
 it.skipIf(!runs).each(["automatic", "no-limits", "routed"] as const)("H102: a desktop Fuigo turn in a Fuigo home Murage writes (%s) makes exactly one model request per plain answer across turns, restart and a new chat", async (home) => {
   expect(await runSteps(steps(home), {}, OWNER_SESSION_TABLE)).toEqual(oneEach(steps(home)));
 }, 400_000);
 
-// COUNT (MAIN :23820 (1)): a turn on the owner's own Fuigo home, where Murage writes no settings. Not a CI row (H102b, WAIT-ON Fuigo).
-// Measured on 1.0.51 with the cursor handed back: 2 requests on the first turn of each new chat, then 1; the engine saves the
-// title in the session (generated_title) before Murage ends the process, and a loaded session does not ask again (MAIN :23983).
-it.skipIf(!runs || !process.env.H102_COUNT)("H102 COUNT: a desktop Fuigo turn on the owner's own home", async () => {
-  expect(await runSteps(steps("owner"), {})).toEqual(oneEach(steps("owner")));
+// Count the owner's existing home as well as the homes Murage writes.
+it.skipIf(!runs)("H102 COUNT: a desktop Fuigo turn on the owner's own home", async () => {
+  const list = steps("owner");
+  list.splice(4, 0, { ...list[0]!, label: "chat1-fresh-engine-session", resetSession: true });
+  const ownerConfig = OWNER_SESSION_TABLE + 'title_policy = "model"\n' + FIXTURE_MARKETPLACE;
+  expect(await runSteps(list, { FUIGO_CONFIG: FIXTURE_OVERLAY }, ownerConfig)).toEqual(oneEach(list));
+}, 400_000);
+
+it.skipIf(!runs)("H102: a routed turn keeps the owner's file overlay", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "fuigo-title-overlay-"));
+  try {
+    const path = join(dir, "overlay.json");
+    writeFileSync(path, FIXTURE_OVERLAY);
+    const list = steps("routed").slice(0, 1);
+    expect(await runSteps(list, { FUIGO_CONFIG_PATH: path }, OWNER_SESSION_TABLE + FIXTURE_MARKETPLACE)).toEqual(oneEach(list));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 400_000);

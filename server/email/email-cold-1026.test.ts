@@ -101,7 +101,7 @@ const FAKE_FLUX = `
     const anchor=['private async decideWith(row: SendRow, holdForOwner: boolean, authority: ProducerAuthority | undefined, cold: boolean): Promise<SendRow> {','private async decide(row: SendRow, holdForOwner = false): Promise<SendRow> {'].find(text=>source.includes(text));
     if(!anchor)throw new Error('Fixture decide anchor moved');
     const clock='this.now = options.now ?? Date.now;';if(!source.includes(clock))throw new Error('Fixture clock anchor moved');
-    return {...loaded,source:source.replace('private async syncApprovalNow(row:SendRow):Promise<void> {','private async syncApprovalNow(row:SendRow):Promise<void> {await (globalThis as any).__fixturePauseExpirySync?.(row);').replace(clock,'this.now = options.now ?? (() => Date.now() + ((globalThis as any).__fixtureSkew?.() ?? 0));').replace(anchor,anchor+'(globalThis as any).__fixtureCrashAtDecide?.();').replace('else this.move(fresh, { state: "approved_unsent", code: entry.check ?? entry.status });','else { this.move(fresh, { state: "approved_unsent", code: entry.check ?? entry.status }); (globalThis as any).__fixtureCrashAt?.("crash-after-unsent"); }').replace('private async acceptApproval(item:PendingQueueApproval,answer:ApprovalAnswer):Promise<void> {',"private async acceptApproval(item:PendingQueueApproval,answer:ApprovalAnswer):Promise<void> {(globalThis as any).__fixtureCrashAt?.('crash-at-accept');").replace('current=this.move(current,{receipt})??this.fresh(row.sendId);','current=this.move(current,{receipt})??this.fresh(row.sendId);(globalThis as any).__fixtureCrashAfterReceipt?.();').replace('const answer = await withEmailSpendBot(row.botId, () => this.client.approve(',"await (globalThis as any).__fixtureRetryPause?.('approve-pause');const answer = await withEmailSpendBot(row.botId, () => this.client.approve(").replace('const answer = await withEmailSpendBot(row.botId, () => this.client.retryHeld(','await (globalThis as any).__fixtureRetryPause?.();const answer = await withEmailSpendBot(row.botId, () => this.client.retryHeld(').replace('  async tick(): Promise<void> {',"  async tick(): Promise<void> {(globalThis as any).__fixtureReplayNote?.('tick');if((globalThis as any).__fixtureSkipTick?.())return;").replace('    this.dropItem(next.sendId, state === "expired" ? "expired" : "cancelled");','    (globalThis as any).__fixtureCrashAt?.("crash-at-drop");this.dropItem(next.sendId, state === "expired" ? "expired" : "cancelled");').replace('      this.approvals.stage(request,result.ref);',"      this.approvals.stage(request,result.ref);(globalThis as any).__fixtureCrashAt?.('crash-at-k2',row.sendId);").replace("      waiting=this.move(row,{state:'awaiting_owner',why:decision.why})??this.fresh(row.sendId);","      waiting=this.move(row,{state:'awaiting_owner',why:decision.why})??this.fresh(row.sendId);(globalThis as any).__fixtureCrashAt?.('crash-at-k3',row.sendId);").replace('if(cold){try{await this.approvals.present(request,result.ref);}',"if(cold){try{await this.approvals.present(request,result.ref);(globalThis as any).__fixtureCrashAt?.('crash-at-k4',row.sendId);}").replace("return dispatching?this.dispatch(dispatching,cold?this.coldSource(dispatching):undefined,row.why):this.fresh(row.sendId);","if(dispatching)(globalThis as any).__fixtureCrashAt?.('crash-at-k5',dispatching.sendId);return dispatching?this.dispatch(dispatching,cold?this.coldSource(dispatching):undefined,row.why):this.fresh(row.sendId);").replace('  replaySpendWaits(): Promise<void> {',"  replaySpendWaits(): Promise<void> {(globalThis as any).__fixtureReplayNote?.(this.spendReplay?'join':'start');")};}});
+    return {...loaded,source:source.replace('private async syncApprovalNow(row:SendRow):Promise<void> {','private async syncApprovalNow(row:SendRow):Promise<void> {await (globalThis as any).__fixturePauseExpirySync?.(row);').replace(clock,'this.now = options.now ?? (() => Date.now() + ((globalThis as any).__fixtureSkew?.() ?? 0));').replace(anchor,anchor+'(globalThis as any).__fixtureCrashAtDecide?.();').replace('else this.move(fresh, { state: "approved_unsent", code: entry.check ?? entry.status });','else { this.move(fresh, { state: "approved_unsent", code: entry.check ?? entry.status }); (globalThis as any).__fixtureCrashAt?.("crash-after-unsent"); }').replace('private async acceptApproval(item:PendingQueueApproval,answer:ApprovalAnswer):Promise<void> {',"private async acceptApproval(item:PendingQueueApproval,answer:ApprovalAnswer):Promise<void> {(globalThis as any).__fixtureCrashAt?.('crash-at-accept');").replace('current=this.move(current,{receipt})??this.fresh(row.sendId);','current=this.move(current,{receipt})??this.fresh(row.sendId);(globalThis as any).__fixtureCrashAfterReceipt?.();').replace('const answer = await withEmailSpendBot(row.botId, () => this.client.approve(',"await (globalThis as any).__fixtureRetryPause?.('approve-pause');const answer = await withEmailSpendBot(row.botId, () => this.client.approve(").replace('const answer = await withEmailSpendBot(row.botId, () => this.client.retryHeld(','await (globalThis as any).__fixtureRetryPause?.();const answer = await withEmailSpendBot(row.botId, () => this.client.retryHeld(').replace('  async tick(): Promise<void> {',"  async tick(): Promise<void> {(globalThis as any).__fixtureReplayNote?.('tick');if((globalThis as any).__fixtureSkipTick?.())return;").replace('    this.dropItem(next.sendId, state === "expired" ? "expired" : "cancelled");','    (globalThis as any).__fixtureCrashAt?.("crash-at-drop");this.dropItem(next.sendId, state === "expired" ? "expired" : "cancelled");').replace('      this.approvals.stage(request,result.ref);',"      this.approvals.stage(request,result.ref);(globalThis as any).__fixtureCrashAt?.('crash-at-k2',row.sendId);").replace("      waiting=this.move(row,{state:'awaiting_owner',why:decision.why,...(cold&&noLimitsSend(row)?{receipt:null}:{})})??this.fresh(row.sendId);","      waiting=this.move(row,{state:'awaiting_owner',why:decision.why,...(cold&&noLimitsSend(row)?{receipt:null}:{})})??this.fresh(row.sendId);(globalThis as any).__fixtureCrashAt?.('crash-at-k3',row.sendId);").replace('if(cold){try{await this.approvals.present(request,result.ref);}',"if(cold){try{await this.approvals.present(request,result.ref);(globalThis as any).__fixtureCrashAt?.('crash-at-k4',row.sendId);}").replace("return dispatching?this.dispatch(dispatching,cold?this.coldSource(dispatching):undefined,row.why):this.fresh(row.sendId);","if(dispatching)(globalThis as any).__fixtureCrashAt?.('crash-at-k5',dispatching.sendId);return dispatching?this.dispatch(dispatching,cold?this.coldSource(dispatching):undefined,row.why):this.fresh(row.sendId);").replace('  replaySpendWaits(): Promise<void> {',"  replaySpendWaits(): Promise<void> {(globalThis as any).__fixtureReplayNote?.(this.spendReplay?'join':'start');")};}});
   const json=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json'}});
   const originalFetch=globalThis.fetch;
   globalThis.fetch=async(input,init)=>{
@@ -623,7 +623,7 @@ async function preparedUnderFenceWarm(marker: string, subject: string, beforeDro
   await before?.(auth);
   fenceUp();
   const made = await call("POST", "/api/internal/email/email_send", { to, subject, text: "Hi there" }, auth);
-  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
   await until(() => !alive(turn.pid));
   await new Promise(resolve => setTimeout(resolve, 2000));
   const sendId = bySubject(subject).id;
@@ -814,7 +814,7 @@ async function releasedThenParked(marker: string, subject: string) {
   out.sendId = bySubject(subject)?.id ?? "";
   await until(() => stateOf(out.sendId) === "prepared" && codeOf(out.sendId) === "spend_limit", 30000);
   out.parked = codeOf(out.sendId) === "spend_limit"; out.released = Boolean(out.sendId) && receiptOf(out.sendId) !== null;
-  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
   await until(() => !alive(turn.pid), 60000);
   // setup, not the behaviour under test: both calls were taken in the live No limits turn, the turn is gone, and the owner lowers the thread to Ask
   expect({ first: first.status, made: made.status, turnAlive: alive(turn.pid) }).toEqual({ first: 200, made: 200, turnAlive: false });
@@ -854,7 +854,7 @@ it.skipIf(process.platform !== "linux")("RL1 E-SEND / E-BOOT / E-TICK: a routine
     const made = await call("POST", "/api/internal/email/email_send", { to: ["new.person@example.test"], subject, text: "Hi there" }, auth);
     const sendId = bySubject(subject)?.id ?? "";
     await until(() => stateOf(sendId) === "prepared" && codeOf(sendId) === "spend_limit", 30000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     parked = { first: first.status, made: made.status, armed: existsSync(join(dir, "spend-402.sent")), code: codeOf(sendId), released: receiptOf(sendId) !== null, routineThread: rows().find(row => row.id === sendId)?.threadId !== bot.threadId, turnAlive: alive(turn.pid) };
     // setup, not the behaviour under test: made in the routine's live No limits turn, parked with its No limits receipt, the turn is gone
@@ -901,7 +901,7 @@ it.skipIf(process.platform !== "linux")("RL4 E-SEND / E-BOOT / E-TICK: a routine
     const made = await call("POST", "/api/internal/email/email_send", { to: ["new.person@example.test"], subject, text: "Hi there" }, auth);
     const sendId = bySubject(subject)?.id ?? "";
     await until(() => stateOf(sendId) === "prepared" && codeOf(sendId) === "spend_limit", 30000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     parked = { first: first.status, made: made.status, armed: existsSync(join(dir, "spend-402.sent")), code: codeOf(sendId), released: receiptOf(sendId) !== null, routineThread: rows().find(row => row.id === sendId)?.threadId !== bot.threadId, turnAlive: alive(turn.pid) };
     // setup, not the behaviour under test: made in the routine's live No limits turn, parked with its No limits receipt, the turn is gone
@@ -946,7 +946,7 @@ it.skipIf(process.platform !== "linux")("RL5 E-SEND / E-BOOT / E-TICK (control):
     const made = await call("POST", "/api/internal/email/email_send", { to: ["new.person@example.test"], subject, text: "Hi there" }, auth);
     const sendId = bySubject(subject)?.id ?? "";
     await until(() => stateOf(sendId) === "prepared" && codeOf(sendId) === "spend_limit", 30000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     parked = { first: first.status, made: made.status, armed: existsSync(join(dir, "spend-402.sent")), code: codeOf(sendId), released: receiptOf(sendId) !== null, routineThread: rows().find(row => row.id === sendId)?.threadId !== bot.threadId, turnAlive: alive(turn.pid) };
     // setup, not the behaviour under test: made in the routine's live No limits turn, parked with its No limits receipt, the turn is gone
@@ -1048,7 +1048,7 @@ async function ownerSentThenParked(marker: string, subject: string, to: string) 
   out.parked = codeOf(out.sendId) === "spend_limit";
   const receipt = receiptOf(out.sendId); out.ownerReceipt = receipt !== null && JSON.parse(receipt).device === "decision:owner"; // acceptApproval's ownerSend (send-service.ts:169)
   await made.catch(() => null);
-  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
   await until(() => !alive(turn.pid), 60000);
   // setup, not the behaviour under test: the owner's Send was taken in the live turn, the turn is gone, and the owner lowers the thread to Ask
   expect({ first: first.status, turnAlive: alive(turn.pid) }).toEqual({ first: 200, turnAlive: false });
@@ -1129,7 +1129,7 @@ async function autoApprovedThenParked(marker: string, subject: string, change?: 
   out.parked = codeOf(out.sendId) === "spend_limit"; out.cardsWhileParked = await ownCards(subject);
   const receipt = receiptOf(out.sendId); out.ownerReceipt = receipt !== null && JSON.parse(receipt).device === "decision:owner";
   await made.catch(() => null);
-  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+  writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
   await until(() => !alive(turn.pid), 60000);
   // setup, not the behaviour under test: the turn approved and parked the row itself, the turn is gone, and the owner lowers the thread to Ask
   expect({ first: first.status, turnAlive: alive(turn.pid) }).toEqual({ first: 200, turnAlive: false });
@@ -1254,7 +1254,7 @@ const W27_WANT: Record<string, unknown> = {
     const made = await call("POST", "/api/internal/email/email_send", { to: ["known.person@example.test"], subject, text: "Hi there" }, auth);
     const sendId = bySubject(subject)?.id ?? "";
     await until(() => stateOf(sendId) === "held", 30000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     const receipt = receiptOf(sendId); const heldId = JSON.parse(readFileSync(join(dir, "hold.json"), "utf8")).id as string;
     // setup, not the behaviour under test: the turn's send is held at Flux in the task, its own receipt unused, and the turn is gone
@@ -1305,7 +1305,7 @@ const W28_WANT: Record<string, unknown> = {
     const made = await call("POST", "/api/internal/email/email_send", { to: ["known.person@example.test"], subject, text: "Hi there" }, auth);
     const sendId = bySubject(subject)?.id ?? "";
     await until(() => stateOf(sendId) === "held", 30000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     const heldId = JSON.parse(readFileSync(join(dir, "hold.json"), "utf8")).id as string;
     const open = async () => (await cardsOn(task.threadId)).filter(message => JSON.stringify(message.card).includes(subject) && !message.card.answered);
@@ -1348,7 +1348,7 @@ it.skipIf(process.platform !== "linux")("W12b E-SEND / E-BOOT, E-CARD: a hold le
     await until(() => stateOf(sendId) === "held", 30000);
     const open = async () => (await cardsOn()).filter(message => JSON.stringify(message.card).includes(subject) && !message.card.answered);
     await until(async () => (await open()).length > 0, 60000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     const heldId = JSON.parse(readFileSync(join(dir, "hold.json"), "utf8")).id as string;
     const heldHandle = (await open()).at(-1)?.card.requestHandle as string;
@@ -1401,7 +1401,7 @@ it.skipIf(process.platform !== "linux")("W12c E-SEND / E-BOOT, E-CARD: an Ask se
     const open = async () => (await cardsOn()).filter(message => JSON.stringify(message.card).includes(subject) && !message.card.answered);
     await until(async () => stateOf(sendId) === "awaiting_owner" && (await open()).length > 0, 60000);
     const first = (await open()).at(-1)?.card.requestHandle as string;
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     writeFileSync(join(dir, "crash-at-accept"), "");
     await call("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: first, action: "allow" }).catch(() => null);
@@ -1449,7 +1449,7 @@ it.skipIf(process.platform !== "linux")("W12d E-SEND / E-TICK, E-CARD: an Automa
     const made = await call("POST", "/api/internal/email/email_send", { to: ["known.person@example.test"], subject, text: "Hi there" }, auth);
     const sendId = bySubject(subject)?.id ?? "";
     await until(() => stateOf(sendId) === "unknown", 30000);
-    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish");
+    writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit");
     await until(() => !alive(turn.pid), 60000);
     // setup, not the behaviour under test: the turn's send reached Flux once, its answer was lost (unknown), and no turn is left
     expect({ made: made.status, state: stateOf(sendId), calls: sendsOf(sendId), turnAlive: alive(turn.pid) }).toEqual({ made: 200, state: "unknown", calls: 1, turnAlive: false });
@@ -1492,7 +1492,7 @@ const liveTurn = async (marker: string, threadId = bot.threadId) => {
   await until(() => { const now = dump(); return now?.pid !== early && alive(now?.pid) && JSON.stringify(now?.prompt ?? "").includes(marker); }, 20000);
   const turn = dump(); return { turn, auth: { authorization: `Bearer ${turnSecret("MURAGE_COMMS_TOKEN", agentsEnv(turn.mcpConfig)!)}` } };
 };
-const endTurn = async (turn: { pid: number }) => { writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish"); await until(() => !alive(turn.pid), 60000); };
+const endTurn = async (turn: { pid: number }) => { writeFileSync(join(f.fixtureFinishGateDir, String(turn.pid)), "finish-and-exit"); await until(() => !alive(turn.pid), 60000); };
 const w20Send = "W20 E-SEND twice / live turns: a later owner No limits send grouped by Flux with an older unanswered hold waits as waiting_sibling, and no approve names the older hold until the owner's Send; then both go once";
 const w20Endings = { send: "sent", deny: "declined", expiry: "expired", edit: "withdrawn" } as const;
 for (const ending of Object.keys(w20Endings) as (keyof typeof w20Endings)[]) {

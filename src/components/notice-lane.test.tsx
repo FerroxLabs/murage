@@ -15,6 +15,8 @@ import { act, createElement, Fragment, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { setLocale } from "@/lib/i18n";
+import { claimNotice } from "@/lib/notice-lane";
+import { composerNoticeSlot } from "@/lib/slot";
 import { createUndoHost, type UndoHost } from "@/lib/undo";
 import { UndoToastHost } from "./ui/UndoToast";
 import { UpdateStaleNotice } from "./UpdateStaleNotice";
@@ -170,4 +172,30 @@ it("on a phone each corner notice sits above the composer, never over it; beside
     expect(drawn()).toEqual(["call-budget"]);
     expect(bottomOf("[data-testid=call-budget-notice]")).toBe("");
   } finally { restore(); }
+});
+
+// LOOKQUICK-1027: the late update line lay over the message box (its place was measured once, before the box existed).
+it("the late update line draws itself above the message box while there is one, and keeps the corner without one", async () => {
+  const stale = () => document.querySelector<HTMLElement>("[data-testid=update-stale-notice]")!;
+  expect(stale().className).toContain("fixed");
+  const place = document.createElement("div"); document.body.append(place);
+  let leave: (() => void) | undefined;
+  await act(async () => { leave = composerNoticeSlot.ref(place); });
+  expect(place.contains(stale())).toBe(true);
+  expect(stale().className).not.toContain("fixed");
+  expect(document.querySelectorAll("[data-testid=update-stale-notice]")).toHaveLength(1);
+  await act(async () => { leave!(); });
+  expect(place.contains(stale())).toBe(false);
+  expect(stale().className).toContain("fixed");
+  place.remove();
+});
+
+it("while a card of the first start is on screen nothing Murage wants to tell takes the corner; Undo still does", async () => {
+  let done = () => {};
+  await act(async () => { done = claimNotice("first-start"); });
+  expect(drawn()).toEqual([]);
+  await act(async () => { host.offerUndo({ kind: "local", key: "fixture:hide", message: "Tip hidden.", undo: () => {} }); });
+  expect(drawn()).toEqual(["undo"]);
+  await act(async () => { host.dismiss(); done(); });
+  expect(drawn()).toEqual(["stale"]);
 });
