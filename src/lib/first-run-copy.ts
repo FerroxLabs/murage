@@ -551,6 +551,23 @@ export const FIRST_RUN_COPY = {
       submit: "Connect Flux Router",
       working: "Connecting",
       signup: "I need a key",
+      /** THE BROWSER SIGN-IN, the main way in the desktop app (1.0.27, the
+       *  owner's picture of 25 December). Pasting a key is the small second
+       *  way there, and stays the main one where no browser sign-in exists. */
+      signin: "Sign in with Flux Router",
+      signinHint: "Opens your browser. New here? Make your account there.",
+      pasteInstead: "Paste a key instead",
+      signinInstead: "Sign in instead",
+      otherTool: "Use another AI tool",
+      waitingHeading: "Finish in your browser",
+      waitingLead: "Sign in there. Murage carries on by itself.",
+      waiting: "Waiting for your browser…",
+      signinCancel: "Cancel sign-in",
+      unfinishedHeading: "Sign in to Flux Router",
+      tryAgain: "Try again",
+      signedIn: "Signed in. Flux Router is connected.",
+      signedInKey: "Your key is locked away on this computer.",
+      signedInNext: "Next, your first job.",
       dismiss: "Not now",
       saved: "Connected, and the key is locked away on this computer. It never appears in our conversation.",
       failure: "That key did not connect. Check it and try again, or carry on without it.",

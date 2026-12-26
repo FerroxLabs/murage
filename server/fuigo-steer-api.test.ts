@@ -12,7 +12,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -78,7 +78,7 @@ async function bootServer(homeDir: string, port: number): Promise<{ child: Child
       fuigoTool: instance("fuigoTool", "fallback", { FAKE_ACP_INTERJECT_TOOL: "1" }),
     } }),
   );
-  const proc = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", join(SERVER_DIR, "testing", "idle-load-preload.mjs"), join(SERVER_DIR, "index.ts")], {
+  const proc = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(join(SERVER_DIR, "testing", "idle-load-preload.mjs")).href, join(SERVER_DIR, "index.ts")], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {

@@ -416,10 +416,10 @@ describe("scoped CI confirmation", () => {
     expect(vitest.name).toContain("Scoped Vitest confirmation");
     const to = (from, last) => Array.from({ length: last - from + 1 }, (_, at) => from + at);
     expect(vitest.strategy.matrix.vitest_shard).toBe(`\${{ fromJSON(inputs.vitest_file && '[1]' || '${JSON.stringify(to(1, 60))}') }}`);
-    // Windows runs the 60 measured shards of ci/windows-plan.tsv (scripts/ci-windows-plan.test.mjs) and ubuntu the 24 of ci/ubuntu-plan.tsv; macOS runs three shards of
+    // Windows runs the 60 measured shards of ci/windows-plan.tsv (scripts/ci-windows-plan.test.mjs) and ubuntu the 24 of ci/ubuntu-plan.tsv; macOS runs five shards of
     // the Mac-specific set (MAIN-RULING r202, scripts/ci-mac-split.test.mjs). The rest are excluded.
     expect(vitest.strategy.matrix.exclude).toEqual([
-      ...to(4, 60).map(vitest_shard => ({ os: "macos-latest", vitest_shard })),
+      ...to(6, 60).map(vitest_shard => ({ os: "macos-latest", vitest_shard })),
       ...to(25, 60).map(vitest_shard => ({ os: "ubuntu-24.04", vitest_shard })),
     ]);
     const full = vitest.steps.find(step => step.name === "Run Vitest shard");
@@ -435,8 +435,8 @@ describe("scoped CI confirmation", () => {
     expect(placeholderRoot.if).toBe("${{ !cancelled() && inputs.vitest_file == '' && matrix.os == 'ubuntu-24.04' && matrix.vitest_shard == 1 }}");
     expect(placeholderRoot.run).toContain("node_modules/vitest/vitest.mjs run --reporter=default --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate-root.json\" server/cloud-home/placeholder-launcher-root.test.ts");
     expect(placeholderRoot.run.startsWith("sudo -E ")).toBe(true);
-    expect(full.run).toContain("node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate.json\" \"${args[@]}\"");
-    expect(full.env.SHARD).toBe("${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 3 || 24 }}");
+    expect(full.run).toContain("node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=./scripts/ci-file-start-reporter.mjs --reporter=github-actions --reporter=json --outputFile.json=\"$RUNNER_TEMP/vitest-gate.json\" \"${args[@]}\"");
+    expect(full.env.SHARD).toBe("${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 5 || 24 }}");
     expect(full.env.MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE).toBe("${{ matrix.os == 'windows-latest' && '1' || '0' }}");
     // EXTENDED files run on Linux in a job that never fails the run, and `required` does not wait on it.
     const extended = workflow.jobs.extended;
@@ -469,11 +469,13 @@ describe("scoped CI confirmation", () => {
     // The blocking Windows shards leave out the same one file, which the standard-user step runs.
     expect(full.run).toContain("--skip server/installation-windows-backup-roundtrip.test.ts");
     expect(full.run).toContain('> "$RUNNER_TEMP/vitest-args.txt"');
-    // Every downstream gate still runs, unconditionally, in the quality job.
+    // Every downstream gate still runs in the quality job. The two after the first Electron tests also run when an earlier step was red,
+    // so one red step never hides the later ones; only a cancelled job stops them.
     for (const run of ["pnpm typecheck", "pnpm check:contrast", "pnpm broker:check", "pnpm broker:test", "pnpm test:electron", "pnpm test:packaged-server", "pnpm check:electron"]) {
       const step = steps.find(item => item.run === run);
       expect(step, run).toBeDefined();
-      expect(step.if, run).toBeUndefined();
+      expect(step.if, run).toBe(["pnpm test:packaged-server", "pnpm check:electron"].includes(run) ? "${{ !cancelled() }}" : undefined);
+      expect(step["continue-on-error"], run).toBeUndefined();
     }
     // The Worker is compiled on every run (FLUXCFG follow-up 6): broker:check
     // sits between the repo typecheck and the tests, on every platform.
