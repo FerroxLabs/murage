@@ -15,9 +15,10 @@ import { createInterface } from "node:readline";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { waitForExit } from "./testing/cleanup.ts";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { raiseLevel } from "./testing/raise-level.ts";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import type { EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { UNIFIED_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
@@ -34,6 +35,7 @@ process.env.MURAGE_AGENT_BROWSER_PATH = binary;
 const sensitive = path.join(dataDir, 'page-is-sensitive');
 const everyTab = path.join(dataDir, 'every-tab-is-sensitive');
 const reached = path.join(dataDir, 'reached.log');
+const uploads = path.join(dataDir, 'uploads.log');
 const engineDown = path.join(dataDir, 'engine-is-down');
 const file = path.join(dataDir, 'config.json');
 const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -56,6 +58,10 @@ registerHooks({ load(url, context, nextLoad) {
       },
       pages: async () => tabs.map(id => ({ id, url: 'about:blank' })),
       protected: async (_armed, skip) => existsSync(\${JSON.stringify(everyTab)}) || (existsSync(\${JSON.stringify(sensitive)}) && !skip?.has('fixture-tab-1')),
+      // As the real one (browser-upload.ts): with no answer yet nothing is handed over and the reply carries what to ask.
+      upload: async (request) => { if (request.approved === '') return { isError: true, content: [{ type: 'text', text: 'not answered' }], ask: { key: 'key-1', site: 'checked.example.com', files: request.files.map(file => ({ path: file.path, name: file.name, size: file.bytes.length + ' bytes' })) } };
+        if (request.approved !== undefined && request.approved !== 'key-1') throw new Error('not the upload the owner allowed');
+        appendFileSync(\${JSON.stringify(uploads)}, JSON.stringify({ site: request.site, files: request.files.map(file => [file.name, file.bytes.toString()]) }) + String.fromCharCode(10)); return { content: [{ type: 'text', text: 'attached' }] }; },
       resetStream() {}, input() {}, command: async () => '',
       connect: async () => 'fixture-stream', close: async () => {},
     }; }
@@ -70,6 +76,18 @@ registerHooks({ load(url, context, nextLoad) {
     if (start < 0 || end < 0) throw new Error('Browser version fixture anchor changed');
     return { format: 'module-typescript', shortCircuit: true, source: source.slice(0, start)
       + 'export async function verifyAgentBrowserBinary() {}' + String.fromCharCode(10) + source.slice(end) };
+  }
+  if (url.endsWith('/server/index.ts')) {
+    // The one bot named "Linked partition" works in a team's partition: only while its upload folders are worked out,
+    // because a live turn does not change partition.
+    const anchor = 'function browserUploadScope(botId: string, threadId: string): ReturnType<UploadScope> {';
+    const source = fs.readFileSync(new URL(url), 'utf8');
+    if (!source.includes(anchor)) throw new Error('Upload scope fixture anchor changed');
+    return { format: 'module-typescript', shortCircuit: true, source: source.replace(anchor, () => anchor
+      + ' const bot: any = store.bot(botId), task: any = store.taskByThread(botId, threadId); if (bot?.name !== "Linked partition") return uploadScopeOf(botId, threadId);'
+      + ' bot.partitionedAt = 1; task.sharedWork = { teamId: "00000000-0000-4000-8000-000000000001", createdAt: 1 };'
+      + ' try { return uploadScopeOf(botId, threadId); } finally { delete bot.partitionedAt; delete task.sharedWork; } }'
+      + ' function uploadScopeOf(botId: string, threadId: string): ReturnType<UploadScope> {') };
   }
   return nextLoad(url, context);
 } });
@@ -94,7 +112,7 @@ const engineDownFlag = () => join(fixture.info.dataDir, "engine-is-down");
 /** Start a turn that holds its browser authority until it is interrupted. */
 const holdTurn = async (bot: any, label: string) => {
   rmSync(fixture.fixtureDumpPath, { force: true });
-  expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `__fixture_hold_authority__ ${label}` })).status).toBe(202);
+  expect((await api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `__fixture_hold_authority__ ${label}` }))).toMatchObject({ status: 202 });
   await expect.poll(() => JSON.stringify(dump()?.prompt ?? ""), { timeout: 20_000 }).toContain(label);
   return dump();
 };
@@ -166,7 +184,7 @@ it("keeps the browser's tools listed once its page is protected, and every refus
     expect(first.systemPrompt).toContain(renderMurageTools(UNIFIED_BROWSER_SYSTEM_PROMPT, CLAUDE_TOOL_SURFACE, { browser: "browser" }));
     expect(first.systemPrompt).not.toContain("is locked");
     client = await openBrowser(first);
-    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(2);
+    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(3); // the engine's two and Murage's own agent_browser_upload
 
     writeFileSync(sensitiveFlag(), "1");
     const refused = await client.request("tools/call", { name: "agent_browser_snapshot", arguments: {} }) as any;
@@ -174,7 +192,7 @@ it("keeps the browser's tools listed once its page is protected, and every refus
     expect(refused.content[0].text).toContain("password, one-time-code or payment field, an embedded frame");
     expect(refused.content[0].text).toContain("Do not switch to another browser");
     // The lock does not empty the tool list (the next turn's fresh connection is checked below).
-    expect(((await client.request("tools/list", {})) as any).tools?.length ?? 0).toBe(2);
+    expect(((await client.request("tools/list", {})) as any).tools?.length ?? 0).toBe(3);
     await client.close(); client = undefined;
     await stopTurn(bot);
 
@@ -221,7 +239,7 @@ it("keeps the browser's tools listed once its page is protected, and every refus
     expect((await api("POST", `/api/bots/${bot.id}/browser`, { action: "release", generation: reopened.body.generation, expectedRevision: reopened.body.selectionRevision, expectedKey: reopened.body.sessionKey })).status).toBe(200);
     const third = await holdTurn(bot, "after-leaving");
     client = await openBrowser(third);
-    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(2);
+    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(3); // the engine's two and Murage's own agent_browser_upload
     expect(((await client.request("tools/call", { name: "agent_browser_snapshot", arguments: {} })) as any).content[0].text).toBe("fixture page");
     expect(third.systemPrompt).not.toContain("Your browser is locked:");
   } finally {
@@ -247,10 +265,131 @@ it("MACMOUNTS-ROUTE: an engine that cannot list its tools is answered browser_no
     await expect(client.request("tools/list", {})).rejects.toThrow("Murage's browser is not running right now");
     // Not sealed: the same connection answers once the engine is back.
     rmSync(engineDownFlag(), { force: true });
-    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(2);
+    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(3); // the engine's two and Murage's own agent_browser_upload
   } finally {
     await client?.close();
     rmSync(engineDownFlag(), { force: true });
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+  }
+}, 120_000);
+
+// BROWSERUPLOAD: the owner's turn attaches files from the bot's own folder through the real proxy and route; nothing else of Murage's leaves.
+const uploadsSent = () => { try { return readFileSync(join(fixture.info.dataDir, "uploads.log"), "utf8").trim().split("\n").map(line => JSON.parse(line)); } catch { return []; } };
+type Level = "ask" | "automatic" | "full" | "no-limits";
+const uploadBot = async (name: string, level: Level) => {
+  const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
+  expect(created.status).toBe(201);
+  const bot = created.body.bot;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", composio: false })).status).toBe(200);
+  const set = level === "no-limits" ? await raiseLevel(api, bot.id, { noLimits: true, acknowledgeNoLimits: true })
+    : level === "full" ? await raiseLevel(api, bot.id, { autoApprove: true, fullAccess: true, acknowledgeFullAccess: true })
+    : await api("PATCH", `/api/bots/${bot.id}`, { autoApprove: level === "automatic", fullAccess: false });
+  expect(set.status, JSON.stringify(set.body)).toBe(200);
+  const desk = join(fixture.info.dataDir, "workspaces", bot.id);
+  mkdirSync(desk, { recursive: true });
+  writeFileSync(join(desk, "cv.pdf"), "cv"); writeFileSync(join(desk, "letter.pdf"), "letter");
+  rmSync(join(fixture.info.dataDir, "uploads.log"), { force: true });
+  return { bot, desk };
+};
+const uploadWith = (client: EngineClient, ...files: string[]) => client.request("tools/call", { name: "agent_browser_upload", arguments: { files, site: "jobs.example.com" } }) as Promise<any>;
+const cardsOf = async (bot: any) => (await api("GET", `/api/threads/${bot.threadId}/messages?limit=200`)).body.messages.map((message: any) => message.card).filter((card: any) => card?.requestHandle);
+const uploading = async (name: string, level: Level, run: (client: EngineClient, bot: any, desk: string) => Promise<void>) => {
+  const { bot, desk } = await uploadBot(name, level);
+  let client: EngineClient | undefined;
+  try {
+    const turn = await holdTurn(bot, `${name}-turn`);
+    expect(turn.systemPrompt).toContain("Never use the system file picker");
+    client = await openBrowser(turn);
+    await run(client, bot, desk);
+  } finally {
+    await client?.close();
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+  }
+};
+
+it("at No limits a bot's upload carries files from its own folder with no card, and never Murage's data or another bot's folder", async () => {
+  await uploading("Upload fixture", "no-limits", async (client, bot, desk) => {
+    const next = join(fixture.info.dataDir, "workspaces", (await api("POST", "/api/bots", { name: "Neighbour fixture", modelSelection: { instanceId: "verification", model } })).body.bot.id);
+    mkdirSync(next, { recursive: true }); writeFileSync(join(next, "notes.pdf"), "notes");
+    expect((await uploadWith(client, join(desk, "cv.pdf"), join(desk, "letter.pdf"))).content[0].text).toBe("attached");
+    expect(uploadsSent()).toEqual([{ site: "jobs.example.com", files: [["cv.pdf", "cv"], ["letter.pdf", "letter"]] }]);
+    for (const path of [join(fixture.info.dataDir, "config.json"), join(next, "notes.pdf")]) {
+      const refused = await uploadWith(client, path);
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain("belongs to Murage itself");
+    }
+    expect(uploadsSent()).toHaveLength(1);
+    expect(await cardsOf(bot)).toEqual([]);
+  });
+}, 120_000);
+
+// A file that leaves the computer waits for the owner below No limits, as a file sent by email does (email/send-policy.ts waiting_attachment).
+describe.each(["ask", "automatic", "full"] as const)("a bot's upload at %s", (level) => {
+  it("waits on one card that names the files and the checked site, then attaches after Allow and nothing after Deny", async () => {
+    await uploading(`Card ${level}`, level, async (client, bot, desk) => {
+      const open = async () => (await cardsOf(bot)).filter((card: any) => !card.answered);
+      const first = uploadWith(client, join(desk, "cv.pdf"), join(desk, "letter.pdf"));
+      await expect.poll(async () => (await open()).length, { timeout: 10_000 }).toBe(1);
+      expect(uploadsSent()).toEqual([]);
+      const [card] = await open(), shown = JSON.stringify(card);
+      for (const said of ["cv.pdf", "letter.pdf", "checked.example.com"]) expect(shown).toContain(said);
+      expect(shown).not.toContain("jobs.example.com");
+      expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: card.requestHandle, action: "allow" })).status).toBe(200);
+      expect((await first).content[0].text).toBe("attached");
+      expect(uploadsSent()).toHaveLength(1);
+      expect(await cardsOf(bot)).toHaveLength(1);
+
+      const second = uploadWith(client, join(desk, "cv.pdf"));
+      await expect.poll(async () => (await open()).length, { timeout: 10_000 }).toBe(1);
+      expect((await api("POST", `/api/threads/${bot.threadId}/respond`, { requestHandle: (await open())[0].requestHandle, action: "deny" })).status).toBe(200);
+      const refused = await second;
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain("said no");
+      expect(uploadsSent()).toHaveLength(1);
+      expect(await cardsOf(bot)).toHaveLength(2);
+    });
+  }, 120_000);
+});
+
+it("Stop closes the card of a waiting upload and nothing is attached", async () => {
+  await uploading("Card stop", "ask", async (client, bot, desk) => {
+    const waiting = uploadWith(client, join(desk, "cv.pdf")).catch(error => error);
+    await expect.poll(async () => (await cardsOf(bot)).length, { timeout: 10_000 }).toBe(1);
+    await stopTurn(bot);
+    await waiting;
+    await expect.poll(async () => (await cardsOf(bot)).filter((card: any) => !card.answered).length, { timeout: 10_000 }).toBe(0);
+    expect(uploadsSent()).toEqual([]);
+  });
+}, 120_000);
+
+it.skipIf(process.platform === "win32")("a conversation folder that is a link opens nothing of the place it leads to", async () => {
+  await uploading("Linked talk", "no-limits", async (client, bot, desk) => {
+    const outside = join(fixture.info.dataDir, "..", `${basename(fixture.info.dataDir)}-outside`), talk = join(desk, "threads", bot.threadId);
+    mkdirSync(outside, { recursive: true }); mkdirSync(join(desk, "threads"), { recursive: true });
+    try {
+      writeFileSync(join(outside, "private.pdf"), "the owner's own");
+      if (existsSync(talk)) renameSync(talk, `${talk}-was`);
+      symlinkSync(outside, talk);
+      for (const path of [join(talk, "private.pdf"), join(outside, "private.pdf")]) expect(await uploadWith(client, path)).toMatchObject({ isError: true });
+      expect(uploadsSent()).toEqual([]);
+      expect((await uploadWith(client, join(desk, "cv.pdf"))).content[0].text).toBe("attached");
+    } finally { rmSync(talk, { force: true }); rmSync(outside, { recursive: true, force: true }); }
+  });
+}, 120_000);
+
+it.skipIf(process.platform === "win32")("a partition's folder that is a link opens nothing of the place it leads to", async () => {
+  const { bot, desk } = await uploadBot("Linked partition", "no-limits");
+  const root = join(fixture.info.dataDir, "workspaces", `${bot.id}.teams`, "00000000-0000-4000-8000-000000000001"), outside = join(fixture.info.dataDir, "..", `${basename(fixture.info.dataDir)}-outside-team`);
+  let client: EngineClient | undefined;
+  try {
+    client = await openBrowser(await holdTurn(bot, "linked-partition-turn"));
+    mkdirSync(root, { recursive: true }); writeFileSync(join(root, "cv.pdf"), "cv");
+    expect((await uploadWith(client, join(root, "cv.pdf"))).content[0].text).toBe("attached");
+    renameSync(root, `${root}-was`); mkdirSync(outside, { recursive: true }); writeFileSync(join(outside, "private.pdf"), "the owner's own"); symlinkSync(outside, root);
+    for (const path of [join(root, "private.pdf"), join(outside, "private.pdf"), join(desk, "cv.pdf")]) expect(await uploadWith(client, path)).toMatchObject({ isError: true });
+    expect(uploadsSent()).toHaveLength(1);
+  } finally {
+    await client?.close(); rmSync(outside, { recursive: true, force: true });
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
   }
 }, 120_000);

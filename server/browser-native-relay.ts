@@ -16,12 +16,13 @@ import { prepareCloudBrowserRestore, type CloudBrowserLaunch, type CloudRestoreS
 import { cloudRelayConnection } from "./cloud-home/browser-relay.ts";
 import { closeAgentBrowserSession, closeCapability } from "./browser-engine.ts";
 import WebSocket from "ws";
+import type { UploadRequest } from "./browser-upload.ts";
 import { ensureBrowserSandboxAccess } from "./browser-sandbox.ts";
 import { BrowserDocumentGuard } from "./browser-document-guard.ts";
 import type { AgentBrowserSpec } from "./browser-engine.ts";
 import { startHeadlessEngine, type EngineClient } from "./drivers/headless-browser-proxy.ts";
 import { closeSocketQuietly } from "./browser-socket-teardown.ts";
-import { BrowserEngineError, ENGINE_NOT_LAUNCHED } from "./browser-engine-error.ts";
+import { BrowserEngineError, browserNotPrepared, ENGINE_NOT_LAUNCHED } from "./browser-engine-error.ts";
 import { BROWSER_TAB_CLOSED, BROWSER_TAB_REPLACED, browserRefusal } from "./browser-lock.ts";
 import { isControlTokenMismatch, streamAuthHeaders } from "./browser-control-token.ts";
 import { originOf, prepareBrowserRestore, restoreScript, type OriginStorage, type RestoreSession } from "./browser-restore-store.ts";
@@ -47,6 +48,10 @@ export interface NativeBrowser {
   /** The same step ended (it returned or threw). The plain-words reply that takes the place of its result when the bot's tab
    * was replaced or lost under it, else nothing. */
   endStep?(gen: number): Promise<unknown>;
+  /** No system file picker during the bot's click on the page it is on (browser-document-guard.ts holdPicker). Absent: nothing is held back. */
+  holdPicker?(permit: () => boolean): Promise<() => Promise<boolean>>;
+  /** Files onto a file field of the page the bot is on. One bot step, `permit` read as for request. */
+  upload?(request: UploadRequest, permit: () => boolean): Promise<unknown>;
   command(args: string[]): Promise<unknown>;
   connect(onFrame: (frame: BrowserFrame) => void, onUrl: (url: string) => void, onDisconnect: () => void): Promise<string>;
   input(event: Record<string, unknown>): void;
@@ -297,7 +302,7 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     return true;
   };
   const startEngine = async () => {
-    await ensureBrowserSandboxAccess(spec); active();
+    await ensureBrowserSandboxAccess(spec).catch((error) => { throw browserNotPrepared(error); }); active();
     if (forgetEndedEngine()) console.warn("[browser] engine process had ended; starting a fresh one");
     if (!initialized) {
       permitted(); closeAcknowledged = false;
@@ -592,6 +597,12 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
     });
   });
   const guard = new BrowserDocumentGuard(guardCommand, { ...(attached ? { connectTimeoutMs: USER_CHROME_ALLOW_WAIT_MS } : {}), ...(spec.guardCdpUrl ? { endpoint: spec.guardCdpUrl } : {}), ...(spec.guardScope ? { scope: spec.guardScope } : {}), ...(options.permit ? { permit: options.permit } : {}), connection: cloudRelayConnection("cdp", spec.env) });
+  /** The tab the bot is on, as the engine names it; the page check's own connection then works in that tab. */
+  const currentTab = async (permit: () => boolean, stepGen?: number): Promise<string | undefined> => {
+    const listed = await browser.request("tools/call", { name: "agent_browser_tab_list", arguments: {} }, { internal: true, permit, ...(stepGen !== undefined ? { stepGen } : {}) }) as { structuredContent?: { response?: { data?: { tabs?: { active?: unknown; targetId?: unknown }[] } } } } | null;
+    const target = listed?.structuredContent?.response?.data?.tabs?.find(tab => tab.active === true)?.targetId;
+    return typeof target === "string" ? target : undefined;
+  };
   const browser: NativeBrowser = {
     command,
     protected: (armed = true, skip) => guard.protected(armed, skip),
@@ -677,6 +688,28 @@ export function createNativeBrowser(spec: AgentBrowserSpec, options: NativeBrows
       if (gen === stepGen) return undefined;
       told = gen;
       return toldBot(BROWSER_TAB_REPLACED);
+    },
+    async holdPicker(permit) {
+      const target = await currentTab(permit);
+      if (target === undefined) throw new Error("No page is open");
+      return guard.holdPicker(target);
+    },
+    async upload(request, permit) {
+      const step = await browser.beginStep!("agent_browser_upload", permit);
+      if ("notice" in step) return step.notice;
+      let outcome: { result: unknown } | { error: unknown };
+      try {
+        const target = await currentTab(permit, step.gen);
+        // After the tab list: that request ends with dialog answering switched off again.
+        guard.answerDialogs(true);
+        outcome = target !== undefined ? { result: await guard.upload(target, request, () => permit() && gen === step.gen) }
+          : { result: toldBot("No page is open in your browser, so nothing was attached. Open the page first.") };
+      } catch (error) { outcome = { error }; }
+      finally { guard.answerDialogs(false); }
+      const moved = await browser.endStep!(step.gen);
+      if (moved !== undefined) return moved;
+      if ("error" in outcome) throw outcome.error;
+      return outcome.result;
     },
     ownerReached(address) { const origin = originOf(address); if (origin) restore?.passed(origin); },
     async connect(onFrame, onUrl, onDisconnect) {

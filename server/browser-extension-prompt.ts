@@ -13,6 +13,9 @@ export function extensionBrowserUnavailablePrompt(reason: string): string {
 /** What the retired bot route answers (W3): a bot cannot ask for browser setup. */
 export const BOT_BROWSER_SETUP_GONE = "Bots no longer ask for browser setup. Carry on without the owner's browser; Murage tells the owner.";
 
+/** Murage for Chrome has no way to set a file field yet: said up front and again if the bot calls the upload tool (browser-extension-executor.ts). */
+export const EXTENSION_NO_UPLOAD_TEXT = "You cannot attach files through Murage for Chrome. When a page needs a file, do not click its upload button: name the file and its folder and ask the owner to attach it on that page, or to switch your browser to \"My Chrome, direct\" or your own browser.";
+
 export type ExtensionPromptOptions = {
   /** The bot's approval mode: a card for each step, one approval per task, or Full access. */
   mode: "step" | "task" | "full";
@@ -34,6 +37,7 @@ export function extensionBrowserSystemPrompt(options: ExtensionPromptOptions = {
     "A tool result may also start with NOT DONE, which means the step did not happen, or PAUSED, which means the owner paused you. Read that line and act on it before anything else.",
     "A site must be allowed by the owner before you use it, and a site set to Never stays closed. A page with a password, payment or one-time-code field needs the owner to use it directly; do not ask for those values. Opening a new address is always possible.",
     "You cannot paste, copy or select all, and downloads are blocked. A page that opens a dialog or a new tab is reported to you in the next result; a new tab on an approved site is shared with you, any other stays private.",
+    EXTENSION_NO_UPLOAD_TEXT,
     "When a result says the page changed, take a new snapshot before the next step. A reference from an old snapshot no longer applies.",
   ];
   if (options.checker === "on") lines.push("Murage checks each step against the owner's request before it runs. A step that does not match what the owner asked for is held back and the owner is asked.");
