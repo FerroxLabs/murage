@@ -563,6 +563,21 @@ async function keptTurn(name: string, word: string, native: string, say = 'Hold 
   return { bot, notebook, files };
 }
 /** The server dies with the kept turn still running (its own pid, the fixture's child); `between` runs on the stopped folder; then a real start. */
+/** Moves a stopped server's data folder. Windows refuses the move while a child process the killed server left behind still has a file open in
+ *  it; those children end when their pipe to the server closes, so the move is tried again until they are gone. Any other error is thrown at once. */
+async function moveStoppedFolder(from: string, to: string): Promise<void> {
+  const until = Date.now() + 20000;
+  for (;;) {
+    try { renameSync(from, to); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY') || Date.now() >= until) throw error;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+/** A folder link at `at`. On Windows a junction, which an ordinary user may make (a symbolic link there needs a privilege). */
+const linkFolder = (target: string, at: string) => symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
 async function killAndStart(between?: () => void | Promise<void>) {
   const pid = fixture.info.pid;
   process.kill(pid, 'SIGKILL');
@@ -701,6 +716,8 @@ it.each(['boot', 'Try again'] as const)('R8-1: chat A\'s pass row delete fails w
   writeFileSync(file('kept-delete-fail'), '');
   writeFileSync(file('owner-done'), '');
   await expect.poll(() => log().find(row => row.threadId === bot.threadId && row.tag === 'owner-save'), { timeout: 30000 }).toBeDefined();
+  // A's pass takes the lines out first and then fails at its row delete: wait for the first, then leave the delete its time to fail
+  await expect.poll(() => files.map(target => readFileSync(target, 'utf8').includes(native)), { timeout: 30000 }).toEqual([false, false, false]);
   await new Promise(resolve => setTimeout(resolve, 800));
   rmSync(file('kept-delete-fail'), { force: true });
   expect(files.map(target => readFileSync(target, 'utf8').includes(native)), 'setup: chat A\'s pass ran (its native lines are gone)').toEqual([false, false, false]);
@@ -1309,7 +1326,7 @@ it('restored to another data folder: the owner saves after the Forget stay at th
   expect(files.map(target => readFileSync(target, 'utf8').includes(native)), 'setup: the native write is in every file before the crash').toEqual([true, true, true]);
   // the folder is restored at another path: the server's data folder (realpath of MURAGE_DATA_DIR) is no longer the one the saves were made in
   const before = realpathSync(fixture.info.dataDir);
-  await killAndStart(() => { movedDataDir = `${before}-restored`; renameSync(before, movedDataDir); symlinkSync(movedDataDir, fixture.info.dataDir); });
+  await killAndStart(async () => { movedDataDir = `${before}-restored`; await moveStoppedFolder(before, movedDataDir); linkFolder(movedDataDir, fixture.info.dataDir); });
   expect(realpathSync(fixture.info.dataDir), 'setup: the next start runs on the restored folder at its new path').toBe(movedDataDir);
   const texts = files.map(target => readFileSync(target, 'utf8'));
   expect([texts[0].includes(owner), texts[2].includes(ownerGeneral)], 'the owner lines saved after the Forget are still in MEMORY.md and GENERAL.md after the start on the restored folder').toEqual([true, true]);
@@ -1322,12 +1339,12 @@ it('restored to another data folder: the owner saves after the Forget stay at th
 // makes, installation-encrypted-backup.ts), and through the 1.0.25 step back. The fixture's data folder path is pointed at the folder to boot.
 /** Points the fixture's data folder path at `target`; a real folder there is moved aside first (removed at the end). Returns where the
  *  folder in use until now is. */
-function pointDataDirAt(target: string): string {
+async function pointDataDirAt(target: string): Promise<string> {
   const at = fixture.info.dataDir;
   let was = realpathSync(at);
   if (lstatSync(at).isSymbolicLink()) unlinkSync(at);
-  else { was = `${was}-aside-${madePaths.length}`; renameSync(at, was); madePaths.push(was); }
-  symlinkSync(target, at);
+  else { was = `${was}-aside-${madePaths.length}`; await moveStoppedFolder(at, was); madePaths.push(was); }
+  linkFolder(target, at);
   return was;
 }
 /** The stopped folder is backed up by the recovery command, restored into a new folder that does not exist yet, reviewed and activated;
@@ -1341,7 +1358,7 @@ async function restoreToNewFolder(tag: string): Promise<string> {
   const review = await installationRecoveryCommand(['review', '--data-dir', to]) as { reviewHash: string };
   await installationRecoveryCommand(['activate', '--data-dir', to, '--review-hash', review.reviewHash, '--acknowledge-notice', 'yes']);
   for (const name of readdirSync(from).filter(name => name.startsWith('.verification-instrumentation'))) copyFileSync(join(from, name), join(to, name));
-  pointDataDirAt(to);
+  await pointDataDirAt(to);
   return to;
 }
 /** The bot's pass rows K (owner rows not counted). */
@@ -1412,7 +1429,7 @@ it('RL-3: restored into a new folder, an owner save keeps only its own file: the
   expect({ home: holds(mine, b.bot.id, 'memory', 'MEMORY.md'), general: holds(mineGeneral, `${b.bot.id}.general`, 'memory', 'GENERAL.md') }, 'the owner\'s text in a topic note named MEMORY.md or GENERAL.md is gone').toEqual({ home: false, general: false });
 }, 600000);
 
-it('RL-4 (W10): the 1.0.25 step back carries rows K; after it the owner line stays and the native write is gone, restored to a new folder and on the same folder', async () => {
+it('RL-4 (W10): the 1.0.25 step back runs the open notebook pass and ends its rows K; after it the owner lines stay, one typed on 1.0.25 too, and the native write is gone, restored to a new folder and on the same folder', async () => {
   const word = 'HAZELMOTH', native = `Native ${word} line.`, owner = `My ${word} line.`;
   const { bot, files } = await keptTurn('Step back fixture', word, native);
   await ownerSaves(bot.id, owner);
@@ -1423,6 +1440,9 @@ it('RL-4 (W10): the 1.0.25 step back carries rows K; after it the owner line sta
   const rows = () => { const db = new DatabaseSync(db1, { readOnly: true }); try { return (db.prepare(`SELECT name FROM main.transcript_index_state WHERE name LIKE 'forget_kept_1026:%' ORDER BY name`).all() as Array<{ name: string }>).map(row => row.name); } finally { db.close(); } };
   const before = rows();
   expect({ stepBack: await installationRecoveryCommand(['memory-downgrade', '--data-dir', d1, '--to', '15']) }, 'setup: the format-15 step back').toMatchObject({ stepBack: { ok: true } });
+  // MAIN-RULING 2026-12-23T15:27:49Z (3)(a): 1.0.25 ignores rows K and sends the notebook to the model, so the killed turn's pass has run by now
+  expect(files.map(target => { const lines = readFileSync(target, 'utf8').split('\n'); return { native: lines.includes(native), owner: lines.includes(owner) }; }), 'RL-4: what 1.0.25 reads: the native write is gone, the owner line stays')
+    .toEqual([{ native: false, owner: true }, { native: false, owner: false }, { native: false, owner: false }]);
   // 1.0.25 opens the file (nothing it refuses, stepback25-1026.test.ts), backs it up and restores it: a consistent copy of the file put back
   const copy = join(d1, '..', `rl4-copy-${process.pid}.db`);
   madePaths.push(copy);
@@ -1434,21 +1454,26 @@ it('RL-4 (W10): the 1.0.25 step back carries rows K; after it the owner line sta
     } finally { db.close(); } }
   for (const suffix of ['', '-wal', '-shm']) rmSync(db1 + suffix, { force: true });
   copyFileSync(copy, db1);
-  expect(rows(), 'W10: the 1.0.25 step back, backup and restore carry every row K (passes and the owner row)').toEqual(before);
+  // MAIN-RULING r306 (2) (was: every row K is carried): the swept pass ends at the step back. 1.0.25's editor writes no owner row, so a carried
+  // pass took what the owner typed there at the next 1.0.26 start (Astra dd780b0518 High): the line below, typed on 1.0.25
+  expect({ had: before.length > 0, rows: rows() }, 'W10: the step back ends every row K it has run').toEqual({ had: true, rows: [] });
+  const typed25 = `Typed ${word} line on 1.0.25.`;
+  appendFileSync(files[0], `${typed25}\n`);
   // (b) 1.0.25's restore into a new folder carries messages.db and the workspaces/ notebook files; 1.0.26 starts there
   const d2 = join(d1, '..', `rl4-${process.pid}`);
   madePaths.push(d2);
   cpSync(d1, d2, { recursive: true });
-  const stepped = pointDataDirAt(d2);
+  const stepped = await pointDataDirAt(d2);
   await fixture.restart();
   headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': ((await (await fetch(fixture.info.url + '/api/desktop-secret')).json()) as { secret: string }).secret };
   expect(realpathSync(fixture.info.dataDir), 'setup: 1.0.26 starts on the new folder').toBe(realpathSync(d2));
   const texts = () => files.map(target => readFileSync(target, 'utf8').split('\n'));
   expect(texts()[0].includes(owner), 'RL-4 (b): after the 1.0.25 round trip into a new folder the owner line saved after the Forget stays in MEMORY.md').toBe(true);
+  expect(texts()[0].includes(typed25), 'RL-4 (b): the line the owner typed on 1.0.25 stays').toBe(true);
   expect(texts().map(lines => lines.includes(native)), 'RL-4 (b): the native write is gone from every file').toEqual([false, false, false]);
   // (a) 1.0.26 starts on the stepped-back folder itself
-  await killAndStart(() => { pointDataDirAt(stepped); });
+  await killAndStart(async () => { await pointDataDirAt(stepped); });
   expect(realpathSync(fixture.info.dataDir), 'setup: 1.0.26 starts on the stepped-back folder').toBe(stepped);
-  expect({ owner: texts()[0].includes(owner), native: texts().map(lines => lines.includes(native)) }, 'RL-4 (a): on the same folder the owner line stays and the native write is gone')
-    .toEqual({ owner: true, native: [false, false, false] });
+  expect({ owner: texts()[0].includes(owner), typed25: texts()[0].includes(typed25), native: texts().map(lines => lines.includes(native)) }, 'RL-4 (a): on the same folder the owner line stays and the native write is gone')
+    .toEqual({ owner: true, typed25: true, native: [false, false, false] });
 }, 600000);

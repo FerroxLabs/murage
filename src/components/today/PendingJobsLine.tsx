@@ -3,6 +3,9 @@
 
 import { FIRST_RUN_COPY, settingUpMoreLine } from "@/lib/first-run-copy";
 import { jobTitle } from "@/lib/first-run-pending";
+import { Button } from "@/components/ui/Button";
+import { Row, Rows } from "@/components/ui/Row";
+import "@/components/ui/look.css";
 import { usePendingJobs } from "./use-pending-jobs";
 
 export function PendingJobsLine() {
@@ -11,19 +14,17 @@ export function PendingJobsLine() {
   const copy = FIRST_RUN_COPY.chat.jobs;
   const running = ids.filter((id) => !failed.has(id));
   return (
-    <div data-today="pending-jobs" className="mt-5 rounded-2xl bg-card px-4 py-3 text-[14px] text-ink">
-      {running.length > 0 && <p role="status">{settingUpMoreLine(running.map(jobTitle))}</p>}
-      <ul className="mt-1 grid gap-1">
+    <div data-today="pending-jobs" className="lk-card">
+      {running.length > 0 && <p role="status" className="px-4 pt-3">{settingUpMoreLine(running.map(jobTitle))}</p>}
+      <Rows>
         {ids.map((id) => (
-          <li key={id} className="flex flex-wrap items-center gap-2 text-[13px] text-ink-secondary">
-            <span>{jobTitle(id)}{failed.has(id) ? ` ${copy.failed}` : ""}</span>
-            {failed.has(id) && (
-              <button type="button" className="min-h-8 px-1 text-accent hover:underline" onClick={() => retry(id)}>{copy.tryAgain}</button>
-            )}
-            <button type="button" aria-label={`${copy.stop} ${jobTitle(id)}`} className="min-h-8 px-1 text-ink-secondary hover:text-ink" onClick={() => void stop(id)}>{copy.stop}</button>
-          </li>
+          <Row key={id} wrap title={jobTitle(id)} meta={failed.has(id) ? copy.failed : undefined}
+            actions={<>
+              {failed.has(id) && <Button onClick={() => retry(id)}>{copy.tryAgain}</Button>}
+              <Button kind="quiet" aria-label={`${copy.stop} ${jobTitle(id)}`} onClick={() => void stop(id)}>{copy.stop}</Button>
+            </>} />
         ))}
-      </ul>
+      </Rows>
     </div>
   );
 }

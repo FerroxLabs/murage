@@ -96,6 +96,14 @@
     "value": 1
   },
   {
+    "id": "REAL.queued",
+    "scenario": "realEngine",
+    "what": "queued message answered once, after the turn (engines that cannot steer)",
+    "path": "scenarios.realEngine.queued",
+    "op": ">=",
+    "value": 1
+  },
+  {
     "id": "REAL.stopped",
     "scenario": "realEngine",
     "what": "active turn stopped",

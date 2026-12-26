@@ -37,7 +37,8 @@ import { FirstRunPhases } from "@/components/FirstRunPhases";
 import { FirstRunWelcome } from "@/components/FirstRunWelcome";
 import { pictureHeld } from "@/lib/first-run-welcome";
 import { useRefreshSetupOnBotChange, useSetupView } from "@/components/FirstRunChrome";
-import { firstRunOwnsMainView } from "@/lib/first-run";
+import { firstRunOwnsMainView, firstStartCardShows } from "@/lib/first-run";
+import { useNoticeTurn } from "@/lib/notice-lane";
 import { settleSendKeyForUpgrade } from "@/lib/send-key";
 import { BotListDrawerProvider, PhoneBotListBar, useBotListDrawer } from "@/components/OpenBotListButton";
 import { heldComputerControlBotIds } from "@/lib/computer-control";
@@ -289,6 +290,7 @@ function Shell() {
   // key, while the phase bar above read `2 · switch it on`. See
   // `firstRunOwnsMainView`.
   const setupOwnsView = firstRunOwnsMainView(setupView);
+  useNoticeTurn("first-start", state.activeView === "chat" && firstStartCardShows(bot));
   // UX 1.0.13: the launch's Today landing waits for the setup view. While first run owns the main view it gives way
   // to the Chief's chat (a saved conversation can exist before the setup flow is done); until the view answers, the
   // chat shows, so a first run never flashes Today.
@@ -679,6 +681,7 @@ function Shell() {
         surface={feedbackSurface(desktop, isCloudOrigin())}
         noEngines={noEngines}
         enginesOff={enginesSwitchedOff}
+        railCovered={cloudHomeView}
         firstRun={setupOwnsView && setupView ? { next: setupView.next, chiefBotId: setupView.chiefBotId, blocked: setupView.blocked } : null}
       />
       {/* L4C: hints once (each coach mark shows one time on this device; "Show hints again" in help resets them). */}

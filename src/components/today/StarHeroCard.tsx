@@ -7,6 +7,7 @@
 // again", which ends every ask for good, as does a star click.
 import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { Star, X } from "lucide-react";
+import "@/components/ui/look.css";
 import { t, localeVersion, subscribeLocale } from "@/lib/i18n";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { pendingApprovals, openQuestions } from "@/lib/pending-approval";
@@ -15,6 +16,7 @@ import { getStarState, isStoreBuild, openStarPage, pressDontAsk, pressStar, star
 import { useOwnersComputer } from "@/lib/use-surface";
 import { useSetupView } from "@/components/FirstRunChrome";
 import { olderOpenCards, useStore, visibleMessages, type AppState } from "@/state/store";
+import "./today-cards.css";
 
 /** A turn is running in any chat or room, or an approval or question is open in the one on screen. */
 function stateBusyFor(state: Pick<AppState, "bots" | "groups" | "selectedId">): { turnRunning: boolean; approvalOpen: boolean } {
@@ -75,28 +77,28 @@ export function StarHeroCardView({ count, onDone, thanked: kept, onThanked }: { 
     pressStar();
   };
   return (
-    <section aria-labelledby={titleId} data-testid="star-hero" className="relative overflow-hidden rounded-xl border border-accent/30 bg-panel p-5 md:p-6">
+    <section aria-labelledby={titleId} data-testid="star-hero" className="lk-card t-star">
       <button
         type="button"
         onClick={() => { pressDontAsk(); onDone?.(); }}
-        className="absolute right-2 top-2 flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] text-ink-secondary hover:bg-control hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        data-kind="quiet" className="lk-btn t-never"
       >
-        <X className="size-4" aria-hidden="true" />{t("starAsk.never")}
+        <span className="lk-btn-face"><X className="lk-ico" aria-hidden="true" />{t("starAsk.never")}</span>
       </button>
-      <p className="pr-36 text-[12px] font-medium uppercase tracking-wide text-accent">{t("starAsk.c.eyebrow")}</p>
-      <h2 id={titleId} className="mt-1 text-[20px] font-semibold leading-snug text-ink">{t("starAsk.c.title")}</h2>
-      <p className="mt-3 max-w-2xl text-[14px] leading-relaxed text-ink-secondary">{t("starAsk.c.body")}</p>
-      <p className="mt-3 text-[13.5px] italic text-ink">{t("starAsk.c.signature")}</p>
-      {failed && <p role="alert" className="mt-3 text-[13px] text-ink-secondary">{t("starAsk.failed")}</p>}
-      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <p className="t-eyebrow">{t("starAsk.c.eyebrow")}</p>
+      <h2 id={titleId} className="lk-answer-title">{t("starAsk.c.title")}</h2>
+      <p className="max-w-2xl text-ink-secondary">{t("starAsk.c.body")}</p>
+      <p className="italic">{t("starAsk.c.signature")}</p>
+      {failed && <p role="alert" className="lk-meta">{t("starAsk.failed")}</p>}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {thanked ? (
-          <p role="status" className="text-[14px] font-medium text-ink">{t("starAsk.a.thanks")}</p>
+          <p role="status" className="font-medium">{t("starAsk.a.thanks")}</p>
         ) : (
-          <button type="button" onClick={() => void starIt()} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-[14px] font-medium text-accent-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
-            <Star className="size-4" aria-hidden="true" />{t("starAsk.star")}
+          <button type="button" onClick={() => void starIt()} className="lk-btn">
+            <span className="lk-btn-face"><Star className="lk-ico" aria-hidden="true" />{t("starAsk.star")}</span>
           </button>
         )}
-        {count !== null && <p data-star-proof="" className="text-[13px] text-ink-secondary">{t("starAsk.c.proof", { count: count.toLocaleString() })}</p>}
+        {count !== null && <p data-star-proof="" className="lk-meta">{t("starAsk.c.proof", { count: count.toLocaleString() })}</p>}
       </div>
     </section>
   );

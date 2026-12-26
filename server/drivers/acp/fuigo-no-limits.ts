@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { writeFileAtomic } from "../../atomic.ts";
 import { pathExists, readText } from "../isolation-cache.ts";
 import { registerScopeReconstructor, scopedCliHome, scopeSourceOf, scopedCliHomeRoot, type ScopedCliHomeSpec } from "../scoped-cli-home.ts";
-import { filterGrokConfigToml } from "./grok-scope.ts";
+import { filterGrokConfigToml, keepConfigTables } from "./grok-scope.ts";
 import { linkNoLimitsState } from "../no-limits-state.ts";
 
 const KIND = "fuigo-no-limits";
 const PERMISSION_ROOTS = new Set(["permission", "permissions", "ui", "sandbox", "folder_trust", "claude_compat"]);
 const SHARED_STATE = ["sessions", "skills", "hooks", "agents", "logs"];
+/** The owner's own models: which ones there are and how each is reached. Nothing about permission, trust, hooks or MCP servers. */
+const MODEL_ROOTS = new Set(["model", "model_providers", "auth_provider"]);
 
 /** H102: Fuigo names every new engine session with its own model call just before the answer (session_summary.rs,
  *  tool_choice session_title, max_tokens 100, flux-fast or the route's model), and every desktop turn starts a new engine,
@@ -20,11 +22,23 @@ const SHARED_STATE = ["sessions", "skills", "hooks", "agents", "logs"];
  *  Fuigo home Murage writes. Same pin as Cloud (deploy/cloud-home/murage-turn-launch.py FUIGO_PINS). */
 export const FUIGO_HOST_TITLE_PIN = '[session]\ntitle_policy = "host"\n';
 
+function ownerConfig(home: string): string {
+  try { return readText(join(home, "config.toml")); } catch { return ""; /* an empty owner config is valid */ }
+}
+
+/** The model lists of the owner's provider keys, used where they are, so a turn offers the models the picker read from the owner's
+ *  home and a refreshed list lands there. Linked only when the owner has the folder; it is never made for them. The sign-in store
+ *  (subscriptions) is NOT linked: Fuigo up to 1.0.54 refuses a store folder that is a link, so its models would be listed and no
+ *  reply could use them. */
+function linkProviderKeys(turnHome: string, stateHome: string): void {
+  if (statSync(join(stateHome, "provider-keys"), { throwIfNoEntry: false })?.isDirectory()) linkNoLimitsState(turnHome, stateHome, ["provider-keys"]);
+}
+
+const stateHomeOf = (home: string): string => home.startsWith(scopedCliHomeRoot(KIND)) ? scopeSourceOf(home) ?? home : home;
+
 /** The owner's [session] table is left out of the copy, so the pin's table is the only one and always wins. */
 function noLimitsConfig(home: string): string {
-  let text = "";
-  try { text = readText(join(home, "config.toml")); } catch { /* an empty owner config is valid */ }
-  return `${filterGrokConfigToml(text, new Set([...PERMISSION_ROOTS, "session"]))}\n[claude_compat]\nimported = true\n${FUIGO_HOST_TITLE_PIN}`;
+  return `${filterGrokConfigToml(ownerConfig(home), new Set([...PERMISSION_ROOTS, "session"]))}\n[claude_compat]\nimported = true\n${FUIGO_HOST_TITLE_PIN}`;
 }
 
 /** Native user denies and mode pins must not outrank the owner's No limits
@@ -55,12 +69,17 @@ export function applyFuigoNoLimitsHome(env: Record<string, string | undefined>, 
 
 /** The private launch home shares native state without sharing a saved folder grant. */
 export function populateFuigoNoLimitsTurnHome(sourceHome: string, turnHome: string): void {
-  const stateHome = sourceHome.startsWith(scopedCliHomeRoot(KIND)) ? scopeSourceOf(sourceHome) ?? sourceHome : sourceHome;
+  const stateHome = stateHomeOf(sourceHome);
   writeFileAtomic(join(turnHome, "config.toml"), noLimitsConfig(stateHome), { mode: 0o600 });
   linkNoLimitsState(turnHome, stateHome, SHARED_STATE);
+  linkProviderKeys(turnHome, stateHome);
 }
 
-/** An automatic turn's private home starts without native configuration; its only setting is the host title (H102). */
-export function pinFuigoTurnHomeTitle(turnHome: string): void {
-  writeFileAtomic(join(turnHome, "config.toml"), FUIGO_HOST_TITLE_PIN, { mode: 0o600 });
+/** An automatic turn's private home starts without the owner's native configuration, except their own models (MODEL_ROOTS): the
+ *  picker offers those, so the turn must reach them. The host title (H102) is its only other setting. */
+export function populateFuigoAutomaticTurnHome(sourceHome: string, turnHome: string): void {
+  const stateHome = stateHomeOf(sourceHome);
+  const models = keepConfigTables(ownerConfig(stateHome), MODEL_ROOTS);
+  writeFileAtomic(join(turnHome, "config.toml"), `${models}${models && !models.endsWith("\n") ? "\n" : ""}${FUIGO_HOST_TITLE_PIN}`, { mode: 0o600 });
+  linkProviderKeys(turnHome, stateHome);
 }

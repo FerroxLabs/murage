@@ -19,7 +19,7 @@ import type { HealthIssue } from "../../../shared/sentinel-view";
 /** The one fix a finding offers: a button that does it, a button to the exact place, or a step in words. */
 export type FindingFix =
   | { kind: "do"; action: "switch-on"; engineId: string }
-  | { kind: "go"; section: "engines" | "models"; step: LocaleKey }
+  | { kind: "go"; section: "engines" | "models" | "backups"; label: LocaleKey; step: LocaleKey }
   | { kind: "step"; step: LocaleKey; then?: "flux-recheck" };
 
 export interface HealthFinding {
@@ -30,8 +30,6 @@ export interface HealthFinding {
   title: string;
   matters: string;
   fix: FindingFix;
-  /** Words for the top line: "Start with Flux Router." */
-  subject: string;
   /** The question Ask your bot puts in the Chief's chat, not sent. Only where a bot can help. */
   ask?: string;
 }
@@ -39,7 +37,7 @@ export interface HealthFinding {
 /** One line of the findings column: an engine or Flux finding, or an open check from the background checks. */
 export type FindingEntry =
   | { kind: "finding"; finding: HealthFinding }
-  | { kind: "check"; fold: HealthFold<HealthIssue>; area: number; subject: string };
+  | { kind: "check"; fold: HealthFold<HealthIssue>; area: number };
 
 /** Where each background check sits in the order table (section 2). Anything not listed sits after memory learning. */
 export function checkArea(titleKey: string): number {
@@ -49,13 +47,6 @@ export function checkArea(titleKey: string): number {
   if (titleKey.startsWith("health.extraction.")) return 9;
   return 10;
 }
-
-const CHECK_SUBJECT: Readonly<Record<number, LocaleKey>> = {
-  3: "ux.l2a.health.area.engines",
-  4: "ux.l2a.health.area.backups",
-  5: "ux.l2a.health.area.storage",
-  9: "ux.l2a.health.area.memory",
-};
 
 export const FLUX_WATCH_PCT = 80;
 export const FLUX_EXPIRY_WATCH_MS = 7 * 86_400_000;
@@ -74,18 +65,18 @@ function engineFinding(row: EngineHealthRow, primaryId: string | null): HealthFi
   const matters = (slug: string): string => used > 0
     ? t(`ux.l2b.health.doc.${slug}.matters` as LocaleKey, { engine, bots: botsWord(used) })
     : t(`ux.l2b.health.doc.${slug}.mattersDefault` as LocaleKey, { engine });
-  const base = { area, subject: engine };
+  const base = { area };
   switch (row.state) {
     case "off":
       return { ...base, key: `engine-off:${row.id}`, level: "act", title: t("ux.l2b.health.doc.engineOff.title", { engine }), matters: matters("engineOff"), fix: { kind: "do", action: "switch-on", engineId: row.id } };
     // A bundled Fuigo that will not start is its own finding: the bots on it stop, and Engines can set it up again.
     case "missing":
-      if (row.fuigo) return { ...base, key: `engine-missing:${row.id}`, level: "act", title: t("ux.l2b.health.doc.fuigoMissing.title", { engine }), matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "go", section: "engines", step: "ux.l2b.health.doc.engineMissing.step" } };
-      return { ...base, key: `engine-missing:${row.id}`, level: "act", title: t("ux.l2b.health.doc.engineMissing.title", { engine }), matters: matters("engineMissing"), fix: { kind: "go", section: "engines", step: "ux.l2b.health.doc.engineMissing.step" } };
+      if (row.fuigo) return { ...base, key: `engine-missing:${row.id}`, level: "act", title: t("ux.l2b.health.doc.fuigoMissing.title", { engine }), matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "go", section: "engines", label: "ux.l2a.health.setUp", step: "ux.l2b.health.doc.engineMissing.step" } };
+      return { ...base, key: `engine-missing:${row.id}`, level: "act", title: t("ux.l2b.health.doc.engineMissing.title", { engine }), matters: matters("engineMissing"), fix: { kind: "go", section: "engines", label: "ux.l2a.health.setUp", step: "ux.l2b.health.doc.engineMissing.step" } };
     // Fuigo is never signed out: a missing login is its Flux key, and Flux Router speaks for that.
     case "signed-out":
       if (row.fuigo) return null;
-      return { ...base, key: `engine-signed-out:${row.id}`, level: "act", title: t("ux.l2b.health.doc.engineSignedOut.title", { engine }), matters: matters("engineSignedOut"), fix: { kind: "go", section: "engines", step: "ux.l2b.health.doc.engineSignedOut.step" } };
+      return { ...base, key: `engine-signed-out:${row.id}`, level: "act", title: t("ux.l2b.health.doc.engineSignedOut.title", { engine }), matters: matters("engineSignedOut"), fix: { kind: "go", section: "engines", label: "ux.l2a.health.signIn", step: "ux.l2b.health.doc.engineSignedOut.step" } };
     case "limit":
       return { ...base, key: `engine-limit:${row.id}`, level: "watch", title: t("ux.l2b.health.doc.engineLimit.title", { engine }), matters: matters("engineLimit"), fix: { kind: "step", step: "ux.l2b.health.doc.engineLimit.step" }, ask: t("ux.l2b.health.ask.engineLimit", { engine }) };
     default:
@@ -95,14 +86,13 @@ function engineFinding(row: EngineHealthRow, primaryId: string | null): HealthFi
 
 /** Flux Router findings: the key, the allowance used up, and the two early warnings (80% used, expiring within 7 days). */
 export function fluxFindings(flux: FluxHealthState, info: FluxHealthInfo | null | undefined, desktop: boolean, now: number, cloud: boolean = isCloudHome()): HealthFinding[] {
-  const subject = t("ux.l2a.health.fluxName");
-  const base = { area: 1, subject };
+  const base = { area: 1 };
   if (flux === "key-problem" && cloud) {
     // We deliver a Cloud home's key, so the customer has no key to check and no Models page to open.
     return [{ ...base, key: "flux-key", level: "act", title: FLUX_NOT_READY_COPY, matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "step", step: "ux.l2b.health.doc.fluxNotReady.step", then: "flux-recheck" } }];
   }
   if (flux === "key-problem") {
-    return [{ ...base, key: "flux-key", level: "act", title: t("ux.l2b.health.doc.fluxKey.title"), matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "go", section: "models", step: "ux.l2b.health.doc.fluxKey.step" } }];
+    return [{ ...base, key: "flux-key", level: "act", title: t("ux.l2b.health.doc.fluxKey.title"), matters: t("ux.l2b.health.doc.fluxStops.matters"), fix: { kind: "go", section: "models", label: "ux.l2b.health.go.flux", step: "ux.l2b.health.doc.fluxKey.step" } }];
   }
   // The phone names no place to pay (store rule): it says to fix it on the computer.
   const onComputer: LocaleKey = "ux.l2b.health.doc.fluxElsewhere.step";
@@ -129,6 +119,8 @@ export interface FindingInputs {
   fluxInfo?: FluxHealthInfo | null;
   /** The open background checks, folded (shared/health-levels.ts). Notes are not findings: Murage is on them. */
   folds: readonly HealthFold<HealthIssue>[];
+  /** Why this computer's backups need a look, when they do (health-backup.ts). */
+  backup?: string | null;
   desktop: boolean;
   now: number;
 }
@@ -143,10 +135,16 @@ export function healthFindings(input: FindingInputs): FindingEntry[] {
     const finding = engineFinding(row, input.primaryId);
     if (finding) entries.push({ kind: "finding", finding });
   }
+  // The desktop's own word on its backups counts like any other finding. An open backup check says it better, so then it is not said twice.
+  const backupCheck = input.folds.some((fold) => fold.level !== "note" && checkArea(fold.titleKey) === 4);
+  if (input.backup && !backupCheck) {
+    entries.push({ kind: "finding", finding: { key: "backup-look", level: "watch", area: 4, title: t("ux.l2a.health.backup.title"), matters: input.backup,
+      fix: { kind: "go", section: "backups", label: "ux.l2b.health.go.backups", step: "ux.l2b.health.do.backupHere" } } });
+  }
   for (const fold of input.folds) {
     if (fold.level !== "act" && fold.level !== "watch") continue;
     const area = checkArea(fold.titleKey);
-    entries.push({ kind: "check", fold, area, subject: CHECK_SUBJECT[area] ? t(CHECK_SUBJECT[area]) : "" });
+    entries.push({ kind: "check", fold, area });
   }
   const place = (entry: FindingEntry) => (entry.kind === "finding" ? entry.finding.area : entry.area);
   const level = (entry: FindingEntry) => levelRank(entry.kind === "finding" ? entry.finding.level : entry.fold.level);
@@ -155,13 +153,18 @@ export function healthFindings(input: FindingInputs): FindingEntry[] {
     .map(({ entry }) => entry);
 }
 
-/** The top line: how many things to fix and where to start. Null when there is nothing to fix: the page then says how
- * far the checks got, never more than they saw. */
-export function summaryLine(entries: readonly FindingEntry[], titleOf: (fold: HealthFold<HealthIssue>) => string): string | null {
-  if (entries.length === 0) return null;
-  const first = entries[0]!;
-  const name = first.kind === "finding" ? first.finding.subject : first.subject || titleOf(first.fold);
-  return entries.length === 1 ? t("ux.l2a.health.summary.one", { name }) : t("ux.l2a.health.summary.many", { n: entries.length, name });
+const entryLevel = (entry: FindingEntry) => (entry.kind === "finding" ? entry.finding.level : entry.fold.level);
+
+/** The answer at the top of the page and the list under it, from one list: what must be done leads, then the order of
+ * impact. The count said beside the answer is the length of `rest`, so it can never differ from what is listed. */
+export function leadAndRest(entries: readonly FindingEntry[]): { lead: FindingEntry | null; rest: FindingEntry[] } {
+  const lead = entries.find((entry) => entryLevel(entry) === "act") ?? entries[0] ?? null;
+  return { lead, rest: entries.filter((entry) => entry !== lead) };
+}
+
+/** "2 more things to fix below." Null when the answer is the only one. */
+export function moreLine(rest: number): string | null {
+  return rest === 0 ? null : rest === 1 ? t("ux.l2a.health.moreOne") : t("ux.l2a.health.moreMany", { n: rest });
 }
 
 /** Engines no bot uses that are not the default: listed under Other engines with their state word, never a dot. */
@@ -190,5 +193,6 @@ export function fluxPanelLine(flux: FluxHealthState, info: FluxHealthInfo | null
   if (flux === "key-problem") return cloud ? FLUX_NOT_READY_COPY : t("ux.l2a.health.flux.keyProblem");
   if (flux === "allowance-used-up") return t("ux.l2a.health.flux.usedUp");
   if (!info) return t("ux.l2a.health.flux.checking");
-  return info.spendPct === null ? t("ux.l2a.health.flux.working") : t("ux.l2a.health.flux.pct", { n: info.spendPct });
+  // A share that rounds to 0 says nothing true about the spending (the key's ceiling can be far above any real month).
+  return !info.spendPct ? t("ux.l2a.health.flux.working") : t("ux.l2a.health.flux.pct", { n: info.spendPct });
 }

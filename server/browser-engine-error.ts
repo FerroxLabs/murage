@@ -19,6 +19,17 @@ export class BrowserEngineError extends Error {
   readonly kind: keyof typeof BROWSER_ENGINE_COPY;
   constructor(kind: keyof typeof BROWSER_ENGINE_COPY) { super(BROWSER_ENGINE_COPY[kind]); this.name = "BrowserEngineError"; this.kind = kind; }
 }
+const notPrepared = new WeakSet<object>();
+/** Marks a refusal to prepare the browser's own files or sandbox: nothing was started, and the next call meets the same refusal.
+ * The error keeps its own words for the owner. */
+export function browserNotPrepared(error: unknown): unknown {
+  if (typeof error === "object" && error !== null) notPrepared.add(error);
+  return error;
+}
+/** The browser could not start, so a bot must not be told that its next call starts it (H02). */
+export function browserStartFailed(error: unknown): boolean {
+  return (error instanceof BrowserEngineError && error.kind === "start") || (typeof error === "object" && error !== null && notPrepared.has(error));
+}
 /** The engine is not running or not answering: its command line failed, or
  * the page guard could not reach Chrome at all. This says nothing about the
  * page, so it never locks one as sensitive (browser-control.ts). */

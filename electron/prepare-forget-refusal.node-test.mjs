@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
+import { stepBackTarget } from "./previous-release.mjs";
 
 const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server/installation-memory-downgrade.ts", import.meta.url), "utf8");
@@ -15,7 +16,7 @@ const server = readFileSync(new URL("../server/installation-memory-downgrade.ts"
 const REFUSAL = /const FORGOTTEN_CORE_IDS_UNKEPT = "([^"]+)";/.exec(server)?.[1];
 
 async function prepare(release, code) {
-  const start = main.indexOf('async function prepareForPreviousVersion(version = "1.0.18") {');
+  const start = main.indexOf('async function prepareForPreviousVersion(release) {');
   const end = main.indexOf("\n}\n", start) + 2;
   assert.ok(start >= 0 && end > start, "setup: prepareForPreviousVersion in main.mjs");
   const dialogs = [], recoveries = [];
@@ -29,7 +30,7 @@ async function prepare(release, code) {
     desktopStepUpLanguage: () => "en", systemLanguage: () => "en", ownedDesktopDataDir: () => "/fixture",
     fs: { readFileSync: () => "{}" }, path: { join: () => "/fixture/config.json" },
     downgradeWorkPendingMessage: () => "",
-    STEP_BACK_1024_DETAIL: "", STEP_BACK_1025_DETAIL: "", STEP_BACK_1025_STOPPED: "fixture 1.0.25 stopped.",
+    stepBackTarget, STEP_BACK_1024_DETAIL: "", STEP_BACK_1025_DETAIL: "", STEP_BACK_1025_STOPPED: "fixture 1.0.25 stopped.",
   };
   await vm.runInNewContext(`${main.slice(start, end)}\nprepareForPreviousVersion(${JSON.stringify(release)})`, context);
   return { dialogs, recoveries, quit };

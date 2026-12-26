@@ -107,7 +107,8 @@ beforeAll(async () => {
   fixture = home;
 }, 180_000);
 
-function sql<T>(file: string, run: (db: DatabaseSync) => T): T { const db = new DatabaseSync(file); try { return run(db); } finally { db.close(); } }
+// waits for a lock the running server holds for a moment, as the app's own connections do
+function sql<T>(file: string, run: (db: DatabaseSync) => T): T { const db = new DatabaseSync(file, { timeout: 15_000 }); try { return run(db); } finally { db.close(); } }
 /** a send the last run left dispatched with no line, so the boot send close has a row to close (the step the lock lands on) */
 const addDispatched = (file: string) => sql(file, db => db.prepare("INSERT INTO owner_sends (kind, owner_id, thread_id, queue_id, fingerprint, text, status, dispatched, created_at, updated_at) VALUES ('bot','bc-owner','bc-thread','bc-q1','fp','hello bc','dispatched',1,1,1)").run());
 /** the start counter (open-turns.ts bumpOpenTurnsBoot) */

@@ -19,6 +19,25 @@ export function object(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
+/** The provider ended this answer at its output limit, so whatever it holds last is not whole. */
+export const endedAtLimit = (reason: string | null): boolean => reason === "length" || reason === "max_tokens" || reason === "max_output_tokens";
+
+/** The provider ended this answer early, at its limit or by its filter: no call inside it is known to be whole, so none may run. */
+export const endedBeforeDone = (reason: string | null): boolean => endedAtLimit(reason) || reason === "content_filter";
+
+/** Arguments that stop inside a text, list or object: most likely cut off. */
+export function argumentsCutOff(text: string): boolean {
+  let depth = 0, quoted = false;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (quoted) { if (char === "\\") at++; else if (char === '"') quoted = false; }
+    else if (char === '"') quoted = true;
+    else if (char === "{" || char === "[") depth++;
+    else if (char === "}" || char === "]") depth--;
+  }
+  return quoted || depth > 0;
+}
+
 /** Opaque provider reasoning blocks must keep their original order/signatures.
  * OpenRouter streams the sequence as arrays of blocks, not tool-call deltas. */
 export class ChatReasoningDetails {
@@ -89,6 +108,11 @@ export class ChatToolCalls {
     if (typeof id !== "string" || !id) return undefined;
     // the slot after the highest one (a spread of every slot exceeds the argument limit on a long reply, and a scan per call is quadratic)
     return this.slots.get(id) ?? this.last + 1;
+  }
+
+  /** The names of the calls inside an answer the provider ended early (its limit, its filter); none of them may run. Empty for any other end. */
+  cutBy(reason: string | null): string[] {
+    return endedBeforeDone(reason) ? [...this.calls.values()].map((call) => call.function.name) : [];
   }
 
   finish(reason: string | null, malformedFrame: boolean): ChatToolCall[] {

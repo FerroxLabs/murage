@@ -21,7 +21,8 @@ locale; the original LC_ALL value/presence is restored before external calls.
 
 A match is a protected root, collective removal of its direct children, a disk
 device operand of dd/shred/wipefs, any mkfs format, or a diskutil erase. Plain nonrecursive rm
-runs untouched. mv sources count; its destination does not. dd only examines
+runs untouched. mv sources count; its destination does not.
+One source that only gets another name in the same folder does not count as taken from it. dd only examines
 `of=`. Nearly all means **at least 90% of currently existing direct children and
 at least two distinct children**, or every child of a nonempty root. Hidden
 children and symlinks count; duplicate operands count once. Deeper descendants

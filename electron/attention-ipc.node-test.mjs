@@ -10,6 +10,7 @@ function rig() {
   return { ipc, evt };
 }
 
+const DRAFT = "0f8fad5b-d9cb-469f-a165-70867728950e";
 test("an unregistered window is refused on every channel", () => {
   const { ipc, evt } = rig();
   for (const channel of ATTENTION_CHANNELS.all) assert.equal(ipc.authorize(evt(7), channel).ok, false);
@@ -70,10 +71,11 @@ test("argument validation: token shape, action letter, text 1..4000 chars", () =
   assert.equal(validateAttentionArgs("attention-window:act", ["short", "allow"]).ok, false);
   assert.equal(validateAttentionArgs("attention-window:act", ["a".repeat(32), "all-for-12h"]).ok, false);
   assert.equal(validateAttentionArgs("attention-window:act", ["a".repeat(32), "allow", "x".repeat(10)]).ok, false, "text only on reply");
-  assert.equal(validateAttentionArgs("attention-window:send-to-chief", ["hello"]).ok, true);
-  assert.equal(validateAttentionArgs("attention-window:send-to-chief", [""]).ok, false);
-  assert.equal(validateAttentionArgs("attention-window:send-to-chief", ["x".repeat(4001)]).ok, false);
-  assert.equal(validateAttentionArgs("attention-window:send-to-chief", [42]).ok, false);
+  assert.equal(validateAttentionArgs("attention-window:send-to-chief", ["hello", DRAFT]).ok, true);
+  assert.equal(validateAttentionArgs("attention-window:send-to-chief", ["", DRAFT]).ok, false);
+  assert.equal(validateAttentionArgs("attention-window:send-to-chief", ["x".repeat(4001), DRAFT]).ok, false);
+  for (const draft of [undefined, "", "x", 7, "a".repeat(400)]) assert.equal(validateAttentionArgs("attention-window:send-to-chief", ["hello", draft]).ok, false);
+  assert.equal(validateAttentionArgs("attention-window:send-to-chief", [42, DRAFT]).ok, false);
   assert.equal(validateAttentionArgs("attention-window:open", ["a".repeat(32)]).ok, true);
   assert.equal(validateAttentionArgs("attention-window:items", []).ok, true);
 });

@@ -1,3 +1,4 @@
+import { stepBackTarget } from "./previous-release.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
@@ -25,8 +26,8 @@ test("DG2 all eight packs pin the reason and the pending restore action", () => 
 
 test("DG2 the actual desktop previous-version flow shows the localized restore action", async () => {
   const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-  // MAIN RULING b63dd2f29e: the previous-release menu now defaults to 1.0.18 and accepts an explicit older target.
-  const start = main.indexOf('async function prepareForPreviousVersion(version = "1.0.18") {');
+  // MAIN RULING b63dd2f29e: the previous-release menu keeps 1.0.18, named by its own item.
+  const start = main.indexOf('async function prepareForPreviousVersion(release) {');
   const end = main.indexOf("\n}\n", start) + 2;
   assert.ok(start >= 0 && end > start);
   const helper = new URL("./prepare-work-pending.mjs", import.meta.url);
@@ -42,9 +43,9 @@ test("DG2 the actual desktop previous-version flow shows the localized restore a
       noteShutdownCause: () => {}, voiceFinishingDialog: () => null,
       desktopStepUpLanguage, systemLanguage: () => "en", ownedDesktopDataDir: () => "/fixture",
       fs: { readFileSync: () => JSON.stringify({ language }) }, path: { join: () => "/fixture/config.json" },
-      downgradeWorkPendingMessage,
+      downgradeWorkPendingMessage, stepBackTarget,
     };
-    await vm.runInNewContext(`${main.slice(start, end)}\nprepareForPreviousVersion()`, context);
+    await vm.runInNewContext(`${main.slice(start, end)}\nprepareForPreviousVersion("1.0.18")`, context);
     assert.equal(dialogs.length, 2);
     assert.ok(dialogs[1].detail.endsWith(text), `${language}: ${dialogs[1].detail}`);
     assert.equal(quit, 1);

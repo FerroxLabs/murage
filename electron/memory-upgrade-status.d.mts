@@ -13,6 +13,8 @@ export type MemoryUpgradeNote = {
   /** The contract's reading (shared/upgrade-contract.mjs), parsed. */
   upgrade: ParsedUpgradeState;
 };
+/** The part of the wait before Murage opens that is the upgrade (0 to 1). */
+export const UPGRADE_PART: number;
 export function cleanUpgrade(raw: unknown): ParsedUpgradeState;
 export function statusFromHealth(body: unknown, now?: number): MemoryUpgradeNote | null;
 export function clearMemoryUpgradeStatus(dataDir: string): void;

@@ -75,3 +75,23 @@ describe("a malformed browser sign-in request", () => {
     expect(presented).toEqual(["123456"]);
   });
 });
+
+describe("a malformed request address on the browser door", () => {
+  it("is refused as not allowed and never thrown out of the request listener", async () => {
+    const devices = { redeem: () => ({ error: "wrong" }), resolveSession: () => null } as unknown as BrowserDeviceStore;
+    const handler = createBrowserHandler({ harnessPort: 1, identity: () => identity, devices, signInLimiter: createSignInLimiter() });
+    const thrown: unknown[] = [];
+    const server = createServer((req, res) => { try { handler(req, res); } catch (error) { thrown.push(error); res.statusCode = 599; res.end(); } });
+    open.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const port = (server.address() as AddressInfo).port;
+    for (const path of ["//", "//[", "http://["]) {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = request({ hostname: "127.0.0.1", port, path, headers: { host: `macbook.tailexample.ts.net:${port}` } }, (res) => { res.resume(); res.on("end", () => resolve(res.statusCode ?? 0)); });
+        req.on("error", reject);
+        req.end();
+      });
+      expect({ path, thrown: thrown.map(String), status }).toEqual({ path, thrown: [], status: 404 });
+    }
+  });
+});

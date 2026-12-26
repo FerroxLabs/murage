@@ -2110,7 +2110,7 @@ export class DeviceRegistry {
 
   /** Find the one app-class device whose approval key hashes to `keyId`.
    * "many" (two devices on one key) writes one line with device ids only. */
-  deviceByApprovalKeyId(keyId: string): { ok: true; deviceId: string; point: string } | { ok: false; reason: "none" | "many" | "browser" } {
+  deviceByApprovalKeyId(keyId: string): { ok: true; deviceId: string; point: string; demo?: true } | { ok: false; reason: "none" | "many" | "browser" } {
     this.recover();
     const hits = this.devices.filter((d) => !d.removalPending && d.approvalKey && approvalKeyId(d.approvalKey.point) === keyId);
     if (hits.length === 0) return { ok: false, reason: "none" };
@@ -2120,7 +2120,7 @@ export class DeviceRegistry {
     }
     const device = hits[0];
     if (!device.installId || !device.approvalKey) return { ok: false, reason: "browser" };
-    return { ok: true, deviceId: device.id, point: device.approvalKey.point };
+    return { ok: true, deviceId: device.id, point: device.approvalKey.point, ...(device.demo === true ? { demo: true as const } : {}) };
   }
 
   /** Mint this device's phone-jobs token, replacing any it had. Digest only
@@ -2143,12 +2143,12 @@ export class DeviceRegistry {
     return token;
   }
 
-  authenticatePhoneJobs(token: string | undefined): { deviceId: string } | null {
+  authenticatePhoneJobs(token: string | undefined): { deviceId: string; demo?: true } | null {
     if (!token || !PHONE_TOKEN.test(token)) return null;
     this.recover();
     const hash = sha256(token);
     const device = this.devices.find((d) => d.phoneJobs && sameDigest(d.phoneJobs.tokenHash, hash));
-    return device && !device.removalPending ? { deviceId: device.id } : null;
+    return device && !device.removalPending ? { deviceId: device.id, ...(device.demo === true ? { demo: true as const } : {}) } : null;
   }
 
   /** Mint this device's share-and-ask token ("murage_pa_" + 43), replacing any it had, and spend one generation. Digest only reaches

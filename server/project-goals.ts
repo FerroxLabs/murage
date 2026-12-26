@@ -654,7 +654,7 @@ export interface GroupedDecisions {
    * below carry the "Skip or Cancel step" decision). */
   approvals: Array<{ requestId: string; cardId?: string; summary: string }>;
   goals: Array<{ goalId: string; state: "awaiting_plan_ok" | "awaiting_signoff" }>;
-  /** `number` and `title` name the card. No title when its source was forgotten, or while a Forget is still being worked off. */
+  /** `number` and `title` name the card. A card from before the last Forget has no title here, as old goals and briefs have none: not every Forget marks the cards that repeat its words. */
   deadWaitCards: Array<{ cardId: string; waitingKind: string; requestId: string | null; number: number; title: string }>;
   count: number;
 }
@@ -669,6 +669,7 @@ export function deriveGroupedDecisions(
   // a retired goal (MAIN :32087: one 1.0.25 left waiting for sign-off) has no sign-off card: its buttons would only meet the retired route
   const goals = (db.prepare(`SELECT id, state FROM project_goals g WHERE group_id=? AND state IN ('awaiting_plan_ok','awaiting_signoff') AND NOT ${RETIRED_GOAL}`).all(input.groupId) as Array<{ id: string; state: string }>)
     .map(row => ({ goalId: row.id, state: row.state as "awaiting_plan_ok" | "awaiting_signoff" }));
+  let forgetCut: number | undefined;
   // a card whose source was forgotten (stale) is not owed: every answer to it is refused, so its row could never be cleared
   const deadWaitCards = (db.prepare(`SELECT id, waiting_on, request_id FROM project_work_items WHERE group_id=? AND state='waiting' AND archived_at IS NULL AND stale=0`).all(input.groupId) as Array<{ id: string; waiting_on: string | null; request_id: string | null }>)
     .filter(row => {
@@ -682,7 +683,7 @@ export function deriveGroupedDecisions(
       let kind = "restart";
       try { kind = String((JSON.parse(row.waiting_on!) as { kind: string }).kind); } catch { /* filtered above */ }
       const card = projectCardById(db, row.id)!;
-      return { cardId: row.id, waitingKind: kind, requestId: row.request_id, number: card.number, title: card.stale || projectForgetCut(db) === Infinity ? "" : card.title };
+      return { cardId: row.id, waitingKind: kind, requestId: row.request_id, number: card.number, title: !card.stale && Number.isFinite(card.createdAt) && card.createdAt > (forgetCut ??= projectForgetCut(db)) ? card.title : "" };
     });
   return {
     approvals: input.openApprovals,

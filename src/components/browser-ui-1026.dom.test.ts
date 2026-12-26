@@ -38,6 +38,8 @@ type Call = { url: string; method: string; body: unknown };
 let calls: Call[] = [];
 let extProfiles: { profileId: string; browser: string }[] = [];
 let extFail = false;
+let extRoute: string | undefined;
+let extBindings: { bindingId: string; threadId: string; profileId?: string; clientId?: string; state: string }[] = [];
 // The extension status's listing and helper fields (server/index.ts GET /api/bots/:id/browser-extension: storeUrl, helper.problem, helper.reason).
 let extStoreUrl: string | null = "https://store.example/detail/murage";
 let extBuild: "release" | "development" | "none" = "release";
@@ -67,7 +69,7 @@ let setupCard: Record<string, unknown> = SETUP_CARD.browserSetup;
 const json = (data: unknown) => Promise.resolve(new Response(JSON.stringify(data), { status: 200, headers: { "content-type": "application/json" } }));
 beforeEach(() => {
   vi.useFakeTimers();
-  calls = []; extProfiles = []; extFail = false; extStoreUrl = "https://store.example/detail/murage"; extBuild = "release"; extHelper = { running: true }; patchRefusals = []; previewKeys = []; setupBots = []; holdPreview = false; held = []; localStorage.clear(); chromeDown = false; chromeMissing = false; chromeReadiness = "debugging_off"; setupCard = SETUP_CARD.browserSetup; chromeMine = true; pageFail = 0; pageProblem = false; retryRefused = false; forced.dispatch.mockClear();
+  calls = []; extProfiles = []; extFail = false; extRoute = undefined; extBindings = []; extStoreUrl = "https://store.example/detail/murage"; extBuild = "release"; extHelper = { running: true }; patchRefusals = []; previewKeys = []; setupBots = []; holdPreview = false; held = []; localStorage.clear(); chromeDown = false; chromeMissing = false; chromeReadiness = "debugging_off"; setupCard = SETUP_CARD.browserSetup; chromeMine = true; pageFail = 0; pageProblem = false; retryRefused = false; forced.dispatch.mockClear();
   vi.stubGlobal("open", vi.fn());
   vi.stubGlobal("fetch", ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input), method = init?.method ?? "GET";
@@ -96,7 +98,7 @@ beforeEach(() => {
     }
     if (url.includes("/browser-extension/mode")) return json({ mode: "full" });
     if (url.includes("/browser-extension") && extFail) return Promise.resolve(new Response(JSON.stringify({ error: "unavailable" }), { status: 503, headers: { "content-type": "application/json" } }));
-    if (url.includes("/browser-extension")) return json({ profiles: extProfiles, bindings: [], helper: extHelper, storeUrl: extStoreUrl, extensionBuild: extBuild });
+    if (url.includes("/browser-extension")) return json({ profiles: extProfiles, bindings: extBindings, startTaskRoute: extRoute, helper: extHelper, storeUrl: extStoreUrl, extensionBuild: extBuild });
     // An earlier attach to the owner's Chrome failed: the panel status the route answers then (browser-owner-session.ts decorate).
     if (url.split("?")[0] === "/api/bots/b1/browser" && method === "GET" && pageProblem) return json({ generation: 1, held: false, connected: false, protectedDocument: false, url: "", problem: "Chrome did not connect", selectionRevision: 4, sessionKey: "s1" });
     // The Try again refused (browser-owner-session.ts checkRevision: the session changed between the read and the POST).
@@ -148,7 +150,7 @@ describe("q1026-browser-ui: the Browses with tiles", () => {
     const preview = calls.find(c => c.url.includes("/browser-choice/preview"));
     expect(preview?.url).toContain("mode=chrome-direct");
     const patch = calls.find(c => c.method === "PATCH" && c.url === "/api/bots/b1");
-    expect(patch?.body).toEqual({ browserChoice: { mode: "chrome-direct", baseRevision: 4, disclosureKey: "k1" } });
+    expect(patch?.body).toEqual({ browserChoice: { mode: "chrome-direct", baseRevision: 4, disclosureKey: "k1", fromChat: "t1" } });
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
   it("B03 paired extension uses the own-browser tile as the only switch back in the Browser tab", async () => {
@@ -290,7 +292,7 @@ describe("q1026-browser-ui: one connect row, only while the chosen mode is not r
     await render(extBot(false));
     expect(rowButtons()).toEqual(["Authorize connection"]);
     await click(connectRow()?.querySelector("button"));
-    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1", { browserChoice: { mode: "chrome-extension", profile: "p1", browser: "chrome", baseRevision: 4, disclosureKey: "k1" } }]]);
+    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1", { browserChoice: { mode: "chrome-extension", profile: "p1", browser: "chrome", baseRevision: 4, disclosureKey: "k1", fromChat: "t1" } }]]);
     expect(forced.dispatch.mock.calls.map(([a]) => a).find(a => a?.type === "botPatched")?.bot?.browserExtensionProfileId).toBe("p1");
     expect(document.querySelector('[data-browses-with] [role="alert"]')).toBeNull();
   });
@@ -393,7 +395,7 @@ describe("q1026-browser-ui: Astra a134fc2dda Highs", () => {
     await click(tile("My Chrome + extension"));
     const patch = calls.find(c => c.method === "PATCH" && c.url === "/api/bots/b1");
     expect(patch?.body, "setup: the tile sent the choice").toBeTruthy();
-    expect((patch!.body as { browserChoice: Record<string, unknown> }).browserChoice).toEqual({ mode: "chrome-extension", browser: "chrome", baseRevision: 4, disclosureKey: "k1" });
+    expect((patch!.body as { browserChoice: Record<string, unknown> }).browserChoice).toEqual({ mode: "chrome-extension", browser: "chrome", baseRevision: 4, disclosureKey: "k1", fromChat: "t1" });
   });
   it("UI-W19 the extension status cannot be read: the pairing is not shown as ready, the connect row comes back", async () => {
     extProfiles = [{ profileId: "p1", browser: "Chrome" }];
@@ -800,5 +802,79 @@ describe("q1026-browserfix: B05 remote debugging off", () => {
     expect(steps(), "nothing was copied: turn on the switch, then Allow").toEqual(["todo: Turn on the switch.", "todo: Click Allow in Chrome"]);
     expect(document.body.textContent, "no paste line").not.toContain("Murage copied a link");
     expect(document.body.textContent, "the address on screen").not.toContain("chrome://");
+  });
+});
+
+describe("a chosen browser that waits", () => {
+  const waiting = { ...extBot(false), pendingBrowserChoice: { mode: "chrome-extension", profile: "p1", browser: "chrome" }, tasks: [{ threadId: "t1", title: "Opening hours" }, { threadId: "t2", title: "Older chat" }] };
+  const row = () => document.querySelector("[data-switch-row]");
+  it("a paused step in another chat: the row names that chat and one button makes the switch, and Authorize is not offered beside it", async () => {
+    extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extBindings = [{ bindingId: "x", threadId: "t2", state: "paused" }, { bindingId: "y", threadId: "t1", state: "stopped" }];
+    await render(waiting);
+    expect(row()?.textContent).toContain("Sable has a paused step in Chrome.");
+    expect(row()?.textContent).toContain("Older chat"); expect(row()?.textContent).not.toContain("Opening hours");
+    expect(connectRow()).toBeNull();
+    await click(row()?.querySelector("button"));
+    expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1/browser-choice/switch-now", { baseRevision: 4, fromChat: "t1" }]]);
+  });
+  it("a running turn: the row says when it switches, names the chat and offers the stop", async () => {
+    await render({ ...waiting, busy: true, tasks: [{ threadId: "t1", title: "Opening hours", busy: true }, { threadId: "t2", title: "Older chat" }] });
+    expect(row()?.textContent).toContain("Sable switches when this turn ends.");
+    expect(row()?.textContent).toContain("Opening hours"); expect(row()?.textContent).not.toContain("Older chat");
+    expect(row()?.querySelector("button")?.textContent).toBe("Switch now (stops the turn)");
+  });
+  it("pressing the waiting tile again sends the profile already chosen", async () => {
+    extProfiles = [{ profileId: "p1", browser: "Chrome" }];
+    await render(waiting); await click(tile("My Chrome + extension"));
+    expect((posts()[0]?.body as { browserChoice: { profile?: string } }).browserChoice.profile).toBe("p1");
+  });
+  describe("the browser task of the open chat is stopped", () => {
+    afterEach(() => { (useStore().state as { bots: unknown[] }).bots = []; });
+    const here = { ...extBot(true), threadId: "t1" };
+    const stopped = { bindingId: "new", threadId: "t1", profileId: "p1", clientId: "owner", state: "stopped", botId: "b1", sites: {} };
+    const startsNew = [["/api/bots/b1/browser-extension/start-task", { bindingId: "new" }]];
+    it("pressing the authorized extension again starts a new task in this chat only", async () => {
+      extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extBindings = [{ ...stopped, bindingId: "old" }, stopped, { ...stopped, bindingId: "other", threadId: "t2" }];
+      await render(here); await click(tile("My Chrome + extension"));
+      expect(posts().map(c => [c.url, c.body])).toEqual(startsNew);
+    });
+    it("a task that works is left alone", async () => {
+      extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extBindings = [stopped, { ...stopped, bindingId: "newer", state: "active" }];
+      await render(here); await click(tile("My Chrome + extension")); expect(posts()).toEqual([]);
+    });
+    it("each task in the panel names its chat, does not say who stopped it, and its button starts that very task", async () => {
+      extProfiles = [{ profileId: "p1", browser: "Chrome" }]; extRoute = "/api/bots/b1/browser-extension/start-task";
+      extBindings = ["t1", "t2", "t1", "t2"].map((threadId, n) => ({ ...stopped, threadId, bindingId: `task${n}` }));
+      await render({ ...here, tasks: [{ threadId: "t1", title: "Opening hours" }, { threadId: "t2", title: "Older chat" }] });
+      const buttons = () => [...document.querySelectorAll('[data-action="start-new-task"]')];
+      expect([...document.querySelectorAll("[data-task-chat]")].map(line => line.textContent)).toEqual(["Opening hours", "Older chat", "Opening hours", "Older chat"]);
+      expect(document.body.textContent).toContain("This task was stopped."); expect(document.body.textContent).not.toContain("Stopped by you");
+      for (const n of [0, 1, 2, 3]) await click(buttons()[n]);
+      expect(posts().map(c => [c.url, c.body])).toEqual([0, 1, 2, 3].map(n => [extRoute, { bindingId: `task${n}` }]));
+    });
+    it("Start again on a line in another chat or a room starts the task of that chat", async () => {
+      extBindings = [stopped, { ...stopped, bindingId: "room", threadId: "room-1" }]; (useStore().state as { bots: unknown[] }).bots = [here];
+      mount(h(BrowserUnavailableRow, { reason: codedBrowserReason("stopped", "raw", 0), botName: "Sable", botId: "b1", threadId: "room-1" } as never)); await settleAll();
+      await click([...document.querySelectorAll("button")].find(b => b.textContent === "Start again"));
+      expect(posts().map(c => [c.url, c.body])).toEqual([["/api/bots/b1/browser-extension/start-task", { bindingId: "room" }]]);
+    });
+    it("Authorize names the chat it is pressed in", async () => {
+      extProfiles = [{ profileId: "p1", browser: "Chrome" }];
+      await render({ ...extBot(false), threadId: "t1" }); await click(connectRow()?.querySelector("button"));
+      expect((posts()[0]?.body as { browserChoice: { fromChat?: string } }).browserChoice.fromChat).toBe("t1");
+    });
+    it("Start again on the line in the chat starts it", async () => {
+      extBindings = [stopped]; (useStore().state as { bots: unknown[] }).bots = [here];
+      mount(h(BrowserUnavailableRow, { reason: codedBrowserReason("stopped", "raw", 0), botName: "Sable", botId: "b1" } as never)); await settleAll();
+      await click([...document.querySelectorAll("button")].find(b => b.textContent === "Start again"));
+      expect(posts().map(c => [c.url, c.body])).toEqual(startsNew);
+    });
+  });
+  it("no waiting choice: no row", async () => { await render(extBot(false)); expect(row()).toBeNull(); });
+  it.each([["switch_paused", "Sable has a paused step in Chrome. Resume or Stop it there, then the switch happens."], ["switch_running", "Sable switches when this turn ends."]])("the line in the chat says the same as the panel (%s), with the same button", async (code, text) => {
+    mount(h(BrowserUnavailableRow, { reason: codedBrowserReason(code, text, 0), botName: "Sable", botId: "b1" } as never)); await settleAll();
+    const line = document.querySelector('[data-testid="browser-unavailable-row"]');
+    expect(line?.textContent).toContain(text); expect(line?.textContent).not.toMatch(/couldn't start|isn't connected|checking the browser/);
+    expect([...line!.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch now (stops the turn)"]);
   });
 });

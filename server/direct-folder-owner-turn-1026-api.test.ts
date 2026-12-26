@@ -94,6 +94,19 @@ describe.skipIf(process.platform === "win32")("the folder a direct chat's turn w
     expect(last.cwd).toBe(bot.folder);
   }, 180_000);
 
+  it("after somebody else's turn the Files panel shows the folder the owner chose, and the file that turn made still opens", async () => {
+    const bot = await newBot(folder => folder), files = `botId=${bot.id}&threadId=${bot.threadId}`;
+    const shown = async () => (await api("GET", `/api/workspace-files/root?${files}`)).displayPath;
+    await say(bot, true);
+    expect(await shown()).toBe(bot.folder);
+    const other = await turn(bot, () => api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: "Please __fixture_write_output__:outputs/that-turn.md" }, false));
+    expect(other.cwd).toBe(own(bot));
+    const saved = async () => (await api("GET", `/api/artifacts?botId=${bot.id}`)).items.find((item: any) => item.threadId === bot.threadId);
+    await expect.poll(saved, { timeout: 20_000, message: "the file that turn made was not saved" }).toBeTruthy();
+    await expect.poll(shown, { timeout: 5_000 }).toBe(bot.folder);
+    expect((await fetch(`${fixture.info.url}/api/artifacts/${(await saved()).id}/download`, { headers })).status).toBe(200);
+  }, 180_000);
+
   it("a chat somebody else starts: its own folder, then the owner's turn in the folder the owner chose", async () => {
     const bot = await newBot(folder => folder);
     const other = await say(bot, false);

@@ -44,6 +44,13 @@ const group = async (groupId: string) => ((await api("GET", "/api/bots")).body.g
 const savedSiblings = async (threadId: string) => ((await api("GET", `/api/artifacts?threadId=${encodeURIComponent(threadId)}&pageSize=100`)).body?.items as any[] ?? [])
   .filter((item) => /sibling-.*1026\.md$/.test(item.relativePath)).map((item) => ({ path: item.relativePath, botId: item.botId }));
 let projects = 0;
+// The server looks at the watched outputs/ folders just before it starts the engine, some time after 'busy' or 'running' shows (longer on a
+// loaded machine). The engine's tool row, still pending, proves that the look is done, so a file written from here on is new.
+const engineAtWork = async (threadId: string) => {
+  const seen = async () => ((await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body?.messages as any[] ?? []).some((m) => m.kind === "activity" && m.tool?.name === "Bash" && m.tool.action?.outcome === "pending");
+  await until(seen, 160);
+  return seen();
+};
 async function project() {
   const made = await api("POST", "/api/projects", { clientId: `lanes-1026-${++projects}`, purpose: `Lanes ${projects}`, mode: "chat", members: ids, leadBotId: ids[0] });
   expect(made.status).toBe(200);
@@ -430,6 +437,7 @@ it("W-SIBLINGS: a member runs on A while B is open; a file the lead's desk gets 
   expect(sent.status).toBe(202);
   await until(() => running(groupId, a) > 0);
   expect({ runningOnA: running(groupId, a), open: (await group(groupId)).threadId }).toEqual({ runningOnA: 1, open: b });
+  expect(await engineAtWork(a)).toBe(true);
   mkdirSync(outputs, { recursive: true });
   writeFileSync(join(outputs, "sibling-1026.md"), "# Lead hand-off\n");
   appendFileSync(join(fixture.info.dataDir, "l17-steps.out"), "sibling-written\n");
@@ -798,8 +806,7 @@ it("W-SIBLINGS-DESK: a member's card runs in its desk while B is open; a file th
   const deskThread = await desk();
   expect({ desk: Boolean(deskThread), roomThread: Boolean(((await group(groupId)).tasks as any[] ?? []).find((t) => t.threadId === deskThread)), busy: Boolean((await memberState()).busy), open: (await group(groupId)).threadId })
     .toEqual({ desk: true, roomThread: false, busy: true, open: b });
-  // the turn's beforeDispatch snapshot precedes the engine; settle so the file is new after it
-  await new Promise((r) => setTimeout(r, 1500));
+  expect(await engineAtWork(deskThread!)).toBe(true);
   const outputs = join(fixture.info.dataDir, "workspaces", lead, "threads", main, "outputs");
   mkdirSync(outputs, { recursive: true });
   writeFileSync(join(outputs, "sibling-main-1026.md"), "# Lead desk hand-off\n");

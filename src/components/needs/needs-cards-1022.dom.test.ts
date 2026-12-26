@@ -92,6 +92,15 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); });
 
+// ONE LOOK (1.0.27, r726): the chip per bot is one filter, "All bots", in the bar above the list. It narrows the same list
+// by the same names, so every row below asserts what it did.
+const botFilter = () => document.querySelector<HTMLSelectElement>("select[data-needs-chips]");
+const pickBot = async (bot: string) => {
+  const filter = botFilter()!;
+  const option = [...filter.options].find(entry => entry.textContent?.includes(bot))!;
+  await act(async () => { filter.value = option.value; filter.dispatchEvent(new Event("change", { bubbles: true })); });
+};
+
 describe("q1022-cards #46: a card never moves under the pointer while you click", () => {
   it("W1 resolve in place: after Approve on slot 0, the card aimed at in slot 1 is still in slot 1", async () => {
     server.rows = rows("Petra", ["a", "b", "c", "d"], 1_000);
@@ -191,12 +200,11 @@ describe("q1022-cards #46: a card never moves under the pointer while you click"
     server.rows = [...rows("Petra", ["p1", "p2", "p3"], 1_000), ...rows("Max", ["m1"], 9_000)];
     await render();
     await pointerIn();
-    const chip = [...door().querySelectorAll<HTMLButtonElement>("[data-needs-chips] button")].find(button => button.textContent?.includes("Petra"))!;
-    await act(async () => { chip.click(); });
+    await pickBot("Petra");
     await settle();
     // The pointer never left the list: it moves from the chip down onto Petra's first card.
     const first = slots()[0]!;
-    await act(async () => { first.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: chip })); });
+    await act(async () => { first.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: botFilter() })); });
     await clickSlot(0);
     expect(answered()).toEqual(["req-p1"]);
     await clickSlot(1);
@@ -259,7 +267,7 @@ describe("q1022-cards #46: a card never moves under the pointer while you click"
     // Max's only card is answered: one approval is left, so the page's Approve all goes, and so does the chip row.
     await clickSlot(1);
     expect(answered()).toEqual(["req-m1"]);
-    expect(door().querySelector("[data-needs-chips]"), "the chip row stays while the pointer is over the list").toBeTruthy();
+    expect(botFilter(), "the bot filter stays while the pointer is over the list").toBeTruthy();
     expect(document.querySelector<HTMLElement>("[data-approve-all-slot]")?.style.minHeight, "the page's Approve all leaves, but its 44 px stay, so nothing below moves up").toBe("44px");
     expect(slot!.textContent, "fewer than two: the button itself goes").not.toMatch(/Approve all/);
     expect(approveIn(slots()[0])?.closest("li")?.getAttribute("data-needs-row"), "Petra's card is still in slot 0").toBe("item-p1");
@@ -273,7 +281,7 @@ describe("q1022-cards #46: a card never moves under the pointer while you click"
     server.rows = [...server.rows, ...rows("Petra", ["p2"], 2_000)];
     await read();
     expect(door().querySelector("[data-needs-bot-approve-all]"), "held: no header is added above the rows").toBeNull();
-    expect(door().querySelector("[data-needs-chips]"), "held: no chip row is added either").toBeNull();
+    expect(botFilter(), "held: no bot filter is added either").toBeNull();
     await act(async () => { door().dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body })); });
     await settle();
     expect(door().querySelector("[data-needs-bot-approve-all]")?.textContent, "released: the button comes").toBe("Approve all 2 from Petra");
@@ -421,8 +429,7 @@ describe("q1022-cards #48/#19: Approve all from one bot answers each of its visi
     expect(answered()).toEqual(["req-p1"]);
     const single = server.answers[0]!;
     // Her chip: the list is one bot's, and its Approve all names her.
-    const chip = [...door().querySelectorAll<HTMLButtonElement>("[data-needs-chips] button")].find(button => button.textContent?.includes("Petra"));
-    await act(async () => { chip!.click(); });
+    await pickBot("Petra");
     await settle();
     await pointerIn();
     const all = door().querySelector<HTMLButtonElement>('[data-needs-bot-approve-all="Petra"]');
@@ -444,8 +451,7 @@ describe("q1022-cards #48/#19: Approve all from one bot answers each of its visi
   it("W10 Approve all answers every card it was pressed over, even when a chip takes them off the screen mid-run (Astra H2)", async () => {
     server.rows = [...rows("Petra", ["p1", "p2", "p3"], 1_000), ...rows("Max", ["m1"], 9_000)];
     await render();
-    const chip = (bot: string) => [...door().querySelectorAll<HTMLButtonElement>("[data-needs-chips] button")].find(button => button.textContent?.includes(bot))!;
-    await act(async () => { chip("Petra").click(); });
+    await pickBot("Petra");
     await settle();
     const all = door().querySelector<HTMLButtonElement>('[data-needs-bot-approve-all="Petra"]');
     expect(all?.textContent).toBe("Approve all 3 from Petra");
@@ -455,7 +461,7 @@ describe("q1022-cards #48/#19: Approve all from one bot answers each of its visi
     await act(async () => { all!.click(); });
     await settle();
     expect(answered(), "the first card is out").toEqual(["req-p1"]);
-    await act(async () => { chip("Max").click(); });
+    await pickBot("Max");
     await settle();
     expect(door().querySelector('li[data-needs-row="item-p2"]'), "Petra's cards are off the screen").toBeNull();
     server.gate = null;
@@ -468,8 +474,7 @@ describe("q1022-cards #48/#19: Approve all from one bot answers each of its visi
   it("W17 Approve all never answers a card again that was answered by hand on a row that came back after a chip (#19, Astra r3 High)", async () => {
     server.rows = [...rows("Petra", ["p1", "p2", "p3"], 1_000), ...rows("Max", ["m1"], 9_000)];
     await render();
-    const chip = (bot: string) => [...door().querySelectorAll<HTMLButtonElement>("[data-needs-chips] button")].find(button => button.textContent?.includes(bot))!;
-    await act(async () => { chip("Petra").click(); });
+    await pickBot("Petra");
     await settle();
     let reply!: () => void;
     server.gate = new Promise<void>(done => { reply = done; });
@@ -477,9 +482,9 @@ describe("q1022-cards #48/#19: Approve all from one bot answers each of its visi
     await settle();
     expect(answered(), "the first card is out, its reply slow").toEqual(["req-p1"]);
     // The owner switches to Max and back: Petra's rows leave the screen and come back as new rows.
-    await act(async () => { chip("Max").click(); });
+    await pickBot("Max");
     await settle();
-    await act(async () => { chip("Petra").click(); });
+    await pickBot("Petra");
     await settle();
     // Then approves p3 by hand on the row that came back; that answer is accepted.
     server.gate = null;

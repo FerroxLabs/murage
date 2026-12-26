@@ -28,8 +28,17 @@
 .attention-panel-scroll > div > :last-child { margin-bottom: 0; }
 .attention-panel-split > .attention-panel-scroll:not(:last-child) { margin-bottom: 18px; }
 .attention-panel .attention-primary { background: var(--color-accent); border-color: var(--color-accent-border); color: var(--color-accent-ink); font-weight: 600; }
-.attention-problem [role="alert"] { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--color-ink); }
-.attention-problem [role="alert"]::before { content: "!" / ""; flex: none; width: 20px; height: 20px; border-radius: 10px; background: var(--color-danger); color: var(--color-app); font-size: 13px; font-weight: 700; line-height: 20px; text-align: center; }
+/* The problem state is the shared empty state (components/ui/look.css .lk-empty): this page has its own sheet, so the sizes are
+ * copied. It asks for its own height only, and stands in the middle while the window is taller. */
+.attention-panel:has(.attention-problem) { display: grid; grid-template-rows: minmax(0, 1fr); align-items: center; }
+.attention-problem { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 32px 0; font: var(--lk-t-body); text-align: center; }
+.attention-mark { display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 8px; border-radius: 50%; background: var(--color-raised); color: var(--color-ink-secondary); }
+.attention-mark svg { width: 24px; height: 24px; }
+.attention-panel .attention-problem [role="alert"] { margin: 0; color: var(--color-ink); font: var(--lk-t-title); }
+.attention-problem .attention-actions { justify-content: center; }
+.attention-panel .attention-problem button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 14px; font: var(--lk-t-strong); }
+.attention-panel .attention-problem .attention-primary { font-weight: 600; }
+.attention-problem button svg { flex: none; width: 16px; height: 16px; }
 .attention-all-clear h2::before { content: "\2713" / ""; color: var(--color-success); margin-inline-end: 8px; }
 /* Notify me v2 item 2: the request card (DESIGN.md "Request card", "Buttons", "Inline reply"). One look on the popover, pill, bubble and dock. */
 .attention-card .attention-bot { font-size: 13px; margin: 0 0 4px; }

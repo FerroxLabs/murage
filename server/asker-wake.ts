@@ -55,6 +55,8 @@ export interface AskerWakeIntent {
   /** the asking bot's own level when it asked (its task's flags). The wake runs at the lower of this and the level then: a bot
    * raised to Full access after the ask does not wake into it. */
   askingMode?: RoutinePermissionMode;
+  /** whether the asking turn did the owner's own work (index.ts workLevelAt): so does the turn this wakes. Absent: written by 1.0.26. */
+  ownWork?: boolean;
 }
 
 export interface AskerWakeResult {
@@ -87,7 +89,7 @@ const sameAuthority = (a: AskerWakeIntent, b: AskerWakeIntent): boolean =>
   a.botId === b.botId && Boolean(a.routineRun) === Boolean(b.routineRun) && Boolean(a.ownRoutine) === Boolean(b.ownRoutine) && a.depth === b.depth && a.notOwnerAudience === b.notOwnerAudience && a.unattended === b.unattended
   && a.eventId === b.eventId && a.coordination?.rootId === b.coordination?.rootId
   && a.routineAuthority?.permissionMode === b.routineAuthority?.permissionMode && a.routineAuthority?.triggerSource === b.routineAuthority?.triggerSource
-  && a.askingMode === b.askingMode
+  && a.askingMode === b.askingMode && a.ownWork === b.ownWork
   && JSON.stringify(a.coordination?.path) === JSON.stringify(b.coordination?.path);
 
 export const MAX_ASKER_INTENTS = 256;
@@ -138,6 +140,7 @@ function restoredIntent(value: unknown, threadId: string): AskerWakeIntent | und
     if (!ROUTINE_PERMISSION_MODES.includes(v.askingMode as never)) return undefined;
     intent.askingMode = v.askingMode as RoutinePermissionMode;
   }
+  if (typeof v.ownWork === "boolean") intent.ownWork = v.ownWork;
   return intent;
 }
 function restoredResult(value: unknown): AskerWakeResult | undefined {
@@ -510,12 +513,13 @@ export function askerWakeHeldIds(items: readonly HeldContinuation[] | undefined)
  * as the owner's. */
 export function askerWakeTurnOptions(intent: AskerWakeIntent): {
   askerWake: true; commsDepth?: number; coordination?: CoordinationTrace; notOwnerAudience?: true; chainNotOwner?: true; unattended?: true; eventId?: string;
-  routineAuthority?: RoutinePeerSource; askerWakeCeiling?: RoutinePermissionMode; routineWake?: true;
+  routineAuthority?: RoutinePeerSource; askerWakeCeiling?: RoutinePermissionMode; routineWake?: true; ownWork?: boolean;
 } {
   return {
     // marks the turn as a wake: it never reads the thread's live routine record, and Stop finds it if it is held
     askerWake: true,
     ...(intent.askingMode ? { askerWakeCeiling: intent.askingMode } : {}),
+    ...(intent.ownWork === undefined ? {} : { ownWork: intent.ownWork }),
     ...(intent.depth > 0 ? { commsDepth: intent.depth } : {}),
     ...(intent.coordination ? { coordination: intent.coordination } : {}),
     ...(intent.notOwnerAudience ? { notOwnerAudience: true as const, chainNotOwner: true as const } : {}),

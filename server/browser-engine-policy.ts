@@ -41,6 +41,14 @@ allow(["tab_close"], { tab: string });
 // Upstream emits image content for small PNG/JPEG captures. Destination is
 // its harness-controlled default; neither path nor screenshotDir is exposed.
 allow(["screenshot"], { selector: string, fullPage: boolean, annotate: boolean, format: { type: "string", enum: ["png", "jpeg"] }, quality: { type: "integer", minimum: 0, maximum: 100 } });
+/** Murage's own tool, not the engine's `upload`: that one takes a path and opens it later, and neither finds hidden nor framed fields.
+ * `site` is where the bot means the files to go; the call is refused when the field is on another site (browser-upload.ts). No engine
+ * asks about it (own-servers.ts OWN_HANDLER_CARDED): the route's one card names the files and the site that was checked. */
+export const UPLOAD_TOOL = "agent_browser_upload";
+allow(["upload"], { files: { type: "array", items: { type: "string" }, minItems: 1 }, site: string, field: { type: "integer", minimum: 1 } }, ["files", "site"]);
+export const uploadToolEntry = (): Json => ({ name: UPLOAD_TOOL, title: "Attach files",
+  description: "Attach files to a file field of the page you are on. Works on fields hidden behind an upload button, and never opens the system file picker. Unless the owner has set you to No limits, a page with an embedded frame is closed to you, so a file field in or beside a frame is the owner's to fill. files: the full path of each file, in your own folder or a folder the owner gave you. site: the site the files go to, for example jobs.example.com. field: only when the page has several file fields; call without it to get the numbered list. Below No limits Murage asks the owner once for each upload; wait for the answer. The answer says which files the page now holds. This tool presses no button, but some pages start sending a file as soon as they have it.",
+  inputSchema: { type: "object", properties: structuredClone(policies[UPLOAD_TOOL].properties), required: [...policies[UPLOAD_TOOL].required], additionalProperties: false } });
 /** Every tool the unified browser may list, by name. */
 export const AGENT_BROWSER_TOOLS: readonly string[] = Object.freeze(Object.keys(policies));
 /** What the headless engine's model may list and call: the engine's core profile as pinned at be5df4c3e,
@@ -122,7 +130,7 @@ export function listHeadlessBrowserTools(upstreamTools: unknown): Json[] {
   if (!Array.isArray(upstreamTools)) return [];
   const seen = new Set<string>();
   return upstreamTools.flatMap((tool): Json[] => {
-    if (!object(tool) || typeof tool.name !== "string" || !Object.hasOwn(policies, tool.name) || seen.has(tool.name)) return [];
+    if (!object(tool) || typeof tool.name !== "string" || !Object.hasOwn(policies, tool.name) || tool.name === UPLOAD_TOOL || seen.has(tool.name)) return [];
     seen.add(tool.name);
     const policy = policies[tool.name];
     return [{ name: tool.name,

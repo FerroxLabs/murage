@@ -23,11 +23,12 @@ import { completeLegacyForgetsBeforeRestore } from "./legacy-forget-keys.ts";
 import { LEDGER_DAMAGED, LEDGER_LAYOUT_UNREADABLE, ledgerDamaged, readLedger } from "./ledger-read.ts";
 import { InstallationSnapshotError } from "../installation-snapshot-error.ts";
 import { blankKeyedLines, blankLinesNotIn, forgottenLineKey, forgottenLineKeys, lineKeyed, phraseLineKey } from "./line-keys.ts";
-import { forgetNotebookLines as forgetFileLines } from "../workspace.ts";
+import { forgetForm, forgetNotebookLines as forgetFileLines, notebookFolderBot } from "../workspace.ts";
 import { insertMemoryRecord, writeLineSuccessor } from "./record-write.ts";
-import { containsForgottenPhrase, FORGET_VACUUM_DDL, forgetRows, putPhrase } from "./forgotten-phrases.ts";
+import { foldWords } from "./forget-match.ts";
+import { containsForgottenPhrase, digestSpans, FORGET_VACUUM_DDL, forgetRows, phraseDigest, putPhrase } from "./forgotten-phrases.ts";
 import { cleanSetAside, setAsidePlaceExists, setAsidePlacePath, setAsideRowsKept, type Span } from "./set-aside.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { commitRevoke, inheritEdge } from "./revoke-commit.ts";
 import { markProjectDerivedStale } from "../project-tables.ts";
 import { syncThreadSummary } from "../thread-summary.ts";
@@ -175,13 +176,60 @@ export function storedLineKeys(db: DatabaseSync): Set<string> {
 /** MAIN-RULING :33090 (1): a bot's own Forget of a line is kept with its requester in the shape cl-restorecombo6c documents for a carry
  * without memcore.db (memcore/note-store.ts: transcript_index_state rows named forgotten_requester_1026:[kind,id,requester]; "" = the owner,
  * every bot). Built against that shape, not a second store: kind 'line', id the line key. A restore replays it for that bot only.
- * MAIN-RULING :33146 (A2): one row per requester+line; each Forget stamps it with the next number of this home in its cursor (6c reads names
- * only), so a Forget of the same line after a backup that holds the row is still newer than that backup. */
+ * MAIN-RULING :33146 (A2): one row per requester+line; each Forget stamps it with its time in its cursor (6c reads names only), always above
+ * every stamp this home holds, so a Forget of the same line after a backup that holds the row is still newer than that backup. A time, not a
+ * count: two homes that began as one count apart, and equal counts said the other home had the Forget already. In thousands: 1.0.26 adds one
+ * to the highest stamp, so what it writes is seen to be no time (stampTime). */
 const LINE_REQUESTER="forgotten_requester_1026:",LINE_REQUESTER_BOUNDS=[LINE_REQUESTER,"forgotten_requester_1026;"] as const;
-export function keepLineForgetRequester(db: DatabaseSync, keys: Iterable<string>, requester: string) {
-  const stamp=Number(db.prepare("SELECT coalesce(max(cursor),0)+1 AS n FROM transcript_index_state WHERE name>=? AND name<?").get(...LINE_REQUESTER_BOUNDS)?.n);
-  const keep=db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,0,?,0) ON CONFLICT(name) DO UPDATE SET cursor=excluded.cursor");
-  for(const key of keys)keep.run(LINE_REQUESTER+JSON.stringify(["line",key,requester]),stamp);
+/** A longer line a bot's Forget took, by its line key: only 1.0.26 reads it (its restore takes the first three parts of the name), because it knows
+ * no heldLineKeys key. That key leaves the list number out, so `60418. Gate code` also names the owner's `93752. Gate code`: this version's restore
+ * passes it over and finds the longer line by its heldLineKeys. The name is carried whole, also through a restore in 1.0.26. */
+const LONGER_LINE="longer";
+/** When a stamp's Forget was made; Infinity when it is a count of 1.0.26, so nothing is said to be later. */
+const stampTime=(stamp: number)=>stamp>=1e15&&stamp%1000===0?stamp/1000:Infinity;
+export function keepLineForgetRequester(db: DatabaseSync, keys: Iterable<string>, requester: string, owed = false, longer = false) {
+  const last=Number(db.prepare("SELECT coalesce(max(cursor),0) AS n FROM transcript_index_state WHERE name>=? AND name<?").get(...LINE_REQUESTER_BOUNDS)?.n);
+  const stamp=Math.max(Date.now(),Math.floor(last/1000)+1)*1000;
+  const keep=db.prepare("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,0,?,?) ON CONFLICT(name) DO UPDATE SET cursor=excluded.cursor,skipped=max(skipped,excluded.skipped)");
+  for(const key of keys)keep.run(LINE_REQUESTER+JSON.stringify(["line",key,requester,...longer?[LONGER_LINE]:[]]),stamp,owed?1:0); if(owed)nothingOwedAt.delete(db);
+}
+const sha=(text: string)=>createHash("sha256").update(text).digest("hex");
+/** FORGETTOOLKILL: what the live notebook pass of a memory's text takes besides its own lines (workspace.ts forgetNotebookLines), word-free, so a
+ * start or a restore takes the same lines: `text:` the whole text as a whole word (`contains`), `form:` a sentence of it inside a longer line,
+ * `same:` a shorter line of it; each with its length. */
+export function heldLineKeys(text: string): string[] {
+  const forms=[...new Set(text.split("\n").map(forgetForm))].filter(form=>form.length>=8);
+  return [...phraseDigest(text).folded.map(row=>`text:${row.units}:${row.digest}`),
+    ...forms.map(form=>`${form.length>=20&&form.split(" ").length>=4?"form":"same"}:${form.length}:${sha(form)}`)];
+}
+/** Whether a line is named by one of `keys`: a line key (line-keys.ts) or a heldLineKeys key. */
+export function holdsHeldLine(keys: ReadonlySet<string>): (line: string) => boolean {
+  const rows=[...keys].flatMap(key=>{const [,kind,units,digest]=/^(text|form|same):(\d+):(\w+)$/.exec(key)??[];return digest?[{kind,units:Number(units),digest}]:[];});
+  const words=rows.filter(row=>row.kind==="text"),forms=rows.filter(row=>row.kind!=="text");
+  return line=>{
+    if(lineKeyed(line,keys)||digestSpans(words,line).length)return true;
+    const form=forms.length?forgetForm(line):"";
+    return forms.some(row=>{
+      if(row.kind==="same")return form.length===row.units&&sha(form)===row.digest;
+      for(let at=0;at+row.units<=form.length;at++)if(sha(form.slice(at,at+row.units))===row.digest)return true;
+      return false;
+    });
+  };
+}
+/** FORGETTOOLKILL: the lines each bot's own Forget still owes that bot's notebook (`owed` above: skipped=1, written in the Forget's commit), by bot. */
+export function owedBotLines(db: DatabaseSync): Map<string,Set<string>> {
+  const owed=new Map<string,Set<string>>();
+  if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_index_state'").get())return owed;
+  for(const row of db.prepare("SELECT name FROM transcript_index_state WHERE name>=? AND name<? AND skipped=1").all(...LINE_REQUESTER_BOUNDS)){
+    const [,key,bot]=JSON.parse(String(row.name).slice(LINE_REQUESTER.length)) as [string,string,string];
+    owed.set(bot,(owed.get(bot)??new Set()).add(key));
+  }
+  return owed;
+}
+/** The bot's notebook no longer holds these: nothing is owed, the keys stay for a restore of an older backup. */
+export function botLinesCleaned(db: DatabaseSync, bot: string, keys: Iterable<string>) {
+  const done=db.prepare("UPDATE transcript_index_state SET skipped=0 WHERE name=?");
+  for(const key of keys)done.run(LINE_REQUESTER+JSON.stringify(["line",key,bot]));
 }
 function lineForgetRequesters(db: DatabaseSync): Map<string,number> {
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_index_state'").get())return new Map();
@@ -573,47 +621,65 @@ function readMemoryLedger(file: string, refusal: "RESTORE_PREPARATION_FAILED" | 
     } finally {source.close();}
   }, refusal);
 }
-/** MAIN-RULING :33090, before `rows` (a carried ledger) go into `db` (the file the folder `dataDir` makes live, inside the caller's write):
- * a notebook Forget in `rows` newer than `db`'s deletion epoch, and a Forget `db` itself left pending, had not swept the notebook files
- * under `dataDir`; a line Forget requester `db` does not hold yet is newer too (the owner's reaches every bot, a bot's that bot only). Those
- * lines leave the notebook files now; the requesters are kept. Answers `db`'s epoch before the carry (insertMemoryLedger completes those
- * pending rows). The restore runs it on the backup's copy, the Undo on the original (ASTRA q1026-train7 108bb2fccd High). Throws
+const wordsOf=(text: string): string[]=>foldWords(text).match(/[\p{L}\p{N}\p{M}]+/gu)??[];
+/** Whether the owner told this home a notebook line again after `at`: one message of theirs (proven: the app or their phone sent it, store.ts
+ * MessageOrigin; never a routine's prompt or another sender's) holds every word of the line, in any order. */
+function ownerToldAfter(db: DatabaseSync, times: number[]): (line: string, at: number) => boolean {
+  const first=Math.min(...times);
+  const told=Number.isFinite(first)&&db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='messages'").get()
+    ?db.prepare("SELECT at,text FROM messages WHERE role='user' AND at>? AND text IS NOT NULL AND json_extract(json,'$.origin') IN ('desktop','companion')").all(first).map(row=>({at:Number(row.at),words:new Set(wordsOf(String(row.text)))})):[];
+  return (line,at)=>{const words=wordsOf(line.replace(/^\s*\d+[.)]\s/,""));return words.length>0&&told.some(row=>row.at>at&&words.every(word=>row.words.has(word)));};
+}
+/** MAIN-RULING :33090, before a carried ledger goes into `db` (the file the folder `dataDir` makes live, inside the caller's write):
+ * a notebook Forget in `fresh` (the ledger's rows `db` does not hold yet, by id: two homes count their epochs apart), and a Forget `db`
+ * itself left pending, had not swept the notebook files under `dataDir`; a line Forget requester `db` does not hold yet is newer too (the owner's reaches every bot, a bot's that bot only). Those
+ * lines leave the notebook files now, but one the owner told again after that Forget stays, so insertMemoryLedger puts a pending row in completed; the requesters are kept. The restore runs it on the backup's copy, the Undo on the original (ASTRA q1026-train7 108bb2fccd High). Throws
  * MEMORY_NOTEBOOK_NOT_CLEANED when a notebook cannot be swept: the caller writes nothing. */
-function sweepCarriedNotebookForgets(db: DatabaseSync, rows: Array<Record<string,unknown>>, requesters: Map<string,number>, dataDir: string): number {
-  const backupEpoch=Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()?.deletion_epoch??0);
-  const fileKeys=new Set(rows.filter(row=>Number(row.epoch)>backupEpoch&&row.target_type==="import"&&(row.reason==="notebook-pending"||row.reason==="notebook-complete")&&String(row.content_hash).startsWith("line:")).map(row=>String(row.content_hash)));
+function sweepCarriedNotebookForgets(db: DatabaseSync, fresh: Array<Record<string,unknown>>, ledger: Pick<MemoryLedger,"rows"|"requesters">, dataDir: string): void {
+  const later=(keys: Map<string,number>,key: string,at: number)=>keys.set(key,Math.max(at,keys.get(key)??0));
+  const pressed=(row: Record<string,unknown>)=>row.target_type==="import"&&(row.reason==="notebook-pending"||row.reason==="notebook-complete")&&String(row.content_hash).startsWith("line:");
+  const fileKeys=new Map<string,number>(),here=new Map<string,number>();
+  for(const row of fresh)if(pressed(row))later(fileKeys,String(row.content_hash),Number(row.created_at));
+  const known=new Set(ledger.rows.map(row=>String(row.id)));
+  if(fileKeys.size)for(const row of db.prepare("SELECT * FROM memory_tombstones WHERE target_type='import' AND reason='notebook-complete'").all())if(pressed(row)&&!known.has(String(row.id)))later(here,String(row.content_hash),Number(row.created_at));
+  // a line that a later Forget of this home alone (the ledger does not know it) swept, and that is there again, was told again after both
+  for(const [key,at] of here)if(at>(fileKeys.get(key)??Infinity))fileKeys.delete(key);
   // MAIN-RULING :33090 (2): a Forget still unfinished in the backup had not swept the backup's notebook files yet, whenever it finished
-  for(const row of db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' AND content_hash>='line:' AND content_hash<'line;'").all())fileKeys.add(String(row.h));
+  for(const row of db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' AND content_hash>='line:' AND content_hash<'line;'").all())fileKeys.set(String(row.h),Infinity);
   // MAIN-RULING :33090 (1): a requester the backup does not hold is a Forget newer than it: the owner's reaches every bot, a bot's that bot only
-  const before=lineForgetRequesters(db),botKeys=new Map<string,Set<string>>();
-  for(const [name,stamp] of requesters){
+  const before=lineForgetRequesters(db),botKeys=new Map<string,Map<string,number>>();
+  for(const [name,stamp] of ledger.requesters){
     if((before.get(name)??-1)>=stamp)continue;
-    const [kind,key,requester]=JSON.parse(name.slice(LINE_REQUESTER.length)) as [unknown,unknown,unknown];
-    if(kind!=="line"||typeof key!=="string"||!key.startsWith("line:")||typeof requester!=="string")continue;
-    if(requester==="")fileKeys.add(key);else botKeys.set(requester,(botKeys.get(requester)??new Set()).add(key));
+    const [kind,key,requester,longer]=JSON.parse(name.slice(LINE_REQUESTER.length)) as unknown[];
+    if(longer===LONGER_LINE||kind!=="line"||typeof key!=="string"||!/^(?:line|text|form|same):/.test(key)||typeof requester!=="string")continue;
+    const at=stampTime(stamp);
+    if(requester===""){if(key.startsWith("line:"))later(fileKeys,key,at);}else{const keys=botKeys.get(requester)??new Map<string,number>();later(keys,key,at);botKeys.set(requester,keys);}
   }
   const workspaces=join(dataDir,"workspaces"), workspaceStat=fileKeys.size||botKeys.size?lstatSync(workspaces,{throwIfNoEntry:false}):undefined;
   if(workspaceStat){
     if(!workspaceStat.isDirectory())throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
-    const bots=readdirSync(workspaces,{withFileTypes:true}).filter(entry=>entry.isDirectory()||entry.isSymbolicLink()).map(entry=>entry.name.replace(/\.general$/,"")).filter(name=>/^[\w-]+$/.test(name));
-    if(fileKeys.size&&!forgetFileLines(bots,[],{dataDir,match:line=>fileKeys.has(forgottenLineKey(line)??"")}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
-    for(const bot of new Set(bots)){const keys=botKeys.get(bot);if(keys&&!forgetFileLines([bot],[],{dataDir,match:line=>keys.has(forgottenLineKey(line)??"")}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");}
+    const bots=readdirSync(workspaces,{withFileTypes:true}).filter(entry=>entry.isDirectory()||entry.isSymbolicLink()).flatMap(entry=>notebookFolderBot(entry.name)??[]);
+    const toldAgain=ownerToldAfter(db,[...fileKeys.values(),...[...botKeys.values()].flatMap(keys=>[...keys.values()])]);
+    if(fileKeys.size&&!forgetFileLines(bots,[],{dataDir,match:line=>{const at=fileKeys.get(forgottenLineKey(line)??"");return at!==undefined&&!toldAgain(line,at);}}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
+    for(const bot of new Set(bots))for(const at of new Set(botKeys.get(bot)?.values())){
+      const held=holdsHeldLine(new Set([...botKeys.get(bot)!].filter(([,stamp])=>stamp===at).map(([key])=>key)));
+      if(!forgetFileLines([bot],[],{dataDir,match:line=>held(line)&&!toldAgain(line,at)}).complete)throw new Error("MEMORY_NOTEBOOK_NOT_CLEANED");
+    }
   }
-  if (requesters.size) {
+  if (ledger.requesters.size) {
     // A notebook-only archive may not yet have the existing requester store.
     db.exec(FORGET_VACUUM_DDL);
     const keepRequester = db.prepare("INSERT INTO main.transcript_index_state(name,done,cursor,skipped) VALUES(?,0,?,0) ON CONFLICT(name) DO UPDATE SET cursor=max(cursor,excluded.cursor)");
-    for (const [name, stamp] of requesters) keepRequester.run(name, stamp);
+    for (const [name, stamp] of ledger.requesters) keepRequester.run(name, stamp);
   }
-  return backupEpoch;
 }
 
 /** The ledger's rows into `db` (migrated, inside the caller's transaction). INSERT OR IGNORE: a row already there stays as it is, but a notebook
- * Forget still pending there is completed by the ledger's completed one. `backupEpoch` (the restore): a ledger's pending notebook Forget newer
- * than the backup has had the backup's notebook files swept by the caller, so it goes in completed (MAIN-RULING :33090). */
-function insertMemoryLedger(db: DatabaseSync, ledger: MemoryLedger, backupEpoch=Infinity) {
+ * Forget still pending there is completed by the ledger's completed one. A pending notebook Forget goes in completed: the caller has just
+ * swept the notebook files for it (sweepCarriedNotebookForgets, MAIN-RULING :33090). */
+function insertMemoryLedger(db: DatabaseSync, ledger: MemoryLedger) {
   const insert=db.prepare("INSERT OR IGNORE INTO memory_tombstones VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET reason=excluded.reason WHERE memory_tombstones.reason='notebook-pending' AND excluded.reason='notebook-complete'");
-  for(const row of ledger.rows)insert.run(String(row.id),String(row.target_type),String(row.target_id),row.revision as number|null,row.content_hash as string|null,Number(row.epoch),row.reason==="notebook-pending"&&Number(row.epoch)>backupEpoch?"notebook-complete":String(row.reason),Number(row.created_at));
+  for(const row of ledger.rows)insert.run(String(row.id),String(row.target_type),String(row.target_id),row.revision as number|null,row.content_hash as string|null,Number(row.epoch),row.reason==="notebook-pending"?"notebook-complete":String(row.reason),Number(row.created_at));
   // a deleted conversation's or bot's deny rows travel with the tombstones (the target was migrated: the table exists)
   const deny=db.prepare("INSERT OR IGNORE INTO memory_deny(kind,id,epoch,created_at) VALUES(?,?,?,?)");
   for(const row of ledger.denyRows)deny.run(String(row.kind),String(row.id),Number(row.epoch),Number(row.created_at));
@@ -665,7 +731,7 @@ export function mergeDestinationMemoryDeletions(destination: string, candidate: 
     return {merged:0,history:"destination-ledger-unreadable"};
   }
   if(ledger===null)return {merged:0,history:"legacy-destination"};
-  const {rows,requesters,identity,epoch}=ledger;
+  const {rows,identity,epoch}=ledger;
   const db=openSqlite(target);
   try {
     db.exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;");
@@ -675,8 +741,8 @@ export function mergeDestinationMemoryDeletions(destination: string, candidate: 
     migrateMemorySchema(db);
     db.exec("BEGIN IMMEDIATE");
     const fresh=missingLedgerRows(db,ledger).rows;
-    const backupEpoch=sweepCarriedNotebookForgets(db,rows,requesters,candidate);
-    insertMemoryLedger(db,ledger,backupEpoch);
+    sweepCarriedNotebookForgets(db,fresh,ledger,candidate);
+    insertMemoryLedger(db,ledger);
     db.prepare("UPDATE memory_meta SET installation_id=?,deletion_epoch=max(deletion_epoch,?),policy_revision=policy_revision+1 WHERE id=1").run(identity,epoch);
     pauseRestoredMemory(db);
     recommitCarriedForgets(db,fresh);
@@ -918,7 +984,8 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
         migrateMemorySchema(db);
         beginWrite(db, "undo_memory_carry");
         // the copy's notebook Forgets sweep the original's notebook files too, as a restore sweeps the backup's (MAIN-RULING :33090)
-        insertMemoryLedger(db,missing,sweepCarriedNotebookForgets(db,ledger!.rows,ledger!.requesters,original));
+        sweepCarriedNotebookForgets(db,missing.rows,ledger!,original);
+        insertMemoryLedger(db,missing);
         db.prepare("UPDATE memory_meta SET deletion_epoch=max(deletion_epoch,?),policy_revision=policy_revision+1 WHERE id=1").run(ledger!.epoch);
         applyMemoryTombstones(db);
         recommitCarriedForgets(db,missing.rows);
@@ -947,3 +1014,6 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     try{db?.close();}catch{/* closed */}
   }
 }
+
+/** The deletion epoch at which a connection found no notebook owed anything (kept-passes.ts owedNotebookLine). */
+export const nothingOwedAt = new WeakMap<DatabaseSync, number>();

@@ -261,6 +261,13 @@ describe("confirmWindowsRootClose", () => {
 
 // Upstream #3433 (2da9ee214) and 1a6f071b8: a slow --version probe never reads as "not installed".
 describe("CLI version probes", () => {
+  // A timer runs before the pipes are read, so after a blocked event loop or a sleeping computer it fires with the answer already waiting.
+  it("reads an answer that came while the server was not listening before it calls the time limit", async () => {
+    const answer = new Promise<[Error | null, string]>((resolve) => { execCli(process.execPath, ["-e", "console.log('2.1.302')"], { timeout: 600 }, (error, out) => resolve([error, out.trim()])); });
+    const until = Date.now() + 1_500; while (Date.now() < until) { /* the event loop is blocked past the limit */ }
+    expect(await answer).toEqual([null, "2.1.302"]);
+  });
+
   it("keeps the last version through a timed-out probe and names the timeout without one", async () => {
     const timedOut = await new Promise<Error | null>((resolve) => {
       execCli(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeout: 200 }, (error) => resolve(error));

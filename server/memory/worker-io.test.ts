@@ -29,6 +29,7 @@ vi.mock("./index.ts", async () => { const { DatabaseSync } = await import("node:
   async applyBatch() { this.upsert(); return { status: "done" as const }; }
   upsert() { state.fsWrite += 100; this.db?.exec("INSERT INTO r SELECT randomblob(4096) FROM (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<32) SELECT i FROM n)"); }
   vector() { state.fsWrite += 1; }
+  vectors() { state.fsWrite += 1; } // a batch's vectors go in as one write, as the real index does
   checkpointNow() { return true; }
   // the helper starts a pass at init and after every batch that owes a merge; only an owed merge writes
   purgeRolledCheckpoints() { if (state.owed) { state.purges++; state.fsWrite += 10; } return { removed: 0, examined: 0, merged: false, done: true }; }

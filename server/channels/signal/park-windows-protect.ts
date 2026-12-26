@@ -8,6 +8,8 @@ import { isWindowsSecuritySessionRunner, registerWindowsSecurityScript } from '.
 
 // Paths and SID are data, never interpolated into executable PowerShell.
 // Use separate file/directory descriptors: file grants must not be inherit-only.
+// Write the access list alone. Set-Acl on an entry that is already private asks
+// for SeSecurityPrivilege, which an ordinary Windows account does not have.
 export const PROTECT_SCRIPT=String.raw`& {
   $ErrorActionPreference = 'Stop'
   $entries = @(($env:MURAGE_SIGNAL_NEW | ConvertFrom-Json) | ForEach-Object { $_ })
@@ -16,9 +18,9 @@ export const PROTECT_SCRIPT=String.raw`& {
     if (([int]$item.Attributes -band 1024) -ne 0 -or $item.PSIsContainer -ne $entry.directory) { throw 'Changed entry' }
     $flags = ''; if ($entry.directory) { $flags = 'OICI' }
     $sddl = 'D:P(A;' + $flags + ';FA;;;' + $env:MURAGE_SIGNAL_SID + ')(A;' + $flags + ';FA;;;SY)'
-    $acl = Get-Acl -LiteralPath $entry.path
+    if ($entry.directory) { $acl = New-Object System.Security.AccessControl.DirectorySecurity } else { $acl = New-Object System.Security.AccessControl.FileSecurity }
     $acl.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)
-    Set-Acl -LiteralPath $entry.path -AclObject $acl
+    $item.SetAccessControl($acl)
   }
   'MURAGE_SIGNAL_PROTECTED'
 }

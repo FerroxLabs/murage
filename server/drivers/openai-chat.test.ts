@@ -513,7 +513,8 @@ describe("createOpenAIChatRuntime stream contract", () => {
   });
 
   it.each([
-    { firstUsage: { prompt_tokens: 6, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3 }, cost_usd: 0.1 }, expected: { input: 16, output: 7, cachedInput: 11, inputComplete: true, cacheComplete: true }, charge: 0.30000000000000004 },
+    // (1.0.27: an attempt that reported used tokens or a charge is not sent again, so the first attempt here reports that nothing was used)
+    { firstUsage: { prompt_tokens: 0, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 0 }, cost_usd: 0 }, expected: { input: 10, output: 5, cachedInput: 8, inputComplete: true, cacheComplete: true }, charge: 0.2 },
     { firstUsage: undefined, expected: { input: 10, output: 5, cachedInput: 8, inputComplete: false, cacheComplete: false }, charge: 0.2 },
   ])("accounts for both issued attempts when a stream retries before output ($expected.inputComplete)", async ({ firstUsage, expected, charge }) => {
     const { completed, events } = await runTurn("t-retry-usage", [
@@ -537,6 +538,79 @@ describe("createOpenAIChatRuntime stream contract", () => {
     expect(completed).toMatchObject({ ok: true, usage, charge });
     if (firstUsage) expect(completed).not.toHaveProperty("chargePartial");
     else expect(completed).toMatchObject({ chargePartial: true });
+  });
+
+  // 1.0.27: an attempt that already reported a charge is the turn's only automatic request, however it then ended.
+  const chargedUsage = { prompt_tokens: 6, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 3 }, cost_usd: 0.1 };
+  it.each([
+    { name: "an error frame after the usage", first: () => sse([frame({ choices: [], usage: chargedUsage }), frame({ error: { message: "The server is overloaded" } })]), stopReason: "provider_error" },
+    { name: "an error frame that carries the usage", first: () => sse([frame({ error: { message: "The server is overloaded" }, usage: chargedUsage })]), stopReason: "provider_error" },
+    { name: "a stream that ends early", first: () => sse([frame({ choices: [], usage: chargedUsage })]), stopReason: "incomplete" },
+    { name: "a dropped connection", first: () => sse([frame({ choices: [], usage: chargedUsage })], new Error("socket hang up")), stopReason: "incomplete" },
+  ])("makes one request once an attempt reported its usage: $name", async ({ first, stopReason }) => {
+    const { completed, events } = await runTurn("t-one-request", [first, () => sse([contentFrame("second", "stop"), DONE])], { retryScale: 0.001 });
+    expect(calls).toBe(1);
+    expect(events.some(event => event.type === "turn.retrying")).toBe(false);
+    expect(replies(events)).toEqual([]);
+    expect(errors(events)).toHaveLength(1);
+    const usage = { input: 6, output: 2, cachedInput: 3 };
+    expect(events.filter(event => event.type === "thread.token-usage.updated").at(-1)).toMatchObject(usage);
+    expect(completed).toMatchObject({ ok: false, stopReason, usage, charge: 0.1 });
+    expect(completed).not.toHaveProperty("chargePartial");
+  });
+
+  it.each([
+    { name: "a charge, then tokens only on the error frame", frames: [{ choices: [], usage: chargedUsage }, { error: { message: "The server is overloaded" }, usage: { prompt_tokens: 7, completion_tokens: 3 } }], usage: { input: 7, output: 3 }, charge: 0.1 },
+    { name: "a charge, then a smaller one", frames: [{ choices: [], usage: chargedUsage }, { choices: [], usage: { ...chargedUsage, cost_usd: 0 } }, { error: { message: "The server is overloaded" } }], usage: { input: 6, output: 2 }, charge: 0.1 },
+    { name: "tokens, then a charge only", frames: [{ choices: [], usage: { prompt_tokens: 6, completion_tokens: 2 } }, { error: { message: "The server is overloaded" }, usage: { cost_usd: 0.1 } }], usage: { input: 6, output: 2 }, charge: 0.1 },
+    { name: "tokens and no charge", frames: [{ choices: [], usage: { prompt_tokens: 6, completion_tokens: 2 } }, { error: { message: "The server is overloaded" } }], usage: { input: 6, output: 2 }, charge: undefined },
+    { name: "a usage report it cannot read", frames: [{ choices: [], usage: {} }, { error: { message: "The server is overloaded" } }], usage: { input: 0, output: 0 }, charge: undefined },
+  ])("makes one request and keeps the largest known usage: $name", async ({ frames, usage, charge }) => {
+    const { completed } = await runTurn("t-largest-usage", [() => sse(frames.map(frame)), () => sse([contentFrame("second", "stop"), DONE])], { retryScale: 0.001 });
+    expect(calls).toBe(1);
+    expect(completed).toMatchObject({ ok: false, stopReason: "provider_error", usage });
+    expect((completed as { charge?: number }).charge).toBe(charge);
+  });
+
+  it("makes one request when a refused request's own body reports usage", async () => {
+    const refusal = () => new Response(JSON.stringify({ error: { message: "The server is overloaded" }, usage: chargedUsage }), { status: 503, headers: { "content-type": "application/json" } });
+    const { completed } = await runTurn("t-refused-with-usage", [refusal, () => sse([contentFrame("second", "stop"), DONE])], { retryScale: 0.001 });
+    expect(calls).toBe(1);
+    expect(completed).toMatchObject({ ok: false, usage: { input: 6, output: 2 }, charge: 0.1 });
+  });
+
+  it.each(["budget_exceeded", "key_budget_reached"])("keeps the answer and the charge that came before Flux ends the stream with %s", async code => {
+    const { completed, events } = await runTurn("t-budget-after-text", [
+      () => sse([contentFrame("Half an answer"), frame({ choices: [], usage: chargedUsage }), frame({ error: { code, message: "Key budget exceeded" } })]),
+      () => sse([contentFrame("second", "stop"), DONE]),
+    ], { retryScale: 0.001, apiUrl: FLUX_URL });
+    expect(calls).toBe(1);
+    expect(replies(events)).toEqual(["Half an answer"]);
+    expect(completed).toMatchObject({ ok: false, usage: { input: 6, output: 2 }, charge: 0.1 });
+    expect(events.filter(event => event.type === "runtime.error")).toEqual([expect.objectContaining({ providerError: expect.objectContaining({ fluxBudget: true }) })]);
+  });
+
+  it("keeps the charge of an answer that ended with no text", async () => {
+    const { completed } = await runTurn("t-charged-empty", [() => sse([frame({ choices: [{ delta: {}, finish_reason: "stop" }], usage: chargedUsage }), DONE])], { retryScale: 0.001 });
+    expect(calls).toBe(1);
+    expect(completed).toMatchObject({ ok: false, stopReason: "empty_response", usage: { input: 6, output: 2 }, charge: 0.1 });
+  });
+
+  it("keeps the charge of an answer the owner stops", async () => {
+    responders = [(signal) => new Response(new ReadableStream<Uint8Array>({ start(controller) {
+      controller.enqueue(encoder.encode(frame({ choices: [], usage: chargedUsage }) + contentFrame("working on it")));
+      signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+    } }), { status: 200, headers: { "content-type": "text/event-stream" } })];
+    const instance = create();
+    const recorder = recordEvents(instance.adapter);
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-stop-charged", text: "question" });
+    await recorder.until((event) => event.type === "content.delta");
+    await instance.adapter.interruptTurn("t-stop-charged");
+    const completed = await recorder.until((event) => event.type === "turn.completed");
+    recorder.stop();
+    expect(calls).toBe(1);
+    expect(replies(recorder.events)).toEqual(["working on it"]);
+    expect(completed).toMatchObject({ ok: true, stopReason: "cancelled", usage: { input: 6, output: 2 }, charge: 0.1 });
   });
 
   it("1.0.18 (f): a Flux free_cap_reached 429 is sent exactly once, and its code travels on the error", async () => {

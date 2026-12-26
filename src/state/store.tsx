@@ -274,6 +274,8 @@ export interface OptionCardData {
   /** H67 Meet Concierge card: its phase (server/concierge-offer.ts). */
   conciergeOffer?: { phase: import("../../shared/concierge-offer").ConciergeOfferPhase };
   dismissed?: boolean;
+  /** The approval behind the card was closed without an answer (a Stop, an expiry). */
+  orphaned?: boolean;
   /** 1021 Retry: the owner's answer did not reach the bot, which still waits ('offered': Send again; 'sending'). The card is open. */
   deliveryRetry?: "offered" | "sending";
   /** Present when this card is a live provider ask (approval/question). */
@@ -471,7 +473,7 @@ export interface Message {
   /** activity messages: tool name + outcome. `spoken` is the server's
    * narration of the same chip ("reading a file"), used by call mode. */
   /** `setup` marks an error fixed by installing something, not by retrying. */
-  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
+  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** The engine never ran this step; always shown (shared/message-visibility.ts). */ notRun?: true; notRunFile?: string; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
   /** user messages sent into a running turn — the model saw it mid-turn */
   steered?: boolean;
   /** a steered message the bot has not confirmed yet; cleared when it does */
@@ -3266,6 +3268,8 @@ function applyBotFrame(state: AppState, incoming: BotAnnouncement): AppState {
     browserTransport: bot.browserTransport,
     browserExtensionProfileId: bot.browserExtensionProfileId,
     browserExtensionBrowser: bot.browserExtensionBrowser,
+    pendingBrowserChoice: bot.pendingBrowserChoice,
+    browserRelease: bot.browserRelease,
   };
   if (Array.isArray(bot.messages) &&
       (switchedThread || (before.awaitingThreadSnapshot && bot.threadId === before.threadId))) {

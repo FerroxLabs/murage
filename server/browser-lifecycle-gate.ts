@@ -14,6 +14,8 @@ export class BrowserLifecycleGate {
   get size() { return this.gate.size; }
   onIdle(fn: (botId: string) => Promise<void>) { this.idle = fn; }
   run<T>(botId: string, fn: () => Promise<T> | T) { return this.gate.run([botId], fn); }
+  /** This chat's own turn holds the browser now. */
+  leased(threadId: string) { return this.leases.has(threadId); }
   hasLease(botId: string) { return [...this.leases.values()].includes(botId); }
   admitTurn<T>(botId: string, threadId: string, fn: () => Promise<T>): Promise<T> {
     return this.run(botId, async () => {

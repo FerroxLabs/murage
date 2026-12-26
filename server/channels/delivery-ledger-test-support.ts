@@ -22,6 +22,9 @@ export function rowOf(file: string): Row | undefined {
   try { return db.prepare("SELECT legacy,legacy_sha256,migrated_by,migrated_boot,retire_attempts,retire_after FROM delivery_ledger WHERE ledger_key=?").get(basename(file)) as unknown as Row | undefined; }
   catch { return undefined; } finally { db.close(); }
 }
+const held = new Set<DatabaseSync>();
+/** Closes what a probe or an uncleared fault still holds. Call it before deleting the folder: Windows deletes no open file. */
+export function closeTestConnections(): void { for (const db of held) db.close(); held.clear(); }
 /** The store's meta value (for example `name_proof`). */
 export function metaOf(file: string, key: string): string | undefined {
   if (!existsSync(dbOf(file))) return undefined;
@@ -76,16 +79,16 @@ export function putState(file: string, state: object | string, legacy: string | 
 }
 /** A probe that counts commits made by anyone else (PRAGMA data_version moves on every foreign commit). */
 export function probe(file: string) {
-  const db = connect(file);
+  const db = connect(file); held.add(db);
   const version = () => (db.prepare("PRAGMA data_version").get() as unknown as { data_version: number }).data_version;
-  return { version, commits: (since: number) => version() - since, close: () => db.close() };
+  return { version, commits: (since: number) => version() - since, close: () => { held.delete(db); db.close(); } };
 }
 /** Fail the next matching commit(s) with `message`: a trigger, exactly one connection's view of a bad disk. Returns the undo. */
 export function fault(file: string, on: "INSERT" | "UPDATE" | "INSERT OR UPDATE" = "INSERT OR UPDATE", message = "crash"): () => void {
-  const db = connect(file);
+  const db = connect(file); held.add(db);
   const events = on === "INSERT OR UPDATE" ? ["INSERT", "UPDATE"] : [on];
   events.forEach((event, i) => db.exec(`CREATE TRIGGER IF NOT EXISTS fault${i} BEFORE ${event} ON delivery_ledger BEGIN SELECT RAISE(ABORT,'${message}'); END`));
-  return () => { events.forEach((_, i) => db.exec(`DROP TRIGGER IF EXISTS fault${i}`)); db.close(); };
+  return () => { events.forEach((_, i) => db.exec(`DROP TRIGGER IF EXISTS fault${i}`)); held.delete(db); db.close(); };
 }
 /** Write a v1 ledger (root and overflow pages) exactly as 1.0.18 did. Returns the file names written. */
 export function writeV1(file: string, state: State): string[] {

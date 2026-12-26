@@ -1,7 +1,7 @@
 // Blocking Node runner for the same fake-only mutation qualifiers used by self-test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,7 +41,11 @@ test('a red control suite cannot be counted as killing gate mutants', { timeout:
     const source = `import {registerHooks} from 'node:module';registerHooks({load(url,ctx,next){const r=next(url,ctx);if(url===${JSON.stringify(target)}){const s=typeof r.source==='string'?r.source:Buffer.from(r.source).toString();return {...r,source:s+${JSON.stringify(injected)}};}return r;}});`;
     // The qualifier must run the normal control before installing any mutant.
     // Its temporary mutant loaders intentionally replace this NODE_OPTIONS.
-    writeFileSync(preload, source);
+    // Each control writes when it started, and again when it ended, so the overlap below is what really ran, not what the qualifier says.
+    // One cut off at its own limit is killed on Windows without an exit event: it started, but has no end and proves no overlap.
+    const spans = join(out, 'spans'); mkdirSync(spans);
+    const span = `import {writeFileSync} from 'node:fs';if(process.env.NODE_TEST_CONTEXT){const from=Date.now(),mark=to=>writeFileSync(${JSON.stringify(spans+'/')}+process.pid+'-'+from,JSON.stringify({file:process.argv[1],from,to}));mark();process.on('exit',()=>mark(Date.now()));}`;
+    writeFileSync(preload, source + span);
     const result = spawnSync(process.execPath, ['--experimental-strip-types', fileURLToPath(new URL('qualify-mutants.mjs', import.meta.url)), join(out, 'report')], {
       encoding: 'utf8', timeout: 175000, env: { ...cliEnv, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
     });
@@ -51,5 +55,10 @@ test('a red control suite cannot be counted as killing gate mutants', { timeout:
     assert.ok(report.baselines.some(b => b.verdict === 'FAIL'));
     assert.ok(report.mutants.every(m => !m.killed));
     assert.equal(control.status, 0, control.stdout + control.stderr);
+    // One at a time, a slow Windows runner needs the whole limit above for these children alone.
+    const all = readdirSync(spans).map(name => JSON.parse(readFileSync(join(spans, name), 'utf8')));
+    const ran = report.baselines.map(b => all.filter(s => s.file.replaceAll('\\', '/').endsWith(b.test)));
+    assert.deepEqual(ran.map(s => s.length), report.baselines.map(() => 1), `every control starts once: ${JSON.stringify(all.map(s => s.file))}`);
+    assert.ok(ran.some(([a], i) => ran.some(([b], j) => i !== j && b.from <= a.from && a.from < b.to)), 'controls run side by side');
   } finally { safeWipeSync(out); }
 });

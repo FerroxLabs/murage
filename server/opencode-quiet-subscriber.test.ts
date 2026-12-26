@@ -45,6 +45,7 @@ it("the actual room subscriber leaves tool bookkeeping and liveness unchanged", 
     roomToolStarted: false, replyText: "", turnFailure: undefined,
     // Collaborators of the tool-start branch, so routing a diagnostic there fails on the assertions below.
     internalGeneration: "generation", roomTurnSilenceMs: () => 0, currentSilenceMinutes: () => 0, directAttemptProvider: () => {},
+    orchestration: undefined, // a plain room turn: no bot asked for it
   };
   runInNewContext(stripTypeScriptTypes(subscription), scope);
   subscriber({ type: "turn.diagnostic", threadId: "room", turnId: "turn", category: "rate_limit", quietMs: 60000 });

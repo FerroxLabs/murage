@@ -84,7 +84,7 @@ describe.skipIf(process.platform === "win32")("M306 queued room card continuatio
         const dispatch = JSON.stringify(at('dispatch-gate'));
         source = source.replace(roomBusy, 'roomBusy: (groupId, threadId) => (() => { if (!roomTimingFs.existsSync(' + dispatch + ')) return false; ' +
           'const held = JSON.parse(roomTimingFs.readFileSync(' + dispatch + ', "utf8")); return held.threadId === threadId && store.bot(held.botId)?.busy; })() || roomTurnBusy(groupId, threadId),');
-        const resume = '  if (!owner.group) { await startTurn(botId, prompt, { threadId, cardContinuation: true, heldContinuationId: heldId, continuationCardId: cardId }); return; }';
+        const resume = '  if (!owner.group) { await startTurn(botId, prompt, { threadId, cardContinuation: true, heldContinuationId: heldId, continuationCardId: cardId, ...raised }); return; }';
         const request = '      if (setupCancelled()) return;\n      if (holdQueuedRoomContinuation(request, claim, prompt)) return;';
         if (!source.includes(resume) || !source.includes(request)) throw new Error('Room replay timing anchor changed');
         const replay = JSON.stringify(at('held-replay-gate'));

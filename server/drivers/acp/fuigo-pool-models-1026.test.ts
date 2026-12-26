@@ -59,6 +59,10 @@ it.skipIf(process.platform === "win32").each([
   ["G23 a kept engine that changed its model must pin again", "changed"],
   ["W24 a model change revokes a kept pin before prompt submission", "late"],
   ["W25 an update following a fresh pin response in the same read revokes it", "fresh"],
+  ["W26 a cold Flux Auto launch model is proof for one turn, so the next turn on the process pins again", "cold"],
+  ["W27 a promptless model change after a cold refusal on a reused process stops the second prompt", "cold-idle"],
+  ["W28 a model change that names another prompt after a cold refusal on a reused process stops the second prompt", "cold-scoped"],
+  ["W29 a model change while the engine is parked stops the second prompt on a cold refusal", "cold-parked"],
 ] as const)("%s", async (_name, scenario) => {
   vi.stubEnv("MURAGE_ACP_CROSS_THREAD_SPARE", "1");
   const transfer = scenario === "transfer";
@@ -66,6 +70,9 @@ it.skipIf(process.platform === "win32").each([
   if (transfer) setWarmAcpReuseSource(() => ({ warmAcpReuse: false }));
   const late = scenario === "late";
   const fresh = scenario === "fresh";
+  const cold = scenario.startsWith("cold");
+  const stopped = cold && scenario !== "cold";
+  if (cold) vi.stubEnv("FLUX_API_KEY", `sk-flux-${"F".repeat(43)}`);
   const gate = join(home, "announce");
   const tap = join(home, "catalog.mjs");
   writeFileSync(tap, `#!${process.execPath}
@@ -78,17 +85,25 @@ const child = spawn(process.execPath, [${JSON.stringify(cli)}, ...args], { stdio
 child.on("exit", (code) => process.exit(code ?? 1));
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
 let load, pin, prompt, session;
+const changed = (promptId) => ({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: session, update: { sessionUpdate: "model_changed", model_id: "other-pick" }, _meta: { promptId, originPromptId: null } } });
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "session/load") load = msg.id;
   if (msg.method === "session/set_model") pin = msg.id;
   if (msg.method === "session/prompt") prompt = msg.params.sessionId;
+  if (${cold} && msg.method === "session/set_model") {
+    const refusal = { jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "unknown model id" } };
+    // the notice follows the refusal in the same read, before the driver can write the prompt
+    if (prompt && ${scenario === "cold-idle" || scenario === "cold-scoped"}) return process.stdout.write(JSON.stringify(refusal) + "\\n" + JSON.stringify(changed(${scenario === "cold-scoped" ? '"another-prompt"' : "null"})) + "\\n");
+    return send(refusal);
+  }
   child.stdin.write(line + "\\n");
 });
 createInterface({ input: child.stdout }).on("line", (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { process.stdout.write(line + "\\n"); return; }
   if (typeof msg.result?.sessionId === "string") session = msg.result.sessionId;
+  if (${cold} && typeof msg.result?.sessionId === "string") msg.result.models = { currentModelId: pick, availableModels: [] };
   if (load !== undefined && msg.id === load && msg.result) msg.result.models = { currentModelId: pick, availableModels: [] };
   if (${fresh} && pin !== undefined && msg.id === pin && msg.result?._meta) {
     const change = { jsonrpc: "2.0", method: "session/update", params: { sessionId: session, update: { sessionUpdate: "model_changed", model_id: "other-pick" } } };
@@ -104,7 +119,8 @@ createInterface({ input: child.stdout }).on("line", (line) => {
 const timer = setInterval(() => {
   if (!existsSync(${JSON.stringify(gate)})) return;
   clearInterval(timer);
-  if (${late}) {
+  if (${scenario === "cold-parked"}) send(changed(null));
+  else if (${late}) {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: prompt, update: { sessionUpdate: "model_changed", model_id: "other-pick" } } });
   } else for (const id of [pick, "later-partial-pick"]) {
     send({ jsonrpc: "2.0", method: "_fuigo/models/update", params: { models: [id] } });
@@ -140,12 +156,12 @@ timer.unref();
       FAKE_ACP_NAMED_UPDATES: "1", FAKE_ACP_PROMPT_SCOPE: "1" } });
   const recorder = recordEvents(instance.adapter);
   try {
-    const turn = { text: "reply", cwd: home, model: late || fresh ? "fixture-pick" : "ollama::fixture-model" };
+    const turn = { text: "reply", cwd: home, model: cold ? "flux-auto" : late || fresh ? "fixture-pick" : "ollama::fixture-model" };
     const donor = `catalog-${scenario}`;
     const recipient = transfer ? "catalog-recipient" : donor;
     const first = await instance.adapter.sendTurn({ ...turn, threadId: donor });
     const firstDone = await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId, 15_000);
-    expect(firstDone).toMatchObject({ ok: !fresh });
+    expect(firstDone, JSON.stringify(recorder.events.filter((e) => e.type === "runtime.error"))).toMatchObject({ ok: !fresh });
     if (fresh) {
       expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === first.turnId))
         .toMatchObject({ message: expect.stringContaining("changed model before the prompt") });
@@ -160,14 +176,18 @@ timer.unref();
         expect(parked?.match(/"dir":"in","source":"fuigo\.acp","msg":\{"jsonrpc":"2\.0"\}/g)).toHaveLength(2);
       }, { timeout: 5000 });
     }
+    if (scenario === "cold-parked") {
+      writeFileSync(gate, "");
+      await vi.waitFor(() => expect(trace(donor).split('"acpPool":"park"')[1]).toContain('"model_changed"'), { timeout: 5000 });
+    }
     const second = await instance.adapter.sendTurn({ ...turn, text: "reply-two", threadId: recipient, resumeCursor: transfer ? "fixture-session" : "fake-acp-session" });
     const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 30_000);
     expect(trace(recipient)).toContain(transfer ? '"crossThread":true' : '"acpPool":"reuse"');
-    expect(done).toMatchObject({ ok: !late });
+    expect(done).toMatchObject({ ok: !late && !stopped });
     const sent = outbound(recipient);
-    expect(sent.filter((entry) => entry.msg.method === "session/set_model")).toHaveLength(scenario === "changed" ? 2 : 1);
-    expect(sent.filter((entry) => entry.msg.method === "session/prompt")).toHaveLength(scenario === "changed" ? 2 : 1);
-    if (late) expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === second.turnId))
+    expect(sent.filter((entry) => entry.msg.method === "session/set_model")).toHaveLength(scenario === "changed" || cold ? 2 : 1);
+    expect(sent.filter((entry) => entry.msg.method === "session/prompt")).toHaveLength(scenario === "changed" || scenario === "cold" ? 2 : 1);
+    if (late || stopped) expect(recorder.events.find((event) => event.type === "runtime.error" && event.turnId === second.turnId))
       .toMatchObject({ message: expect.stringContaining("changed model before the prompt") });
   } finally { recorder.stop(); await instance.dispose(); setWarmAcpReuseSource(() => undefined); vi.unstubAllEnvs(); }
 }, 60_000);

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { isMainModule, judge, waitFor } from './smooth-config.mjs';
-import { packagedLayout, readAppMetadata } from './packaged.mjs';
+import { packagedLayout, packagedSourceSha } from './packaged.mjs';
 
 import { PACKAGE_KINDS } from "../release-canary/real-engine-receipts.mjs";
 
@@ -18,6 +18,10 @@ export async function engineTurn({ bot, text, send, state, wait = waitFor }) {
   const sendId = randomUUID();
   const sent = await send(bot, text, sendId);
   if (sent.status !== 202) throw Error('engine fixture send refused');
+  return await sendEnd({ bot, sendId, state, wait });
+}
+/** The end of one send, from its own turn-state receipt. */
+async function sendEnd({ bot, sendId, state, wait }) {
   let terminal;
   const ended = await wait(async () => {
     const response = await state(bot, sendId), receipt = response.json;
@@ -46,50 +50,111 @@ export function prerequisites(engine, env, { exists = existsSync, executable = f
     fuigo: Boolean(env.FUIGO_API_KEY) || exists(join(home, '.fuigo/auth.json')),
     opencode: exists(join(home, '.local/share/opencode/auth.json')),
   };
-  const labels = { claude: 'CLAUDE_CODE_OAUTH_TOKEN or existing .claude/.credentials.json', codex: 'existing .codex/auth.json',
-    gemini: 'GEMINI_API_KEY or GOOGLE_API_KEY', fuigo: 'FUIGO_API_KEY or existing .fuigo/auth.json', opencode: 'existing .local/share/opencode/auth.json' };
-  if (!auth[engine]) missing.push(labels[engine]);
+  if (!auth[engine]) missing.push(LOGINS[engine]);
   return missing;
 }
+const LOGINS = { claude: 'CLAUDE_CODE_OAUTH_TOKEN or existing .claude/.credentials.json', codex: 'existing .codex/auth.json',
+    gemini: 'GEMINI_API_KEY or GOOGLE_API_KEY', fuigo: 'FUIGO_API_KEY or existing .fuigo/auth.json', opencode: 'existing .local/share/opencode/auth.json' };
 
-/** Drive only the isolated packaged server's owner routes. A queued message is not a steer. */
-export async function probeEngine({ makeBot, setLevel, turn, openCards, respond, send, busy, stop, messages, wait = waitFor }) {
+/** Of the five, Claude and Fuigo take words into their running turn (server/project-card-executor.ts cardSteeringMode). For them a queued message
+ * is not a steer. Codex, Gemini and OpenCode queue and must prove that promise instead (MAIN-RULING r267 (3)): waiting, not lost, answered once, after the turn. */
+export const mustSteer = engine => engine === 'claude' || engine === 'fuigo';
+const STEER_TEXT = 'After the command, include STEER_ACK in your reply.', QUEUE_TEXT = 'Reply with exactly QUEUE_ACK. Do not use any tools.';
+
+/** Drive only the isolated packaged server's owner routes. */
+export async function probeEngine({ makeBot, setLevel, turn, openCards, respond, send, state, busy, stop, messages, mustSteer: steerOnly = true, wait = waitFor, now = () => performance.now() }) {
   const bot = await makeBot();
   if ((await setLevel(bot, 'ask')).status !== 200) throw Error('Ask level was not applied');
-  let ended = null;
-  const active = turn(bot, 'Run exactly `sleep 45` in the shell, then reply DONE.').then(result => (ended = result));
-  // Observe rejection immediately; the scenario's cleanup owns stopping the bot on any exception.
-  void active.catch(() => {});
-  let card;
-  const seen = await wait(async () => {
-    if (ended) throw Error('turn ended before an approval card');
-    card = (await openCards(bot)).find(row => row.card?.tool && /^p\.[A-Za-z0-9-]+$/.test(row.card.requestHandle ?? '') && !row.card.answered && !row.card.dismissed)?.card;
-    return Boolean(card);
-  }, { cap: 180000 });
-  if (!seen.ok || !card) throw Error('no approval card observed');
-  const answer = await respond(bot, { threadId: bot.threadId, requestHandle: card.requestHandle, action: 'allow' });
-  if (answer.status !== 200) throw Error('approval answer refused');
-  if (!await busy(bot)) throw Error('turn ended before steer');
-  const text = 'After the command, include STEER_ACK in your reply.';
-  const steered = await send(bot, text);
-  if (steered.status !== 202 || steered.json?.steered !== true) throw Error('engine did not acknowledge a live steer');
-  const recorded = await wait(async () => (await messages(bot)).some(row => row.role === 'user' && row.text === text && row.steered === true));
-  if (!recorded.ok || !await busy(bot)) throw Error('steer not recorded on a running turn');
-  const settled = await stop(bot);
-  if (!settled.settled) throw Error('Stop did not settle');
-  const stopped = await active;
+  const openCard = async () => (await openCards(bot)).find(row => row.card?.tool && /^p\.[A-Za-z0-9-]+$/.test(row.card.requestHandle ?? '') && !row.card.answered && !row.card.dismissed)?.card;
+  const allow = async card => {
+    const answer = await respond(bot, { threadId: bot.threadId, requestHandle: card.requestHandle, action: 'allow' });
+    if (answer.status !== 200) throw Error('approval answer refused');
+  };
+  // One real command turn, its approval card answered and the turn still running.
+  const command = async () => {
+    let ended = null;
+    const active = turn(bot, 'Run exactly `sleep 45` in the shell, then reply DONE.').then(result => (ended = result));
+    // Observe rejection immediately; the scenario's cleanup owns stopping the bot on any exception.
+    void active.catch(() => {});
+    let card;
+    const seen = await wait(async () => {
+      if (ended) throw Error('turn ended before an approval card');
+      card = await openCard();
+      return Boolean(card);
+    }, { cap: 180000 });
+    if (!seen.ok || !card) throw Error('no approval card observed');
+    await allow(card);
+    if (!await busy(bot)) throw Error('turn ended before steer');
+    return { active, running: () => !ended };
+  };
+  let { active, running } = await command(), cards = 1;
+  const text = steerOnly ? STEER_TEXT : QUEUE_TEXT, sendId = randomUUID();
+  const sent = await send(bot, text, sendId), steered = sent.status === 202 && sent.json?.steered === true;
+  if (steerOnly && !steered) throw Error('engine did not acknowledge a live steer');
+  const answeredOnce = async () => {
+    const rows = (await messages(bot)).filter(row => (row.kind ?? 'text') === 'text' && typeof row.text === 'string');
+    const words = rows.filter(row => row.role === 'user' && row.text === text).length;
+    const answers = rows.reduce((n, row) => n + (row.role === 'bot' ? row.text.split('QUEUE_ACK').length - 1 : 0), 0);
+    if (words !== 1 || answers !== 1) throw Error(`queued message lost or doubled: ${words} sent, ${answers} answered`);
+    return rows;
+  };
+  if (steered) {
+    const recorded = await wait(async () => (await messages(bot)).some(row => row.role === 'user' && row.text === text && row.steered === true));
+    if (!recorded.ok || !await busy(bot)) throw Error('steer not recorded on a running turn');
+  } else {
+    if (sent.status !== 202 || sent.json?.queued !== true || sent.json.held || !sent.json.queueId) throw Error('message was neither steered nor queued');
+    const waiting = await state(bot, sendId);
+    if (waiting.status !== 200 || waiting.json?.sendId !== sendId || waiting.json.state !== 'queued' || !running()) throw Error('queued message is not waiting on the running turn');
+    // An engine may ask again before the turn ends (Codex retries a command that failed): the owner answers every card.
+    await wait(async () => {
+      const card = running() && await openCard();
+      if (card && ++cards > 6) throw Error('engine kept asking for the same command');
+      if (card) await allow(card);
+      return !running();
+    }, { cap: 180000 });
+    const first = await active;
+    if (first.outcome !== 'turn.completed' || first.stopReason) throw Error('running turn did not complete with a message waiting');
+    const own = await sendEnd({ bot, sendId, state, wait });
+    if (own.outcome !== 'turn.completed' || own.stopReason) throw Error('queued message did not complete its own turn');
+    if (!(await wait(async () => !await busy(bot))).ok) throw Error('bot still busy after the queued message');
+    // Its own reply, alone in the last row, right after the running turn's last words.
+    const rows = await answeredOnce(), [done, ack] = rows.filter(row => row.role === 'bot').slice(-2);
+    if (rows.at(-1) !== ack || ack?.text.trim() !== 'QUEUE_ACK' || !/\bDONE\.?$/.test(done.text.trim())) throw Error('queued message answered before the running turn ended');
+    ({ active, running } = await command()); cards++;
+  }
+  // Stop is timed to the stopped turn's own terminal receipt. The words added to that turn then run as their own turn (by design,
+  // server/index.ts requeueUnansweredSteers) and may wait on a new card, so an idle bot is not the measure: end that turn untimed.
+  // An engine that queued has no such words: one press must leave the bot idle, and that is what is timed.
+  const pressed = now(), idle = stop(bot);
+  void idle.catch(() => {});
+  const ended = idle.then(end => { if (!end.settled || (!steered && end.escalated)) throw Error('Stop did not settle'); return active; });
+  const stopped = await (steered ? Promise.race([active, ended]) : ended);
+  const stopMs = Math.round(now() - pressed), secondStop = (await wait(() => busy(bot), { cap: 5000 })).ok;
+  if (secondStop) {
+    // A Stop belongs to the turn it is pressed on (server interruptDirectThread): pressed while the first turn is still ending it
+    // never reaches the turn of the added words. So wait for that turn's card, or for its end.
+    await wait(async () => Boolean(await openCard()) || !await busy(bot), { cap: 60000 });
+    const again = steered && await stop(bot);
+    if (!again || !again.settled || again.escalated) throw Error('Stop did not settle');
+  }
+  const first = await idle;
+  if (!first.settled || first.escalated || await busy(bot)) throw Error('Stop did not settle');
   if (stopped.stopReason !== 'cancelled') throw Error(`Stop outcome was ${stopped.outcome}`);
   // This completed turn proves an actual provider reply and recovery after Stop.
   const next = await turn(bot, 'Reply with exactly RECOVERED. Do not use any tools.');
   const reply = (await messages(bot)).some(row => row.role === 'bot' && typeof row.text === 'string' && row.text.includes('RECOVERED'));
   if (next.outcome !== 'turn.completed' || !reply) throw Error('real turn after Stop did not complete with its reply');
-  return { cards: 1, steers: 1, stopped: 1, stopMs: settled.ms, completed: 1 };
+  // Counted again at the end: a second delivery that came later is a doubled message too.
+  if (!steered) await answeredOnce();
+  return { cards, steers: steered ? 1 : 0, ...(steered ? {} : { queued: 1 }), stopped: 1, stopMs, ...(secondStop ? { secondStop: 1 } : {}), completed: 1 };
 }
 
 export function realEngineResult(result, budgets, { engine, sha }) {
-  const rows = [...budgets.rows.filter(row => ['S0.boot', 'S0.exits'].includes(row.id)), ...budgets.realEngineRows];
+  // The message row that does not apply is left out; an engine that may queue and did neither is judged on the queue row.
+  const queued = !mustSteer(engine) && !(result?.scenarios?.realEngine?.steers >= 1);
+  const rows = [...budgets.rows.filter(row => ['S0.boot', 'S0.exits'].includes(row.id)), ...budgets.realEngineRows.filter(row => row.id !== (queued ? 'REAL.steers' : 'REAL.queued'))];
   const judged = judge({ rows }, result);
-  return { engine, sha, status: result?.scenarios?.realEngine?.status === 'NOT-RUN' ? 'NOT-RUN' : result?.engines === 'real' && result?.mode === 'packaged' && result?.tree === sha &&
+  return { engine, sha, message: result?.scenarios?.realEngine?.status === 'NOT-RUN' ? null : queued ? 'queued' : 'steered', status: result?.scenarios?.realEngine?.status === 'NOT-RUN' ? 'NOT-RUN' : result?.engines === 'real' && result?.mode === 'packaged' && result?.tree === sha &&
     result?.scenarios?.realEngine?.engine === engine && judged.pass ? 'PASS' : 'FAIL',
     at: new Date().toISOString(), rows: judged.rows.map(({ error, invalid, ...row }) => row), invalid: judged.invalid ? 'packaged evidence incomplete' : null };
 }
@@ -98,7 +163,7 @@ export function realEngineResult(result, budgets, { engine, sha }) {
 export function releaseEvidence(result, engine, packageInfo = null) {
   const real = result?.scenarios?.realEngine ?? {}, count = value => Number.isFinite(value) ? value : 0;
   return { schema: 'murage-real-engine-evidence/1', engine, tree: result?.tree ?? null, mode: result?.mode ?? null, engines: result?.engines ?? null, package: packageInfo,
-    realEngine: { engine: real.engine ?? null, cards: count(real.cards), steers: count(real.steers), stopped: count(real.stopped), completed: count(real.completed) } };
+    realEngine: { engine: real.engine ?? null, cards: count(real.cards), steers: count(real.steers), ...(real.queued === undefined ? {} : { queued: count(real.queued) }), stopped: count(real.stopped), ...(real.secondStop ? { secondStop: 1 } : {}), completed: count(real.completed) } };
 }
 
 const sha256File = file => createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -140,7 +205,8 @@ if (isMainModule(import.meta.url, process.argv[1])) {
   const missing = prerequisites(engine, process.env);
   if (process.argv.includes('--package-unavailable')) missing.push('packaged RC build unavailable');
   if (!/^[a-f0-9]{40}$/.test(sha || '')) missing.push('full RC SHA');
-  if (missing.length) emit({ engine, sha, status: 'NOT-RUN', missing });
+  // noLogin: the one reason an engine may be named as a gap at publish (MAIN-RULING r267 (3)).
+  if (missing.length) emit({ engine, sha, status: 'NOT-RUN', noLogin: missing.includes(LOGINS[engine]), missing });
   else if (checkOnly) console.log(`REAL-ENGINE: prerequisites present (${engine}; not a verdict)`);
   else {
     try {
@@ -161,8 +227,11 @@ if (isMainModule(import.meta.url, process.argv[1])) {
         }
       }
       const app = packagedLayout(appDir);
-      if (readAppMetadata(app.resources).murageSourceSha !== sha) throw Error('packaged murageSourceSha does not match RC');
+      if (packagedSourceSha(app.resources) !== sha) throw Error('packaged source commit does not match RC');
       const data = join(fixture, 'data'); mkdirSync(data);
+      // Gemini is not in the default fleet and OpenCode's default id is opencodeGo: name the instance as the rig looks it up.
+      const driver = { gemini: 'geminiAgent', opencode: 'opencodeGo' }[engine];
+      if (driver) writeFileSync(join(data, 'config.json'), JSON.stringify({ instances: { [engine]: { driver } } }));
       const env = { ...process.env, SMOOTH_APP_DIR: appDir, MURAGE_DATA_DIR: data, SMOOTH_CTL: join(fixture, 'ctl'), SMOOTH_FIXTURE_ROOT: fixture,
         SMOOTH_ENGINES: 'real', SMOOTH_SCENARIOS: 'boot,realEngine', SMOOTH_REAL_ENGINE: engine,
         SMOOTH_REAL_FAST: engine, SMOOTH_REAL_SCRIPTED: engine, SMOOTH_REAL_CLAUDE: engine,

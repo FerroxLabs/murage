@@ -475,3 +475,14 @@ describe("export and diff", () => {
     expect(source).toContain(token!);
   });
 });
+
+describe("plan sign-in answers", () => {
+  it("say the owner changes a Claude Code bot's engine, and that the plan works on Fuigo or Codex", () => {
+    for (const id of ["engines.continue-with-chatgpt-grok", "engines.use-my-subscription"]) {
+      const answer = CAPABILITY_ENTRIES.find((entry) => entry.capability === id)!.answer;
+      expect(answer, id).not.toMatch(/moves to Fuigo/i);
+      expect(answer, id).toContain("Fuigo or Codex");
+      expect(answer, id).toContain("change its engine");
+    }
+  });
+});

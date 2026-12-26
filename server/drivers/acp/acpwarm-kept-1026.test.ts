@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { ensureDirs } from "../../config.ts";
+import { ensureDirs, NATIVE_DIR } from "../../config.ts";
 import type { ProviderInstance, RuntimeEvent, SendTurnInput } from "../../contracts.ts";
 import { pidAlive } from "../../procs.ts";
 import { SPAWNED_PROXIES } from "../../proxy-paths.ts";
@@ -20,13 +20,16 @@ import { fixtureMountTurn } from "../../testing/mcp-admission-fixture.ts";
 import { PHONE_TOOLS_ENV } from "../phone-tool-schemas.ts";
 import { setWarmAcpReuseSource } from "../warm-acp-reuse-flag.ts";
 import { setWarmS2rSource } from "../warm-s2r-flag.ts";
-import { createAcpDriver, type AcpSupport } from "./core.ts";
+import { CliMountRelay } from "../cli-mount-relay.ts";
+import { createAcpDriver, ENGINE_STDERR_CAPTURE_CHARS, type AcpSupport } from "./core.ts";
+import { fuigoPolicyErrorText } from "./fuigo-policy.ts";
 
 const Driver = createAcpDriver({
   driverKind: "fuigoAgent", displayName: "Kept relay fixture", defaultCli: "fixture", nativeSource: "kept.acp",
   fluxReach: () => "elsewhere" as const, models: { default: "fixture", options: [{ id: "fixture", label: "Fixture" }] },
   spawnArgs: () => ["agent", "stdio"], pickAuthMethod: () => null, authFailure: "continue", loginNote: "Fixture",
   isAuthenticated: () => true, pooledSessions: true, mcpReadyNotification: "_fuigo/mcp_initialized", mcpListMethod: "_fuigo/mcp/list",
+  exitNote: fuigoPolicyErrorText,
 } satisfies AcpSupport);
 const SESSION = "fixture-session";
 const threadId = "fixture-kept";
@@ -107,9 +110,10 @@ describe.skipIf(process.platform === "win32")("kept owner shims across real ACP 
       if (!completed.ok) console.info("Fixture turn failed", events.events.filter(e => e.turnId === turnId && e.type === "runtime.error"));
       const ms = performance.now() - began;
       await adapter.awaitTurnTeardown?.(threadId, turnId);
-      return { ok: completed.ok, ms };
+      return { ok: completed.ok, ms, completed, errors: events.events.filter(e => e.turnId === turnId && e.type === "runtime.error") };
     };
-    return { send, mode, calls, rows, agents, engines: () => rows<number>("engines"), shims: () => rows<Shim>("shims"), prompts: () => rows<Prompt>("prompts") };
+    const engineChild = () => spawned.find(child => child.spawnargs?.includes("stdio"));
+    return { send, mode, calls, rows, agents, engineChild, engines: () => rows<number>("engines"), shims: () => rows<Shim>("shims"), prompts: () => rows<Prompt>("prompts") };
   }
 
   it("W2 the reused engine's tool reaches the harness with the current generation", async () => {
@@ -121,6 +125,84 @@ describe.skipIf(process.platform === "win32")("kept owner shims across real ACP 
     expect(prior && (prior.exitCode !== null || prior.signalCode !== null), "W2 prior backing process is gone").toBe(true);
     expect(test.calls, "W2 only generation 2 reaches the harness").toEqual([{ generation: "2", route: "/api/internal/agents?self=" }]);
     expect(test.prompts()[1]?.reply).toContain("No other bots");
+  });
+
+  it.each([
+    { site: "previous turn", prior: "api_" + "key=\n" },
+    { site: "partial value", prior: "api_" + "key=sample" },
+    { site: "parked process", prior: "api_" + "key=", parked: true },
+    { site: "capture cap", capped: true },
+  ])("crash diagnostics keep private text out at the $site", async ({ prior, parked, capped }) => {
+    const test = await start();
+    const value = capped ? [4111, 1111, 1111].join(" ") : "partvalue17";
+    const reason = "fatal: fixture stream ended";
+    const cappedLine = `fatal ${value}\n`;
+    writeFileSync(join(scratch!, "stderr-exit"), capped
+      ? `${" ".repeat(256 * 1024 - cappedLine.length)}${cappedLine}${1111}\n`
+      : `${value}\n${reason}\n`);
+    if (prior) {
+      writeFileSync(join(scratch!, "stderr-prior"), prior);
+      expect((await test.send({ mode: parked ? "" : "stderr-reply" })).ok).toBe(true);
+    }
+    if (parked) {
+      test.mode("stderr-parked");
+      await expect.poll(() => test.rows("stderr-parked")).toEqual(test.engines());
+    }
+    const { completed, errors } = await test.send({ mode: "stderr-exit" });
+    expect(completed).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    expect(test.engines()).toHaveLength(1);
+    expect(test.prompts().map(prompt => prompt.pid)).toEqual(prior ? [test.engines()[0], test.engines()[0]] : test.engines());
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ message: expect.stringContaining("closed (exit code 1) before it finished its reply") });
+    expect(JSON.stringify(errors)).not.toContain(value);
+    if (capped) expect(errors[0]).toMatchObject({ message: "Kept relay fixture closed (exit code 1) before it finished its reply: [Stderr capture truncated; later output omitted]" });
+    else expect(errors[0]).toMatchObject({ message: expect.stringContaining(reason) });
+    const trace = readFileSync(join(NATIVE_DIR, `${threadId}.ndjson`), "utf8");
+    expect(trace).toContain('"type":"engine_stderr"');
+    expect(trace).not.toContain(value);
+  });
+
+  it.each([
+    { site: "an unknown code", code: "partvalueword", why: "Fuigo did not accept your approval settings" },
+    { site: "an unknown code past the capture cap", code: "partvalueword", why: "Fuigo did not accept your approval settings", capped: true },
+    { site: "an inherited property name", code: "constructor", why: "Fuigo did not accept your approval settings" },
+    { site: "a known code", code: "hash_mismatch", why: "the policy file changed before Fuigo read it" },
+  ])("a policy refusal is quoted in fixed words only: $site", async ({ code, why, capped }) => {
+    const test = await start();
+    writeFileSync(join(scratch!, "stderr-exit"), `${JSON.stringify({ policy_error: code })}\n`);
+    if (capped) {
+      writeFileSync(join(scratch!, "stderr-prior"), " ".repeat(ENGINE_STDERR_CAPTURE_CHARS + 1));
+      expect((await test.send({ mode: "stderr-reply" })).ok).toBe(true);
+    }
+    const { completed, errors } = await test.send({ mode: "stderr-exit" });
+    expect(completed).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    expect(test.engines()).toHaveLength(1);
+    expect(errors.map(error => (error as { message?: string }).message)).toEqual([
+      `Fuigo did not start this turn (${why}). Nothing ran. Try again, or update Fuigo from Settings.`,
+    ]);
+  });
+
+  it("error text written while a kept engine is being adopted is not the new turn's reason", async () => {
+    const test = await start();
+    await test.send();
+    writeFileSync(join(scratch!, "stderr-prior"), "fixture stale detail\n");
+    writeFileSync(join(scratch!, "stderr-exit"), "\n");
+    const adopt = CliMountRelay.prototype.adopt;
+    const spy = vi.spyOn(CliMountRelay.prototype, "adopt").mockImplementation(async function (this: CliMountRelay, ...args) {
+      const seen = new Promise(resolve => test.engineChild()!.stderr!.once("data", resolve));
+      test.mode("stderr-parked");
+      await seen;
+      test.mode("stderr-exit");
+      return adopt.apply(this, args);
+    });
+    onTestFinished(() => spy.mockRestore());
+    const { completed, errors } = await test.send();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(completed).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    expect(test.engines(), "the kept engine took the turn").toHaveLength(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ message: expect.stringContaining("closed (exit code 1) before it finished its reply") });
+    expect(JSON.stringify(errors)).not.toContain("stale detail");
   });
 
   it("W3 a changed agents catalog starts a fresh engine that can use the added tool", async () => {

@@ -1,9 +1,34 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
 // D5 and D12f on a real server: the two new first-run routes, their gates, and the idempotent settle.
 const NEVER_ANSWERS = `process.env.FAKE_CLAUDE_MODE = "exit-early";\n`;
+const KEYED_CARD_PLAN = `
+  const { DatabaseSync, StatementSync } = await import("node:sqlite");
+  const { writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const prepare = DatabaseSync.prototype.prepare;
+  const all = StatementSync.prototype.all;
+  const connections = new WeakMap();
+  DatabaseSync.prototype.prepare = function (sql) {
+    const statement = prepare.call(this, sql);
+    if (sql.includes("FROM keyed_card k ") && sql.includes("k.family = ? ORDER BY position"))
+      connections.set(statement, this);
+    return statement;
+  };
+  StatementSync.prototype.all = function (...args) {
+    const result = all.apply(this, args);
+    const db = connections.get(this);
+    if (db && args[1] === "setup") {
+      const plan = all.apply(prepare.call(db, "EXPLAIN QUERY PLAN " + this.sourceSQL), args);
+      writeFileSync(join(process.env.MURAGE_DATA_DIR, "setup-card-plan"), String(plan[0]?.detail));
+    }
+    return result;
+  };
+`;
 
 let box: VerificationServer;
 let desktop: Record<string, string>;
@@ -19,7 +44,7 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
 }
 
 beforeAll(async () => {
-  box = await launchVerificationServer(process.env, undefined, { instrumentationSource: NEVER_ANSWERS });
+  box = await launchVerificationServer(process.env, undefined, { instrumentationSource: NEVER_ANSWERS + KEYED_CARD_PLAN });
   const proof = await call("GET", "/api/desktop-secret");
   desktop = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.body.secret };
 }, 120_000);
@@ -43,6 +68,13 @@ describe("D5 POST /api/setup/card", () => {
     await call("GET", "/api/setup", undefined, desktop);
     expect((await call("POST", "/api/setup/card", { key: "flux:notify", action: "settle" }, desktop)).status).toBe(409);
     expect(await cardKeys()).not.toContain("flux:notify");
+  });
+  it("starts a setup-card lookup with the card index instead of walking conversation messages", async () => {
+    const planFile = join(box.info.dataDir, "setup-card-plan");
+    writeFileSync(planFile, "");
+    const result = await call("POST", "/api/setup/card", { key: "flux:notify", action: "settle" }, desktop);
+    expect(result.status).toBe(409);
+    expect(readFileSync(planFile, "utf8")).toMatch(/^SEARCH k\b/);
   });
 });
 

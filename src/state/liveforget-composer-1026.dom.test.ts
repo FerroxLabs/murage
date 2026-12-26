@@ -22,6 +22,8 @@ let bot: Bot;
 let group: Group;
 let chips: Record<string, unknown>[];
 let room = false;
+let profile: Record<string, unknown> | undefined;
+let refuse: Record<string, unknown> | undefined;
 let posts: Array<{ path: string; body: Record<string, unknown> }>;
 let view: ReturnType<typeof mount>;
 let restore: () => void;
@@ -47,19 +49,22 @@ beforeEach(() => {
   // the chip as send-store.ts pendingItem sends a line a Forget rewrote and held
   chips = [{ queueId: "queue-held", sendId: "send-held", text: SHOWN, state: "refused", notice: "refused", noticeDetail: "forgotten", stopGen: "stop-held", at: Date.now() - 60_000 }];
   room = false;
+  refuse = undefined;
+  profile = undefined;
   posts = [];
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
   vi.stubGlobal("EventSource", Stream);
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input);
-    if (path.endsWith("/api/config")) return Response.json({ surface: "desktop", composio: {}, sendActionContract: 1 });
+    if (path.endsWith("/api/config")) return Response.json({ surface: "desktop", composio: {}, sendActionContract: 1, ...(profile ? { profile } : {}) });
     if (path.endsWith("/api/instances")) return Response.json({ instances: [] });
     if (path.endsWith("/api/routines")) return Response.json({ routines: [], runs: [] });
     if (path.endsWith("/api/webhooks")) return Response.json({ webhooks: [] });
     if (path.includes("/api/bots?view=sidebar")) return Response.json({ bots: [bot], groups: [group], pendingSends: { [room ? group.threadId : bot.threadId]: chips } });
     if ((path.endsWith("/messages") || path.endsWith("/send-actions")) && init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
+      if (refuse) return Response.json(refuse, { status: 409 });
       return Response.json({ ok: true, queued: true });
     }
     return Response.json({});
@@ -123,3 +128,13 @@ for (const [name, fields] of CONTROLS) {
     expect(out.sent).toEqual([[SHOWN, "send-held", true]]);
   });
 }
+
+it("Send again on a chip the server can never send (a phone message after a restart): the words are in the message box, the chip stays, one request", async () => {
+  chips = [{ queueId: "queue-held", sendId: "send-held", text: SHOWN, state: "refused", at: Date.now() - 60_000, notice: "refused", attemptId: "attempt-held", receiptRevision: 2, bindingEpoch: 1 }];
+  refuse = { code: "stale_action", fromBox: true };
+  profile = { name: "Fixture", email: "owner@example.invalid", subject: "owner" }; // the box belongs to a signed-in owner's draft
+  await start();
+  await act(async () => { sendAgain()?.click(); });
+  await flush(60_000);
+  expect({ box: view.container.querySelector("textarea")?.value, chip: Boolean(chip()), posts: posts.map(post => post.path.split("/").at(-1)) }).toEqual({ box: SHOWN, chip: true, posts: ["send-actions"] });
+});

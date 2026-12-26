@@ -18,7 +18,7 @@ import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
+import { fakeBrowserEngineMark, fakeBrowserEngineProgram, FAKE_ENGINE_CHECK_MS } from "./testing/fake-browser-engine.ts";
 import { UNIFIED_BROWSER_SYSTEM_PROMPT } from "./browser-engine.ts";
 import { BROWSER_UNAVAILABLE_PREFIX } from "../shared/browser-unavailable.ts";
 
@@ -35,30 +35,8 @@ const spawns = path.join(dataDir, 'version-spawns.log');
 const mode = path.join(dataDir, 'engine-mode');
 fs.writeFileSync(mode, 'hang\\n');
 const binary = path.join(dataDir, 'fake-agent-browser');
-fs.writeFileSync(binary, [
-  '#!/bin/sh',
-  'if [ "$1" != "--version" ]; then exit 1; fi',
-  'echo spawn >> ' + JSON.stringify(spawns),
-  'read current < ' + JSON.stringify(mode),
-  'if [ "$current" = "hang" ]; then exec /bin/sleep 30; fi',
-  'echo "agent-browser ${AGENT_BROWSER_VERSION}"',
-  '',
-].join('\\n'), { mode: 0o755 });
+fs.writeFileSync(binary, ${fakeBrowserEngineProgram("mode", "spawns")}, { mode: 0o755 });
 process.env.MURAGE_AGENT_BROWSER_PATH = binary;
-// Windows cannot execute a script as a program, and the real engine there is
-// a native .exe. The same fake engine, written for node, stands in for it:
-// only the spawn of this one fake path is routed through node below, and the
-// binary file above is still what the server resolves, stamps and re-checks.
-const windows = process.platform === 'win32';
-const engineScript = path.join(dataDir, 'fake-agent-browser.mjs');
-if (windows) fs.writeFileSync(engineScript, [
-  "import { appendFileSync, readFileSync } from 'node:fs';",
-  "if (process.argv[2] !== '--version') process.exit(1);",
-  'appendFileSync(' + JSON.stringify(spawns) + ", 'spawn' + String.fromCharCode(10));",
-  'if (readFileSync(' + JSON.stringify(mode) + ", 'utf8').trim() === 'hang') setTimeout(() => {}, 30_000);",
-  "else console.log('agent-browser ${AGENT_BROWSER_VERSION}');",
-  '',
-].join(String.fromCharCode(10)));
 // Leave features.browser absent: every binding in this suite uses the shipped default.
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 registerHooks({ load(url, context, nextLoad) {
@@ -77,17 +55,8 @@ registerHooks({ load(url, context, nextLoad) {
   \` };
   if (url.endsWith('/browser-engine.ts')) {
     const source = fs.readFileSync(new URL(url), 'utf8');
-    // A node start on a loaded Windows runner can take most of a 750 ms
-    // budget; the hanging engine still sleeps far past either budget.
-    const budget = windows ? '5000' : '750';
-    let patched = source.replace(/AGENT_BROWSER_VERIFY_TIMEOUT_MS = [0-9_]+/, 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = ' + budget)
-      .replace(/runEngine\\(binary, \\["--version"\\], env, 5000\\)/, 'runEngine(binary, ["--version"], env, ' + budget + ')');
-    if (windows) {
-      const anchor = 'const child = spawn(binary, args, {';
-      if (!patched.includes(anchor)) throw new Error('Browser engine spawn fixture anchor changed');
-      const fake = 'resolve(binary) === resolve(' + JSON.stringify(binary) + ')';
-      patched = patched.replace(anchor, 'const child = spawn(' + fake + ' ? process.execPath : binary, ' + fake + ' ? [' + JSON.stringify(engineScript) + ', ...args] : args, {');
-    }
+    let patched = source.replace(/AGENT_BROWSER_VERIFY_TIMEOUT_MS = [0-9_]+/, 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = ${FAKE_ENGINE_CHECK_MS}')
+      .replace(/runEngine\\(binary, \\["--version"\\], env, 5000\\)/, 'runEngine(binary, ["--version"], env, ${FAKE_ENGINE_CHECK_MS})');
     // 0b8e3d7232 rejects real engine launches on container hosts. The version
     // check still runs this suite's fake executable; the native relay is fake.
     patched = patched.replace('export function agentBrowserIntegration(', 'function unusedRealAgentBrowserIntegration(')
@@ -211,7 +180,7 @@ it("retries a failed check on the next turn, then verifies the binary once for e
 
   // A replaced binary (new size/mtime) is checked again.
   const binary = join(fixture.info.dataDir, "fake-agent-browser");
-  appendFileSync(binary, "# replaced\n");
+  appendFileSync(binary, fakeBrowserEngineMark("replaced"));
   const third = await createBot("Browser check replaced binary fixture");
   await runTurn(third, "a turn after the engine was replaced");
   expect(versionSpawns()).toBe(3);
@@ -243,7 +212,7 @@ it.skipIf(process.platform === "win32")("runs the turn when 'this computer' is c
 it("lets a room member's turn go on without the browser when the check times out", async () => {
   setEngine("hang");
   // A changed binary is checked again, so this check really runs (and hangs).
-  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), "# replaced again\n");
+  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), fakeBrowserEngineMark("replaced again"));
   const before = versionSpawns();
   const bot = await createBot("Room browser timeout fixture");
   const room = (await api("POST", "/api/groups", { name: "Browser timeout room", memberIds: [bot.id] })).body.group;

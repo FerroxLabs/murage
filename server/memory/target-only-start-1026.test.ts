@@ -4,10 +4,11 @@
 // memory off or paused, and nothing projected, must still read that file as owing its deletion scrub: Forget stays pending, a helper
 // starts and the forgotten word leaves the index bytes.
 import type { ChildProcess, ForkOptions } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { holdingApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
@@ -38,10 +39,7 @@ const meta = (key: string) => {
   const raw = new DatabaseSync(path, { readOnly: true });
   try { return raw.prepare("SELECT value FROM index_meta WHERE key=?").get(key)?.value; } finally { raw.close(); }
 };
-const filesHolding = (word: string) => readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db")).filter(name => {
-  const file = join(DATA_DIR, name);
-  return existsSync(file) && readFileSync(file).includes(Buffer.from(word));
-});
+const filesHolding = (word: string) => holdingApart(readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db")).map(name => join(DATA_DIR, name)), word).map(file => basename(file));
 
 let controller: MemoryWorkerController | null = null;
 afterEach(async () => {
@@ -55,7 +53,7 @@ afterEach(async () => {
  * The Forget is applied by this build's writer, then its owed marker is removed: what the published binary left (target only). */
 async function targetOnlyFile(mode: "off" | "paused"): Promise<string> {
   freshDataDir("active");
-  await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
   const scope = String(database().prepare("SELECT id FROM memory_scopes LIMIT 1").get()!.id);
   const records = Array.from({ length: 1_000 }, (_, k) => ({ id: `rec-${k}`, version: 1, scopeId: scope, text: `${TAIL}${letters(k)} fixture note`, deleted: false }));
   let index = await openTestIndex(path);

@@ -89,6 +89,13 @@ async function afterStop(instance: ProviderInstance, engine: FakeEngine, events:
   void engine;
 }
 const STOPS: StopAction[] = ["interrupt", "reset", "stopAll"];
+const CLOSED = { known: true, teardown: true, closed: true };
+/** What the harness reads of one exact turn: is it known, is its teardown confirmed, does its close watch resolve. */
+async function closeAnswers(instance: ProviderInstance, threadId: string, turnId: string) {
+  const [teardown, closed] = await Promise.all([instance.adapter.awaitTurnTeardown!(threadId, turnId).then((result) => result.closeConfirmed),
+    instance.adapter.awaitTurnClose!(threadId, turnId).then(() => true, () => false)]);
+  return { known: instance.adapter.knowsTurnClose!(threadId, turnId), teardown, closed };
+}
 
 describe("stop-fence r3.2 units", () => {
   const mk = () => {
@@ -214,6 +221,27 @@ describe("stop-fence r3.2 driver", () => {
     const { turnId } = await sent;
     expect(engine.started()).toBe(false);
     await afterStop(instance, engine, events, turnId);
+  });
+  // STOPEARLY-1027: the harness asks for this exact turn's close from inside turn.completed (index.ts settleDirect). A turn that started no
+  // engine has nothing alive, so every close answer is yes, and it is there before the completion is delivered.
+  it.each([...STOPS, "signed out"] as const)("STOPEARLY %s before any spawn: the exact turn's close is confirmed when turn.completed arrives [mutants: launchedNothing dropped; moved after the emits]", async (action) => {
+    const engine = engineOf();
+    let calls = 0; let release!: (value: boolean) => void;
+    const held = new Promise<boolean>((resolve) => { release = resolve; });
+    const { instance } = await boot(engine, { requireAuthenticationBeforeSpawn: true, mayRunUnauthenticated: () => false, isAuthenticated: () => { calls++; return held; } });
+    const asked: Array<Promise<unknown>> = [];
+    instance.adapter.onEvent((event) => { if (event.type === "turn.completed") asked.push(closeAnswers(instance, "t1", event.turnId!)); });
+    const sent = send(instance);
+    await waitFor(() => expect(calls).toBe(1));
+    if (action !== "signed out") await applyStop(instance, action, "t1");
+    release(false);
+    const { turnId } = await sent;
+    expect(await Promise.all(asked)).toEqual([CLOSED]);
+    expect(await closeAnswers(instance, "t1", turnId)).toEqual(CLOSED);
+    // only this exact turn on this exact thread: any other id is still unknown, never a confirmed close
+    expect(await closeAnswers(instance, "t1", "another-turn")).toEqual({ known: false, teardown: false, closed: false });
+    expect(await closeAnswers(instance, "t2", turnId)).toEqual({ known: false, teardown: false, closed: false });
+    expect(spawnSpy.n).toBe(0);
   });
   it("T2b a reset while isAuthenticated is held (then true): resolveTurnModel and applyTurnEnv never run, no spawn [mutant: G2 back inside the refusal branch]", async () => {
     const engine = engineOf();

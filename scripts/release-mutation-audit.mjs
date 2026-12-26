@@ -2,7 +2,7 @@
 // inspected, so strings used as negative fixtures are not executable exemptions.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { extname, resolve } from 'node:path';
 import ts from 'typescript';
 import { parse } from 'yaml';
 import { classifyDraftAssembly } from './release-assembly-inventory.mjs';
@@ -19,13 +19,20 @@ export function trackedFiles(root) {
     .split('\0').filter(Boolean);
 }
 
+/** Whether a file is marked executable. Windows keeps no such mark on disk; there git's own record of it is read. */
+export function markedExecutable(root, file) {
+  if ((statSync(resolve(root, file), {throwIfNoEntry:false})?.mode & 0o111)) return true;
+  if (process.platform !== 'win32' || process.env.RELEASE_AUDIT_INDEX) return false;
+  return execFileSync('git', ['ls-files', '-s', '--', file], { cwd: root, encoding: 'utf8' }).startsWith('100755 ');
+}
+
 export function auditReleaseMutations(root, overrides = new Map(), files = trackedFiles(root), { releaseGetOnly = false, invocationsOnly = false } = {}) {
   const hits = [], errors = [];
   const names = new Set([...files, ...overrides.keys()]);
   const reached = new Map(), inspected = new Set();
   const read = file => overrides.get(file) ?? readFileSync(resolve(root, file), 'utf8');
   function invocations(file, source, javascript = false, treeFactory) {
-    for (const call of interpreterFileInvocations(source, javascript, treeFactory)) {
+    for (const call of interpreterFileInvocations(source, javascript, treeFactory, treeFactory && extname(file))) {
       if (call.target !== undefined) {
         const target = repositoryTarget(root, call.target);
         if (target && (overrides.has(target) || (existsSync(resolve(root, target)) && statSync(resolve(root, target)).isFile()))) reached.set(`${target}:${call.javascript}`, {file: target, javascript: call.javascript});
@@ -164,14 +171,14 @@ export function auditReleaseMutations(root, overrides = new Map(), files = track
     } else if (/\.mdx?$/.test(file)) {
       for (const block of source.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) shell(file, block[1]);
     } else if (!/^(?:lane-)?evidence\/.*\.(?:log|diff|patch)$/.test(file) || /^#!/.test(source) ||
-        (statSync(resolve(root, file), {throwIfNoEntry:false})?.mode & 0o111)) shell(file, source);
+        markedExecutable(root, file)) shell(file, source);
   }
   for (const file of [...names].sort()) {
     const source = read(file);
     inspect(file, source);
     // Remember the parser actually used, excluding passive saved output.
     if (!/\.(?:json|ya?ml|mdx?)$/.test(file) && (!/^(?:lane-)?evidence\/.*\.(?:log|diff|patch)$/.test(file) || /^#!/.test(source) ||
-        (statSync(resolve(root, file), {throwIfNoEntry:false})?.mode & 0o111))) {
+        markedExecutable(root, file))) {
       inspected.add(`${file}:${/\.[cm]?[jt]sx?$/.test(file)}`);
     }
   }

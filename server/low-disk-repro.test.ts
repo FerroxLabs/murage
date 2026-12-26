@@ -152,10 +152,12 @@ describe.skipIf(!onStrictMount && !nestedStrictMount)("R0 low-disk start on a re
 
   it("R0a free below the 64 MiB worker floor before the start", { timeout: 300_000 }, () => leg("floor", 19_811, { before: 40 * MiB }));
   it("R0b about 0 bytes free before the start", { timeout: 300_000 }, () => leg("zero", 19_831, { before: 0 }));
-  // R0c (LOWDISK-DESIGN rev3a W1 row R0c, T3/T6/T7/T8; MAIN-RULING n4:16053 Q1): the process that meets the full disk in the middle of top-level start
-  // code cannot go on, so the START goes on: A ends with 74 and the low-disk line (never code 1), B (the restarter's next start, ballast STILL in
-  // place) answers health read-only with the notice and refuses a write with the owner copy, C (space freed) is a normal start with the data intact.
-  it("R0c the disk fills to 0 during the start: ends 74, the next start opens read-only", { timeout: 300_000 }, async () => {
+  // R0c (cl-1027-diskstart): the disk fills in the middle of the start and that same start still opens and stays open. Whatever write meets the full disk
+  // first, A answers health, says the disk is low (read-only, or refusing when the fill landed after its last start write) and never ends by itself.
+  // B (the next start, ballast STILL in place) answers health read-only with the notice and refuses a write with the owner copy, C (space freed) is a
+  // normal start with the data intact. The row used to expect A to end 74; an app that opens is what the owner needs.
+  // A guard, not base-RED proof: which write meets the full disk first depends on timing.
+  it("R0c the disk fills to 0 during the start: it opens and stays open, the next start opens read-only", { timeout: 300_000 }, async () => {
     const name = "fill-zero";
     const port = await freePortBlock([0, 1], 19_851, 200);
     const { home, data, bots } = await fixture(name, port);
@@ -167,11 +169,16 @@ describe.skipIf(!onStrictMount && !nestedStrictMount)("R0 low-disk start on a re
     let freeAtFill = -1;
     const a = start(home, port, () => { fillTo(ballast, 0); freeAtFill = free(); }); runs.push(a);
     const aHealth = await healthOk(port, 60_000, a);
-    if (aHealth || a.exited() === undefined) await waitForExit(a.child, { signal: "SIGTERM" });
+    // the runtime floor's verdict reaches health a moment after the fill: wait (15 s at most) for it, as the sweep rows do
+    let aDiskLow: string | undefined;
+    for (const until = Date.now() + 15_000; aHealth && !aDiskLow && Date.now() < until && a.exited() === undefined; await sleep(200))
+      aDiskLow = await fetch(`http://127.0.0.1:${port}/api/health`).then(async r => ((await r.json()) as { diskLow?: { mode?: string } }).diskLow?.mode, () => undefined);
+    const aOwnExit = a.exited();
+    if (aOwnExit === undefined) await waitForExit(a.child, { signal: "SIGTERM" });
     const aOut = a.out();
-    console.log(`[R0 ${name}] A free after fill=${freeAtFill} health=${aHealth} exit=${a.exited()} signal=${a.signal()}\n${errorLines(aOut)}`);
-    expect({ health: aHealth, exit: a.exited(), line: aOut.includes("[startup] the disk filled while Murage was starting; it will open read-only"), switched: aOut.includes("[startup] low disk during start at start-write") }, aOut.slice(-6000))
-      .toEqual({ health: false, exit: 74, line: true, switched: true });
+    console.log(`[R0 ${name}] A free after fill=${freeAtFill} health=${aHealth} diskLow=${aDiskLow} own exit=${aOwnExit} exit=${a.exited()} signal=${a.signal()}\n${errorLines(aOut)}`);
+    expect({ health: aHealth, ownExit: aOwnExit, saysSo: aDiskLow === "read-only" || aDiskLow === "refusing", endedInError: a.exited() === 1 }, aOut.slice(-6000))
+      .toEqual({ health: true, ownExit: undefined, saysSo: true, endedInError: false });
 
     const b = start(home, port); runs.push(b);
     const bHealth = await healthOk(port, 60_000, b);

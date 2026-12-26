@@ -308,6 +308,22 @@ const linksWaitInOpenPass = (links: readonly string[]): void => {
 const notClosed = (verdict: EngineVerdict): EngineOpenError =>
   new EngineOpenError(verdict.state === "unknown" ? "unchecked" : "open", verdict.state === "unknown" ? "it could not be checked" : "its engine started");
 
+/** macOS: background services of Apple's own that run as the owner for as long as they are signed in, and whose open files macOS lets
+ * nobody read (measured on macOS 15.8). Counting them kept every deleted conversation's copy for good. Only these, by their full path in
+ * a folder only Apple can write (System Integrity Protection): being Apple's program is not enough, because a system tool an engine
+ * started keeps the files it was given, and one whose engine has ended has launchd (pid 1) as its parent too. A Mac with another such
+ * service keeps the copy, as before, until that service is measured and added here. */
+const APPLE_SERVICES: ReadonlySet<string> = new Set([
+  "/usr/libexec/lsd", "/usr/libexec/routined", "/usr/libexec/nsurlsessiond", "/usr/libexec/dmd", "/usr/libexec/UserEventAgent",
+  "/System/Library/PrivateFrameworks/ScreenTimeCore.framework/Versions/A/ScreenTimeAgent",
+  "/System/Library/Frameworks/QuickLookThumbnailing.framework/Support/com.apple.quicklook.ThumbnailsAgent",
+]);
+/** Is this process one of them, listed as this user's and as started by launchd? One that is not on the list still counts. */
+function appleService(item: FileWriters["unreadable"][number], listed: ReadonlyArray<{ pid: number; ppid: number; uid?: number | null; exe: string | null }>, own: number | null): boolean {
+  const proc = listed.find((entry) => entry.pid === item.pid);
+  return own !== null && !!proc?.exe && item.uid === own && proc.uid === own && proc.ppid === 1 && APPLE_SERVICES.has(proc.exe);
+}
+
 /** macOS, Linux: nobody can write to `paths` any more. They are under a private name of Murage's (renamed aside, or REJOIN's file), so no
  * process can open them by name; what is asked here is whether a process that opened one BEFORE the rename still has it open for
  * writing, by the file's identity in every process's open files (the addon's `writers`). One that does keeps the files where they are
@@ -315,7 +331,8 @@ const notClosed = (verdict: EngineVerdict): EngineOpenError =>
  * them, so a read made after it is final. A process whose open files cannot be read counts as one that could write, when it could:
  * one of this user's, or any user's but root's when the file lets others write ("could not check"), unless the kernel's own answer
  * (Linux, `openForWrite`) is that no process has them open for writing; root and the system's other users cannot be read by a user
- * program at all. Windows: the share-none handle is the same proof, so nothing is asked. */
+ * program at all, and neither can Apple's own services (appleService). Windows: the share-none handle is the same proof, so nothing
+ * is asked. */
 function noWriters(paths: readonly string[], kind: "held" | "aside" = "held"): void {
   if (exclOps.mode !== "posix" || !paths.length) return;
   let seen: FileWriters;
@@ -334,7 +351,14 @@ function noWriters(paths: readonly string[], kind: "held" | "aside" = "held"): v
   // their open files, and every macOS computer runs root daemons, so counting them would leave every deletion pending for good. An
   // engine that runs as root under a name Murage does not know is the identification miss of accepted residual R7 (an engine the gate
   // cannot name), which this check cannot see (engine-exclusion-r25.test.ts documents it).
-  if (!seen.unreadable.some((item) => item.uid === null || item.uid === own || (shared && item.uid !== 0))) return;
+  const blocking = seen.unreadable.filter((item) => item.uid === null || item.uid === own || (shared && item.uid !== 0));
+  if (!blocking.length) return;
+  if (exclOps.procView === "darwin") {
+    // read AFTER the open files were: a process that ended meanwhile is not on it and counts
+    let listed: Parameters<typeof appleService>[1] = [];
+    try { listed = exclOps.processes(); } catch { /* none is listed: every one counts */ }
+    if (blocking.every((item) => appleService(item, listed, own))) return;
+  }
   // A process that could write and whose open files cannot be read: Murage cannot prove that no one can still write to the file, so it
   // is never removed or cut. The home stays pending with the engine-unchecked line, and Murage tries again (every 10 minutes and at its
   // start). No clock, restart or age of the file is taken as that proof: a descriptor opened after a restart keeps an old ctime.

@@ -22,6 +22,7 @@ import { windowsHidePrelude } from "../../shared/win-hide-child-process.mjs";
 // - Armed at start (index.ts setReadTimeJudgeRetired). Objects other lanes retired register by name (registerRetiredObjects).
 // - The validator accepts a v10 file with any of these objects gone (schema.ts ROOT_SET_RECLAIM_TABLES); a downgrade to v9 makes them again,
 //   empty, and marks every generated line unprovable (lineage-backfill.ts), so an older build withholds what it can no longer prove.
+import { REWRITE_FILE_JS, verifyDerivedRows } from "../branch-index.ts";
 import { adoptWorker, writeSetGuardCall } from "./wake.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { statfsSync, statSync } from "node:fs";
@@ -154,7 +155,7 @@ export function reclaimAllowed(gate: ReclaimGate, idleMs = RECLAIM_IDLE_MS): boo
 /** The engine: ONE source for what a step does, run in the reclaim worker on its own connection and, through runReclaimStep, on a caller's
  * connection (tests). Plain JavaScript in a string so the worker (an eval'd script, nothing to import) and the module share it. A batch is one
  * short write transaction taken with no wait: if the owner's connection holds the lock the batch throws BUSY and tries again later. */
-const ENGINE_SOURCE = `
+const ENGINE_SOURCE = `${REWRITE_FILE_JS}
 const MARK = ${JSON.stringify(DROPPED_MARK)};
 const pragma = (db, name) => { const row = db.prepare("PRAGMA " + name).get(); return row ? Number(Object.values(row)[0] || 0) : 0; };
 // One schema snapshot per connection/schema version, shared by status polls and
@@ -217,7 +218,7 @@ function once(db, step, size, plan) {
     try { db.exec(MARK); db.exec("DROP " + (step.kind === "drop-index" ? "INDEX" : "TABLE") + " IF EXISTS " + step.name); db.exec("COMMIT"); }
     catch (error) { try { db.exec("ROLLBACK"); } catch {} throw error; }
   } else if (step.kind === "vacuum") {
-    db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.exec("PRAGMA auto_vacuum=INCREMENTAL"); db.exec("VACUUM"); db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.exec("PRAGMA auto_vacuum=INCREMENTAL"); rewriteFile(db); db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
   return performance.now() - started;
 }
@@ -300,6 +301,7 @@ try {
 const VACUUM_WORKER_SOURCE = `
 const { workerData, parentPort } = require("node:worker_threads");
 ${WORKER_OPEN_SQLITE}
+${REWRITE_FILE_JS}
 let db;
 try {
   db = openSqlite(workerData.file);
@@ -307,7 +309,7 @@ try {
   ${writeSetGuardCall("root-set-vacuum")}
   db.exec("PRAGMA secure_delete=FAST");
   const started = performance.now();
-  db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.exec("PRAGMA auto_vacuum=INCREMENTAL"); db.exec("VACUUM"); db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+  db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.exec("PRAGMA auto_vacuum=INCREMENTAL"); rewriteFile(db); db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   db.close();
   parentPort.postMessage({ ok: true, ms: performance.now() - started });
 } catch (error) {
@@ -387,6 +389,7 @@ export async function reclaimRootSetsWhenIdle(db: DatabaseSync, gate: ReclaimGat
         console.log(`[memory] handing back space: rewriting the file (${Math.round(live / 1048576)} MB live)`);
         try { options.hold?.(true); } catch { /* not held */ }
         const result = await runWorker(VACUUM_WORKER_SOURCE, { file });
+        if (result.ok) { try { verifyDerivedRows(db); } catch { /* the mark stays: the next start fills again */ } } // as after the other rewrites (root-set-compaction.ts)
         try { options.hold?.(false); } catch { /* released */ }
         if (!result.ok) { console.warn(`[memory] handing back space: ${result.message ?? "the rewrite failed"}; the next idle pass carries on`); return "waiting"; }
         console.log(`[memory] handing back space: rewrote the file in ${Math.round(result.ms ?? 0)} ms`);

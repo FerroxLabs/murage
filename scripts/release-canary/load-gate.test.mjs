@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 import { afterAll, expect, test } from "vitest";
 import { buildBacklog, sandboxRealCopy } from "./load-fixture.mjs";
 import { recoverAll } from "../../server/engine-exec.ts";
-import { configureRedo, writeJoin } from "../../server/engine-redo.ts";
+import { clearEdits, isCleared, JSONL_FORMAT, skeletonOf } from "../../server/engine-plan-core.ts";
+import { configureRedo, writeJoin, writeRedo } from "../../server/engine-redo.ts";
 import { DataRoots } from "../../server/data-roots.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -335,8 +336,8 @@ test("W14f a path the rewrite could not re-point (escaped in the file) refuses t
   const dir = join(scratch, "W14f"), real = join(dir, "owner-home", ".codex"), copy = join(dir, "copy");
   mkdirSync(real, { recursive: true });
   mkdirSync(copy, { recursive: true });
-  // valid JSON with escaped slashes: parses to the real path, but the text holds no plain copy of it
-  writeFileSync(join(copy, "pending-deletions.json"), `[{"id":"r1","threadIds":["t"],"engineHomes":[{"engine":"codex","home":"${real.replaceAll("/", "\\/")}"}]}]`);
+  // valid JSON with an escaped letter (any OS: a Windows path has no slash to escape): parses to the real path, but the text holds no plain copy of it
+  writeFileSync(join(copy, "pending-deletions.json"), `[{"id":"r1","threadIds":["t"],"engineHomes":[{"engine":"codex","home":${JSON.stringify(real).replace("owner-home", "\\u006fwner-home")}}]}]`);
   const run = spawnSync(process.execPath, [join(HERE, "load-fixture.mjs"), "--sandbox", copy, join(dir, "homes")], { encoding: "utf8" });
   expect(run.stderr).toContain("LOAD_SANDBOX_LEFT home");
   expect(run.status).not.toBe(0);
@@ -431,12 +432,60 @@ test("W14h recovery: the app's own recovery run on the sandboxed copy finishes a
     const result = recoverAll();
     // never on the owner's home: files and journal byte-identical
     expect({ older: readFileSync(older, "utf8"), newer: existsSync(newer) && readFileSync(newer, "utf8"), journals: readdirSync(join(data, "engine-redo")) }).toEqual(realBefore);
+    if (process.platform === "win32") {
+      // The app never sets a file aside on Windows (engine-exec.ts clearExclusively), so it never writes a join there: one brought from
+      // another computer stays pending with both files and the journal as they are. The next case is the journal Windows does write.
+      expect(result).toMatchObject({ pending: [{ engine: "claude", home: join(dir, "homes", "0") }], repaired: 0 });
+      const kept = join(dir, "homes", "0", "projects");
+      expect([readFileSync(join(kept, "older.jsonl"), "utf8"), readFileSync(join(kept, "newer.jsonl.murage-rejoining"), "utf8")]).toEqual([realBefore.older, realBefore.newer]);
+      expect(readdirSync(join(copy, "engine-redo"))).toHaveLength(1);
+      return;
+    }
     expect(result).toEqual({ pending: [], repaired: 1 });
     // the join finished ON THE COPY: the newer rows joined into the older file, the private file and the journal gone
     const moved = join(dir, "homes", "0", "projects");
     const text = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
     expect(text(join(moved, "older.jsonl"))).toBe('{"row":"older"}\n{"row":"newer"}\n');
     expect(existsSync(join(moved, "newer.jsonl.murage-rejoining"))).toBe(false);
+    expect(readdirSync(join(copy, "engine-redo"))).toEqual([]);
+  } finally { configureRedo(undefined); }
+});
+
+test("W14h recovery of a half-cleared row: the app's own recovery finishes it on the sandboxed copy, on every system, and never on the owner's home", () => {
+  // A clear of the owner's Claude history was cut in the middle of a value: the journal (engine-redo.ts writeRedo, as engine-exec.ts writes it
+  // before the first overwrite) names the row and what to write again.
+  const dir = join(scratch, "W14h-rows"), data = join(dir, "data"), copy = join(dir, "copy"), real = join(dir, "owner-home", ".claude");
+  mkdirSync(real, { recursive: true });
+  const history = join(real, "history.jsonl"), format = JSONL_FORMAT["claude-history"];
+  const other = Buffer.from('{"display":"another chat","pastedContents":{},"timestamp":1,"project":"/w","sessionId":"other"}');
+  const row = Buffer.from('{"display":"words to clear","pastedContents":{"1":"pasted words"},"timestamp":2,"project":"/w","sessionId":"gone"}');
+  const edits = clearEdits(row, format), skel = skeletonOf(row, edits), torn = Buffer.from(row);
+  edits[0].bytes.copy(torn, edits[0].at, 0, 6);
+  writeFileSync(history, Buffer.concat([other, Buffer.from("\n"), torn, Buffer.from("\n")]));
+  configureRedo(join(data, "engine-redo"));
+  try {
+    mkdirSync(join(data, "engine-redo"), { recursive: true });
+    writeFileSync(join(data, "pending-deletions.json"), "[]");
+    writeFileSync(join(data, ".murage-root.json"), JSON.stringify({ schema: 1, root: data, previous: [] }));
+    const at = statSync(history, { bigint: true });
+    writeRedo({ path: history, dev: String(at.dev), ino: String(at.ino), engine: "claude", home: real, how: "dirlock", format: "claude-history",
+      rows: [{ off: other.length + 1, len: row.length, skel, edits: edits.map((edit) => ({ at: edit.at, len: edit.len, kind: edit.kind })) }] });
+    const before = { history: readFileSync(history, "utf8"), journals: readdirSync(join(data, "engine-redo")) };
+    cpSync(data, copy, { recursive: true });
+    const run = spawnSync(process.execPath, [join(HERE, "load-fixture.mjs"), "--sandbox", copy, join(dir, "homes")], { encoding: "utf8" });
+    expect(run.status, run.stderr).toBe(0);
+    expect(readdirSync(join(copy, "engine-redo"))).toHaveLength(1);
+    new DataRoots(copy, () => {}).boot();
+    configureRedo(join(copy, "engine-redo"));
+    const result = recoverAll();
+    expect({ history: readFileSync(history, "utf8"), journals: readdirSync(join(data, "engine-redo")) }).toEqual(before);
+    expect(result).toEqual({ pending: [], repaired: 1 });
+    const lines = readFileSync(join(dir, "homes", "0", "history.jsonl"), "utf8").split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(other.toString());
+    expect(lines[1]).not.toMatch(/words/);
+    expect(isCleared(Buffer.from(lines[1]), format)).toBe(true);
+    expect(JSON.parse(lines[1])).toMatchObject({ timestamp: 2, project: "/w", sessionId: "gone" });
     expect(readdirSync(join(copy, "engine-redo"))).toEqual([]);
   } finally { configureRedo(undefined); }
 });

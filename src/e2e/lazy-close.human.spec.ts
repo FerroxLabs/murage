@@ -44,6 +44,7 @@ test.beforeAll(async () => {
           import { ImageSettingsView } from '/src/components/ImageSettings.tsx';
           import { PendingApprovalActions, PendingApprovalPanel } from '/src/components/PendingApproval.tsx';
           import { Composer } from '/src/components/Composer.tsx';
+          import '/src/lib/settings-copy.ts';
           import '/src/styles.css';
           const which = new URL(location.href).searchParams.get('c');
           // The composer draws a decorative backdrop (aria-hidden, bg-app) under its card; in the app the page layout keeps it

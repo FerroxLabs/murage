@@ -29,6 +29,8 @@ export interface CallRow {
   /** F3: the owner's Cancel reached the vendor after the call had started (409), so it could not be cancelled. */
   cancelTooLate?: boolean;
   reconcileScan?: { ranges: [start: number, end: number][] } | "unpageable";
+  /** phoneAccountMark() of the key the call was placed with. Rows from before this field carry none. */
+  account?: string;
   /** The bot whose turn placed the call. Rows from before this field carry none (legacy, Q6). */
   botId?: string;
   /** A legacy call that archive cancelled at the vendor so it cannot dial; the owner chooses Keep (place it again) or Cancel. */

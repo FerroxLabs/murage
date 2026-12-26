@@ -255,6 +255,22 @@ function createWindowsCuaRuntime({
     if (now === recordedStart) return false;
     return provenAbsent(pid);
   };
+  /** Whether the process list shows our driver program at `pid` (null: at any pid). null: it cannot be told (no list, or
+   * a process under the driver's name, or under none, whose program could not be read). The list names every process,
+   * also one Windows will not let us open, so a pid another program took over is told apart from a driver of ours
+   * (GitHub #50: after a force quit such a pid read as a living driver for as long as that program ran). Only the
+   * program's own folder and name are compared: the start of a path can be spelled two ways. */
+  const programOf = (file) => file.toLowerCase().split(/[\\/]/).slice(-2).join("/");
+  const driverListed = (pid) => {
+    try {
+      const list = native.processes?.();
+      if (!Array.isArray(list) || !list.some((item) => item.pid === processId)) return null;
+      const answers = list.filter((item) => pid === null || item.pid === pid).map((item) => (
+        typeof item.exe === "string" ? programOf(item.exe) === programOf(driverPath)
+          : item.comm && item.comm.toLowerCase() !== path.basename(driverPath).toLowerCase() ? false : null));
+      return answers.includes(true) ? true : answers.includes(null) ? null : false;
+    } catch { return null; }
+  };
   const confirmGone = async (pid, start) => {
     const deadline = clock.now() + WIN_CUA_STOP_MS;
     for (;;) {
@@ -263,26 +279,33 @@ function createWindowsCuaRuntime({
       await new Promise((resolve) => clock.setTimeout(resolve, GONE_POLL_MS));
     }
   };
-  /** "ok" (nothing of ours is left) or "stuck" (UNKNOWN or not confirmed: fail closed, record kept). */
+  /** Nothing of ours is left: the files a killed app left go (never while a driver of this run is there). */
+  const clearLeftover = () => {
+    if (owned) return "ok";
+    removeOwnerRecord();
+    try { fs.rmSync(path.join(runtimeDir ?? "", "driver.pid"), { force: true }); } catch {}
+    try { deleteDescriptor(); } catch {}
+    return "ok";
+  };
+  /** "ok" (nothing of ours is left, its files cleared) or "stuck" (UNKNOWN or not confirmed: fail closed, record kept).
+   * A leftover is ours only while its pid exists with the recorded start and runs our driver program. */
   const stopLeftover = async () => {
     const record = readOwnerRecord();
-    if (!record) return "ok"; // a bare driver.pid is never proof; the orphan exits by parent liveness
-    if (record.unreadable) return "stuck"; // a record we cannot read is UNKNOWN, never "nothing left"
+    if (!record) return clearLeftover(); // a bare driver.pid is never proof; the orphan exits by parent liveness
+    // a record cut short by the kill names no process: only our program, running anywhere, can still be that driver
+    if (record.unreadable) return driverListed(null) === false ? clearLeftover() : "stuck";
+    if (driverListed(record.pid) === false) return clearLeftover(); // no process there, or another program: never ended
     const now = processStart(record.pid);
     if (now === null || record.start === null) {
       // no start to compare (unreadable now, or never recorded): only a positive "no such process" lets us go on
-      if (!(await provenAbsent(record.pid))) return "stuck";
-      removeOwnerRecord();
-      return "ok";
+      return (await provenAbsent(record.pid)) ? clearLeftover() : "stuck";
     }
-    if (now !== record.start) { removeOwnerRecord(); return "ok"; } // a valid, different start: a reused pid, never killed
+    if (now !== record.start) return clearLeftover(); // a valid, different start: a reused pid, never killed
     let answer = "unknown";
     try { answer = native.terminateIfStart?.(record.pid, record.start) ?? "unknown"; } catch {}
-    if (answer === "mismatch") { removeOwnerRecord(); return "ok"; }
+    if (answer === "mismatch") return clearLeftover();
     if (answer !== "terminated") return "stuck";
-    if (!(await confirmGone(record.pid, record.start))) return "stuck";
-    removeOwnerRecord();
-    return "ok";
+    return (await confirmGone(record.pid, record.start)) ? clearLeftover() : "stuck";
   };
 
   // ---------- D18: the check, under the start epoch ----------

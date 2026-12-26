@@ -126,7 +126,8 @@ export function startServerSentinel(options: ServerSentinelOptions): ServerSenti
   const locate = (): LocateResult => {
     if (options.locate) return options.locate();
     const at = now();
-    if (!located || at - located.at > LOCATE_CACHE_MS) located = { at, result: locateSentinel(options.dataDir) };
+    // A missing descriptor is looked for again each time: a remembered absence beside files setup has written since reads as lost.
+    if (!located || at - located.at > LOCATE_CACHE_MS || (!located.result.ok && located.result.reason === "descriptor-missing")) located = { at, result: locateSentinel(options.dataDir) };
     return located.result;
   };
 

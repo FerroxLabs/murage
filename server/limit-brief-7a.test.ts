@@ -50,7 +50,7 @@ function harness(over: Record<string, unknown> = {}, real: string[] = []) {
       appendMessage: (_t: string, line: any) => { rows.push({ id: `r${rows.length}`, ...line }); },
       bot: () => ({ id: "bot", limitBackup: { selection: { instanceId: "backup", model: "m" } } }) },
     murageLine: (line: any) => line,
-    backupVerdict: () => ({ ok: true }),
+    backupVerdict: () => ({ ok: true }), savedBackupVerdict: (_backup: unknown, verdict: unknown) => verdict,
     // fenceg8 800d825af20 refuses a failover on a forgotten line (its own witness); this fixture's source line is not forgotten.
     failoverSourceForgotten: () => false,
     limitFailovers: { bySendId: () => undefined },
@@ -61,7 +61,7 @@ function harness(over: Record<string, unknown> = {}, real: string[] = []) {
     postLimitOffer: async () => { lines.push("offer"); },
     continueOwnerLimitTurn: async () => {}, randomUUID: () => "id", ...over,
   };
-  const fn = wiring(["limitTurnPreset", "gatewayBusyOfTurn", "markGatewayBusy", "putGatewayBusyRow", "limitRefusalInput", "briefRefusalOfTurn", "markBriefRefusal", "limitRefusalOfTurn", "onDirectLimitTurnCompleted", "observeOwnerLimitProvider", ...real].filter(n => source.includes(`function ${n}(`)), { ...globals, acpBriefStreaks: new GatewayBusyStreaks() });
+  const fn = wiring(["limitTurnPreset", "gatewayBusyOfTurn", "markGatewayBusy", "putGatewayBusyRow", "limitRefusalInput", "briefRefusalOfTurn", "markBriefRefusal", "limitRefusalOfTurn", "onDirectLimitTurnCompleted", "observeOwnerLimitProvider", "unsentSwitchOf", ...real].filter(n => source.includes(`function ${n}(`)), { ...globals, acpBriefStreaks: new GatewayBusyStreaks() });
   return { fn, limitState, rows, lines, turns, retired, ownerStore };
 }
 function turn(over: Record<string, unknown> = {}) {

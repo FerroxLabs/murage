@@ -179,11 +179,19 @@ function readToml(text: string, check: () => void, keepMultiline = false): Table
   return root;
 }
 
-export function readTomlModelId(text: string, pick: string): string | undefined {
-  const models = readToml(text, () => {}, true).get("model");
+export function tomlTopLevelNames(text: string): string[] {
+  return [...readToml(text, () => {}, true).keys()];
+}
+
+export function readTomlFuigoModel(text: string, pick: string): { model?: string; overridden: boolean; baseUrl?: string | null } {
+  const config = readToml(text, () => {}, true);
+  const models = config.get("model");
   const entry = models instanceof Table ? models.get(pick) : undefined;
   const model = entry instanceof Table ? entry.get("model") : undefined;
-  return model === undefined || typeof model === "string" ? model : refuse();
+  if (model !== undefined && typeof model !== "string") return refuse();
+  const endpoints = config.get("endpoints");
+  const baseUrl = endpoints instanceof Table ? endpoints.get("fuigo_api_base_url") : endpoints;
+  return { model, overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null };
 }
 
 export function readTomlServers(text: string, check: () => void): Map<string, Record<string, unknown> | null> {

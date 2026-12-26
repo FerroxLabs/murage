@@ -32,8 +32,9 @@ export function LazyOverlay({ children, onRetry, fallback, reload, ...options }:
   const content = typeof children === 'function' ? children({ opener: owner.opener, lease: owner.lease, dismiss: owner.dismiss }) : children;
   // Only an always-covering owner may show nothing while it loads (its registered empty owner keeps Esc). Any
   // other loading view, a caller's own included, goes through the attached dismissible shell (Astra r3 Medium 8).
-  const shell = fallback === null && options.covers === 'always'
-    ? null
+  // A page loads in its own place, with no layer over the app.
+  const shell = options.kind === 'page' ? <LazyFallback page onDismiss={owner.dismiss}>{fallback ?? undefined}</LazyFallback>
+    : fallback === null && options.covers === 'always' ? null
     : <LazyFallback onDismiss={owner.dismiss}>{fallback ?? undefined}</LazyFallback>;
   return <LayerSlot owner={owner}>
     <LazyBoundary onRetry={onRetry} onDismiss={owner.dismiss} reload={reload}>

@@ -5,7 +5,8 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // Its only secret input is the connector token already held in Electron's OS
 // credential store. The token is handed to cloudflared through a private,
 // short-lived file; it is never put in argv, the environment, status, or logs.
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
+import { spawnOwnFds as spawn } from "./spawn-own-fds.mjs";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";

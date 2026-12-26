@@ -28,8 +28,15 @@
 // said "That is saved, and locked away on this computer" in his own voice
 // over a key nobody had tried. Now the answer carries which of three things
 // happened, and a key Flux Router refused answers nothing at all.
+//
+// THE BROWSER SIGN-IN IS THE MAIN WAY WHERE THERE IS ONE (1.0.27). In the
+// desktop app one button signs in or makes the account, and nobody handles a
+// key; pasting one is the small second way. The flow is the one Settings
+// uses (src/lib/flux-signin.ts). Without it (a browser, or switched off in
+// config.json) this card is the paste card it was.
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ExternalLink, LoaderCircle, TriangleAlert } from "lucide-react";
 
 import { FIRST_RUN_COPY, type FirstRunFluxFeature } from "@/lib/first-run-copy";
 import { useOnline } from "@/lib/first-run";
@@ -42,11 +49,13 @@ import {
   readFluxStatus,
   saveAndProveFluxKey,
 } from "@/lib/flux-key-paste";
+import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
+import { cancelFluxSignin, fluxSigninBridge, openFluxSignin, signInAndProveFlux, unsavedFluxKey, type FluxSigninOutcome } from "@/lib/flux-signin";
 import { SETUP_FLUX_PROVED_ANSWER, SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { opensPurchasePages } from "@/lib/native-shell";
 import { api, useStore } from "@/state/store";
-import { FLUX_ACCOUNT_URL, FLUX_SIGNUP_URL } from "./FluxRouterConnection";
+import { FLUX_ACCOUNT_URL, FLUX_SIGNUP_URL, fluxSigninError } from "./FluxRouterConnection";
 import {
   FIRST_RUN_CHIP,
   FIRST_RUN_FOCUS,
@@ -128,6 +137,61 @@ function FirstRunFluxRow({ row }: { row: FirstRunFluxFeature }) {
   );
 }
 
+/** The one box that takes a key, wherever the first run draws it. */
+function FirstRunFluxKeyInput({ value, busy, onChange, onSubmit, className = "" }: {
+  value: string;
+  busy: boolean;
+  onChange: (next: string) => void;
+  onSubmit: () => void;
+  className?: string;
+}) {
+  return (
+    <input
+      aria-label={copy.fieldLabel}
+      type="password"
+      name="flux-router-key"
+      autoComplete="off"
+      spellCheck={false}
+      maxLength={4096}
+      placeholder={copy.placeholder}
+      value={value}
+      disabled={busy}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          onSubmit();
+        }
+      }}
+      className={`${className} ${FIRST_RUN_INPUT} ${FIRST_RUN_FOCUS}`}
+    />
+  );
+}
+
+const BIG = "mt-3.5 flex min-h-12 w-full items-center justify-center gap-2 rounded-full px-4 text-[15px] font-semibold";
+
+/** The one main button of the sign-in. */
+function FirstRunFluxMain({ children, disabled, onClick }: { children: ReactNode; disabled: boolean; onClick: () => void }) {
+  return (
+    <button type="button" disabled={disabled} onClick={onClick} className={`${BIG} bg-accent text-accent-ink hover:opacity-90 disabled:opacity-50 ${FIRST_RUN_FOCUS}`}>
+      {children}
+    </button>
+  );
+}
+
+/** The small ways out under it, in one row that wraps. */
+function FirstRunFluxWays({ ways, disabled }: { ways: readonly (readonly [string, () => void])[]; disabled: boolean }) {
+  return (
+    <div className="mt-1 flex flex-wrap items-center justify-center gap-x-6">
+      {ways.map(([label, onClick]) => (
+        <button key={label} type="button" disabled={disabled} onClick={onClick} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /**
  * THE SECOND SCREEN: their browser is open, and this takes what it gave them.
  *
@@ -175,25 +239,7 @@ export function FirstRunFluxConnect({
               label would be the same sentence read twice. Hidden, not absent:
               a field with no accessible name is a field nobody can find. */}
           <span className="sr-only">{copy.fieldLabel}</span>
-          <input
-            aria-label={copy.fieldLabel}
-            type="password"
-            name="flux-router-key"
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={4096}
-            placeholder={copy.placeholder}
-            value={value}
-            disabled={busy}
-            onChange={(event) => onChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                onSubmit();
-              }
-            }}
-            className={`${FIRST_RUN_INPUT} ${FIRST_RUN_FOCUS}`}
-          />
+          <FirstRunFluxKeyInput value={value} busy={busy} onChange={onChange} onSubmit={onSubmit} />
         </label>
         <button type="button" disabled={busy || !value.trim()} onClick={onSubmit} className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
           {busy ? copy.working : copy.connectSubmit}
@@ -219,13 +265,13 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
   // machine can think with, and that can change while the card is on screen.
   const { view } = useSetupView();
   const desktop = useDesktopSurface();
-  const { refreshAfterKey } = useStore();
+  const { state, dispatch, refreshAfterKey } = useStore();
   const [key, setKey] = useState("");
   // The allowance screen's one button opens the account page; it goes
   // through useAction so a page that will not open says so.
   const openAccount = useAction(() => openOutside(FLUX_ACCOUNT_URL));
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
+  const [failure, setFailure] = useState(() => (!settled && unsavedFluxKey() ? fluxSigninError(unsavedFluxKey()) : ""));
   // THE SIGN-UP SCREEN. 1.0.12 (UX-FIRSTRUN-SCALE-1012 §1.5) puts the key
   // field on the card itself, for somebody who already has a key, with
   // "I need a key" opening the sign-up page and switching to this screen,
@@ -250,6 +296,31 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
   const [offlineAsked, setOfflineAsked] = useState(false);
   const online = useOnline();
   const done = acted || settled;
+  const settledNow = useRef(settled);
+  settledNow.current = settled;
+
+  // WHERE THE BROWSER SIGN-IN STANDS. "ready" is the offer itself. The open
+  // sign-in lives in src/lib/flux-signin.ts, so a card that scrolled away and
+  // came back picks it up here instead of offering a second one.
+  const [screen, setScreen] = useState<"ready" | "waiting" | "unfinished" | "paste" | "connected">(() => (openFluxSignin() ? "waiting" : failure ? "unfinished" : "ready"));
+  const [signinOff, setSigninOff] = useState(false);
+  const signinBridge = fluxSigninBridge();
+  const canSignIn = signinBridge !== null && !signinOff && fluxDesktopSigninEnabled(state.config);
+  const shown = useRef(true);
+  /** What they pressed while waiting. It runs once the sign-in has really ended. */
+  const afterwards = useRef<(() => void) | null>(null);
+
+  const typed = (next: string) => {
+    setKey(next);
+    if (failure === FLUX_KEY_NOT_A_KEY || failure === FLUX_KEY_REJECTED) setFailure("");
+  };
+  const submit = () => {
+    if (!needsInternet()) void save();
+  };
+  const goTo = (next: "ready" | "paste") => {
+    setFailure("");
+    setScreen(next);
+  };
 
   const save = async () => {
     if (busy || !key.trim()) return;
@@ -287,6 +358,66 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
     }
   };
 
+  const follow = async (signin: Promise<FluxSigninOutcome>) => {
+    setScreen("waiting");
+    setFailure("");
+    const outcome = await signin;
+    if (!shown.current) return;
+    const next = afterwards.current;
+    afterwards.current = null;
+    if (outcome.ok) {
+      setActed(true);
+      setProved(outcome.proof === "proved");
+      setScreen(outcome.proof === "proved" ? "connected" : "ready");
+      return;
+    }
+    if (settledNow.current && outcome.code === "cancelled") {
+      setScreen("ready");
+      return;
+    }
+    if (next) {
+      setScreen("ready");
+      next();
+      return;
+    }
+    const off = outcome.code === "FLUX_SIGNIN_UNAVAILABLE";
+    setSigninOff(off);
+    setScreen(off ? "ready" : "unfinished");
+    setFailure(fluxSigninError(outcome.cause));
+  };
+
+  useEffect(() => {
+    shown.current = true;
+    const signin = openFluxSignin();
+    if (signin) void follow(signin);
+    // It ended between the first paint and here: nothing is open to wait for.
+    else setScreen((now) => (now === "waiting" ? "ready" : now));
+    return () => { shown.current = false; };
+  }, []);
+
+  // The step was finished somewhere else, with a key pasted in Settings for
+  // one, so nobody has to finish in the browser any more. A sign-in that
+  // finished the step itself is over by now, and this changes nothing.
+  useEffect(() => {
+    if (settled && screen === "waiting") void cancelFluxSignin(signinBridge);
+  }, [settled, screen]);
+
+  const signIn = () => {
+    if (busy || !signinBridge || needsInternet()) return;
+    void follow(signInAndProveFlux({
+      bridge: signinBridge,
+      request: api,
+      refresh: refreshAfterKey,
+      answer: (proof) => answerSetupStep("flux", proof === "proved" ? SETUP_FLUX_PROVED_ANSWER : SETUP_FLUX_UNPROVED_ANSWER),
+    }));
+  };
+
+  /** End the open sign-in, then do `next`, unless it had already finished. */
+  const stopSignin = (next: (() => void) | null) => {
+    afterwards.current = next;
+    void cancelFluxSignin(signinBridge);
+  };
+
   const notNow = async () => {
     if (busy) return;
     setBusy(true);
@@ -322,10 +453,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
         value={key}
         busy={busy}
         failure={failure}
-        onChange={(next) => {
-          setKey(next);
-          if (failure === FLUX_KEY_NOT_A_KEY || failure === FLUX_KEY_REJECTED) setFailure("");
-        }}
+        onChange={typed}
         onSubmit={() => void save()}
         onAgain={opensPurchasePages() ? () => void openOutside(FLUX_SIGNUP_URL) : undefined}
         onCancel={() => setPasting(false)}
@@ -335,11 +463,11 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
 
   // §1.9: no internet. The buttons stay; pressing one that needs it says so
   // instead of failing, and the card picks up when the connection is back.
-  const needsInternet = (): boolean => {
+  function needsInternet(): boolean {
     if (online) return false;
     setOfflineAsked(true);
     return true;
-  };
+  }
 
   const notNowPressed = () => {
     if (busy) return;
@@ -353,6 +481,105 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
     void notNow();
   };
 
+  const dismissLabel = onLocal ? copy.dismissLocal : copy.dismiss;
+  const offlineLine = offlineAsked && !online && <p role="status" className="mt-2 text-center text-[13px] text-ink-secondary">{copy.offline}</p>;
+  const pasteWay = [copy.pasteInstead, () => goTo("paste")] as const;
+  // The engines page is where another AI tool is signed in to; once one can
+  // answer, "Not now" carries on with it.
+  const otherWay = [copy.otherTool, () => dispatch({ type: "toggleAppSettings", open: true, section: "engines" })] as const;
+  const notNowWay = [dismissLabel, notNowPressed] as const;
+
+  if (screen === "waiting") {
+    return (
+      <FirstRunBubble>
+        <div className="text-[15px] font-semibold text-ink">{copy.waitingHeading}</div>
+        <FirstRunLine>{copy.waitingLead}</FirstRunLine>
+        <div role="status" className={`${BIG} bg-control text-ink`}>
+          <LoaderCircle size={14} aria-hidden="true" className="shrink-0 animate-spin motion-reduce:animate-none" />
+          {copy.waiting}
+        </div>
+        <FirstRunFluxWays disabled={false} ways={[
+          [copy.signinCancel, () => stopSignin(null)],
+          [copy.pasteInstead, () => stopSignin(() => goTo("paste"))],
+          [dismissLabel, () => stopSignin(notNowPressed)],
+        ]} />
+      </FirstRunBubble>
+    );
+  }
+
+  if (screen === "connected") {
+    return (
+      <FirstRunBubble>
+        <div className="text-[15px] font-semibold text-ink">{copy.cardTitle}</div>
+        <div role="status" className="mt-2.5 flex items-start gap-2.5 rounded-lg bg-success-soft px-3 py-2.5 text-[13.5px] text-ink">
+          <Check size={14} aria-hidden="true" className="mt-1 shrink-0 text-success" />
+          <span className="min-w-0">
+            <span className="block font-semibold text-success">{copy.signedIn}</span>
+            {copy.signedInKey}
+          </span>
+        </div>
+        <FirstRunLine>{copy.signedInNext}</FirstRunLine>
+      </FirstRunBubble>
+    );
+  }
+
+  // §1.5 and §1.9, nothing to think with and "Not now": the Chief says why
+  // it cannot just carry on, and the jobs it would do are shown waiting, not
+  // pressable.
+  const declined = declinedBare && !done && (
+    <div className="mt-3">
+      <FirstRunLine>{copy.notNowBare}</FirstRunLine>
+      <ul className="mt-2 grid gap-1.5" aria-disabled="true">
+        {FIRST_RUN_COPY.chat.jobs.rows.map((row) => (
+          <li key={row.id} className="rounded-xl border border-hairline/40 bg-inset px-3 py-2 opacity-60">
+            <span className="block text-[14px] font-medium text-ink">{row.title}</span>
+            <span className="block text-[12.5px] text-ink-secondary">{row.sub}</span>
+          </li>
+        ))}
+      </ul>
+      <FirstRunLine quiet>{copy.jobsWaiting}</FirstRunLine>
+    </div>
+  );
+
+  const offerSignin = canSignIn && !done && !allowanceUsed;
+
+  if (offerSignin && screen === "unfinished") {
+    return (
+      <FirstRunBubble>
+        <div className="text-[15px] font-semibold text-ink">{copy.unfinishedHeading}</div>
+        <div role="alert" className="mt-2.5 flex items-start gap-2.5 rounded-lg bg-danger-soft px-3 py-2.5 text-[13.5px] text-danger">
+          <TriangleAlert size={14} aria-hidden="true" className="mt-1 shrink-0" />
+          <span className="min-w-0 break-words">{failure}</span>
+        </div>
+        <FirstRunFluxMain disabled={busy} onClick={signIn}>{copy.tryAgain}</FirstRunFluxMain>
+        <FirstRunFluxWays disabled={busy} ways={[pasteWay, otherWay, notNowWay]} />
+        {offlineLine}
+        {declined}
+      </FirstRunBubble>
+    );
+  }
+
+  if (offerSignin && screen === "paste") {
+    return (
+      <FirstRunBubble>
+        <div className="text-[15px] font-semibold text-ink">{copy.fieldLabel}</div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1 basis-56">
+            <FirstRunFluxKeyInput value={key} busy={busy} onChange={typed} onSubmit={submit} />
+          </div>
+          <button type="button" disabled={busy || !key.trim()} onClick={submit} className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}>
+            {busy ? copy.working : copy.submit}
+          </button>
+        </div>
+        <FirstRunLine quiet>{copy.keyCaveat}</FirstRunLine>
+        <FirstRunFluxWays disabled={busy} ways={[[copy.signinInstead, () => goTo("ready")], otherWay, notNowWay]} />
+        {offlineLine}
+        <FirstRunFailure message={failure} />
+        {declined}
+      </FirstRunBubble>
+    );
+  }
+
   return (
     <FirstRunBubble>
       {/* NO EYEBROW HERE: the step separator above the card already says
@@ -361,6 +588,18 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
         {allowanceUsed ? copy.allowanceHeading : noBrain ? copy.headingBare : copy.heading}
       </div>
       <FirstRunLine>{allowanceUsed ? copy.allowanceLead : fluxRecommendation(view)}</FirstRunLine>
+
+      {offerSignin && (
+        <>
+          <FirstRunFluxMain disabled={busy} onClick={signIn}>
+            {copy.signin}
+            <ExternalLink size={14} aria-hidden="true" className="shrink-0" />
+          </FirstRunFluxMain>
+          <p className="mt-2 text-center text-[13px] text-ink-secondary">{copy.signinHint}</p>
+          <FirstRunFluxWays disabled={busy} ways={[pasteWay, otherWay, notNowWay]} />
+          {offlineLine}
+        </>
+      )}
 
       {/* THE CARD. No price, no figure, no plan comparison anywhere on it: a
           ruling, and also two assertions in first-run-copy.test.ts. Every row
@@ -385,39 +624,18 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
         </div>
       )}
 
-      {!done && !allowanceUsed && (
+      {!done && !allowanceUsed && !canSignIn && (
         <div className="mt-3 grid gap-2">
           <label className="text-[13px] text-ink-secondary">
             {copy.fieldLabel}
-            <input
-              aria-label={copy.fieldLabel}
-              type="password"
-              name="flux-router-key"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={4096}
-              placeholder={copy.placeholder}
-              value={key}
-              disabled={busy}
-              onChange={(event) => {
-                setKey(event.target.value);
-                if (failure === FLUX_KEY_NOT_A_KEY || failure === FLUX_KEY_REJECTED) setFailure("");
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  if (!needsInternet()) void save();
-                }
-              }}
-              className={`mt-1.5 ${FIRST_RUN_INPUT} ${FIRST_RUN_FOCUS}`}
-            />
+            <FirstRunFluxKeyInput value={key} busy={busy} onChange={typed} onSubmit={submit} className="mt-1.5" />
           </label>
           <p className="text-[13px] text-ink-secondary">{copy.keyCaveat}</p>
           {/* One primary action, on the right; the secondary and the ghost
               before it, in the same order on every surface. */}
           <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
             <button type="button" disabled={busy} onClick={notNowPressed} className={`${FIRST_RUN_QUIET} ${FIRST_RUN_FOCUS}`}>
-              {onLocal ? copy.dismissLocal : copy.dismiss}
+              {dismissLabel}
             </button>
             <button
               type="button"
@@ -434,9 +652,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
             <button
               type="button"
               disabled={busy || !key.trim()}
-              onClick={() => {
-                if (!needsInternet()) void save();
-              }}
+              onClick={submit}
               className={`${FIRST_RUN_PRIMARY} ${FIRST_RUN_FOCUS}`}
             >
               {busy ? copy.working : copy.submit}
@@ -449,23 +665,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
       {acted && proved && !failure && <FirstRunNote>{copy.saved}</FirstRunNote>}
       <FirstRunFailure message={failure} />
 
-      {/* §1.5 and §1.9, nothing to think with and "Not now": the Chief says
-          why it cannot just carry on, and the jobs it would do are shown
-          waiting, not pressable. */}
-      {declinedBare && !done && (
-        <div className="mt-3">
-          <FirstRunLine>{copy.notNowBare}</FirstRunLine>
-          <ul className="mt-2 grid gap-1.5" aria-disabled="true">
-            {FIRST_RUN_COPY.chat.jobs.rows.map((row) => (
-              <li key={row.id} className="rounded-xl border border-hairline/40 bg-inset px-3 py-2 opacity-60">
-                <span className="block text-[14px] font-medium text-ink">{row.title}</span>
-                <span className="block text-[12.5px] text-ink-secondary">{row.sub}</span>
-              </li>
-            ))}
-          </ul>
-          <FirstRunLine quiet>{copy.jobsWaiting}</FirstRunLine>
-        </div>
-      )}
+      {declined}
     </FirstRunBubble>
   );
 }

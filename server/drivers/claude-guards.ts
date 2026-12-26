@@ -6,6 +6,7 @@
 // the CLI's own refusal of the isolation flags in Murage's words.
 import { realpathSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
+import { CLAUDE_NO_ANSWER_SENTENCE } from "../../shared/engine-close-copy.ts";
 import { execCli, resolveCli } from "../procs.ts";
 import { engineLaunchFile } from "./isolation-cache.ts";
 
@@ -40,16 +41,24 @@ export class ClaudeUpdateRequired extends Error {
   }
 }
 
+/** The version check ran out of time: it says nothing about the version, so no update is offered and nothing is remembered. */
+export class ClaudeNoAnswer extends Error {
+  readonly code = "no_answer";
+  constructor() { super(CLAUDE_NO_ANSWER_SENTENCE); this.name = "ClaudeNoAnswer"; }
+}
+
 export class ClaudeProbeMissing extends Error {
   readonly code = "ENOENT";
 }
 
-/** Failed probes block launches and are retried after this backoff. */
+/** Failed probes block launches and are retried after this backoff. A probe that only ran out of time is not kept: the next message asks again. */
 export const VERSION_FAILURE_BACKOFF_MS = 10 * 60_000;
-/** A good answer stands while the executable is unchanged; this only bounds how long a wrapper
- * script whose target changed underneath it can be trusted. */
+/** A good answer stands while the executable is unchanged; past this age it is read again beside the messages, because a wrapper
+ * script's target can change underneath it. */
 const VERSION_SUCCESS_TTL_MS = 6 * 60 * 60_000;
-interface VersionEntry { identity: string; at: number; version: Promise<string | null>; failed?: boolean; missing?: Error }
+interface VersionEntry { identity: string; at: number; version: Promise<string | null>; failed?: boolean; timedOut?: boolean; missing?: Error;
+  /** The answer was good; the check that refreshes it runs beside the messages, never in front of them. */
+  good?: boolean; refreshing?: boolean }
 const versionCache = new Map<string, VersionEntry>();
 export function resetClaudeVersionGate(): void { versionCache.clear(); }
 
@@ -94,37 +103,33 @@ export async function knownClaudeCliVersion(cli: string): Promise<string | null>
   return answer?.match(/\d+\.\d+\.\d+/)?.[0] ?? null;
 }
 
-/** Require a readable, qualified version before launch. Cache successes by executable
- * identity and back off failed probes; cancellation still ends the wait immediately. */
+/** Require a readable, qualified version before launch. Successes are kept by executable identity: once this app run read a good version
+ * from a file, no message waits for that unchanged file again (an aged answer is refreshed beside it, and only a version read as too old takes
+ * it back). Failed probes are backed off, a probe that ran out of time is forgotten; cancellation still ends the wait immediately. */
 export async function requireClaudeCliVersion(cli: string, env: NodeJS.ProcessEnv, signal?: AbortSignal, run: typeof execCli = execCli, probeEnv?: () => Promise<NodeJS.ProcessEnv>): Promise<void> {
   if (signal?.aborted) return;
   engineLaunchFile(cli, { PATH: env.PATH }); // Preserve ENOENT when the binary is absent.
   const now = Date.now();
   const identity = claudeExecutableIdentity(cli, env);
   let entry = versionCache.get(cli);
-  if (!entry || entry.identity !== identity || now - entry.at > (entry.failed ? VERSION_FAILURE_BACKOFF_MS : VERSION_SUCCESS_TTL_MS)) {
-    const fresh: VersionEntry = { identity, at: now, version: Promise.resolve(null) };
-    // the probe runs on `probeEnv` when given (the handed map a turn gets); a hand that cannot be made is a failed probe
-    fresh.version = (probeEnv ? probeEnv().catch(() => null) : Promise.resolve(env)).then((spawnEnv) => new Promise<string | null>((resolveVersion) => {
-      const failed = () => { fresh.failed = true; fresh.at = Date.now(); resolveVersion(null); };
-      if (!spawnEnv) return failed();
-      // The file probed is the file the turn launches: resolved from the Murage env's PATH (engineLaunchFile), never the handed
-      // map's shell PATH, which can name another build first. The handed map is only the env the probe runs with. No file
-      // on that PATH is a failed probe, as an unspawnable cli always was.
-      let probeFile: string;
-      try { probeFile = engineLaunchFile(cli, { PATH: env.PATH }); } catch { return failed(); }
-      run(probeFile, ["--version"], { timeout: 8000, env: spawnEnv }, (err, stdout) => {
-        if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") fresh.missing = err!;
-        const answer = err ? null : String(stdout ?? "").trim();
-        // the backoff runs from the failure, not from when the probe started
-        if (answer === null) return failed();
-        resolveVersion(answer);
+  const held = entry?.identity === identity ? entry : undefined;
+  if (held?.good) {
+    if (now - held.at > VERSION_SUCCESS_TTL_MS && !held.refreshing) {
+      held.refreshing = true;
+      const fresh = probeVersion(cli, env, identity, run, probeEnv);
+      void fresh.version.then((answer) => {
+        held.refreshing = false;
+        if (answer !== null && versionCache.get(cli) === held) versionCache.set(cli, fresh);
       });
-    }));
-    entry = fresh;
-    versionCache.set(cli, entry);
+    }
+    return;
   }
-  const pending = entry;
+  if (!held || now - held.at > (held.failed ? VERSION_FAILURE_BACKOFF_MS : VERSION_SUCCESS_TTL_MS)) {
+    const fresh = probeVersion(cli, env, identity, run, probeEnv);
+    versionCache.set(cli, entry = fresh);
+    void fresh.version.then(() => { if (fresh.timedOut && versionCache.get(cli) === fresh) versionCache.delete(cli); });
+  }
+  const pending = entry!;
   const version = signal
     ? await new Promise<string | null | "aborted">((resolveWait) => {
         const onAbort = () => resolveWait("aborted");
@@ -135,9 +140,36 @@ export async function requireClaudeCliVersion(cli: string, env: NodeJS.ProcessEn
   if (version === "aborted") return;
   // Keep a missing binary distinct from an unqualified installed version.
   if (pending.missing) throw new ClaudeProbeMissing(pending.missing.message);
+  if (pending.timedOut) throw new ClaudeNoAnswer();
   if (version === null || claudeVersionVerdict(version) !== "ok") {
     throw new ClaudeUpdateRequired(version ?? "unknown");
   }
+}
+
+function probeVersion(cli: string, env: NodeJS.ProcessEnv, identity: string, run: typeof execCli, probeEnv?: () => Promise<NodeJS.ProcessEnv>): VersionEntry {
+  const fresh: VersionEntry = { identity, at: Date.now(), version: Promise.resolve(null) };
+  // the probe runs on `probeEnv` when given (the handed map a turn gets); a hand that cannot be made is a failed probe
+  fresh.version = (probeEnv ? probeEnv().catch(() => null) : Promise.resolve(env)).then((spawnEnv) => new Promise<string | null>((resolveVersion) => {
+    // the backoff runs from the failure, not from when the probe started
+    const failed = () => { fresh.failed = true; fresh.at = Date.now(); resolveVersion(null); };
+    if (!spawnEnv) return failed();
+    // The file probed is the file the turn launches: resolved from the Murage env's PATH (engineLaunchFile), never the handed
+    // map's shell PATH, which can name another build first. The handed map is only the env the probe runs with. No file
+    // on that PATH is a failed probe, as an unspawnable cli always was.
+    let probeFile: string;
+    try { probeFile = engineLaunchFile(cli, { PATH: env.PATH }); } catch { return failed(); }
+    run(probeFile, ["--version"], { timeout: 8000, env: spawnEnv }, (err, stdout) => {
+      const failure = err as (NodeJS.ErrnoException & { killed?: boolean }) | null;
+      if (failure?.code === "ENOENT") fresh.missing = failure;
+      // killed at the time limit (as cliVersionReader reads it)
+      fresh.timedOut = failure?.killed === true && typeof failure.code !== "string";
+      if (failure) return failed();
+      const answer = String(stdout ?? "").trim();
+      fresh.good = claudeVersionVerdict(answer) === "ok";
+      resolveVersion(answer);
+    });
+  }));
+  return fresh;
 }
 
 export const CLAUDE_MANAGED_MCP_CONFLICT = "CLAUDE_MANAGED_MCP_CONFLICT";

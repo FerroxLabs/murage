@@ -285,9 +285,14 @@ describe("Keep all (0.6)", () => {
     const parents = Array.from({ length: 60 }, (_, n) => w.candidate(`The launch review is on a Friday, note ${n}`));
     const child = w.candidate("A child of the first");
     for (const id of parents) w.db.prepare("INSERT INTO memory_derivations VALUES(?,1,?,1)").run(id, child);
+    // each was shown to a session (a live receipt cites it): a pass that ends no receipt leaves no line (q1024-turnpolish)
+    for (const id of parents) w.db.prepare("INSERT INTO memory_disclosures(bundle_id,thread_id,driver_instance,native_session,record_versions,source_versions,output_message_ids,policy_revision,deletion_epoch,token_count,state,created_at) VALUES(?,'thread','engine','S',?,'[]','[]',0,0,0,'delivered',1)")
+      .run(`shown-${id}`, JSON.stringify([{ id, version: 1 }]));
     const second = await w.act({ action: "review-keep-all", actionId: uid(), items: parents.map(id => ({ id, version: 1 })) });
     expect(second.kept).toBe(60);
-    expect(revoked()).toBe(3);
+    expect(warn.mock.calls.filter(call => String(call[0]).startsWith("memory receipts revoked scope=records cause=review-keep count=")).length).toBe(3);
+    // and every receipt that cited one of them is over
+    expect(w.db.prepare("SELECT count(*) AS n FROM memory_disclosures WHERE bundle_id LIKE 'shown-%' AND state!='revoked'").get()!.n).toBe(0);
   });
 
   it("keeps 100 in well under a second of server time", async () => {

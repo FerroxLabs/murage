@@ -230,6 +230,12 @@ export function readAppMetadata(resources) {
   } finally { closeSync(fd); }
 }
 
+/** The commit a packaged app was built from. Nightly stamps murageSourceSha; release.yml's signed packages carry only the
+ * UI build's own record (scripts/build-commit-plugin.mjs). An app with neither throws. */
+export function packagedSourceSha(resources) {
+  return readAppMetadata(resources).murageSourceSha ?? JSON.parse(readFileSync(posix.join(resources, "ui/build-commit.json"), "utf8")).commit;
+}
+
 export function packagedPreflightRefusal({ expectedData, observedData, pid, expectedPid, authStatus, secretAccepted, log = "", traceLog = log, requireTrace = false, platform = process.platform }) {
   const fail = why => `smooth.mjs refuses packaged leg: ${why}`;
   if (pid !== expectedPid || !Number.isInteger(pid)) return fail("health belongs to another process (PID mismatch)");

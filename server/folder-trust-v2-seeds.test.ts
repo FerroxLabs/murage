@@ -205,6 +205,7 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
     store = new FolderTrustStore(storeFile);
   });
   afterEach(async () => {
+    vi.restoreAllMocks();
     recorder?.stop();
     await instance?.dispose();
     instance = undefined;
@@ -233,6 +234,9 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
   const gate = (over: Partial<FolderTrustTurnInput> = {}): FolderTrustTurnInput => withTrustSnapshot({ key: cwd, folder: cwd, sources: [], ...store.turnRecords(), ...over });
   const chips = () => recorder.events.filter((e) => e.type === "item.started").map((e) => (e as { title?: string }).title ?? "").filter((title) => folderTrustNotice(title));
   const passed = () => chips().filter((title) => folderTrustNotice(title)?.kind === "passed").map((title) => folderTrustNotice(title)!.key);
+  /** How many first prompts were held from here on: the driver bounds every hold with one timer, `release` after
+   *  FOLDER_TRUST_HOLD_MS (acp/core.ts). */
+  const armedHolds = () => { const timers = vi.spyOn(globalThis, "setTimeout"); return () => timers.mock.calls.filter(([release, ms]) => ms === 2000 && release.name === "release").length; };
   const done = (turnId: string) => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
   const opened = (turnId: string) => recorder.until((e) => e.type === "request.opened" && e.turnId === turnId) as Promise<Extract<RuntimeEvent, { type: "request.opened" }> & { requestId: string }>;
   const send = async (threadId: string, input: Partial<SendTurnInput> = {}) => {
@@ -600,8 +604,9 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       });
       it("the bound lets the prompt go and the late request is still answered", async () => {
         await create({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_DELAY_MS: "2600" });
-        const started = Date.now();
+        const started = Date.now(), holds = armedHolds();
         await done(await send("t3b-s", picked()));
+        expect(holds()).toBe(1);
         expect(Date.now() - started).toBeGreaterThanOrEqual(2000);
         expect(order()).toEqual(["prompt", "reply"]);
         expect(replies()).toEqual([PROCESS_REPLY]);
@@ -627,9 +632,9 @@ posixOnly("a routed turn on the real Fuigo driver", () => {
       const storedNo = () => chips().filter((title) => folderTrustNotice(title)?.kind === "storedNo");
       it("names it once per conversation, with no request, no card and no hold", async () => {
         await create({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_DISABLED: "1" });
-        const started = Date.now();
+        const holds = armedHolds();
         await done(await send("t3b-v", { folderTrust: gate({ sources: ["AGENTS.md"], noCardPickKeys: [cwd], storedNoPick: true }) }));
-        expect(Date.now() - started).toBeLessThan(2000);
+        expect(holds()).toBe(0);
         await done(await send("t3b-v", { folderTrust: gate({ sources: ["AGENTS.md"], noCardPickKeys: [cwd], storedNoPick: true }) }));
         expect(storedNo()).toHaveLength(1);
         expect(open()).toHaveLength(0);

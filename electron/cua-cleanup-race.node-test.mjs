@@ -25,10 +25,10 @@ const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn
 
 /** The real runtime, its driver ready, the harness that asked for it named. Every exe hash after the first check holds
  * until release(): a fresh pre-spawn check that cannot finish (a cold, antivirus-scanned read). */
-async function readyRuntime() {
+async function readyRuntime({ left, native, tasklist, ready = true } = {}) {
   const spawned = [], killed = [], posted = [], holds = [];
   let verifies = 0;
-  const files = new Map();
+  const files = new Map(Object.entries(left ?? {}));
   const runtime = createWindowsCuaRuntime({
     resourcesPath: "C:\\R", runtimeDir: "C:\\U\\cua",
     preferenceStore: { read: () => true, write() {} },
@@ -42,8 +42,8 @@ async function readyRuntime() {
     // a driver exits 50 ms after taskkill (process teardown is not instant)
     taskkill: (pid) => { killed.push(pid); const child = spawned.find((c) => c.pid === pid); if (child) setTimeout(child.exit, 50); },
     runProbe: async () => ({ code: 0, stdout: MEDIUM }),
-    runTasklist: async () => ({ code: 0, stdout: "INFO: No tasks are running which match the specified criteria.\r\n" }),
-    native: { processStart: (pid) => String(132000000000000000n + BigInt(pid)), terminateIfStart: () => "unknown" },
+    runTasklist: async () => ({ code: 0, stdout: tasklist ?? "INFO: No tasks are running which match the specified criteria.\r\n" }),
+    native: { processStart: (pid) => String(132000000000000000n + BigInt(pid)), terminateIfStart: () => "unknown", ...native },
     verifyExeIdentity: () => {
       verifies += 1;
       if (verifies <= 2) return Promise.resolve({ ok: true, identity: IDENTITY });
@@ -61,7 +61,7 @@ async function readyRuntime() {
   await runtime.initialize();
   const harness = { postMessage() {} };
   runtime.onHarnessMessage(messages.hostDesktopReadyMessage(), harness);
-  assert.equal(runtime.getStatus().status, "ready", "setup: G is ready before cleanup");
+  if (ready) assert.equal(runtime.getStatus().status, "ready", "setup: G is ready before cleanup");
   return { runtime, harness, spawned, killed, posted, verifies: () => verifies, release: () => holds.splice(0).forEach((go) => go()) };
 }
 
@@ -118,6 +118,22 @@ test("W1 update cleanup on win32: the harness exit it causes starts no new drive
     assert.deepEqual(r.posted.filter((msg) => msg.withdrawn !== undefined), [messages.withdrawnMessage("000000000001", "quit")],
       "G is withdrawn once, by the cleanup's computer-use stage (cause quit for an internal cleanup), never by a harness-exit restart");
     assert.equal(m.deps.cuaCleanedUp, true);
+  } finally { r.release(); }
+});
+
+// GitHub #50: the report's own sentence. A pid a Windows service took over after a force quit is no driver of ours, so the close a
+// backup needs finishes instead of refusing with BACKUP_UPGRADE_CLEANUP_FAILED.
+test("a killed app's leftover driver files do not stop the close before a backup on win32", { timeout: 20_000 }, async () => {
+  const ownerRecord = path.join("C:\\U\\cua", "driver.owner.json");
+  const r = await readyRuntime({ ready: false, left: { [ownerRecord]: JSON.stringify({ pid: 777, start: "131111111111111111", generation: "00000000000f" }) },
+    native: { processStart: (pid) => (pid === 777 ? null : String(132000000000000000n + BigInt(pid))), processPresence: () => "unknown",
+      processes: () => [{ pid: 4242, exe: "C:\\R\\Murage.exe" }, { pid: 777, exe: null, comm: "svchost.exe" }] },
+    tasklist: '"svchost.exe","777","Services","0","10,000 K"\r\n' });
+  const m = mainCleanup(r);
+  try {
+    assert.equal(await m.run().then(() => "done", (error) => `${m.deps.desktopCleanupStage}: ${error.message}`), "done");
+    assert.equal(m.deps.cuaCleanedUp, true);
+    assert.equal(r.killed.includes(777), false);
   } finally { r.release(); }
 });
 

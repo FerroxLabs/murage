@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { ATTENTION_CHANNELS, validateAttentionArgs } from "./attention-ipc.mjs";
 
+const DRAFT = "0f8fad5b-d9cb-469f-a165-70867728950e";
 test("preload exposes only gated methods and a payload-less change subscription", async () => {
   const source = readFileSync(new URL("./attention-window-preload.cjs", import.meta.url), "utf8");
   const channels = [...source.matchAll(/ipcRenderer\.invoke\("([^"]+)"/g)].map(match => match[1]);
@@ -21,9 +22,9 @@ test("preload exposes only gated methods and a payload-less change subscription"
   } });
   assert.deepEqual(Object.keys(bridge).sort(), ["items", "act", "open", "sendToChief", "pauseAutomations", "sendToPinned", "hideForAnHour", "setExpanded", "fitHeight", "resizeFloat", "sendToFloatBot", "onChange", "onPanelState"].sort());
   await bridge.items(); await bridge.act("a".repeat(32), "allow"); await bridge.act("a".repeat(32), "reply", "hi");
-  await bridge.open("a".repeat(32)); await bridge.sendToChief("hi"); await bridge.pauseAutomations(); await bridge.sendToPinned("hi");
+  await bridge.open("a".repeat(32)); await bridge.sendToChief("hi", DRAFT); await bridge.pauseAutomations(); await bridge.sendToPinned("hi", DRAFT);
   await bridge.hideForAnHour(); await bridge.setExpanded(true); await bridge.fitHeight(240);
-  await bridge.resizeFloat(222); await bridge.sendToFloatBot("a".repeat(32), "hello");
+  await bridge.resizeFloat(222); await bridge.sendToFloatBot("a".repeat(32), "hello", DRAFT);
   for (const [channel, ...args] of calls) assert.equal(validateAttentionArgs(channel, args).ok, true);
   let received; const unsubscribe = bridge.onChange((...args) => { received = args; });
   listener({ sender: "private" }, "private"); assert.deepEqual(received, []);

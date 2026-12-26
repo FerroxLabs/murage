@@ -5,6 +5,7 @@
 // engine in the same server. Real BrowserExtensionEngine and real startHeadlessEngine; only the engine binary is a small stdio MCP stand-in.
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { wpongFlood, wpongRawPeer } from "./testing/wpong.ts";
+import { privateTestDirectorySync } from "./testing/private-test-dir.ts";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -94,7 +95,7 @@ describe("Murage for Chrome engine replies reach the server (q1025-extopen F1)",
 // service.dispatch), with the service's own engine factory: every other service test replaces createEngine, which is how this escaped.
 describe("Murage for Chrome service: owner Allow, then open on the blank shared tab (q1025-extopen F1, M2-D)", () => {
   it("W-EXTOPEN-3: the open the owner allowed returns the engine's result", async () => {
-    const directory = mkdtempSync(join(root, "service-")); const asked: string[] = [];
+    const { directory } = privateTestDirectorySync(join(root, "service-")); const asked: string[] = [];
     const tab = { tabId: 1, navigationEpoch: 1, origin: "null", url: "about:blank" };
     const runtimes = new Map<string, { generation: number; state: string; tabs: typeof tab[] }>();
     const broker = {
@@ -126,7 +127,7 @@ describe("Murage for Chrome service: owner Allow, then open on the blank shared 
 describe("Murage for Chrome service: the call after the allowed open (q1025-extopen F1, M2-D site_denied)", () => {
   it("W-EXTOPEN-4: after the owner's Allow the shared tab is on the page and the next snapshot is not refused site_denied", async () => {
     (globalThis as { extopenNavigate?: boolean }).extopenNavigate = true;
-    const directory = mkdtempSync(join(root, "service-")); const asked: string[] = [];
+    const { directory } = privateTestDirectorySync(join(root, "service-")); const asked: string[] = [];
     const runtimes = new Map<string, { generation: number; state: string; tabs: { tabId: number; navigationEpoch: number; origin: string; url: string }[] }>();
     // The extension's own bootstrap list, read from its source so this fixture cannot drift from it.
     const bootstrap = new Set(JSON.parse(`[${/const BOOTSTRAP_METHODS = new Set\(\[([^\]]*)\]\)/.exec(readFileSync(new URL("../extensions/murage-browser/runtime.mjs", import.meta.url), "utf8"))![1].replaceAll("'", '"')}]`) as string[]);

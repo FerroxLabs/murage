@@ -19,7 +19,8 @@ import { RuntimeAudienceCollector } from "./harness/audience-collector.ts";
 import { isSharedWorkRow } from "./shared-work.ts";
 import { initializeOwnerLimitStorage } from "./owner-limit-continuation.ts";
 import { isFluxHost } from "./flux-usage-tags.ts";
-import { isFluxModel } from "./flux-surface.ts";
+import { fluxIdIsRoutable, fluxModelId, isFluxModel } from "./flux-surface.ts";
+import { fluxAccessScope } from "./flux-model-access.ts";
 import { assertRecallDispatch } from "./memory/recall-readiness.ts";
 import { ShellSessionRegistry } from "./shell-session-state.ts";
 import { latestIncarnation } from "./memory/session-incarnation.ts";
@@ -45,12 +46,14 @@ function admittedTurn(threadId = "thread", botId = "lead") {
     built: { threadId, recall: "off", system: "Fixture persona", integrations: {}, recallPrepared: { system: "Fixture persona", integrations: [], historyPrepared: false, resumed: false },
       prompt: buildPrompt(turn, [promptPart("Fixture usage turn", [noneRef("static")])]) } };
 }
+// The real Flux scope lookup the dispatch calls. No saved Flux connection here, so no plan-hold scope is noted.
+const fluxDispatchScope = () => seam("fluxDispatchScope", { providerConnections: { resolve: () => undefined }, fluxAccessScope, fluxModelId, fluxIdIsRoutable });
 // MAIN INT-CONFLICT-DEFAULT: int-train5 retains real consuming fences;
 // salv-spend owns the native accounting route, with no backup application.
 function nativeSpendDispatch(internalTurnOwners: Map<string, { generation: string }> = new Map()) {
   const claimOwnerLimitDispatch = seam("claimOwnerLimitDispatch", { limitActiveDispatches: new Map() });
   return seam("dispatchSpendTurn", {
-    internalTurnOwners, isFluxHost, isFluxModel, claimOwnerLimitDispatch,
+    internalTurnOwners, isFluxHost, isFluxModel, claimOwnerLimitDispatch, fluxDispatchScope: fluxDispatchScope(),
     fluxKey: () => { throw Error("native accounting turn requested a Flux key"); },
     spendGate: { dispatchStart: () => { throw Error("native accounting turn entered the Flux gate"); } },
   });
@@ -69,7 +72,7 @@ function usageFixture() {
   const completionSource = collector.source(collector.admitNewTurn({ attachment, instanceId: "fixture", threadId: "thread" }));
   const ledgerLease = { admissionNotLaunched: vi.fn() };
   // Local role: index.ts declares the home execution gate undefined.
-  const deps = { ledgerCompletionSources: new WeakMap([[ledgerLease, completionSource]]), homeExecutionGate: undefined, fluxMemoryCapture: { begin() {}, observe() {} }, fluxFirstTokenProbe: { begin() {}, observe() {} }, internalTurnOwners, turnRequestByGeneration: bindings, delegationWatch: new Map(), syncAskRequests: new Map(),
+  const deps = { ledgerCompletionSources: new WeakMap([[ledgerLease, completionSource]]), homeExecutionGate: undefined, fluxMemoryCapture: { begin() {}, observe() {}, readSpace: (_turn: unknown): string | undefined => undefined }, fluxFirstTokenProbe: { begin() {}, observe() {} }, internalTurnOwners, turnRequestByGeneration: bindings, groupTurnOperations: new Map(), delegationWatch: new Map(), syncAskRequests: new Map(),
     // Native accounting fixture has no backup limit turn; the real dispatch/fence still runs.
     limitTurns: Object.assign(new Map(), { bindProvider: vi.fn() }), dispatchProjectUsageTurn, dispatchSpendTurn, engineLimitLine, engineLimitText, murageLine,
     // Accounting runs behind the same retained input and consuming binding as a real dispatch.
@@ -183,7 +186,7 @@ it("F5s a spend refusal at the gate leaves no shell launch behind and never reac
   const refused = new Error("SPEND_REFUSED");
   // the real dispatchSpendTurn: a Flux-priced turn goes through the spend gate, which refuses it
   const dispatchSpendTurn = seam("dispatchSpendTurn", { internalTurnOwners: f.deps.internalTurnOwners, isFluxHost, isFluxModel: () => true,
-    claimOwnerLimitDispatch: () => {}, fluxKey: () => "fixture-key", spendGate: { dispatchStart: () => { throw refused; } } });
+    claimOwnerLimitDispatch: () => {}, fluxDispatchScope: fluxDispatchScope(), fluxKey: () => "fixture-key", spendGate: { dispatchStart: () => { throw refused; } } });
   const deps = { ...f.deps, dispatchSpendTurn, sharedOwnerUsageTurn: seam("sharedOwnerUsageTurn", { dispatchSpendTurn, store: { taskByThread: () => undefined } }) };
   const sendTurn = vi.fn(async () => ({ turnId: "T" }));
   await expect(seam("sendProjectUsageTurn", deps)({ instanceId: "inst", driverKind: "fake", adapter: { sendTurn } }, f.built, f.fence)).rejects.toBe(refused);

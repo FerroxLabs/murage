@@ -67,6 +67,8 @@ export const OWN_MARKS_TOOLS: readonly string[] = [
   "memory_search", "memory_get", "thread_search", "thread_list", "thread_read",
   "check_delegation", "wait_delegation", "skills_list", "tool_result_read", "project_read_messages", "venue_read_messages",
   "email_list", "email_read", "dweb_repo_status", "dweb_opencode_models", "search_library", ...PHONE_TOOL_NAMES,
+  // BROWSERUPLOAD-1027: the browser's upload answers with the page's own words, as every browser call; the route marks it
+  "agent_browser_upload",
 ];
 const READ_CLEAN = new Set(OWN_READ_CLEAN_TOOLS);
 /** 1.0.19 4.2 r3: the recall tools and the saved-result read never mark at the gate; each marks at its release, by what it

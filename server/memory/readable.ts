@@ -24,7 +24,7 @@ import { database } from "../database.ts";
 import { humanMayReadRecord } from "../human-principals.ts";
 import { CURRENT_CHECKPOINT_SQL, unsettledIntention } from "./checkpoints.ts";
 import { isPipKind } from "./pip-kinds.ts";
-import { assertMemoryAccess, identityRecordReadable, type MemoryAccess } from "./policy.ts";
+import { assertMemoryAccess, identityRecordReadable, memoryAccessOwnThreadOnly, type MemoryAccess } from "./policy.ts";
 import { checkpointLinesOnWithheldMessage, derivationAncestryCurrent, recordRestsOnWithheldMessage, type LineageAllowance } from "./replay-lineage.ts";
 import { DENIED_RECORD_SCOPE, DENIED_SOURCE } from "./deny.ts";
 import { checkpointMarksExplained, memoryLookup } from "./deny-read.ts";
@@ -129,6 +129,20 @@ export function readableMemoryRecord(id: string, version: number, access: Memory
   if (typeof read === "string" && options.allowance.hit) throw new Error("MEMORY_REPLAY_LIMIT");
   return read;
 }
+/** GUESTRECALL's rule for one record, asked before it is read: it names at least one line, and every line it names is of this thread. Paid for as
+ * readRecord pays: a page of handles and their sources at a time, before each read, ended by the first line of another thread. */
+export function recordRestsOnThreadAlone(allowance: LineageAllowance, id: string, version: number, threadId: string): boolean {
+  const page = database().prepare(`SELECT e.source_id AS id,e.source_revision AS revision,e.start_byte AS start,EXISTS(SELECT 1 FROM memory_sources s WHERE s.id=e.source_id AND s.thread_id=?) AS own
+    FROM memory_evidence e WHERE e.record_id=? AND e.record_version=? AND (e.source_id,e.source_revision,e.start_byte)>(?,?,?) ORDER BY e.source_id,e.source_revision,e.start_byte LIMIT ?`);
+  for (let after: [string, number, number] = ["", -1, -1], named = false; ; named = true) {
+    allowance.reserveRows("", 2 * EVIDENCE_PAGE);
+    const rows = page.all(threadId, id, version, ...after, EVIDENCE_PAGE);
+    allowance.spendRows("", Math.max(1, 2 * rows.length));
+    if (rows.some(row => Number(row.own) !== 1)) return false;
+    if (rows.length < EVIDENCE_PAGE) return named || rows.length > 0;
+    const last = rows[rows.length - 1]!; after = [String(last.id), Number(last.revision), Number(last.start)];
+  }
+}
 function readRecord(id: string, version: number, access: MemoryAccess, options: MemoryReadOptions): ReadableMemory | MemoryRefusal {
   const mode = options.mode ?? "current";
   assertMemoryAccess(access);
@@ -179,6 +193,14 @@ function readRecord(id: string, version: number, access: MemoryAccess, options: 
     after = [String(last.sourceId), Number(last.revision), Number(last.startByte)];
   }
   if (!evidence.length && row.assertion !== "owner-statement") return "MEMORY_EVIDENCE_UNAVAILABLE";
+  // GUESTRECALL: a turn whose sender is not proven to be the owner reads only what rests wholly on its own thread. One check for the frame,
+  // memory_search and memory_get; a record that names no line at all (written in Settings, or derived) is refused too.
+  if (memoryAccessOwnThreadOnly(access)) {
+    allowance.reserveRows("", Math.max(1, evidence.length));
+    const own = db.prepare("SELECT 1 FROM memory_sources WHERE id=? AND thread_id=?");
+    allowance.spendRows("", Math.max(1, evidence.length));
+    if (!evidence.length || evidence.some(handle => !own.get(handle.sourceId, access.threadId))) { if (lines) lines.settledEmpty = true; return "MEMORY_EVIDENCE_UNAVAILABLE"; }
+  }
   const occurredAt: unknown[] = [];
   const shownAt = new Map<MemoryEvidenceHandle, unknown>();
   // The span is checked against the stored text's UTF-8 length in SQL: no payload is parsed in JS per hit.

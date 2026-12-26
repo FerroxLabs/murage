@@ -9,7 +9,7 @@ import type { EngineHealthRow } from "@/components/shell/shell-contract";
 import type { HealthFold } from "../../../shared/health-levels";
 import type { HealthIssue } from "../../../shared/sentinel-view";
 import { FLUX_NOT_READY_COPY } from "../../../shared/provider-error";
-import { checkArea, fluxFindings, fluxPanelLine, healthFindings, otherEngines, summaryLine, usedEngines, type FindingEntry } from "./health-findings";
+import { checkArea, fluxFindings, fluxPanelLine, healthFindings, leadAndRest, moreLine, otherEngines, usedEngines, type FindingEntry } from "./health-findings";
 import { answersRunning, askYourBot, backUpNow, recheckFlux, switchEngineOn } from "@/lib/health-actions";
 
 const row = (id: string, state: EngineHealthRow["state"], usedBy = 0, extra: Partial<EngineHealthRow> = {}): EngineHealthRow => ({ id, label: id[0]!.toUpperCase() + id.slice(1), state, line: "", usedBy, ...extra });
@@ -106,23 +106,41 @@ describe("Flux Router findings", () => {
   it("the panel line says Checking until valid figures come in, never a stale number", () => {
     expect(fluxPanelLine("ok", null)).toBe(en["ux.l2a.health.flux.checking"]);
     expect(fluxPanelLine("ok", { spendPct: 42, expires: null })).toContain("42%");
+    // 1.0.27: an account with no monthly limit read "0% of the allowance used" with $311.90 spent: a rounded 0 says nothing true
+    expect(fluxPanelLine("ok", { spendPct: 0, expires: null })).toBe("Key working.");
+    expect(fluxPanelLine("ok", { spendPct: 1, expires: null })).toContain("1%");
     expect(fluxPanelLine("none", { spendPct: 42, expires: null })).toBe(en["ux.l2a.health.flux.none"]);
   });
 });
 
 describe("the top line", () => {
-  it("counts the findings and names where to start", () => {
-    const entries = healthFindings({ ...base, flux: "key-problem", engines: [row("codex", "off", 2)], primaryId: "fuigo" });
-    expect(summaryLine(entries, () => "")).toBe("2 things to fix. Start with Flux Router.");
-    expect(summaryLine(entries.slice(1), () => "")).toBe("1 thing to fix: Codex.");
-    expect(summaryLine(healthFindings({ ...base, folds: [fold("health.backup.overdue", "act")] }), () => "")).toBe("1 thing to fix: Backups.");
-    expect(summaryLine([], () => "")).toBeNull();
+  it("one finding is the answer, and the count beside it is the length of the list under it", () => {
+    const entries = healthFindings({ ...base, flux: "key-problem", engines: [row("codex", "off", 2)], primaryId: "fuigo", folds: [fold("health.backup.overdue", "watch")] });
+    const { lead, rest } = leadAndRest(entries);
+    expect(keys([lead!])).toEqual(["flux-key"]);
+    expect(keys(rest)).toEqual(["engine-off:codex", "health.backup.overdue"]);
+    expect(moreLine(rest.length)).toBe("2 more things to fix below.");
+    expect(moreLine(1)).toBe("1 more thing to fix below.");
+    expect(moreLine(0)).toBeNull();
+    expect(leadAndRest([])).toEqual({ lead: null, rest: [] });
+  });
+  it("what must be done leads before what is worth a look, also from further down the order", () => {
+    const entries = healthFindings({ ...base, fluxInfo: { spendPct: 90, expires: null }, engines: [row("claude", "signed-out", 3)], primaryId: "fuigo" });
+    expect(keys(entries)).toEqual(["flux-80", "engine-signed-out:claude"]);
+    const { lead, rest } = leadAndRest(entries);
+    expect(keys([lead!])).toEqual(["engine-signed-out:claude"]);
+    expect(keys(rest)).toEqual(["flux-80"]);
+  });
+  it("backups the desktop says need a look count, unless an open backup check already says it", () => {
+    expect(healthFindings({ ...base, backup: "Why." })).toMatchObject([{ kind: "finding", finding: { key: "backup-look", level: "watch", area: 4, title: "Backups need a look", matters: "Why.", fix: { kind: "go", section: "backups" } } }]);
+    expect(keys(healthFindings({ ...base, backup: "Why.", folds: [fold("health.backup.overdue", "watch")] }))).toEqual(["health.backup.overdue"]);
+    expect(healthFindings({ ...base, backup: null })).toEqual([]);
   });
 });
 
 describe("every new string", () => {
   it("is in the English pack, in plain words: no em dash, never safe or free", () => {
-    const fresh = Object.entries(en).filter(([key]) => key.startsWith("ux.l2b.health.doc.") || key.startsWith("ux.l2b.health.ask.") || key.startsWith("ux.l2b.health.do.") || /^ux\.l2a\.health\.(summary|flux|word|area|bots|otherEngines|enginesUsed|checked|findings|fluxName|fluxCard|setUp|signIn|switchOn|checkAgain|backUpNow|askBot)/.test(key));
+    const fresh = Object.entries(en).filter(([key]) => key.startsWith("ux.l2b.health.doc.") || key.startsWith("ux.l2b.health.ask.") || key.startsWith("ux.l2b.health.do.") || /^ux\.l2a\.health\.(also|more|nothingElse|partial|notHere|lastRead|others|backup|switchingOn|backingUp|flux|word|area|bots|checked|findings|fluxName|fluxCard|setUp|signIn|switchOn|checkAgain|backUpNow|askBot)/.test(key));
     expect(fresh.length).toBeGreaterThan(60);
     for (const [, text] of fresh) {
       expect(text).not.toMatch(/—/);

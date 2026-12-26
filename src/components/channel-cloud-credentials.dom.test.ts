@@ -25,6 +25,7 @@ vi.mock("@/state/store", async (original) => ({
 }));
 vi.mock("@/lib/cloud-workspace", async (original) => ({ ...(await original<typeof import("@/lib/cloud-workspace")>()), isCloudOrigin: () => fixture.cloud }));
 
+import "@/lib/settings-copy";
 import { SlackSettings } from "./SlackSettings";
 import { DiscordSettings } from "./DiscordSettings";
 import { WhatsAppSettings } from "./WhatsAppSettings";

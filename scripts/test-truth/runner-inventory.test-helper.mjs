@@ -28,7 +28,6 @@ export const LEGACY={
  'scripts/mutants-toolid-r13.mjs':'820afadbf2e2a96a30fba6e45b94bca5fe5e2374',
  'scripts/no-limits-live/qualify-bindings-mutants.mjs':'812de51627ea0196101bd922c364288aee45ee52',
  'scripts/no-limits-live/qualify-ci-mutants.mjs':'34a7dc4df1f85efa5299e3eca509890131bb99ec',
- 'scripts/no-limits-live/qualify-mutants.mjs':'31b487a4642b10ce79b343fdeeb16a3a69eb5b6d',
  'scripts/no-limits-live/qualify-source-product-mutants.mjs':'dc4f00519a8fd043d6ec131fff57ad446620930f',
  'scripts/probes/native-deny/profile-mutants.mjs':'160ea4b0a0ea834815190a337edae36ec8f05dc6',
  'scripts/probes/native-deny/s0-mutants.mjs':'f47dc63a4e6f6544896bb7df1ec3bbfccf7ac280',
@@ -63,8 +62,6 @@ export const LEGACY={
  'scripts/verify-release-guard-r5-mutants.mjs':'b0b53e7fe5b0721592e09f1016ef1bb672c24e12',
  'scripts/verify-routine-owner-no-limits-mutants.mjs':'376b6a23ee5859694017615555821a42281db552',
  'scripts/verify-w1sec-mutants.test.mjs':'2414d906a1153c64d82ddfc87c909a54886a114b',
- 'scripts/web-read-replay/afix-round3-mutants.mjs':'0e461d92dea59858968d5b9e07cc64928cde95d6',
- 'scripts/web-read-replay/round3-mutants.mjs':'0b3c203069a0813a7a02f63925f06a57e24d70ce',
  'server/decision-producers/mutants.mjs':'06dd2e77839d10903d3f62ad95f61170e638545e',
  'server/decision-wiring/mutants.mjs':'068324a34c011e281d06ce457443c5a6dc735cba',
  'server/decision-wiring/review-mutants.mjs':'7fcb5ca1c2909128b7f08e1ee3ae0b59827e6054',
@@ -78,10 +75,15 @@ export const LEGACY={
  'server/testing/gnl-apps-r2-mutants.mjs':'7424a60f474c8d3fc1824e518073a6c2408daa3c',
  'server/wipe-proof/mutants.mjs':'2bf7d03e505e32414a4d6ceed07c7757512a750b',
  'server/wipe/mutants.mjs':'2f51fcba0b479801e14a5be9f05d22b400f7ddab',
+ // Re-frozen: only the test file each one runs changed, because browser-read-route-inventory was split and its rows moved there; mutants, patterns and kill rules same
+ 'scripts/web-read-replay/afix-round3-mutants.mjs':'2d165105af660000b700a1a3a548a36a46f31ae9',
+ 'scripts/web-read-replay/round3-mutants.mjs':'0ec64b7dcd87b97ba535f7aed2ee04c7dedb1600',
  // Re-frozen (train repair, row 43 R2): 2026-11-17 qualifier edits; verdict lines byte-same
  'scripts/no-limits-live/qualify-afix-mutants.mjs':'ec7ef10d4003bc39dddbb2a1e798b60f5b63a194',
  'scripts/no-limits-live/qualify-native-mutant.mjs':'4215d7b6ac1a19e1cd7348e0e28ccd6b9f61cc2e',
  'scripts/no-limits-live/qualify-product-mutant.mjs':'f2a53df09e7b48c59cc43778383a77418dba4aeb',
+ // Re-frozen (q1026-winspeed): the same children, mutants, limits and kill rule, three at a time instead of one
+ 'scripts/no-limits-live/qualify-mutants.mjs':'940e3260c73bd907b8fdb3cd3e0331c19f3ca2eb',
  // Admitted once by MAIN-RULING row43 R2 c1 (2026-11-21); it counts any failed case as a kill (legacy class), so routing it is a follow-up
  'scripts/windows-sac-mutants.mjs':'bf58f6bda10e4b971e3e0297396e0334d424812a'
 };

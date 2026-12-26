@@ -96,6 +96,12 @@
 //   FAKE_LATE_REFUSE_ONCE    path (with FAKE_LATE_HANDBACK): while this file exists the next late write is refused by the engine itself
 //                            (nothing written, stopReason "submission_refused", as FAKE_LATE_ENGINE_REFUSES) and the file is removed.
 //   FAKE_LATE_ALWAYS_STOP    "1" (with FAKE_LATE_SIGNED_OUT): every turn stops needing sign-in even while the snapshot says signed in.
+//   FAKE_LATE_SIGNED_OUT_AFTER "tool" | "text" | "delta" | "notice" | "finished" | "warned" | "usage" | "thinking" (with FAKE_LATE_SIGNED_OUT):
+//                            what the signed-out turn does before it says it needs signing in: runs a tool, completes a message, begins an answer,
+//                            only shows Murage's own working chip, reports a tool's end with no start, says that work it did not show was seen,
+//                            reports used tokens, or thinks.
+//   FAKE_LATE_BILLING        "metered": the engine's snapshot says its sign-in is an API key that pays per use.
+//                            With FAKE_LATE_SIGNED_OUT_EARLY all of it happens before sendTurn returns the turn id.
 //   FAKE_LATE_LIMIT          path (without FAKE_LATE_HANDBACK): while this file exists the next signed-in turn refuses at its usage limit before
 //                            doing anything (stopReason "usage limit reached", as fakeAsk's limit file; once, the file is removed).
 //   FAKE_LATE_INTERRUPTS     path: append the thread id once per interruptTurn call (how many times the harness asked the engine to stop)
@@ -188,7 +194,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
         displayName: input.displayName,
         enabled: input.enabled,
         models: { default: "late-1", options: [{ id: "late-1", label: "Late one" }] },
-        snapshot: async () => ({ state: "available", version: "0.0.0-late", ...(input.environment.FAKE_LATE_SIGNED_OUT ? { authenticated: !existsSync(input.environment.FAKE_LATE_SIGNED_OUT) } : {}) }),
+        snapshot: async () => ({ state: "available", version: "0.0.0-late", ...(input.environment.FAKE_LATE_SIGNED_OUT ? { authenticated: !existsSync(input.environment.FAKE_LATE_SIGNED_OUT) } : {}), ...(input.environment.FAKE_LATE_BILLING === "metered" ? { billing: "metered" as const } : {}) }),
         adapter: {
           provider: LATE_TERMINAL_DRIVER_KIND,
           capabilities: { sessionModelSwitch: "unsupported", agentsMcp: true, browserMcp: true, ...(input.environment.FAKE_LATE_STEER === "1" ? { queueing: true } : {}), ...(input.environment.FAKE_LATE_MEMORY_MCP === "1" ? { memoryMcp: true } : {}), ...((input.environment.FAKE_LATE_FENCED_WRITES === "1" || options.fencedDefaults && input.environment.FAKE_LATE_UNKNOWN_ACTION !== "1") ? { fencedWrites: true } : {}) },
@@ -354,7 +360,21 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
             const entry = { turnId, interrupted: false, noProof: String(turn.text ?? "").includes("Unproven stop door turn") };
             active.set(turn.threadId, entry);
             emit({ type: "turn.started", threadId: turn.threadId, turnId });
+            const beforeSignedOut = () => {
+              const after = input.environment.FAKE_LATE_SIGNED_OUT_AFTER;
+              const on = { threadId: turn.threadId, turnId }, itemId = `before-${turnId}`;
+              if (after === "tool" || after === "notice") {
+                emit({ type: "item.started", itemType: "tool", origin: after === "tool" ? "engine" : "murage", itemId, title: after === "tool" ? "write_file" : "Waking up", ...on });
+                emit({ type: "item.completed", itemType: "tool", itemId, ok: true, ...on });
+              } else if (after === "text") emit({ type: "item.completed", itemType: "assistant_text", origin: "engine", text: "First part of the answer", ...on });
+              else if (after === "delta") emit({ type: "content.delta", streamKind: "assistant_text", delta: "First part", ...on });
+              else if (after === "finished") emit({ type: "item.completed", itemType: "tool", itemId, ok: true, ...on });
+              else if (after === "warned") emit({ type: "runtime.error", message: "A tool action may have run. Check its effects before trying again.", workSeen: true, ...on });
+              else if (after === "usage") emit({ type: "thread.token-usage.updated", input: 12, output: 3, ...on });
+              else if (after === "thinking") emit({ type: "content.delta", streamKind: "reasoning_text", delta: "Let me see", ...on });
+            };
             if (input.environment.FAKE_LATE_SIGNED_OUT_EARLY === "1" && input.environment.FAKE_LATE_SIGNED_OUT && existsSync(input.environment.FAKE_LATE_SIGNED_OUT)) {
+              beforeSignedOut();
               // ACP's shape (drivers/acp/core.ts pre-spawn refusal): the login note carries no authRequired flag, only the terminal event says so
               emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, threadId: turn.threadId, turnId });
               active.delete(turn.threadId);
@@ -370,6 +390,7 @@ export function makeLateTerminalDriver(options: { fencedDefaults?: boolean } = {
             setTimeout(() => {
               if (entry.interrupted || active.get(turn.threadId) !== entry) return;
               if (input.environment.FAKE_LATE_SIGNED_OUT && (input.environment.FAKE_LATE_ALWAYS_STOP === "1" || existsSync(input.environment.FAKE_LATE_SIGNED_OUT))) {
+                beforeSignedOut();
                 emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, authRequired: true, threadId: turn.threadId, turnId });
                 active.delete(turn.threadId);
                 emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });

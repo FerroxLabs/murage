@@ -62,7 +62,7 @@ class DisplayTests(unittest.TestCase):
     def setUp(self):
         # Fabricated rows only: stand in for the container probe (see OfflineGuardTests).
         guard=mock.patch.object(display_cards,'offline',lambda:None);guard.start();self.addCleanup(guard.stop)
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name);self.db=database()
+        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name).resolve();self.db=database()
     def tearDown(self): self.db.close();self.tmp.cleanup()
     def input(self,records):
         p=self.root/'input.jsonl';emit(records,p);return p

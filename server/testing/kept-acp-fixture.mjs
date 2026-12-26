@@ -62,6 +62,11 @@ function openShim(spec) {
 }
 
 const idle = setInterval(() => {
+  if (mode() === "stderr-parked") {
+    clearInterval(idle);
+    process.stderr.write(readFileSync(join(scratch, "stderr-prior")), () => note("stderr-parked", process.pid));
+    return;
+  }
   if (mode() !== "parked-call") return;
   clearInterval(idle);
   const shim = mounts.get("agents");
@@ -106,6 +111,13 @@ async function receive({ id, method, params }) {
         await second.closed;
       }
       note("prompts", { pid: process.pid, names: [...mounts.keys()], tools: shim?.tools ?? [], reply: called?.result?.content?.[0]?.text ?? null });
+      if (mode() === "stderr-exit") {
+        process.stderr.write(readFileSync(join(scratch, "stderr-exit")), () => process.exit(1));
+        return;
+      }
+      if (mode() === "stderr-reply") {
+        await new Promise(resolve => process.stderr.write(readFileSync(join(scratch, "stderr-prior")), resolve));
+      }
       const turnNote = update => out({ method: "_fuigo/session_notification", params: { sessionId, _meta, update } });
       out({ method: "session/update", params: { sessionId, _meta,
         update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixture answered." } } } });

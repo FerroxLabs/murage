@@ -69,7 +69,7 @@ export const ALL_WAL_KINDS: ReadonlySet<string> = new Set<WalKind>(["group", "fi
 // purpose). That bound holds only while the table stays small, so the key set is CLOSED: at most META_KEY_LIMIT keys, every value at most
 // META_VALUE_MAX_BYTES, enforced by the one put helper below and, for a file written by any other build, at open by checkGeometry.
 // Depth: SQLite's BTCURSOR_MAX_DEPTH is 20 (btreeInt.h, unchanged since 3.7.x); moveToChild returns SQLITE_CORRUPT past it, so a write on
-// a deeper tree rolls back with 0 frames and is never committed. Node's SQLite in the packaged app (Electron 45.8.1 runs the server as Node 24.24.0 via ELECTRON_RUN_AS_NODE) bundles SQLite 3.54.1
+// a deeper tree rolls back with 0 frames and is never committed. Node's SQLite in the packaged app (Electron 45.8.2 runs the server as Node 24.24.0 via ELECTRON_RUN_AS_NODE) bundles SQLite 3.54.1
 // (Electron 43.8.1 bundled 3.53.4, as did the Hetzner test image node:24); the memory index suite prints sqlite_version() so a reviewer can confirm it. The design text
 // said 3.50.4; BTCURSOR_MAX_DEPTH is 20 in both.
 const LITERAL_META_KEYS: readonly string[] = [

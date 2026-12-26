@@ -3,10 +3,11 @@
 import type { ChildProcess, ForkOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { holdingApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { ConversationDeletions } from "../conversation-deletion.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -35,16 +36,14 @@ const word = "zentrolith";
 const path = join(DATA_DIR, "memory-index.db");
 const pending = () => memoryOwnerStatus(ownerMemoryTicket(), ROSTER).deletion?.pending ?? -1;
 const files = () => readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db"));
-const scan = () => files().filter(name => {
-  try { return readFileSync(join(DATA_DIR, name)).includes(word); } catch { return false; }
-});
+const scan = () => holdingApart(files().map(name => join(DATA_DIR, name)), word).map(file => basename(file));
 
 const kept = { id: "kept", scopeId: "scope", text: "brightfennel" };
 const gone = { id: "gone", scopeId: "scope", text: word };
 
 async function retiredFixture(n: number, keyed = false): Promise<void> {
   freshDataDir("active");
-  await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
   fixture.forks = 0;
   fixture.preload = "";
   await closeSealed(await openTestIndex(path));
@@ -156,7 +155,7 @@ it.each(["none", "marker", "rename", "close"] as const)("finishes Forget with me
 
 it("does not start a helper for a clean idle index while memory is off", async () => {
   freshDataDir("active");
-  await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
   await closeSealed(await openTestIndex(path));
   setMemoryMode("off");
   fixture.forks = 0;

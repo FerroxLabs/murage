@@ -2524,14 +2524,6 @@
     },
     {
       "tag": "P10",
-      "file": "shared/approval-plain.ts",
-      "line": 211,
-      "source": "  const rows = Array.isArray(input.tools) ? input.tools.map(object) : [object(input.tool_input) ?? input];",
-      "hash": "7f6ee9d09aa86b844a9337b3cbd06692fb3a46ea4c8b3fc70bf2d9c1b0e2fc8f",
-      "disposition": "Allowlist: display, transcript extraction, schema or redaction; does not prove approval identity."
-    },
-    {
-      "tag": "P10",
       "file": "shared/app-action-grant.ts",
       "line": 160,
       "source": "  const names = [\"tool_name\", \"toolName\"].filter((key) => body[key] !== undefined);",

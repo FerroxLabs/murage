@@ -4,10 +4,11 @@
 // forgotten words already gone from the raw lexical tables on disk (N=10, N=1000, and after a restart)? The Forget enters the index the
 // way the helper writes it (worker.ts applyBatch, deleted rows); the scrub is skipped by never stepping maintenance. The answer decides
 // only whether the full merge is erasure or space reclaim; this file changes no product code. Fixture words only.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { holdingApart, readApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import type { MemoryIndex } from "./index.ts";
@@ -50,8 +51,8 @@ function lexicalRows(): string[] {
 }
 /** Pages of the sealed main file holding TAIL, by owner (dbstat; "free" for freelist pages), and any WAL or SHM copy. */
 function filePages(): string[] {
-  const logs = [`${indexFile()}-wal`, `${indexFile()}-shm`].filter(f => existsSync(f) && readFileSync(f).includes(Buffer.from(TAIL)));
-  const bytes = readFileSync(indexFile()), pages = new Set<number>();
+  const logs = holdingApart([`${indexFile()}-wal`, `${indexFile()}-shm`], TAIL);
+  const bytes = readApart([indexFile()])[0]!, pages = new Set<number>();
   const db = new DatabaseSync(indexFile(), { readOnly: true });
   try {
     const size = Number(db.prepare("PRAGMA page_size").get()!.page_size);

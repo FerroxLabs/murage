@@ -29,6 +29,7 @@ import { useSyncExternalStore } from "react";
 
 import { FIRST_RUN_COPY } from "@/lib/first-run-copy";
 import type { SetupStep, SetupStepView, SetupView } from "../../shared/setup";
+import { readSetupCard } from "../../shared/setup-card";
 
 // ── the words the phase bar says ───────────────────────────────────────
 // The five phases, named the way the approved simulation names them, in its
@@ -323,6 +324,13 @@ let allSetDismissed = false;
 export function firstRunOwnsMainView(view: SetupView | null | undefined): boolean {
   if (!view) return false;
   return view.conversationLive === true && view.next !== null;
+}
+
+/** The newest thing in this chat is a card of the first start, so its buttons are what the person is looking at. A notice
+ *  that can wait does (AutomaticModeNotice, the update corner); it shows once the card is settled, they write something, or in any other chat. */
+export function firstStartCardShows(bot: { messages?: ReadonlyArray<{ card?: unknown }> } | null | undefined): boolean {
+  const card = readSetupCard(bot?.messages?.at(-1)?.card);
+  return card !== null && !card.settled;
 }
 
 /** Whether the first run has been seen to start in this session. Sticky on

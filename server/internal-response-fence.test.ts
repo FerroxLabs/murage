@@ -2753,7 +2753,8 @@ it("T-ALL-RETURNS inventory computer delegates after authorization", async () =>
         await dispatch(scope);
         expect(sink.output[0]?.status).toBe(200);
         const result = JSON.parse(sink.output.at(-1)!.body!);
-        expect(result.tools, route.path).toHaveLength(1);
+        // The browser route adds Murage's own upload tool (BROWSERUPLOAD-1027) after the engine's.
+        expect(result.tools.map((tool: { name: string }) => tool.name), route.path).toEqual(route.path.endsWith("unified-browser") ? ["agent_browser_snapshot", "agent_browser_upload"] : ["list_windows"]);
         expect(result.tools[0].name).toBe(route.path.endsWith("host-computer") ? "list_windows" : "agent_browser_snapshot");
         if (route.path.endsWith("unified-browser")) expect(result.tools[0].inputSchema).toMatchObject({ type: "object", additionalProperties: false });
       }

@@ -4,7 +4,7 @@ import {afterEach,expect,it} from 'vitest';
 import {mkdtempSync,mkdirSync,symlinkSync,unlinkSync,renameSync,realpathSync,writeFileSync,readFileSync,existsSync} from 'node:fs';
 import {fork} from 'node:child_process';
 import {once} from 'node:events';
-import {join} from 'node:path';
+import {join,resolve} from 'node:path';
 import {tmpdir} from 'node:os';
 import {removeTempDir} from '../testing/cleanup.ts';
 import {registeredWipeProjects} from '../wipe/registry.ts';
@@ -28,6 +28,8 @@ async function localRequest(path:string,options:RequestInit={},url?:string){
  return request(path,{...options,headers},url);
 }
 
+/** The same place; Windows spells one path with either slash and any letter case. */
+const samePath=(a:string,b:string)=>process.platform==='win32'?resolve(a).toLowerCase()===resolve(b).toLowerCase():a===b;
 const roots:string[]=[];
 afterEach(async()=>{for(const root of roots.splice(0)){registeredWipeProjects.drop(root);await removeTempDir(root);}});
 function scratch(){
@@ -82,7 +84,7 @@ const wrappers=[
  ['exec',(body:string)=>`exec ${body}`],
 ] as const;
 for(const [name,wrap]of wrappers)it.each(payloads)(`records retain nested ${name} destination: %s`,body=>{
- const cwd=scratch(),text=wrap(body),context:WipeContext={cwd,env:{},pathPort:{realpath:path=>path===join(cwd,'link')||path===join(cwd,'link/')?join(cwd,'A'):null,isBlockDevice:()=>true,stat:()=>({dev:7,ino:9})},registry:{contains:()=>true}};
+ const cwd=scratch(),text=wrap(body),context:WipeContext={cwd,env:{},platform:process.platform,pathPort:{realpath:path=>samePath(path,join(cwd,'link'))||path===join(cwd,'link/')?join(cwd,'A'):null,isBlockDevice:()=>true,stat:()=>({dev:7,ino:9})},registry:{contains:()=>true}};
  const scan=inspectWipe(text,context);expect(scan.hit).not.toBeNull();expect(scan.records.length).toBeGreaterThan(0);
  const record=scan.records.find(record=>record.effect.k===(body.startsWith('dd')?'device-write':body.startsWith('mkfs')?'disk-tool':'delete'));
  expect(record).toBeDefined();expect(record!.origin.program).toBe(body.split(' ')[0]);expect(record!.origin.cwd).toMatchObject({s:cwd});
@@ -94,7 +96,7 @@ it('records bind child cwd alternatives and env -C rather than the outer cwd',()
  const cwd=scratch(),text='env -C inner sh -c "mkfs.ext4 link"',op=operation('Bash',text,cwd);
  const initial={decisions:[],wipes:inspectReleaseWipes(op)};
  expect(initial.wipes[0].resolvedTargets).toContain(realpathSync(join(cwd,'A')));
- const scan=inspectWipe(text,{cwd,env:{}});expect(scan.records[0].origin.cwd).toMatchObject({s:join(cwd,'inner')});
+ const scan=inspectWipe(text,{cwd,env:{}});const child=scan.records[0].origin.cwd;expect(child.k).toBe('known');expect(samePath((child as {s:string}).s,join(cwd,'inner')),(child as {s:string}).s).toBe(true);
  unlinkSync(join(cwd,'inner/link'));symlinkSync(join(cwd,'B'),join(cwd,'inner/link'),process.platform==='win32'?'junction':'dir');
  const fresh={decisions:[],wipes:inspectReleaseWipes(op)};expect(approvedEvidenceCovers(fresh,initial)).toBe(false);
  const inv:Invocation={program:'mkfs.ext4',argv:[known('link')],rawArgv:[],redirects:[],cwd:{...known(cwd),values:[cwd,join(cwd,'inner')],candidates:[cwd,join(cwd,'inner')]},dialect:'sh'};

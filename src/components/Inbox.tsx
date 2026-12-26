@@ -1,9 +1,19 @@
 import { imeComposing } from "@/lib/composer-enter";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { RefreshCw } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent as ReactFormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { ArrowRight, Clock, Funnel, Inbox as InboxIcon, RefreshCw, Search } from "lucide-react";
 import { api, useStoreIfAny } from "@/state/store";
 import { LearningPausedCard } from "./LearningPausedCard";
 import { BOX_FRAME, BoxBody, BoxHead } from "./ui/BoxShell";
+import { Badge, Count } from "./ui/Badge";
+import { Button, IconButton } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { Chip } from "./ui/Chip";
+import { EmptyState } from "./ui/EmptyState";
+import { Field, Select } from "./ui/Field";
+import { Notice, QuietLine } from "./ui/Notice";
+import { PageArea } from "./ui/PageArea";
+import { Row, Rows } from "./ui/Row";
+import { Skeleton } from "./ui/Skeleton";
 import { EngineNeedCard, HealthNeedCard } from "./health/HealthNeedCard";
 import { engineNeed } from "@/lib/engine-need";
 import { firstRunOwnsMainView } from "@/lib/first-run";
@@ -11,7 +21,7 @@ import { useEngineReading } from "@/components/today/use-engine-health";
 import { opensPurchasePages } from "@/lib/native-shell";
 import type { Message, OptionCardData } from "@/state/store";
 import type { InboxItem, InboxLink, InboxPage, InboxStateUpdate, InboxView, RoutineRollup } from "../../shared/inbox";
-import { InboxQuickAnswer, InboxRequestAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestHeadline, requestSummary } from "./InboxRequest";
+import { InboxQuickAnswer, WRAPS, InboxRequestAnswer, inlineAnswerKind, isOwnWriteCard, readRequestCard, requestHeadline, requestSummary } from "./InboxRequest";
 import { useSetupView } from "./FirstRunChrome";
 import { inboxTabCounts, signedOutCopy, signedOutEngineIds, signedOutEngineRows, type SignedOutEngineRow } from "@/lib/signed-out-engines";
 import { usePageVisible } from "@/lib/page-visible";
@@ -24,7 +34,7 @@ import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 import { OwnWriteCard } from "./LazyChatCards";
 import { InboxEngineSignInRow } from "./InboxEngineSignInRow";
 import { ReconnectAppsNeedsYou } from "./ReconnectAppsBanner";
-import { NeedsRow } from "./needs/NeedsRow";
+import { GoneNeedsRow, NeedsRow } from "./needs/NeedsRow";
 import { offerSnoozeUndo } from "./needs/snooze-undo";
 import { BotAvatar } from "./Avatar";
 import { botChips, createSnoozeReturns, groupNeeds, needsKeyAction, nextAfterAnswer, cameBack, doorOrder, isHeldActivation, snoozeTarget, waitingSinceTime } from "@/lib/needs-keys";
@@ -46,7 +56,7 @@ const snoozeReturns = createSnoozeReturns();
 const LearningSuggestions = retryableLazy(() => import("./InboxLearningSuggestions").then((module) => ({ default: module.InboxLearningSuggestions })));
 // Memories the bots would like to keep load the first time the inbox has some.
 const MemoryWaitingCards = retryableLazy(() => import("./InboxMemoryWaiting").then((module) => ({ default: module.InboxMemoryWaiting })));
-const button = "min-h-10 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
+const classicButton = "min-h-10 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
 // The selected view is a filled chip, not a grey one with a slightly
 // different edge: on the control tone the old `border-accent bg-accent/10`
 // was invisible at a glance, so all four tabs read as "not selected".
@@ -254,7 +264,7 @@ function InboxSection({ label, aside, children }: { label: string; aside?: React
 /** q1022-cards (#48): how long Approve all from a bot waits on one card's answer before going on to the next. */
 export const APPROVE_ALL_STEP_MS = 30_000;
 /** q1022-cards (#46): the door's rows as they stood when the pointer came over the list (HeldDoor), kept in place. */
-export interface HeldDoor { groups: { bot: string; ids: string[]; bulkBot: string }[]; items: ReadonlyMap<string, InboxItem>; chips: string[]; approveAllShown: boolean; approveAllHeight: number; botButtons: string[]; /** the grey bulk line on approval rows, as it was */ bulkNote: boolean; /** the cards the held rows had, by message id, and each arrival's once its record says it had one (a card read
+export interface HeldDoor { groups: { bot: string; ids: string[]; bulkBot: string }[]; items: ReadonlyMap<string, InboxItem>; chips: string[]; approveAllShown: boolean; approveAllHeight: number; /** what stands above the rows, as it was laid out; gone once the window changes its width */ above?: { head: number; bar: number }; botButtons: string[]; /** the grey bulk line on approval rows, as it was */ bulkNote: boolean; /** the cards the held rows had, by message id, and each arrival's once its record says it had one (a card read
  *  landing later adds no buttons to a held row, and one that drops it, or brings it back, takes none away) */ cards: Readonly<Record<string, OptionCardData>>; /** rows that arrived while held, in the order they were first seen; `card` is whether its live card was there once a
  *  later arrival was seen (unset while it is the last row, where a card read landing moves nothing below it) */ arrived: { bot: string; id: string; card?: boolean }[] }
 export interface DoorGroup { bot: string; entries: { item: InboxItem; live: boolean }[] }
@@ -306,7 +316,12 @@ export function withArrivals(held: HeldDoor | null, groups: readonly { bot: stri
   return { ...held, items, cards: kept, arrived: recorded };
 }
 
-export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSettingsPage, refreshKey = 0, initialView = "decisions", door = false, onViewChange }: { onOpen: (link: InboxLink) => void; door?: boolean; /** a tab picked here (the page keeps it, and may ask for another through `initialView`) */ onViewChange?: (view: InboxView) => void; onClose?: () => void; onOpenBackups?: () => void; onOpenLearning?: (botId: string) => void; onOpenSettingsPage?: (section: "backups" | "storage" | "memory" | "engines" | "models", anchor?: string) => void; refreshKey?: number; initialView?: InboxView }) {
+// ONE LOOK (1.0.27, N1): the page (`door`) is drawn with the shared parts; the dialog keeps the classes above. Both are the
+// same lists, reads and answers, so only the drawing branches on `door`.
+export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSettingsPage, refreshKey = 0, initialView = "decisions", door = false, onViewChange, headStart, headEnd }: { onOpen: (link: InboxLink) => void; door?: boolean; /** the page's own controls in the head: before the title, and before Refresh */ headStart?: ReactNode; headEnd?: ReactNode; /** a tab picked here (the page keeps it, and may ask for another through `initialView`) */ onViewChange?: (view: InboxView) => void; onClose?: () => void; onOpenBackups?: () => void; onOpenLearning?: (botId: string) => void; onOpenSettingsPage?: (section: "backups" | "storage" | "memory" | "engines" | "models", anchor?: string) => void; refreshKey?: number; initialView?: InboxView }) {
+  const button = door ? `lk-btn ${WRAPS}` : classicButton;
+  const alertBox = (tone: "warning" | "danger") => door ? `rounded-xl p-4 text-[13px] ${tone === "danger" ? "bg-danger-soft" : "bg-warning-soft"}`
+    : `rounded-xl border p-4 text-[13px] ${tone === "danger" ? "border-danger/30 bg-danger/[0.06]" : "border-warning/30 bg-warning/[0.06]"}`;
   const [view, setView] = useState<InboxView>(initialView);
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
@@ -428,7 +443,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     act(change.cleared ? [item.id] : [], () => saveState(item, change), "Inbox state could not be saved.");
   // A new list: what was on screen belongs to the old one, so it goes rather
   // than sitting there under the new tab's name until the read lands.
-  const reset = () => { setResult(null); setPage(0); setCursors([]); };
+  const reset = () => { setHeadHeight(approveAllSlot.current?.getBoundingClientRect().height ?? 0); setResult(null); setPage(0); setCursors([]); };
   const chooseView = (next: InboxView) => { if (next !== view) { setView(next); reset(); setOpenId(null); setBotFilter(""); setHeld(null); onViewChange?.(next); } };
   // THE TAB IS THE PAGE'S, NOT ONLY OURS (FUNCTION-SWEEP-1018). A tab picked here never reached the page, so the page
   // still thought it was on Needs you, and the rail's Needs you door (which asks for that tab) changed nothing while
@@ -570,7 +585,15 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const owed = INBOX_OWED_VIEWS.includes(view);
   // THE DOOR'S LIST: oldest first so nothing waits twice, a chip per bot, and past 20 rows a group per bot.
   const doorRows = door && owed;
-  const botOf = (item: InboxItem) => botNameFromSource(item.sourceLabel);
+  // Every chip, group and Approve all is keyed by the chat or room its rows came from, never by the name shown: two bots may share a
+  // name (and a room may be named like a bot). `labelOf` numbers the ones that do, by roster order, so a number stays put.
+  const botOf = (item: InboxItem) => {
+    if (!botNameFromSource(item.sourceLabel)) return "";
+    if (item.botId && !item.inRoom) return `bot:${item.botId}`;
+    const { threadId } = item.link;
+    const room = store?.state.groups.find(group => group.threadId === threadId || group.tasks?.some(task => task.threadId === threadId));
+    return room ? `room:${room.id}` : `thread:${threadId}`;
+  };
   const ordered = doorRows ? doorOrder(list, Date.now()) : list;
   const chips = doorRows ? botChips(ordered, botOf) : [];
   const picked = doorRows && botFilter && chips.some(chip => chip.bot === botFilter) ? botFilter : "";
@@ -585,7 +608,23 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   // The hold as it is now, for an answer that settles later than the render it was sent from (Astra r3 pass 2 High).
   const heldNow = useRef<HeldDoor | null>(null);
   heldNow.current = held;
+  const sourceNames = new Map([...(held?.items.values() ?? []), ...ordered].map(item => [botOf(item), botNameFromSource(item.sourceLabel)] as const));
+  const labelOf = (source: string) => {
+    const name = sourceNames.get(source) ?? "";
+    const roster = (store?.state.bots ?? []).filter(entry => !entry.hidden && entry.name.trim() === name).map(entry => `bot:${entry.id}`);
+    const listed = [...sourceNames].flatMap(([key, value]) => value === name ? [key] : []).sort();
+    const at = [...new Set([...roster, ...listed])].indexOf(source);
+    return at > 0 ? `${name} (${at + 1})` : name;
+  };
   const approveAllSlot = useRef<HTMLDivElement>(null);
+  // The page's head holds the button; the panel it opens stays in the list's own column.
+  const [approveAllHead, setApproveAllHead] = useState<HTMLDivElement | null>(null);
+  const approveAllPlace = useCallback((slot: HTMLDivElement | null) => { approveAllSlot.current = slot; setApproveAllHead(slot); }, []);
+  // The lists, the bots and the search: they wrap, so a number that goes can make them one line shorter.
+  const doorBarBox = useRef<HTMLDivElement>(null);
+  // While another list loads, the page's head keeps its counts and the height it had, so nothing below it jumps.
+  const [headHeight, setHeadHeight] = useState(0);
+  const lastCounts = useRef<{ shown: InboxPage; snoozed: number } | null>(null);
   // Held on every pointer move over the door, not only on entering it: a chip or a tab picked inside it lets go (the
   // owner asked for the new list), and the next move onto a row holds that list (Opus self-review High).
   // The list can go while held (its last card answered, a tab change): no mouseleave fires then, so let go here.
@@ -624,11 +663,19 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     chips: chips.map(chip => chip.bot),
     approveAllShown: approveAllHeight > 0,
     approveAllHeight,
+    above: { head: approveAllSlot.current?.parentElement?.getBoundingClientRect().height ?? 0, bar: doorBarBox.current?.getBoundingClientRect().height ?? 0 },
     bulkNote,
     cards,
     botButtons: groups.flatMap(group => { const bulk = botBulk(group.bot, group.rows); return bulk.ids.length > 1 ? [bulk.bot] : []; }),
     arrived: [],
   }; });
+  // A window of another width lays everything out anew: the sizes taken before it say nothing any more.
+  useEffect(() => {
+    let width = window.innerWidth;
+    const resized = () => { if (window.innerWidth === width) return; width = window.innerWidth; setHeld(current => current?.above ? { ...current, above: undefined } : current); };
+    window.addEventListener("resize", resized);
+    return () => window.removeEventListener("resize", resized);
+  }, []);
   // Every row that arrives while held is recorded once, in the order it is first seen (Astra H1a).
   useEffect(() => { setHeld(current => withArrivals(current, groups, cards)); }, [held, groups, cards]);
   // Held: each row's height as last laid out, so a row that leaves keeps its slot at that height, wrapped or open
@@ -851,8 +898,8 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                 <time dateTime={new Date(item.at).toISOString()}>{shortWhen(item.at)}</time>
                 {headline && <><span aria-hidden>·</span><span>{item.title}</span></>}
               </div>
-              <h3 className="mt-1.5 break-words text-[15px] font-medium leading-snug">{headline || item.title}</h3>
-              {owed && <p className="mt-1 text-[12.5px] text-ink-secondary">{owedWaitingLine(item, Date.now())}</p>}
+              <h3 className={`mt-1.5 break-words ${door ? "[font:var(--lk-t-lead)] !font-medium" : "text-[15px] font-medium leading-snug"}`}>{headline || item.title}</h3>
+              {owed && <p className={`mt-1 ${door ? "lk-meta" : "text-[12.5px] text-ink-secondary"}`}>{owedWaitingLine(item, Date.now())}</p>}
               {item.summary && <p className="mt-2 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-secondary">{item.summary}</p>}
               {/* Only what adds something. "Pending" on a card in a list
                   called Needs you, and "Read" on every card, said nothing. */}
@@ -892,22 +939,74 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
   const approveAllScreen = { view, query, page, pageSize: 25, includeSnoozed, ...(approveAllAfter ? { after: approveAllAfter } : {}) };
   // The grey line explains the rows left out whenever two approvals put the control on screen (NOLIM-1019 N3).
   const bulkNote = approveAllEligible !== null && approveAllDisplayed.visible;
-  return <section aria-labelledby="inbox-title" aria-busy={loading} className={`${BOX_FRAME} mx-auto h-full w-full max-w-4xl bg-panel text-ink`}>
-    <BoxHead className="border-b border-hairline/40 px-4 py-3 sm:px-6"><h1 id="inbox-title" tabIndex={-1} className="text-[22px] font-semibold focus:outline-none">{door ? t("ux.l2a.door.needsYou") : "Inbox"}</h1>
+  const refreshAll = () => { setRevision(current => current + 1); setRefreshes(current => current + 1); refreshSetup(); };
+  const submitSearch = (event: ReactFormEvent) => { event.preventDefault(); const next = draft.trim(); if (next !== query) { setQuery(next); reset(); } else setRevision(current => current + 1); };
+  // Snoozed rows still count on the umbrella (hiding is not answering), as on the rail's badge. Unknown is not zero.
+  if (result && shown) lastCounts.current = { shown, snoozed: result.snoozedOwed ?? 0 };
+  const counted = lastCounts.current;
+  const countOf = (value: InboxView, count?: (page: InboxPage) => number) => counted && count ? count(counted.shown) + (value === "decisions" ? counted.snoozed : 0) : undefined;
+  const owedCount = countOf("decisions", page => page.decisions);
+  // Held: the head and the bar keep the very height they had, so whatever wraps in them, no row moves under a finger.
+  // Their lines stay at the top as they are without the hold, so nothing in them slides away from a pointer that comes to it.
+  const heldTall = (height: number | undefined) => height ? { height, alignContent: "flex-start" } : undefined;
+  const doorHead = door && <>
+    <BoxHead className="block"><PageArea head narrow>
+      <div className="lk-page-head" style={heldTall(held?.above?.head)}>
+        {headStart}
+        <div className="flex min-w-0 grow items-center gap-2">
+          <h1 id="inbox-title" tabIndex={-1} className="lk-page-title !flex-initial focus:outline-none">{t("ux.l2a.door.needsYou")}</h1>
+          {Boolean(owedCount) && <Count value={owedCount!} loud />}
+        </div>
+        <div className="lk-page-acts min-h-9">
+          {headEnd}
+          {/* Refresh re-reads everything on the page: the list and its counts, the signed-out engine rows (FUNCTION-SWEEP-1018:
+              they waited for their own poll), and it closes anything Approve all had open (APPROVALS-SIMPLE-1018 3b). */}
+          <IconButton icon={RefreshCw} name="Refresh" disabled={saving} onClick={refreshAll} className={loading ? "[&_svg]:animate-spin motion-reduce:[&_svg]:animate-none" : ""} />
+        </div>
+        {/* q1022-cards (#46): while the pointer is over the list the button's place keeps the height it had (and the
+            head its own, heldTall), and one that was not there takes no room, so a head that wraps never moves the list. */}
+        <div ref={approveAllPlace} data-approve-all-slot className="empty:hidden empty:-ms-3"
+          style={!held ? (!result && headHeight ? { display: "block", minHeight: headHeight } : undefined) : held.approveAllShown ? { display: "block", minHeight: held.approveAllHeight } : { position: "absolute", height: 0, overflow: "hidden" }} />
+      </div>
+    </PageArea></BoxHead>
+  </>;
+  const doorBar = door && <>
+    <p className="text-ink-secondary [font:var(--lk-t-lead)]">{view === "decisions" ? t("ux.l2b.door.intro") : INBOX_VIEW_COPY[view] ?? INBOX_VIEW_COPY.all}</p>
+    <div ref={doorBarBox} className="flex flex-wrap items-center gap-x-4 gap-y-2" style={heldTall(held?.above?.bar)}>
+      {/* Which lists carry a number: INBOX_VIEWS. A list with nothing in it shows none, and an unread count shows none either. */}
+      <nav aria-label="Inbox views" className="lk-chips min-w-0">
+        {INBOX_VIEWS.map(({ value, label, count }) => { const n = countOf(value, count); return (
+          <Chip key={value} on={view === value} aria-label={n ? `${label} (${n})` : label} count={n || undefined} onClick={() => chooseView(value)}>{label}</Chip>
+        ); })}
+      </nav>
+      <div className="flex min-w-0 max-w-full grow flex-wrap items-center justify-end gap-2">
+        {chipBots.length > 1 && <Select data-needs-chips icon={Funnel} label={t("ux.l2b.door.chipsLabel")} className="max-w-[220px]" value={picked} onChange={event => { setHeld(null); setBotFilter(event.target.value); }}>
+          <option value="">{t("memoryPage.history.allBots")}</option>
+          {chipBots.map(bot => <option key={bot} value={bot}>{t("ux.l2b.door.chip", { bot: labelOf(bot), n: chips.find(chip => chip.bot === bot)?.count ?? 0 })}</option>)}
+        </Select>}
+        <form role="search" className="relative min-w-0 grow basis-[150px] sm:max-w-[280px]" onKeyDown={event => { if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault(); }} onSubmit={submitSearch}>
+          <Field id="inbox-search" type="search" enterKeyHint="search" label="Search Inbox" icon={Search} maxLength={200} value={draft} onChange={event => setDraft(event.target.value)} className={draft || query ? "pe-11" : ""} placeholder="Search results or bots" />
+          {/* Enter searches; the button is there while there are words to search for, to read again, or to clear. */}
+          {(draft || query) && <span className="absolute inset-y-0 end-0.5 flex items-center"><IconButton type="submit" icon={ArrowRight} name="Search" /></span>}
+        </form>
+      </div>
+    </div>
+    {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} head={approveAllHead} calm={shownOpen !== null} />}
+  </>;
+  const classicHead = !door && <BoxHead className="border-b border-hairline/40 px-4 py-3 sm:px-6"><h1 id="inbox-title" tabIndex={-1} className="text-[22px] font-semibold focus:outline-none">Inbox</h1>
       <div className="flex gap-2">
         {/* Refresh re-reads everything on the page: the list and its counts, the signed-out engine rows (FUNCTION-SWEEP-1018:
             they waited for their own poll), and it closes anything Approve all had open (APPROVALS-SIMPLE-1018 3b). */}
-        <button className={`${button} inline-flex items-center gap-2`} disabled={saving} onClick={() => { setRevision(current => current + 1); setRefreshes(current => current + 1); refreshSetup(); }}>
+        <button className={`${button} inline-flex items-center gap-2`} disabled={saving} onClick={refreshAll}>
           <RefreshCw size={14} aria-hidden className={loading ? "animate-spin motion-reduce:animate-none" : ""} />Refresh
         </button>
         {onClose && <button className={button} onClick={onClose}>Close Inbox</button>}
       </div>
-    </BoxHead>
-    <BoxBody className="flex flex-col p-4 sm:p-6">
+    </BoxHead>;
+  const classicBar = !door && <>
     <p className="text-[13px] leading-relaxed text-ink-secondary">{INBOX_VIEW_COPY[view] ?? INBOX_VIEW_COPY.all}</p>
     {/* Approve all (APPROVE-ALL-1016): Approvals and Needs you; the server says whether this surface shows it, and under 2 waiting approvals it stays away (NOLIM-1019 N3: eligible or not) */}
-    {/* q1022-cards (#46): while the pointer is over the list its slot keeps the height it had, so the list never jumps up when it goes. */}
-    <div ref={approveAllSlot} data-approve-all-slot style={!held ? undefined : held.approveAllShown ? { minHeight: held.approveAllHeight } : { height: 0, overflow: "hidden" }}>
+    <div>
     {approveAllEligible !== null && <ApproveAllButton ready={approveAllReady} listed={approveAllListed} counts={approveAllDisplayed} screen={approveAllScreen} refreshes={refreshes} onApplied={() => settle()} onChanged={() => settle()} />}
     </div>
     {/* FIVE LISTS, AND ONLY THREE OF THEM CARRY A NUMBER.
@@ -920,28 +1019,37 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         three different ways. */}
     <nav aria-label="Inbox views" className="mt-4 flex flex-wrap gap-2">
       {INBOX_VIEWS.map(({ value, label, count }) => <button key={value} className={viewTab(view === value)} aria-pressed={view === value} onClick={() => chooseView(value)}>
-        {/* Snoozed rows still count on the umbrella (hiding is not answering), as on the rail's badge. */}
-        {label}{shown && count ? ` (${count(shown) + (door && value === "decisions" ? result?.snoozedOwed ?? 0 : 0)})` : ""}
+        {label}{shown && count ? ` (${count(shown)})` : ""}
       </button>)}
     </nav>
-    <form onKeyDown={event => { if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault(); }} role="search" className="mt-4 flex gap-2" onSubmit={event => { event.preventDefault(); const next = draft.trim(); if (next !== query) { setQuery(next); reset(); } else setRevision(current => current + 1); }}>
+    <form onKeyDown={event => { if (event.key === "Enter" && imeComposing(event.nativeEvent)) event.preventDefault(); }} role="search" className="mt-4 flex gap-2" onSubmit={submitSearch}>
       <label className="sr-only" htmlFor="inbox-search">Search Inbox</label><input id="inbox-search" type="search" maxLength={200} value={draft} onChange={event => setDraft(event.target.value)} className={`${field} flex-1`} placeholder="Search results or bots" />
       <button className={button}>Search</button>
     </form>
-    {door && snoozedOwed > 0 && <p className="mt-3 flex min-h-10 flex-wrap items-center gap-2 text-[13px] text-ink-secondary">
-      <span>{snoozedOwed === 1 ? t("ux.l2b.snooze.hiddenOne") : t("ux.l2b.snooze.hiddenMany", { n: snoozedOwed })}</span>
-      <button type="button" className={button} aria-pressed={includeSnoozed} onClick={() => { setIncludeSnoozed(!includeSnoozed); reset(); }}>{includeSnoozed ? t("ux.l2b.snooze.hide") : t("ux.l2b.snooze.show")}</button>
-    </p>}
-    {!owed && <label className="mt-3 flex min-h-10 items-center gap-2 text-[13px] text-ink-secondary"><input type="checkbox" checked={includeSnoozed} onChange={event => { setIncludeSnoozed(event.target.checked); reset(); }} />Show snoozed items</label>}
-    <div className="mt-5 flex-1">
-    {actionError && <p role="alert" className="mb-3 rounded-lg border border-danger/40 p-3 text-[13px] text-danger">{actionError}</p>}
-    {readError && <p role="alert" className="mb-3 rounded-lg border border-danger/40 p-3 text-[13px] text-danger">{readError} What is shown may be out of date. Use Refresh to try again.</p>}
-    {!result && !readError && <p className="py-10 text-center text-[13px] text-ink-secondary">{preparing ? "Getting your inbox ready" : "Loading…"}</p>}
+  </>;
+  // What the list is, in the words of what it holds: only approvals wait on a yes.
+  const listTitle = !owed ? INBOX_VIEWS.find(entry => entry.value === view)?.label ?? "Items"
+    : shownRows.length > 0 && shownRows.every(item => item.segment === "approval") ? t("ux.l2b.door.yourYes") : t("pill.waiting");
+  // The number beside the title is the rows drawn here, so the line says the whole tally only when there are more pages.
+  const listNote = result && result.total > result.pageSize ? tally : result?.unread ? `${result.unread} unread` : "";
+  const content = <>
+    {door && snoozedOwed > 0 && <QuietLine icon={Clock} action={<Button kind="quiet" aria-pressed={includeSnoozed} onClick={() => { setIncludeSnoozed(!includeSnoozed); reset(); }}>{includeSnoozed ? t("ux.l2b.snooze.hide") : t("ux.l2b.snooze.show")}</Button>}>
+      {snoozedOwed === 1 ? t("ux.l2b.snooze.hiddenOne") : t("ux.l2b.snooze.hiddenMany", { n: snoozedOwed })}
+    </QuietLine>}
+    {!owed && <label className={`flex items-center gap-2 text-[13px] text-ink-secondary ${door ? "min-h-11" : "mt-3 min-h-10"}`}><input type="checkbox" checked={includeSnoozed} onChange={event => { setIncludeSnoozed(event.target.checked); reset(); }} />Show snoozed items</label>}
+    <div className={door ? "" : "mt-5 flex-1"}>
+    {actionError && (door ? <div role="alert" className="mb-3"><Notice tone="bad" title={actionError} /></div>
+      : <p role="alert" className="mb-3 rounded-lg border border-danger/40 p-3 text-[13px] text-danger">{actionError}</p>)}
+    {readError && (door ? <div role="alert" className="mb-3"><Notice tone="bad" title={`${readError} What is shown may be out of date. Use Refresh to try again.`} /></div>
+      : <p role="alert" className="mb-3 rounded-lg border border-danger/40 p-3 text-[13px] text-danger">{readError} What is shown may be out of date. Use Refresh to try again.</p>)}
+    {door && !result && !readError && <Card>{preparing && <p className="lk-sub">Getting your inbox ready</p>}<Skeleton shape="rows" label={preparing ? "Getting your inbox ready" : "Loading…"} /></Card>}
+    {!door && !result && !readError && <p className="py-10 text-center text-[13px] text-ink-secondary">{preparing ? "Getting your inbox ready" : "Loading…"}</p>}
     {/* Routines draws its own list, so its emptiness is the rollup's, not
         the card list's. Reading `list` here would print "your routines have
         not run yet" underneath four routines that plainly had. */}
-    {result && inboxShowsEmpty(view, list, routineRows, ownRows) && <p className="rounded-xl border border-dashed border-hairline/60 p-8 text-center text-[13px] text-ink-secondary">{query ? "No matching Inbox items." : (INBOX_VIEW_EMPTY[view] ?? "No items in this view yet.")}
-      {door && !query && view === "decisions" && <span className="mt-1 block">{t("ux.l2b.door.emptyMore")}</span>}</p>}
+    {door && result && inboxShowsEmpty(view, list, routineRows, ownRows) && <EmptyState icon={query ? Search : InboxIcon}
+      title={query ? "No matching Inbox items." : (INBOX_VIEW_EMPTY[view] ?? "No items in this view yet.")} text={!query && view === "decisions" ? t("ux.l2b.door.emptyMore") : undefined} />}
+    {!door && result && inboxShowsEmpty(view, list, routineRows, ownRows) && <p className="rounded-xl border border-dashed border-hairline/60 p-8 text-center text-[13px] text-ink-secondary">{query ? "No matching Inbox items." : (INBOX_VIEW_EMPTY[view] ?? "No items in this view yet.")}</p>}
     {/* A BACKUP THAT WAITS ON A CARD.
         Every backup closes and reopens Murage, and a run waiting on the
         owner cannot survive that, so the backup waits. Ask cards wait
@@ -949,7 +1057,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         stopping. It clears itself the moment the card is answered. */}
     {fluxUsedUp && (
       <InboxSection label={t("ux.l2b.flux.section")}>
-        <div role="status" data-needs-flux className="rounded-xl border border-warning/30 bg-warning/[0.06] p-4 text-[13px]">
+        <div role="status" data-needs-flux className={alertBox("warning")}>
           <p className="font-medium text-ink">{t("ux.l2b.flux.title")}</p>
           {/* The store apps name no adding more allowance (H116): the existing wait-or-pick-another line, chosen by key for every language. */}
           <p className="mt-1 text-ink-secondary">{t(opensPurchasePages() ? "ux.l2b.flux.detail" : "ux.l2b.health.doc.engineLimit.step")}</p>
@@ -970,7 +1078,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     )}
     {diskLow && <DiskLowCard diskLow={diskLow} />}
     {hookNeeds.map(need => <InboxSection key={`hook:${need.engine}`} label={need.engine}>
-      <div role="status" className="rounded-xl border border-danger/30 bg-danger/[0.06] p-4 text-[13px]">
+      <div role="status" className={alertBox("danger")}>
         <p>{t("runtimeError.local.engine-hook-repair-failed.message", { engine: need.engine })}</p>
         <button type="button" className={button} onClick={() => {
           const restart = window.muragebox?.restartForFluxKey;
@@ -982,7 +1090,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     </InboxSection>)}
     {backupFailed && (
       <InboxSection label="Backups">
-        <div role="status" className="rounded-xl border border-danger/30 bg-danger/[0.06] p-4 text-[13px]">
+        <div role="status" className={alertBox("danger")}>
           <p className="font-medium text-ink">The last backup didn't finish</p>
           <p className="mt-1 text-ink-secondary">{backupNoticeSentence(backupFailed, t)}</p>
           {onOpenBackups && <div className="mt-3 flex flex-wrap gap-2"><button className={button} onClick={onOpenBackups}>Open Backups</button></div>}
@@ -1006,7 +1114,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     )}
     {backupWaiting && (
       <InboxSection label="Backups">
-        <div className="rounded-xl border border-warning/30 bg-warning/[0.06] p-4 text-[13px]">
+        <div className={alertBox("warning")}>
           <p className="font-medium text-ink">{backupWaitingSentence(backupWaiting.bots, "daily")}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {backupWaiting.bots.filter((bot, index) => backupWaiting.bots.findIndex(other => other.threadId === bot.threadId) === index).map(bot => (
@@ -1026,7 +1134,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         <ul className="space-y-2" aria-label="Bots that can't answer">
           {signedOut.map(engine => (
             isCloudHome() ? (
-            <li key={engine.id} className="rounded-xl border border-warning/30 bg-warning/[0.06] p-4 text-[13px]">
+            <li key={engine.id} className={alertBox("warning")}>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="min-w-0 flex-1">
                   <p className="font-medium text-ink">{signedOutCopy(engine.name, isCloudHome(), !!engine.signInCommand).title}</p>
@@ -1068,7 +1176,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
       <InboxSection label="Connections to restore">
         <ul className="space-y-2" aria-label="Connections to restore">
           {restoreRows.map(row => (
-            <li key={row.id} className="rounded-xl border border-warning/30 bg-warning/[0.06] p-4 text-[13px]">
+            <li key={row.id} className={alertBox("warning")}>
               <p className="font-medium text-ink">{row.detail}</p>
               <p className="mt-1 text-ink-secondary">
                 Stopped: {row.routines.join(", ")}. {row.bots.length === 1 ? row.bots[0] : `${row.bots.length} bots`} cannot carry on until it is reconnected.
@@ -1090,7 +1198,16 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
         that is still down says so and names why. Nothing here is counted:
         see INBOX_VIEWS. Routines counts the ROWS a person sees, not the runs
         behind them. */}
-    {view === "routines" && routineRows.length > 0 && result && (
+    {door && view === "routines" && routineRows.length > 0 && result && (
+      <Card title="Routines" count={routineRows.length} className="mt-4 first:mt-0" aside={<span className="lk-meta">{routinesCoverLine(routineRows)}</span>}>
+        <Rows label="Routines">
+          {routineRows.map(routine => <Row key={routine.routineKey} wrap title={routine.routineName} meta={<>{routine.botLabel} · <span>{routineRunLine(routine)}</span></>}
+            trail={<Badge tone={routine.verdict === "stuck" ? "bad" : routine.verdict === "waiting" ? "warn" : undefined}>{routineVerdictLine(routine)}</Badge>}
+            actions={routine.link && <Button onClick={() => onOpen(routine.link!)}>Open latest run</Button>} />)}
+        </Rows>
+      </Card>
+    )}
+    {!door && view === "routines" && routineRows.length > 0 && result && (
       <InboxSection label="Routines" aside={<span className="text-[12px] text-ink-secondary">{routinesCoverLine(routineRows)}</span>}>
         <ul className="space-y-2" aria-label="Routines">
           {routineRows.map(routine => (
@@ -1110,7 +1227,7 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
     )}
     {staleLine&&<p role="status">{staleLine}</p>}
     {projectRows.length>0&&<Suspense fallback={<p>Loading project decisions</p>}><ProjectRows onOpen={onOpen} rows={projectRows} onSettled={()=>settle()} onStale={reloadStale}/></Suspense>}
-    {list.length > 0 && (
+    {!door && list.length > 0 && (
       <InboxSection
         label={sections ? "From your bots" : "Items"}
         aside={<>
@@ -1121,11 +1238,24 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
           {clearable.length > 1 && <button className={button} disabled={saving} aria-label={`Clear all ${clearable.length} that need nothing from you`} onClick={() => void clearAll(clearable)}>Clear all {clearable.length}</button>}
         </>}
       >
-        {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerDown={() => { doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={() => { doorOver.current = false; releaseDoor(); }}>
-          {chipBots.length > 1 && <div role="group" aria-label={t("ux.l2b.door.chipsLabel")} data-needs-chips className="mb-3 flex flex-wrap gap-2 max-md:flex-nowrap max-md:overflow-x-auto max-md:py-0.5 max-md:[&>button]:shrink-0">
-            <button type="button" className={viewTab(!picked)} aria-pressed={!picked} onClick={() => { setHeld(null); setBotFilter(""); }}>{t("ux.l2b.door.chipAll", { n: ordered.length })}</button>
-            {chipBots.map(bot => <button key={bot} type="button" className={viewTab(picked === bot)} aria-pressed={picked === bot} onClick={() => { setHeld(null); setBotFilter(bot); }}>{t("ux.l2b.door.chip", { bot, n: chips.find(chip => chip.bot === bot)?.count ?? 0 })}</button>)}
-          </div>}
+        <ul className="space-y-2" aria-label="Inbox items">
+          {list.map(item => <li key={item.id} className={`rounded-xl border bg-inset p-4 ${item.read ? "border-hairline/50" : "border-hairline"}`} data-inbox-id={item.id}>{cardBody(item)}</li>)}
+        </ul>
+      </InboxSection>
+    )}
+    {door && list.length > 0 && <section aria-labelledby="needs-list" className="lk-card mt-4 first:mt-0">
+      <div className="lk-card-head flex-wrap">
+        <h2 id="needs-list" className="lk-card-title">{listTitle}</h2>
+        <Count value={shownRows.length} />
+        <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+          {listNote && <span className="lk-meta">{listNote}</span>}
+          {/* Beside the requests it acts on, and named for them. Under the
+              engine rows it read as though it dismissed THEM. */}
+          {dismissible.length > 1 && <button className={button} disabled={saving} aria-label={`Dismiss all ${dismissible.length} connection requests`} onClick={() => void dismiss(dismissible)}>Dismiss all {dismissible.length}</button>}
+          {clearable.length > 1 && <button className={button} disabled={saving} aria-label={`Clear all ${clearable.length} that need nothing from you`} onClick={() => void clearAll(clearable)}>Clear all {clearable.length}</button>}
+        </div>
+      </div>
+      {doorRows ? <div data-needs-door ref={doorBox} onMouseOver={() => { doorOver.current = true; doorKeys.current = false; holdDoor(); }} onPointerDown={() => { doorKeys.current = false; holdDoor(); }} onKeyDown={() => { doorKeys.current = true; doorFocus.current = true; }} onFocus={() => { if (!doorKeys.current) return; doorFocus.current = true; holdDoor(); }} onMouseLeave={() => { doorOver.current = false; releaseDoor(); }}>
           <p className="sr-only">{t("ux.l2b.door.keys")}</p>
           <div onKeyDownCapture={onDoorKeyCapture} onKeyDown={onDoorKey}>
             {doorLayout.map((group, at) => {
@@ -1136,24 +1266,21 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
               const bulkBot = held ? heldGroup?.bulkBot ?? group.bot : botBulk(group.bot, liveRows).bot;
               const bulkIds = botOkIds(bulkBot, liveRows);
               const bulkButton = bulkBot && (held ? held.botButtons.includes(bulkBot) && (heldGroup !== undefined || !group.bot) : bulkIds.length > 1 || botApproving === bulkBot)
-                ? <button type="button" data-needs-bot-approve-all={bulkBot} className={button} disabled={botApproving !== null || bulkIds.length === 0} onClick={() => void approveAllFromBot(bulkBot, bulkIds)}>
-                  {botApproving === bulkBot ? `Approving ${bulkBot}'s cards…` : `Approve all ${bulkIds.length} from ${bulkBot}`}
+                ? <button type="button" data-needs-bot-approve-all={labelOf(bulkBot)} className={button} disabled={botApproving !== null || bulkIds.length === 0} onClick={() => void approveAllFromBot(bulkBot, bulkIds)}>
+                  {botApproving === bulkBot ? `Approving ${labelOf(bulkBot)}'s cards…` : `Approve all ${bulkIds.length} from ${labelOf(bulkBot)}`}
                 </button> : null;
-              return <div key={`${at}:${group.bot || "all"}`} className="mt-3 first:mt-0">
-              {(group.bot || bulkButton) && <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                {group.bot ? <h3 className={sectionHeading}>{t("ux.l2b.door.group", { bot: group.bot, n: liveRows.length })}</h3> : <span />}
+              return <div key={`${at}:${group.bot || "all"}`} className="border-t border-hairline/30 first:border-t-0">
+              {(group.bot || bulkButton) && <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 px-4 py-1">
+                {group.bot ? <h3 className="lk-sub !p-0">{t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length })}</h3> : <span />}
                 {bulkButton}
               </div>}
-              <ul className="space-y-2" aria-label={group.bot ? t("ux.l2b.door.group", { bot: group.bot, n: liveRows.length }) : t("ux.l2a.door.needsYou")}>
+              <ul role="list" className="lk-rows px-2 pb-2" aria-label={group.bot ? t("ux.l2b.door.group", { bot: labelOf(group.bot), n: liveRows.length }) : t("ux.l2a.door.needsYou")}>
                 {group.entries.map(({ item, live }) => {
-                  if (!live) return <li key={item.id} data-needs-resolved={item.id} style={rowHeights.current.has(item.id) ? { minHeight: rowHeights.current.get(item.id) } : undefined} className="rounded-xl border border-hairline/30 bg-inset opacity-60">
-                    <div className="flex min-h-14 flex-wrap items-center gap-3 px-3 py-2">
-                      <p className="min-w-0 flex-1 basis-48 break-words text-[14px] leading-snug text-ink-secondary">{rowLine(cardOf(item), botOf(item), requestSummary) || item.title}</p>
-                      <span className="text-[12px] text-ink-secondary">{answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"}</span>
-                    </div>
-                  </li>;
+                  if (!live) return <GoneNeedsRow key={item.id} id={item.id} height={rowHeights.current.get(item.id)}
+                    line={rowLine(cardOf(item), botNameFromSource(item.sourceLabel), requestSummary) || item.title}
+                    status={answeredHere.current.has(item.id) ? "Answered" : "No longer waiting"} />;
                   const card = cardOf(item);
-                  const bot = botOf(item);
+                  const bot = botNameFromSource(item.sourceLabel), label = labelOf(botOf(item));
                   const since = waitingSinceTime(item.at, Date.now());
                   const botRecord = item.botId ? store?.state.bots.find(entry => entry.id === item.botId) : undefined;
                   // APPROVALS-SIMPLE-1018: the bot's words on the line, Murage's kind on the grey line, no command here
@@ -1164,15 +1291,15 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
                     key={item.id}
                     id={item.id}
                     line={rowLine(card, bot, requestSummary) || item.title}
-                    meta={approval ? rowMeta({ kind: rowKind(item, card), ...(bot ? { bot } : {}), time: since, ...(item.bulk ? { bulk: item.bulk } : {}), note: held ? held.bulkNote : bulkNote })
-                      : bot ? t("ux.l2b.door.meta", { bot, time: since }) : t("ux.l2b.door.metaNoBot", { time: since })}
+                    meta={approval ? rowMeta({ kind: rowKind(item, card), ...(bot ? { bot: label } : {}), time: since, ...(item.bulk ? { bulk: item.bulk } : {}), note: held ? held.bulkNote : bulkNote })
+                      : bot ? t("ux.l2b.door.meta", { bot: label, time: since }) : t("ux.l2b.door.metaNoBot", { time: since })}
                     details={item.kind === "request"}
-                    avatar={botRecord ? <BotAvatar bot={botRecord} size={32} /> : undefined}
+                    avatar={botRecord ? <BotAvatar bot={botRecord} size={28} /> : undefined}
                     open={shownOpen === item.id}
                     cameBack={cameBack(item, Date.now())}
                     onToggle={() => openRow(shownOpen === item.id ? null : item.id)}
                     headRef={(element) => { if (element) heads.current.set(item.id, element); else heads.current.delete(item.id); }}
-                    actions={card ? <InboxQuickAnswer threadId={item.link.threadId} card={card} botName={bot} labelledBy={`needs-row-line-${item.id}`} onSettled={() => settledInline(item)} onApprover={approverFor(item.id)} onAnswering={answeringFor(item.id)} /> : undefined}
+                    actions={card ? <InboxQuickAnswer kit threadId={item.link.threadId} card={card} botName={bot} labelledBy={`needs-row-line-${item.id}`} onSettled={() => settledInline(item)} onApprover={approverFor(item.id)} onAnswering={answeringFor(item.id)} /> : undefined}
                     onNotNow={item.snoozedUntil !== null && item.snoozedUntil > Date.now() ? undefined : () => snooze(item)}
                     onNext={nextId ? () => openRow(nextId) : undefined}
                   >{cardBody(item)}</NeedsRow>;
@@ -1181,19 +1308,22 @@ export function Inbox({ onOpen, onClose, onOpenBackups, onOpenLearning, onOpenSe
             </div>;
             })}
           </div>
-        </div> : <ul className="space-y-2" aria-label="Inbox items">
-          {list.map(item => <li key={item.id} className={`rounded-xl border bg-inset p-4 ${item.read ? "border-hairline/50" : "border-hairline"}`} data-inbox-id={item.id}>{cardBody(item)}</li>)}
-        </ul>}
-      </InboxSection>
-    )}
+        </div> : <ul role="list" className="lk-rows px-2 pb-2" aria-label="Inbox items">
+        {list.map(item => <li key={item.id} className="lk-item px-2 py-3" data-inbox-id={item.id}>{cardBody(item)}</li>)}
+      </ul>}
+    </section>}
     </div>
     {/* Only when there is somewhere to go. "Page 1 of 1" between two
         disabled buttons was a footer for nothing. */}
-    {result && result.total > result.pageSize && <footer className="mt-4 flex items-center justify-between gap-3 border-t border-hairline/40 pt-4">
+    {result && result.total > result.pageSize && <footer className={`flex items-center justify-between gap-3 ${door ? "" : "mt-4 border-t border-hairline/40 pt-4"}`}>
       <button className={button} disabled={page === 0} onClick={() => setPage(current => current - 1)}>Previous</button>
       <span className="text-[12px] text-ink-secondary">Page {page + 1} of {Math.ceil(result.total / result.pageSize)}</span>
       <button className={button} disabled={(page + 1) * result.pageSize >= result.total} onClick={() => { const next = result.next; setCursors(current => { const kept = [...current]; kept[page + 1] = next; return kept; }); setPage(current => current + 1); }}>Next</button>
     </footer>}
-    </BoxBody>
+  </>;
+  return <section aria-labelledby="inbox-title" aria-busy={loading} className={door ? `${BOX_FRAME} w-full flex-1 bg-app text-ink` : `${BOX_FRAME} mx-auto h-full w-full max-w-4xl bg-panel text-ink`}>
+    {doorHead}{classicHead}
+    {door ? <BoxBody className="[&>.lk-page>.lk-wrap]:pt-0"><PageArea narrow>{doorBar}{content}</PageArea></BoxBody>
+      : <BoxBody className="flex flex-col p-4 sm:p-6">{classicBar}{content}</BoxBody>}
   </section>;
 }

@@ -117,6 +117,7 @@ beforeEach(async () => {
   await import("./CommandPalette");
   await import("./SettingsModal");
   // Today's Detailed blocks are lazy chunks too (TodayView.tsx DoneDetailedChunk)
+  await import("./today/board-parts"); // the board loads after the first paint since 1.0.27
   await import("./today/TeamToday");
   ({ SettingsAddressLink } = await import("./SettingsAddressLink"));
   vi.useFakeTimers({ shouldAdvanceTime: false });
@@ -325,8 +326,9 @@ describe.each(["calm", "detailed"] as const)("H105 Today (%s view): no empty-day
     expect(seen.filter((frame) => CLAIMS.some((claim) => frame.includes(claim)))).toEqual([]);
     await advance(ROSTER_MS);
     expect(text()).not.toContain(CRASH);
-    // the routine has arrived (a routine with nothing left today), and the "none" claim never came
-    expect(text()).toContain("Nothing scheduled for today.");
+    // the routine has arrived (one that is never due), and the "none" claim never came. 1.0.27: a Your day card with
+    // nothing to say folds away, so its going is the sign (was the line "Nothing scheduled for today.").
+    expect(document.getElementById("today-day")).toBeNull();
     expect(text()).not.toContain(NONE);
   }, 60_000);
 
@@ -335,9 +337,8 @@ describe.each(["calm", "detailed"] as const)("H105 Today (%s view): no empty-day
     await advance(ROSTER_MS + 500);
     expect(text()).not.toContain(CRASH);
     expect(text()).toContain(NONE);
-    // the layout's own Done card is drawn and says it once the answer is in (Detailed: inside its grid)
-    const done = view === "detailed" ? document.querySelector('[data-today-view="detailed"]')?.textContent ?? "" : text();
-    expect(done).toContain("Nothing finished yet today");
+    // nothing is done and nothing ever was: no Done card (1.0.27: an empty block folds away; was "Nothing finished yet today")
+    expect(document.getElementById("today-done")).toBeNull();
   }, 60_000);
 });
 
@@ -574,10 +575,10 @@ describe("H105 a failed routines read: Today never says there are none, and the 
     expect(text()).not.toContain(CRASH);
     expect(down.filter((frame) => CLAIMS.some((claim) => frame.includes(claim)))).toEqual([]);
     failRoutines = false;
-    for (let t = 0; t < 40_000 && !text().includes("Nothing scheduled for today."); t += 400) await advance(400);
+    for (let t = 0; t < 40_000 && document.getElementById("today-day"); t += 400) await advance(400);
     expect(text()).not.toContain(CRASH);
-    // the routine has arrived (a routine with nothing left today) with no click, and the "none" claim never came
-    expect(text()).toContain("Nothing scheduled for today.");
+    // the routine has arrived (one that is never due) with no click: Your day has nothing to say and folds (as above)
+    expect(document.getElementById("today-day")).toBeNull();
     expect(text()).not.toContain("No routines yet");
   }, 60_000);
 });

@@ -228,8 +228,8 @@ const MODE_FULL_AUTO = "auto-high";
 // 43). Custom models from ~/.factory/settings.json are per-machine and carry a
 // `custom:` prefix, so they can't be enumerated statically; a bot can still be
 // switched onto one through the model picker (PATCH /api/bots/:id).
-// Exact IDs: https://docs.factory.com/models (2026-11-14). Native discovery still wins.
-// Opus/Sonnet 5.6, GPT-6.3 Astra, GPT-6.2 Sol/Astra: built-in catalog of droid 1.40.0 (2026-12-23).
+// Exact IDs: https://docs.factory.com/models (read again 2026-12-26); each one is also in the built-in
+// catalog of droid 1.42.0. The models that page marks Deprecated are not added.
 const MODELS = {
   default: "claude-opus-5",
   options: [
@@ -251,8 +251,13 @@ const MODELS = {
     { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
     { id: "claude-haiku-5-5", label: "Claude Haiku 5.5" },
     { id: "gpt-6.3-astra", label: "GPT-6.3 Astra" },
+    { id: "gpt-6.3-astra-fast", label: "GPT-6.3 Astra Fast" },
     { id: "gpt-6.2-sol", label: "GPT-6.2 Sol" },
+    { id: "gpt-6.2-sol-fast", label: "GPT-6.2 Sol Fast" },
+    { id: "gpt-6.2-sol-ultrafast", label: "GPT-6.2 Sol Ultra Fast" },
     { id: "gpt-6.2-astra", label: "GPT-6.2 Astra" },
+    { id: "gpt-6.2-astra-fast", label: "GPT-6.2 Astra Fast" },
+    { id: "gpt-6.2-astra-ultrafast", label: "GPT-6.2 Astra Ultra Fast" },
     { id: "gpt-6-astra", label: "GPT-6 Astra" },
     { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
     { id: "gpt-6.1-sol-ultrafast", label: "GPT-6.1 Sol Ultra Fast" },
@@ -273,6 +278,8 @@ const MODELS = {
     { id: "gpt-5.3-codex", label: "GPT-5.3-Codex" },
     { id: "gpt-5.3-codex-fast", label: "GPT-5.3-Codex Fast" },
     { id: "gpt-5.2", label: "GPT-5.2" },
+    { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+    { id: "gemini-helium", label: "Gemini Helium" },
     { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
     { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
     { id: "gemini-4-argon", label: "Gemini 4 Argon" },
@@ -284,8 +291,11 @@ const MODELS = {
     { id: "grok-4.7", label: "Grok 4.7" },
     { id: "grok-4.5", label: "Grok 4.5" },
     { id: "inkling", label: "Inkling" },
+    { id: "mistral-5-flash", label: "Mistral 5 Flash" },
+    { id: "mistral-5-nano", label: "Mistral 5 Nano" },
     { id: "mistral-large-4", label: "Mistral Large 4" },
     { id: "mistral-medium-3.5", label: "Mistral Medium 3.5" },
+    { id: "glm-5.4", label: "GLM-5.4" },
     { id: "glm-5.3-flash", label: "GLM-5.3-Flash" },
     { id: "glm-5.3", label: "GLM-5.3" },
     { id: "glm-5.2-fast", label: "GLM-5.2 Fast" },
@@ -293,6 +303,7 @@ const MODELS = {
     { id: "qwen3.8-max", label: "Qwen3.8 Max" },
     { id: "nemotron-3.5-super", label: "Nemotron 3.5 Super" },
     { id: "nemotron-3-ultra", label: "Nemotron 3 Ultra" },
+    { id: "deepseek-v4.1-flash-1214", label: "DeepSeek V4.1 Flash 1214" },
     { id: "deepseek-v4.1-flash-1017", label: "DeepSeek V4.1 Flash 1017" },
     { id: "deepseek-v4.1-flash", label: "DeepSeek V4.1 Flash" },
     { id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash" },
@@ -300,6 +311,7 @@ const MODELS = {
     { id: "muse-spark-1.3", label: "Muse Spark 1.3" },
     { id: "muse-spark-1.2", label: "Muse Spark 1.2" },
     { id: "beam-1.0", label: "Beam 1.0" },
+    { id: "ergo-1.0", label: "Ergo 1.0" },
     { id: "claude-opus-5", label: "Claude Opus 5" },
     { id: "claude-sonnet-5", label: "Claude Sonnet 5" },
     { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5" },
