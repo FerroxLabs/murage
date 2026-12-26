@@ -86,7 +86,7 @@ it(`W3-HTTP-large the owner forgets the first message of a ${TURNS}-turn chat: a
   const flipped = "FROM memory_disclosures d JOIN memory_receipt_lines r ON r.bundle_id=d.bundle_id WHERE d.state='revoked'";
   expect(store(db => n(db, `SELECT count(*) AS n ${flipped}`))).toBeGreaterThan(0);
   expect(store(db => n(db, `SELECT count(*) AS n ${flipped} AND NOT EXISTS(SELECT 1 FROM memory_deny_point p JOIN memory_revoke_audience a ON a.revoke_id=p.revoke_id WHERE p.thread_id=d.thread_id AND p.lsn=r.first_lsn)`))).toBe(0);
-}, 400000);
+}, 60000);
 
 // W13-HTTP (ASTRA b5e6a527a7 High: the drain closure needs its own base RED, not one behind A:81): a forget on the same route flips the
 // receipts that cited the forgotten line; the flip drain settles them in its own commit (RECEIPTS R-1/R-2): once the queue is empty, no
@@ -97,7 +97,20 @@ it("W13-HTTP a forget's flipped receipts are settled by the flip drain itself: w
     expect((await call("POST", `/api/bots/${a.bot.id}/messages`, { threadId: a.bot.threadId, text: `Note ${i}: the box holds ${i} cups.` })).status).toBe(202);
     await expect.poll(idle, { timeout: 60000 }).toBe(true);
   }
-  expect((await call("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${a.bot.threadId}:${a.owner}` })).status).toBe(200);
+  const picture = (when: string) => console.log("PICTURE " + when + " " + JSON.stringify(store(db => ({
+    receipts: db.prepare("SELECT state, count(*) AS n FROM memory_disclosures WHERE thread_id=? GROUP BY state").all(a.bot.threadId),
+    cites: db.prepare("SELECT d.state AS state, (SELECT count(*) FROM memory_disclosure_refs x WHERE x.bundle_id=d.bundle_id AND x.kind='source') AS sources, (SELECT count(*) FROM memory_disclosure_refs x WHERE x.bundle_id=d.bundle_id AND x.kind='source' AND CAST(x.ref_id AS TEXT)=?) AS line FROM memory_disclosures d WHERE d.thread_id=? ORDER BY d.rowid").all(`message:${a.bot.threadId}:${a.owner}`, a.bot.threadId).map(row => `${row.state}:${row.sources}:${row.line}`),
+    source: db.prepare("SELECT state, revision FROM memory_sources WHERE id=?").all(`message:${a.bot.threadId}:${a.owner}`),
+    withheld: (() => { const ids = (db.prepare("SELECT id, role FROM messages WHERE thread_id=? ORDER BY at, id").all(a.bot.threadId) as Array<{ id: string; role: string }>); const seen = denyLookup(db, { threadId: a.bot.threadId, lines: ids.map(row => ({ messageId: row.id, author: row.role === "user" ? "owner" as const : "generated" as const })) }, { audience: null }); return ids.map(row => `${row.role === "user" ? "u" : "b"}:${seen.get(row.id)?.state}`).join(" "); })(),
+    lines: n(db, "SELECT count(*) AS n FROM memory_receipt_lines r JOIN memory_disclosures d ON d.bundle_id=r.bundle_id WHERE d.thread_id=?", a.bot.threadId),
+    all: db.prepare("SELECT state, count(*) AS n FROM memory_disclosures GROUP BY state").all(),
+    queue: n(db, "SELECT count(*) AS n FROM memory_receipt_flips"),
+    jobs: db.prepare("SELECT state, count(*) AS n FROM memory_revoke_jobs GROUP BY state").all(),
+    messages: db.prepare("SELECT role, count(*) AS n FROM messages WHERE thread_id=? GROUP BY role").all(a.bot.threadId),
+  }))));
+  picture("before");
+  const answer = (await call("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${a.bot.threadId}:${a.owner}` }));
+  console.log("PICTURE answer " + JSON.stringify(answer)); expect(answer.status).toBe(200); picture("after"); setTimeout(() => { try { picture("later"); } catch (error) { console.log("PICTURE none " + String(error)); } }, 60000);
   const flipped = "FROM memory_disclosures d JOIN memory_receipt_lines r ON r.bundle_id=d.bundle_id WHERE d.state='revoked'";
   // precondition: the forget flipped receipts that cite the line (else every line below is empty)
   await expect.poll(() => store(db => n(db, `SELECT count(*) AS n ${flipped}`)), { timeout: 120000 }).toBeGreaterThan(0);

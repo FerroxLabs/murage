@@ -26,7 +26,7 @@ export async function endpoint(protocol: "imap" | "smtp", pair: ReturnType<typeo
   const secureContext = createSecureContext(pair);
   const sockets = new Set<Socket>();
   const waiting = new Map<Socket, () => void>();
-  const record = { letters: [] as string[], copies: [] as string[], accept: undefined as ((raw: string) => Promise<void>) | undefined, received: "", release: undefined as (() => void) | undefined, idle: false, renewals: 0, mode: "ok", messages: 2, validity: 1, bytes: 0, envelopes: 0, connections: 0, plain: [] as string[], secured: [] as string[], echoes: 0 };
+  const record = { letters: [] as string[], copies: [] as string[], accept: undefined as ((raw: string) => Promise<void>) | undefined, received: "", release: undefined as (() => void) | undefined, idle: false, renewals: 0, mode: "ok", messages: 2, validity: 1, bytes: 0, envelopes: 0, connections: 0, page: "<b>Copy body</b>", plain: [] as string[], secured: [] as string[], echoes: 0 };
   const server = createServer(socket => {
     record.connections++;
     sockets.add(socket);
@@ -162,7 +162,7 @@ export async function endpoint(protocol: "imap" | "smtp", pair: ReturnType<typeo
               fields.push(`BODY[${part[1].toUpperCase()}] {${Buffer.byteLength(header)}}\r\n${header}`);
             } else if (part) {
               const amount = Math.min(Number(part[2] ?? 41943040), 41943040);
-              const text = part[1] !== "1" ? "private attachment" : sent ? Buffer.from("<b>Copy body</b>").toString("base64")
+              const text = part[1] !== "1" ? "private attachment" : sent ? Buffer.from(record.page).toString("base64").slice(0, amount)
                 : record.received || "Outside request".padEnd(amount, "x");
               record.bytes += Buffer.byteLength(text);
               fields.push(`BODY[${part[1]}]<0> {${Buffer.byteLength(text)}}\r\n${text}`);

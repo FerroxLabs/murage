@@ -3,7 +3,7 @@ import { safeWipeSync } from "../server/testing/safe-wipe.mjs";
 import { test } from "node:test";
 import { registerHooks } from "node:module";
 import { EventEmitter } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -190,4 +190,19 @@ test("retries share cleanup and explicit stop prevents replacement",async(t)=>{
   const results=await Promise.all([a,b]);assert.deepEqual(results[0],results[1]);
   assert.equal(results[0].status,"error");assert.match(results[0].message,/cancelled/);
   assert.equal(fixture.hosts.length,1);assert.equal(host.destroys,1);
+});
+
+// GitHub #50: on macOS nothing left on disk stands for a driver; only one this run started is ever stopped.
+test("files a killed app left are read as no driver: start replaces them, the stop before a backup ends, nothing is signalled",async(t)=>{
+  const cua=await setup(t),descriptor=path.join(fixture.home,"cua-connection.json"),runtime=path.join(fixture.home,"cua-runtime");
+  mkdirSync(runtime);
+  for(const name of ["driver.pid","driver.owner.json"])writeFileSync(path.join(runtime,name),name==="driver.pid"?String(process.pid):JSON.stringify({pid:process.pid,start:null,generation:"00000000000f"}));
+  writeFileSync(descriptor,JSON.stringify({mode:"embedded",status:"ready",generation:"00000000000f",socketPath:"/gone.sock"}));
+  const signals=t.mock.method(process,"kill",()=>true);
+  fixture.socketReady=true;const started=cua.startCua();await answerStatusRead();
+  const connection=await started;assert.equal(connection.mode,"standalone");
+  assert.equal(JSON.parse(readFileSync(descriptor,"utf8")).generation,connection.generation);
+  cua.beginCuaShutdown();await cua.stopCua();
+  assert.equal(JSON.parse(readFileSync(descriptor,"utf8")).mode,"unavailable");
+  assert.equal(signals.mock.callCount(),0);assert.equal(fixture.hosts.length,0);
 });

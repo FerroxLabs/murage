@@ -720,7 +720,7 @@
       "zone": "other",
       "code": "if (migrated) { saveConfig({ mcpServers: migrated }); cfg.mcpServers = migrated; }",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|const indexHtml = withCloudHomeId(readFileSync(join(STATIC_DIR, \"index.html\")));",
+        "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|const indexHtml = withCloudHomeId(await fsPromises.readFile(join(STATIC_DIR, \"index.html\")));",
         "server/index.ts|releaseForgetStampCounts|return res.end(method === \"HEAD\" ? undefined : data);|other|if (safe === \"/index.html\") { data = withCloudHomeId(data); setupResponder?.served(); }"
       ]
     },
@@ -2244,9 +2244,9 @@
         "server/store.ts|patchGroup||other|this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => [\"busyBotId\", \"unread\"].includes(key)) });",
         "server/store.ts|pinGroupCwd||other|this.saveGroups();",
         "server/store.ts|pinGroupFolder||other|try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }",
-        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|rebaseGroupPinnedCwd||other|this.saveGroups();",
-        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|renameGroupTask||other|this.saveGroups();",
         "server/store.ts|setGroupProjectModel||other|this.saveGroups();",
         "server/store.ts|setTaskHeldQueueRow||other|this.saveBots(); this.saveGroups();",
@@ -2588,7 +2588,8 @@
         "server/memory/root-set-reclaim.ts|reclaimRootSetsWhenIdle||other|try { options.hold?.(false); } catch { /* released */ }",
         "server/memory/root-set-reclaim.ts|reclaimRootSetsWhenIdle||other|try { options.hold?.(true); } catch { /* not held */ }",
         "server/memory/schema.ts|referencesBrokenFrom||other|const failures = hold(() => db.prepare(`PRAGMA foreign_key_check(${JSON.stringify(table)})`).all());",
-        "server/project-usage-dispatch.ts|accountPresentedProjectEvent||other|if (event.type === \"request.opened\" && hold()) return false;"
+        "server/project-usage-dispatch.ts|accountPresentedProjectEvent||other|if (event.type === \"request.opened\" && hold()) return false;",
+        "server/refused-sends.ts|settleRefusedSendsForStepBack||other|hold(ids);"
       ]
     },
     "classification": "staged-bot",
@@ -4946,12 +4947,13 @@
         "server/phone-calls/service.ts|saveSettings||other|const rev = this.revisions.save(settings);",
         "server/project-old-files.ts|copyProject||other|const first = reserve(record.root, record, OLD_FILES_NAME, next => save(next));",
         "server/project-old-files.ts|copyProject||other|const later = reserve(root, slot, LATER_FILES_NAME, next => save({ later: next }));",
+        "server/project-old-files.ts|copyProject||other|if (record.rootExact !== exactId(rootNow)) save({ rootExact: rootNow });",
         "server/project-old-files.ts|copyProject||other|save({ later: slot });",
         "server/project-old-files.ts|copyProject||other|save({ later: undefined, staging: undefined });",
         "server/project-old-files.ts|copyProject||other|save({ staging: undefined });",
-        "server/project-old-files.ts|copyProject||other|save({ staging: { name: basename(folder), id } });",
-        "server/project-old-files.ts|copyProject||other|save({ staging: { name: basename(stage.folder), id: stage.id, payloadId } });",
-        "server/project-old-files.ts|reserve||other|if (!slot.made || !slot.targetId) save({ ...slot, made: true, targetId: id });",
+        "server/project-old-files.ts|copyProject||other|save({ staging: { name: basename(folder), id: rounded(id) } });",
+        "server/project-old-files.ts|copyProject||other|save({ staging: { name: basename(stage.folder), id: rounded(stage.id), payloadId } });",
+        "server/project-old-files.ts|reserve||other|if (!slot.made || !slot.targetId || slot.targetExact !== targetExact) save({ ...slot, made: true, targetId: rounded(id), targetExact });",
         "server/project-old-files.ts|reserve||other|save(slot);",
         "server/publish/publish-ops.ts|saveSite||other|this.registry.save(botId, site, includeAll);",
         "server/remote-control.ts|seen||other|return at > this.state.seenAt ? this.save({ ...this.snapshot(), seenAt: at }) : this.snapshot();",
@@ -5622,7 +5624,8 @@
       "zone": "other",
       "code": "this.saveGroups();",
       "callers": [
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteGroupTask(group.id, threadId, { committed: removeCopyAfterDelete });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteGroupTask(group.id, threadId, { committed: removeCopyAfterDelete });",
+        "server/store.ts|finishDeletedChats||other|for (const group of this.groups) if (!group.dm && !ownerDeletedThread(db, groupDeletionKey(group.id))) for (const task of group.tasks ?? []) listed.set(task.threadId, () => this.deleteGroupTask(group.id, task.threadId, options));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -5638,7 +5641,8 @@
       "code": "if (bot.tasks.length < 2) this.createTask(botId, undefined, false);",
       "callers": [
         "server/handoff-dispatch.ts|removeEmptyFreshTask||other|try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }",
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });",
+        "server/store.ts|finishDeletedChats||other|for (const bot of this.bots) if (!botDeleted(db, bot.id)) for (const task of bot.tasks ?? []) if (!task.sharedWork) listed.set(task.threadId, () => this.deleteTask(bot.id, task.threadId, undefined, options));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -5654,7 +5658,8 @@
       "code": "try{this.saveBots();}",
       "callers": [
         "server/handoff-dispatch.ts|removeEmptyFreshTask||other|try { return store.deleteTask(botId, threadId) !== null; } catch { return false; }",
-        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });"
+        "server/index.ts|releaseForgetStampCounts|if (m && method === \"DELETE\") {|other|const deleted = store.deleteTask(bot.id, threadId, url.searchParams.get(\"nextThreadId\") ?? undefined, { committed: removeCopyAfterDelete });",
+        "server/store.ts|finishDeletedChats||other|for (const bot of this.bots) if (!botDeleted(db, bot.id)) for (const task of bot.tasks ?? []) if (!task.sharedWork) listed.set(task.threadId, () => this.deleteTask(bot.id, task.threadId, undefined, options));"
       ]
     },
     "classification": "narrowing",
@@ -5824,6 +5829,7 @@
         "server/drivers/acp/core.ts|create||other|emit({ ...eventBase, type: \"runtime.error\", message: cloudRefusal.message, diagnostic: acpErrorDiagnostic(eventBase, lifecycle.generation) });",
         "server/drivers/acp/core.ts|create||other|if (!delivery?.uncertain) emit({ ...base(threadId, turnId), type: \"request.resolved\", requestId, behavior: \"deny\", source: \"system\" });",
         "server/drivers/acp/core.ts|create||other|if (!state.settled && !state.cancelRequested && !state.stopRequested) emit({ ...base(threadId, turnId), type: \"turn.diagnostic\", category, quietMs });",
+        "server/drivers/acp/core.ts|create||other|if (cut.notRun && !toolRows.has(u.toolCallId)) { toolRows.add(u.toolCallId); emit({ ...base(threadId, turnId), type: \"item.started\", itemType: \"tool\", origin: \"engine\", itemId: u.toolCallId, title: resolveToolLabel(u.title, u.rawInput).name }); }",
         "server/drivers/acp/core.ts|create||other|if (deliverWipeGuardTerminal(event, terminal => emit(terminal, source))) return;",
         "server/drivers/acp/core.ts|create||other|if (entries) emit({ ...base(threadId, turnId), type: \"plan.updated\", entries });",
         "server/drivers/acp/core.ts|create||other|if (hermes.errors.length > errors) emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"Hermes permission could not be bound to the approved action; Murage rejected it.\" });",
@@ -5982,7 +5988,9 @@
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({",
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, state.turnId), requestId, type: \"request.resolved\", behavior: \"deny\", source: \"system\", ...(scoped ? { approvalScope: \"local-computer\" as const } : {}) });",
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), requestId, type: \"request.resolved\", behavior: \"deny\", source: \"system\", ...(scoped ? { approvalScope: \"local-computer\" as const } : {}) });",
+        "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemType: \"tool\", itemId, ok: false, result: STEP_NOT_RUN, detail: STEP_NOT_RUN, ...notRun });",
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), type: \"item.completed\", itemType: \"tool\", itemId: call.id, ok, result, ...(ok ? {} : { detail: result.slice(0, 300) }) });",
+        "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), type: \"item.started\", itemType: \"tool\", origin: \"murage\", itemId, title: STEP_NOT_RUN, toolKind: \"notice\" });",
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), type: \"plan.updated\", entries });",
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message, ...(details ? { details: scrub(details) } : {}) });",
         "server/drivers/openai-chat.ts|createOpenAIChatRuntime||other|emit({ ...base(threadId, turnId), type: \"runtime.error\", message: \"The model returned an empty answer. Try sending the message again, or choose another model.\", details: `${label} returned an empty reply${finish}` });",
@@ -6679,7 +6687,7 @@
       "zone": "other",
       "code": "this.saveGroups();",
       "callers": [
-        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(workspace ?? (instance.driverKind === \"grok\" ? ensureTaskWorkspace(bot.id, threadId) : undefined), () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
+        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(memberFolder, () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -6694,7 +6702,7 @@
       "zone": "other",
       "code": "this.saveGroups();",
       "callers": [
-        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(workspace ?? (instance.driverKind === \"grok\" ? ensureTaskWorkspace(bot.id, threadId) : undefined), () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
+        "server/index.ts|runGroupMemberTurnDispatch||other|let cwd = groupTurnCwd(memberFolder, () => (roomPinnedCwd = store.pinGroupCwd(group.id, threadId)));"
       ]
     },
     "classification": "runtime-bookkeeping",
@@ -6722,7 +6730,7 @@
       "fn": "pinGroupProcedures",
       "route": "",
       "zone": "other",
-      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
       "callers": [
         "server/index.ts|runGroupMemberTurnDispatch||other|const procedurePin = (oldPinFits ? oldProcedurePin : undefined) ?? store.pinGroupProcedures(group.id, threadId, bot.id,"
       ]
@@ -6848,7 +6856,7 @@
       "fn": "releaseGroupProcedures",
       "route": "",
       "zone": "other",
-      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+      "code": "try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
       "callers": [
         "server/index.ts|runGroupMemberTurnDispatch||other|if (oldProcedurePin && !oldPinFits) store.releaseGroupProcedures(group.id,threadId,bot.id);",
         "server/procedure-bundles.ts|releasePinsCarrying||other|if(holder.procedurePins?.[botId]&&carries(holder.procedurePins[botId],holder.threadId))store.releaseGroupProcedures(group.id,holder.threadId,botId);"
@@ -7169,9 +7177,9 @@
         "server/store.ts|patchGroup||other|this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => [\"busyBotId\", \"unread\"].includes(key)) });",
         "server/store.ts|pinGroupCwd||other|this.saveGroups();",
         "server/store.ts|pinGroupFolder||other|try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }",
-        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|rebaseGroupPinnedCwd||other|this.saveGroups();",
-        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|renameGroupTask||other|this.saveGroups();",
         "server/store.ts|setGroupProjectModel||other|this.saveGroups();",
         "server/store.ts|setTaskHeldQueueRow||other|this.saveBots(); this.saveGroups();",
@@ -7214,9 +7222,9 @@
         "server/store.ts|patchGroup||other|this.saveGroups(this.bots, { stateOnly: Object.keys(patch).every(key => [\"busyBotId\", \"unread\"].includes(key)) });",
         "server/store.ts|pinGroupCwd||other|this.saveGroups();",
         "server/store.ts|pinGroupFolder||other|try { this.saveGroups(); } catch (error) { delete group.folderId; throw error; }",
-        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|pinGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|rebaseGroupPinnedCwd||other|this.saveGroups();",
-        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;throw error;}",
+        "server/store.ts|releaseGroupProcedures||other|try{this.saveGroups();}catch(error){holder.procedurePins=prior;holder.ownRoomFolders=priorOwn;throw error;}",
         "server/store.ts|renameGroupTask||other|this.saveGroups();",
         "server/store.ts|setGroupProjectModel||other|this.saveGroups();",
         "server/store.ts|setTaskHeldQueueRow||other|this.saveBots(); this.saveGroups();",

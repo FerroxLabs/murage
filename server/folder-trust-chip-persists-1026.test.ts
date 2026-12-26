@@ -12,10 +12,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
+import { FUIGO_SIGN_IN_SENTENCES } from "../shared/fuigo-sign-in.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_ACP = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
@@ -38,16 +40,33 @@ const messages = async (threadId: string) => (await request("GET", `/api/threads
 const openCard = async (threadId: string) => (await messages(threadId)).filter((m) => m.card?.folderTrust && !m.card.answered).at(-1);
 const withheldChips = async (threadId: string) => (await messages(threadId)).filter((m) => m.kind === "activity" && String(m.tool?.name ?? "").startsWith("untrusted folder:")).length;
 const trustEvents = () => (existsSync(trustLog) ? readFileSync(trustLog, "utf8").split("\n").filter(Boolean) : []).map((line) => JSON.parse(line)) as Array<{ event: string; pid: number; key?: string; skills?: string[]; raw?: string; params?: any }>;
+/** Every line any engine was sent. */
+const engineInput = () => (existsSync(join(home, "engine-in.log")) ? readFileSync(join(home, "engine-in.log"), "utf8") : "");
 const stored = () => (JSON.parse(readFileSync(join(home, ".murage", "folder-trust.json"), "utf8")).folders ?? {}) as Record<string, any>;
 
+// The real server's own reads inside a folder wait while the test holds it (the file hold-folder names it), as on a slow drive.
+const HOLD_READS = `import fs from "node:fs"; import { join } from "node:path";
+const hold = join(process.env.HOME, "hold-folder"), seen = join(process.env.HOME, "held-reads");
+for (const op of ["stat", "lstat", "readdir", "readFile", "access"]) {
+  const real = fs.promises[op];
+  fs.promises[op] = async (path, ...rest) => {
+    const held = () => { try { return String(path).startsWith(fs.readFileSync(hold, "utf8")); } catch { return false; } };
+    if (held()) { fs.appendFileSync(seen, "x"); while (held()) await new Promise(r => setTimeout(r, 20)); }
+    return real.call(fs.promises, path, ...rest);
+  };
+}`;
+const holdFolder = (folder: string) => { rmSync(join(home, "held-reads"), { force: true }); writeFileSync(join(home, "hold-folder"), folder); };
+const releaseFolder = () => rmSync(join(home, "hold-folder"), { force: true });
+const folderIsRead = () => expect.poll(() => existsSync(join(home, "held-reads")), { timeout: 30_000 }).toBe(true);
+
 async function boot(): Promise<void> {
-  const proc = spawn(process.execPath, fakeEngineServerArgs(join(SERVER_DIR, "index.ts")), {
+  const proc = spawn(process.execPath, ["--import", `data:text/javascript,${encodeURIComponent(HOLD_READS)}`, ...fakeEngineServerArgs(join(SERVER_DIR, "index.ts"))], {
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: {
       ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
       HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1),
-      MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", MURAGE_ACP_POOL: "1", NODE_ENV: "test",
+      MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", MURAGE_ACP_POOL: "1", MURAGE_MEMCORE: "1", NODE_ENV: "test",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -116,13 +135,14 @@ describe("1.0.26 Trust this folder on the left-out notice is remembered (owner t
     writeFileSync(join(home, ".murage", "folder-trust.json"), JSON.stringify({ version: 1, folders: {
       [oldNo]: { decision: "reject", decidedAt: Date.now(), source: "card", folder: oldNo, consent: 2 } } }));
     const engine = (version: string) => ({ driver: "fuigoAgent", config: { cli: FAKE_ACP, fullAuto: false },
-      environment: { FAKE_ACP_MODE: "folder-trust", FAKE_ACP_TRUST_V: "2", FAKE_ACP_MCP_READY: "1", FAKE_ACP_TRUST_LOG: trustLog,
+      environment: { FAKE_ACP_MODE: "folder-trust", FAKE_ACP_TRUST_V: "2", FAKE_ACP_MCP_READY: "1", FAKE_ACP_TRUST_LOG: trustLog, FAKE_ACP_RAW_IN_LOG: join(home, "engine-in.log"),
         FAKE_ACP_VERSION: version, FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "skills" } });
     writeFileSync(join(home, ".murage", "config.json"), JSON.stringify({
       defaultModel: { instanceId: "fuigo", model: "fake-acp-model" },
       instances: {
         fuigo: engine("1.0.37"),
         current: engine("1.0.38"),
+        working: { ...engine("1.0.37"), environment: { ...engine("1.0.37").environment, FAKE_ACP_MODE: "cancel-ack" } },
         computer: { driver: "boxAgent" },
       },
     }));
@@ -287,6 +307,168 @@ describe("1.0.26 Trust this folder on the left-out notice is remembered (owner t
     expect({ kind: status.body.lastObserved?.kind, notices }).toEqual({ kind: "saved-choice-sent", notices: [expect.stringMatching(/^trust chosen:/)] });
     expect(resultsFor(folder)).toEqual([{ outcome: "trust", scope: "configAndCommands" }]);
   }, 60_000);
+
+  const chosenLines = async (bot: { threadId: string }) => (await messages(bot.threadId)).filter(m => m.kind === "activity" && m.tool?.name?.startsWith("trust chosen:")).length;
+  it.each([["No limits", true], ["Ask", false]] as const)("%s: the Trust line is told in the first reply after the press only, and the record stays", async (level, unlimited) => {
+    const { bot, folder } = await savedFolder(`Told-once-${level.replace(" ", "-")}`, unlimited);
+    const observed = async () => (await request("GET", `/api/folder-trust?bot=${bot.id}&thread=${bot.threadId}`)).body.lastObserved;
+    await turn(bot, "first after the press");
+    expect(await chosenLines(bot)).toBe(1);
+    const first = await observed();
+    rmSync(join(home, ".fuigo", "trusted_folders.toml"), { force: true }); // the engine asks again, as after an update
+    await turn(bot, "second");
+    expect(resultsFor(folder), "both turns got the saved Trust").toHaveLength(2);
+    expect(await chosenLines(bot), "the second reply does not repeat it").toBe(1);
+    const second = await observed();
+    expect(second.kind).toBe("saved-choice-sent");
+    expect(second.recordedAt, "the second hand-over is still recorded").toBeGreaterThan(first.recordedAt);
+    // a new press on the same folder is a new choice
+    expect((await request("POST", "/api/folder-trust", { bot: bot.id, thread: bot.threadId })).status).toBe(200);
+    rmSync(join(home, ".fuigo", "trusted_folders.toml"), { force: true });
+    await turn(bot, "after a new press");
+    expect(await chosenLines(bot)).toBe(2);
+  }, 120_000);
+
+  it("a ChatGPT sign-in model inside Fuigo is refused before the message is accepted at No limits, and only there", async () => {
+    const make = async (name: string) => (await request("POST", "/api/bots", { name, modelSelection: { instanceId: "fuigo", model: "chatgpt/fixture" } })).body.bot as { id: string; threadId: string };
+    const send = (bot: { id: string; threadId: string }, text = "keep these words") => request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: `${text.replaceAll(" ", "-")}-${bot.id}` });
+    const words = async (bot: { threadId: string }) => (await messages(bot.threadId)).filter(m => m.role === "user").length;
+    const unlimited = await make("Sign-in, no limits");
+    expect((await request("POST", "/api/no-limits/terms", { acknowledgeNoLimits: true })).status).toBe(200);
+    expect((await raise(unlimited, "no-limits", { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    expect(await send(unlimited)).toMatchObject({ status: 409, body: { error: "Fuigo's own ChatGPT sign-in doesn't work here yet. Choose Codex, a GPT model under Flux Router, or a ChatGPT plan model." } });
+    expect(await words(unlimited), "nothing was accepted, so the words stay in the box").toBe(0);
+    const ask = await make("Sign-in, below No limits");
+    expect((await request("PATCH", `/api/bots/${ask.id}`, { autoApprove: false, autoReview: "off" })).status).toBe(200);
+    expect((await send(ask)).status, "below No limits Fuigo runs on the owner's own home, where the model works").toBe(202);
+    await expect.poll(async () => (await request("PATCH", `/api/bots/${ask.id}/tasks/${ask.threadId}`, { fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true, acknowledgeLocalAuto: true })).status, { timeout: 30_000 }).toBe(200);
+    expect((await send(ask, "a new message")).status, "this conversation is at No limits now").toBe(409);
+    expect((await send(ask)).status, "a retry of the accepted message gets its own answer, never a refusal").toBe(202);
+    expect(await words(ask)).toBe(1);
+  }, 60_000);
+
+  it.each([["ChatGPT", "chatgpt/fixture", "chatgpt"], ["xAI", "xai/fixture", "xai"]] as const)("Ask, after Forget of the folder's Trust: a message for a %s sign-in model is accepted, its turn is refused with the sentence, and it can be sent again once the folder is trusted", async (name, model, key) => {
+    const { bot, folder } = await savedFolder(`Forgotten-${name}`, false);
+    expect((await request("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "fuigo", model } })).status).toBe(200);
+    const kept = `keep these words for ${name}`;
+    const send = (text: string) => request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: `${text.replaceAll(" ", "-")}-${bot.id}` });
+    const words = async () => (await messages(bot.threadId)).filter(m => m.role === "user").map(m => m.text);
+    const refusals = async () => (await messages(bot.threadId)).filter(m => m.kind === "activity" && String(m.tool?.name).includes(FUIGO_SIGN_IN_SENTENCES[key])).length;
+    const idle = () => expect.poll(async () => (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy, { timeout: 30_000 }).toBe(false);
+    expect((await send("while trusted")).status, "a trusted folder runs on the owner's own Fuigo home, where the model works").toBe(202);
+    await idle();
+    expect(await refusals()).toBe(0);
+    expect((await request("DELETE", `/api/folder-trust?bot=${bot.id}&folder=${encodeURIComponent(folder)}`)).status).toBe(200);
+    expect(await send(kept), "accepted without a question first, as in 1.0.26").toMatchObject({ status: 202 });
+    await expect.poll(refusals, { timeout: 30_000 }).toBe(1);
+    await idle();
+    expect(await words(), "the message stands in the chat, above its refusal").toEqual(["while trusted", kept]);
+    expect(engineInput(), "nothing was sent to the engine").not.toContain(kept);
+    expect((await send(kept)).status, "a retry of the accepted message gets its own answer").toBe(202);
+    // the card's Retry (ChatView regenerate): the same line again
+    expect((await request("POST", "/api/folder-trust", { bot: bot.id, thread: bot.threadId })).status).toBe(200);
+    const line = (await messages(bot.threadId)).filter(m => m.role === "user").at(-1);
+    expect((await request("POST", `/api/bots/${bot.id}/messages/${line.id}/edit`, { threadId: bot.threadId, text: line.text })).status).toBe(202);
+    await expect.poll(engineInput, { timeout: 30_000 }).toContain(kept);
+    await idle();
+    expect(await refusals(), "the folder is trusted again, so the model works").toBe(1);
+    expect(await words(), "the line and the same line sent again").toEqual(["while trusted", kept, kept]);
+  }, 60_000);
+
+  describe("a sign-in message whose folder is slow to answer is accepted at once, and is an accepted message from then on", () => {
+    const signedIn = async (name: string, instanceId = "fuigo") => {
+      const made = await savedFolder(name, false);
+      expect((await request("PATCH", `/api/bots/${made.bot.id}`, { modelSelection: { instanceId, model: "chatgpt/fixture" } })).status).toBe(200);
+      return made;
+    };
+    const send = (bot: { id: string; threadId: string }, text: string, more: object = {}) => request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: `${text.replaceAll(" ", "-")}-${bot.id}`, ...more });
+    const words = async (bot: { threadId: string }) => (await messages(bot.threadId)).filter(m => m.role === "user").map(m => m.text);
+    const busy = async (bot: { id: string }) => (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy;
+    const kept = (text: string) => {
+      const db = new DatabaseSync(join(home, ".murage", "messages.db"), { readOnly: true });
+      try { return db.prepare("SELECT status, stopped FROM owner_sends WHERE text=?").all(text).map(row => ({ ...row })); } finally { db.close(); }
+    };
+    // accepted while the folder's answer is still held back; undefined: the answer waited for the folder
+    const atOnce = (sent: Promise<{ status: number; body: any }>) => Promise.race([sent, new Promise<undefined>(r => setTimeout(() => r(undefined), 10_000))]);
+    const stop = (bot: { id: string; threadId: string }) => request("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId, queueIds: [] });
+    const running = async (name: string) => {
+      const made = await signedIn(name, "working");
+      expect((await send(made.bot, "the running turn")).status).toBe(202);
+      await expect.poll(() => busy(made.bot), { timeout: 30_000 }).toBe(true);
+      await new Promise(r => setTimeout(r, 1_500)); // its own folder reads are over
+      return made;
+    };
+    afterEach(releaseFolder);
+
+    it("Stop while its turn is prepared: no engine gets it, and the next message runs", async () => {
+      const { bot, folder } = await signedIn("Slow-stop");
+      holdFolder(folder);
+      expect(await atOnce(send(bot, "stopped while prepared"))).toMatchObject({ status: 202 });
+      await folderIsRead();
+      expect((await stop(bot)).status).toBe(200);
+      releaseFolder();
+      await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
+      expect((await send(bot, "sent after the Stop")).status).toBe(202);
+      await expect.poll(engineInput, { timeout: 30_000 }).toContain("sent after the Stop");
+      expect(await words(bot)).toEqual(["stopped while prepared", "sent after the Stop"]);
+      expect(trustEvents().filter(e => e.event === "start" && e.key === folder), "only the second message started an engine").toHaveLength(1);
+    }, 60_000);
+
+    it("Stop while it waits behind a running turn: it is the waiting message the Stop takes out", async () => {
+      const { bot, folder } = await running("Slow-stop-waiting");
+      holdFolder(folder);
+      expect(await atOnce(send(bot, "waiting at the Stop", { noSteer: true }))).toMatchObject({ status: 202, body: { queued: true } });
+      expect((await stop(bot)).status).toBe(200);
+      releaseFolder();
+      await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
+      expect(kept("waiting at the Stop")).toEqual([{ status: "refused", stopped: 1 }]);
+      expect(engineInput()).not.toContain("waiting at the Stop");
+    }, 60_000);
+
+    it("a Settings Forget of its words while it waits behind a running turn: the words are gone, the message is held and no engine gets it", async () => {
+      const { bot, folder } = await running("Slow-forget");
+      holdFolder(folder);
+      expect(await atOnce(send(bot, "about the violet harbour", { noSteer: true }))).toMatchObject({ status: 202, body: { queued: true } });
+      const forgot = await request("POST", "/api/memory/action", { action: "notes-forget", phrase: "violet harbour", idempotencyKey: `${Date.now()}-slow-forget` });
+      expect(forgot.status, JSON.stringify(forgot.body)).toBe(200);
+      expect(kept("about the violet harbour"), "the stored words were forgotten").toEqual([]);
+      expect(kept("about the [forgotten]"), "what is left is held").toEqual([{ status: "refused", stopped: 1 }]);
+      releaseFolder();
+      expect((await stop(bot)).status).toBe(200);
+      await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
+      expect((await send(bot, "sent after the Forget")).status).toBe(202);
+      await expect.poll(engineInput, { timeout: 30_000 }).toContain("sent after the Forget");
+      expect(engineInput()).not.toContain("violet harbour");
+      expect(JSON.stringify(await messages(bot.threadId))).not.toContain("violet harbour");
+      expect((await stop(bot)).status).toBe(200);
+    }, 60_000);
+
+    it.each(["conversation", "bot"])("deleting the %s while its turn is prepared asks for a Stop first, and after it no words stay behind and no engine gets them", async what => {
+      const { bot, folder } = await signedIn(`Slow-${what}-deleted`);
+      const text = `words for a deleted ${what}`;
+      const remove = () => request("DELETE", what === "bot" ? `/api/bots/${bot.id}` : `/api/bots/${bot.id}/tasks/${bot.threadId}`);
+      holdFolder(folder);
+      expect(await atOnce(send(bot, text))).toMatchObject({ status: 202 });
+      await folderIsRead();
+      expect((await remove()).status, "the accepted message counts as work under way").toBe(409);
+      expect((await stop(bot)).status).toBe(200);
+      releaseFolder();
+      await expect.poll(async () => (await remove()).status, { timeout: 30_000 }).toBe(200);
+      expect((await send(bot, "to what is gone")).status).toBe(404);
+      expect(kept(text)).toEqual([]);
+      expect(engineInput()).not.toContain(text);
+    }, 60_000);
+
+    it("a second message is accepted after the first", async () => {
+      const { bot, folder } = await signedIn("Slow-order");
+      holdFolder(folder);
+      expect(await atOnce(send(bot, "sent first"))).toMatchObject({ status: 202 });
+      expect(await atOnce(send(bot, "sent second"))).toMatchObject({ status: 202 });
+      releaseFolder();
+      await expect.poll(() => words(bot), { timeout: 30_000 }).toEqual(["sent first", "sent second"]);
+      await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
+    }, 60_000);
+  });
 
   it("Ask with exact saved consent withholds folder MCP and allows the same folder without MCP", async () => {
     const { bot, folder } = await savedFolder("Restricted", false);

@@ -77,7 +77,9 @@ export const CODEX_NATIVE_WEB_NAMES: readonly string[] = ["web__run", "web.run",
 /** CODEX-WEB-1020, seen on a real turn (Codex 0.167.2, gate box, 2026-11-19): with native search off, a GPT model searches through
  *  the ChatGPT apps server instead, `codex_apps` / `search_service.web_run`, which the hook receives as
  *  `mcp__codex_apps__search_service__web_run`. It is no mount of this turn, so it raised a card nobody could remember an answer
- *  for. It also opens URLs from the provider's side, so it is not allowed: it gets the same words as a native web name. */
+ *  for. It also opens URLs from the provider's side, so it is not allowed: it gets the same words as a native web name.
+ *  Since 1.0.27 every turn starts with that server off (codex.ts CODEX_TOOL_SURFACE_ARGS); this answer stays for a Codex that
+ *  offers it anyway. */
 export const CODEX_APPS_SERVER = "codex_apps";
 export const CODEX_APPS_WEB_TOOLS: readonly string[] = ["search_service__web_run", "search_service.web_run", "search_service_web_run"];
 

@@ -17,7 +17,8 @@ const failedRows=(f:Fixture)=>f.store.messagesFor('t').filter(m=>m.kind==='text'
 const stopFailed=()=>Object.assign(new Error('stop-failed'),{stopFailed:true});
 
 async function offeredCard(){
- vi.useFakeTimers();
+ // performance.now() stays real: the admission lock measures its 0.25 ms by it and would wait for ever on a clock that stands still.
+ vi.useFakeTimers({toFake:['setTimeout','clearTimeout','setInterval','clearInterval','Date']});
  const f=fixture('ask');
  d.installDecisionTransport({respond:f.respond,interrupt:f.interrupt,canRedeliver:()=>true,rearmRetry:()=>true});
  const ref=card(d.decide(f.open('asked',undefined,undefined),baseCard));

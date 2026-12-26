@@ -9,6 +9,7 @@ import { proxyTransportLost, proxyFetch } from "../proxy-turn-release.ts";
 // No native ports, encryption keys, or engine paths cross the turn boundary.
 import type { Readable } from "node:stream";
 import { BuiltinFloorGate, builtinNoLimits, builtinOwnerTurn, readBrowserRefusal } from "../browser-floor-builtin.ts";
+import { UPLOAD_TOOL } from "../browser-engine-policy.ts";
 import { BROWSER_EXTENSION_CALL_TIMEOUT_MS } from "../../shared/browser-extension-protocol.ts";
 import { turnSecret, turnSecretWired } from "../turn-credential.ts";
 import { browserResult, dispatchBrowserTool, handleBrowserRpc, type BrowserRpc } from "./unified-browser-core.ts";
@@ -35,7 +36,7 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
   // never pair the old turn's climb with the new turn's authority.
   // The turn boundary rests on token identity alone: a re-mount inside one turn generation keeps the token, so it keeps the climb.
   // A floor-read waits for the climb's bind in the owner's browser (the owner may have to Allow it), so it gets that route's deadline:
-  // on the rung-1 deadline the proxy would give up while the server still climbs.
+  // on the rung-1 deadline the proxy would give up while the server still climbs. An upload waits for the owner's answer to its card.
   let climbedFor: string | undefined;
   const climbedUnder = (token: string) => climbedFor !== undefined && climbedFor === token;
   // MCP notifications/cancelled (LEDGER-1026 H22b): stdin is read while a call runs, so a cancel withdraws the running call at once
@@ -53,7 +54,7 @@ export async function runUnifiedBrowserProxy(env: NodeJS.ProcessEnv = process.en
     else withdrawCall(note.params?.requestId);
   });
   const forward = async (method: string | undefined, params: Record<string, unknown> | undefined, token = turnSecret("MURAGE_CONTROL_TOKEN", env), retryable = false): Promise<unknown> => {
-    const call = untilAnswered(AbortSignal.timeout(climbedUnder(token) || method === "murage/floor-read" ? BROWSER_EXTENSION_CALL_TIMEOUT_MS : callTimeout));
+    const call = untilAnswered(AbortSignal.timeout(climbedUnder(token) || method === "murage/floor-read" || params?.name === UPLOAD_TOOL ? BROWSER_EXTENSION_CALL_TIMEOUT_MS : callTimeout));
     const response = await proxyFetch("unifiedBrowser", url, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method, params }), redirect: "error", signal: call.signal }, { retryable })
       // A withdrawn request is no lost connection: the mount stays up.
       .catch((error: unknown) => { throw call.stopped ? Object.assign(new Error(), { withdrawn: true }) : error; });

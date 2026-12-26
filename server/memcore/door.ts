@@ -80,8 +80,8 @@ function removeAtOpen(index:MemoryIndex){
   try { dropRemovedLinks(database()); }catch { /* kept: wordless, dropped at the next open */ }
 }
 
-// THE OWED PURGE AT THE OPEN. purgeFailed: the purge of the 1.0.24 copy owed at this start was tried and did not finish (it never waits for a
-// lock, purgeLegacyV14); it stays owed for the next start, and until then a forget answers "legacy-copy-removing" (the card says the copy still
+// THE OWED PURGE AT THE OPEN. purgeFailed: the purge of the 1.0.24 copy owed at this start was tried and did not finish (a lock was held
+// longer than it waits, purgeLegacyV14); it stays owed for the next start, and until then a forget answers "legacy-copy-removing" (the card says the copy still
 // holds it and is wiped again at each start, not "until Murage next starts", which this start already failed to make true).
 let purgeFailed=false;
 function purgeIfOwed(index:MemoryIndex,dataDir:string){
@@ -125,6 +125,8 @@ export interface DoorCaller {
   ownerAudience:boolean;
   /** The channel person the turn answers to, when it is not the owner. */
   personId?:string;
+  /** The turn's sender is not proven to be the owner: a search answers only chat passages of the calling thread, no note of the shared place. */
+  ownThreadOnly?:boolean;
   /** The calling turn is the owner's own typed line in the owner's direct chat (the fact its dispatch recorded). */
   ownerTyped:boolean;
   /** The calling turn read something from outside (the mark the old save path reads): a note it saves is kept as outside-derived. */
@@ -320,7 +322,7 @@ export function memcoreAgentDoor(path:string,body:unknown,caller:DoorCaller,rost
     const input=search.parse(body);
     // The place set is inside the statement that builds the allowed set, and again inside search (readerPlaces).
     const allowed=db.prepare(`SELECT id,version FROM entries WHERE scope_id ${inPlaces}`).all(keys).map(row=>({id:String(row.id),version:Number(row.version)}));
-    const found=index.search(input.query,allowed,null,"",input.limit??10,ownerAlone(reader)?"owner":"shared",readable);
+    const found=index.search(input.query,caller.ownThreadOnly?[]:allowed,null,"",input.limit??10,ownerAlone(reader)?"owner":"shared",readable);
     const text=db.prepare(`SELECT e.text AS text,e.at AS at,e.scope_id AS place,(SELECT n.id FROM notes n WHERE n.record=e.id ORDER BY n.seq DESC LIMIT 1) AS note,EXISTS(SELECT 1 FROM notes n WHERE n.record=e.id AND n.kind=?) AS outside FROM entries e WHERE e.id=? AND e.version=? AND e.scope_id ${inPlaces}`);
     const hits=found.hits.flatMap(hit=>{
       const row=text.get(OUTSIDE_NOTE_KIND,hit.id,hit.version,keys);
@@ -328,7 +330,7 @@ export function memcoreAgentDoor(path:string,body:unknown,caller:DoorCaller,rost
     });
     // 1.0.26 capture: windows of earlier chats in the reader's places, in their own field (chat-windows.ts; hydrated there). `hits` stays the
     // notes alone, so a held or forgotten note is never answered as found through the owner's own line (Fable a2379b81ea H1)
-    const room=Math.max(0,(input.limit??10)-hits.length),passages=(room?searchWindows(input.query,readable,room,caller.botId):[]).map(hit=>({id:`w_${hit.id}`,text:hit.text,place:hit.place,threadId:hit.thread,firstSeq:hit.firstSeq}));
+    const room=Math.max(0,(input.limit??10)-hits.length),passages=(room?searchWindows(input.query,readable,room,caller.botId,caller.ownThreadOnly?hit=>hit.thread!==caller.threadId:undefined):[]).map(hit=>({id:`w_${hit.id}`,text:hit.text,place:hit.place,threadId:hit.thread,firstSeq:hit.firstSeq}));
     return {hits,...passages.length?{passages}:{},...found.noPlaces&&!passages.length?{noPlaces:true}:{}};
   }
   if(path==="/api/internal/memory/forget"){
