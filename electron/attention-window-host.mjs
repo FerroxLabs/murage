@@ -83,11 +83,11 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
     while (opens.size > 1024) opens.delete(opens.keys().next().value);
     return token;
   };
-  const send = async (effect, info, value) => {
+  const send = async (effect, value, sendId) => {
     const text = message(value);
     if (text === null || typeof effect !== "function") return refused("args");
-    const result = await effect(text, info);
-    return result?.ok === false ? refused("refused") : { ok: true };
+    const result = await effect(text, sendId);
+    return result?.ok === false ? refused(["arrived", "delivery-unknown"].includes(result.reason) ? result.reason : "refused") : { ok: true };
   };
   return {
     invalidateWindow,
@@ -108,7 +108,13 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
       // A read that is no longer current changes nothing: no tokens, no card ids.
       if (windows.get(info.windowId) !== record) return refused("discarded");
       if (record.seq !== mySeq) return refused("superseded");
-      let floatState = floating ? floatWindows?.readState(info) : null;
+      const readFloatState = () => {
+        const view = floatWindows?.readState(info);
+        return view && data?.floatBotIds
+          ? { ...view, bots: view.bots.filter(bot => data.floatBotIds.has(bot.botId)) }
+          : view;
+      };
+      let floatState = floating ? readFloatState() : null;
       if (floating && !floatState) { invalidateWindow(info.windowId); return refused("hidden"); }
       const photos = new Map();
       const pillFaces = new Set();
@@ -139,7 +145,7 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
           if (windows.get(info.windowId) !== record) return refused("discarded");
           if (record.seq !== mySeq) return refused("superseded");
           if (floating) {
-            floatState = floatWindows.readState(info);
+            floatState = readFloatState();
             if (!floatState) { invalidateWindow(info.windowId); return refused("hidden"); }
           }
         }
@@ -239,15 +245,15 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
       await openTarget(entry.target);
       return { ok: true };
     },
-    sendToChief: (info, text) => send(sendToChief, info, text),
-    sendToPinned: (info, text) => floatWindows && !floatWindows.readState(info) ? refused("hidden") : send(sendToPinned, info, text),
-    sendToFloatBot(info, token, text) {
+    sendToChief: (_info, text, sendId) => send(sendToChief, text, sendId),
+    sendToPinned: (info, text, sendId) => floatWindows && !floatWindows.readState(info) ? refused("hidden") : send(sendToPinned, text, sendId),
+    sendToFloatBot(info, token, text, sendId) {
       const entry = opens.get(token), record = windows.get(info.windowId), view = floatWindows?.readState(info);
       if (info.kind !== "dock" || !entry || entry.target.kind !== "float-message" || entry.windowId !== info.windowId ||
         record !== entry.state.record || record.surfaceId !== entry.state.surfaceId ||
         !view?.expanded || !view.bots.some(bot => bot.botId === entry.target.botId)) return refused("window");
       opens.delete(token);
-      return send(value => sendToFloatBot(entry.target.botId, value), info, text);
+      return send(value => sendToFloatBot(entry.target.botId, value, sendId), text);
     },
     resizeFloat: (info, height) => floatWindows?.resize(info, height) ?? refused("hidden"),
     hideForAnHour: info => floatWindows?.readState(info) ? floatWindows.hideForAnHour(info.kind) : refused("hidden"),

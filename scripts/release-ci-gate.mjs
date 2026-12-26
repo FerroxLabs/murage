@@ -43,7 +43,7 @@ const CUSTODY_JOB = "repository custody";
 
 /** ci.yml's Vitest shards per OS (macOS: the Mac-specific set, MAIN-RULING r202; the full Mac Vitest gate is mac-full.yml, counted by MAIN on the
  * release candidate). release-ci-gate-full-run.test.mjs holds these lists to ci.yml itself. */
-export const VITEST_SHARDS = { "macos-latest": 3, "ubuntu-24.04": 24, "windows-latest": 60 };
+export const VITEST_SHARDS = { "macos-latest": 5, "ubuntu-24.04": 24, "windows-latest": 60 };
 
 // Logical matrix names match required.needs inventory; Actions reports one job
 // per OS. Aggregate all members so none can be absent, skipped or red.
