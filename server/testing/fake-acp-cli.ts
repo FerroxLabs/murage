@@ -300,6 +300,10 @@ import { holdFixtureRelayClient } from "./relay-client-lifetime.ts";
 //                        initialize, then tools/list; a session/load with
 //                        changed servers restarts them. With
 //                        FAKE_ACP_MCP_CONNECT_DELAY_MS, start them that late
+//   FAKE_ACP_MCP_BATCH=1  with FAKE_ACP_MCP_CONNECT, the list answers as Fuigo
+//                        1.0.53 does (measured, fuigo-slow-server-real-1027.test.ts):
+//                        every server is "initializing" until the last one has
+//                        answered tools/list or exited; then ready or unavailable
 //   FAKE_ACP_MCP_START_TIMEOUT_MS  with FAKE_ACP_MCP_CONNECT, the engine's own MCP
 //                        start timeout: a server that has not answered initialize
 //                        that long after it was started is closed (SIGTERM), as a
@@ -1203,6 +1207,8 @@ const announceMcpReady = (sessionId: string, servers: unknown) => {
 };
 /** FAKE_ACP_MCP_CONNECT: the servers this engine holds open, as a real engine does. */
 let connectedMcp: Array<ReturnType<typeof spawn>> = [];
+/** FAKE_ACP_MCP_BATCH: each connected server by name, and whether it answered tools/list. */
+let batchMcp = new Map<string, { child: ReturnType<typeof spawn>; listed: boolean }>();
 /** The held connection of each connected server by its handed name: a tools/call over it, as a real engine sends one (a relay
  * mount takes one engine connection only, so a call never opens a second). */
 let heldMcpCall = new Map<string, (name: string, args: object, meta?: object, batch?: boolean) => Promise<string>>();
@@ -1238,6 +1244,7 @@ function connectMcpServers(servers: unknown, listedAll?: () => void, listedOne?:
   for (const child of connectedMcp) child.kill();
   connectedMcp = [];
   heldMcpCall = new Map();
+  batchMcp = new Map();
   listedMcpTools.clear();
   heldMcpTicket = new Map();
   const waiting = new Set(servers.map((_entry, index) => index));
@@ -1249,6 +1256,8 @@ function connectMcpServers(servers: unknown, listedAll?: () => void, listedOne?:
       for (const { name, value } of entry.env ?? []) env[name] = value;
       const child = spawn(entry.command, entry.args ?? [], { windowsHide: true, env, stdio: ["pipe", "pipe", "ignore"] });
       connectedMcp.push(child);
+      const batched = { child, listed: false };
+      if (typeof entry.name === "string") batchMcp.set(entry.name, batched);
       child.on("error", () => undefined);
       child.stdin.on("error", () => undefined);
       const write = (message: unknown) => {
@@ -1302,6 +1311,7 @@ function connectMcpServers(servers: unknown, listedAll?: () => void, listedOne?:
             };
             list();
           } else if (message?.id === 2 && message.result) {
+            batched.listed = true;
             if (yesterdaySearchAt && entry.name && Array.isArray(message.result.tools)) listedMcpTools.set(entry.name, message.result.tools);
             mcpTimeline("listed", entry.name, Array.isArray(message.result.tools) ? message.result.tools.length : undefined);
             if (generation === mcpConnectionGeneration) listedOne?.(entry.name);
@@ -1910,7 +1920,8 @@ function handle(msg: any) {
           listings.push(new Promise<void>(resolve => whenFile(spec.markerGate, () => resolve(publish()))));
         } else listings.push(publish());
       }
-      const sessionReady = () => result(msg.id, { sessionId: msg.params.sessionId ?? "c11-session" });
+      const opts = configOptions();
+      const sessionReady = () => result(msg.id, { sessionId: msg.params.sessionId ?? "c11-session", ...(opts ? { configOptions: opts } : {}) });
       // Early replies leave the driver's marker wait observable in this fixture.
       if (spec.awaitCatalogExit) void Promise.all(listings).then(sessionReady); else sessionReady();
       return;
@@ -2768,7 +2779,7 @@ function handle(msg: any) {
           // fixtures put in `error.data`, written to stderr instead.
           : mode === "exit-hostile-stderr"
             ? `\u001b[31mtool_error: fixture failure\u001b[0m\n\u202ereached https://billing.invalid/?key=fake-secret-canary\u0007\nvia proxyuser:fakepass@10.1.2.3:8443/v1 and gave up\n`
-            : mode === "exit-noisy-stderr" ? noisy : "fake-acp: simulated prompt exit\n";
+            : mode === "exit-noisy-stderr" ? noisy : process.env.FAKE_ACP_EXIT_STDERR ?? "fake-acp: simulated prompt exit\n";
         process.stderr.write(diagnostic, () => process.exit(1073807364));
         return;
       }
@@ -2865,6 +2876,16 @@ function handle(msg: any) {
           http_status: Number(status), message: `${status} from https://fluxrouter.ai/api/v1/chat/completions`,
           ...(unfunded ? { body: { error: { code: "cloud_home_unfunded" } } } : {}),
         } } }), 700);
+        return;
+      }
+      if (mode === "finished-tool-then-signed-out") {
+        // a tool this client was never told had started ends, then the prompt is refused for a missing sign-in
+        out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-unannounced", status: "completed", rawOutput: { output: "done" } } } });
+        out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required", data: { providerId: "fixture" } } });
+        return;
+      }
+      if (mode === "signed-out-prompt") {
+        out({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "Authentication required", data: { providerId: "fixture" } } });
         return;
       }
       if (mode === "flux-budget-hold") {
@@ -3972,6 +3993,11 @@ function handle(msg: any) {
       // FAKE_ACP_MCP_LIST_OVERRIDE: JSON {name: status} laid over an "all:<status>" list (one server failed among ready ones).
       if (process.env.FAKE_ACP_MCP_LIST_OVERRIDE) for (const [name, status] of Object.entries(JSON.parse(process.env.FAKE_ACP_MCP_LIST_OVERRIDE) as Record<string, string>)) if (Object.hasOwn(states, name)) states[name] = status;
       if (process.env.FAKE_ACP_MCP_LIST_SLOW) for (const [name, ms] of Object.entries(JSON.parse(process.env.FAKE_ACP_MCP_LIST_SLOW) as Record<string, number>)) if (Object.hasOwn(states, name) && Date.now() - mcpHandedAt < ms) states[name] = "initializing";
+      if (process.env.FAKE_ACP_MCP_BATCH === "1") {
+        const gone = (child: ReturnType<typeof spawn>) => child.exitCode !== null || child.signalCode !== null;
+        const settled = [...batchMcp.values()].every(({ child, listed }) => listed || gone(child));
+        for (const [name, { child, listed }] of batchMcp) states[name] = !settled ? "initializing" : listed && !gone(child) ? "ready" : "unavailable";
+      }
       if (!settling && listed.startsWith("all:") && !mcpListSettledLogged) { mcpListSettledLogged = true; mcpTimeline("ready"); }
       // FAKE_ACP_MCP_LIST_HELD: JSON array of Fuigo 1.0.47 held entries ({name, heldReason?, heldDigest?}), listed with no session.
       // FAKE_ACP_MCP_LIST_HELD_AFTER_SHOWN: the held set once one list has shown it (the owner edits the server after the card).

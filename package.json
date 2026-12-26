@@ -66,6 +66,7 @@
     "catalog:build": "node --experimental-strip-types scripts/build-local-catalog.mjs",
     "catalog:check": "node --experimental-strip-types scripts/build-local-catalog.mjs --check",
     "models:build": "node scripts/build-model-metadata.mjs",
+    "models:fresh": "node scripts/model-freshness.mjs",
     "models:check": "node scripts/build-model-metadata.mjs --check",
     "preview": "vite preview",
     "build:server": "node scripts/typecheck-budget.mjs server-build && node scripts/bundle-server.mjs",
@@ -157,7 +158,7 @@
     "mermaid": "12.1.0",
     "nodemailer": "10.6.0",
     "onnxruntime-web": "1.30.0",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "qrcode.react": "^4.2.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -193,7 +194,7 @@
     "terser": "5.51.3",
     "typebox": "1.3.7",
     "typescript": "^5.8.3",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "4.1.12",
     "wrangler": "4.123.0"
   }

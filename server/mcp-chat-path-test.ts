@@ -18,7 +18,7 @@ import type { Readable } from "node:stream";
 import type { AppConfig } from "./config.ts";
 import { customIntegrations, customMountEntries } from "./custom-mcp-mounts.ts";
 import type { McpProbeResult } from "./mcp-probe.ts";
-import { isHarnessOwnedMcpEnvName, type StoredRemoteMcpServer } from "./mcp-registry.ts";
+import type { StoredRemoteMcpServer } from "./mcp-registry.ts";
 import { relayMcpCall, type RelayContext, type RelayResult } from "./mcp-relay.ts";
 import { resolveDialUrl, resolveRequestAuth } from "./mcp-secrets.ts";
 import type { RemoteSseSessions } from "./remote-mcp-sse-sessions.ts";
@@ -46,8 +46,7 @@ export function mountsInChats(cfg: AppConfig, name: string): boolean {
 
 /** The process a chat spawns for the command server `name`, built by the chat's own mount code (customIntegrations
  * with the wipe wrapper, then the mount filter): the same executable and the same wrapper argv. Null when a chat
- * would not mount it. `env` is the harness's part of that mount's environment; its capability token is empty here
- * (a Test has no turn) and the Test route fills in the Test's own. */
+ * would not mount it. The Test route fills in its own capability token. */
 export function chatCommandLaunch(cfg: AppConfig, name: string, context: { execPath: string; wipeProxyPath: string; harnessUrl: string }):
   { command: string; args: string[]; env: Record<string, string> } | null {
   const raw = cfg.mcpServers?.[name];
@@ -56,11 +55,7 @@ export function chatCommandLaunch(cfg: AppConfig, name: string, context: { execP
   const custom = customIntegrations(only, { ...context, proxyPath: "remote-mcp-proxy", token: () => "" });
   const mount = customMountEntries(custom).find((entry) => entry.name === name);
   if (!mount) return null;
-  // Murage's own part of the mount's environment, as the chat's mount code wrote it (the wrapper's harness URL and its
-  // effect-hint switch); the caller puts the Test's token where a chat has the turn's.
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(mount.env)) if (isHarnessOwnedMcpEnvName(key)) env[key] = value;
-  return { command: mount.command, args: [...mount.args], env };
+  return { command: mount.command, args: [...mount.args], env: mount.env };
 }
 
 export interface ChatPathTestDeps {

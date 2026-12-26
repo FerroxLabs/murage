@@ -10,6 +10,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 import { STARTUP_TEXT, splashPage, createStartupSplash } from "./startup-splash.mjs";
 import { UPGRADE_TEXT, createUpgradeScreen } from "./upgrade-screen.mjs";
+import { sampleState } from "../shared/upgrade-contract.mjs";
 import { EMBER_DEFAULT_SVG, lockupSvg } from "../shared/murage-lockup.mjs";
 
 const page = (options) => decodeURIComponent(splashPage(options).split(",").slice(1).join(","));
@@ -28,26 +29,24 @@ test("E2 the note is in all 8 shipped languages and never on a brand-new install
   }
 });
 
-test("E4 the upgrade view keeps the shipped words and controls, and only gains the calm look", () => {
+test("E4 every word of the upgrade view comes from upgrade-screen.mjs, and the page has the approved layout (UPDATESCREEN-1027)", () => {
   // every word on the memory-upgrade screen stays in upgrade-screen.mjs; the splash page defines none of them
   const html = page({ mode: "update", picture: null, version: "1.0.19", language: "en" });
-  for (const key of ["title", "footer", "minimize", "quit", "quit.note", "wait", "keep"]) {
+  for (const key of ["title", "left.many", "minimize", "quit", "quit.note", "quit.note.indexing", "working.title", "finishing.title"]) {
     assert.ok(typeof UPGRADE_TEXT.en[key] === "string" && UPGRADE_TEXT.en[key].length > 0, `UPGRADE_TEXT.en.${key} is still there`);
     assert.ok(!html.includes(UPGRADE_TEXT.en[key]), `the splash page does not restate "${key}"`);
   }
-  // the controls and the counters the shipped script writes into
-  for (const id of ["min", "quit", "q", "c", "e", "f", "bar", "pb"]) assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
-  // the lockup at 44 px on top in the upgrade layout; minimise a pill and quit a text link
-  assert.match(html, /<div class="hero upg" data-lockup="/);
-  assert.match(html, /body\[data-layout=upgrade\] \.hero\.upg\{display:flex/);
-  assert.match(html, /body\[data-layout=upgrade\] #min\{[^}]*border-radius:999px/);
-  assert.match(html, /body\[data-layout=upgrade\] #quit\{[^}]*text-decoration:underline/);
-
+  for (const id of ["t", "bar", "pb", "p", "pc", "q", "min", "quit"]) assert.match(html, new RegExp(`id="${id}"`), `#${id} exists`);
+  // the big mark cut off at the top right, one left-aligned column on the bottom edge, Minimize a button and Quit plain text
+  assert.match(html, /body\[data-layout=upgrade\] \.big\{[^}]*position:fixed;[^}]*top:calc\(var\(--g\)\*-\.38\);right:calc\(var\(--g\)\*-\.11\)/);
+  assert.match(html, /body\[data-layout=upgrade\]\{[^}]*justify-content:flex-end;[^}]*text-align:left/);
+  assert.match(html, /\.ctl button\{[^}]*border-radius:8px/);
+  assert.match(html, /\.ctl #quit\{background:none/);
 });
 
 test("E5 finishing mode hides the controls (pinned)", () => {
   const html = page({ mode: "update", version: "1.0.19", language: "en" });
-  assert.ok(html.includes("body[data-mode=finishing] .ctl,body[data-mode=finishing] .q{display:none}"));
+  assert.ok(html.includes("body[data-mode=finishing] .ctl,body[data-mode=finishing] .q{visibility:hidden}"));
 });
 
 test("E7 default lockup when no picture exists (the 1.0.18 to 1.0.19 update)", () => {
@@ -72,7 +71,7 @@ test("a saved photo face (an svg holding one inline raster image) is drawn, and 
 // Execute main's actual creation branch, with the real splash and upgrade reducer.
 // Login and unpackaged launches both reach this branch with startupSplash = null.
 for (const launch of ["login", "unpackaged"]) {
-  test(`G3 ${launch}: a memory upgrade with no splash shows the lockup immediately`, () => {
+  test(`G3 ${launch}: a memory upgrade with no splash shows the mark immediately`, () => {
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
     const source = main.slice(main.indexOf("function showMemoryUpgradeProgress("), main.indexOf("function closeMemoryUpgradeWindow("));
     const windows = [];
@@ -87,12 +86,16 @@ for (const launch of ["login", "unpackaged"]) {
       loadURL(url) { this.html = decodeURIComponent(url.split(",").slice(1).join(",")); return Promise.resolve(); }
       setSize(width, height) { this.size = [width, height]; }
       show() { this.shown = true; }
+      getBounds() { return { x: 0, y: 0, width: 480, height: 270 }; }
       isDestroyed() { return false; }
     }
+    const asked = [];
     const context = vm.createContext({
+      // the login start is on a small screen: the window takes the room there is
+      screen: { getDisplayMatching: (bounds) => { asked.push(bounds); return { workArea: { width: 1366, height: launch === "login" ? 432 : 728 } }; } },
       desktopShutdownStarted: false, startupSplash: null, upgradeScreen: null, lastUpgradeView: "",
       BrowserWindow: Window, nativeTheme: { shouldUseDarkColors: true }, APP_ICON: undefined,
-      systemLanguage: () => "en", requestOwnerQuit() {}, describeBytes: String, desktopDataDir: null,
+      systemLanguage: () => "en", requestOwnerQuit() {}, desktopDataDir: null,
       createUpgradeScreen,
       createStartupSplash: (options) => createStartupSplash({ ...options, timers: {
         now: () => 0, setTimeout: (fn, ms) => { scheduled.push(ms); return 1; }, clearTimeout() {},
@@ -102,12 +105,31 @@ for (const launch of ["login", "unpackaged"]) {
     context.showMemoryUpgradeProgress({ state: "upgrading", total: 10, done: 1 }, 10);
     assert.equal(windows.length, 1);
     assert.equal(windows[0].options.show, true, "no grace before the memory window appears");
-    assert.match(windows[0].html, /class="hero upg"/);
+    assert.match(windows[0].html, /<svg class="big"/);
     assert.match(windows[0].html, /ember-default-0/);
-    assert.deepEqual(windows[0].size, [480, 470]);
+    assert.deepEqual(windows[0].size, [480, launch === "login" ? 432 : 470]);
+    assert.deepEqual(asked, [{ x: 0, y: 0, width: 480, height: 270 }]);
+    assert.equal(main.match(/createStartupSplash\(\{ [^\n]*workArea: \(w\) => screen\.getDisplayMatching\(w\.getBounds\(\)\)\.workArea/g).length, main.match(/createStartupSplash\(\{/g).length, "every start-up window knows its screen");
     assert.match(windows[0].code, /"kind":"upgrade"/);
     assert.deepEqual(scheduled, [], "no daily fade or grace timer");
     context.showMemoryUpgradeProgress({ state: "upgrading", total: 10, done: 2 }, 20);
     assert.equal(windows.length, 1, "later progress reuses the same window");
   });
 }
+
+test("the shell hands the start's own milestones to the upgrade window, so its number goes on to the opening", () => {
+  const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
+  const from = main.indexOf('if (message?.type === "startup-stage") {'), source = main.slice(from, main.indexOf("if (receiveDesktopSurfaceSecret(message)) return;", from));
+  const screen = createUpgradeScreen({ language: "en" }), shown = [];
+  const state = sampleState({ stage: "starting", phase: "settling", overall: 0.7, complete: false, step: { awakeElapsedMs: 0, unit: "none" }, eta: { stable: false } });
+  assert.equal(screen.update({ state: "upgrading", upgrade: { ok: true, state } }).percent, 70);
+  const context = vm.createContext({ upgradeScreen: screen, startupSplash: { upgrading: true, set: (view) => shown.push([view.title, view.percent]), stage() {} }, lastUpgradeView: "", String, JSON });
+  const hear = vm.runInContext(`(message) => { ${source} }`, context);
+  for (const stage of ["module.loaded", "database.open", "store.ready", "skillSweep.done", "listen", "ready"]) hear({ type: "startup-stage", stage });
+  assert.deepEqual(shown, [["Updating your memory", 80], ["Updating your memory", 85], ["Updating your memory", 95], ["Opening Murage", 95], ["Opening Murage", 100]]);
+  // a wait that never had a number is given none by them
+  const unknown = createUpgradeScreen({ language: "en" });
+  unknown.update({ state: "upgrading", upgrade: { ok: true, state: { ...state, overall: "unknown" } } });
+  assert.equal(unknown.stage("store.ready"), null);
+  assert.equal(unknown.stage("listen").percent, null);
+});

@@ -19,7 +19,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { released } from "./testing/released.ts";
 import { saveAboutMe } from "./about-me.ts";
 import { startAdmittedTurn } from "./admitted-turn.ts";
-import { _resetAutomationAncestryForTest, automationAncestry, configureAutomationAncestryFile, phoneAncestry, recordAutomationAncestry, threadAutomationAncestry } from "./automation-ancestry.ts";
+import { _resetAutomationAncestryForTest, automationAncestry, configureAutomationAncestryFile, phoneAncestry, recordAutomationAncestry, recordTurnLevel, threadAutomationAncestry } from "./automation-ancestry.ts";
+import { botPermissionMode } from "./routine-permissions.ts";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { bindHumanThread, humanTask, linkHumanBinding, observeVerifiedHuman, resolveHumanBinding, threadHumanPrincipal } from "./human-principals.ts";
@@ -311,6 +312,7 @@ describe("every registered owner-only surface", () => {
     // the start's own waiting words (87841b653a, a startTurnAdmitting parameter): no waiting send and no forget crossed this fixture start
     waitingWords: { rows: [], lines: [], forget: 0 }, forgetsSince: () => [],
     memoryRefusalCauses: new Map(), directTurnRejectionOwner: () => ({ current: () => true, release: () => {} }), startAdmittedTurn,
+    recordTurnLevel, botPermissionMode, // the turn's level, kept beside its ancestry record
     dispatched: [] as string[], giveBack: (run: { threadId: string; generation: string }) => directRuns.release(run),
     ...extra,
   });

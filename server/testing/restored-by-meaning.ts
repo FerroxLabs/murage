@@ -16,6 +16,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect } from "vitest";
 import { DEFAULT_INSTANCES } from "../default-instances.ts";
+import { FORGET_STAMP_KEY } from "../memory/forget-stamp.ts";
+import { RECALL_UPGRADE_MARK } from "../memory/recall-view-schema.ts";
 import { ensureAppWriteRevision } from "../memory/upgrade-app-tables.ts";
 import { RESTORE_HOLDS_DDL } from "../restore-fence.ts";
 import { RESTORE_GENERATION_DDL } from "../send-store.ts";
@@ -293,14 +295,17 @@ function expectTables(before: Record<string, Json[]>, after: Record<string, Json
   const sourceDenyGeneration = before.memory_lineage_lsn_meta.find(row => row.key === "deny_generation")!.value as number;
   expect(after.memory_session_change_log, "memory_session_change_log: only restore's own deny generation moves, seq from 1").toEqual([1, 2].map(seq => ({ [ROW_IDENTITY]: seq, seq, id: `deny-gen:${sourceDenyGeneration + seq}` })));
   expect(after.memory_session_checks, "memory_session_checks: the source check is gone with the log").toEqual([]);
-  // transcript_index_state: the source rows stay equal; restore adds the pending summary row and rotates the search
+  // transcript_index_state: the source rows stay equal; restore adds the pending summary row, the mark that the recall views of older
+  // builds are gone (recall-view-schema.ts RECALL_UPGRADE_MARK) and a new Forget stamp (memcore/restore-forgets.ts), and rotates the search
   // owner to a fresh UUID inside the candidate transaction (restore-prep-core.ts, 'Rotate the search owner', INSERT OR
   // REPLACE): added when the source has none, replaced when it has one (a source restored once before, not yet reopened).
   const sourceRows = before.transcript_index_state.filter(row => row.name !== "search_owner");
   expect(after.transcript_index_state.filter(row => sourceRows.some(old => old.name === row.name)), "transcript_index_state source rows").toEqual(sourceRows);
   const addedIndexState = after.transcript_index_state.filter(row => !sourceRows.some(old => old.name === row.name)).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const searchOwner = addedIndexState.find(row => row.name === "search_owner")?.done;
-  expect(addedIndexState, "transcript_index_state added or replaced rows").toEqual([{ name: "search_owner", done: searchOwner, cursor: 0, skipped: 0 }, { name: "thread_summary", done: 0, cursor: 0, skipped: 0 }]);
+  const stamp = addedIndexState.map(row => String(row.name)).find(name => name.startsWith(FORGET_STAMP_KEY)) ?? "", stampValue = stamp.slice(FORGET_STAMP_KEY.length + 2, -2);
+  expect(addedIndexState, "transcript_index_state added or replaced rows").toEqual([{ name: `${FORGET_STAMP_KEY}["${stampValue}"]`, done: 1, cursor: 0, skipped: 0 }, { name: RECALL_UPGRADE_MARK, done: 1, cursor: 0, skipped: 1 }, { name: "search_owner", done: searchOwner, cursor: 0, skipped: 0 }, { name: "thread_summary", done: 0, cursor: 0, skipped: 0 }]);
+  expect(stampValue, "the Forget stamp is a fresh UUID").toMatch(UUID);
   expect(String(searchOwner), "the search owner is a fresh UUID").toMatch(UUID);
   expect(before.transcript_index_state.map(row => row.done), "the search owner differs from every source value, the source's own owner included").not.toContain(searchOwner);
   // The four tables restore creates, full rows. Only the freshly minted tokens vary, each checked for its form:

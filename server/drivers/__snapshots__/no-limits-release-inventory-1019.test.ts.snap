@@ -221,6 +221,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "openCodeTurnPermission :: list: "allow"",
     "openCodeTurnPermission :: todoread: "allow"",
     "openCodeTurnPermission :: todowrite: "allow"",
+    "holdsTurnPermission :: held[key] !== "allow"",
   ],
   "acp/send-fence.ts": [
     "fencedWrite :: write()",
