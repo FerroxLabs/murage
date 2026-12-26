@@ -1,0 +1,40 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-c4618ad4b8f30']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Run the chosen files
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=verbose companion/test/devices-attestation.test.ts electron/cloud-connect-keyring.test.mjs scripts/no-limits-live/origin-api.test.mjs scripts/release-canary/memory.test.mjs server/about-me-api.test.ts server/approval-grant-routes.test.ts server/approval-notification-state.test.ts server/backup-restic-retention-recovery.test.ts server/browser-document-guard-scope.test.ts server/browser-mode-storage.test.ts server/channels/signal/park-windows-injection.test.ts server/cloud-home/i16c-r5.test.ts server/decision/no-limits-queue-release-1019.test.ts server/drivers/acp/custom-docs.test.ts server/drivers/acp/engines-memory-save-1024.test.ts server/drivers/claude-s2-bedrock.test.ts server/drivers/claude-s2-qualification.test.ts server/drivers/claude-wipe-env.test.ts server/drivers/cli-mount-retire.test.ts server/drivers/codex-hook-canon-1019.test.ts server/email/restore-job-j5.test.ts server/engine-setup-answers.test.ts server/flux-refusal-integrity.test.ts server/g2-limit-choice-recovery.test.ts server/l5h-host-1023.test.ts server/marks-deny-class-mutants.test.ts server/memory/forget-row-bytes.app.test.ts server/memory/forgets-index-fallback.test.ts server/memory/oneindex-migrate-1023.test.ts server/memory/reader-rule-default.test.ts server/memory/revoke-deletion-cover.test.ts server/memory/schema-v2-to-v5.test.ts server/nativecrash-lla-plus-1019.test.ts server/owner-zone-reconcile.test.ts server/phones/direct-thread.test.ts server/project-work-profile.test.ts server/routine-owed-landing-http.test.ts server/routine-run-now-start-1026.test.ts server/routines-bounded-red.test.ts server/setup-channels.test.ts server/stored-attachment-mask-1024-api.test.ts server/tool-results.test.ts server/turn-setup-murage-1020-api.test.ts server/wipe-guard/shim-perf-1020.test.ts src/components/MemoryRefreshWords.dom.test.ts src/components/move-grok-card-se15.test.tsx src/components/pb14-lows.dom.test.ts src/components/RoutineSchedulerNotice.test.ts src/components/SearchIme.test.ts src/components/settings/add-key-one-helper.test.ts src/lib/group-routing.test.ts server/drivers/claude.test.ts

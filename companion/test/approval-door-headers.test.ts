@@ -216,7 +216,7 @@ describe("the doors' send-device header (q1026-askpush)", () => {
     // so a phone's edit, room send or question-card answer keeps its own phone (a question answer is sent as the owner's next line,
     // answerAsSendReply). CHANGED in r7 with that line: /respond now names the device. Widget presses stay unnamed (fail closed, OPEN).
     for (const [path, startsTurn] of [
-      ["/api/bots/b1/messages", true], ["/api/bots/b1/messages/m1/edit", true], ["/api/groups/g1/messages", true],
+      ["/api/bots/b1/messages", true], ["/api/bots/b1/messages/m1/edit", true], ["/api/groups/g1/messages", true], ["/api/bots/b1/send-actions", true],
       ["/api/threads/t1/respond", true], ["/api/threads/t1/widgets/w1/respond", false], ["/api/threads/t1/widgets/w1/reopen", false],
     ] as const) {
       it(`${door}: ${path} ${startsTurn ? "names" : "does not name"} the sending device`, async () => {

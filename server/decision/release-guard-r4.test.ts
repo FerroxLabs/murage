@@ -11,6 +11,12 @@ import type { ApprovalRef } from './types.ts';
 import { fixture, d, baseCard } from './fixture.ts';
 import { guardEngineRelease } from './provider-release.ts';
 const roots: string[] = [];
+// Two system folders this machine has. Windows: Windows and Program Files, through a junction (a folder link an ordinary user can make).
+const WINDOWS = process.platform === 'win32';
+const SYSTEM = WINDOWS ? process.env.SystemRoot! : '/etc', OTHER_SYSTEM = WINDOWS ? process.env.ProgramFiles! : '/usr';
+// Two device objects that exist without a disk being touched. Windows opens no /dev, so there it is two folders of the system volume.
+const DEVICE = WINDOWS ? SYSTEM : '/dev/zero', OTHER_DEVICE = WINDOWS ? OTHER_SYSTEM : '/dev/null';
+const systemLink = (target: string, path: string) => symlinkSync(target, path, WINDOWS ? 'junction' : undefined);
 let dispose = () => {};
 afterEach(async () => { dispose(); for (const root of roots.splice(0)) await removeTempDir(root); });
 function scratch() {
@@ -21,7 +27,7 @@ function scratch() {
   return cwd;
 }
 function retarget(cwd: string, path: string, target = '../b') {
-  unlinkSync(join(cwd, path)); symlinkSync(target, join(cwd, path));
+  unlinkSync(join(cwd, path)); (target === SYSTEM || target === OTHER_SYSTEM ? systemLink : symlinkSync)(target, join(cwd, path));
 }
 function request(command: string, cwd: string): ReleaseRequest {
   const result = extractInspectedOperation({ tool: 'Bash', input: { command, cwd } });
@@ -34,26 +40,26 @@ const repros = [
   ['delete-system-retarget', 'rm -rf out/system/', 'out/system'],
 ] as const;
 it.each(repros)('R4 guard %s reuses unchanged approval and holds a retarget', (_id, command, path) => {
-  const cwd = scratch(); symlinkSync('/etc', join(cwd, 'out/system'));
+  const cwd = scratch(); systemLink(SYSTEM, join(cwd, 'out/system'));
   const r = request(command, cwd), ref = {} as ApprovalRef;
   const initial = { decisions: [], wipes: inspectReleaseWipes(r.exactOperation) };
   expect(initial.wipes).toHaveLength(1);
   dispose = installReleaseContextReader(() => ({ posture: 'owner-no-limits', operationHash: r.operationHash,
     inspect: () => ({ decisions: [] }), approved: () => ({ operationHash: r.operationHash, inspection: initial }) }));
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('release');
-  retarget(cwd, path, path === 'out/system' ? '/usr' : '../b');
+  retarget(cwd, path, path === 'out/system' ? OTHER_SYSTEM : '../b');
   expect(approvedEvidenceCovers({ decisions: [], wipes: inspectReleaseWipes(r.exactOperation) }, initial)).toBe(false);
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('hold');
 });
 it.each(repros)('R4 product %s refreshes the card and then releases only the new approval', async (_id, command, path) => {
-  const cwd = scratch(); symlinkSync('/etc', join(cwd, 'out/system'));
+  const cwd = scratch(); systemLink(SYSTEM, join(cwd, 'out/system'));
   const input = { command, cwd }, f = fixture();
   try {
     const h = f.open('r4-retarget', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
     const outcome = d.decide(h, baseCard); expect(outcome.kind).toBe('card');
     if (outcome.kind !== 'card') throw Error('wipe card required');
     await d.presentApproval(outcome.ref, { title: 'Wipe', subtitle: 'Inert fixture' });
-    retarget(cwd, path, path === 'out/system' ? '/usr' : '../b');
+    retarget(cwd, path, path === 'out/system' ? OTHER_SYSTEM : '../b');
     await d.answerApproval(outcome.ref, { behavior: 'allow' });
     expect(f.respond).not.toHaveBeenCalled();
     const pending = d.openApprovals('t'); expect(pending).toHaveLength(1);
@@ -65,7 +71,7 @@ it.each(repros)('R4 product %s refreshes the card and then releases only the new
   } finally { f.dispose(); }
 });
 it.each(repros)('R4 product %s unchanged command reuse releases', async (_id, command) => {
-  const cwd = scratch(); symlinkSync('/etc', join(cwd, 'out/system'));
+  const cwd = scratch(); systemLink(SYSTEM, join(cwd, 'out/system'));
   const input = { command, cwd }, f = fixture();
   try {
     const h = f.open('r4-unchanged', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
@@ -95,7 +101,7 @@ it.each(['create', 'remove', 'inode', 'option-value', 'flag', 'directory', 'prog
   }
   if (change === 'program') symlinkSync('a', join(cwd, 'mkfs.fat'));
   if (change === 'symlink-chain') { retarget(cwd, 'out/disk', '../chain'); symlinkSync('a', join(cwd, 'chain')); }
-  if (change === 'device') retarget(cwd, 'out/disk', '/dev/zero');
+  if (change === 'device') retarget(cwd, 'out/disk', DEVICE);
   const r = request('mkfs.fat -F 32 out/disk', cwd);
   const initial = { decisions: [], wipes: inspectReleaseWipes(r.exactOperation) };
   if (change === 'create') writeFileSync(join(cwd, '32'), 'fixture');
@@ -106,7 +112,7 @@ it.each(['create', 'remove', 'inode', 'option-value', 'flag', 'directory', 'prog
   if (change === 'directory') retarget(cwd, '32', 'dir-b');
   if (change === 'program') retarget(cwd, 'mkfs.fat', 'b');
   if (change === 'symlink-chain') retarget(cwd, 'chain', 'b');
-  if (change === 'device') retarget(cwd, 'out/disk', '/dev/null');
+  if (change === 'device') retarget(cwd, 'out/disk', OTHER_DEVICE);
   expect(approvedEvidenceCovers({ decisions: [], wipes: inspectReleaseWipes(r.exactOperation) }, initial)).toBe(false);
 });
 it('R4 resolution errors never reuse the old approval', () => {
@@ -118,7 +124,7 @@ it('R4 resolution errors never reuse the old approval', () => {
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe('hold');
 });
 it('R4 losing the wipe classification still requires a new decision', async () => {
-  const cwd = scratch(); mkdirSync(join(cwd, 'ordinary')); symlinkSync('/etc', join(cwd, 'out/system'));
+  const cwd = scratch(); mkdirSync(join(cwd, 'ordinary')); systemLink(SYSTEM, join(cwd, 'out/system'));
   const input = { command: 'rm -rf out/system/', cwd }, f = fixture();
   try {
     const h = f.open('r4-class-change', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
@@ -137,7 +143,7 @@ it.each(['out/disk', 'out/disk/', 'out/disk/child'])('R4 dangling link resolutio
   expect(() => inspectReleaseWipes(request('mkfs.fat -F 32 ' + path, cwd).exactOperation)).toThrow();
 });
 it.each(repros)('R4 final writer %s rechecks after approval delivery begins', async (_id, command, path) => {
-  const cwd = scratch(); symlinkSync('/etc', join(cwd, 'out/system'));
+  const cwd = scratch(); systemLink(SYSTEM, join(cwd, 'out/system'));
   const input = { command, cwd }, f = fixture(); let released: boolean | undefined;
   try {
     const h = f.open('r4-final-writer', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });
@@ -145,7 +151,7 @@ it.each(repros)('R4 final writer %s rechecks after approval delivery begins', as
     if (outcome.kind !== 'card') throw Error('wipe card required');
     await d.presentApproval(outcome.ref, { title: 'Wipe', subtitle: 'Inert fixture' });
     f.respond.mockImplementation(async target => {
-      retarget(cwd, path, path === 'out/system' ? '/usr' : '../b');
+      retarget(cwd, path, path === 'out/system' ? OTHER_SYSTEM : '../b');
       released = guardEngineRelease(target);
       return { state: 'failed' };
     });
@@ -162,7 +168,7 @@ it.each(repros)('R4 final writer %s rechecks after approval delivery begins', as
 it('R4 H113b Stop after the final writer renewed the record: the old attempt settles nothing on it', async () => {
   // ASTRA :24308 (H113 on 852af7b1e6): Stop closes the renewed record before the old attempt returns.
   const [, command, path] = repros[0]!;
-  const cwd = scratch(); symlinkSync('/etc', join(cwd, 'out/system'));
+  const cwd = scratch(); systemLink(SYSTEM, join(cwd, 'out/system'));
   const input = { command, cwd }, f = fixture();
   try {
     const h = f.open('r4-final-writer-stop', input, { tool: 'Bash', toolCall: { name: 'Bash', input } });

@@ -119,7 +119,7 @@ describe("every limit-backup site asks the one gate", () => {
   it("#4 r5: the card's choices are checked in the same synchronous step that posts it", () => {
     // postKept filters inside the continuation that calls appendMessage: no continuation sits between the check and the post
     // MAIN RULING INT-CONFLICT-DEFAULT bfd0af6461 c93def1029: the final synchronous callback presents the registered service card; its outer authority preparation is awaited.
-    const posted = between("await postKept(limitChoicesFor(turn.selection, now), (choice) => backupUsable(turn.selection, choice.selection, Date.now()), (choices) => {", "\n      });");
+    const posted = between("await postKept(limitChoicesFor(turn.selection, now, limitChatOf(turn)), (choice) => backupUsable(turn.selection, choice.selection, Date.now()), (choices) => {", "\n      });");
     const direct = posted.slice(posted.indexOf("(choices) => {") + "(choices) => {".length);
     expect(direct.indexOf("queue.open(")).toBeGreaterThan(-1);
     expect(direct.indexOf("queue.presentNow(")).toBeGreaterThan(direct.indexOf("queue.open("));
@@ -908,4 +908,17 @@ it.each(['principal','credit','epoch','ticket','live'] as const)('R4 consuming d
    expect(db.prepare('SELECT state FROM owner_limit_applications WHERE source_key=?').get(application.sourceKey)?.state).toBe('pending');
   }
  }finally{spendGate.endTurn('thread');db.close();}
+});
+
+describe("an engine a limit switch takes is a row the model picker offers", () => {
+  it("the switch and the picker agree on every state and row", async () => {
+    const { pickerModels } = await import("../src/lib/provider-model-picker.ts");
+    const { engineRowUsable } = await import("./limit-backup.ts");
+    const models = { default: "cloud", options: [{ id: "cloud", label: "Cloud" }, { id: "local", label: "Local", custom: true }] };
+    for (const state of ["available", "unavailable"] as const) for (const authenticated of [true, false, undefined]) {
+      const snapshot = { state, ...(authenticated === undefined ? {} : { authenticated }) };
+      const rows = pickerModels({ instanceId: "x", driverKind: "codex", displayName: "X", snapshot, models }, []).map(row => row.selection.model);
+      for (const id of ["cloud", "local", "not-listed"]) expect(engineRowUsable({ snapshot, models }, id), `${state} ${authenticated} ${id}`).toBe(rows.includes(id));
+    }
+  });
 });

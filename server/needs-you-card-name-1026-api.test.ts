@@ -52,12 +52,19 @@ it("Needs you names each stopped card by number and title, and never by a forgot
   });
   expect((await api("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${threadId}:${sourceId}` })).status, "setup: forget").toBe(200);
   expect(JSON.stringify(await row())).not.toContain("quillmarsh");
-  const after = { [hall.id]: { number: hall.number, title: "Book the hall" }, [print.id]: { number: print.number, title: "Print the posters" } };
-  expect(await names()).toMatchObject(after);
-  // while a Forget is still being worked off (its owed row, forgotten-phrases.ts FORGET_OWED_KEY) a title may hold its words: numbers alone
+  // a Forget does not mark every card that repeats its words (a bot's own Forget of words marks none): cards from before it show their numbers
+  // alone, and a card made after it shows its title
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const later = await stopped("Order the chairs", []);
+  expect(await names()).toEqual({ [hall.id]: { number: hall.number, title: "" }, [print.id]: { number: print.number, title: "" }, [later.id]: { number: later.number, title: "Order the chairs" } });
+  // while a Forget is still being worked off (its owed row, forgotten-phrases.ts FORGET_OWED_KEY), no title at all
   const owed = `${FORGET_OWED_KEY}${JSON.stringify([lead, "0".repeat(64)])}`;
   write("INSERT INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,3,0,0)", owed);
-  expect(await names()).toMatchObject({ [hall.id]: { number: hall.number, title: "" }, [print.id]: { number: print.number, title: "" } });
+  expect((await names())[later.id]).toEqual({ number: later.number, title: "" });
+  // the Forget is worked off: the titles it did not reach come back, and only those
   write("DELETE FROM transcript_index_state WHERE name=?", owed);
-  expect(await names()).toMatchObject(after);
+  expect(await names()).toEqual({ [hall.id]: { number: hall.number, title: "" }, [print.id]: { number: print.number, title: "" }, [later.id]: { number: later.number, title: "Order the chairs" } });
+  // a card whose creation time is no number shows its number alone
+  write("UPDATE project_work_items SET created_at='unreadable' WHERE id=?", later.id);
+  expect((await names())[later.id]).toEqual({ number: later.number, title: "" });
 }, 90_000);
