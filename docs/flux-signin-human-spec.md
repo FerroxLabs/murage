@@ -11,7 +11,14 @@ Real run, packaged desktop app, fresh data dir:
 2. Click it. Button reads "Waiting for your browser…", the browser opens fluxrouter.ai/desktop/authorize with client_id=murage-desktop and a 127.0.0.1 redirect.
 3. Press Cancel on the consent page. Murage shows "Sign-in was cancelled. Nothing was changed." No key saved.
 4. Click again, Allow. The tab says "You're signed in". Card shows Connected; Test connection passes. Key never shown anywhere.
-5. Click again and leave the browser alone for 5 minutes: "Sign-in timed out" and the paste field still works.
-6. Open the authorize URL twice (second click while waiting): only one listener; Cancel sign-in stops it.
+5. Click again and leave the browser alone for 60 minutes: "Sign-in timed out" and the paste field still works.
+6. Open the authorize URL twice (second click while waiting): only one listener; Cancel sign-in stops it. Then start one, close Settings, open it and start again: the new one opens, the old one is over.
 7. Replace flow: with a key saved, Replace key then sign in; revision accepted, old key replaced.
 8. Confirm on the Flux side that exactly one token was minted per Allow.
+
+First run, packaged desktop app, fresh data dir (1.0.27):
+9. Step 2 shows one main button, "Sign in with Flux Router". "Paste a key instead", "Use another AI tool" and "Not now" are the small ways under it.
+10. Press it, then open another page in Murage before you finish in the browser. The step still finishes, and the Chief confirms it once.
+11. Press it, then "Not now" or "Paste a key instead": the open sign-in ends first and no key is made.
+12. Linux with no unlocked keyring: the refusal shows and the browser never opens. The same when the saved keys could not be read at launch: "Murage could not keep the key on this computer."
+13. A key Flux made that Murage could not save: the card and Settings say so and to remove it in the Flux Router account. A key Flux refuses leaves the step open with "Try again".

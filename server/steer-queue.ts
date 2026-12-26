@@ -25,6 +25,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { sendStore, pendingItem, forgetHeld, rowOrigin, type SendRow } from "./send-store.ts";
 import { isLockBusy } from "./db-busy.ts";
+import { noteQueueStop } from "./queue-stop-log.ts";
 import { murageLine } from "./murage-line.ts";
 import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
 import { database } from "./database.ts";
@@ -232,7 +233,8 @@ export function drainSteeredMessages<Command>(
   // are drainable now and the thread goes again (each pass settles at least the rows it refused, so the passes end).
   const drainOne = (threadId: string): boolean => {
     let waiting;
-    try { waiting = sendStore.queuedRows(threadId, "bot"); } catch { return false; }
+    const stop = (why: string): false => { noteQueueStop(threadId, why); return false; };
+    try { waiting = sendStore.queuedRows(threadId, "bot"); } catch { return stop("the queue could not be read"); }
     const first = waiting[0];
     if (!first) return false;
     const bot = store.bot(first.ownerId);
@@ -242,25 +244,26 @@ export function drainSteeredMessages<Command>(
       for (const row of waiting) { try { sendStore.refuse(row.seq); } catch { /* retried at the next drain */ } }
       return false;
     }
-    if (store.taskByThread ? store.taskByThread(bot.id, threadId)?.busy : bot.busy) return false;
-    if (isBlocked?.(first.ownerId, threadId)) return false;
-    if (starting.has(threadId)) return false;
+    if (store.taskByThread ? store.taskByThread(bot.id, threadId)?.busy : bot.busy) return stop("the bot is working in this chat");
+    if (isBlocked?.(first.ownerId, threadId)) return stop("the bot is speaking in a room, Murage is closing, or a refusal is not written yet");
+    if (starting.has(threadId)) return stop("an earlier message is being started");
     // a re-queued start goes again only once its back-off has passed (its timer tries it then)
     const retry = retries.get(threadId);
-    if (retry && Date.now() < retry.at) return false;
+    if (retry && Date.now() < retry.at) return stop("a refused start waits to be tried again");
     // a turn holds the thread though the busy flag does not show it yet: nothing is drained into it (its end drains; a timer looks too)
-    if (occupied(first.ownerId, threadId)) { watch(threadId, again); return false; }
+    if (occupied(first.ownerId, threadId)) { watch(threadId, again); return stop("a turn holds this chat"); }
     // The turn is over, so an unconfirmed steer can no longer be folded into it:
     // it stays unconfirmed (never re-sent) and stops holding the line.
     sendStore.releaseThreadLate(threadId);
     const rows = drainBatch(sendStore.drainable(threadId, "bot"), row => Boolean(commands?.recognize(row)));
     if (!rows.length) return false;
+    const lead = rows[0]!; // whose device and way in this start carries: not always the first that waits (a leftover that may not go)
     const command = rows.length === 1 ? commands?.recognize(rows[0]!) : null;
     let noSessionAllowed = false, commandStale = false;
     if (command && commands) {
       const decision = commands.admit(rows[0]!, command);
       if (decision.notice && !rows[0]!.existingMessageId) {
-        try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return false; }
+        try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return stop("a refused command could not be written"); }
         return true;
       }
       noSessionAllowed = decision.noSessionAllowed === true;
@@ -276,7 +279,7 @@ export function drainSteeredMessages<Command>(
         if ((error as { code?: unknown } | null)?.code === "forget_held") return true;
         console.error(`send: a stopped line could not be run again from where it is (${error instanceof Error ? error.message : String(error)}); nothing ran`);
         // nothing ran and K is finished: the rows behind it drain in the next pass (if even that write failed, K waits for the next drain)
-        try { sendStore.failFromLine(fromLineRow.seq, fromLine.id); } catch { return false; }
+        try { sendStore.failFromLine(fromLineRow.seq, fromLine.id); } catch { return stop("a failed line could not be written"); }
         // The line's earlier attempt never finished (Murage closed under it), so it still holds the line and the re-run that was
         // announced cannot run: say so once, with the existing interrupted words and the boot sweep's id. Nothing is transferred.
         // H223's boot sweep (store.ts markInterruptedDirectTurn, after listen) says so for a line still tracked in flight, or already did
@@ -298,7 +301,7 @@ export function drainSteeredMessages<Command>(
       return settleStart(started, [fromLineRow], [fromLine]);
     }
     // committed to draining: the marker is durable before anything runs
-    try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return false; }
+    try { sendStore.markDispatchedMany(rows.map((row) => row.seq)); } catch { return stop("the start could not be written"); }
     const appended: Message[] = [];
     // The engine is told only what committed: a row whose line could not be written became a
     // refused chip, and its words must never also run (the chip would offer a duplicate).
@@ -380,7 +383,7 @@ export function drainSteeredMessages<Command>(
         prompt,
         last,
         appended.map((message) => message.id),
-        { via: first.via, viaDevice: first.via ? first.viaDevice : null, viaProof: first.via === "ask-intent" && committed.length === 1 ? committed[0]!.viaProof : null, ...(first.isolated ? { isolated: true } : {}), ...(command ? { command, noSessionAllowed, commandStale } : {}), ...(sendStore.attempts() ? { seqs: committed.map(row => row.seq) } : {}) },
+        { via: lead.via, viaDevice: lead.via ? lead.viaDevice : null, viaProof: lead.via === "ask-intent" && committed.length === 1 ? committed[0]!.viaProof : null, ...(lead.isolated ? { isolated: true } : {}), ...(command ? { command, noSessionAllowed, commandStale } : {}), ...(sendStore.attempts() ? { seqs: committed.map(row => row.seq) } : {}) },
       );
     } catch {
       // Settle by captured queue identities, including anonymous sends.
