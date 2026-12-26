@@ -1,0 +1,42 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-0b4a223d1df1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The row with and without its repair (server/room-withheld-recall.test.ts)
+        shell: bash
+        run: |
+          one() { local n=$1 c; shift; env "$@" node node_modules/vitest/vitest.mjs run --reporter=verbose server/room-withheld-recall.test.ts ${T:+-t "$T"} > "$RUNNER_TEMP/r.log" 2>&1 && c=0 || c=$?
+            perl -pe 's/\e\[[0-9;]*m//g' "$RUNNER_TEMP/r.log" > "$RUNNER_TEMP/c.log"; echo "RR $n code=$c $(grep -E '^ *Tests ' "$RUNNER_TEMP/c.log")"; grep -aE '^ *×|^ *→' "$RUNNER_TEMP/c.log" | cut -c1-300 || true; if [ -n "${T:-}" ]; then grep -aE '^ *✓' "$RUNNER_TEMP/c.log" | cut -c1-200 || true; fi; }
+          T='W-RESCUE-SETTLE|W-T6b-F3'; one old+wake RR_OLD=1 RR_FORCE=1; one repaired+wake RR_FORCE=1; one repaired+no-product-repair RR_NOPURGE=1; T=''
+          for i in 1 2 3 4 5 6; do one "whole-$i" X=1; done

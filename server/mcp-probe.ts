@@ -1,16 +1,10 @@
 import { redactConfiguredValues } from "../shared/configured-value-redaction.cjs";
 import { probeFolder } from "./probe-folder.ts";
 import type { TestRelease } from "./mcp-test-release.ts";
-import { augmentedPath } from "./env-path.ts";
-import {
-  deleteEnvNames,
-  PROVIDER_CREDENTIAL_ENV,
-  stripWorkspaceCredentialEnv,
-} from "./config.ts";
 import { createLineSplitter } from "./mcp-bridge.ts";
 import type { StoredMcpServer } from "./mcp-registry.ts";
 import { engineJob, killCliTree, spawnCli } from "./procs.ts";
-import { chatMcpChildEnv } from "./drivers/chat-mcp-client.ts";
+import { chatMcpChildEnv } from "./mcp-child-env.ts";
 
 export interface McpProbeTool {
   name: string;
@@ -99,14 +93,6 @@ export interface McpProbeOptions {
 /** The one line the wrapper writes to its own stderr when the owner's command could not be started (mcp-bridge.ts). */
 const WRAPPER_SPAWN_FAILED = /^bridge failures=1 code=\S+ syscall=spawn\b/m;
 
-function probeEnvironment(server: StoredMcpServer): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
-  stripWorkspaceCredentialEnv(env);
-  deleteEnvNames(env, PROVIDER_CREDENTIAL_ENV);
-  Object.assign(env, server.env);
-  return env;
-}
-
 function publicProbeError(kind: "spawn" | "timeout" | "initialize" | "protocol" | "closed" | "cancelled" | "still-installing"): string {
   if (kind === "still-installing") return "It is still installing.";
   if (kind === "spawn") return "Could not start this command. Check that it is installed and executable.";
@@ -150,14 +136,14 @@ export function probeMcpServer(
           cwd: probeFolder(),
           // the environment a chat's relay gives the wrapper (chatMcpChildEnv: the system allowlist, PATH, then the
           // mount's own values), never this server's whole environment; the wrapper keeps no start window, so this Test's own timeout decides
-          env: chatMcpChildEnv({ ...server.env, ...chat.env, ...chat.release.env }),
+          env: chatMcpChildEnv({ ...chat.env, ...chat.release.env }),
           stdio: ["pipe", "pipe", "pipe", "ipc"],
           // started the way a chat's mount relay starts an admitted mount (cli-mount-relay.ts spawnMount): a
           // server-owned child with its IPC channel, never an engine launch
         }, engineJob({ posixHostPower: false }), { serverTool: "mcp" })
         : spawnCli(server.command, server.args, {
           cwd: probeFolder(),
-          env: probeEnvironment(server),
+          env: chatMcpChildEnv(server.env),
           stdio: ["pipe", "pipe", "pipe"],
         });
     } catch {

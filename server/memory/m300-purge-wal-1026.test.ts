@@ -19,7 +19,8 @@ import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
-import { DiskFloorRefusal } from "../db-busy.ts";
+import { memoryAgentRoute } from "./routes.ts";
+import { MEMORY_OPEN_HOLD_MESSAGE_DISK, memoryOpenHoldMessage } from "./open-set-aside.ts";
 import { setReadOnly } from "../read-only-state.ts";
 import { installationRecoveryCommand } from "../installation-recovery-command.ts";
 import { stepBackMemoryFormatTo15 } from "../installation-memory-downgrade.ts";
@@ -359,7 +360,7 @@ it("W12 (c) a 16 file that owes the purge (done=0) and holds a memory table the 
   } finally { closeDatabase(); removeRescues(); }
 }, 300_000);
 
-it("W12 (e) a full disk met by the purge's fold still ends the start on both paths, with no copy made (r264 (iv)); never taken for a held file or for damage", async () => {
+it("W12 (e) a full disk met by the purge's fold sets memory aside on both paths and the chats open, with no copy made (1.0.27; r264 (iv) ended the start); never taken for a held file or for damage", async () => {
   removeRescues();
   for (const format of [16, 15]) {
     closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
@@ -368,20 +369,24 @@ it("W12 (e) a full disk met by the purge's fold still ends the start on both pat
     // as checkedTruncate (wal-maintenance.ts) reports a fold SQLite refused with SQLITE_FULL: its own code, the disk's error as the cause
     const full = Object.assign(new Error("WAL_CHECKPOINT_INCOMPLETE"), { code: "WAL_CHECKPOINT_INCOMPLETE", cause: Object.assign(new Error("database or disk is full"), { errcode: 13 }) });
     hooks.onRecallPurgeFoldForTest?.(event => { if (event.at === "before") throw full; });
-    const outcome = outcomeOf(() => database());
+    const outcome = outcomeOf(() => database()), said = memoryOpenHoldMessage();
     hooks.onRecallPurgeFoldForTest?.();
+    // 1.0.27 round 2: a bot's own Forget tool is refused with the same words (base ran it against the lists left as they were)
+    const tool = await Promise.resolve(memoryAgentRoute("/api/internal/memory/forget", { words: "fixture" }, {} as never, {} as never)).then(() => "ran", (error: { status?: number; message?: string }) => ({ status: error.status, message: error.message }));
+    expect({ format, tool }).toEqual({ format, tool: { status: 409, message: MEMORY_OPEN_HOLD_MESSAGE_DISK } });
     await closeAll();
-    expect({ format, outcome, rescues: rescueCopies().folders, terms: readState().views.memory_recall_view_terms }, "W12 (e) a full disk ends the start").toEqual({ format, outcome: "WAL_CHECKPOINT_INCOMPLETE", rescues: 0, terms: 50 });
+    expect({ format, outcome, said, rescues: rescueCopies().folders, terms: readState().views.memory_recall_view_terms }, "W12 (e) a full disk").toEqual({ format, outcome: "returned", said: MEMORY_OPEN_HOLD_MESSAGE_DISK, rescues: 0, terms: 50 });
   }
 }, 300_000);
 
 // Last in this file: the read-only switch (read-only-state.ts) stays on for the rest of the process.
-it("W12 (d) a read-only start on (a)'s file, which owes the purge and its checked copy: it ends DiskFloorRefusal start-migration and serves nothing", async () => {
+it("W12 (d) a read-only start on (a)'s file, which owes the purge and its checked copy: it opens without memory and makes no copy", async () => {
   await seedLeftoverViews(20_000);
   stepBackMemoryFormatTo15(DATA_DIR);
   const { reached, ended } = await openKilledAfterChunk();
   expect({ reached: reached !== null, ended: reached ? "killed" : ended }, "W12 (d) fixture: the open reached the kill point").toEqual({ reached: true, ended: "killed" });
   setReadOnly({ since: Date.now(), reason: "fixture low disk", freeBytes: 1, needBytes: 2 });
-  const outcome = (() => { try { database(); return "served"; } catch (error) { return error instanceof DiskFloorRefusal ? `refused ${(error as { op?: string }).op}` : `error ${String(error)}`; } })();
-  expect(outcome, "W12 (d) the read-only start ends as a start that owes a migration").toBe("refused start-migration");
+  removeRescues();
+  expect({ outcome: outcomeOf(() => database()), said: memoryOpenHoldMessage(), rescues: rescueCopies().folders }, "W12 (d) the read-only start opens the chats and holds memory")
+    .toEqual({ outcome: "returned", said: MEMORY_OPEN_HOLD_MESSAGE_DISK, rescues: 0 });
 }, 300_000);

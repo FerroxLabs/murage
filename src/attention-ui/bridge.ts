@@ -43,15 +43,16 @@ export interface AttentionWindowBridge {
   items(): Promise<AttentionItems | AttentionResult>;
   act(token: string, action: "allow" | "deny" | "reply", text?: string): Promise<AttentionResult>;
   open(token: string): Promise<AttentionResult>;
-  sendToChief(text: string): Promise<AttentionResult>;
+  /** sendId names one draft: the same one for a repeat of it, a new one after any edit. */
+  sendToChief(text: string, sendId: string): Promise<AttentionResult>;
   pauseAutomations(): Promise<AttentionResult>;
-  sendToPinned(text: string): Promise<AttentionResult>;
+  sendToPinned(text: string, sendId: string): Promise<AttentionResult>;
   hideForAnHour?(): Promise<AttentionResult>;
   setExpanded?(expanded: boolean): Promise<AttentionResult>;
   /** Tray panel kinds only: the content height in CSS pixels; main fits the window to it (at most 560, then the page scrolls). */
   fitHeight?(height: number): Promise<AttentionResult>;
   resizeFloat?(height: number): Promise<AttentionResult>;
-  sendToFloatBot?(token: string, text: string): Promise<AttentionResult>;
+  sendToFloatBot?(token: string, text: string, sendId: string): Promise<AttentionResult>;
   onPanelState?(callback: (open: boolean) => void): () => void;
   onChange(callback: () => void): () => void;
 }

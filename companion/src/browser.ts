@@ -37,7 +37,7 @@ import { AskForwards, handlePhoneAsk, handlePhoneBearer, handlePhoneBootstrap, i
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 import { createHarnessCall, createHarnessStream, handlePushBearer, handlePushSession, isPushSessionRoute, pushBearerExempt, pushBearerScope, readLimited } from "./push-door.ts";
-import { approvalDeviceHeaders, attachmentReadProofHeaders, hasLaunchCredential, pairedProfileHeaders, sendDeviceHeaders, BROWSER_STATIC, MERMAID_FRAME_FILE, denyReason, isCloudDesktopJoin, isImageUpload, isInboxRoute, isPresenceRoute, doorForwardHeaders, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket, browserProofHeaders, chatsReaderHeaders, isScriptAccessRoute, needsLaunchProof } from "./routes.ts";
+import { approvalDeviceHeaders, attachmentReadProofHeaders, hasLaunchCredential, ownerProofToken, pairedProfileHeaders, sendDeviceHeaders, BROWSER_STATIC, MERMAID_FRAME_FILE, denyReason, isCloudDesktopJoin, isImageUpload, isInboxRoute, isPresenceRoute, doorForwardHeaders, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket, browserProofHeaders, chatsReaderHeaders, isScriptAccessRoute, needsLaunchProof } from "./routes.ts";
 import { CALL_CHANNEL_UPGRADE, STREAM_UPGRADE_PATH, forwardStreamUpgrade, redactedRequest, rejectUpgrade } from "./stream-upgrade.ts";
 import { createSseScrubber, isJson, scrub } from "./wire.ts";
 import { compressBuffer, compressStream, isCompressible, MIN_COMPRESS_BYTES, negotiateEncoding, type Encoding } from "./encoding.ts";
@@ -108,11 +108,11 @@ export interface BrowserDeviceStore {
   approvalIdentity(deviceId: string): { id: string; cls: "app" | "browser"; key?: string } | null;
   /** Phone jobs (plan S3): the bootstrap's two registry calls. Optional so a
    * store without them simply cannot mint (the routes then refuse). */
-  deviceByApprovalKeyId?(keyId: string): { ok: true; deviceId: string; point: string } | { ok: false; reason: string };
+  deviceByApprovalKeyId?(keyId: string): { ok: true; deviceId: string; point: string; demo?: true } | { ok: false; reason: string };
   issuePhoneJobsToken?(deviceId: string): string | null;
   authenticatePush(token: string | undefined, scope: "detail" | "respond"): { deviceId: string; bindingId: string; demo?: true } | null;
   /** Phone jobs (plan S4): resolve a murage_pj_ bearer to its device. Optional: without it every job route is 403. */
-  authenticatePhoneJobs?(token: string | undefined): { deviceId: string } | null;
+  authenticatePhoneJobs?(token: string | undefined): { deviceId: string; demo?: true } | null;
   /** Phone jobs (plan S5): drop the device's token after the harness has revoked its jobs. */
   clearPhoneJobsToken?(deviceId: string, onlyToken?: string): boolean;
   /** Share and ask (plan S26): the ask bearer's mint, check and undo. Optional: without them scope "ask" is refused. */
@@ -2045,6 +2045,9 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
       return;
     }
 
+    // An address new URL() rejects (`//`) is not one this door allows, and must not throw out of this listener.
+    if (!URL.canParse(req.url ?? "/", "http://door.invalid")) return sendJson(res, 404, { error: `no route: ${method} ${path}` });
+
     const denial = denyReason({
       path,
       method,
@@ -2121,6 +2124,7 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
     const encoding = negotiateEncoding(req.headers["accept-encoding"]);
 
     const chatsRead = method === "GET" && (path === "/api/chats" || path === "/api/search");
+    const ownerProof = ownerProofToken(device, options.companionToken);
     const forward = (body: Buffer | null): void => {
       const permit = chatsRead && resolved ? chatsReads.take(resolved.sessionId, path === "/api/search") : null;
       if (permit && "retryAfter" in permit) {
@@ -2154,19 +2158,18 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
             // shared with the device door), plus this door's own proof for the
             // Inbox, a call's routes and an image upload, already refused
             // above without one.
-            ...browserProofHeaders(method, path, options.companionToken),
-            ...(resolved && device?.demo !== true ? pairedProfileHeaders(method, path, options.companionToken) : {}),
-            ...(device?.demo !== true ? chatsReaderHeaders(method, path, options.companionToken) : {}),
-            // A demo pairing never reads as the uploader of the owner's unsent pictures.
-            ...(device?.demo !== true ? attachmentReadProofHeaders(method, path, options.companionToken) : {}),
+            ...browserProofHeaders(method, path, ownerProof),
+            ...(resolved ? pairedProfileHeaders(method, path, ownerProof) : {}),
+            ...chatsReaderHeaders(method, path, ownerProof),
+            ...attachmentReadProofHeaders(method, path, ownerProof),
             // Not owner proof: tells the harness this came through the door (audit C5).
             ...doorForwardHeaders(options.companionToken),
             ...callSourceHeaders(method, path, req.headers["x-murage-call-id"]),
             // SEC-006: which device is answering, from the registry by the session, beside the launch proof only.
-            ...(hasLaunchCredential(options.companionToken) && resolved ? approvalDeviceHeaders(method, path, options.devices.approvalIdentity(resolved.device.id)) : {}),
+            ...(hasLaunchCredential(ownerProof) && resolved ? approvalDeviceHeaders(method, path, options.devices.approvalIdentity(resolved.device.id)) : {}),
             // q1026-askpush: which device sent a chat line, so its turn's done push reaches it (beside the launch proof only).
-            ...(hasLaunchCredential(options.companionToken) && resolved && device?.demo !== true ? sendDeviceHeaders(method, path, resolved.device.id, options.devices.approvalIdentity(resolved.device.id)?.cls) : {}),
-            ...(carriesProof ? { "x-murage-companion-token": options.companionToken! } : {}),
+            ...(hasLaunchCredential(ownerProof) && resolved ? sendDeviceHeaders(method, path, resolved.device.id, options.devices.approvalIdentity(resolved.device.id)?.cls) : {}),
+            ...(carriesProof && ownerProof ? { "x-murage-companion-token": ownerProof } : {}),
             // the streaming ticket is bound to this session; a client's own copy
             // of the header never gets here (forwardedHeaders is an allowlist)
             ...((isStreamTicket(method, path) || isCallSourceRoute(method, path)) && resolved ? { "x-murage-stream-principal": `companion:${resolved.device.id}:${resolved.sessionId}` } : {}),
@@ -3009,16 +3012,17 @@ export function createBrowserStreamUpgrade(options: BrowserDoorOptions) {
     if (gate) return rejectUpgrade(socket, gate.status, gate.error);
     const resolved = options.devices.resolveSession(readCookie(req.headers.cookie, cookieName(identity.scheme)));
     if (!resolved) return rejectUpgrade(socket, 401, "sign in");
-    if (!options.companionToken || !/^[a-f0-9]{64}$/.test(options.companionToken)) {
+    const ownerProof = ownerProofToken(resolved.device, options.companionToken);
+    if (!hasLaunchCredential(ownerProof)) {
       return rejectUpgrade(socket, 503, "calls require Murage and its companion to be started together by the desktop app or murage start");
     }
     const replace = new URL(req.url ?? "/", "http://door").searchParams.get("replace") === "1";
     forwardStreamUpgrade(req, socket, head, {
       harnessPort: options.harnessPort,
-      companionToken: options.companionToken,
+      companionToken: ownerProof,
       principal: `companion:${resolved.device.id}:${resolved.sessionId}`,
       callChannel,
-      pairedProfile: resolved.device.demo !== true,
+      pairedProfile: true,
       slots: callChannel ? callSlots : slots,
       maxOpen: replace ? 2 : 1,
       onOpen: (disconnect) => options.connected?.(resolved.device.id, disconnect, resolved.sessionId) ?? (() => {}),

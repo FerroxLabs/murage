@@ -9,10 +9,15 @@ import { closeDatabase, database, transaction } from "../database.ts";
 import { captureSource } from "./capture.ts";
 import { setMemoryMode } from "./repository.ts";
 import { identityScanCount, identitySourceSet } from "./provenance-stamp.ts";
+import { IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX } from "./schema.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
+// A new install builds both identity indexes at its first open (database.ts, 1.0.27) and then reads the set without a scan to count. These
+// rows are about a store that does not have them yet: they are dropped, and the next open, no longer a first one, leaves them out.
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); scopeId = ""; captured.clear();
+  for (const index of [IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX]) database().exec(`DROP INDEX IF EXISTS ${index}`);
+  closeDatabase();
 });
 let scopeId = "";
 function scope(): string {
