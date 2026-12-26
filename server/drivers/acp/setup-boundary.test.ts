@@ -27,6 +27,7 @@ import { geminiAcpSupport } from "./gemini.ts";
 import { grokAcpSupport } from "./grok.ts";
 
 const FAKE_CLI = fileURLToPath(new URL("../../testing/fake-acp-cli.ts", import.meta.url));
+const CHECKOUT = fileURLToPath(new URL("../../..", import.meta.url)).replace(/\/$/, "");
 const IDLE_MCP = fileURLToPath(new URL("../../testing/fake-idle-mcp.mjs", import.meta.url));
 const idleMount = (label: string) => ({ command: process.execPath, args: [IDLE_MCP, label], env: {} });
 const GOLDEN = fileURLToPath(new URL("./__fixtures__/setup-boundary-equality.json", import.meta.url));
@@ -165,6 +166,10 @@ function normalizer(paths: Record<string, string>) {
   const text = (value: string) => {
     let out = value;
     for (const [name, path] of Object.entries(paths)) out = out.split(path).join(`<${name}>`);
+    // the transcript was recorded on one box: this box's Node and checkout read as that box's
+    out = out.split(process.execPath).join("/usr/local/bin/node").split(CHECKOUT).join("/work");
+    // a Mac's temp folder is too long for a socket name, so the same relay socket gets the short name there
+    if (process.platform === "darwin") out = out.replace(/^\/tmp\/murage-perm-([0-9a-f]{24})\.sock$/, (_whole, name: string) => `<tmp>/perm-relay-${id(name, "H")}.sock`);
     // per-run secrets and names (relay tickets, socket digests) get stable placeholders; equal values stay equal
     return out.replace(UUID, (match) => id(match, "U")).replace(/\b[0-9a-f]{32,}\b/g, (match) => id(match, "H"))
       .replace(/^[A-Za-z0-9_-]{40,}$/, (match) => id(match, "K"));

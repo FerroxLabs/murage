@@ -7,10 +7,10 @@
 import type { ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { PhoneBotListBar } from "@/components/OpenBotListButton";
-import { OverlayShell } from "@/components/LazyBoundary";
+import { OVERLAY_CLOSE, OverlayShell } from "@/components/LazyBoundary";
 
-export function LazyFallback({ inline = false, pane = false, onDismiss, children }: {
-  inline?: boolean; pane?: boolean; onDismiss?: () => void;
+export function LazyFallback({ inline = false, pane = false, page = false, onDismiss, children }: {
+  inline?: boolean; pane?: boolean; page?: boolean; onDismiss?: () => void;
   /** A caller's own loading content (LazyOverlay fallback). It shows inside the same attached, dismissible shell
    * in place of the spinner, so it can never skip the registered owner or the Close action (Astra r3 Medium 8). */
   children?: ReactNode;
@@ -38,6 +38,26 @@ export function LazyFallback({ inline = false, pane = false, onDismiss, children
       </div>
     );
   }
+  // Page: a whole view on its way shows its shape (title, then cards) where it will stand. The rail beside it stays as it
+  // is; Esc and Close work as over the app.
+  if (page && onDismiss) {
+    return (
+      <OverlayShell inPlace label="Loading" onDismiss={onDismiss} className="flex h-full min-w-0 flex-1 flex-col bg-app">
+        <PhoneBotListBar />
+        <div className="flex items-center gap-3 px-5 pb-3 pt-4">
+          <span aria-hidden="true" className="h-6 w-40 rounded-md bg-control motion-safe:animate-pulse" />
+          <button type="button" onClick={onDismiss} className="ml-auto min-h-11 rounded-xl px-4 text-[13px] text-ink-secondary hover:bg-raised hover:text-ink">
+            Close
+          </button>
+        </div>
+        {children ?? (
+          <div aria-hidden="true" className="flex flex-col gap-3 px-5">
+            {[0, 1, 2].map((card) => <span key={card} className="h-24 rounded-xl bg-card motion-safe:animate-pulse" />)}
+          </div>
+        )}
+      </OverlayShell>
+    );
+  }
   if (onDismiss) {
     // data-lazy-overlay: a layer over the whole app (escape-layer.ts MODAL_ON_TOP), so a page under it (Health)
     // keeps its Esc while a panel opened over it (Settings) is still on its way. Only a panel that can be closed
@@ -45,7 +65,7 @@ export function LazyFallback({ inline = false, pane = false, onDismiss, children
     return (
       <OverlayShell label="Loading" onDismiss={onDismiss} className="overlay-inset fixed inset-0 flex flex-col items-center justify-center gap-2 bg-black/20">
         {children ?? <Loader2 size={20} className="animate-spin text-ink-secondary" aria-hidden="true" />}
-        <button type="button" onClick={onDismiss} className="min-h-11 rounded-xl px-4 text-[13px] text-white/80 hover:text-white">
+        <button type="button" onClick={onDismiss} className={OVERLAY_CLOSE}>
           Close
         </button>
       </OverlayShell>

@@ -14,6 +14,8 @@ test.beforeEach(() => { fx.reset(); seedMorning(fx); });
 const rows = (page: Page) => page.locator("[data-needs-row]");
 const row = (page: Page, text: string) => rows(page).filter({ hasText: text });
 const tabs = (page: Page) => page.getByRole("navigation", { name: "Inbox views" });
+// ONE LOOK (1.0.27, r726): the count is a badge in the chip, spoken as before, "Approvals (4)"; a list with nothing in it shows
+// no number. The bots are one filter, "All bots", in place of a chip each.
 const tab = (page: Page, label: string) => tabs(page).getByRole("button", { name: new RegExp(`^${label}( \\(\\d+\\))?$`) });
 const badge = (page: Page) => page.locator("[data-sweep-badge]");
 async function snoozeViaApi(requestId: string) {
@@ -29,10 +31,10 @@ test("every tab opens its own list, and its count matches the rail badge", async
   await page.goto(fx.origin + "/__needs");
   await expect(rows(page)).toHaveCount(6);
   await expect(badge(page)).toHaveText("6");
-  await expect(tab(page, "Needs you")).toHaveText("Needs you (6)");
-  await expect(tab(page, "Approvals")).toHaveText("Approvals (4)");
-  await expect(tab(page, "Decisions")).toHaveText("Decisions (2)");
-  await expect(tab(page, "Connections")).toHaveText("Connections (0)");
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (6)");
+  await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (4)");
+  await expect(tab(page, "Decisions")).toHaveAccessibleName("Decisions (2)");
+  await expect(tab(page, "Connections")).toHaveAccessibleName("Connections");
   await page.screenshot({ path: testInfo.outputPath("sweep-needs-tabs.png"), fullPage: true });
   for (const [label, shown, empty] of [["Approvals", 4, null], ["Decisions", 2, null], ["Connections", 0, "Everything is connected."], ["Routines", 0, "Your routines have not run yet."], ["Results", 0, "Nothing finished in the background yet."], ["All", 6, null], ["Needs you", 6, null]] as const) {
     await tab(page, label).click();
@@ -41,7 +43,7 @@ test("every tab opens its own list, and its count matches the rail badge", async
     else if (shown) await expect(rows(page)).toHaveCount(shown);
     if (empty) await expect(page.getByText(empty)).toBeVisible();
     // the counts never move when only the tab changes
-    await expect(tab(page, "Approvals")).toHaveText("Approvals (4)");
+    await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (4)");
   }
 });
 
@@ -52,7 +54,7 @@ test("a change elsewhere reaches the tab counts on every tab, not only Needs you
   await page.evaluate(() => window.emitInboxChanged!());
   await expect(badge(page)).toHaveText("7");
   // the badge said 7 while the open tab still said 4: the counts disagreed until Refresh
-  await expect(tab(page, "Approvals")).toHaveText("Approvals (5)");
+  await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (5)");
   await expect(row(page, "npm publish")).toHaveCount(1);
 });
 
@@ -61,7 +63,7 @@ test("a snoozed question is not announced as hidden on Approvals, where Show sno
   await page.goto(fx.origin + "/__needs");
   // snoozed still counts on the umbrella and the badge, and is hidden from the list
   await expect(badge(page)).toHaveText("6");
-  await expect(tab(page, "Needs you")).toHaveText("Needs you (6)");
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (6)");
   await expect(rows(page)).toHaveCount(5);
   await expect(page.getByText("1 snoozed. It still counts until you answer it.")).toBeVisible();
   await page.getByRole("button", { name: "Show snoozed" }).click();
@@ -91,7 +93,7 @@ test("Refresh reads the list again after an answer from another window", async (
   fx.answer("req-push");
   await page.getByRole("button", { name: "Refresh" }).click();
   await expect(row(page, "git push origin main")).toHaveCount(0);
-  await expect(tab(page, "Approvals")).toHaveText("Approvals (3)");
+  await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (3)");
 });
 
 test("Search finds, a second Search with the same words reads again, and an empty Search shows everything", async ({ page }) => {
@@ -149,14 +151,15 @@ test("Approve all after command search applies only the two reviewed matches", a
   expect(pending).toEqual([{ id: "delete" }, { id: "fetch" }, { id: "push" }]);
 });
 
-test("bot chips filter the list and All brings it back", async ({ page }) => {
+test("the bot filter narrows the list and All bots brings it back", async ({ page }) => {
   await page.goto(fx.origin + "/__needs");
-  await page.getByRole("button", { name: "Orion 2", exact: true }).click();
+  const bots = page.getByRole("combobox", { name: "Show cards from one bot" });
+  await bots.selectOption({ label: "Orion 2" });
   await expect(rows(page)).toHaveCount(2);
-  await expect(page.getByRole("button", { name: "Orion 2", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "Sable 4", exact: true }).click();
+  await expect(bots.locator("option:checked")).toHaveText("Orion 2");
+  await bots.selectOption({ label: "Sable 4" });
   await expect(rows(page)).toHaveCount(4);
-  await page.getByRole("button", { name: "All 6", exact: true }).click();
+  await bots.selectOption({ label: "All bots" });
   await expect(rows(page)).toHaveCount(6);
 });
 
@@ -179,7 +182,7 @@ test("Open expands the row with its verbs; Mark read, Open request and Remind me
   await del.getByRole("button", { name: /^Remind me/ }).click();
   await expect(del).toHaveCount(0);
   // snoozing is not answering: the umbrella keeps counting it once the write lands (after the Undo window)
-  await expect(tab(page, "Needs you")).toHaveText("Needs you (6)");
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you (6)");
 });
 
 test("Approve and Deny on a collapsed row answer it and the counts follow", async ({ page }) => {
@@ -188,7 +191,7 @@ test("Approve and Deny on a collapsed row answer it and the counts follow", asyn
   await expect(row(page, "git push origin main")).toHaveCount(0);
   await row(page, "fly deploy --app launch-site").getByRole("button", { name: "Deny", exact: true }).click();
   await expect(row(page, "fly deploy --app launch-site")).toHaveCount(0);
-  await expect(tab(page, "Approvals")).toHaveText("Approvals (2)");
+  await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (2)");
   // the server's inbox.changed after the answers (the real app gets it over the socket)
   await page.evaluate(() => window.emitInboxChanged!());
   await expect(badge(page)).toHaveText("4");
@@ -217,7 +220,8 @@ test("Approve all: the caution (Cancel, Don't show again, Got it), then the coun
   await all.click();
   await caution.getByRole("checkbox", { name: "Don't show this again" }).check();
   await caution.getByRole("button", { name: "Got it" }).click();
-  expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/caution" && call.body.dismissed === true)).toBe(true);
+  // the save is on its way when the click returns
+  await expect.poll(() => fx.calls.some(call => call.path === "/api/inbox/approve-all/caution" && call.body.dismissed === true)).toBe(true);
   const approve = page.getByRole("button", { name: "Approve 3", exact: true });
   await expect(approve).toBeVisible();
   expect(fx.calls.some(call => call.path === "/api/inbox/approve-all/apply")).toBe(false);
@@ -255,7 +259,7 @@ test("Refresh closes an open Approve all step when the rows were answered elsewh
   await expect(review).toBeVisible();
   fx.answer("req-push"); fx.answer("req-deploy"); fx.answer("req-fetch");
   await page.getByRole("button", { name: "Refresh" }).click();
-  await expect(tab(page, "Approvals")).toHaveText("Approvals (1)");
+  await expect(tab(page, "Approvals")).toHaveAccessibleName("Approvals (1)");
   await expect(review).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator("button[data-approve-all]")).toHaveCount(0);
@@ -268,5 +272,5 @@ test("the empty page says nothing is waiting, offers no Approve all, and the bad
   await expect(page.getByText("Nothing is waiting on you right now.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve all", exact: true })).toHaveCount(0);
   await expect(badge(page)).toHaveText("0");
-  await expect(tab(page, "Needs you")).toHaveText("Needs you (0)");
+  await expect(tab(page, "Needs you")).toHaveAccessibleName("Needs you");
 });
