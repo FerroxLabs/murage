@@ -31,10 +31,11 @@ export function onMemoryMessagesForgotten(hook: ForgottenMessagesHook | null): v
 export const FORGET_INLINE_ROWS = 64;
 
 type ForgetTarget={kind:"source"|"record";id:string;revision?:number;expectedHead?:ExpectedHead};
-export function forgetMemory(ticket: object, target: ForgetTarget, notebookFiles = false) {
+/** `inCommit` writes in the Forget's own transaction: durable with it, gone when it rolls back. */
+export function forgetMemory(ticket: object, target: ForgetTarget, notebookFiles = false, inCommit?: (db: DatabaseSync) => void) {
   requireMemoryOwner(ticket);
   checkUpgradeCopies(DATA_DIR);
-  const {result,pending,family}=forgetInTransaction(ticket,target,false,true,notebookFiles);
+  const {result,pending,family}=forgetInTransaction(ticket,target,false,true,notebookFiles,inCommit);
   // the family's wordless membership leaves the place only now that its tombstones are durable: a crash before this leaves it for the retry (set-aside.ts)
   if(family)try{dropSetAsideFamilyMembers(family);}catch{/* ids only, no words: the next family Forget or restore of this place takes them */}
   // What the forget left to do is a durable job committed with it (memory-revocation.ts): the runner takes it from here, in short
@@ -89,11 +90,12 @@ function chunkLines(db: DatabaseSync, id: string, rev: number | null): string {
   }
   return lines.join("\n");
 }
-function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember: string|false, notebook: boolean, notebookFiles: boolean):{result:ForgetResult;pending:boolean;family?:string} {
+function forgetInTransaction(ticket: object, target: ForgetTarget, familyMember: string|false, notebook: boolean, notebookFiles: boolean, inCommit?: (db: DatabaseSync) => void):{result:ForgetResult;pending:boolean;family?:string} {
   requireMemoryOwner(ticket);
   if(!target.id || target.revision!==undefined && (!Number.isSafeInteger(target.revision)||target.revision<0))throw new Error("INVALID_MEMORY_TARGET");
   let pending=false, familyId:string|undefined;
   const result=transaction(db=>{
+    inCommit?.(db);
     // A displayed rolling checkpoint is one owner-visible family. Preserve exact
     // record revocation paths for every retained member; head movement has none.
     const family=!familyMember&&target.kind==='record'?checkpointFamily(db,target.id,target.revision):undefined;

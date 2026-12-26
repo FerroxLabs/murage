@@ -121,7 +121,7 @@ beforeAll(async () => {
     const warn=console.warn;console.warn=function(...args){if(String(args[0]).startsWith('[memory] ledger refusal cause='))fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR,'refusal-causes.log'),String(args[0])+'\\n');return warn.apply(this,args);};
     const { BUILT_IN_DRIVERS }=await import(${JSON.stringify(pathToFileURL(join(dir, "drivers/builtIn.ts")).href)});
     const { createAcpDriver }=await import(${JSON.stringify(pathToFileURL(join(dir, "drivers/acp/core.ts")).href)});
-    const driver=createAcpDriver({driverKind:'c11Fixture',displayName:'C11 fixture',models:{default:'opencode/mock',options:[{id:'opencode/mock',label:'Mock'}]},defaultCli:'unused',nativeSource:'c11.fixture',loginNote:'unused',spawnArgs:()=>[],pickAuthMethod:()=>null,authFailure:'continue',isAuthenticated:()=>true,fluxReach:()=>"elsewhere",mcpListedWait:true,toolBudget:{routeKey:()=> 'a'.repeat(64)},transformEnv:env=>{env.OPENCODE_CONFIG_CONTENT=JSON.stringify({permission:{'*':'ask'}})}});
+    const driver=createAcpDriver({driverKind:'c11Fixture',asksBeforeReads:true,displayName:'C11 fixture',models:{default:'opencode/mock',options:[{id:'opencode/mock',label:'Mock'}]},defaultCli:'unused',nativeSource:'c11.fixture',loginNote:'unused',spawnArgs:()=>[],pickAuthMethod:()=>null,authFailure:'continue',isAuthenticated:()=>true,fluxReach:()=>"elsewhere",mcpListedWait:true,toolBudget:{routeKey:()=> 'a'.repeat(64)},transformEnv:env=>{env.OPENCODE_CONFIG_CONTENT=JSON.stringify({permission:{'*':'ask'}})}});
     const create=driver.create;
     driver.create=async input=>{
       const instance=await create(input),send=instance.adapter.sendTurn.bind(instance.adapter);
