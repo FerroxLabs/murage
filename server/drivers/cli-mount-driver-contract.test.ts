@@ -6,7 +6,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ClaudeDriver, resetClaudeMcpReadinessForTests } from "./claude.ts";
+import { ClaudeDriver, observeClaudeWarmKeyForTests, resetClaudeMcpReadinessForTests } from "./claude.ts";
+import { diffWarmKey, type WarmKey } from "./warm-key.ts";
 import { CodexDriver } from "./codex.ts";
 import { AntigravityDriver } from "./antigravity.ts";
 import type { ProviderInstance, SendTurnInput } from "../contracts.ts";
@@ -135,6 +136,35 @@ describe.each(["claude", "codex"])("S1 %s launch contract", engine => {
     expect(second.pid).not.toBe(first.pid);
     expect(observed.spawns).toHaveLength(2);
     for (const path of observed.paths) expect(existsSync(path)).toBe(false);
+  });
+  it.each(engine === "claude" ? ["sign-in first", "Flux first"] : [])("T-FLUX-UP-FRONT: only a Flux launch marks Murage's own small servers, and a switch starts a new process (%s)", async order => {
+    vi.stubEnv("FLUX_API_KEY", "sk-flux-fixture-only");
+    const stub = { command: process.execPath, args: ["-e", "process.stdin.resume()"], env: {} };
+    const integrations = { ...input().integrations, memory: stub, composio: stub, browser: stub, custom: { notes: stub } };
+    const keys: WarmKey[] = [];
+    observeClaudeWarmKeyForTests(key => { keys.push(key); });
+    const launches: Record<string, { pid: number; mcpConfig: { mcpServers: Record<string, any> } }> = {};
+    try {
+      for (const route of order === "Flux first" ? ["flux", "signin"] : ["signin", "flux"])
+        launches[route] = await run({ integrations, ...(route === "flux" ? { model: "flux-auto" } : {}), ...(keys.length ? { resumeCursor: "fake-session" } : {}) });
+    } finally { observeClaudeWarmKeyForTests(null); }
+    const { flux, signin } = launches;
+    // the config a sign-in launch gets: the relay's own stanza for each server, with no key beyond these
+    for (const [name, server] of Object.entries(signin!.mcpConfig.mcpServers))
+      expect(Object.keys(server).sort(), name).toEqual(name === "muragebox" ? ["args", "command", "env", "timeout"] : ["args", "command", "env"]);
+    const marked = Object.entries(flux!.mcpConfig.mcpServers).filter(([, server]) => server.alwaysLoad === true).map(([name]) => name).sort();
+    expect(marked).toEqual(["murage-memory", "muragebox"]);
+    // apart from the mark both routes get the same servers; env differs only in each launch's own ticket and paths
+    const shape = (servers: Record<string, any>) => Object.fromEntries(Object.entries(servers).map(([name, { alwaysLoad: _mark, env, ...rest }]) => [name, { ...rest, env: Object.keys(env).sort() }]));
+    expect(shape(flux!.mcpConfig.mcpServers)).toEqual(shape(signin!.mcpConfig.mcpServers));
+    expect(Object.keys(signin!.mcpConfig.mcpServers).sort()).toEqual(["agents", "browser", "murage-memory", "murage_connectors", "muragebox", "notes"]);
+    expect(keys).toHaveLength(2);
+    expect(diffWarmKey(keys[0]!, keys[1]!)).not.toBeNull();
+    // the route alone is enough: with the model equal in both, the base URL is a field that still differs
+    const [one, two] = keys.map((key): WarmKey => ({ ...key, parts: { ...key.parts, model: "same" } }));
+    expect(one!.parts.baseUrl).not.toBe(two!.parts.baseUrl);
+    expect(diffWarmKey(one!, two!)).toBe("baseUrl");
+    expect(flux!.pid).not.toBe(signin!.pid);
   });
   it("T-S1-NO-ADOPTION: a mounted turn cannot take the process used by an unmounted draft", async () => {
     const first = await run({ draftOnly: true, integrations: {} });
