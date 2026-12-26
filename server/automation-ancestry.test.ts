@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
   _resetAutomationAncestryForTest, automationAncestry, automationAncestryAt, configureAutomationAncestryFile, recordAutomationAncestry,
-  recordRequestAncestry, requestAutomationAncestry, threadAutomationAncestry,
+  recordRequestAncestry, requestAutomationAncestry, recordTurnLevel, threadAutomationAncestry, turnLevelAt,
 } from "./automation-ancestry.ts";
 
 const dirs: string[] = [];
@@ -84,4 +84,18 @@ it("keeps every record across a restart, and a damaged ledger reads as automatio
   configureAutomationAncestryFile(file);
   expect(automationAncestry({ automationThread: false, threadId: "x", chainRootThreadId: "owner-root" })).toBe(true);
   expect(automationAncestry({ automationThread: false, threadId: "routine-handoff", rerun: true })).toBe(true);
+});
+
+it("a level that is not one is let go when the file is loaded; the turn's record stays", () => {
+  const file = ledgerFile();
+  configureAutomationAncestryFile(file);
+  const levels = { own: "own", ask: { permissionMode: "ask", triggerSource: "manual" }, word: "everything", mode: { permissionMode: "root", triggerSource: "manual" }, none: null } as const;
+  for (const name of Object.keys(levels)) recordAutomationAncestry(name, true, 1);
+  recordTurnLevel("own", "own");
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  for (const [name, level] of Object.entries(levels)) saved.threads[name][0].level = level;
+  writeFileSync(file, JSON.stringify(saved));
+  configureAutomationAncestryFile(file);
+  expect(Object.keys(levels).map(name => turnLevelAt(name))).toEqual(["own", levels.ask, undefined, undefined, undefined]);
+  expect(threadAutomationAncestry("word")).toBe(true);
 });

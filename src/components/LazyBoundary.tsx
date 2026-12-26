@@ -70,18 +70,20 @@ export function overlayMarker(onDismiss: (() => void) | undefined): { "data-lazy
   return onDismiss ? { "data-lazy-overlay": "" } : {};
 }
 
+/** Close on a layer over the app: on its own ground, so it can be read on the dim in light and dark. */
+export const OVERLAY_CLOSE = "min-h-11 rounded-xl border border-hairline/50 bg-panel px-4 text-[13px] text-ink hover:bg-raised";
+
 /** A shell only attaches to its explicit owner; it never registers a layer. */
-export function OverlayShell({ onDismiss, className, label, children }: { onDismiss?: () => void; className: string; label?: "Loading"; children: ReactNode }) {
+export function OverlayShell({ onDismiss, className, label, inPlace = false, children }: { onDismiss?: () => void; className: string; label?: "Loading"; /** Drawn where it stands, not over the app (a page that loads). The layer and its Esc are the same. */ inPlace?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayerContainer(ref, { onEscape: onDismiss }, label ? 'loading' : 'error');
   const role = label ? "status" : "alert";
-  return (
-    <LayerSurface>
-      <div ref={ref} role={role} aria-label={label} tabIndex={-1} {...overlayMarker(onDismiss)} className={className}>
-        {children}
-      </div>
-    </LayerSurface>
+  const shell = (
+    <div ref={ref} role={role} aria-label={label} tabIndex={-1} {...overlayMarker(onDismiss)} className={className}>
+      {children}
+    </div>
   );
+  return inPlace ? shell : <LayerSurface>{shell}</LayerSurface>;
 }
 
 export class LazyBoundary extends Component<
@@ -191,7 +193,7 @@ export class LazyBoundary extends Component<
       <OverlayShell onDismiss={onDismiss} className="overlay-inset fixed inset-0 flex flex-col items-center justify-center gap-2 bg-black/20">
         {content}
         {onDismiss && (
-          <button type="button" onClick={onDismiss} className="min-h-11 rounded-xl px-4 text-[13px] text-white/80 hover:text-white">
+          <button type="button" onClick={onDismiss} className={OVERLAY_CLOSE}>
             {closeLabel ?? LAZY_CLOSE_TEXT}
           </button>
         )}

@@ -13,16 +13,22 @@ import { snapshotInstallationDatabase } from "./installation-database-snapshot.t
 import { writeEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import { decryptBackupFile } from "./installation-backup-encryption.ts";
 import { isDiskFullError } from "./memory/schema.ts";
+import { MESSAGE_SEARCH_DDL } from "./message-tables.ts";
+import { drainInheritedSearchSlice } from "./search-removal.ts";
 import { backupFixture, rawAgeHost, testAgeKeys } from "./testing/backup-fixture.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import { captureFailureSentence, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 
-const faults = vi.hoisted(() => ({ copy: undefined as Error | undefined, write: undefined as { name: string; error: Error } | undefined }));
+const faults = vi.hoisted(() => ({ copy: undefined as Error | undefined, drop: undefined as Error | undefined, write: undefined as { name: string; error: Error } | undefined }));
 // Inject at the copy operation the snapshot now imports, after the meter's
 // bootstrap. All error classes and owner-facing assertions stay unchanged.
 vi.mock("./sqlite-open.ts", async importOriginal => {
   const real = await importOriginal<typeof import("./sqlite-open.ts")>();
   return { ...real, backup: (...args: Parameters<typeof real.backup>) => faults.copy ? Promise.reject(faults.copy) : real.backup(...args) };
+});
+vi.mock("./settle-copy.ts", async importOriginal => {
+  const real = await importOriginal<typeof import("./settle-copy.ts")>();
+  return { ...real, dropRetiredSearchTables: (db: DatabaseSync) => { if (faults.drop) throw faults.drop; return real.dropRetiredSearchTables(db); } };
 });
 vi.mock("./counted-fs.ts", async importOriginal => {
   const real = await importOriginal<typeof import("./counted-fs.ts")>();
@@ -35,7 +41,7 @@ vi.mock("./counted-fs.ts", async importOriginal => {
 
 const selection = { scope: "application-data", credentialPolicy: "preserve-in-encrypted-fidelity" } as const;
 const noSpace = (code = "ENOSPC") => Object.assign(new Error(`${code}: no space left on device, write`), { code, syscall: "write" });
-afterEach(() => { faults.copy = undefined; faults.write = undefined; });
+afterEach(() => { faults.copy = undefined; faults.drop = undefined; faults.write = undefined; });
 
 /** The error SQLite itself raises, so the test can't drift from what it really says. */
 function realSqliteFull(): Error {
@@ -51,6 +57,19 @@ it("the error SQLite raises for a full database is known as a full disk", () => 
   const error = realSqliteFull();
   expect(error).toMatchObject({ errcode: 13 });
   expect(isDiskFullError(error)).toBe(true);
+});
+
+it("a full disk while a half cleared search index leaves the copy is named", async () => {
+  const f = backupFixture();
+  try {
+    f.db.exec(MESSAGE_SEARCH_DDL); f.db.exec("INSERT INTO messages_fts(messages_fts, rank) VALUES('automerge', 0)");
+    const add = f.db.prepare("INSERT INTO messages_fts(rowid,t) VALUES(?,?)");
+    for (let n = 1; n <= 400; n++) add.run(n, Array.from({ length: 40 }, (_, k) => `word${n * 40 + k}`).join(" "));
+    expect(drainInheritedSearchSlice(f.db)).toBe(true);
+    f.db.close();
+    faults.drop = realSqliteFull();
+    await expect(snapshotInstallationDatabase(f.data, join(f.parent, "copy.db"))).rejects.toMatchObject({ code: "BACKUP_DISK_FULL" });
+  } finally { removeTempDirSync(f.parent); }
 });
 
 it("a full disk during the database copy is named, as SQLite says it and as the file system says it", async () => {

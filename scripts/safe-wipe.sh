@@ -7,10 +7,11 @@
 #   safe_wipe /path/to/scratch            # rm -rf after the checks pass
 #   SAFE_WIPE_WITHIN=/repo safe_wipe /repo/dist   # admit a build output under a root
 #
-# Admitted: a path under the OS temp dir ($TMPDIR, /tmp, /private/tmp, /var/tmp,
+# Admitted: a path strictly inside the OS temp dir ($TMPDIR, /tmp, /private/tmp, /var/tmp,
 # /var/folders), a path with a *scratch*, *evidence* or *.e2e* segment, or a
 # path strictly inside SAFE_WIPE_WITHIN.
-# Refused, whatever the above says: "/", $HOME or any parent of it, $HOME/.murage,
+# Refused, whatever the above says: "/", a temp dir itself or any parent of it,
+# $HOME or any parent of it, $HOME/.murage,
 # $HOME/.opengrokbot, $HOME/.murage-companion (and anything inside or containing
 # them; the account home from the passwd database is protected the same way even
 # when HOME is faked or TMPDIR covers it), a MURAGE_DATA_DIR that is not itself a scratch location, the working
@@ -68,6 +69,15 @@ _safe_wipe_strictly_under_tmp() {
   return 1
 }
 
+_safe_wipe_holds_tmp() { # $1 is a temp directory or a parent of one
+  local t
+  for t in "${TMPDIR:-}" /tmp /private/tmp /var/tmp /private/var/tmp /var/folders /private/var/folders; do
+    [ -n "$t" ] || continue
+    _safe_wipe_same_or_inside "$(_safe_wipe_canon "${t%/}")" "$1" && return 0
+  done
+  return 1
+}
+
 # $1 canonical home, $2 canonical account home. The account home is never
 # disposable, whatever TMPDIR says (TMPDIR=$HOME or TMPDIR=/Users must not admit
 # ~/.murage as "tmpdir"). A different $HOME is disposable only when it sits
@@ -119,6 +129,8 @@ safe_wipe() {
       fi
     fi
   fi
+  # The temp directory itself holds everybody's files; only something strictly inside it is a throwaway.
+  if _safe_wipe_holds_tmp "$path"; then echo "safe-wipe REFUSED to delete $path: is or contains the OS temp directory" >&2; return 2; fi
   local admitted=""
   if _safe_wipe_under_tmp "$path"; then admitted=tmpdir
   elif _safe_wipe_scratch "$path"; then admitted=scratch-segment

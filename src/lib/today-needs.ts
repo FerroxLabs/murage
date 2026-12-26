@@ -20,6 +20,7 @@
 // Reconnect, one source only, never matched by name: the Inbox's connection items; else its restore rows (the
 // server raises those only when no connection is owed); else GET /api/connectors/needs-reconnect.
 // Text is a TodayText: a design section 4 key (`ux.l2a.today.*`) plus params, or the owner's own words.
+import { formatClock } from "@/lib/clock-format";
 import { formatUsd } from "@/lib/usage";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import { routineErrorText } from "@/lib/routine-error";
@@ -134,10 +135,7 @@ export interface NeedsLines {
   look: number;
 }
 
-function clock(at: number): string {
-  const d = new Date(at);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-}
+const clock = (at: number): string => formatClock(at);
 
 function sameDay(at: number, now: number): boolean {
   const a = new Date(at), b = new Date(now);

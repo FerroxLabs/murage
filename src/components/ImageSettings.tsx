@@ -4,6 +4,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { IMAGE_GENERATION_REFERENCE_MAX } from "../../shared/media-assets";
 import { IMAGE_BUDGET_NOTES, fluxImageModelLabel, ratioLabel, type ImageModelCapabilities, type SizeRule } from "../../shared/image-capabilities";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import { api } from "@/state/store";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
 import { InAdvanced, Switch } from "./SettingsPrimitives";
@@ -50,12 +51,12 @@ export interface ImageSettingsPatch { enabled?: boolean; connectionId?: string; 
 /** "5 minutes ago", "2 hours ago", "3 days ago". Pure, for tests. */
 export function relativeTime(at: number, now: number): string {
   const minutes = Math.max(0, Math.round((now - at) / 60_000));
-  if (minutes < 1) return t("imageSettings.time.now");
-  if (minutes < 60) return minutes === 1 ? t("imageSettings.time.minute") : t("imageSettings.time.minutes", { count: minutes });
+  if (minutes < 1) return sw("imageSettings.time.now");
+  if (minutes < 60) return minutes === 1 ? sw("imageSettings.time.minute") : sw("imageSettings.time.minutes", { count: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return hours === 1 ? t("imageSettings.time.hour") : t("imageSettings.time.hours", { count: hours });
+  if (hours < 24) return hours === 1 ? sw("imageSettings.time.hour") : sw("imageSettings.time.hours", { count: hours });
   const days = Math.round(hours / 24);
-  return days === 1 ? t("imageSettings.time.day") : t("imageSettings.time.days", { count: days });
+  return days === 1 ? sw("imageSettings.time.day") : sw("imageSettings.time.days", { count: days });
 }
 
 /** What Murage knows about whether this model works for this key: its own
@@ -63,11 +64,11 @@ export function relativeTime(at: number, now: number): string {
  * never hidden. Pure, for tests. */
 export function imageModelCheckLines(model: ImageModel, now = Date.now()): string[] {
   const lines: string[] = [];
-  if (model.availability === "failed" && model.lastFailedAt !== undefined) lines.push(t("imageSettings.check.failed", { when: relativeTime(model.lastFailedAt, now), reason: model.lastError || t("imageSettings.check.noReason") }));
-  if (model.lastGoodAt !== undefined) lines.push(t("imageSettings.check.lastWorked", { when: relativeTime(model.lastGoodAt, now) }));
-  if (model.offeredToKey === false) lines.push(t("imageSettings.check.notOffered"));
-  if (model.status?.state) lines.push(t("imageSettings.check.fluxStatus", { state: model.status.state }));
-  if (!lines.length) lines.push(model.availability === "catalog-listed" ? t("imageSettings.check.listed") : t("imageSettings.check.notChecked"));
+  if (model.availability === "failed" && model.lastFailedAt !== undefined) lines.push(sw("imageSettings.check.failed", { when: relativeTime(model.lastFailedAt, now), reason: model.lastError || sw("imageSettings.check.noReason") }));
+  if (model.lastGoodAt !== undefined) lines.push(sw("imageSettings.check.lastWorked", { when: relativeTime(model.lastGoodAt, now) }));
+  if (model.offeredToKey === false) lines.push(sw("imageSettings.check.notOffered"));
+  if (model.status?.state) lines.push(sw("imageSettings.check.fluxStatus", { state: model.status.state }));
+  if (!lines.length) lines.push(model.availability === "catalog-listed" ? sw("imageSettings.check.listed") : sw("imageSettings.check.notChecked"));
   return lines;
 }
 
@@ -85,16 +86,16 @@ export type ImageModelCapability =
  */
 export function imageModelCapability(model: ImageModel): ImageModelCapability {
   if (model.disabledReason) return { kind: "disabled", sentences: [model.disabledReason] };
-  if (!model.generate) return { kind: "disabled", sentences: [t("imageSettings.model.disabled")] };
-  if (!model.edit) return { kind: "generates", sentences: [t("imageSettings.model.createsOnly"), model.editUnavailableReason?.trim() || t("imageSettings.model.editUnavailable")] };
+  if (!model.generate) return { kind: "disabled", sentences: [sw("imageSettings.model.disabled")] };
+  if (!model.edit) return { kind: "generates", sentences: [sw("imageSettings.model.createsOnly"), model.editUnavailableReason?.trim() || sw("imageSettings.model.editUnavailable")] };
   const raw = model.maxReferences;
   const maxReferences = typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 ? Math.min(raw, IMAGE_GENERATION_REFERENCE_MAX) : null;
-  const sentences = [t("imageSettings.model.createsAndEdits"),
-    maxReferences === null ? t("imageSettings.model.referenceLimitUnknown") : maxReferences === 1 ? t("imageSettings.model.referenceLimitOne") : t("imageSettings.model.referenceLimit", { count: maxReferences })];
+  const sentences = [sw("imageSettings.model.createsAndEdits"),
+    maxReferences === null ? sw("imageSettings.model.referenceLimitUnknown") : maxReferences === 1 ? sw("imageSettings.model.referenceLimitOne") : sw("imageSettings.model.referenceLimit", { count: maxReferences })];
   if (Array.isArray(model.editQualities)) {
     const qualities = model.editQualities.filter(quality => typeof quality === "string" && quality.trim());
-    if (!qualities.length) sentences.push(t("imageSettings.model.editNoQuality"));
-    else if (qualities.join(",") !== model.qualities.join(",")) sentences.push(t("imageSettings.model.editQualities", { qualities: qualities.join(", ") }));
+    if (!qualities.length) sentences.push(sw("imageSettings.model.editNoQuality"));
+    else if (qualities.join(",") !== model.qualities.join(",")) sentences.push(sw("imageSettings.model.editQualities", { qualities: qualities.join(", ") }));
   }
   return { kind: "edits", sentences, maxReferences };
 }
@@ -103,30 +104,30 @@ export function imageModelCapability(model: ImageModel): ImageModelCapability {
 export function imageSizeRuleWords(rule: SizeRule): string {
   const n = (value: number) => value.toLocaleString("en-US");
   if (rule.kind === "free") {
-    const base = t("imageSettings.rule.free", { multiple: rule.multiple, min: ratioLabel(rule.minRatio), max: ratioLabel(rule.maxRatio), minPixels: n(rule.minPixels), maxPixels: n(rule.maxPixels), maxEdge: rule.maxEdge });
-    return rule.experimentalAbovePixels ? `${base} ${t("imageSettings.rule.experimental", { pixels: n(rule.experimentalAbovePixels) })}` : base;
+    const base = sw("imageSettings.rule.free", { multiple: rule.multiple, min: ratioLabel(rule.minRatio), max: ratioLabel(rule.maxRatio), minPixels: n(rule.minPixels), maxPixels: n(rule.maxPixels), maxEdge: rule.maxEdge });
+    return rule.experimentalAbovePixels ? `${base} ${sw("imageSettings.rule.experimental", { pixels: n(rule.experimentalAbovePixels) })}` : base;
   }
-  if (rule.kind === "ratioTier") return t("imageSettings.rule.ratioTier", { ratios: rule.ratios.join(", "), tiers: rule.tiers.join(", ") });
+  if (rule.kind === "ratioTier") return sw("imageSettings.rule.ratioTier", { ratios: rule.ratios.join(", "), tiers: rule.tiers.join(", ") });
   // The card already says "Sizes:", so a list is just the sizes ("Sizes: Only these sizes: ..." read twice).
-  return rule.sizes.length ? `${rule.sizes.join(", ")}.` : t("imageSettings.rule.providerDefault");
+  return rule.sizes.length ? `${rule.sizes.join(", ")}.` : sw("imageSettings.rule.providerDefault");
 }
-const budgetNote = (note: string) => note === IMAGE_BUDGET_NOTES.notPublished ? t("imageSettings.limits.notPublished") : note === IMAGE_BUDGET_NOTES.tokens ? t("imageSettings.limits.tokens") : note;
+const budgetNote = (note: string) => note === IMAGE_BUDGET_NOTES.notPublished ? sw("imageSettings.limits.notPublished") : note === IMAGE_BUDGET_NOTES.tokens ? sw("imageSettings.limits.tokens") : note;
 
 /** A model's own limits in plain words, and for Flux whether they came from
  * the router or Murage's built-in table. Pure, for tests. */
 export function imageModelLimits(capabilities: ImageModelCapabilities, source?: "catalogue" | "built-in"): string {
   const count = capabilities.maxPromptChars.toLocaleString("en-US");
-  const budget = capabilities.promptBudgetNote ? t("imageSettings.limits.budgetNote", { count, note: budgetNote(capabilities.promptBudgetNote).replace(/\.$/, "") }) : t("imageSettings.limits.budget", { count });
-  const details = source === "catalogue" ? ` ${t("imageSettings.limits.fromFlux")}` : source === "built-in" ? ` ${t("imageSettings.limits.builtIn")}` : "";
-  return `${budget} ${t("imageSettings.limits.sizes", { rule: imageSizeRuleWords(capabilities.sizeRule) })}${details}`;
+  const budget = capabilities.promptBudgetNote ? sw("imageSettings.limits.budgetNote", { count, note: budgetNote(capabilities.promptBudgetNote).replace(/\.$/, "") }) : sw("imageSettings.limits.budget", { count });
+  const details = source === "catalogue" ? ` ${sw("imageSettings.limits.fromFlux")}` : source === "built-in" ? ` ${sw("imageSettings.limits.builtIn")}` : "";
+  return `${budget} ${sw("imageSettings.limits.sizes", { rule: imageSizeRuleWords(capabilities.sizeRule) })}${details}`;
 }
 
 /** The dropdown suffix for one model: what it can do here, at a glance. */
 export function imageModelOptionLabel(model: ImageModel, defaultModel: string | null): string {
   const notes: string[] = [];
-  if (model.id === defaultModel) notes.push(t("imageSettings.option.default"));
-  if (!model.generate || model.disabledReason) notes.push(t("imageSettings.option.unavailable"));
-  else notes.push(model.edit ? t("imageSettings.option.edits") : t("imageSettings.option.createsOnly"));
+  if (model.id === defaultModel) notes.push(sw("imageSettings.option.default"));
+  if (!model.generate || model.disabledReason) notes.push(sw("imageSettings.option.unavailable"));
+  else notes.push(model.edit ? sw("imageSettings.option.edits") : sw("imageSettings.option.createsOnly"));
   return `${model.label} · ${notes.join(" · ")}`;
 }
 
@@ -147,9 +148,9 @@ export function ImageSettings({ showLibrary = true }: { showLibrary?: boolean } 
     inFlight.current = true; setBusy(patch ? "save" : "load"); setError(""); setNotice("");
     try {
       const next: ImageSettingsSnapshot = await api(refresh ? "/api/images/settings?refresh=1" : "/api/images/settings", patch ? { method: "POST", body: JSON.stringify(patch) } : undefined);
-      if (mounted.current) { setSnapshot(next); if (patch) setNotice(t("imageSettings.saved")); }
+      if (mounted.current) { setSnapshot(next); if (patch) setNotice(sw("imageSettings.saved")); }
     } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : t("imageSettings.loadFailed"));
+      if (mounted.current) setError(cause instanceof Error ? cause.message : sw("imageSettings.loadFailed"));
     } finally {
       inFlight.current = false; if (mounted.current) setBusy(null);
     }
@@ -161,9 +162,9 @@ export function ImageSettings({ showLibrary = true }: { showLibrary?: boolean } 
     inFlight.current = true; setProbing(true); setError(""); setNotice("");
     try {
       const result: { probe: { ok: boolean; errorMessage?: string }; settings: ImageSettingsSnapshot } = await api("/api/images/probe", { method: "POST", body: JSON.stringify({ connectionId, model }) });
-      if (mounted.current) { setSnapshot(result.settings); if (result.probe.ok) setNotice(t("imageSettings.check.passed")); else setError(result.probe.errorMessage ?? t("imageSettings.check.failedPlain")); }
+      if (mounted.current) { setSnapshot(result.settings); if (result.probe.ok) setNotice(sw("imageSettings.check.passed")); else setError(result.probe.errorMessage ?? sw("imageSettings.check.failedPlain")); }
     } catch (cause) {
-      if (mounted.current) setError(cause instanceof Error ? cause.message : t("imageSettings.check.couldNotRun"));
+      if (mounted.current) setError(cause instanceof Error ? cause.message : sw("imageSettings.check.couldNotRun"));
     } finally { inFlight.current = false; if (mounted.current) setProbing(false); }
   };
   return <ImageSettingsView snapshot={snapshot} busy={busy} error={error} notice={notice} onChange={patch => void request(patch)} onRefresh={() => void request(undefined, true)}
@@ -200,53 +201,53 @@ export function ImageSettingsView({ snapshot, busy, error, notice, onChange, onR
   const usable = Boolean(model?.generate && !model.disabledReason);
 
   return <section aria-labelledby="image-settings-title" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
-    <h3 id="image-settings-title" className="text-[14px] font-medium text-ink">{t("imageSettings.heading")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{t("imageSettings.intro")}</p>
+    <h3 id="image-settings-title" className="text-[14px] font-medium text-ink">{sw("imageSettings.heading")}</h3>
+    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.intro")}</p>
     {snapshot && <div className="mt-3 flex min-h-11 items-center justify-between gap-3 text-[13px] text-ink">
-      <span id="image-settings-allow">{t("imageSettings.allow")}</span>
+      <span id="image-settings-allow">{sw("imageSettings.allow")}</span>
       <Switch data-setting-control="image-settings-heading" aria-labelledby="image-settings-allow" checked={snapshot.enabled} disabled={Boolean(busy) || (!snapshot.enabled && !usable)}
         onClick={() => onChange({ enabled: !snapshot.enabled })} className={focus} />
     </div>}
-    {snapshot?.connections.length === 0 ? <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("imageSettings.noConnections")}</p> : <>
-      <label className="mt-3 block text-[13px] text-ink">{t("imageSettings.connection")}
-        <select aria-label={t("imageSettings.connectionAria")} value={connectionId} disabled={!snapshot || Boolean(busy)} onChange={event => onChange({ connectionId: event.target.value })} className={select}>
-          <option value="" disabled>{t("imageSettings.chooseConnection")}</option>
+    {snapshot?.connections.length === 0 ? <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.noConnections")}</p> : <>
+      <label className="mt-3 block text-[13px] text-ink">{sw("imageSettings.connection")}
+        <select aria-label={sw("imageSettings.connectionAria")} value={connectionId} disabled={!snapshot || Boolean(busy)} onChange={event => onChange({ connectionId: event.target.value })} className={select}>
+          <option value="" disabled>{sw("imageSettings.chooseConnection")}</option>
           {snapshot?.connections.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
       </label>
-      <label className="mt-3 block text-[13px] text-ink">{t("imageSettings.model")}
-        <select aria-label={t("imageSettings.model")} value={modelId} disabled={!catalog || Boolean(busy)} onChange={event => onChange({ connectionId, model: event.target.value })} className={select}>
-          <option value="" disabled>{t("imageSettings.chooseModel")}</option>
-          {modelId && !model && <option value={modelId} disabled>{t("imageSettings.modelUnavailable", { model: fluxImageModelLabel(modelId) ?? modelId })}</option>}
+      <label className="mt-3 block text-[13px] text-ink">{sw("imageSettings.model")}
+        <select aria-label={sw("imageSettings.model")} value={modelId} disabled={!catalog || Boolean(busy)} onChange={event => onChange({ connectionId, model: event.target.value })} className={select}>
+          <option value="" disabled>{sw("imageSettings.chooseModel")}</option>
+          {modelId && !model && <option value={modelId} disabled>{sw("imageSettings.modelUnavailable", { model: fluxImageModelLabel(modelId) ?? modelId })}</option>}
           {catalog && <OrderedModelOptions rows={orderModels(catalog.models)} label={item => imageModelOptionLabel(item, catalog.defaultModel)} disabled={item => !item.generate || Boolean(item.disabledReason)} />}
         </select>
       </label>
       {snapshot?.catalogError && <p role="alert" className="mt-2 text-[12px] text-danger">{snapshot.catalogError}</p>}
-      {catalog?.provider === "xai" && !modelId && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("imageSettings.xaiNoDefault")}</p>}
+      {catalog?.provider === "xai" && !modelId && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.xaiNoDefault")}</p>}
       {model && capability && <p data-image-capability={capability.kind} className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{capability.sentences.join(" ")}</p>}
       {model && usable && model.capabilities && <p data-image-limits className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{imageModelLimits(model.capabilities, catalog?.provider === "flux" ? catalog.capabilitySource : undefined)}</p>}
       {model && <p data-image-check={model.availability} className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{imageModelCheckLines(model).join(" ")}</p>}
       {model && usable && onProbe && (confirming ? <div className="mt-2 rounded-lg border border-hairline/40 p-2">
-        <p className="text-[12px] leading-relaxed text-ink">{t("imageSettings.check.confirm")}</p>
+        <p className="text-[12px] leading-relaxed text-ink">{sw("imageSettings.check.confirm")}</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          <button type="button" disabled={probing || Boolean(busy)} onClick={() => { setConfirming(false); onProbe(connectionId, model.id); }} className={`min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{t("imageSettings.check.confirmButton")}</button>
-          <button type="button" onClick={() => setConfirming(false)} className={`min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink ${focus}`}>{t("imageSettings.check.cancel")}</button>
+          <button type="button" disabled={probing || Boolean(busy)} onClick={() => { setConfirming(false); onProbe(connectionId, model.id); }} className={`min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{sw("imageSettings.check.confirmButton")}</button>
+          <button type="button" onClick={() => setConfirming(false)} className={`min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink ${focus}`}>{sw("imageSettings.check.cancel")}</button>
         </div>
-      </div> : <button type="button" disabled={probing || Boolean(busy)} onClick={() => setConfirming(true)} className={`mt-2 min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{probing ? t("imageSettings.check.running") : t("imageSettings.check.now")}</button>)}
+      </div> : <button type="button" disabled={probing || Boolean(busy)} onClick={() => setConfirming(true)} className={`mt-2 min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{probing ? sw("imageSettings.check.running") : sw("imageSettings.check.now")}</button>)}
       {snapshot && onProbe && <InAdvanced part="webSearch.daily-check"><div tabIndex={-1} className="rounded-xl bg-card p-4 outline-none"><div className="flex min-h-11 items-center justify-between gap-3 text-[13px] text-ink">
-        <span id="image-settings-daily">{t("imageSettings.check.daily")}<span className="block text-[12px] text-ink-secondary">{t("imageSettings.check.dailyNote")}</span></span>
+        <span id="image-settings-daily">{sw("imageSettings.check.daily")}<span className="block text-[12px] text-ink-secondary">{sw("imageSettings.check.dailyNote")}</span></span>
         <Switch data-setting-control="image-daily-check-heading" aria-labelledby="image-settings-daily" checked={snapshot.dailyProbe === true} disabled={Boolean(busy)} onClick={() => onChange({ dailyProbe: snapshot.dailyProbe !== true })} className={focus} />
       </div></div></InAdvanced>}
-      {catalog && !usable && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("imageSettings.chooseAvailable")}</p>}
-      {connection && <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">{t("imageSettings.usesConnection", { label: connection.label })}</p>}
+      {catalog && !usable && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.chooseAvailable")}</p>}
+      {connection && <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.usesConnection", { label: connection.label })}</p>}
     </>}
-    <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">{t("imageSettings.oneRequest")}</p>
+    <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.oneRequest")}</p>
     {onProbe && showLibrary && (libraryOpen ? <LazyBoundary inline onRetry={Library.retry} onDismiss={() => { focusOpener.current = true; setLibraryOpen(false); }}>
-      <Suspense fallback={<p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("imageLibrary.busy")}</p>}><Library.Component /></Suspense>
-    </LazyBoundary> : <button ref={libraryOpener} type="button" onClick={() => setLibraryOpen(true)} className={`mt-3 block min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink ${focus}`}>{t("imageSettings.library.open")}</button>)}
-    <button type="button" onClick={onRefresh} disabled={Boolean(busy)} className={`mt-3 min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{busy === "load" ? t("imageSettings.loading") : t("imageSettings.refresh")}</button>
-    {busy === "save" && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{t("imageSettings.saving")}</p>}
+      <Suspense fallback={<p role="status" className="mt-3 text-[12px] text-ink-secondary">{sw("imageLibrary.busy")}</p>}><Library.Component /></Suspense>
+    </LazyBoundary> : <button ref={libraryOpener} type="button" onClick={() => setLibraryOpen(true)} className={`mt-3 block min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink ${focus}`}>{sw("imageSettings.library.open")}</button>)}
+    <button type="button" onClick={onRefresh} disabled={Boolean(busy)} className={`mt-3 min-h-11 rounded-lg bg-control px-3 text-[12px] text-ink disabled:opacity-50 ${focus}`}>{busy === "load" ? sw("imageSettings.loading") : t("imageSettings.refresh")}</button>
+    {busy === "save" && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{sw("imageSettings.saving")}</p>}
     {notice && <p role="status" className="mt-2 text-[12px] text-success">{notice}</p>}
-    {error && <p role="alert" className="mt-2 break-words text-[12px] text-danger">{error} {t("imageSettings.errorHint")}</p>}
+    {error && <p role="alert" className="mt-2 break-words text-[12px] text-danger">{error} {sw("imageSettings.errorHint")}</p>}
   </section>;
 }

@@ -13,7 +13,7 @@ import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { BackupCoordinator } from "../server/backup-coordinator.ts";
 import { acquireDataDirLease } from "./data-dir-lease.mjs";
-import { createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest } from "./backup-schedule-host.mjs";
+import { createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest, skippedOutcomeLine } from "./backup-schedule-host.mjs";
 import { backupRefusal } from "./backup-waiting.mjs";
 import { backupFixture,testAgeKeys } from "../server/testing/backup-fixture.ts";
 import { canonicalUpdateDescriptor } from "../shared/update-candidate.mjs";
@@ -118,6 +118,21 @@ test("a backup that left a stray file out completes verified and logs one skippe
     assert.deepEqual(logged,{job:logged.job,count:3,reasons:{unrecognised:1,rebuildable:1},names:["config.json.bak-20260918-openaicompat"]});
     assert.match(logged.job,/^[^"]{1,8}$/);assert.doesNotMatch(lines[4],/workspaces|node_modules|[\\]/);
   }finally{f.cleanup();}
+});
+test("a database object that Murage did not make is named in the skipped line; a conversation's ids and odd names are not",async()=>{
+  // GitHub #50: the recovery worker's own output never reaches the log, so this line is where the name is found.
+  const f=fixture();try{await f.arm();const lines=[];
+    const skipped={count:5,items:[{path:"messages.db/conversation thread-1/message row-1",reason:"unreadable"},{path:"messages.db/table fixture_notes",reason:"unrecognised"},{path:"messages.db/trigger (unnamed)",reason:"unrecognised"},{path:"messages.db/table a/b",reason:"unrecognised"},{path:"messages.db/index fixture_index",reason:"unrecognised"}]};
+    const capture=async request=>({...await f.host.capture(request),skipped});
+    await f.create({capture,reportOutcome:line=>lines.push(line)}).resumeOffline();
+    const logged=JSON.parse(lines.find(line=>line.startsWith("backup skipped ")).slice("backup skipped ".length));
+    assert.deepEqual(logged,{job:logged.job,count:5,reasons:{unreadable:1,unrecognised:4},names:["messages.db/table fixture_notes","messages.db/trigger (unnamed)","messages.db/index fixture_index"]});
+  }finally{f.cleanup();}
+});
+test("an ordinary skipped file name keeps 120 characters in the log; a database object keeps its whole name",()=>{
+  const object=`messages.db/trigger ${"t".repeat(128)}`;
+  const line=skippedOutcomeLine("job",{count:2,items:[{path:"f".repeat(150),reason:"unrecognised"},{path:object,reason:"unrecognised"}]});
+  assert.deepEqual(JSON.parse(line.slice("backup skipped ".length)).names,["f".repeat(120),object]);
 });
 test("two owners complete armed restart, verified receipt then normal return without replay",async()=>{
   const f=fixture();try{await f.arm();assert.equal(f.coordinator().status().phase,"handoff-armed");assert.deepEqual(f.calls,["prepare","cleanup","backup"]);const next=f.create();await next.resumeOffline();assert.equal(f.coordinator().status().phase,"return-pending");assert.deepEqual(f.calls,["prepare","cleanup","backup","capture","normal"]);const last=f.create();last.completeReturn();await last.tick();assert.equal(f.coordinator().status().phase,"returned");assert.equal(f.calls.filter(x=>x==="capture").length,1);assert.equal(f.coordinator().status().lastVerified.destinationRef,(await last.status()).refs.destinationRef);

@@ -5,6 +5,7 @@
 // (flux-image-gpt25-xhigh), a router label keeps the Grok spelling, and a size list reads once ("Sizes: 1024x1024.").
 import { describe, expect, it } from "vitest";
 import { FLUX_LEGACY_IDS, builtInImageCapabilities, describeSizeRule, fluxBuiltInModels, fluxImageModelLabel, parseFluxImageCatalogue } from "./image-capabilities";
+import "../src/lib/settings-copy";
 import { imageModelLimits } from "../src/components/ImageSettings";
 
 describe("image model names in words", () => {

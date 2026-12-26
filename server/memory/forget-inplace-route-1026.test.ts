@@ -10,10 +10,11 @@
 // older build left with FTS5 secure-delete off, and a file that carries an inherited restart merge debt (merge_owed). Fixture words only.
 import type { ChildProcess, ForkOptions } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { holdingApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { stopWalMaintenance } from "../wal-maintenance.ts";
@@ -70,7 +71,7 @@ function lexicalRows(): string[] {
   } finally { db.close(); }
 }
 /** The index file, its WAL and its SHM, read as bytes: any copy of a forgotten word on any page (free pages and log frames included). */
-const fileBytes = () => ["", "-wal", "-shm"].filter(s => existsSync(indexFile() + s) && readFileSync(indexFile() + s).includes(Buffer.from(TAIL))).map(s => `memory-index.db${s}`);
+const fileBytes = () => holdingApart(["", "-wal", "-shm"].map(s => indexFile() + s), TAIL).map(file => basename(file));
 const scrubKills = () => existsSync(kills()) ? readFileSync(kills(), "utf8").split("\n").filter(Boolean).length : 0;
 /** The scrub never ran: its debt is the untouched 'merge' and no merge was ever started. */
 function scrubSkipped(): void {
@@ -110,7 +111,7 @@ it.each([
   { n: 10, file: "owed-restart-debt" },
 ] as const)("the owner's Forget of $n records on the real route ($file file) leaves no forgotten word in the raw lexical tables or file bytes before any scrub merge, live and after a restart", async ({ n, file }) => {
   freshDataDir("active");
-  await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
   const db = database();
   const scope = String(db.prepare("SELECT id FROM memory_scopes LIMIT 1").get()!.id);
   const ids = Array.from({ length: n }, (_, k) => `forget-${String(k).padStart(4, "0")}`);
@@ -180,7 +181,7 @@ it.each([
 ] as const)("the owner's Forget on the real route with a $held copy ($stage) leaves erased=$erased before any scrub merge, live and after a restart", async ({ stage, held, erased }) => {
   const n = 10;
   freshDataDir("active");
-  await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
   const db = database();
   const scope = String(db.prepare("SELECT id FROM memory_scopes LIMIT 1").get()!.id);
   const ids = Array.from({ length: n }, (_, k) => `forget-${String(k).padStart(4, "0")}`);
@@ -514,7 +515,7 @@ it.each<ScrubCase>([
   { row: "Rtf token-free live records", shape: "token-free" }, ...truncateMarkerRows(),
 ])("$row: a settled owner Forget erases page keys from every copy and sealed file", async test => {
   freshDataDir("active");
-  await stopWalMaintenance();
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
   const db = database();
   const scope = String(db.prepare("SELECT id FROM memory_scopes LIMIT 1").get()!.id);
   const table = test.table ?? "lexical";
@@ -655,12 +656,7 @@ it.each<ScrubCase>([
     expect(events.filter(event => event.open).map(event => event.frames)).toEqual(expect.arrayContaining([766]));
     expect(events.filter(event => event.drain)).toEqual([]);
   }
-  const filesHolding = (needles: readonly string[]) => ["", "-wal", "-shm"].filter(suffix => {
-    const file = indexFile() + suffix;
-    if (!existsSync(file)) return false;
-    const bytes = readFileSync(file);
-    return needles.some(w => bytes.includes(Buffer.from(w)));
-  });
+  const filesHolding = (needles: readonly string[]) => holdingApart(["", "-wal", "-shm"].map(suffix => indexFile() + suffix), ...needles);
   await closeSealed(await openTestIndex(indexFile()));
   expect(filesHolding(words)).toEqual([]); // :327
   if (test.page16) for (const event of events.filter(event => event.open)) expect(event.reserve).toBe(236);

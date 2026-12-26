@@ -26,7 +26,7 @@ it.each(["browser","provider","provider-reject","frame"])("STOP-AWAITS: a replac
   const at=async(name:string)=>{if(barrier===name){entered();await pause;}};
   const deps={
     randomUUID:()=>"stop-token", sealDirectAttempts:()=>{}, settleDirectAttempts:()=>{}, finishDirectAttemptEffects:()=>{},
-    ownerLimitContinuations:{cancel:vi.fn()}, limitApplications:{cancel:vi.fn()},
+    noteStopPressed:()=>{}, ownerLimitContinuations:{cancel:vi.fn()}, limitApplications:{cancel:vi.fn()},
     ownWriteHolds:{stop:vi.fn()}, bus:{captureTurnCancellation:()=>vi.fn()},
     directRuns:{get:()=>current,current:(run:typeof original)=>current.generation===run.generation,release:()=>effects.push("release")},
     internalTurnOwners:new Map(),

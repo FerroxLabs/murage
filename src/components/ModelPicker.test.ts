@@ -229,6 +229,7 @@ describe("Engine control rows", () => {
 const priced = (input: number, output: number) => ({ inputPerMillion: input, outputPerMillion: output, source: "https://models.dev/api.json", updatedAt: Date.parse("2026-09-18T00:00:00Z") });
 const modelRow = (over: Partial<PickerModel> & { label: string }): PickerModel =>
   ({ key: over.label, selection: { instanceId: "e", model: over.label }, group: "Flux Router", provider: "flux", ...over } as PickerModel);
+const fuigoEngine = (options: PickerEngine["models"]["options"]): PickerEngine => ({ instanceId: "e", driverKind: "fuigoAgent", displayName: "Fuigo", enabled: true, snapshot: { state: "available", authenticated: true }, models: { default: "", options } });
 const meta = (row: PickerModel) => renderToStaticMarkup(createElement(PickerRowMeta, { row }));
 
 describe("pickerRowTitle", () => {
@@ -408,6 +409,20 @@ describe("the list reads in the owner's order, with true labels", () => {
     expect(pinned).toContain("Flux Router");
     // the engine's own model still says where it comes from
     expect(meta(modelRow({ label: "Sonnet", group: "Engine models", provider: "Claude Code", selection: { instanceId: "e", model: "claude-sonnet-5" } }))).toContain("Engine models");
+  });
+
+  // The engine's list gives a name only. The owner's own settings file can give any of these names to a gateway with its own key, so a
+  // row never says whose account or credit pays; it keeps the words it had in 1.0.26.
+  it("never says who pays for a model the engine lists by name only", () => {
+    const words = (id: string) => meta(pickerModels(fuigoEngine([{ id, label: id }]), [])[0]!);
+    for (const id of ["flux-fixture", "flux-pinned-gpt-5-6"]) {
+      expect(words(id)).toContain("Flux Router");
+      expect(words(id)).not.toMatch(/credit/i);
+    }
+    for (const id of ["chatgpt/gpt-5.5", "xai/grok-4", "openai-key/gpt-5.5", "my-gateway/gpt-5.5"]) {
+      expect(words(id)).toContain("Engine models");
+      expect(words(id)).not.toMatch(/your own/i);
+    }
   });
 
   it("draws the no-local-server hint after every model row, never above the Flux tiers", () => {

@@ -8,7 +8,7 @@ const source = readFileSync(new URL("./TeamMapPage.tsx", import.meta.url), "utf8
 
 describe("Team map bot nodes", () => {
   it("render the bot's own avatar, image and shape included", () => {
-    const node = source.slice(source.indexOf("function BotNode"), source.indexOf("const RAIL_HEADING"));
+    const node = source.slice(source.indexOf("function BotNode"), source.indexOf("function EdgeRow"));
     expect(node).toContain("<BotAvatar");
     expect(node).toContain("bot={bot}");
     expect(source).not.toMatch(/<EmberAvatar\b/);

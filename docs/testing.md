@@ -29,9 +29,12 @@ listed, and a listed file that does not match. Ubuntu and Windows run their full
 gate. Windows runs it in 60 GitHub-hosted shards balanced by measured time
 (`ci/windows-plan.tsv`) and Ubuntu in 24 (`ci/ubuntu-plan.tsv`); a gate file the plan does not name yet is dealt to a shard by
 hash, so none is left out. The full Mac Vitest gate runs in `.github/workflows/mac-full.yml`, started by hand
-once on the final release candidate: 55 shards from `ci/mac-full-plan.tsv`, plus
-one job for the files with their own Vitest config. It counts only when all 56
+once on the final release candidate: 73 shards from `ci/mac-full-plan.tsv`, plus
+one job for the files with their own Vitest config. It counts only when all 74
 jobs ran and are green. Node test files run in ci.yml's own steps, not in `mac-full`.
+
+The gate shards read their Vitest reports and fail the job if every test in a required file for that OS
+skipped. Intentional whole-file skips must name the OS and the reason in `ci/skip-by-design.txt`.
 
 A test using `node:test` must have an explicit blocking Node runner, an entry
 in the gate inventory, and an exclusion from Vitest if its filename matches

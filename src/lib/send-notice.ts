@@ -17,8 +17,11 @@ export function sendNoticeLabel(name: string | undefined | null): string | undef
   return code ? sendNoticeText(code) : undefined;
 }
 
-/** The words for a code a refused request carried in its body, if it carried one. */
+/** The words for a code a refused request carried in its body, if it carried one. A write the server turned away because the disk is
+ * almost full carries `reason: "disk-floor"` (server/index.ts busyJson): the same words the Inbox card shows. */
 export function sendNoticeFromBody(body: unknown): string | undefined {
+  if ((body as { reason?: unknown } | null | undefined)?.reason === "disk-floor") return t("ux.l2b.disk.refusing");
+  if ((body as { code?: unknown } | null | undefined)?.code === "send_unconfirmed") return t("send.checkFailed");
   const code = (body as { noticeCode?: unknown } | null | undefined)?.noticeCode;
   return isSendNoticeCode(code) ? sendNoticeText(code) : undefined;
 }

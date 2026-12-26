@@ -16,7 +16,7 @@ import { changeLessonEvent, formLessonFromFeedback, listLessons, renderLearnedBl
 import { openLearningGate } from "../testing/open-learning-gate.ts";
 import { afterFeedback, leasedFeedbackClassifier, onActivePath, recordWinChip, wireBotLearning, type BotLearningWiring } from "./learning-wiring.ts";
 import { readProspectScope, isOutcomeEvidence } from "./learnable.ts";
-import { ensureRevokeLateObjects, MEMORY_SCHEMA } from "./schema.ts";
+import { ensureRevokeLateObjects, MEMORY_SCHEMA, MEMORY_SCHEMA_VERSION } from "./schema.ts";
 
 const NOW = 1_800_000_000_000;
 let db: DatabaseSync;
@@ -26,7 +26,7 @@ function memoryDb() {
   const handle = new DatabaseSync(":memory:");
   handle.exec(MEMORY_SCHEMA);
   handle.exec("CREATE TABLE messages (thread_id TEXT, id TEXT, text TEXT)");
-  handle.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,14,?,'active')").run(randomUUID());
+  handle.prepare("INSERT INTO memory_meta(id,schema_version,installation_id,mode) VALUES(1,?,?,'active')").run(MEMORY_SCHEMA_VERSION, randomUUID());
   ensureRevokeLateObjects(handle); // what every open makes from v8 on (the deny facts readers consult)
   return handle;
 }

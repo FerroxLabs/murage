@@ -29,8 +29,9 @@
       "config": "tsconfig.server.build.json",
       "shards": 4,
       "capMiB": 4300,
-      "recordedPeakMiB": 2876,
+      "recordedPeakMiB": 2400,
       "partition": "dependencies",
+      "entryParts": 3,
       "typecheckOnly": true,
       "emitProgram": "server-emit"
     },
@@ -68,7 +69,7 @@
       "config": "tsconfig.server.build.json",
       "shards": 1,
       "capMiB": 4300,
-      "recordedPeakMiB": 2449,
+      "recordedPeakMiB": 2612,
       "noCheck": true
     }
   },

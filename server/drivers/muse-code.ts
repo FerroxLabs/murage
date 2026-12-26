@@ -61,6 +61,7 @@ import { answersFromMessage, fromCodex, type QuestionAnswer, type QuestionSpec }
 import { AskStopRefusal, ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, askStopUnavailableLine, replyCarriesAskStopNote } from "./ask-stop.ts";
 import { notOwnersEngineLine, notOwnersTurn } from "./outsider-turn.ts";
 import { buildMcpServers } from "./mcp-mounts.ts";
+import { MCP_CONFIGURED_ENV_PREFIX } from "../mcp-child-env.ts";
 import { providerCloseDeadlineMs } from "./child-teardown.ts";
 import { createStopGate, GateStopped, type GateEntry, type StopGate } from "./stop-gate.ts";
 import { appendTurnText } from "./bounded-lines.ts";
@@ -133,6 +134,8 @@ export function museChildEnv(
   stripWorkspaceCredentialEnv(env, platform);
   deleteEnvNames(env, PROVIDER_CREDENTIAL_ENV, platform);
   stripRoutingEnv(env, platform);
+  // Only session mounts can supply the wrapper's configured values.
+  for (const name of Object.keys(env)) if (name.toUpperCase().startsWith(MCP_CONFIGURED_ENV_PREFIX)) delete env[name];
   deleteEnvNames(env, [MUSE_KEY_ENV, ...Object.keys(MUSE_FORCED_ENV)], platform);
   const key = instance[MUSE_KEY_ENV];
   if (key?.trim()) env[MUSE_KEY_ENV] = key;

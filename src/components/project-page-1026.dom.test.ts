@@ -200,9 +200,20 @@ describe("W2 the gear opens one project settings dialog", () => {
     expect([...(dialog()?.querySelectorAll("nav button") ?? [])].map((el) => el.textContent), "one settings dialog with its sections").toEqual(["General", "Members", "Memory", "Usage", "Advanced"]);
     const name = dialog()!.querySelector<HTMLInputElement>("#project-settings-name")!;
     expect(name.value).toBe("Lighthouse Books");
+    // Save with nothing edited writes nothing: another device's newer name or instructions stay (1.0.27).
+    const saves = () => fixture.calls.filter((call) => call.path === "/api/groups/proj1");
     await click(button("Save", dialog()!));
-    const body = { name: "Lighthouse Books", bulletin: "A world bible for a story series.\n\nKarl edits." };
-    expect(fixture.calls).toContainEqual({ path: "/api/groups/proj1", body });
+    expect(saves()).toEqual([]);
+    const was = "A world bible for a story series.\n\nKarl edits.";
+    const body = { name: "Lighthouse Library", bulletin: `${was}\n\nMay checks.` };
+    const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!;
+      await act(async () => { setter.call(el, value); el.dispatchEvent(new Event("input", { bubbles: true })); });
+    };
+    await type(name, body.name);
+    await type(dialog()!.querySelector<HTMLTextAreaElement>("#project-settings-instructions")!, body.bulletin);
+    await click(button("Save", dialog()!));
+    expect(saves()).toEqual([{ path: "/api/groups/proj1", body: { ...body, expectedBulletin: was } }]);
     expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "groupPatched", group: { id: "proj1", ...body } }));
   });
 });
@@ -264,7 +275,7 @@ describe("W2b General saves what the owner typed", () => {
     if (instructions) await type(instructions, "Keep the bible consistent.");
     const box = dialog();
     await press(box ? button("Save", box) : undefined);
-    expect(fixture.calls).toContainEqual({ path: "/api/groups/proj1", body: { name: "Lighthouse Series", bulletin: "Keep the bible consistent." } });
+    expect(fixture.calls).toContainEqual({ path: "/api/groups/proj1", body: { name: "Lighthouse Series", bulletin: "Keep the bible consistent.", expectedBulletin: "A world bible for a story series.\n\nKarl edits." } });
   });
 });
 

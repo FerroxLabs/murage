@@ -22,6 +22,12 @@ export class InstallationSnapshotError extends Error {
 
 
 /** An SQLite object name or type as written in sqlite_schema, or a fixed placeholder when it is not a plain identifier. */
-function schemaWord(value: unknown): string {
+export function schemaWord(value: unknown): string {
   return typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_$]{0,127}$/.test(value) ? value : "(unnamed)";
+}
+
+/** A database object's name as SQLite compares names: the letters A to Z without regard to capitals, every other character (a space, an
+ * accent) as it is. toLowerCase alone would also fold letters SQLite keeps apart. */
+export function sqliteName(name: string): string {
+  return name.replace(/[A-Z]+/g, letters => letters.toLowerCase());
 }

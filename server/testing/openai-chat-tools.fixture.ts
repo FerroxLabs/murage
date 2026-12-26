@@ -38,7 +38,7 @@ import { decorateMemoryInstance } from "../harness/memory-adapter.ts";
 import { droppedPinAddresses } from "../memory/bundle.ts";
 import { MEMORY_REFERENCE_CLOSE, MEMORY_REFERENCE_OPEN, MEMORY_REFERENCE_PREAMBLE, type MemoryBundle } from "../../shared/memory.ts";
 import {
-  NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
+  ARGUMENTS_CUT, NUDGE_ANNOUNCED_ACTION, PERMISSION_DENIED, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TOOL_CALLS_TO_HELPER,
   TOOL_INTERRUPTED,
 } from "../drivers/openai-chat-tools.ts";
 
@@ -359,6 +359,22 @@ function toolRoundLoop(name: DriverName) {
     expect(completed.ok).toBe(true);
     expect(ran(log)).toEqual([{ name: "noop", arguments: {} }]);
     expect(bodies[1]!.messages.find((message: any) => message.role === "assistant").tool_calls[0].extra_content).toEqual(extra_content);
+  });
+
+  it("keeps the charge of the earlier rounds when a later round fails without one", async () => {
+    const instance = await make(name);
+    allowAll(instance);
+    const log = newLog();
+    script = [
+      () => sse([
+        frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: "charged_call", type: "function", function: { name: "fake_noop", arguments: "{}" } }] } }] }),
+        frame({ choices: [{ delta: {}, finish_reason: "tool_calls" }], usage: { prompt_tokens: 6, completion_tokens: 2, cost_usd: 0.1 } }), DONE,
+      ]),
+      () => sse([frame({ error: { message: "The server is overloaded" } })]),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: "run once", integrations: { custom: { fake: mount(log) } } });
+    expect(ran(log)).toHaveLength(1);
+    expect(completed).toMatchObject({ ok: false, charge: 0.1, chargePartial: true });
   });
 
   it("1b. every request that carries tools says tool_choice auto, never a forced tool (a thinking-mode model answers 400 to a forced one), for a chat turn and a routine turn", async () => {
@@ -955,8 +971,9 @@ function toolRoundLoop(name: DriverName) {
     expect(bodies).toHaveLength(3);
     for (const body of bodies.slice(1)) {
       const results = toolMessages(body).map(message => JSON.parse(message.content));
-      expect(results).toEqual(args.map(() => ({
-        ok: false, result: "The tool arguments were not a JSON object, so nothing ran. Send the arguments as one JSON object.",
+      // the last one stops inside its object: it was cut off, which is not a syntax mistake
+      expect(results).toEqual(args.map((_, index) => ({
+        ok: false, result: index === args.length - 1 ? ARGUMENTS_CUT : "The tool arguments were not a JSON object, so nothing ran. Send the arguments as one JSON object.",
       })));
       const replay = body.messages.find((message: any) => message.role === "assistant" && message.tool_calls);
       expect(replay.tool_calls.map((call: any) => call.function.arguments)).toEqual(args.map(() => "{}"));
@@ -1440,7 +1457,7 @@ function toolRoundLoop(name: DriverName) {
     expect(replay.tool_calls[1].function.arguments).toBe("{}");
     const refused = toolMessages(bodies[1]!).find(message => message.tool_call_id === "rp_2")!;
     const failure = JSON.parse(refused.content);
-    expect(failure).toMatchObject({ ok: false, result: expect.stringContaining("Send the arguments as one JSON object.") });
+    expect(failure).toEqual({ ok: false, result: ARGUMENTS_CUT }); // they stop in the middle
     expect(failure.result).not.toContain("note");
     expect(failure.result).not.toContain(PASSWORD_CORE);
     expect(ran(log)).toHaveLength(1);

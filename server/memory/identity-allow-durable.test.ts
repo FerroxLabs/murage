@@ -15,11 +15,17 @@ import { closeDatabase, database, transaction } from "../database.ts";
 import { captureSource } from "./capture.ts";
 import { setMemoryMode } from "./repository.ts";
 import { durableIdentityStamp, identityForAllow, identityIndexesReady, identityRecomputeStats, recomputeIdentityOffThread, SMALL_STORE_ROWS, storeIdentityAllow } from "./provenance-stamp.ts";
-import { downgradeMemorySchema, migrateMemorySchema, IDENTITY_ALLOW_TABLE, IDENTITY_STAMP_NAMES, IDENTITY_STAMP_TABLE, validateMemorySchema } from "./schema.ts";
+import { downgradeMemorySchema, migrateMemorySchema, IDENTITY_ALLOW_TABLE, IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX, IDENTITY_STAMP_NAMES, IDENTITY_STAMP_TABLE, validateMemorySchema } from "./schema.ts";
 import { assertSkillProcedureEvidence, type SkillProcedureContext } from "../skills.ts";
 
 import { removeTempDirSync } from "../testing/cleanup.ts";
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); });
+// A new install builds both identity indexes at its first open (database.ts, 1.0.27). These rows are about a store that does not have them
+// yet, as one an older build made: they are dropped, and the next open, no longer a first one, leaves them out.
+beforeEach(() => {
+  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
+  for (const index of [IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX]) database().exec(`DROP INDEX IF EXISTS ${index}`);
+  closeDatabase();
+});
 
 function source(threadId: string) {
   const id = `source:${threadId}`;

@@ -27,6 +27,7 @@ export function checkVendorEngineOutput({ set, target, output }) {
   assert(plan, `Unknown engine set ${set}`);
   const printed = `agent-browser ${reportedEngineVersion(set, target)}`;
   // 0.36.0 is desktop only and 0.38.1 Cloud home only; 0.45.0 serves both, so its Linux glibc targets pass both checks.
+  // 0.45.1 is desktop only until the Cloud home pins move to it: the home stays on 0.45.0.
   const desktop = set !== "0.38.1";
   const cloud = set === "0.38.1" || (set === "0.45.0" && (target === "linux-x64" || target === "linux-arm64"));
   if (desktop) {

@@ -1,5 +1,5 @@
 import { channelSigninCodeRefusal } from "./channels/signin-code.ts";
-import { channelEnqueueRefusal } from "./remote-control.ts";
+import { ChannelCapacityError, channelEnqueueRefusal } from "./remote-control.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -269,13 +269,17 @@ export class TelegramChannel {
     for (const record of this.state.records) this.cancelStaleProject(record);
   }
   private async drain(active: () => boolean, signal: AbortSignal) {
+    let full = false;
     for (const original of [...this.state.records]) {
       if (!active() || !this.state.binding) return;
       let record = this.state.records.find(item => item.updateId === original.updateId)!;
       if (record.state === "accepted" && !record.response) {
+        if (full) continue; // Never ahead of an earlier message that waits for a free place.
         let run:{id:string};
         try{run=this.options.enqueue({ deliveryId: record.deliveryId, prompt: record.prompt, senderId:this.state.binding.senderId });}
         catch(error){
+          // The poll goes on: an approval or its tap may be what frees a place.
+          if(error instanceof ChannelCapacityError){full=true;continue;}
           // remotedm (A): a paused channel and an unlinked sender are answered in the DM, never retried as a poll failure.
           const refusal=channelEnqueueRefusal(error);
           if(!refusal)throw error;

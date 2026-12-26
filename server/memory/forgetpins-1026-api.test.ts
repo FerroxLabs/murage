@@ -666,7 +666,7 @@ it('W18 C5 THROWS AT THE OPEN: the start stops with the error, no note is served
   f.core(db => db.exec("CREATE TABLE IF NOT EXISTS legacy_forget_seen(tombstone_id TEXT PRIMARY KEY) WITHOUT ROWID; CREATE TRIGGER w18_fault BEFORE INSERT ON legacy_forget_seen BEGIN SELECT RAISE(ABORT,'w18 seen fault'); END"));
   f.tombstone('w16-tomb-s2', 'source', 'w16-src2', null, 'owner-forget');
   const failed = await fixture!.restart().then(() => null, (error: Error) => error);
-  const log = failed ? readFileSync(/see (\S+)$/.exec(failed.message)?.[1] ?? '', 'utf8') : '';
+  const log = failed ? readFileSync(/; see (\S+)$/m.exec(failed.message)?.[1] ?? '', 'utf8') : '';
   expect(failed, 'W18: a start whose open-time reconcile (C5) threw still came up and served the notes').toBeInstanceOf(Error);
   expect(log, 'W18: the start stopped on the reconcile error itself').toMatch(/w18 seen fault/);
   f.core(db => db.exec('DROP TRIGGER w18_fault'));
@@ -684,7 +684,7 @@ it('W18f C5 THROWS IN THE FORGET OF REAL PINS: the start stops, S\'s pins and th
   f.tombstone('w16-tomb-s', 'source', 'w16-src', null, 'owner-forget');
   f.core(db => db.exec("CREATE TRIGGER w18f_fault BEFORE DELETE ON notes WHEN old.record LIKE 'legacy:w16-%' BEGIN SELECT RAISE(ABORT,'w18f forget fault'); END"));
   const failed = await fixture!.restart().then(() => null, (error: Error) => error);
-  const log = failed ? readFileSync(/see (\S+)$/.exec(failed.message)?.[1] ?? '', 'utf8') : '';
+  const log = failed ? readFileSync(/; see (\S+)$/m.exec(failed.message)?.[1] ?? '', 'utf8') : '';
   expect(failed, 'W18f: a start whose open-time forget of S\'s pins threw still came up and served the notes').toBeInstanceOf(Error);
   expect(log, 'W18f: the start stopped on the forget error itself').toMatch(/w18f forget fault/);
   expect([f.notes(), f.rows('legacy_forget_seen', 'tombstone_id')], 'W18f: the failed forget marked S\'s tombstone seen (the next start would skip it) or left a partial removal').toEqual([ALL.map(record => `${record}=0`), []]);
@@ -701,7 +701,7 @@ it('W18h C5 THROWS IN THE HOLD ON A LOST CORE: the start stops, no note is set a
   f.tombstone('w16-tomb-s3', 'source', 'w16-src3', null, 'owner-forget');
   f.core(db => db.exec("CREATE TRIGGER w18h_fault BEFORE UPDATE OF archived ON notes WHEN old.record LIKE 'legacy:w16-%' BEGIN SELECT RAISE(ABORT,'w18h hold fault'); END"));
   const failed = await fixture!.restart().then(() => null, (error: Error) => error);
-  const log = failed ? readFileSync(/see (\S+)$/.exec(failed.message)?.[1] ?? '', 'utf8') : '';
+  const log = failed ? readFileSync(/; see (\S+)$/m.exec(failed.message)?.[1] ?? '', 'utf8') : '';
   expect(failed, 'W18h: a start whose open-time hold threw still came up and served the notes').toBeInstanceOf(Error);
   expect(log, 'W18h: the start stopped on the hold error itself').toMatch(/w18h hold fault/);
   expect([f.notes(), f.epochs(), f.rows('legacy_forget_seen', 'tombstone_id')], 'W18h: the failed hold left a partial hold, a bumped epoch or a seen mark').toEqual([ALL.map(record => `${record}=0`), f.epochsAtBringOver, []]);
@@ -832,7 +832,7 @@ it('W22b A FIRST OPEN STOPPED BEFORE ITS SEEN IDS COMMIT: the next start is stil
   f.tombstone('w16-tomb-s2', 'source', 'w16-src2', null, 'owner-forget');
   writeFileSync(join(f.dataDir, 'w22b-fault'), '');
   const failed = await fixture!.restart().then(() => null, (error: Error) => error);
-  expect(failed && readFileSync(/see (\S+)$/.exec(failed.message)?.[1] ?? '', 'utf8'), 'setup: the first open stopped on the seen fault').toMatch(/w22b seen fault/);
+  expect(failed && readFileSync(/; see (\S+)$/m.exec(failed.message)?.[1] ?? '', 'utf8'), 'setup: the first open stopped on the seen fault').toMatch(/w22b seen fault/);
   rmSync(join(f.dataDir, 'w22b-fault'));
   await fixture!.restart();
   await proveOwner();
@@ -855,7 +855,7 @@ it('W18s C5 THROWS AT THE SEEN COMMIT OF A FIRST OPEN ON A LOST CORE: the start 
   f.tombstone('w16-tomb-s3', 'source', 'w16-src3', null, 'owner-forget');
   writeFileSync(join(f.dataDir, 'w18s-fault'), '');
   const failed = await fixture!.restart().then(() => null, (error: Error) => error);
-  const log = failed ? readFileSync(/see (\S+)$/.exec(failed.message)?.[1] ?? '', 'utf8') : '';
+  const log = failed ? readFileSync(/; see (\S+)$/m.exec(failed.message)?.[1] ?? '', 'utf8') : '';
   expect(failed, 'W18s: a first open whose seen commit threw still came up and served the notes').toBeInstanceOf(Error);
   expect(log, 'W18s: the start stopped on the seen error itself').toMatch(/w18s seen fault/);
   expect(f.rows('legacy_forget_seen', 'tombstone_id'), 'W18s: the failed seen commit left a seen mark').toEqual([]);

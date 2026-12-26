@@ -20,7 +20,14 @@ import { SETUP_STEPS, type SetupStep, type SetupView } from "../shared/setup.ts"
 // `launchVerificationServer` does not forward FAKE_CLAUDE_* overrides, so the
 // mode is set inside the server child by its instrumentation import, before
 // anything spawns a CLI.
-const NEVER_ANSWERS = `process.env.FAKE_CLAUDE_MODE = "exit-early";\n`;
+//
+// Flux Router does not answer either. The key below is made up: a computer with a way out would have it refused by the real one,
+// and a refused key does not finish the Flux step (shared/setup.ts), so the walk would depend on where the test runs.
+const NEVER_ANSWERS = `process.env.FAKE_CLAUDE_MODE = "exit-early";
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => new URL(input instanceof Request ? input.url : String(input)).hostname.endsWith("fluxrouter.ai")
+  ? Promise.reject(new TypeError("fetch failed")) : originalFetch(input, init);
+`;
 
 // Shape only, and never saved anywhere but this fixture's own temp config.
 const FLUX_KEY = "sk-flux-Aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

@@ -6,6 +6,7 @@ import { localeVersion, subscribeLocale, t } from "@/lib/i18n";
 import { BotAvatar } from "@/components/Avatar";
 import murageMark from "@/assets/brand/murage-mark.svg";
 import { AttentionCard } from "../attention-ui/AttentionCard";
+import { deliveryMessage } from "../attention-ui/AttentionCard";
 import { cleanAttentionText, type FloatBot } from "../attention-ui/bridge";
 import { useAttentionItems } from "../attention-ui/useAttentionItems";
 import { usePanelClickGuard } from "../attention-ui/usePanelClickGuard";
@@ -52,7 +53,8 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
   const selected = data?.bots?.find(bot => bot.key === selectedKey) ?? null;
   const selectedCard = selected?.item ?? null;
   const [menu, setMenu] = useState(false), [error, setError] = useState("");
-  const [messages, setMessages] = useState<Record<string, string>>({});
+  // Each edit is a new draft with its own send id; sending the same draft again is the same message.
+  const [messages, setMessages] = useState<Record<string, { text: string; sendId: string }>>({});
   const [busy, setBusy] = useState(false), [sent, setSent] = useState(false);
   const sending = useRef(false), selecting = useRef(false), revision = useRef(0), inputId = useId();
   const content = useRef<HTMLDivElement>(null);
@@ -132,7 +134,7 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
       if (!(await window.attentionWindow?.hideForAnHour?.())?.ok) setError(t("float.error"));
     } catch { setError(t("float.error")); }
   };
-  const text = selected ? messages[selected.key] ?? "" : "";
+  const draft = selected ? messages[selected.key] : undefined, text = draft?.text ?? "";
   const chat = cleanAttentionText(text);
   const messageLabel = selected?.name ? t("float.messageBot", { name: selected.name }) : t("float.message");
   const bots = kind === "bubble" ? data?.bots?.slice(0, 1) : data?.bots;
@@ -163,18 +165,18 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
         : <form onSubmit={async event => {
           event.preventDefault();
           const bridge = window.attentionWindow;
-          if (refreshing || stalled || sending.current || !bridge || chat.length < 1 || chat.length > 4000) return;
+          if (refreshing || stalled || sending.current || !bridge || !draft || chat.length < 1 || chat.length > 4000) return;
           const token = selected.messageToken;
-          const send = kind === "bubble" ? () => bridge.sendToPinned(chat)
-            : token && bridge.sendToFloatBot ? () => bridge.sendToFloatBot?.(token, chat) : null;
+          const send = kind === "bubble" ? () => bridge.sendToPinned(chat, draft.sendId)
+            : token && bridge.sendToFloatBot ? () => bridge.sendToFloatBot?.(token, chat, draft.sendId) : null;
           if (!send) return;
           const ticket = revision.current;
           sending.current = true; setBusy(true); setSent(false); setError("");
           try {
             const result = await send();
-            if (result?.ok) setMessages(previous => previous[selected.key] === text ? { ...previous, [selected.key]: "" } : previous);
+            if (result?.ok) setMessages(({ [selected.key]: current, ...rest }) => current && current !== draft ? { ...rest, [selected.key]: current } : rest);
             if (ticket !== revision.current) return;
-            if (result?.ok) setSent(true); else setError(t("float.error"));
+            if (result?.ok) setSent(true); else setError(deliveryMessage(result?.reason) ?? t("float.error"));
             if (kind === "dock") void refresh();
           } catch { if (ticket === revision.current) setError(t("float.error")); }
           finally { sending.current = false; setBusy(false); }
@@ -184,7 +186,7 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
             <input id={inputId} autoFocus placeholder={messageLabel} maxLength={4000} value={text}
               disabled={refreshing || busy} onChange={event => {
                 const value = event.target.value;
-                setMessages(previous => ({ ...previous, [selected.key]: value }));
+                setMessages(previous => ({ ...previous, [selected.key]: { text: value, sendId: crypto.randomUUID() } }));
               }} />
             <button type="submit" aria-label={t("trayPanel.send")} title={t("trayPanel.send")}
               disabled={refreshing || stalled || busy || chat.length < 1 || chat.length > 4000 || (kind === "dock" && !selected.messageToken)}><ArrowUp size={16} aria-hidden="true" /></button>

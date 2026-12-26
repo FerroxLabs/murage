@@ -1645,6 +1645,13 @@
   "count": 1
  },
  {
+  "file": "server/delegations.ts",
+  "function": "loadRemovals",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/drivers/acp/cline.ts",
   "function": "selectedBlock",
   "callee": "readFileSync",
@@ -1731,6 +1738,13 @@
  {
   "file": "server/drivers/acp/fuigo-policy.ts",
   "function": "holdsPolicy",
+  "callee": "readFileSync",
+  "root": "engine-home",
+  "count": 1
+ },
+ {
+  "file": "server/drivers/acp/fuigo.ts",
+  "function": "overlayNamesModel",
   "callee": "readFileSync",
   "root": "engine-home",
   "count": 1
@@ -2455,6 +2469,14 @@
   "callee": "readFileSync",
   "root": "test-harness",
   "count": 1
+ },
+ {
+  "file": "server/earlier-engines.ts",
+  "function": "openEngineRecord",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1,
+  "reason": "reads the fixed running-engines.json in the data folder, no caller-supplied path, never an attachment path"
  },
  {
   "file": "server/email/caps-file.ts",
@@ -3201,9 +3223,16 @@
  {
   "file": "server/index.ts",
   "function": "handleRequest",
+  "callee": "readFile",
+  "root": "app-bundle",
+  "count": 2
+ },
+ {
+  "file": "server/index.ts",
+  "function": "handleRequest",
   "callee": "readFileSync",
   "root": "data-dir",
-  "count": 3
+  "count": 1
  },
  {
   "file": "server/index.ts",
@@ -3500,6 +3529,13 @@
   "count": 1
  },
  {
+  "file": "server/installation-memory-downgrade.ts",
+  "function": "skillChangesToDrop",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/installation-restore.ts",
   "function": "assertCandidate",
   "callee": "readFileSync",
@@ -3552,6 +3588,34 @@
   "file": "server/installation-state-snapshot.ts",
   "function": "copy",
   "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/installation-state-snapshot.ts",
+  "function": "environmentFiles",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/installation-state-snapshot.ts",
+  "function": "hasSum",
+  "callee": "openSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/installation-state-snapshot.ts",
+  "function": "hasSum",
+  "callee": "readSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
+  "file": "server/installation-state-snapshot.ts",
+  "function": "isCacheTag",
+  "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
@@ -4352,6 +4416,13 @@
   "count": 1
  },
  {
+  "file": "server/memory/upgrade-status.ts",
+  "function": "upgradeNoteIsOwn",
+  "callee": "readFileSync",
+  "root": "data-dir",
+  "count": 1
+ },
+ {
   "file": "server/memory/worker-controller.ts",
   "function": "modelManifest",
   "callee": "readFileSync",
@@ -4860,6 +4931,27 @@
   "function": "costSearch",
   "callee": "readFileSync",
   "root": "test-harness",
+  "count": 1
+ },
+ {
+  "file": "server/refused-sends.ts",
+  "function": "create",
+  "callee": "openSync",
+  "root": "data-dir-parent",
+  "count": 1
+ },
+ {
+  "file": "server/refused-sends.ts",
+  "function": "openRefusedSends",
+  "callee": "readFileSync",
+  "root": "data-dir-parent",
+  "count": 1
+ },
+ {
+  "file": "server/refused-sends.ts",
+  "function": "writeSlot",
+  "callee": "openSync",
+  "root": "data-dir-parent",
   "count": 1
  },
  {
@@ -5764,15 +5856,15 @@
  },
  {
   "file": "server/wipe-guard/guard-file.ts",
-  "function": "writeGuardFile",
-  "callee": "openSync",
+  "function": "holdsGuard",
+  "callee": "readFileSync",
   "root": "data-dir",
   "count": 1
  },
  {
   "file": "server/wipe-guard/guard-file.ts",
   "function": "writeGuardFile",
-  "callee": "readFileSync",
+  "callee": "openSync",
   "root": "data-dir",
   "count": 1
  },

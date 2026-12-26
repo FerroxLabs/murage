@@ -22,6 +22,7 @@ const ownerStoredReplyText: (displayed: string | undefined, raw: unknown, ownerO
 const SK = ["sk", "proj", "FIXTURE0wnerMask7731abQZx0Lm4Nb7Vc2Xd9"].join("-");
 const GH = ["ghp", "FIXTURE0wnerMask7731abQZx0Lm4N"].join("_");
 const SLACK = ["xoxb", "FIXTURE0wnerMask7731abQZx0"].join("-");
+const VOICE = ["sk", "0fa1b2c3d4e5".repeat(4)].join("_");
 const PEM = ["-----BEGIN PRIVATE", "KEY-----\nMIIFIXTURE0wnerMask7731abQZ\n-----END PRIVATE", "KEY-----"].join(" ");
 const BEARER_TOKEN = ["FIXTURE0wnerMask", "7731abQZx0Lm4Nb7"].join("");
 const JWT_TOKEN = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJmaXh0dXJlIn0", "FIXTURE0wnerMask7731abQZx0Lm4Nb7"].join(".");
@@ -32,6 +33,7 @@ describe("q1023-ownermask shapes: only credential shapes are masked in place; ev
     ["sk- key", SK],
     ["ghp_ token", GH],
     ["xox token", SLACK],
+    ["ElevenLabs key", VOICE],
   ])("S1 a %s is masked in place as «redacted N chars», the words around it stay", (_name, value) => {
     expect(redactCredentialShapesInText(`Your key is ${value}. Keep it safe.`)).toBe(`Your key is ${mark(value)}. Keep it safe.`);
   });
@@ -70,6 +72,9 @@ describe("q1023-ownermask shapes: only credential shapes are masked in place; ev
     expect(ownerMaskedReplyText(undefined, raw, () => true)).toBe(raw);
     expect(ownerStoredReplyText("«redacted»", raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
     expect(ownerStoredReplyText(undefined, raw, () => true)).toBe(`Your key is ${mark(SK)}.`);
+    const voice = `Your voice key is ${VOICE}.`;
+    expect(ownerMaskedReplyText("«redacted»", voice, () => true)).toBe(voice);
+    expect(ownerStoredReplyText("«redacted»", voice, () => true)).toBe(`Your voice key is ${mark(VOICE)}.`);
   });
 
   it("R1 bounds a graded value in compact JSON and preserves neighboring fields", () => {

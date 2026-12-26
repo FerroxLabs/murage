@@ -54,6 +54,10 @@ Only you can use them. People who message your bots on Telegram, Slack or Discor
 
 If a sign-in ends while a bot is working, the chat shows a Sign in card. On the computer running Murage the button signs you in and the bot carries on. On your phone the card says to finish sign-in on the computer running Murage.
 
+## Values a command server needs
+
+In chats and during Test, a command server gets standard system settings such as the executable search path and home folder, plus the environment values you set for that server. If your command usually gets a value from your terminal, add it to the server's environment settings and press Test. Examples are proxy settings (HTTPS_PROXY and NO_PROXY) and certificate settings (NODE_EXTRA_CA_CERTS and SSL_CERT_FILE), which some work networks need.
+
 ## Secrets in a command server
 
 A command server's environment values, such as a token, are kept by the Murage desktop app, not in your settings file. If you change the command or its arguments, Murage asks whether to keep those saved values for the new command or clear them. It never decides for you. Do not put a key in a command's arguments: they are saved as plain text. If you paste one there, Murage warns you and offers to move it to an environment value.

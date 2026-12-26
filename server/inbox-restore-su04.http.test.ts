@@ -31,8 +31,11 @@ beforeAll(async () => {
       // a watch that ran out (past its end) switched itself off: its failure still asks, like a one-time routine past its time
       { ...routine("ended-watch", "Folder watch"), enabled: false, nextRunAt: null, schedule: { type: "interval", everyMinutes: 60, anchorAt: now - 7200_000 },
         watch: { ownerBotId: "fixture-bot", state: { version: 1, definition: { id: "ended-watch", source: { adapterId: "file", sourceId: "notes.md", scopeId: "a".repeat(64) }, expiresAt: now - 3000_000, maxChecks: 5 },
-          paused: false, updatedAt: now - 3100_000, checks: [] } } }],
-    runs: [failedRun("paused-one", "Mail digest", now - 3600_000), failedRun("deleted-one", "Invoice sweep", now - 3500_000), failedRun("kept-one", "Calendar check", now - 3400_000), failedRun("once-one", "One-off report", now - 3300_000), failedRun("paused-once", "Weekly export", now - 7300_000), { ...failedRun("ended-watch", "Folder watch", now - 3100_000), watch: { watchId: "ended-watch", ownerBotId: "fixture-bot", source: { adapterId: "file", sourceId: "notes.md", scopeId: "a".repeat(64) }, outcome: "failed" } }] }) } });
+          paused: false, updatedAt: now - 3100_000, checks: [] } } },
+      { ...routine("paused-watch", "Paused folder watch"), enabled: false, nextRunAt: null, schedule: { type: "interval", everyMinutes: 60, anchorAt: now - 7200_000 },
+        watch: { ownerBotId: "fixture-bot", state: { version: 1, definition: { id: "paused-watch", source: { adapterId: "file", sourceId: "notes.md", scopeId: "a".repeat(64) }, expiresAt: now - 3000_000, maxChecks: 5 },
+          paused: true, updatedAt: now - 3100_000, checks: [] } } }],
+    runs: [failedRun("paused-one", "Mail digest", now - 3600_000), failedRun("deleted-one", "Invoice sweep", now - 3500_000), failedRun("kept-one", "Calendar check", now - 3400_000), failedRun("once-one", "One-off report", now - 3300_000), failedRun("paused-once", "Weekly export", now - 7300_000), { ...failedRun("ended-watch", "Folder watch", now - 3100_000), watch: { watchId: "ended-watch", ownerBotId: "fixture-bot", source: { adapterId: "file", sourceId: "notes.md", scopeId: "a".repeat(64) }, outcome: "failed" } }, { ...failedRun("paused-watch", "Paused folder watch", now - 3200_000), watch: { watchId: "paused-watch", ownerBotId: "fixture-bot", source: { adapterId: "file", sourceId: "notes.md", scopeId: "a".repeat(64) }, outcome: "failed" } }] }) } });
   const proof = await fetch(fixture.info.url + "/api/desktop-secret").then((response) => response.json()) as { secret: string };
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
 }, 120_000);
@@ -64,6 +67,9 @@ describe("SU04 Connections to restore", () => {
     expect(await asking(), "a one-time routine past its time still asks").toContain("One-off report");
     expect(await asking(), "a watch that ran out still asks").toContain("Folder watch");
     expect(await asking(), "a running routine still asks").toContain("Calendar check");
+  }, 60_000);
+  it("a watch paused by the owner stays out after its former expiry", async () => {
+    expect(await asking(), "an expired but owner-paused watch does not ask").not.toContain("Paused folder watch");
   }, 60_000);
   it("Got it puts the row away", async () => {
     const row = await restoreRow();

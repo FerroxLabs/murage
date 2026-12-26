@@ -2974,7 +2974,7 @@ export function migrateMemorySchema(db: DatabaseSync, initialMode: "off" | "acti
       // v14 (1.0.23 deny rule): the 1.0.22 marks the read-time rule does not imply become explicit rows, the two old mark tables go (deny-rule-migrate.ts)
       if (from >= 10 && from < 14) denyRuleUpgradeRows(db);
       // v14 (1.0.23 oneindex, same transaction): every per-view recall copy goes, forget work owed or not (recall-view-schema.ts)
-      if (from < 14) dropRecallViewsAtSchema14(db);
+      if (from < 14) dropRecallViewsAtSchema14(db, 0);
       if (from === 1) db.exec(`INSERT INTO memory_record_details(record_id,record_version,partition,attention,claim_status,observed_at)
         SELECT id,version,CASE kind WHEN 'source' THEN 'episodic' WHEN 'checkpoint' THEN 'working' WHEN 'procedure' THEN 'procedural' WHEN 'identity' THEN 'identity' ELSE 'semantic' END,
           CASE WHEN state IN ('archived','superseded','deleted') THEN 'historical' ELSE 'useful' END,

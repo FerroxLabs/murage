@@ -362,7 +362,7 @@ test("actual updater wiring sets a download check on every platform: signed SUMS
         assert.deepEqual({ ...options }, { currentVersion: "1.9.0", packageType });
         return async () => {};
       }, createGithubFallbackFeed: () => ({ activate: async () => false, reset() {} }), createRingFeed: () => null, createRingMembership: () => () => ({}), verifyDetachedSignature: () => "", readFileSync: () => "", URL,
-      electronIpcMain: {}, installWindowsUpdateVerifier: () => false,
+      electronIpcMain: {}, startUpdatedApp: () => {}, installWindowsUpdateVerifier: () => false,
     });
     vm.runInContext(source + "\nstartUpdater({ scheduleChecks: false });", context);
     assert.equal(typeof received.verifyDownload, "function");

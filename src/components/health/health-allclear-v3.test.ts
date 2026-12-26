@@ -70,7 +70,8 @@ const count = (what: string) => calls.filter((c) => c === what).length;
 const SUM = "GET /api/sentinel/summary";
 fx.api = (path, init) => {
   const route = path.split("?")[0]!;
-  calls.push(`${init?.method ?? "GET"} ${route}`);
+  // The count beside Recently closed is a read of its own; the counts below are about the open issues.
+  if (!path.includes("state=resolved")) calls.push(`${init?.method ?? "GET"} ${route}`);
   const handler = route === "/api/engine-health" ? srv.engine : route === "/api/engine-health/recheck" ? srv.recheck : route === "/api/sentinel/summary" ? srv.summary
     : route === "/api/sentinel/issues" ? srv.issues : route.startsWith("/api/instances/") ? srv.patch : null;
   if (!handler) return Promise.reject(new Error(`unexpected ${path}`));
@@ -85,17 +86,23 @@ fx.api = (path, init) => {
 // ---- harness --------------------------------------------------------------------------------------------------------
 let box: HTMLElement;
 let root: Root | null = null;
-type Shot = { dot: string | null; head: string; ticks: number; alert: string | null; text: string; switchDisabled: boolean | null };
+type Shot = { dot: string | null; head: string; more: string; ticks: number; alert: string | null; text: string; switchDisabled: boolean | null };
 let steps: Shot[] = [];
 const shot = (): Shot => ({
-  dot: box.querySelector("[data-health-dot]")?.getAttribute("data-health-dot") ?? null,
-  head: box.querySelector("main [role='status']")?.textContent ?? "",
-  ticks: (box.textContent?.match(/✓/g) ?? []).length,
-  alert: box.querySelector('[role="alert"]')?.textContent ?? null,
+  // The 1.0.27 look: the answer block is the level (it took the place of the dot), its title is the headline, a tick is
+  // an all-good badge, and an unread page is the answer itself or, beside something to fix, a notice with Try again.
+  dot: box.querySelector("[data-health-level]")?.getAttribute("data-health-level") ?? null,
+  head: box.querySelector("main h2")?.textContent ?? "",
+  more: box.querySelector("main .lk-answer-text")?.textContent ?? "",
+  ticks: box.querySelectorAll('.lk-badge[data-tone="ok"]').length,
+  alert: box.querySelector('[data-health-level="unread"] h2, [data-health-unread] .lk-notice-title')?.textContent ?? null,
   text: box.textContent ?? "",
-  switchDisabled: button("Switch on")?.disabled ?? null,
+  // A shared button that works is held by aria-disabled, so it keeps the keyboard's focus, and says "Switching on".
+  switchDisabled: ((b) => b && b.getAttribute("aria-disabled") === "true")(box.querySelector('[data-fix="switch:A"]')),
 });
 const button = (label: string) => Array.from(box.querySelectorAll("button")).find((b) => b.textContent === label) as HTMLButtonElement | undefined;
+/** What a row of What was checked says, title first; undefined when there is no such row. */
+const checkedRow = (title: string) => Array.from(box.querySelectorAll(".lk-item")).find((row) => row.querySelector(".lk-row-title")?.textContent === title)?.textContent ?? undefined;
 const micro = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
 /** One recorded step: do something inside act, let the microtasks settle, snapshot. */
 async function step(fn?: () => unknown, record = true) { await act(async () => { await fn?.(); await micro(); }); if (record) steps.push(shot()); }
@@ -185,9 +192,11 @@ describe("W1/W2: no all-clear from a half-finished action", () => {
     const patch = await queuedActions();
     srv.engine = () => F0();
     await step(() => patch.rej(fail(500)));
-    expect(steps.filter(green)).toEqual([]);
+    // The last step is a finished read: Beta was just read as ready, so its own tick is true beside the red answer.
+    expect(steps.slice(0, -1).filter(green)).toEqual([]);
+    expect(OKLINE()).not.toContain(shot().head);
     expect(shot().text).toContain(failedLine());
-    expect(shot().dot).toBe("watch");
+    expect(shot().dot).toBe("act"); // red like the finding it leads with; the dot was amber beside a red card
   });
 });
 
@@ -326,16 +335,18 @@ describe("W7: a not-set-up desktop (real handleSentinelRead)", () => {
     srv.summary = (p) => viaHandler(p, locate);
     srv.issues = (p) => viaHandler(p, locate);
     await mount(true);
-    expect(shot().head).toBe(HEALTH_COPY.notSetUp);
-    expect(shot().dot).not.toBe("ok");
-    expect(shot().ticks).toBe(0);
+    // What the engines say is known and leads; that the checks are not set up yet is said under it, as the approved picture does.
+    expect(shot().head).toBe("Your engines and key are working.");
+    expect(shot().more).toBe(HEALTH_COPY.notSetUp);
+    expect(shot().dot).toBe("partial");
     const reads = count(SUM);
     await advance(60_000);
     await advance(60_000);
     await step(() => { window.dispatchEvent(new Event("focus")); });
     expect(count(SUM)).toBe(reads);
-    expect(shot().head).toBe(HEALTH_COPY.notSetUp);
-    expect(steps.filter((x) => x.dot === "ok" || x.ticks > 0)).toEqual([]);
+    expect(shot().more).toBe(HEALTH_COPY.notSetUp);
+    // The ticks are the engines' own; the areas the checks look at get none, and the page never says all clear.
+    expect(steps.filter((x) => x.dot === "ok" || OKLINE().includes(x.head) || x.text.includes("Normal"))).toEqual([]);
   });
 });
 
@@ -393,7 +404,7 @@ describe("W13b: UNAVAILABLE and recovery (real handleSentinelRead for issues)", 
     await advance(60_000);
     await step(() => { window.dispatchEvent(new Event("focus")); });
     expect(count(SUM)).toBe(2);
-    expect(steps.filter((x) => x.alert === null || x.head !== HEALTH_COPY.unavailable)).toEqual([]);
+    expect(steps.filter((x) => x.alert === null || x.head !== HEALTH_COPY.unavailableTitle)).toEqual([]);
   });
 
   it("case 2: an engine blip raises the alert; the next healthy tick re-reads once and it clears", async () => {
@@ -402,8 +413,8 @@ describe("W13b: UNAVAILABLE and recovery (real handleSentinelRead for issues)", 
     expect(shot().dot).toBe("ok");
     srv.engine = () => { throw fail(404); };
     await advance(60_000);
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
-    expect(shot().head).toBe(HEALTH_COPY.unavailable);
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
+    expect(shot().head).toBe(HEALTH_COPY.unavailableTitle);
     const reads = count(SUM);
     srv.engine = () => OK();
     await advance(60_000);
@@ -421,7 +432,7 @@ describe("W14: unavailable shows the unavailable headline, never green, never Ch
     await mount(true);
     await advance(60_000);
     await advance(60_000);
-    expect(steps.filter((x) => x.alert === null || x.head !== HEALTH_COPY.unavailable || x.dot === "ok")).toEqual([]);
+    expect(steps.filter((x) => x.alert === null || x.head !== HEALTH_COPY.unavailableTitle || x.dot === "ok")).toEqual([]);
     srv.engine = () => OK();
     const reads = count(SUM);
     await advance(60_000);
@@ -436,13 +447,13 @@ describe("W14: unavailable shows the unavailable headline, never green, never Ch
     await advance(60_000);
     await advance(60_000);
     await advance(10_000);
-    expect(steps.filter((x) => x.alert === null || x.head !== HEALTH_COPY.unavailable || x.dot === "ok")).toEqual([]);
+    expect(steps.filter((x) => x.alert === null || x.head !== HEALTH_COPY.unavailableTitle || x.dot === "ok")).toEqual([]);
     expect(count(SUM)).toBe(1);
   });
 });
 
 describe("W14 (Fable r3 L1): a kept note-only list", () => {
-  it("the base note sentence still leads, but the alert shows and the dot is grey", async () => {
+  it("what could not be read leads; the kept notes stay under it and nothing says it is done", async () => {
     vi.useFakeTimers();
     srv.summary = () => summaryOf(1, { openCount: 1, topTitleKey: NOTE_KEY });
     srv.issues = () => pageOf(1, [issue(1, NOTE_KEY)]);
@@ -450,9 +461,11 @@ describe("W14 (Fable r3 L1): a kept note-only list", () => {
     expect(shot().dot).toBe("ok");
     srv.engine = () => { throw fail(404); };
     await advance(60_000);
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
-    expect(shot().head).toBe(t("ux.l2b.health.lineNote"));
-    expect(shot().dot).toBe("unknown");
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
+    // stricter than before: "Everything that needs you is done" is not known while the checks cannot be read
+    expect(shot().head).toBe(HEALTH_COPY.unavailableTitle);
+    expect(shot().dot).toBe("unread");
+    expect(shot().text).toContain(t(healthGuide(NOTE_KEY).title));
   });
 });
 
@@ -465,11 +478,11 @@ describe("W14b: a hung engine read ends in the alert, and a bounded exit is not 
     await setState({ owedRev: 1 });
     expect(count(SUM)).toBe(2);
     await advance(30_000);
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
     expect(shot().dot).not.toBe("ok");
     await advance(120_000);
     expect(count(SUM)).toBe(2);
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
   });
 });
 
@@ -484,9 +497,9 @@ describe("W14c: one 5xx after Check again recovers by itself, once", () => {
   it("the retry 10 s later is accepted and the alert goes, then 0 reads", async () => {
     vi.useFakeTimers();
     await setup(1);
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
-    // The Flux card is a finding, so the counted line (base behaviour) leads; it is never "Checking." or an ok line.
-    expect(shot().head).toMatch(/thing to fix/);
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
+    // The Flux card is a finding, so it leads (base behaviour); it is never "Checking." or an ok line.
+    expect(shot().head).toBe("Flux Router: 85% of the allowance used");
     expect(green(shot())).toBe(false);
     const reads = count(SUM);
     await advance(10_000);
@@ -506,7 +519,7 @@ describe("W14c: one 5xx after Check again recovers by itself, once", () => {
     await advance(60_000);
     await advance(60_000);
     expect(count(SUM)).toBe(reads + 1);
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
   });
 });
 
@@ -517,14 +530,27 @@ describe("W16: coverage and watch findings withhold the all-clear; a note does n
     await mount();
   };
   it.each([
-    ["(a) a Flux watch card", () => settled(() => OK(85), summaryOf(1))],
-    ["(b) partial coverage", () => settled(() => OK(), summaryOf(1, { coverage: "partial" }))],
-    ["(c) background checks retired", () => settled(() => OK(), summaryOf(1, {}, { backgroundChecksRetired: true }))],
-    ["(e) a stale heartbeat", () => settled(() => OK(), summaryOf(1, { lastCheckedAt: Date.now() - HEALTH_STALE_MS - 60_000 }))],
-  ])("%s: grey dot, no tick", async (_name, go) => {
+    // The answer's level says more than the grey dot did: amber for a finding, "partial" while only the engines are known.
+    ["(a) a Flux watch card", "watch", () => settled(() => OK(85), summaryOf(1))],
+    ["(b) partial coverage", "partial", () => settled(() => OK(), summaryOf(1, { coverage: "partial" }))],
+    ["(c) background checks retired", "partial", () => settled(() => OK(), summaryOf(1, {}, { backgroundChecksRetired: true }))],
+    ["(e) a stale heartbeat", "partial", () => settled(() => OK(), summaryOf(1, { lastCheckedAt: Date.now() - HEALTH_STALE_MS - 60_000 }))],
+  ])("%s: no all-clear", async (_name, level, go) => {
     await go();
-    expect(shot().dot).toBe("unknown");
-    expect(shot().ticks).toBe(0);
+    expect(shot().dot).toBe(level);
+    expect(OKLINE()).not.toContain(shot().head);
+  });
+  it("an area only the background checks look at has a tick when they are complete, and never otherwise", async () => {
+    const areas = ["Writing files", "Engine activity", "Memory learning"];
+    const said = () => areas.map((area) => checkedRow(area)?.replace(area, "") ?? null);
+    await settled(() => OK(), summaryOf(1));
+    expect(said()).toEqual(["Normal", "Normal", "Normal"]);
+    await unmount(); reset();
+    await settled(() => OK(), summaryOf(1, { coverage: "partial" }));
+    expect(said()).toEqual([null, null, null]);
+    await unmount(); reset();
+    await settled(() => OK(), summaryOf(1, {}, { backgroundChecksRetired: true }));
+    expect(said()).toEqual(["Not checked here", "Not checked here", "Not checked here"]);
   });
   it("(d) one open note only: green dot, the note sentence and the ticks stay", async () => {
     await settled(() => OK(), summaryOf(1, { openCount: 1, topTitleKey: NOTE_KEY }), [issue(1, NOTE_KEY)]);
@@ -570,12 +596,284 @@ describe("W17: pagination is read to the end or fails closed", () => {
     srv.issues = paged(HEALTH_ISSUE_PAGES + 1, (n) => [issue(n, NOTE_KEY)]);
     await mount();
     expect(shot().dot, "W17b").not.toBe("ok");
-    expect(shot().alert).toBe(HEALTH_COPY.unavailable);
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
     expect(shot().head).not.toBe(t("ux.l2b.health.lineNote"));
   });
   it("W17c: readHealthIssuesAt returns every page, and rejects with the cursor still set after the last page it may read", async () => {
     const all = await readHealthIssuesAt("open", undefined, (async (path: string) => paged(6, (n) => [issue(n, NOTE_KEY)])(path)) as never);
     expect(all.items).toHaveLength(6);
     await expect(readHealthIssuesAt("open", undefined, (async (path: string) => paged(HEALTH_ISSUE_PAGES + 1, (n) => [issue(n, NOTE_KEY)])(path)) as never)).rejects.toThrow("incomplete");
+  });
+});
+
+// ---- 1.0.27: checks that are switched off, or not set up yet, are not a failure (owner's Mac, 1.0.26) ------------------
+describe("checks switched off on purpose raise no alarm; a real failure does, with a Try again that reads again", () => {
+  const route = (located: Record<string, unknown>, retired: boolean) => (path: string) => {
+    const [name, query = ""] = path.split("?");
+    const out = handleSentinelRead("GET", name!, new URLSearchParams(query), { owner: true, ...(retired ? { backgroundChecksRetired: true } : {}), locate: () => located as never })!;
+    if (out.status >= 400) throw fail(out.status);
+    return out.body;
+  };
+  const use = (located: Record<string, unknown>, retired: boolean) => { srv.summary = route(located, retired); srv.issues = route(located, retired); };
+  const backup = (status: () => Promise<unknown>) => vi.stubGlobal("muragebox", { backupSchedule: { status } });
+
+  it("packaged Mac, checks retired, descriptor set aside: no alert, and the page says what is and is not checked", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    const hour = 3_600_000;
+    fx.state = { ...fx.state, routinesLoaded: true };
+    backup(async () => ({ supported: true, enabled: true, phase: "idle", schedule: { time: "03:00" }, lastVerified: { verifiedAt: Date.now() - 5 * hour } }));
+    await mount();
+    expect(shot().alert).toBeNull();
+    expect(button("Try again")).toBeUndefined();
+    expect(shot().head).toBe("Your engines and key are working.");
+    expect(shot().more).toBe("Not checked on this computer: writing files, engine activity and memory learning.");
+    expect(button("Recently closed"), "there is no history to open").toBeUndefined();
+    expect(checkedRow("Routines")).toBe("RoutinesNo new problems");
+    expect(checkedRow("Backups")).toBe("BackupsOn, last checked backup 5 h agoOn time");
+    expect(checkedRow("Memory learning")).toBe("Memory learningNot checked here");
+  });
+  it.each(["descriptor-missing", "output-root"])("Windows, Linux or Cloud before the checker is set up (%s): its sentence, no alert", async (reason) => {
+    use({ ok: false, reason }, false);
+    await mount();
+    expect(shot().alert).toBeNull();
+    expect(shot().head).toBe("Your engines and key are working.");
+    expect(shot().more).toBe(HEALTH_COPY.notSetUp);
+    expect(shot().text).not.toContain("Not checked here");
+  });
+  it.each([["still running", false, "unread"], ["retired", true, "partial"]])("checks this app has read before and whose files are gone, checks %s", async (_name, retired, level) => {
+    await mount();
+    expect(shot().dot).toBe("ok");
+    use({ ok: false, reason: "descriptor-missing" }, retired);
+    await click("Check again");
+    expect(shot().dot).toBe(level);
+    expect(button("Try again") !== undefined).toBe(!retired);
+  });
+  it("packaged Mac with health files that cannot be read: the alert shows and Try again reads again", async () => {
+    use({ ok: false, reason: "foreign" }, true);
+    await mount();
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
+    const reads = count(SUM);
+    srv.summary = () => summaryOf(1); srv.issues = () => pageOf(1);
+    await click("Try again");
+    expect(count(SUM)).toBe(reads + 1);
+    expect(shot().alert).toBeNull();
+    expect(button("Try again")).toBeUndefined();
+  });
+  it("checks retired but the issues read broke for another reason: still an alert", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    srv.issues = () => { throw fail(500); };
+    await mount();
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
+  });
+  it("backups: off and unreadable are said as such", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    backup(async () => ({ supported: true, enabled: false, phase: "idle", schedule: {}, lastVerified: null }));
+    await mount();
+    expect(checkedRow("Backups")).toBe("BackupsOff");
+    expect(shot().more).toContain("Daily backups are off, so nothing new is being backed up.");
+    await unmount();
+    backup(async () => { throw new Error("no"); });
+    await mount();
+    expect(checkedRow("Backups")).toBe("BackupsCould not be checked");
+  });
+  it.each([
+    // A backup that needs a look is the headline with the Backups page's own reason; its row carries the word alone.
+    ["stopped and paused until cleared", { phase: "needs-review" }, "BackupsWorth a look", "The last backup didn't finish; backups are paused until you clear it"],
+    ["waiting for space, which the owner must make", { phase: "waiting", waiting: { cause: "space", code: "BACKUP_SPACE_REQUIRED", drive: "backup", volumes: [] } }, "BackupsWorth a look", ""],
+    ["waiting without a cause", { phase: "waiting" }, "BackupsWorth a look", "Needs a look: open Backups in Settings"],
+    ["last one refused", { error: "BACKUP_DESTINATION_UNAVAILABLE" }, "BackupsWorth a look", ""],
+    ["tool broken", { supported: false, unavailable: "tool" }, "BackupsWorth a look", ""],
+    ["a newer backup, due while Murage was closed, could not run", { lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 3_600_000, revision: 1 } }, "BackupsWorth a look", "A backup was due while Murage was closed, but it couldn't start because you weren't signed in to your desktop."],
+    ["an older one could not run, and a checked one is newer", { lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 9 * 3_600_000, revision: 1 } }, "BackupsOn, last checked backup 5 h agoOn time", null],
+    ["a restore pauses the schedule", { restoreDeferred: true }, "BackupsScheduled backups are paused while a restore finishes. They start again by themselves afterwards.", null],
+    ["tool still being checked", { supported: false, checking: true }, "BackupsChecking.", null],
+    ["running now", { phase: "capturing", pending: true }, "BackupsOn, last checked backup 5 h ago", null],
+    ["none taken yet", { lastVerified: null }, "BackupsOn, waiting for the first one", null],
+    ["later than a day", { lastVerified: { verifiedAt: Date.now() - 30 * 3_600_000 } }, "BackupsOn, last checked backup 1 d ago", null],
+    ["three days old", { lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsWorth a look", "The last backup is more than 2 days old."],
+    ["three days old while one runs", { pending: true, phase: "capturing", lastVerified: { verifiedAt: Date.now() - 3 * DAY - 1000 } }, "BackupsLast checked backup 3 d ago", null],
+    ["none ever checked, and the one due while Murage was closed could not run", { lastVerified: null, lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - 3_600_000, revision: 1 } }, "BackupsWorth a look", "A backup was due while Murage was closed"],
+    ["not for this app", { supported: false }, undefined, null],
+  ])("backups, %s: never read as fine", async (_name, over, said, why) => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 5 * 3_600_000 }, ...over }));
+    await mount();
+    expect(checkedRow("Backups")).toBe(said);
+    if (why === null) { expect(shot().dot).toBe("partial"); return; }
+    expect(shot().dot).toBe("watch");
+    expect(shot().head).toBe("Backups need a look");
+    expect(shot().more).toContain(why);
+    expect(button("Open Backups")).toBeDefined();
+  });
+  it.each(["busy", "interrupted"])("backups, a wait that ends by itself (%s) is said in the row and is no headline, until the last backup is old", async (cause) => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    const waiting = { cause, code: "BACKUP_BUSY", drive: null, volumes: [], nextAt: Date.now() + 60_000 };
+    let last = Date.now() - 5 * 3_600_000;
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "waiting", waiting, schedule: {}, lastVerified: { verifiedAt: last } }));
+    await mount();
+    expect(shot().head).not.toBe("Backups need a look");
+    expect(shot().dot).toBe("partial");
+    expect(checkedRow("Backups")).not.toContain("Worth a look");
+    await unmount(); reset();
+    last = Date.now() - 3 * DAY - 1000;
+    await mount();
+    expect(shot().head).toBe("Backups need a look");
+  });
+  it("a missing Fuigo has a red word only where a bot uses it or it is the default", async () => {
+    const badge = () => Array.from(box.querySelectorAll(".lk-item .lk-badge")).find((el) => el.textContent === "Not installed");
+    const fuigo = (usedBy: number): EngineHealthRow => ({ ...row("F", "missing", usedBy), label: "Fuigo", fuigo: true });
+    srv.engine = () => ans([row("A", "ready"), fuigo(0)]); srv.summary = () => summaryOf(1); srv.issues = () => pageOf(1, []);
+    await mount();
+    expect(badge()?.getAttribute("data-tone") ?? null, "nobody uses it").not.toBe("bad");
+    await unmount(); reset();
+    srv.engine = () => ans([row("A", "ready"), fuigo(1)]); srv.summary = () => summaryOf(1); srv.issues = () => pageOf(1, []);
+    await mount();
+    expect(badge()?.getAttribute("data-tone"), "a bot uses it").toBe("bad");
+  });
+  it("paused or unreadable backups withhold the all-clear, also where every check is complete", async () => {
+    const good = { supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 3_600_000 } };
+    for (const [status, level] of [[async () => good, "ok"], [async () => ({ ...good, restoreDeferred: true }), "partial"], [async () => ({ ...good, enabled: false }), "partial"], [async () => { throw new Error("no"); }, "partial"]] as const) {
+      backup(status);
+      await mount();
+      expect(shot().dot).toBe(level);
+      await unmount(); reset();
+    }
+  });
+  it("the desktop is asked about backups again when Settings closes, when the window comes back and on Check again", async () => {
+    const good = { supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 3_600_000 } };
+    let now: Record<string, unknown> = { ...good, phase: "needs-review" };
+    backup(async () => now);
+    await mount();
+    expect(shot().head).toBe("Backups need a look");
+    await setState({ appSettingsOpen: true });
+    now = good;
+    await setState({ appSettingsOpen: false });
+    expect(shot().dot).toBe("ok");
+    now = { ...good, phase: "needs-review" };
+    await step(() => { window.dispatchEvent(new Event("focus")); });
+    expect(shot().head).toBe("Backups need a look");
+    now = good;
+    await step(() => { window.dispatchEvent(new Event("focus")); });
+    now = { ...good, phase: "needs-review" };
+    await click("Check again");
+    expect(shot().head).toBe("Backups need a look");
+  });
+  it("beside an open backup check the row still says what the desktop knows: a restore holds the schedule", async () => {
+    srv.summary = () => summaryOf(1, { openCount: 1, topTitleKey: WATCH_KEY });
+    srv.issues = () => pageOf(1, [issue(1, WATCH_KEY)]);
+    backup(async () => ({ supported: true, enabled: true, pending: false, phase: "idle", schedule: {}, restoreDeferred: true, lastVerified: { verifiedAt: Date.now() - 3_600_000 } }));
+    await mount();
+    expect(checkedRow("Backups")).toBe("BackupsScheduled backups are paused while a restore finishes. They start again by themselves afterwards.Worth a look");
+  });
+  it("Try again does not say Checked while the checks still cannot be read", async () => {
+    use({ ok: false, reason: "foreign" }, false);
+    await mount();
+    await click("Try again");
+    expect(shot().dot).toBe("unread");
+    expect(button("Checked")).toBeUndefined();
+    expect(shot().text).toContain(t("ux.l2b.health.do.checkFailed"));
+  });
+  it("a Check again that failed is over once the page has read again by itself", async () => {
+    vi.useFakeTimers();
+    await mount();
+    srv.summary = () => { throw fail(500); };
+    await click("Check again");
+    expect(shot().text).toContain(t("ux.l2b.health.do.checkFailed"));
+    srv.summary = () => summaryOf(1);
+    await advance(10_000);
+    expect(shot().dot).toBe("ok");
+    expect(shot().text).not.toContain(t("ux.l2b.health.do.checkFailed"));
+    expect(button("Check again")).toBeDefined();
+  });
+  it("a Flux key that was not read as valid withholds the all-clear, and one that ends soon has no tick", async () => {
+    srv.engine = () => ({ ...OK(), fluxInfo: null });
+    await mount();
+    expect(shot().dot).not.toBe("ok");
+    await unmount(); reset();
+    srv.engine = () => ({ ...OK(), fluxInfo: { spendPct: 10, expires: new Date(Date.now() + 2 * DAY).toISOString() } });
+    await mount();
+    expect(shot().dot).toBe("watch");
+    expect(box.querySelector(".lk-item")?.textContent).toMatch(/Flux Router.*Worth a look$/);
+  });
+  it("Back up now stays busy until the desktop says the backup has ended", async () => {
+    vi.useFakeTimers();
+    srv.summary = () => summaryOf(1, { openCount: 1, topTitleKey: WATCH_KEY });
+    srv.issues = () => pageOf(1, [issue(1, WATCH_KEY)]);
+    let pending = false;
+    const runNow = vi.fn(async () => { pending = true; return {}; });
+    vi.stubGlobal("muragebox", { backupSchedule: { runNow, status: async () => ({ supported: true, enabled: true, pending, revision: 7, phase: pending ? "capturing" : "idle", schedule: {}, lastVerified: { verifiedAt: Date.now() - 5 * 3_600_000 } }) } });
+    await mount();
+    await click("Back up now");
+    expect(runNow).toHaveBeenCalledWith(7);
+    expect(button("Backing up")?.getAttribute("aria-disabled")).toBe("true");
+    pending = false;
+    await advance(5_000);
+    expect(button("Back up now")?.getAttribute("aria-disabled")).toBeNull();
+    // how it ended took the place of "Backup started.", and the checks were read once more
+    expect(shot().text).toContain("On, last checked backup 5 h ago");
+    expect(shot().text).not.toContain(t("ux.l2b.health.do.backupStarted"));
+  });
+  it("routines that have not loaded yet are not called fine", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    fx.state = { ...fx.state, routinesLoaded: false };
+    await mount();
+    expect(checkedRow("Routines")).toBeUndefined();
+  });
+  it("Recently closed that cannot be read has its own Try again", async () => {
+    srv.summary = () => summaryOf(1);
+    srv.issues = (path) => { if (path.includes("resolved")) throw fail(500); return pageOf(1); };
+    await mount();
+    await click("Recently closed");
+    expect(button("Try again")).toBeDefined();
+    await click("Try again");
+    expect(shot().text, "a second failure is said").toContain(t("ux.l2b.health.do.checkFailed"));
+    srv.issues = () => pageOf(1);
+    await click("Try again");
+    expect(box.textContent).toContain("Nothing has closed recently.");
+    expect(button("Try again")).toBeUndefined();
+  });
+  it("Recently closed carries its count, and is not drawn when nothing closed", async () => {
+    srv.issues = (path) => pageOf(1, path.includes("resolved") ? [issue(1, NOTE_KEY), issue(2, WATCH_KEY)] : []);
+    await mount();
+    expect(button("Recently closed2")).toBeDefined();
+    await unmount(); reset();
+    srv.issues = () => pageOf(1);
+    await mount();
+    expect(box.textContent).not.toContain("Recently closed");
+  });
+  it("Check again reads once more, says it is checking, and says when it could not", async () => {
+    await mount();
+    const held = gate();
+    srv.summary = () => held.p;
+    const reads = count(SUM);
+    await click("Check again");
+    expect(button("Checking")?.getAttribute("aria-disabled")).toBe("true");
+    expect(count(SUM)).toBe(reads + 1);
+    await step(() => held.rej(fail(500)));
+    expect(shot().alert).toBe(HEALTH_COPY.unavailableTitle);
+    expect(shot().text).toContain(t("ux.l2b.health.do.checkFailed"));
+  });
+  it("the number of more things to fix is the length of the list under it", async () => {
+    srv.engine = () => ans([row("A", "signed-out", 2), row("B", "off")], "ok", 85);
+    srv.summary = () => summaryOf(1, { openCount: 1, topTitleKey: ACT_KEY });
+    srv.issues = () => pageOf(1, [issue(1, ACT_KEY)]);
+    await mount();
+    expect(shot().head).toBe("Alpha is signed out");
+    const list = box.querySelector('ul[aria-label="Things to fix"]')!;
+    expect(list.children).toHaveLength(3);
+    expect(shot().more).toContain("3 more things to fix below.");
+  });
+  it("Worth a look names the routine run that made it yellow", async () => {
+    use({ ok: false, reason: "descriptor-missing" }, true);
+    fx.state = { ...fx.state, routinesLoaded: true };
+    const run = (id: string, status = "failed") => ({ id, status, routineName: `Routine ${id}`, seenAt: null, scheduledFor: 1 });
+    fx.state = { ...fx.state, routineRuns: [run("one")] };
+    await mount();
+    expect(shot().dot).toBe("watch");
+    expect(shot().head).toBe("Worth a look: Routine one did not finish.");
+    expect(checkedRow("Routines")).toBe("Routines1 did not finishWorth a look");
+    expect(button("Open Routines")).toBeDefined();
+    await setState({ routineRuns: [run("one"), run("two", "missed"), run("three", "completed")] });
+    expect(shot().head).toBe("Worth a look: 2 routine runs did not finish.");
   });
 });

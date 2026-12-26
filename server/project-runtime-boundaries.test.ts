@@ -58,7 +58,7 @@ it("the watchdog waits only after folder-held approval presentation, including r
   let held = true;
   const account = vi.fn();
   // callSpeech: D24's call speech coordinator; no call is live, so no provider turn feeds call speech here
-  const fold = evaluate(`${source.slice(begin, end)} }; return foldRuntimeEvent;`, { ...deps, fluxMemoryCapture: { begin() {}, observe() {} }, fluxFirstTokenProbe: { observe() {}, begin() {} }, replyGuardContext: () => null, accountProjectEvent: account,
+  const fold = evaluate(`${source.slice(begin, end)} }; return foldRuntimeEvent;`, { ...deps, fluxMemoryCapture: { begin() {}, observe() {} }, fluxFirstTokenProbe: { observe() {}, begin() {} }, engineSignInResume: { observe() {} }, replyGuardContext: () => null, accountProjectEvent: account,
     callSpeech: { provider: () => undefined }, shellPrepared: new WeakMap(), shellPreparedRecord: new WeakMap(),
     // the real Rule 74a hook index.ts imports from engine-env.ts and calls for every permission event
     accountPresentedProjectEvent, holdProjectWriteApproval: () => held, noteStartupFileEvent });

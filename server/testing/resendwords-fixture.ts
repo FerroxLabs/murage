@@ -61,8 +61,8 @@ const ENGINE = `
   config.instances.fixture={driver:'fakeLateTerminal',environment:{}};fs.writeFileSync(file,JSON.stringify(config));
 `;
 
-export async function resendServer(memory: "active" | "paused" | "never") {
-  const fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 120_000, instrumentationSource: ENGINE });
+export async function resendServer(memory: "active" | "paused" | "never", serverRoot?: string) {
+  const fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 120_000, instrumentationSource: ENGINE, serverRoot });
   let headers: Record<string, string> = {}, tokens = 0;
   const flag = (name: string) => join(fixture.info.dataDir, name);
   const api = async (method: string, path: string, body?: unknown) => {
@@ -99,7 +99,8 @@ export async function resendServer(memory: "active" | "paused" | "never") {
     return sendId;
   };
   const kill = () => waitForExit(fixture.child, { signal: "SIGKILL" });
-  const start = async () => { await fixture.restart(); await signIn(); await api("PATCH", "/api/instances/fixture", { enabled: true }); };
+  const restart = async (root?: string) => { await fixture.restart(root); await signIn(); };
+  const start = async () => { await restart(); await api("PATCH", "/api/instances/fixture", { enabled: true }); };
   /** The app's own backup of the closed data folder, restored over it. The test engine's own files are no part of a backup: put back after. */
   const restoreBackup = async () => {
     const parent = mkdtempSync(join(tmpdir(), "murage-resendwords-")), dir = fixture.info.dataDir;
@@ -131,7 +132,8 @@ export async function resendServer(memory: "active" | "paused" | "never") {
     }
   };
   return {
-    prompts, olderQueue, token, release, held, hold, post, stop, next, settled,
+    prompts, olderQueue, token, release, held, hold, post, stop, next, settled, read, must,
+    restart,
     close: () => fixture.close(),
     pauseMemory: () => must(200, "POST", "/api/memory/action", { action: "configure", mode: "paused" }),
     kill, start,

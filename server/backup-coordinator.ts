@@ -6,8 +6,9 @@ import { z } from "zod";
 import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
 import { syncParentDirectory, writeFileAtomic } from "./atomic.ts";
 import { canonicalUpdateDescriptor, parseUpdateCandidate, type UpdateCandidate } from "../shared/update-candidate.mjs";
-import { BACKUP_CAPTURE_CODES, BACKUP_CAPTURE_STAGES, delayForStops, captureFailurePath, reviewCaptureFailure, skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
+import { BACKUP_CAPTURE_CODES, BACKUP_CAPTURE_STAGES, delayForStops, captureFailureObject, captureFailurePath, reviewCaptureFailure, skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
 import { BACKUP_SKIP_REASONS } from "../shared/backup-limits.ts";
+import { RECOVERED_ROWS } from "../shared/backup-skipped.mjs";
 import { backupScheduleSchema, backupReceiptSchema, backupReferenceSchema, backupHandoffSchema, backupClosedResultSchema, latestBackupOccurrence, type BackupClosedResult, type BackupHandoff, type BackupSchedule, type BackupReceipt } from "../shared/backup-schedule.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -19,6 +20,7 @@ const captureFailureSchema = z.object({
   code: z.string().refine(value => captureCodes.has(value)),
   /** The item inside the data folder the refusal is about (audit A-01). */
   path: z.string().max(1024).refine(value => captureFailurePath(value) === value).optional(),
+  object: z.object({ type: z.string(), name: z.string() }).strict().refine(value => !!captureFailureObject("DATABASE_SCHEMA_UNSUPPORTED", value)).optional(),
   at: z.number().int().nonnegative().optional(),
   /** A daily backup that waited its whole day and was replaced unrun (H10-3). */
   job: z.string().regex(/^[a-f0-9]{64}$/).optional(),
@@ -33,7 +35,7 @@ const failureMarkerPhases = new Set(["handoff-armed","offline-claimed","capturin
 const skippedSchema = z.object({
   jobId: z.string().regex(/^[a-f0-9]{64}$/),
   count: z.number().int().positive(),
-  items: z.array(z.object({ path: z.string().min(1).max(1024).refine(value => skippedDisplayPath(value) === value), reason: z.enum(BACKUP_SKIP_REASONS) }).strict()).max(50),
+  items: z.array(z.object({ path: z.string().min(1).max(1024).refine(value => skippedDisplayPath(value) === value), reason: z.enum([...BACKUP_SKIP_REASONS, RECOVERED_ROWS]) }).strict()).max(50),
   bots: z.record(z.string().max(160), z.string().max(80)),
 }).strict();
 export type BackupSkipped = z.infer<typeof skippedSchema>;
@@ -405,7 +407,8 @@ export class BackupCoordinator {
     const note=this.failureNote();
     // A replaced day's note (H10-3) is about that job only, even at the same instant.
     if(!note||(note.job!==undefined&&note.job!==job.id)||(note.at!==undefined&&note.at<(job.attemptAt??job.scheduledAt)))return undefined;
-    return {stage:note.stage,code:note.code,...(note.path?{path:note.path}:{})};
+    const {at: _at, job: _job, ...failure} = note;
+    return failure;
   }
   /** A stop the owner cleared while nothing has been backed up since (BACKUP-SILENT-STOP).
    * The note lives until a backup succeeds. A failed reopen ("return") comes
@@ -414,7 +417,8 @@ export class BackupCoordinator {
     if(s.job?.phase==="needs-review")return undefined;
     const note=this.failureNote();
     if(!note||note.at===undefined||note.stage==="return"||(s.lastVerified&&note.at<=s.lastVerified.verifiedAt))return undefined;
-    return {stage:note.stage,code:note.code,...(note.path?{path:note.path}:{}),...(note.job?{job:note.job}:{})};
+    const {at: _at, ...failure} = note;
+    return failure;
   }
   /** A scheduled backup waits while a restore job is open; the owner is told (restoreDeferred) rather than left with a silent "not due". An unreadable window counts as open. */
   private restoreOpen(){try{return this.options.restoreWindow?.()===true;}catch{return true;}}

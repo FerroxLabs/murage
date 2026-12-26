@@ -13,6 +13,8 @@ import { DatabaseBusyError, DiskFloorRefusal, isLowDisk } from "./db-busy.ts";
 import { FLOOR_BYTES, RESERVE_BYTES, START_FLOOR_BYTES, bootStep, ensureReserve, reservePath, decideStartMode, enterReadOnly, isReadOnly, skippedAtStart } from "./read-only-start.ts";
 
 import { MEMORY_SCHEMA_V3 } from "./memory/schema.ts";
+import { connectionHoldCode } from "./memory/integrity-flags.ts";
+import { MEMORY_OPEN_HOLD, memoryOpenHoldMessage } from "./memory/open-set-aside.ts";
 import { DEFAULT_MEMORY_LEARNING_V1 } from "./memory/learning-policy.ts";
 import { STRICT, onStrictMount, fillTo, MiB } from "./testing/strict-fs.ts";
 
@@ -108,12 +110,47 @@ describe("read-only start", () => {
     enterReadOnly("a6-fixture");
     expect(isReadOnly()).toBe(true);
     try {
-      expect(() => database()).toThrow(DiskFloorRefusal);
-      expect(() => database()).toThrow(expect.objectContaining({ op: "start-migration" }));
+      // 1.0.27: the chats open and memory is set aside for this start (base: the open threw start-migration and the app never opened)
+      expect(database().prepare("SELECT count(*) AS n FROM messages").get()).toEqual({ n: 0 });
+      expect(connectionHoldCode(database())).toBe(MEMORY_OPEN_HOLD);
+      expect(memoryOpenHoldMessage()).toBe("Your disk is almost full, so memory is set aside for now. Nothing was deleted. Free some space, then restart Murage.");
     } finally { closeDatabase(); }
     expect(readdirSync(DATA_DIR).filter(name => /snapshot|pre-v|\.partial/i.test(name))).toEqual([]);
     const check = new DatabaseSync(file, { readOnly: true });
     try { expect(check.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()).toEqual({ v: 3 }); } finally { check.close(); }
+  });
+});
+
+describe("a read-only start watches for room (1.0.27)", () => {
+  // each case in its own copy of the module: the process's mode is set once
+  const watch = async (reason: "start-check" | "database.open", freeAtListen: number, looks: number[]) => {
+    vi.useFakeTimers(); vi.resetModules();
+    try {
+      const mode = await import("./read-only-start.ts"); let free = freeAtListen, restarts = 0;
+      mode.watchForRoom(() => { restarts++; }, () => free); expect(vi.getTimerCount(), "a normal start watches nothing").toBe(0);
+      mode.enterReadOnly(reason); mode.watchForRoom(() => { restarts++; }, () => free);
+      const seen: number[] = [];
+      for (const look of looks) { free = look; vi.advanceTimersByTime(mode.ROOM_CHECK_MS); seen.push(restarts); }
+      return seen;
+    } finally { vi.useRealTimers(); }
+  };
+  it("restarts once, after two looks in a row that a normal start would pass", async () => {
+    const room = START_FLOOR_BYTES + RESERVE_BYTES;
+    expect(await watch("start-check", 100 * MiB, [room - 1, room, room - 1, room, room, room])).toEqual([0, 0, 0, 0, 1, 1]);
+  });
+  it("a start that had passed the check waits for clearly more room than it had, never restarting into the same failure", async () => {
+    expect(await watch("database.open", 300 * MiB, [300 * MiB, 300 * MiB, 363 * MiB, 363 * MiB, 364 * MiB, 364 * MiB])).toEqual([0, 0, 0, 0, 0, 1]);
+  });
+  it("a start that takes changes without memory waits for room for the update that did not fit, and for the answers being written", async () => {
+    vi.useFakeTimers(); vi.resetModules();
+    try {
+      const mode = await import("./read-only-start.ts"); let free = 300 * MiB, busy = false, restarts = 0; const seen: number[] = [];
+      mode.watchForRoom(() => { restarts++; }, () => free, mode.ROOM_CHECK_MS, { bytes: 200 * MiB, busy: () => busy });
+      for (const [room, answering] of [[300, false], [499, false], [499, false], [500, true], [500, true], [500, false], [500, true], [500, false], [500, false], [900, false]] as const) {
+        free = room * MiB; busy = answering; vi.advanceTimersByTime(mode.ROOM_CHECK_MS); seen.push(restarts);
+      }
+      expect(seen).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 1, 1]);
+    } finally { vi.useRealTimers(); }
   });
 });
 

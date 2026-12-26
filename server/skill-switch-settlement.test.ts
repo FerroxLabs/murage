@@ -356,9 +356,9 @@ it('C04 RED_receipt_committed_projection_failed_is_read_only real decision proje
 
 it('C04 RED_receipt_committed_projection_failed_is_read_only requires a positive final barrier',async()=>{
   const f=setup(),effect=vi.spyOn(skills,'applySkillSwitchTarget'),barrier=atomic.syncParentDirectoryStatus;
-  const spy=vi.spyOn(atomic,'syncParentDirectoryStatus').mockImplementation((path,platform)=>{
+  const spy=vi.spyOn(atomic,'syncParentDirectoryStatus').mockImplementation((path,platform,flush)=>{
     try{if(String(path).endsWith('fixture-switch-queue.json')&&JSON.parse(readFileSync(String(path),'utf8')).entries.some((e:any)=>e.state==='accepted'))return 'unsupported';}catch{}
-    return barrier(path,platform);
+    return barrier(path,platform,flush);
   });
   expect(await f.deliver()).toMatchObject({state:'unconfirmed'});expect(effect).toHaveBeenCalledTimes(1);
   expect(f.durable().state).toBe('accepted');

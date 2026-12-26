@@ -3,32 +3,34 @@
 //
 // A Health problem the owner must act on, as an ordinary Needs you item: what it is, why it matters, one action. It
 // has no Dismiss: it goes by itself when the problem clears.
+import { ArrowRight } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { ageLabel, type HealthNeed } from "../../../shared/sentinel-view";
 import { useDesktopSurface } from "@/lib/use-surface";
+import { Button } from "@/components/ui/Button";
+import { Notice } from "@/components/ui/Notice";
 import { foldTimeLine, goLabel, healthDestination, healthGuide, settingsPagesHere } from "./health-guide";
 
-export const needButton = "min-h-10 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
+/** A button in Health may use two lines when a long language needs them, instead of being cut at the card's edge. */
+export const FIT = "h-auto min-h-(--lk-h) min-w-0 max-w-full shrink whitespace-normal py-1.5";
+/** With `data-own` = its label: the button is also as wide as its own label while it says another word (the kit keeps room
+ * for the other words only). */
+export const OWN = "grid *:[grid-area:1/1] before:invisible before:h-0 before:overflow-hidden before:ps-[calc(var(--lk-i-m)+6px)] before:content-[attr(data-own)] before:[grid-area:1/1]";
 
 export function HealthNeedCard({ need, now, onOpen }: { need: HealthNeed; now: number; onOpen?: (section: "backups" | "storage" | "memory" | "engines") => void }) {
   const guide = healthGuide(need.titleKey);
   const to = guide.action.kind === "go" ? guide.action.to : null;
   const place = to ? healthDestination(to) : null;
   const desktop = useDesktopSurface();
-  return <div role="status" className="rounded-xl border border-danger/30 bg-danger/[0.06] p-4 text-[13px]">
-    <p className="font-medium text-ink">{t(guide.title)}</p>
-    <p className="mt-1 text-ink-secondary">{t(guide.matters)}</p>
-    <p className="mt-1 text-[12px] text-ink-secondary">{foldTimeLine(need.issues, ageLabel(need.lastSeenAt, now))}</p>
-    {to && place && onOpen && settingsPagesHere(desktop) && <div className="mt-3"><button type="button" className={needButton} onClick={() => onOpen(place.section)}>{goLabel(to)}</button></div>}
-  </div>;
+  return <Notice tone="bad" title={t(guide.title)} text={t(guide.matters)}
+    action={to && place && onOpen && settingsPagesHere(desktop) ? <Button after={ArrowRight} className={FIT} onClick={() => onOpen(place.section)}>{goLabel(to)}</Button> : undefined}>
+    <p className="lk-meta">{foldTimeLine(need.issues, ageLabel(need.lastSeenAt, now))}</p>
+  </Notice>;
 }
 
 /** An engine or Flux problem the owner must act on (src/lib/engine-need.ts): the same card, one action. */
 export function EngineNeedCard({ title, detail, label, onOpen }: { title: string; detail: string; label: string; onOpen?: () => void }) {
   const desktop = useDesktopSurface();
-  return <div role="status" className="rounded-xl border border-danger/30 bg-danger/[0.06] p-4 text-[13px]">
-    <p className="font-medium text-ink">{title}</p>
-    <p className="mt-1 text-ink-secondary">{detail}</p>
-    {onOpen && settingsPagesHere(desktop) && <div className="mt-3"><button type="button" className={needButton} onClick={onOpen}>{label}</button></div>}
-  </div>;
+  return <Notice tone="bad" title={title} text={detail}
+    action={onOpen && settingsPagesHere(desktop) ? <Button after={ArrowRight} className={FIT} onClick={onOpen}>{label}</Button> : undefined} />;
 }

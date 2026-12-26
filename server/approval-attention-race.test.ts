@@ -47,7 +47,7 @@ describe("a card settled while the enforced review is still thinking", () => {
   const botView = async (id: string): Promise<BotView | undefined> =>
     (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: BotView) => bot.id === id);
   const messagesOf = async (threadId: string): Promise<MessageView[]> =>
-    (await api("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages as MessageView[];
+    (await desktopApi("GET", `/api/threads/${threadId}/messages?limit=50`)).body.messages as MessageView[];
   // `bot`: only the reviews that bot asked for (the review prompt names its asker, auto-review.ts buildReviewPrompt). The file
   // is shared by every case, so a review another case's bot starts late is not one of this case's reviews (H88 W10).
   const reviewPids = (bot?: BotView): number[] => existsSync(seen)
@@ -112,44 +112,24 @@ describe("a card settled while the enforced review is still thinking", () => {
   };
   const NONE: AttentionCounts = { scopes: 0, cards: 0, requests: 0, waits: 0, holds: 0 };
 
-  interface BoardCard { id: string; state: string; waitingOn?: { kind: string } | null; deskThreadId?: string }
-  /** A project whose one card is assigned to the bot: the card run asks about the fixture command on the bot's desk.
+  /** The bot asks about the fixture command on a second thread of its own (boards were replaced by threads), not its home chat.
    * Returns the open card once the reviewer for it is in flight (and still held). */
-  const projectCardUnderReview = async (bot: BotView, name: string, { working }: { working: boolean }) => {
+  const threadCardUnderReview = async (bot: BotView, title: string, { working }: { working: boolean }) => {
     if (existsSync(gate)) unlinkSync(gate);
     if (working) { if (existsSync(afterGate)) unlinkSync(afterGate); } else writeFileSync(afterGate, "go");
     const before = reviewPids().length;
-    const made = await desktopApi("POST", "/api/groups", { name, memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+    const made = await desktopApi("POST", `/api/bots/${bot.id}/tasks`, { title });
     expect(made.status, JSON.stringify(made.body)).toBe(201);
-    const group = made.body.group as { id: string };
-    expect((await desktopApi("PATCH", `/api/groups/${group.id}`, { channelProject: { goal: "Touch one file" } })).status).toBe(200);
-    const created = await desktopApi("POST", `/api/groups/${group.id}/board/cards`, { clientId: `${name.toLowerCase().replaceAll(" ", "-")}-card`, title: "Touch the file", description: `__fixture_permission_tool__ ${MARKER}`, assigneeBotId: bot.id, writes: false });
-    expect(created.status, JSON.stringify(created.body)).toBe(200);
-    const made1 = created.body.card as BoardCard & { revision: number };
-    const started = await desktopApi("PATCH", `/api/groups/${group.id}/board/cards/${made1.id}`, { expectedRevision: made1.revision, action: "start" });
-    expect(started.status, JSON.stringify(started.body)).toBe(200);
-    const board = async (): Promise<BoardCard | undefined> => (await desktopApi("GET", `/api/groups/${group.id}/board`)).body.cards.find((entry: BoardCard) => entry.id === made1.id);
-    await expect.poll(async () => (await board())?.deskThreadId, { timeout: 30_000 }).toBeTruthy();
-    const desk = (await board())!.deskThreadId!;
+    const desk = made.body.task.threadId as string;
+    expect(desk).not.toBe(bot.threadId);
+    expect((await desktopApi("POST", `/api/bots/${bot.id}/messages`, { threadId: desk, text: `__fixture_permission_tool__ ${MARKER}` })).status).toBe(202);
     await expect.poll(() => reviewPids().length, { timeout: 30_000 }).toBeGreaterThan(before);
     let card: MessageView | undefined;
     await expect.poll(async () => {
       card = (await messagesOf(desk)).find(message => message.card?.requestHandle && !message.card.answered);
       return Boolean(card);
     }, { timeout: 20_000 }).toBe(true);
-    return { board, desk, card: card!, reviewer: reviewPids().at(-1)! };
-  };
-  /** Release the reviewer with its allow verdict, wait until it has answered and exited, then watch the board card for a while. */
-  const releaseAndWatchBoard = async (board: () => Promise<BoardCard | undefined>, reviewer: number) => {
-    writeFileSync(gate, "go");
-    await expect.poll(() => alive(reviewer), { timeout: 20_000 }).toBe(false);
-    const seenStates: { state?: string; waiting?: string }[] = [];
-    for (let i = 0; i < 30; i++) {
-      const current = await board();
-      seenStates.push({ state: current?.state, waiting: current?.waitingOn?.kind });
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    return seenStates;
+    return { desk, card: card!, reviewer: reviewPids().at(-1)! };
   };
 
   beforeAll(async () => {
@@ -219,7 +199,7 @@ describe("a card settled while the enforced review is still thinking", () => {
     await removeTempDir(home);
   });
 
-  it("an owner Allow while the reviewer is still thinking leaves the bot working and the board card doing", async () => {
+  it("an owner Allow while the reviewer is still thinking leaves the bot working", async () => {
     const bot = await reviewedBot("Answered under review");
     const { card, reviewer } = await cardUnderReview(bot, { working: true });
     // The review is still out, so the owner has not been told to look yet.
@@ -240,27 +220,28 @@ describe("a card settled while the enforced review is still thinking", () => {
     const activities = await releaseAndWatch(bot, reviewer);
     expect(activities, "the stopped card came back as waiting on you").not.toContain("waiting-on-you");
   }, 90_000);
-  it("an owner Allow on a project card run while the reviewer is still thinking keeps the board card doing, never on the owner", async () => {
-    const bot = await reviewedBot("Project answered under review");
-    const { board, desk, card, reviewer } = await projectCardUnderReview(bot, "Allow under review", { working: true });
-    // The review is still out, so the board card is not parked on the owner yet.
-    expect(await board()).toMatchObject({ state: "doing" });
-    expect((await board())?.waitingOn).toBeNull();
+  it("an owner Allow on a second thread while the reviewer is still thinking keeps the thread working, never on the owner", async () => {
+    const bot = await reviewedBot("Thread answered under review");
+    const { desk, card, reviewer } = await threadCardUnderReview(bot, "Allow under review", { working: true });
+    // The review is still out, so the owner has not been told to look yet.
+    expect((await botView(bot.id))?.activity).not.toBe("waiting-on-you");
     const answered = await desktopApi("POST", `/api/threads/${desk}/respond`, { requestHandle: card.card!.requestHandle, action: "allow" });
     expect(answered.status, JSON.stringify(answered.body)).toBe(200);
-    const states = await releaseAndWatchBoard(board, reviewer);
+    await expect.poll(async () => (await messagesOf(desk)).find(message => message.id === card.id)?.card?.answered, { timeout: 10_000 }).toBeTruthy();
+    const activities = await releaseAndWatch(bot, reviewer);
     writeFileSync(afterGate, "go");
-    expect(states, "the settled card parked the board card on the owner").toEqual(states.map(() => ({ state: "doing", waiting: undefined })));
+    expect(activities, "the settled card came back as waiting on you").not.toContain("waiting-on-you");
+    await expect.poll(attentionCounts, { timeout: 20_000 }).toEqual(NONE);
   }, 120_000);
 
-  it("Stop on a project card run while the reviewer is thinking leaves the board card stopped, never back on the owner", async () => {
-    const bot = await reviewedBot("Project stopped under review");
-    const { board, desk, reviewer } = await projectCardUnderReview(bot, "Stop under review", { working: false });
+  it("Stop on a second thread while the reviewer is thinking leaves it stopped, never back on the owner", async () => {
+    const bot = await reviewedBot("Thread stopped under review");
+    const { desk, reviewer } = await threadCardUnderReview(bot, "Stop under review", { working: false });
     expect((await desktopApi("POST", `/api/bots/${bot.id}/interrupt`, { threadId: desk })).status).toBe(200);
-    await expect.poll(async () => (await board())?.waitingOn?.kind, { timeout: 20_000 }).toBe("stopped");
-    const stopped = await board();
-    const states = await releaseAndWatchBoard(board, reviewer);
-    expect(states, "the stopped card came back as waiting on the owner").toEqual(states.map(() => ({ state: stopped?.state, waiting: "stopped" })));
+    await expect.poll(async () => (await botView(bot.id))?.busy, { timeout: 20_000 }).toBe(false);
+    const activities = await releaseAndWatch(bot, reviewer);
+    expect(activities, "the stopped card came back as waiting on you").not.toContain("waiting-on-you");
+    await expect.poll(attentionCounts, { timeout: 20_000 }).toEqual(NONE);
   }, 120_000);
   // design1019-approval-attention W33 H. A room turn has no direct run, so no direct-release callback retires it: the
   // completion fold is the route that must leave nothing of the finished generation behind.

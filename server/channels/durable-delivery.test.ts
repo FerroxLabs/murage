@@ -2,13 +2,19 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, symlinkSync, exi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { ChannelSendError, DurableDelivery } from "./durable-delivery.ts";
+import { ChannelSendError, DurableDelivery as Delivery } from "./durable-delivery.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { DatabaseSync } from "node:sqlite";
-import { fault, probe, putState, rawText, stored, writeV1 } from "./delivery-ledger-test-support.ts";
-import { LEDGER_DB } from "./delivery-ledger-store.ts";
-const roots: string[] = [];
-afterEach(() => { vi.restoreAllMocks(); for (const p of roots.splice(0)) removeTempDirSync(p); });
+import { closeTestConnections, fault, probe, putState, rawText, stored, writeV1 } from "./delivery-ledger-test-support.ts";
+import { ledgerFolderClosed, LEDGER_DB } from "./delivery-ledger-store.ts";
+const roots: string[] = [], ledgers: Delivery[] = [];
+/** The real class; every ledger a case opens is stopped before its folder goes, because Windows deletes no open file. */
+class DurableDelivery extends Delivery { constructor(options: ConstructorParameters<typeof Delivery>[0]) { super(options); ledgers.push(this); } }
+afterEach(async () => {
+  vi.restoreAllMocks(); closeTestConnections();
+  await Promise.all(ledgers.splice(0).map(ledger => ledger.stop()));
+  for (const p of roots.splice(0)) { await ledgerFolderClosed(p); removeTempDirSync(p); }
+});
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "murage-slack-ledger-")); roots.push(root);
   let now = 1000000000, current = true;

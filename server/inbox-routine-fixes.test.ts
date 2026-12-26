@@ -15,7 +15,14 @@ function run(patch: Partial<RoutineRun> = {}): RoutineRun { return { id: "run", 
 function fixture(runs = [run()]) {
   vi.spyOn(Date, "now").mockReturnValue(NOW);
   const dir = mkdtempSync(join(tmpdir(), "murage-inbox-fix-")); cleanups.push(() => removeTempDirSync(dir));
-  const file = join(dir, "routines.json"); writeFileSync(file, JSON.stringify({ version: 1, routines: [], runs }));
+  const file = join(dir, "routines.json");
+  const due = NOW + 2 * WINDOW;
+  const routines = [...new Map(runs.map(run => [run.routineId, {
+    id: run.routineId, name: run.routineName, botId: run.botId, prompt: "Check for updates.",
+    target: "bot", runOn: "ember", enabled: true, schedule: { type: "interval", everyMinutes: 30, anchorAt: due },
+    nextRunAt: due, createdAt: NOW - 1, updatedAt: NOW - 1,
+  }])).values()];
+  writeFileSync(file, JSON.stringify({ version: 1, routines, runs }));
   const manager = new RoutineManager({ file, now: () => NOW, botState: () => "busy", createTask: () => ({ threadId: "unused" }), startTurn: async () => {} }); cleanups.push(() => manager.stop());
   const db = new DatabaseSync(":memory:"); cleanups.push(() => db.close());
   db.exec("CREATE TABLE messages(thread_id TEXT NOT NULL,id TEXT NOT NULL,at INTEGER NOT NULL,role TEXT NOT NULL,kind TEXT NOT NULL,text TEXT,json TEXT NOT NULL,PRIMARY KEY(thread_id,id))"); initializeInbox(db);

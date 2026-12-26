@@ -10,7 +10,7 @@ import { Buffer } from "node:buffer";
 import { existsSync } from "node:fs";
 import { database,transaction } from "../database.ts";
 import { announceForgetStamp, withForgetStamp } from "./forget-stamp.ts";
-import { assertMemoryAccess,memoryAccessIsOwnerAudience,type MemoryAccess } from "./policy.ts";
+import { assertMemoryAccess,memoryAccessIsOwnerAudience,memoryAccessOwnThreadOnly,type MemoryAccess } from "./policy.ts";
 import { isWorkspaceOwner } from "../human-principals.ts";
 import { recallHydrationLimitMs,searchMemory,type MemorySearchBridge } from "./search.ts";
 import { hydrateDisclosedMemoryRecord, hydrateMemoryRecord } from "./bundle.ts";
@@ -22,7 +22,7 @@ import { reportForget, forgetIdsWithNotebook, forgetOne, forgetPhraseStopped } f
 import { ownerMemoryTicket } from "./authority.ts";
 import { forgetNotebookLines } from "../workspace.ts";
 import { forgottenLineKey, forgottenLineKeys } from "./line-keys.ts";
-import { keepLineForgetRequester } from "./restore.ts";
+import { botLinesCleaned, heldLineKeys, holdsHeldLine, keepLineForgetRequester, owedBotLines } from "./restore.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
 import { memoryState } from "./repository.ts";
 import { groundMemoryClaim, type TextOnlyExtractor } from "./extract.ts";
@@ -51,6 +51,7 @@ import { storedRowsVerdict } from "../bot-read.ts";
 import { memoryCaptureRoster, threadMemoryRoom } from "./capture-scope.ts";
 import { threadHumanPrincipal } from "../human-principals.ts";
 import { DATA_DIR } from "../config.ts";
+import { decideStartMode, isReadOnly } from "../read-only-start.ts";
 import { executionStore } from "../execution-audience.ts";
 import { turnEmailDerived, turnOutsideRead, markTurnOutside } from "../email/external-marks.ts";
 
@@ -94,7 +95,7 @@ function memcoreShared(botId:string,threadId:string):DoorCaller["shared"] {
   return room?{kind:room.channelProject?"project":"room",id:room.id}:deskId?{kind:"project",id:deskId}:task?.sharedWork?{kind:"team",id:task.sharedWork.teamId}:null;
 }
 function memcoreCaller(access:MemoryAccess):Omit<DoorCaller,"ownerTyped"> {
-  return {botId:access.botId,shared:memcoreShared(access.botId,access.threadId),ownerAudience:memoryAccessIsOwnerAudience(access),threadId:access.threadId,
+  return {botId:access.botId,shared:memcoreShared(access.botId,access.threadId),ownerAudience:memoryAccessIsOwnerAudience(access),threadId:access.threadId,...memoryAccessOwnThreadOnly(access)?{ownThreadOnly:true}:{},
     ...isWorkspaceOwner(access.humanPrincipal)?{}:{personId:access.humanPrincipal.personId}};
 }
 /** Turn render door of the 1.0.25 core (server/index.ts direct dispatch): the pinned notes block for THIS turn's prompt. Only the
@@ -138,13 +139,14 @@ export const memcoreWriteRefused=(botId:string,sessionKey:string):boolean=>memco
  * (the old layer would save into a 1.0.24 copy whose bring-over is done, and the next owed purge would destroy those saves). The test is the
  * file, not its bring-over: a damaged, rebuilt-empty or restored core is refused too, and is not opened. */
 export const memcoreOpenAtStart=():void=>{
-  if(memcoreOn()){openMemcore(DATA_DIR);chatWindowsSweepAtStart();}
+  if(memcoreOn()){if(!isReadOnly()){openMemcore(DATA_DIR);chatWindowsSweepAtStart();}} // a read-only start opens no core: its open writes
   else if(existsSync(memcoreFile(DATA_DIR)))throw Object.assign(new Error("MEMORY_CORE_NEEDS_SWITCH: This folder uses the new memory. Start Murage with it on. To leave it, start with it on and use Prepare to reinstall Murage 1.0.24. Your memory was not changed."),{code:"MEMORY_CORE_NEEDS_SWITCH"});
 };
 /** The dispatch's session is current with the bot's notes (after a stale one was ended). */
 export const memcoreSessionGiven=(botId:string,sessionKey:string):void=>{if(memcoreOn())memcoreSessionCurrent(botId,sessionKey);};
 // With the switch on, the core's file is opened once here, when the server loads (server/index.ts imports this module), not on a turn.
-if(memcoreOn())try { openMemcore(DATA_DIR); }catch { /* the first memory tool call opens it and answers with the reason */ }
+// (this load comes before the start check: with no room for a normal start it is left alone)
+if(memcoreOn()&&decideStartMode(DATA_DIR).mode==="normal")try { openMemcore(DATA_DIR); }catch { /* the first memory tool call opens it and answers with the reason */ }
 /** Rooms and projects with their members now. Team member lists are not on this roster yet, so a team place reads nothing (fails closed). */
 /** The level THIS conversation runs at now is No limits: the same projection the dispatch routes by (store.ts projectBotForTask),
  * where a chat or task set lower wins over a No limits bot. No store, no such chat, or a draft-only bot: false (the old path). */
@@ -394,17 +396,21 @@ async function memoryAgentRouteInner(path:string,body:unknown,access:MemoryAcces
       // before its write, so a newer bot edit stays); no undo. A notebook that could not be cleaned is said plainly in the answer.
       const said=db.prepare("SELECT text FROM memory_records WHERE id=? AND version=? AND text!=''").get(target.id,target.version);
       // MAIN-RULING :33090 (1): kept with this bot as its requester, so a restore of an older backup takes the lines out of this bot's notebook only
-      // (restore.ts mergeDestinationMemoryDeletions). Before the commit: a Forget that then fails leaves a key that errs toward forgetting.
-      if(said)keepLineForgetRequester(db,forgottenLineKeys(String(said.text)),access.botId);
-      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id});
+      // (restore.ts mergeDestinationMemoryDeletions).
+      // FORGETTOOLKILL: in the Forget's own commit, with the mark that this bot's notebook is not cleaned yet, so a crash or a failed write after it is
+      // finished by the next start (settings.ts finishNotebookForgetsAtStart). The words are gone by then: heldLineKeys finds the longer lines that hold them.
+      forgetMemory(ownerMemoryTicket(),{kind:"record",id:target.id},false,said?tx=>keepLineForgetRequester(tx,[...forgottenLineKeys(String(said.text)),...heldLineKeys(String(said.text))],access.botId,true):undefined);
       if(!said)return reportForget(done);
       const sentence=forgetNotebookLines([access.botId],[String(said.text)]),word=forgetNotebookLines([access.botId],[String(said.text)],{contains:true,minChars:1});
       // MAIN-RULING n4:21287 (2): each of its lines also goes as a line, a heading or a fence of the same words included (line-keys.ts, the
       // key a Forget leaves the notebook copies by), however short (a two-line memory "Gate 77" / "Backup 42" takes "# Gate 77"; ASTRA r20 pass 2)
-      const keys=new Set(forgottenLineKeys(String(said.text))),line=forgetNotebookLines([access.botId],[],{match:text=>keys.has(forgottenLineKey(text)??"")});
-      // and each longer line the sentence or the words pass took, so a restore takes it out of this bot's notebook too (OPUS r6 High 1)
-      keepLineForgetRequester(db,[...sentence.lines,...word.lines].flatMap(text=>forgottenLineKey(text)??[]),access.botId);
+      // (every line this bot still owes, so an earlier forget whose write failed is finished here too)
+      const keys=owedBotLines(db).get(access.botId)??new Set<string>(),line=forgetNotebookLines([access.botId],[],{match:holdsHeldLine(keys)});
+      // and each longer line the sentence or the words pass took, so a restore in 1.0.26 takes it out of this bot's notebook too (OPUS r6 High 1);
+      // this version's restore finds it by heldLineKeys, saved above
+      keepLineForgetRequester(db,[...sentence.lines,...word.lines].flatMap(text=>forgottenLineKey(text)??[]),access.botId,false,true);
       const failed=sentence.failed??word.failed??line.failed;
+      if(failed===undefined)transaction(tx=>botLinesCleaned(tx,access.botId,keys));
       return reportForget(failed===undefined?done:{...done,notebookCleaned:false,note:`${notebookNotCleaned(failed)} ${done.note}`});
     }
     if(path==="/api/internal/memory/propose-correction"){

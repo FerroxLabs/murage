@@ -26,9 +26,9 @@ it("an upgrade launch opens with every eager index made, and only those", () => 
   expect(optionalIndexReady(db, OWNER_PIN_INDEX)).toBe(true);
 });
 
-it("a fresh installation is not an upgrade launch: nothing is built at open (the after-listen build has nothing to read)", () => {
+it("a fresh installation makes the eager indexes at open, on its empty tables: no build after listen holds the write lock against the first messages (1.0.27)", () => {
   const db = database();
-  for (const name of EAGER) expect(optionalIndexReady(db, name)).toBe(false);
+  for (const name of EAGER) expect(optionalIndexReady(db, name)).toBe(true);
   // the preListen eligible-walk index is made on an empty table (nothing to read)
   expect(optionalIndexReady(db, ELIGIBLE_SCOPE_KEY_INDEX)).toBe(true);
 });
@@ -51,6 +51,7 @@ it("MEM-PIN-INDEX-BOOT: an ordinary launch of a file without the owner-pin index
 
 it("buildEagerIndexesBeforeListen builds each eager index once and skips the ones present", () => {
   const db = database();
+  for (const name of EAGER) db.exec(`DROP INDEX ${name}`);
   expect(buildEagerIndexesBeforeListen(db, { log: false }).sort()).toEqual([...EAGER].sort());
   expect(buildEagerIndexesBeforeListen(db, { log: false })).toEqual([]);
   for (const name of EAGER) expect(optionalIndexReady(db, name)).toBe(true);

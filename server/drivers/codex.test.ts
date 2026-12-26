@@ -1404,6 +1404,42 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(argv.join(" ")).not.toContain("preloadBrowserTools");
   });
 
+  it("starts every Codex turn with only the apps connected in Murage", async () => {
+    await create();
+    const agents = { command: process.execPath, args: [fileURLToPath(new URL("../testing/fake-idle-mcp.mjs", import.meta.url))], env: {} };
+    for (const [name, extra] of [["plain", {}], ["agents", { integrations: { agents } }], ["proposal", { proposalOnly: true as const, stopLine: true as const }]] as const) {
+      const dump = join(scratch, `apps-${name}.json`);
+      process.env.FAKE_CODEX_DUMP = dump;
+      const threadId = `apps-${name}`;
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "go", ...extra });
+      await recorder.until(event => event.type === "turn.completed" && event.threadId === threadId);
+      const argv: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+      const at = argv.findIndex(arg => arg.startsWith("features.apps="));
+      expect(argv.filter(arg => arg.startsWith("features.apps=")), name).toEqual(["features.apps=false"]);
+      expect(argv[at - 1], name).toBe("-c");
+      // no other tool goes with it: shell and native search are off only where they already were
+      expect(argv.includes("features.shell_tool=false"), name).toBe(name === "proposal");
+      expect(argv.includes('web_search="disabled"'), name).toBe(name !== "plain");
+    }
+  });
+
+  // control; configuration (design line 397): the apps connected in Murage are mounts of their own.
+  it("keeps the connected apps, the browser and the owner's own servers mounted beside that setting", async () => {
+    await create();
+    const dump = join(scratch, "apps-mounts.json");
+    process.env.FAKE_CODEX_DUMP = dump;
+    const server = (script: string) => ({ command: process.execPath, args: [script], env: {} });
+    await inspectRefusedMount({ cwd: fixtureBotFolder(), threadId: "t-apps-mounts", text: "go",
+      integrations: { composio: server("/fake/connector-proxy.js"), browser: server("/fake/browser-proxy.js"), custom: { notes: server("/fake/notes.js") } } });
+    const argv: string[] = JSON.parse(readFileSync(dump, "utf8")).argv;
+    expect(argv).toContain("features.apps=false");
+    for (const [name, script] of [["murage_connectors", "/fake/connector-proxy.js"], ["browser", "/fake/browser-proxy.js"], ["notes", "/fake/notes.js"]] as const) {
+      expect(argv).toContain(`mcp_servers.${name}.command=${JSON.stringify(process.execPath)}`);
+      expect(argv).toContain(`mcp_servers.${name}.args=${JSON.stringify([script])}`);
+      expect(argv).not.toContain(`mcp_servers.${name}.enabled=false`);
+    }
+  });
+
   it("routes native page reads to Murage when the agents reader is mounted", async () => {
     await create();
     const file = join(scratch, "web-reader-surface.json");

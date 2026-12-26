@@ -21,8 +21,8 @@ import { emailOwnerFromTokenResponse, emailOwnerScopeGranted } from "./email-sec
 export const FLUX_DESKTOP_CLIENT_ID = "murage-desktop";
 export const FLUX_DESKTOP_AUTHORIZE_URL = "https://fluxrouter.ai/desktop/authorize";
 export const FLUX_DESKTOP_TOKEN_URL = "https://fluxrouter.ai/api/desktop/token";
-/** Time the person has to finish in the browser. */
-export const FLUX_DESKTOP_SIGNIN_TIMEOUT_MS = 5 * 60 * 1000;
+/** Time the person has to finish in the browser. Someone new makes an account there and waits for a mail. The website holds its side open to match. */
+export const FLUX_DESKTOP_SIGNIN_TIMEOUT_MS = 60 * 60 * 1000;
 export const FLUX_DESKTOP_EXCHANGE_TIMEOUT_MS = 15_000;
 
 // Contract: MURAGE-DESKTOP-SIGNIN.md (FluxMain PR #207, live in production since
@@ -52,12 +52,16 @@ const MESSAGES = Object.freeze({
   exchange: "Flux Router did not complete the sign-in. Try again, or paste your key instead.",
   bad_key: "Flux Router returned something that is not a key. Paste your key instead.",
   busy: "Sign-in is already open in your browser.",
+  // the key exists on the person's Flux account and nowhere else
+  unsaved: "Flux Router made a key, but Murage could not save it on this computer. Remove that key in your Flux Router account, then try again. If this keeps happening, restart Murage.",
   // bot email (contract r2.5): the token came back without email:owner, so bot email is not open on this Flux account yet
   email_dark: "Bot email opens on your Flux account soon. Everything else stays as it is.",
   // only when config.json sets features.fluxDesktopSignin = false (the default is on)
   FLUX_SIGNIN_UNAVAILABLE: "Sign in with Flux is turned off on this computer. Paste your key instead.",
 });
 const fail = (code) => new FluxSigninError(code, MESSAGES[code] ?? MESSAGES.rejected);
+/** For the caller that stores the key: Flux made it and the save was refused. */
+export const unsavedKeyError = () => fail("unsaved");
 
 /** readToken for the bot email owner sign-in (contract r2.5): a token that came back without email:owner (scopes [] while Flux's bot key
  *  switch is off) ends the sign-in with the calm `email_dark` line and stores nothing; otherwise the email:owner credential, or null. */
@@ -103,7 +107,6 @@ export function keyFromTokenResponse(body) {
 
 let active = null;
 
-/** Cancel an open sign-in (Cancel button, app quit). */
 /** The fluxDesktopSignin feature switch, read from a parsed config.json. Follows the single default in shared/flux-desktop-signin-default.mjs unless set. */
 export function fluxDesktopSigninEnabledIn(config) {
   return fluxDesktopSigninOn(config?.features);
@@ -114,6 +117,7 @@ export function assertFluxDesktopSigninEnabled(config) {
   if (!fluxDesktopSigninEnabledIn(config)) throw fail("FLUX_SIGNIN_UNAVAILABLE");
 }
 
+/** Cancel an open sign-in (Cancel button, app quit). */
 export function cancelFluxDesktopSignin() { active?.cancel(); }
 
 /**
@@ -133,12 +137,22 @@ export async function runFluxDesktopSignin({
   scope,
   /** Reads the token response; resolves the value returned as `key`, or null (bad_key). Default: an sk-flux- account key. */
   readToken = keyFromTokenResponse,
+  /** Whatever must hold for the key to be kept. Asked before the browser opens and again before the code is traded for the
+   *  key, which can be an hour later. A throw ends the sign-in as itself, and no key is made. */
+  canKeep,
 } = {}) {
+  // One still waiting for the browser gives way: the page that opened it may be gone, and its Cancel with it. One that
+  // is already collecting its key is let through.
+  if (active?.waiting) { active.cancel(); await active.ended; }
   if (active) throw fail("busy");
   let finishFlow = () => {};
-  const handle = { cancel: () => finishFlow({ error: "cancelled", providerError: "access_denied" }) };
+  let cancelled = false;
+  let end;
+  const handle = { waiting: true, ended: new Promise((resolve) => { end = resolve; }), cancel: () => { cancelled = true; finishFlow({ error: "cancelled", providerError: "access_denied" }); } };
   active = handle;
   try {
+    await canKeep?.();
+    if (cancelled) throw fail("cancelled");
     const outcome = await runLoopback({
       createServer: makeServer,
       path: REDIRECT_PATH,
@@ -151,6 +165,9 @@ export async function runFluxDesktopSignin({
       },
     });
     const code = interpretOutcome(outcome);
+    handle.waiting = false;
+    await canKeep?.();
+    if (cancelled) throw fail("cancelled");
     const request = tokenRequest({ code, verifier: pkce.verifier, redirectUri: redirectUriFor(outcome.port), scope });
     let response;
     try {
@@ -163,5 +180,6 @@ export async function runFluxDesktopSignin({
     return { key };
   } finally {
     active = null;
+    end();
   }
 }

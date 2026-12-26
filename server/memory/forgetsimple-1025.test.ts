@@ -6,14 +6,16 @@
 // W1 the Memory screen's Forget (POST /api/memory/action on the booted server) takes the forgotten line out of the notebook, every other
 //    byte kept (q1026-forgetnote, MAIN :32584 withdrew :17234 (1) on the notebook sweep: "it leaves their notebooks", Sean :16940).
 // W1b (MAIN :17281) the same Forget with the notebook folder unwritable stores no forgotten words in notebook_forget_owed (RED on 790750854f).
-// W3 the real server's start (index.ts bootStep memory.notebookForgets) deletes a row an earlier build left and reads no notebook.
+// W1c, W1d (FORGETNOTEKILL, MAIN r356 (1)) a Forget killed right after its commit: the next start runs its one notebook pass, before any turn.
+// W3 the real server's start (index.ts bootStep memory.notebookForgets) deletes a row an earlier build left and, with no Forget cut off, reads no notebook.
 // W5 Settings inspect (POST /api/memory/action on the booted server) on a project copy a Forget ended, by the server's own runner, shows no evidence.
 // W6 the copy: memoryReview.forgetNote is the ruling's sentence and learnAboutMe.forgotten claims nothing about words, in all 8 packs.
 // G4 guard: nothing outside tests writes an owed row, and the Forget answer has one caller (no bot tool forget exists on v6a).
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -21,6 +23,7 @@ import { resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
 import { channelToProjectRows } from "../project-settings.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { freePortBlock } from "../testing/ports.ts";
 import { desktopHeaders, healthOk, startServer, waitExited } from "../testing/strict-fs.ts";
@@ -73,19 +76,19 @@ type Answer = { status: number; body: Record<string, unknown> };
 type Action = (body: Record<string, unknown>) => Promise<Answer>;
 /** Closes this test's database, boots the real server on the same home (bots.json/groups.json from the roster) and hands `use` a caller of
  * POST /api/memory/action with the desktop's headers; the server is stopped before this returns. */
-async function onServer<T>(use: (action: Action) => Promise<T>): Promise<T> {
+async function onServer<T>(use: (action: Action, run: ReturnType<typeof startServer>) => Promise<T>, env: Record<string, string> = {}): Promise<T> {
   closeDatabase(); await stopWalMaintenance();
   writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ instances: {} }));
   writeFileSync(join(DATA_DIR, "bots.json"), JSON.stringify(roster.bots.map(bot => ({ ...bot, name: "Fixture bot", tasks: [] }))));
   writeFileSync(join(DATA_DIR, "groups.json"), JSON.stringify(roster.groups.map(group => ({ ...group, name: "Launch", defaultResponder: { kind: "member", botId: "finch" }, bulletin: "", unread: false, createdAt: NOW }))));
-  const port = await freePortBlock([0, 1], 19_961, 200), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR });
+  const port = await freePortBlock([0, 1], 19_961, 200), run = startServer(dirname(DATA_DIR), port, { MURAGE_DATA_DIR: DATA_DIR, ...env });
   try {
     expect(await healthOk(port, run, 150_000), run.out().slice(-4000)).toBe(true);
     const headers = await desktopHeaders(port);
     return await use(async body => {
       const response = await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers, body: JSON.stringify(body) });
       return { status: response.status, body: await response.json() as Record<string, unknown> };
-    });
+    }, run);
   } finally {
     run.child.kill("SIGTERM");
     expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
@@ -133,6 +136,80 @@ it.skipIf(process.platform === "win32")("W1b a Forget whose notebook cannot be r
   const words = look(db => owedTable(db) ? Number(db.prepare("SELECT count(*) AS n FROM notebook_forget_owed WHERE instr(lower(words),'juniper')>0").get()!.n) : 0);
   // the behavioural assertion: no stored row keeps the forgotten words
   expect(words).toBe(0);
+});
+
+const marks = () => look(db => (db.prepare("SELECT reason FROM memory_tombstones WHERE target_type='import' AND reason LIKE 'notebook-%'").all() as Array<{ reason: string }>).map(row => row.reason));
+/** The Memory screen's Forget on the booted server, killed right after its own COMMIT (forgetblank-1025-preload.mjs): memory gone, notebook not yet cleaned. */
+async function forgetCutOff() {
+  writeMemoryFile("finch", NOTEBOOK);
+  fact("fixture-juniper", "Juniper is the spare-room code.", say("m-juniper", "Juniper is the spare-room code."), 0, 31);
+  const killed = await onServer(async (action, run) => {
+    await action({ action: "forget", kind: "record", id: "fixture-juniper" }).catch(() => null);
+    expect(await waitExited(run), run.out().slice(-4000)).toBe(true);
+    return { signal: crashSignal(run.child.signalCode, run.child.exitCode, run.out()), out: run.out() };
+  }, { NODE_OPTIONS: `--import ${pathToFileURL(join(SERVER, "testing", "forgetblank-1025-preload.mjs")).href}`, FORGETBLANK_AT: "after:0" });
+  // preconditions (not the witness): the kill landed between the Forget's commit and its notebook pass
+  expect(killed.signal, killed.out.slice(-4000)).toBe("SIGKILL");
+  expect({ notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ notebook: NOTEBOOK, marks: ["notebook-pending"] });
+}
+
+it("W1c a Forget killed right after its commit: the next start takes the forgotten line out of the notebook, once (FORGETNOTEKILL, MAIN r356 (1))", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  // the behavioural assertion: at the first health answer the line is gone, every other byte kept
+  expect(await onServer(async () => notebookBytes())).toBe(WITHOUT);
+  expect([...new Set(marks())]).toEqual(["notebook-complete"]);
+  // once: a line the owner writes again later is the owner's, and no later start takes it
+  writeMemoryFile("finch", NOTEBOOK);
+  expect(await onServer(async () => notebookBytes())).toBe(NOTEBOOK);
+});
+
+it.skipIf(process.platform === "win32")("W1d a notebook that cannot be written at that start: Murage still starts and the mark stays for the next start, which cleans it", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  chmodSync(notebookRoot("finch"), 0o500);
+  let started: string;
+  try { started = await onServer(async () => notebookBytes()); } finally { chmodSync(notebookRoot("finch"), 0o700); }
+  expect({ started, marks: [...new Set(marks())] }).toEqual({ started: NOTEBOOK, marks: ["notebook-pending"] });
+  expect(await onServer(async () => notebookBytes())).toBe(WITHOUT);
+});
+
+// The step back to an older release (server/installation-memory-downgrade.ts finishNotebookForgets): none of them runs that pass at its start.
+it.each(["16", "15", "14", "13"])("W1e a Forget killed right after its commit, then the step back --to %s: the forgotten line has left the notebook and every other line stays", { timeout: 600_000 }, async to => {
+  await forgetCutOff();
+  const ran = spawnSync(process.execPath, [join(SERVER, "..", "scripts", "installation-recovery.ts"), "memory-downgrade", "--data-dir", DATA_DIR, "--to", to], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+  expect({ status: ran.status, notebook: notebookBytes() }, ran.stderr.slice(0, 800)).toEqual({ status: 0, notebook: WITHOUT });
+});
+
+it.skipIf(process.platform === "win32")("W1f the step back --to 16 refuses while the notebook cannot be written, its mark kept, and goes through after it", { timeout: 600_000 }, async () => {
+  await forgetCutOff();
+  const step = () => spawnSync(process.execPath, [join(SERVER, "..", "scripts", "installation-recovery.ts"), "memory-downgrade", "--data-dir", DATA_DIR, "--to", "16"], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+  chmodSync(notebookRoot("finch"), 0o500);
+  let refused: ReturnType<typeof step>;
+  try { refused = step(); } finally { chmodSync(notebookRoot("finch"), 0o700); }
+  expect({ status: refused.status, code: /MEMORY_FORGET_UNFINISHED/.test(refused.stderr), notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ status: 1, code: true, notebook: NOTEBOOK, marks: ["notebook-pending"] });
+  expect({ status: step().status, notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ status: 0, notebook: WITHOUT, marks: ["notebook-complete"] });
+});
+
+// The workspaces folder on another disk, through a link (data-roots.ts), that cannot be reached at the start or the step back.
+it.each(["disconnected", "not mounted, its empty mount point left", "without permission", "not a folder"].filter(how => process.platform !== "win32" || how !== "without permission"))("W1g a workspaces disk %s keeps the mark of a cut-off Forget at this version's start and at the step back; once it is back the line leaves", { timeout: 600_000 }, async how => {
+  await forgetCutOff();
+  const link = join(DATA_DIR, "workspaces"), disk = join(dirname(DATA_DIR), "fixture-disk"), aside = `${disk}-aside`;
+  const step = (to: string) => spawnSync(process.execPath, [join(SERVER, "..", "scripts", "installation-recovery.ts"), "memory-downgrade", "--data-dir", DATA_DIR, "--to", to], { encoding: "utf8", env: { ...process.env, NODE_ENV: "test" }, timeout: 120_000 });
+  renameSync(link, disk); symlinkSync(disk, link, "junction");
+  try {
+    if (how === "without permission") chmodSync(disk, 0); else { renameSync(disk, aside); if (how === "not a folder") writeFileSync(disk, ""); if (how.startsWith("not mounted")) mkdirSync(disk); }
+    let started: string[], refused: Array<Record<string, unknown>>;
+    try {
+      refused = ["16", "15", "13"].map(to => { const ran = step(to), said = ran.status === 0 ? {} : JSON.parse(ran.stderr.trim().split("\n").at(-1)!); return { to, status: ran.status, code: said.error, reason: said.reason, why: /connect it, then step back again/.test(said.message), marks: [...new Set(marks())] }; });
+      started = await onServer(async () => [...new Set(marks())]);
+    } finally { if (how === "without permission") chmodSync(disk, 0o700); else {
+      rmSync(disk, { recursive: true, force: true }); renameSync(aside, disk);
+      // the start saw the mount point: a real disk has another device number and is the same root (data-roots.ts sameRoot), this fixture's has not
+      if (how.startsWith("not mounted")) rmSync(join(DATA_DIR, ".murage-root.json"), { force: true });
+    } }
+    expect({ started, refused, notebook: notebookBytes() }).toEqual({ started: ["notebook-pending"], notebook: NOTEBOOK,
+      refused: ["16", "15", "13"].map(to => ({ to, status: 1, code: "MEMORY_FORGET_UNFINISHED", reason: "notebook-unreachable", why: true, marks: ["notebook-pending"] })) });
+    expect({ status: step("16").status, notebook: notebookBytes(), marks: [...new Set(marks())] }).toEqual({ status: 0, notebook: WITHOUT, marks: ["notebook-complete"] });
+  } finally { rmSync(link, { force: true }); renameSync(disk, link); }
 });
 
 it("W3 the real server's start deletes a notebook row an earlier build left and leaves the notebook as it was", { timeout: 240_000 }, async () => {
@@ -234,7 +311,8 @@ it("G4 guard: only the authorized paths sweep notebooks, with no owed rows or dr
   }).map(file => file.path).sort();
   expect(callers("restore\\.ts")).toEqual(["memory/forget.ts"]);
   // MAIN :32584 and :32777 authorize the Settings press and the one post-backup pass on the restore candidate.
-  expect(callers("workspace\\.ts")).toEqual(["memory/forget-one.ts", "memory/restore.ts", "memory/routes.ts", "memory/settings.ts"]);
+  // 1.0.27: kept-passes.ts runs, for a step back while the app is closed, the passes a start of this version runs (a kept turn's, a cut-off Forget's)
+  expect(callers("workspace\\.ts")).toEqual(["memory/forget-one.ts", "memory/kept-passes.ts", "memory/restore.ts", "memory/routes.ts", "memory/settings.ts"]);
   // every other call of a forgetNotebookLines is restore.ts's own (the restore and the start pass); no file defines a third one
   expect(sources.filter(file => /export function forgetNotebookLines\(/.test(file.text)).map(file => file.path).sort()).toEqual(["memory/restore.ts", "workspace.ts"]);
   expect(sources.filter(file => /\bapplyStoredLineKeysAtStart\(/.test(file.text) && !file.text.includes("export function applyStoredLineKeysAtStart(")).map(file => file.path).sort()).toEqual(["database.ts"]);

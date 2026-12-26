@@ -5,7 +5,7 @@
 // overview, every brief version and Export Brief, on the real server (scripts/control-murage.ts), and a backup made before the Forget,
 // restored (restore.ts mergeDestinationMemoryDeletions, as installation-restore.ts calls it), brings the words back in no brief version.
 // The project, its brief and the Forget all go through the app's own routes; only the owner's message and its memory are fixture rows.
-import { mkdirSync, mkdtempSync, readFileSync, unlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
@@ -25,6 +25,12 @@ const api = async (method: string, path: string, body?: unknown) => {
   const answer = { status: response.status, body: await response.json().catch(() => null) as any };
   if (answer.status !== 200 && answer.status !== 201) throw new Error(`${method} ${path} answered ${answer.status} ${JSON.stringify(answer.body)}`);
   return answer.body;
+};
+// After the Forget a brief that may hold the words is not shown at all: exactly this refusal, and nothing else, counts as withheld.
+const WITHHELD = { status: 409, body: { error: "not_allowed", reason: "This may quote something you asked Murage to forget, so it is not shown." } };
+const raw = async (method: string, path: string, body?: unknown) => {
+  const response = await fetch(`${fixture!.info.url}${path}`, { method, headers: { "content-type": "application/json", ...headers }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  return { status: response.status, body: await response.json().catch(() => null) as any };
 };
 const shows = (value: unknown) => JSON.stringify(value).includes(WORD);
 
@@ -78,8 +84,9 @@ it("after an owner Forget, no project brief reader, Export Brief or restored pre
 
   const forgot = await fetch(`${fixture.info.url}/api/memory/action`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ action: "forget", kind: "record", id: RECORD }) });
   if (forgot.status !== 200) throw new Error(`Forget answered ${forgot.status} ${await forgot.text()}`);
-  const after = await briefReaders();
-  const exportAfter = await exported();
+  const after = { overview: (await api("GET", `/api/groups/${GROUP}/project`)).brief, list: await api("GET", `/api/groups/${GROUP}/project/brief/versions`),
+    versions: await Promise.all((before.list.versions as Array<{ version: number }>).map(row => raw("GET", `/api/groups/${GROUP}/project/brief/versions/${row.version}`))) };
+  const exportAfter = await raw("POST", `/api/groups/${GROUP}/project/export-brief`, { workRootIndex: 0 });
   await fixture.stop();
   expect(mergeDestinationMemoryDeletions(fixture.info.dataDir, candidate).merged).toBeGreaterThan(0);
   const restored = new DatabaseSync(join(candidate, "messages.db"));
@@ -91,10 +98,12 @@ it("after an owner Forget, no project brief reader, Export Brief or restored pre
   expect.soft(shows(after.overview), "B1 project overview brief").toBe(false);
   // B2 every brief version (GET brief/versions and each version)
   expect.soft(shows(after.list) || after.versions.some(shows), "B2 brief versions").toBe(false);
+  expect.soft(after.versions, "B2b each version is withheld with its reason, not answered without its note").toEqual(before.versions.map(() => WITHHELD));
   // B3 Export Brief writes no forgotten note
-  expect.soft(exportAfter.includes(WORD), "B3 Export Brief").toBe(false);
-  // B3b and drops the stale note itself (MAIN :17419 A3): no line for it, not even an empty one, under "Where the work is"
-  expect.soft(exportAfter.split("## Where the work is")[1], "B3b Export Brief stale note line").toBe("\n");
+  expect.soft(shows(exportAfter), "B3 Export Brief").toBe(false);
+  // B3b it writes no file at all while the brief is withheld, so the stale note has no line anywhere (MAIN :17419 A3)
+  expect.soft(exportAfter, "B3b Export Brief is withheld").toEqual(WITHHELD);
+  expect.soft(readdirSync(folder), "B3b no exported file").toEqual([]);
   // B4 a backup made before the Forget, restored over the installation: no brief version holds the note's words
   expect.soft(shows(restoredBriefs), "B4 restored pre-Forget brief versions").toBe(false);
 });

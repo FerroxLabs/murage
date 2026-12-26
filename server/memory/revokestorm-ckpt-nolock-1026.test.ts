@@ -43,10 +43,12 @@ vi.mock("./consolidate.ts", async original => {
 
 const THREAD = "t-0";
 let controller: MemoryWorkerController | undefined;
-beforeEach(() => {
+beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
   vi.setSystemTime(new Date("2026-12-10T00:00:00Z"));
-  freshDataDir("active"); reconcileMemoryRoster({ memoryRosterRevision: 1, bots: [{ id: "bot-0", threadId: THREAD }], groups: [] });
+  freshDataDir("active");
+  closeDatabase(); await stopWalMaintenance(); // in this order: stopped under an open database it drops this process's SQLite locks on it
+  reconcileMemoryRoster({ memoryRosterRevision: 1, bots: [{ id: "bot-0", threadId: THREAD }], groups: [] });
   const fixture = new WritetimeFixture(database()).cert(true);
   fixture.ready(THREAD, true);
   resetHealthScan(); resetRetentionScan();
@@ -83,7 +85,6 @@ function checkpointRows() {
   return JSON.parse(JSON.stringify(rows)) as Record<string, unknown[]>;
 }
 async function runController(ms: number) {
-  await stopWalMaintenance();
   setMemoryMode("capture");
   controller ??= new MemoryWorkerController({});
   controller.start();

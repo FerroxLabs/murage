@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { renameWithRetry, writeFileAtomic } from "./atomic.ts";
+import { flushWindowsFolder, renameWithRetry, syncParentDirectoryStatus, writeFileAtomic } from "./atomic.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 // The builtin module object itself: replacing renameSync here and re-syncing
@@ -279,5 +279,39 @@ describe("writeFileAtomic directory sync", () => {
     // The file itself is already in place: a failed directory sync never removes it.
     expect(readFileSync(p, "utf8")).toBe("c");
     expect(readdirSync(dir)).toEqual(["x.json"]);
+  });
+});
+
+describe("the Windows folder flush of a saved skill change", () => {
+  const folder = () => mkdtempSync(join(tmpdir(), "murage-folder-flush-"));
+  const addon = (over: Record<string, unknown> = {}) => {
+    const calls: unknown[] = [], handle = {};
+    return { calls, native: { openFile: (path: string, kind: number) => { calls.push([path, kind]); return handle; }, handleSync: () => { calls.push("sync"); }, handleClose: () => { calls.push("close"); }, ...over } as never };
+  };
+  it("is asked for by name: without it Windows still answers unsupported", () => {
+    const dir = folder();
+    try {
+      expect(syncParentDirectoryStatus(join(dir, "queue.json"), "win32")).toBe("unsupported");
+      expect(syncParentDirectoryStatus(join(dir, "queue.json"), "win32", path => path === dir)).toBe("synced");
+      expect(syncParentDirectoryStatus(join(dir, "queue.json"), "win32", () => false)).toBe("unsupported");
+    } finally { removeTempDirSync(dir); }
+  });
+  it("counts only a flush that was done, and always closes the folder", () => {
+    const done = addon();
+    expect(flushWindowsFolder("C:\\fixture", done.native)).toBe(true);
+    expect(done.calls).toEqual([["C:\\fixture", 4], "sync", "close"]);
+    expect(flushWindowsFolder("C:\\fixture", null)).toBe(false);
+    expect(flushWindowsFolder("C:\\fixture", addon({ handleSync: undefined }).native)).toBe(false);
+    const held = addon({ openFile: () => null });
+    expect(flushWindowsFolder("C:\\fixture", held.native)).toBe(false);
+    expect(held.calls).toEqual([]);
+    const failed = addon({ handleSync: () => { throw Object.assign(new Error("fixture"), { code: "EIO" }); } });
+    expect(() => flushWindowsFolder("C:\\fixture", failed.native)).toThrow("fixture");
+    expect(failed.calls.at(-1)).toBe("close");
+  });
+  it.runIf(process.platform === "win32")("flushes a real folder on Windows", () => {
+    const dir = folder();
+    try { expect(flushWindowsFolder(dir)).toBe(true); expect(syncParentDirectoryStatus(join(dir, "queue.json"), "win32", flushWindowsFolder)).toBe("synced"); }
+    finally { removeTempDirSync(dir); }
   });
 });

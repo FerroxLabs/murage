@@ -16,7 +16,7 @@ function childFixture() {
 it("Windows fixture shutdown uses the server's catchable desktop IPC request and joins close", async () => {
   const child = childFixture();
   await stopFixtureServer(child as unknown as ChildProcess, "win32");
-  expect(child.send).toHaveBeenCalledExactlyOnceWith({ type: "murage:close" });
+  expect(child.send).toHaveBeenCalledExactlyOnceWith({ type: "murage:close" }, expect.any(Function));
   expect(child.kill).not.toHaveBeenCalled();
   expect(child.exitCode).toBe(0);
 });
@@ -30,6 +30,14 @@ it("POSIX fixture shutdown uses SIGTERM and joins close", async () => {
 it("a Windows fixture without IPC fails clearly instead of silently terminating", async () => {
   const child = childFixture(); child.connected = false;
   await expect(stopFixtureServer(child as unknown as ChildProcess, "win32")).rejects.toThrow(/IPC/);
+  expect(child.kill).not.toHaveBeenCalled();
+});
+it("a Windows fixture server that was killed, its channel closed before its exit is reported, is already stopped", async () => {
+  const child = childFixture(); child.connected = false;
+  setTimeout(() => { child.exitCode = 1; }, 50);
+  await stopFixtureServer(child as unknown as ChildProcess, "win32");
+  expect(child.exitCode).toBe(1);
+  expect(child.send).not.toHaveBeenCalled();
   expect(child.kill).not.toHaveBeenCalled();
 });
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Commands are inert strings. Only scratch-directory symlinks are mutated.
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -110,10 +110,12 @@ it('H1 repeated Allow cannot bypass an empty disk target set', async () => {
 it('H1 disk target sets retain every operand and no option values', () => {
   // MAIN RULING 2026-11-12 release-guard fingerprint: every resolving token participates, including option values and duplicates.
   const cwd = scratch(); symlinkSync(join(cwd, 'dev/sdb'), join(cwd, 'out/other'));
-  symlinkSync('/dev/null', join(cwd, 'ext4'));
+  // An object outside the folder: the null device, or on Windows (no /dev) the Windows folder, through a junction.
+  const outside = process.platform === 'win32' ? realpathSync(process.env.SystemRoot!) : '/dev/null';
+  symlinkSync(outside, join(cwd, 'ext4'), process.platform === 'win32' ? 'junction' : undefined);
   const r = request('wipefs --types ext4 --all out/other out/disk out/disk', cwd);
   const wipe = inspectReleaseWipes(r.exactOperation)[0];
-  expect(wipe.resolvedTargets).toEqual(['/dev/null', join(cwd, 'dev/sda'), join(cwd, 'dev/sdb')].sort());
+  expect(wipe.resolvedTargets).toEqual([outside, join(cwd, 'dev/sda'), join(cwd, 'dev/sdb')].sort());
   const fingerprint = JSON.parse(wipe.fingerprint!);
   // v5 (DESIGN-CARRIED-A-1026 r4 A1): argv probes live once per origin.
   expect(fingerprint.origins[0].objects.filter((object: {target: string}) => object.target === join(cwd, 'dev/sda'))).toHaveLength(2);

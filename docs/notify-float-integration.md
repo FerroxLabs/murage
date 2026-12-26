@@ -38,7 +38,7 @@
    `host.invalidateWindow(id)` as required by the existing tray substrate.
    Privacy hides, preference changes and removals destroy and unregister
    windows immediately. The hour timer restores only the requested kind.
-7. The host's existing `sendToPinned(text, info)` effect must resolve the
+7. The host's existing `sendToPinned(text, sendId)` effect must resolve the
    current home's pinned bot's direct thread and use the existing composer
    send route. The existing `openTarget(target)` effect also needs to handle
    `{kind:"bot", botId}` for a dock bot with no waiting card, scoped to the

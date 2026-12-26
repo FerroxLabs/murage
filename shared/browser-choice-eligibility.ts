@@ -1,5 +1,14 @@
 import { browserCopy } from './browser-copy.ts';
 const failures={
+  // The owner chose a browser and the choice waits. Both sentences take the bot's name (`name` below).
+  "switch_paused": {
+    "messageKey": "browser.server.browser-mode-transition.4",
+    "actionKey": "browser.BrowserChoice.7"
+  },
+  "switch_running": {
+    "messageKey": "browser.queued",
+    "actionKey": "browser.BrowserChoice.7"
+  },
   "browser_release_failed": {
     "messageKey": "browser.cause.browser_release_failed.message",
     "actionKey": "browser.cause.browser_release_failed.action"
@@ -41,7 +50,7 @@ const failures={
     "actionKey": "browser.cause.direct_reserved.action"
   },
   "stopped": {
-    "messageKey": "browser.cause.stopped.message",
+    "messageKey": "browserExt.owner.errorStopped",
     "actionKey": "browser.cause.stopped.action"
   },
   "handoff": {
@@ -87,9 +96,10 @@ const failures={
 } as const;
 const availability=new Set(['browser_extension_setup_required','host_offline','incompatible_capabilities','update_murage','binding_capacity','chrome_closed','debugging_off','allow_not_given','direct_reserved']);
 export function canOfferOwnBrowser(code:string,browserCalls:number){return browserCalls===0&&availability.has(code);}
-export function browserFailure(code:string){
+export function switchWaits(code:string|undefined){return code==='switch_paused'||code==='switch_running';}
+export function browserFailure(code:string,name='This bot'){
  const copy=failures[code as keyof typeof failures]??failures.builtin_check_failed;
- return {code,...copy,message:browserCopy(copy.messageKey),action:browserCopy(copy.actionKey)};
+ return {code,...copy,message:browserCopy(copy.messageKey,{name,value0:name}),action:browserCopy(copy.actionKey)};
 }
 
 /** Only admission failures use zero calls. Failure rows during tool execution

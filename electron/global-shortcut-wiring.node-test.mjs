@@ -300,7 +300,8 @@ test("r197 item 12: the shortcut toggles the quick panel when the popover is on 
 // receipts call). Here the real helper runs inside the production ready callback and the receipt store gets a path under the dev folder.
 test("unpackaged startup with MURAGE_DEV_DATA_DIR reaches the connector receipt store under that folder", async () => {
   // os.tmpdir(), not a literal /tmp: on Windows TMPDIR is unset and "/tmp" is the drive root (D:\tmp), which the runner may not let us write.
-  const root = fs.mkdtempSync(nodePath.join(fs.realpathSync(os.tmpdir()), "dev-start-"));
+  // .native, as main.mjs does: GitHub's Windows gives the temp folder in its short form (RUNNER~1), and only .native returns the long one.
+  const root = fs.mkdtempSync(nodePath.join(fs.realpathSync.native(os.tmpdir()), "dev-start-"));
   try {
     const dev = nodePath.join(root, "dev-data"), home = nodePath.join(root, "home");
     const f = startupFixture({ platform: "linux", env: { XDG_SESSION_TYPE: "x11" }, devDir: dev, home });

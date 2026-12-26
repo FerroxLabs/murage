@@ -421,7 +421,7 @@ export function captureBranchChange(db: DatabaseSync, threadId: string, leafId: 
  * evidence graph point at them) but the conversation's words do not.
  * The commit writes one deny row for the conversation (deny.ts: every reader refuses its sources from here on) as a scoped
  * fact; its sources are tombstoned, ended and blanked by the durable job's thread phase, a page at a time. */
-export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
+export function captureThreadDeletion(db: DatabaseSync, threadId: string, rehearsal = false) {
   // deleteThread's BEGIN IMMEDIATE serializes this check with admission. The deny row and the FIRST_LSN receipt are written in the
   // transaction that admits the deletion's cleanup job (below), and that job row is never parked or dropped: it runs until it ends, an
   // unknown phase or format included (memory-revocation.ts stepJobRow, MEMDEL-SIMPLIFY-109). So both standing means the cleanup is
@@ -430,13 +430,13 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
     && Boolean(db.prepare("SELECT 1 FROM memory_deny_point WHERE thread_id=? AND lsn=? AND reason='delete-conversation' LIMIT 1").get(threadId, FIRST_LSN));
   if (committed) return;
   // SR07 H2: the place first, before the first write of the deletion (the store's chat deletes clean before their own first change, cleanThreadSetAside)
-  cleanThreadSetAside(db, threadId);
+  if (rehearsal) threadSetAsideKeys(db, [threadId]); else cleanThreadSetAside(db, threadId);
   // The deny row is written whatever memory captured from the conversation (revbound r3 A1, Fable P1-2): a line
   // carried out of it, or a lesson citing one of its messages, has no source row to be refused by, only the conversation's deny.
   noteThreadDeletion(db);
   const epoch = Number(db.prepare("SELECT deletion_epoch FROM memory_meta WHERE id=1").get()!.deletion_epoch);
   db.prepare("INSERT OR IGNORE INTO memory_deny(kind,id,epoch,created_at) VALUES('thread',?,?,?)").run(threadId, epoch, Date.now());
-  for (const listener of threadDenyListeners) { try { listener(threadId); } catch { /* a listener never blocks a deletion */ } }
+  if (!rehearsal) for (const listener of threadDenyListeners) { try { listener(threadId); } catch { /* a listener never blocks a deletion */ } }
   // write-time: the thread's lines denied, its carries out and captures walked by the marker (revoke-commit.ts). One revoke per deletion
   // (DELETION-DRAIN-V2 2.5): a retry of the same deletion (the boot reconcile finishing a delete a crash cut after this transaction,
   // conversation-deletion.ts) found the revoke's own receipt above (revoke-commit.ts commitRevoke: the thread root's line row at FIRST_LSN
@@ -459,16 +459,25 @@ export function captureThreadDeletion(db: DatabaseSync, threadId: string) {
 /** SR07 H2: a chat deletion's place clean: the chat, its sources (and their message ids), the records their evidence names and what messages.db
  * derives from those (set-aside.ts withDerivedIn). */
 export function cleanThreadSetAside(db: DatabaseSync, threads: string | readonly string[]): void {
-  cleanSetAside(() => {
-    const keys = db.prepare("SELECT id AS k FROM memory_sources WHERE thread_id=? UNION SELECT message_id FROM memory_sources WHERE thread_id=? UNION SELECT e.record_id FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id WHERE s.thread_id=?");
-    return withDerivedIn(db, (typeof threads === "string" ? [threads] : threads).flatMap(threadId => [threadId, ...keys.all(threadId, threadId, threadId).map(row => row.k as string | null)]));
-  });
+  cleanSetAside(() => threadSetAsideKeys(db, typeof threads === "string" ? [threads] : threads));
+}
+function threadSetAsideKeys(db: DatabaseSync, threads: readonly string[]): string[] {
+  const keys = db.prepare("SELECT id AS k FROM memory_sources WHERE thread_id=? UNION SELECT message_id FROM memory_sources WHERE thread_id=? UNION SELECT e.record_id FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id WHERE s.thread_id=?");
+  return withDerivedIn(db, threads.flatMap(threadId => [threadId, ...keys.all(threadId, threadId, threadId).map(row => row.k as string | null)]));
+}
+/** Every read and write memory makes for this deletion, for a transaction the caller rolls back (store.ts assertCanDelete): it throws what the
+ * deletion itself would meet half way. The Set aside place is read for, never cleaned, and no listener is told. */
+export function rehearseDeletion(db: DatabaseSync, threadIds: readonly string[], botId?: string): void {
+  if (botId !== undefined) { botSetAsideKeys(db, botId, threadIds); captureBotDeletion(db, botId); }
+  for (const threadId of threadIds) captureThreadDeletion(db, threadId, true);
 }
 
 /** SR07 H2: a bot deletion's place clean, run by Store.deleteBot before its first durable write (the deletion record). Keys: the bot, its scopes,
  * the sources under them, the records in them or their evidence names and what derives from those, the bot's chats with the same keys as a chat deletion, and its lessons (set-aside.ts). */
 export function cleanBotSetAside(db: DatabaseSync, botId: string, threadIds: readonly string[]): void {
-  cleanSetAside(() => {
+  cleanSetAside(() => botSetAsideKeys(db, botId, threadIds));
+}
+function botSetAsideKeys(db: DatabaseSync, botId: string, threadIds: readonly string[]): string[] {
   const keys = (sql: string, ...args: string[]) => (db.prepare(sql).all(...args) as Array<{ k: string }>).map(row => row.k);
   const scopes = keys("SELECT id AS k FROM memory_scopes WHERE kind='bot' AND (owner_key=? OR substr(owner_key,1,?)=?)", botId, String(botId.length + 1), botId + "#");
   const list = JSON.stringify([...scopes]), chats = JSON.stringify([...threadIds]);
@@ -477,7 +486,6 @@ export function cleanBotSetAside(db: DatabaseSync, botId: string, threadIds: rea
   return withDerivedIn(db, [botId, ...scopes, ...threadIds,
     ...keys(`SELECT id AS k FROM memory_sources WHERE id IN (${sources}) UNION SELECT message_id FROM memory_sources WHERE id IN (${sources}) UNION SELECT record_id FROM memory_evidence WHERE source_id IN (${sources}) UNION SELECT id FROM memory_records WHERE scope_id IN (SELECT value FROM json_each(?1))`, list, chats),
     ...db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_lessons'").get() ? keys("SELECT id AS k FROM memory_lessons WHERE bot_id=?", botId) : []]);
-  });
 }
 
 /** Bot notebooks, including every composite partition, share deletion semantics. The commit writes one deny row per scope (every

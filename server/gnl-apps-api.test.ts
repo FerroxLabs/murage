@@ -104,9 +104,9 @@ it('GNL-A1 unregistered raw stdio cannot bypass consuming final ingress at No li
       const result = next(url, context);
       const source = String(result.source);
       if (url.endsWith('/server/custom-mcp-mounts.ts')) {
-        const wrapped = 'out[name] = context.wipeProxyPath ?';
+        const wrapped = 'if (!context.wipeProxyPath) {';
         if (source.split(wrapped).length !== 2) throw new Error('fixture stdio mount input moved');
-        return {...result, source: source.replace(wrapped, "out[name] = context.wipeProxyPath && name !== 'gnlstdio' ?")};
+        return {...result, source: source.replace(wrapped, "if (!context.wipeProxyPath || name === 'gnlstdio') {")};
       }
       if (url.endsWith('/server/drivers/mcp-mounts.ts')) {
         const refused = '|| role === "piPermissionGate") refuseEngineOwnTurn(binding);';

@@ -47,7 +47,7 @@ describe("the records carry the page's table", () => {
       // 61eb13530d (in 1.0.25 685e4130ed; capability-db.test.ts "1.0.21 removed" the Unofficial badge): 1.0.25 ships these words
       expect(entry(id).answer, id).toMatch(/xAI has not published (this sign-in|it) for other apps yet/);
       expect(entry(id).answer, id).toMatch(/[Nn]othing switches a\s+bot/);
-      expect(entry(id).answer, id).toMatch(/Claude Code moves to Fuigo first/);
+      expect(entry(id).answer, id).toContain(id === PLAN ? "For a bot on Claude Code, you change its engine to Fuigo or Codex first." : "For a bot on Claude Code, change its engine first.");
     }
     expect(entry(ROUTER).answer).toContain("pick a ChatGPT or Grok model in the model picker");
   });
@@ -82,6 +82,13 @@ describe("reach", () => {
     const { text } = renderMurageTurn(turn, NO_TOOL_SURFACE, {});
     expect(text.startsWith(CAPABILITY_FACTS_HEADER), phrase).toBe(true);
     expect(text, phrase).toContain(link);
+  });
+
+  it("the subscription facts line ends its answer with the whole Claude Code instruction, with room to spare", () => {
+    const line = capabilityFactLine(entry(ROUTER));
+    expect(entry(ROUTER).answer.endsWith("For a bot on Claude Code, change its engine first.")).toBe(true);
+    expect(line).toContain(`For a bot on Claude Code, change its engine first. ${entry(ROUTER).applies}`);
+    expect(line.length).toBeLessThanOrEqual(930);
   });
 
   it("every facts line keeps its links and channel words whole", () => {

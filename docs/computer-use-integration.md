@@ -176,8 +176,22 @@ Murage for Chrome extension uses Pause in its side panel. A disconnected
 owner browser shows its Connect or Authorize card on the first browser call.
 A failed built-in browser check offers the existing browser retry.
 
-The screen is reserved for steps outside the browser, such as a native app or
-file dialog. On Auto, Murage asks for consent before the first screen action
+The screen is the fallback. While the turn's browser works, browser windows are
+closed to the screen tools and hidden from their lists. They open for the rest
+of the turn when the turn has no working browser: none selected, not connected,
+waiting for Allow in Chrome, stopped, or a browser that broke down under a call:
+it did not start, lost its connection, never answered, or its tab or element is
+gone. That is a short list in `opensScreen`; every other answer of a browser tool
+keeps them closed, also one Murage does not know: the owner's own No, a card
+still waiting for them, a paused task, a site set to Never, a page they hold. At No limits browser
+windows are open. The owner's Stop of a chat's browser work closes them at every
+level, for the running turn and for routines and hand-offs from that chat, until
+the owner writes there again or presses Start again. Turning a browser off or on or
+changing its mode does not end it. A browser's file dialog counts as
+that browser. Murage's own window, a browser window that shows Murage's page and
+a window that cannot be identified stay closed at every level (`server/screen-bind.ts`, `screenVerdict`).
+Screen steps in a browser use the same consent and approvals as in any app.
+On Auto, Murage asks for consent before the first screen action
 when the bot needs that consent. The stored answer applies to later actions.
 
 ## Rollout order

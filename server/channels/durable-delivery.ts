@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { channelEnqueueRefusal } from "../remote-control.ts";
 import { channelReply } from "./reply-text.ts";
 import { buildSchema, id, type DeliveryMedia as Media, type DeliveryQuote as Quote, type State } from "./delivery-ledger-v1.ts";
-import { LEDGER_INVALID, LedgerStore, ledgerExists } from "./delivery-ledger-store.ts";
+import { LEDGER_INVALID, LedgerStore, ledgerExists, type WriteFile } from "./delivery-ledger-store.ts";
 
 export type DeliveryQuote = Quote;
 export type DeliveryMedia = Media;
@@ -27,7 +27,7 @@ export interface ChannelRuns {
 export interface DeliveryAttempt { deliveryId: string; purpose: "reply" | "notice"; attempt: number }
 interface Options {
   /** Adapter-owned creation boundary; applies equally to root and overflow pages. */
-  writeFile?: (file:string,data:string)=>void;
+  writeFile?: WriteFile;
   file: string; bindingKey: string; recipient: string; isCurrent: () => boolean;
   runs: ChannelRuns;
   send: (input: DeliveryAttempt & { recipient: string; text: string; signal: AbortSignal; reserved?: string[]; quote?: DeliveryQuote }) => Promise<{ recipient: string; messageId: string }>;

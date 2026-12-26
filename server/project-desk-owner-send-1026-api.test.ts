@@ -32,7 +32,7 @@ const groups = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.
 const botsFile = () => { const saved = JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")); return (Array.isArray(saved) ? saved : saved.bots) as any[]; };
 /** Every entry under a folder with its bytes, sorted. */
 const tree = (root: string): string[] => !existsSync(root) ? [] : readdirSync(root, { recursive: true, encoding: "utf8" })
-  .map(rel => lstatSync(join(root, rel)).isFile() ? `${rel} = ${readFileSync(join(root, rel), "utf8")}` : `${rel}/`).sort();
+  .map(rel => lstatSync(join(root, rel)).isFile() ? `${rel.replaceAll("\\", "/")} = ${readFileSync(join(root, rel), "utf8")}` : `${rel.replaceAll("\\", "/")}/`).sort();
 /** The 1.0.25 desk folder of a thread (workspace.ts taskWorkspacePath with legacyDesk). */
 const oldDesk = (botId: string, threadId: string) => join(fixture.info.dataDir, "workspaces", botId, "threads", threadId);
 const until = async (ok: () => Promise<boolean> | boolean) => { for (let i = 0; i < 300 && !(await ok()); i++) await new Promise(r => setTimeout(r, 100)); };

@@ -590,15 +590,25 @@ export function codexFluxProviderFor(decision: FluxMemoryDecision): string {
   return FLUX_CODEX_PROVIDER_BASE;
 }
 
-/** JSON for FUIGO_CONFIG: the global [models].extra_headers default, applied to every model. */
-export function fuigoConfigOverlay(headers: Record<string, string>, existing?: string): string {
-  let base: Record<string, unknown> = {};
+function readFuigoInlineOverlay(existing?: string): Record<string, unknown> {
   if (existing?.trim()) {
     try {
       const parsed = registerBusyloopPayloadSite("read", JSON.parse(existing)) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
     } catch { /* an unreadable inline overlay is replaced */ }
   }
+  return {};
+}
+
+export function fuigoHostTitleOverlay(existing?: string): string {
+  const base = readFuigoInlineOverlay(existing);
+  const session = base.session && typeof base.session === "object" && !Array.isArray(base.session) ? base.session : {};
+  return JSON.stringify({ ...base, session: { ...session, title_policy: "host" } });
+}
+
+/** JSON for FUIGO_CONFIG: the global [models].extra_headers default, applied to every model. */
+export function fuigoConfigOverlay(headers: Record<string, string>, existing?: string): string {
+  const base = readFuigoInlineOverlay(existing);
   const models = base.models && typeof base.models === "object" && !Array.isArray(base.models) ? base.models as Record<string, unknown> : {};
   const extra = models.extra_headers && typeof models.extra_headers === "object" && !Array.isArray(models.extra_headers) ? models.extra_headers as Record<string, unknown> : {};
   const kept = Object.fromEntries(Object.entries(extra).filter(([name]) => !name.toLowerCase().startsWith("x-flux-memory") && !isFluxUsageHeader(name)));

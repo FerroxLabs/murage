@@ -22,6 +22,7 @@ import { telegramHealthLabel } from "../../../lib/telegram-status";
 import { TelegramHowThisWorks } from "../../TelegramSettings";
 import { SlackHowThisWorks, slackHealth, slackHelp } from "../../SlackSettings";
 import { DiscordHowThisWorks, discordHealth, discordHelp } from "../../DiscordSettings";
+import "@/lib/settings-copy";
 import { WhatsAppHowThisWorks } from "../../WhatsAppSettings";
 import {
   BackupHeadlineHowThisWorks, RecoveryKeyHowThisWorks, RestoreHowThisWorks, ScheduleSetupHowThisWorks,

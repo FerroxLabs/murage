@@ -45,7 +45,7 @@ it.each(["team", "phone"])("H109 hides private model IDs on the %s surface", asy
   const { container, rerender } = mount(view(hidden));
   if (surface === "phone") act(() => container.querySelector<HTMLButtonElement>("[data-chat-header-more]")!.click());
   const label = () => container.querySelector(surface === "team"
-    ? "main section button span.block"
+    ? "main .lk-row-meta"
     : "[data-header-menu-item=model] [id]")?.textContent;
   expect(label()).toBe("Custom model");
   await act(async () => { await loadKnownModels(); });

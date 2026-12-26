@@ -206,6 +206,8 @@ for (const [width, height] of [[412, 915], [393, 852]] as const) {
         width: getComputedStyle(el).scrollbarWidth, webkit: getComputedStyle(el, "::-webkit-scrollbar").display })));
       expect(chips.length, "Today status chip rows").toBeGreaterThanOrEqual(1);
       for (const row of chips) expect(row.width === "none" || row.webkit === "none").toBe(true);
+      // the cards load right after the first paint since 1.0.27
+      await expect(page.locator("[data-today-view] ul.no-scrollbar-phone").first()).toBeVisible();
       const team = await page.evaluate(() => [...document.querySelectorAll("ul.no-scrollbar-phone")].map((el) => ({
         width: getComputedStyle(el).scrollbarWidth, webkit: getComputedStyle(el, "::-webkit-scrollbar").display })));
       expect(team.length, "Today status and team chip rows").toBeGreaterThanOrEqual(2);

@@ -85,7 +85,7 @@ import { customMountEntries } from "../custom-mcp-mounts.ts";
 import { engineClosedLine } from "./stop-copy.ts";
 import { createStopGate, GateStopped, type Classify, type GateEntry } from "./stop-gate.ts";
 import { providerCloseDeadlineMs, TurnTeardowns } from "./child-teardown.ts";
-import { EngineStderrCapture, acpStopReasonMessage, engineStderrRedacted } from "./acp/core.ts";
+import { EngineStderrCapture, acpEngineExitStderrText, acpEngineStderrCapture, acpStopReasonMessage, engineStderrRedacted } from "./acp/core.ts";
 import { ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, replyCarriesAskStopNote } from "./ask-stop.ts";
 import { ANTIGRAVITY_RELAY_ASK_MS, antigravityMountRecords, antigravityLauncherMasks, antigravityRelayAsk, antigravityWorkspaceHookFiles, awaitRelayHookLoaded, CLOUD_BROKER_DIR as DEFAULT_CLOUD_BROKER_DIR, launcherPlaceholder, openAntigravityRelay, type AntigravityRelay } from "./antigravity-relay.ts";
 /** Test-only: the folder a Cloud home's relay socket and log live in (default: the home's own broker folder). */
@@ -1056,7 +1056,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           cwd,
           env: turnEnv,
           stdio: ["pipe", "pipe", "pipe"],
-        }, engineJob({ noLimits: noLimits(), powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
+        }, engineJob({ noLimits: noLimits(), powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting }));
       } catch (error) {
         restoreMcp();
         pending.delete(threadId);
@@ -1334,12 +1334,13 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             settle(false, "exit_before_result", null, undefined, hostPowerMessage());
           } else if (!settled) {
             const last = stderr.lastWords();
-            const signinRefused = agyAuthFromStderr(last);
+            // Only decides, never shown: `last` quotes nothing of a capture cut at its cap.
+            const signinRefused = agyAuthFromStderr(acpEngineExitStderrText(acpEngineStderrCapture(stderr.text, stderr.truncated)));
             if (signinRefused) {
               markSigninRefused();
               settle(false, AGY_SIGNIN_STOP_REASON, null, keptUsage, { message: engineClosedLine(ENGINE, code, undefined, last), authRequired: true, providerError: { ...agySigninProviderError } });
             } else {
-            const closedLine = engineClosedLine(ENGINE, code, undefined, stderr.lastWords());
+            const closedLine = engineClosedLine(ENGINE, code, undefined, last);
             // the usage already reported rides every ending after the turn ran: a dispose, and a child that crashed on its own (ruling U)
             settle(false, "exit_before_result", null, keptUsage, closedLine, closedLine);
             }

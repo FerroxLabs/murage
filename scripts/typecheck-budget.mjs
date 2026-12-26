@@ -66,6 +66,11 @@ export function partitions(ts, config, count, base = root, partition = 'tests', 
   return groups;
 }
 
+export function assertChecked(name, expected, checked) {
+  const missing = [...expected].filter(file => !checked.has(file));
+  if (missing.length) throw new Error(`${name}: ${missing.length} files were not type-checked, first ${missing[0]}`);
+}
+
 export async function runProgram(name, { list = false, original = false, noEmit = false, roots: selectedRoots } = {}) {
   const entry = budgets.programs[name];
   if (!entry) throw new Error(`Unrecorded TypeScript program: ${name}`);
@@ -97,15 +102,21 @@ export async function runProgram(name, { list = false, original = false, noEmit 
   const files = new Set();
   let failed = false;
   try {
-    for (const [index, roots] of groups.entries()) {
+    // The first group of a dependencies partition is the entrypoint graph: one program,
+    // checked in parts. Every other group stays one compiler run.
+    const parts = covered && !list ? entry.entryParts ?? 1 : 1;
+    const runs = groups.flatMap((roots, index) => index === 0 && parts > 1 ? Array.from({ length: parts }, (_, part) => ({ roots, part })) : [{ roots }]);
+    for (const [index, { roots, part }] of runs.entries()) {
       const config = roots === null ? resolve(root, entry.config) : join(dir, `${index}.json`);
       if (roots) writeFileSync(config, JSON.stringify({
         extends: resolve(root, entry.config), files: roots, include: [], exclude: [],
         compilerOptions: { typeRoots, ...(noEmit || list ? { noEmit: true } : {}) },
       }));
       const start = Date.now();
-      const result = spawnSync(process.execPath, ['--import', import.meta.url, compiler, '-p', config,
-        '--pretty', 'false', ...(list ? ['--listFilesOnly'] : ['--extendedDiagnostics', ...(/-(?:build|emit)$/.test(name) ? ['--listFiles'] : [])]), ...(noEmit ? ['--noEmit'] : []), '--noCheck', String(Boolean(entry.noCheck))], {
+      const compile = part === undefined ? [compiler, '-p', config,
+        '--pretty', 'false', ...(list ? ['--listFilesOnly'] : ['--extendedDiagnostics', ...(/-(?:build|emit)$/.test(name) ? ['--listFiles'] : [])]), ...(noEmit ? ['--noEmit'] : []), '--noCheck', String(Boolean(entry.noCheck))]
+        : [join(root, 'scripts/typecheck-part.mjs'), compilerRequire.resolve('typescript'), config, root, String(part), String(parts)];
+      const result = spawnSync(process.execPath, ['--import', import.meta.url, ...compile], {
         cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 ** 2,
         env: { ...process.env, MURAGE_TSC_RESOURCE_WORKER: '1', NODE_OPTIONS: `--max-old-space-size=${capMiB}` },
       });
@@ -120,6 +131,7 @@ export async function runProgram(name, { list = false, original = false, noEmit 
       console.log('TYPECHECK_MEASUREMENT ' + JSON.stringify({ program: name, shard: index + 1, capMiB, ...measurement, wallSeconds: (Date.now() - start) / 1000, status: result.status, list }));
       checkPeak(measurement.peakMiB, capMiB);
       if (result.status !== 0 || result.error || result.signal) failed = true;
+      if (part === parts - 1 && !failed) assertChecked(name, covered, files);
     }
     if (failed) throw new Error(`${name}: TypeScript failed`);
     if (!list && /-(?:build|emit)$/.test(name)) {

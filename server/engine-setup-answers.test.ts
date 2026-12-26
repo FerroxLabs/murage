@@ -79,7 +79,7 @@ describe("engine setup questions in the owner's words", () => {
     expect(words(PLAN).limits).toContain("xAI has not published the Grok sign-in for other apps yet");
     expect(words(PLAN).engines).not.toContain("claude");
     expect(words(ROUTER).answer).toMatch(/^Which one do you pay for: ChatGPT, Grok or Claude\?/);
-    expect(words(PLAN).answer).toContain("your bots use the plan on Fuigo");
+    expect(words(PLAN).answer).toContain("your bots can use the plan on Fuigo with nothing to install, or on Codex if you have it installed.");
     expect(words(PLAN).answer).toContain("The Codex and Grok apps are separate.");
     expect(words(CLAUDE).answer).toContain("tell me what it shows");
     expect(words(PLAN).url).toContain("#use-a-plan-you-already-have");

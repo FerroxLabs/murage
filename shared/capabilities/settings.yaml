@@ -127,8 +127,8 @@ entries:
       - Use Murage from my phone
     answer: >
       Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on.
-      Scan the QR code with the phone app or the phone's camera, or type the six digit code, which works once and
-      expires after about two minutes. Tailscale is the recommended way for the phone to reach the computer.
+      Scan the QR code with the phone app or the phone's camera, or type the six digit code.
+      The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer.
     limits: >
       The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.
     settings_path: Settings → Phone and other devices

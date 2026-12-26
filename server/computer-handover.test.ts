@@ -30,7 +30,7 @@ describe("a blocked page in a mounted browser", () => {
   it.each([[false, "use Take control"], [true, "Pause in Murage for Chrome first"]] as const)("asks the owner to take over with the existing control (extension %s)", (extension, control) => {
     const text = computerHandoverMounted(extension);
     for (const word of ["tab_gone twice", "captcha", "bot check", "403", "stop and ask the owner to do that step in the browser", control]) expect(text).toContain(word);
-    expect(text).toContain("Never use computer tools for a web page.");
+    expect(text).toContain("For any other web step the browser tools cannot do, use the computer tools on the browser window when you have them.");
     expect(text).not.toContain("Switching to the computer:");
   });
 });

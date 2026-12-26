@@ -27,7 +27,7 @@ process.once("exit",code => console.error("FIXTURE_EXIT="+code));`;
     await unexpected.close();
   } catch (error) { failed = error as Error; }
   expect(failed?.message).toMatch(/exited before it was ready; see /);
-  const path = failed!.message.split("; see ")[1]!;
+  const path = failed!.message.split("; see ")[1]!.split("\n")[0]!; // the launcher adds the log's last lines after the path
   const log = readFileSync(path, "utf8");
   expect(log).toContain("FIXTURE_AUTH_CONSTRUCTOR_REACHED"); expect(log).toContain("FIXTURE_EXIT=1");
   expect(log).toContain(cloudHomeCopy.bootAuthFailed);

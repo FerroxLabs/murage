@@ -11,12 +11,12 @@ import { INBOX_DECISION_STATUSES, INBOX_RUN_ON_CARD_STATUSES, INBOX_TO_READ_STAT
 import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, senderWithheld, storedRowReadMetadata } from "./transcript-page.ts";
 import { redactOwnerHistory, redactSecretsInText } from "./redact.ts";
 import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
-import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns } from "./inbox-rollup.ts";
+import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns, routineConnectionEligible } from "./inbox-rollup.ts";
 import { bumpMessagesVersion, messagesVersion } from "./inbox-version.ts";
 import { routineNumberKey, type OrderedRoutineFact } from "./inbox-routine-aggregate.ts";
 import { rowToMessage } from "./transcript-seq.ts";
 import { DatabaseShutdownError, sealedForShutdown, trackFileWorker } from "./shutdown-seal.ts";
-import { InstallationSnapshotError } from "./installation-snapshot-error.ts";
+import { InstallationSnapshotError, sqliteName } from "./installation-snapshot-error.ts";
 
 /** The two status lists as SQL literals. Built from the shared constants so
  *  the query, the counts and the tabs cannot drift: a status added in one
@@ -918,7 +918,7 @@ export function discardInboxProjection(db: DatabaseSync): void {
   // view (PRAGMA table_list does both); a virtual table is a table row with no root page, whatever its stored text says. SQLite
   // matches names ignoring ASCII case, so the comparison does too.
   for (const row of db.prepare("SELECT type,name,rootpage FROM main.sqlite_schema WHERE type IN ('table','view')").all() as { type: string; name: string; rootpage: number }[]) {
-    const name = row.name.toLowerCase();
+    const name = sqliteName(row.name);
     if ((row.type !== "table" || !row.rootpage) && (PROJECTION_TABLES.includes(name) || RETIRED_TABLE.test(name))) {
       throw new InstallationSnapshotError("DATABASE_SCHEMA_UNSUPPORTED", { object: { type: row.type === "table" ? "virtual" : row.type, name: row.name } });
     }
@@ -1121,7 +1121,7 @@ function item(row: Row, access: InboxAccess): InboxItem {
 function mcpSignInRow(row: Row, message: { from?: { botId?: unknown }; mcpSignIn?: { botId?: unknown } }, source: InboxThread): Partial<InboxItem> {
   const botId = source.botId ?? (typeof message.mcpSignIn?.botId === "string" ? message.mcpSignIn.botId : typeof message.from?.botId === "string" ? message.from.botId : undefined);
   if (!botId) return {};
-  return { botId, ...(row.status === "pending" ? { dismissible: true as const, dismissVia: "mcp-sign-in" as const } : {}) };
+  return { botId, ...(source.botId ? {} : { inRoom: true as const }), ...(row.status === "pending" ? { dismissible: true as const, dismissVia: "mcp-sign-in" as const } : {}) };
 }
 function queryValues(query: InboxQuery) {
   const view = query.view ?? "decisions", page = query.page ?? 0, pageSize = query.pageSize ?? 25;
@@ -1411,11 +1411,10 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
   // and `connections`, and those counts label every tab. Reading it on three
   // views only made the same Inbox say "Needs you (1)" on Results and "(2)" on
   // Needs you. The rows themselves are still listed only where they belong.
-  // SU04: the row asks only for routines that still exist and are on, and not again after Got it until a newer
-  // failing run. The phone badge (the maintained aggregate) applies Got it; it still counts a switched-off or deleted routine (NEXT.md).
+  // SU04: the row and badge only count eligible routines and do not ask again until a newer failure after Got it.
   const restoreClearedAt = (db.prepare("SELECT cleared_at FROM inbox_item_state WHERE source_key=?").get(RESTORE_KEY) as { cleared_at: number | null } | undefined)?.cleared_at ?? 0;
   const restoreAsks = (rollup: RoutineRollup) => rollup.lastAt > restoreClearedAt
-    && (!access.routineLive || !rollup.routineKey.startsWith("routine:") || access.routineLive(rollup.routineKey.slice("routine:".length)));
+    && routineConnectionEligible(rollup.routineKey, access.routineLive);
   const badgeConnection = badge ? access.routineRollup?.needsConnection(now, restoreClearedAt) : undefined;
   const rollups = badgeConnection !== undefined ? [] : access.routineRollup?.read(now) ?? rollUpRoutineRuns(routineFacts(cache ? cachedRoutineRows(db, allowed, now) : routineRows(db, allowed, now), access.threads, now, access.routineRuns), now);
   const listsRestore = view === "routines" || view === "connections" || decisions;
