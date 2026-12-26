@@ -155,6 +155,8 @@ describe("1.0.3 data-folder names after memory-downgrade --to 10", () => {
     writeFileSync(join(DATA_DIR, "last-boot.json"), JSON.stringify({ v: 1, boot: "fixture-boot" }), { mode: 0o600 });
     // the automation ancestry ledger (1.0.21 automation-ancestry.ts, owner-only; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, "automation-ancestry.json"), JSON.stringify({ v: 1, threads: {}, requests: {} }), { mode: 0o600 });
+    // the hand-offs of a stopped turn still to be removed (1.0.27 delegations.ts; 1.0.2 never reads it)
+    writeFileSync(join(DATA_DIR, "handoff-removals.json"), "[]", { mode: 0o600 });
     // the S5 root record (1.0.18 data-roots.ts; 1.0.2 never reads it)
     writeFileSync(join(DATA_DIR, ".murage-root.json"), JSON.stringify({ schema: 1, root: DATA_DIR, previous: [] }), { mode: 0o600 });
     // the data-version marker (1.0.20 shared/data-version-marker.mjs: the newest Murage that wrote the folder; 1.0.2 never reads it)

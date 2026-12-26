@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: fix + witness = q1022-heldrest-opus; send fence = memory revoke fence (send-fence.ts); floor ladder = q1022-ctxrevoke-race;
 // rulings = MAIN (2026-11-25T15:47:42Z item 4).
-// 1.0.22 heldrest C, the direct twin of W-REVOKE-ROOM-MODE (Astra 4a2e066ed8 class): from the second message on, the send fence refuses
-// every memory-carrying prompt (the first dispatch, the rebuild and the last resort, which replays recent lines), so the turn reaches the
-// message-only floor. The stored memory mode then really changes (memory_meta, setMemoryMode) once, while the FLOOR is set up (right after
-// memory.assemble). The floor sends only the owner's message, so the mode change must not refuse it: the turn answers, with no card.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// 1.0.22 heldrest C, the direct twin of W-REVOKE-ROOM-MODE (Astra 4a2e066ed8 class): the stored memory mode really changes (memory_meta,
+// setMemoryMode) while each attempt of the owner's follow-up is set up, right after memory.assemble. The first dispatch, the rebuild and
+// the last resort are refused by the product's mode check (the send fence no longer refuses an owner's own direct turn, MAIN-RULING
+// 2026-11-27T02:36:43Z). The message-only floor meets the same change and sends only the owner's message, so the change must not refuse
+// it: the turn answers, with no card.
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { launchVerificationServer, runControlMurage } from "../scripts/control-murage.ts";
@@ -24,17 +25,11 @@ it("W-REVOKE-FLOOR-MODE: a memory mode change while the message-only floor is se
       registerHooks({load(url,context,next){
         const result=next(url,context);
         let source=String(result.source);
-        if(url.endsWith('/server/memory/send-fence.ts')){
-          const anchor='if (built.parts.length && built.parts.every(part => part.lineageOf.length > 0 && part.lineageOf.every(ref => ref.kind === "none"))) return;';
-          if(source.split(anchor).length!==2)throw new Error('send fence anchor missing');
-          source='import {existsSync as hroExists} from "node:fs";'+source.replace(anchor,anchor+'if(hroExists('+JSON.stringify(marker)+'))throw Object.assign(new Error("MEMORY_CONTEXT_REVOKED"),{fence:{state:"withheld",reason:"deny-line"}});');
-          return {...result,source};
-        }
         if(url.endsWith('/server/index.ts')){
           const anchor='const assembleStats = memoryDone&&trace.enabled ? memoryStatsSnapshot() : undefined;';
           if(source.split(anchor).length!==2)throw new Error('mode check anchor missing');
-          // one real mode change, landing while the floor (opts.memoryFloor) is set up; the marker keeps the mode it changed from
-          source='import {existsSync as cxrExists,writeFileSync as cxrWrite} from "node:fs";import {setMemoryMode as hroSetMode} from "./memory/repository.ts";'+source.replace(anchor,anchor+'if(opts?.memoryFloor&&cxrExists('+JSON.stringify(marker)+')&&!cxrExists('+JSON.stringify(modeMarker)+')){cxrWrite('+JSON.stringify(modeMarker)+',memoryState().mode);hroSetMode(memoryState().mode==="off"?"capture":"off");}');
+          // one real mode change, landing while an attempt (the floor too) is set up; the product's own check right below then refuses it
+          source='import {existsSync as cxrExists,appendFileSync as cxrAppend} from "node:fs";import {setMemoryMode as cxrSetMode} from "./memory/repository.ts";'+source.replace(anchor,anchor+'if(cxrExists('+JSON.stringify(marker)+')){cxrAppend('+JSON.stringify(modeMarker)+',opts?.memoryFloor?"floor ":memoryLastResort?"last-resort ":"with-memory ");cxrSetMode(memoryState().mode==="active"?"capture":"active");}');
           return {...result,source};
         }
         return result;
@@ -62,8 +57,8 @@ it("W-REVOKE-FLOOR-MODE: a memory mode change while the message-only floor is se
     console.log(`HRO-C FLOOR rows=${JSON.stringify(after.map(m => [m.role, m.kind, String(m.text ?? m.tool?.name ?? "").slice(0, 90)]))}\n`
       + log.split("\n").filter(l => /context revoked|re-prepar|ends with a card|without recalled memory/.test(l)).slice(0, 12).join("\n") + "\n");
     expect(at, JSON.stringify(messages.map(m => [m.role, m.kind, String(m.text ?? "").slice(0, 60)]))).toBeGreaterThanOrEqual(0);
-    // the mode change really landed on the floor (its marker is written only there), and the floor was the attempt that answered
-    expect(existsSync(join(session.info.dataDir, "cxr-mode")), "the floor met the mode change").toBe(true);
+    // the mode change really landed on the floor, after every attempt before it, and the floor was the attempt that answered
+    expect(readFileSync(join(session.info.dataDir, "cxr-mode"), "utf8").trim(), "the floor met the mode change").toBe("with-memory with-memory last-resort floor");
     // the behaviour: the owner's message is answered by the engine, with no card
     expect(after.filter(m => m.role === "bot" && m.kind === "text" && m.text === "Fixture follow-up reply."), "the follow-up is answered").toHaveLength(1);
     expect(JSON.stringify(after)).not.toMatch(/couldn't start this reply|no longer available|MEMORY_CONTEXT_REVOKED/);

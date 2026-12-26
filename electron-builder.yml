@@ -1,4 +1,4 @@
-forceCodeSigning: true
+forceCodeSigning: false
 appId: com.murage.app
 productName: Murage
 artifactName: Murage-${version}-${arch}.${ext}
@@ -65,6 +65,7 @@ files:
   - shared/rings-manifest.mjs
   - shared/kill-switch-ids.mjs
   - shared/backup-capture-failure.mjs
+  - shared/backup-skipped.mjs
   - shared/backup-progress.mjs
   - shared/backup-space.mjs
   - shared/backup-budget.mjs
@@ -227,6 +228,7 @@ extraResources:
     to: android-platform-tools
 
 mac:
+  identity: null
   # Two single-arch artifacts rather than one universal binary: the app is
   # ~177 MB per arch, and universal would make every user download both halves.
   # electron-updater picks by filename (arm64-marked files on Apple silicon,
@@ -474,11 +476,6 @@ win:
   # publisherName lives ONLY inside azureSignOptions — electron-builder 26
   # removed win.publisherName, and a stray one fails the whole config for
   # every platform, not just Windows.
-  azureSignOptions:
-    publisherName: Ferrox Labs, LLC
-    endpoint: https://eus.codesigning.azure.net
-    codeSigningAccountName: ferrox-labs-signing
-    certificateProfileName: ferroxlabs
 
 nsis:
   include: build/windows-sandbox-acl.nsh
