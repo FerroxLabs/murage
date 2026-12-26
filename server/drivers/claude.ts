@@ -6,7 +6,8 @@ import { claudeSessionFiles, isCustomAnthropicEndpoint, shrinkSessionImages } fr
 import { loadShrink } from "../image-thumbnail.ts";
 import { NotModelRequest } from "../../shared/engine-transport.ts";
 import { ENGINE_COMPACTED_RECOVERY, renderDriverReplay, textForNativeSession } from "../turn-context.ts";
-import { deliverWipeGuardTerminal, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
+import { armKeptWipeGuard, deliverWipeGuardTerminal, keepWipeGuard, wipeGuardTurnEnvironment } from './murage-exec-wipe.ts';
+import type { KeptGuard } from '../wipe-guard/guard-file.ts';
 import { wipeContextFor, wipeEnvironment } from '../wipe/context.ts';
 import { withHideInherit, stripNodeOptionsExceptHide } from "../../shared/win-hide-child-process.mjs";
 import { CLAUDE_NATIVE_SHELL_TOOLS } from './claude-tool-names.ts';
@@ -93,14 +94,14 @@ import { boundedEnvMs } from "./env-ms.ts";
 import { awaitRequiredMcp, isUnsupportedAnswer, mcpEngineConnectBoundMs, mcpFirstAnswerMs, mcpReconnectWaitMs, McpStatusSupport, mcpWaitChipTitle, parseMcpStatus, splitMcpServers, toolsMayBeLoadingNotice, toolsStillLoadingNotice, toolsUnavailableNotice, unavailableLabels, type McpReadiness, type McpStatusAnswer } from "./mcp-readiness.ts";
 import { applyProviderRoute, type ProviderTurnRoute } from "../provider-routing.ts";
 import { claudeTextOnlyTurn } from "./headless-text-only.ts";
-import { claudeBrowserMount } from "./claude-browser-mount.ts";
+import { claudeBrowserMount, claudeFluxMounts } from "./claude-browser-mount.ts";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { writeFileSync } from "../counted-fs.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from "node:fs";
 import { parseDocument as parseYamlDocument } from "yaml";
 import { createConnection as createNetConnection, createServer as createNetServer } from "node:net";
-import { CLAUDE_UPDATE_MESSAGE, claudeExecutableIdentity, claudeLaunchRefusal, claudeLaunchRefusalError, ClaudeUpdateRequired, ClaudeProbeMissing, claudeVersionVerdict, knownClaudeCliVersion, requireClaudeCliVersion, type ClaudeLaunchRefusal } from "./claude-guards.ts";
+import { CLAUDE_UPDATE_MESSAGE, claudeExecutableIdentity, claudeLaunchRefusal, claudeLaunchRefusalError, ClaudeUpdateRequired, ClaudeNoAnswer, ClaudeProbeMissing, claudeVersionVerdict, knownClaudeCliVersion, requireClaudeCliVersion, type ClaudeLaunchRefusal } from "./claude-guards.ts";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, dirname, win32 } from "node:path";
 import { backgroundCapNote, backgroundWaitCapMs, SubtaskTracker } from "../subtasks.ts";
@@ -799,7 +800,7 @@ export function claudeMountRecords(keys: readonly string[], connectorKey: string
  * the only own tools the turn pre-allows on `--allowedTools`. A whole server (`mcp__phone`) is never named
  * there: the CLI runs every tool of a listed server unasked, so phone taps, web_search, register_artifact and
  * dweb_opencode_run would never reach the muragebox broker or the stop line. A mount with no OWN_UNASKED row
- * (phone, browser, computer) gets none, and every one of its calls asks through the broker. */
+ * (phone, computer) gets none, and every one of its calls asks through the broker. */
 export function claudeOwnUnaskedTools(builtin: OwnBuiltin, emailMode?: string): string[] {
   const server = OWN_BUILTINS[builtin];
   // the email tools only on a turn whose email mount listed them (dark launch: with no mode the list is the build without email)
@@ -3626,6 +3627,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       systemPromptPath: string | null;
       /** the spawn contract — a different one means a fresh process */
       warm: WarmKey;
+      /** The guard this process's environment names: armed again for every turn it serves, dropped when it ends. null: that guard
+       * had already ended when the process started. */
+      wipeGuard?: KeptGuard | null;
       /** This process's own credential file (0600, own 0700 dir). Written at
        * each turn's start, emptied at its settle, unlinked on recycle/exit. */
       cred: TurnCredentialStore | null;
@@ -3870,6 +3874,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
     const isAgentTask = (taskType: unknown, subagentType: unknown) =>
       (typeof taskType === "string" && taskType.endsWith("_agent")) || typeof subagentType === "string";
 
+    /** A replaced engine and all it started are gone: true only on proof. One without a relay first gets the moment its closed stdin gives it. */
+    const engineGone = async (session: Session): Promise<boolean> => {
+      if (session.relay) return session.relay.finish(session.child);
+      await childExited(session.child, 5_000);
+      return awaitCliTreeStopped(session.child, undefined, CLI_CALLER_DEADLINE_MS);
+    };
     const stopSession = (session: Session) => {
       warmPool.release(session);
       session.relay?.retire();
@@ -4585,7 +4595,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // The Stop ended this setup before anything launched (no spawn made the entry live): the setup Stop's proof.
           if (!relaunch && !e.live && (error instanceof StoppedBeforeLaunch || error instanceof GateStopped)) setupEnds.get(turnId)?.end(true);
           const verdictKind = error instanceof StoppedBeforeLaunch || error instanceof GateStopped
-            || (!turn.prewarm && (error instanceof ClaudeProbeMissing || error instanceof ClaudeUpdateRequired || error instanceof ClaudeTurnRefused));
+            || (!turn.prewarm && (error instanceof ClaudeProbeMissing || error instanceof ClaudeNoAnswer || error instanceof ClaudeUpdateRequired || error instanceof ClaudeTurnRefused));
           if (verdictKind) {
             if (active.get(threadId)?.turnId === turnId) forgetActive(threadId);
             retryState.delete(threadId);
@@ -4615,6 +4625,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         // Cloud's final-boundary Flux refusal (assertFinalEngineEnv above) is customer copy: the first launch and the relaunch both end the turn once with it.
         if (error instanceof Error && error.message === cloudHomeCopy.signInEnginesNoFlux) return { ok: false, stopReason: "refused", error: { message: error.message } };
         if (error instanceof ClaudeProbeMissing) return { ok: false, stopReason: "spawn_error", error: error.message };
+        if (error instanceof ClaudeNoAnswer) return { ok: false, stopReason: "no_answer", error: error.message };
         // A Claude Code older than the qualified minimum: the same update offer a refused model gets.
         if (error instanceof ClaudeUpdateRequired) return { ok: false, stopReason: "update_required", error: { message: error.message, setup: true, claudeUpdate: true } };
         // A turn refused before launch (macOS or Linux with no bash or zsh for the wrapper, or a settings file whose "env" Murage
@@ -5265,7 +5276,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         throw new Error("an engine is already live on this thread");
       }
-      const spawnReason: string | null = !live
+      let spawnReason: string | null = !live
         ? "no-process"
         : mounted && !(s2Qualified && live.cliIdentity === cliIdentity && live.s2Eligible && live.stdinGate?.barrier === "open" && process.env.MURAGE_CLOUD_ROLE !== "home" && claudeMcpStatusSupport.get(cliIdentity) !== "unsupported") ? "mounted-single-use"
         : turn.sessionReset ? "sessionReset"
@@ -5278,6 +5289,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ?? (anyMountIncomplete(mountRefs) ? "connector-mount-incomplete" : null)
           // P-FENCE 2 (presence): an unclaimed prewarm whose CLI never confirmed its start may be hung; the send never waits on it
           ?? (!live.used && !live.startConfirmed ? "prewarm-start-unconfirmed" : null);
+      // A guard that cannot be put where the kept process looks: this turn starts its own process, as a first turn does.
+      if (live && live.wipeGuard !== undefined && spawnReason === null) {
+        try { armKeptWipeGuard(live.wipeGuard, threadId, turnId, handed.env.MURAGE_WIPE_GUARD); } catch { spawnReason = "guard-not-armed"; }
+      }
       if (spawnReason !== null && live) clearMountsIncomplete(mountRefs);
       const dispatchTrace = `claude dispatch thread=${threadId} process=${spawnReason === null ? "reused reason=unchanged" : `spawned reason=${spawnReason}`} ${shellDispatch}`;
       console.info(dispatchTrace);
@@ -5642,8 +5657,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       try {
         // q1024-steerquar: a held connector alone never refuses here (the session is already closed above). The relay stays in the
         // bot hold; the new relay only leaves out mounts whose held child is not gone. MAIN-RULING :30838: an unconfirmed kept ENGINE
-        // tree is refused after the bounded wait (admitAfterRetire), for every audience.
-        if (live?.relay && !(await live.relay.finish(live.child))) await admitAfterRetire(threadId, live, ctl);
+        // tree is refused after the bounded wait (admitAfterRetire), for every audience. An engine without a relay is waited for the same way.
+        if (live && !(await engineGone(live))) await admitAfterRetire(threadId, live, ctl);
         assertSoleDispatch();
         // Create the prompt file only for a new process. A compatible live
         // session has already consumed the same system prompt at launch.
@@ -5748,8 +5763,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               // V5 (b): on a marked lane turn (or one whose ask item never came) a dot path or a gate file is not taken.
               const laneMarked = ask.kind === "permission" && (itemUnseen || laneStateOf(threadId, eventTurnId) === "marked");
               // the asking turn's own posture (judgeAsk checked it is the live turn), not the one that started this retained process
-              const posture = sessions.get(threadId)?.turn ?? turn;
-              if (!posture.askEveryChange && !posture.projectFolderGrant && (turn.permissionNow?.() ?? turn).noLimits !== true && ask.kind === "permission" && claudeInProjectAllow(ask.tool, ask.input, cwd) && !(laneMarked && claudeLaneShortcutSkip(ask.tool, ask.input, cwd))) {
+              const posture: Pick<SendTurnInput, "askEveryChange" | "projectFolderGrant" | "permissionNow" | "noLimits"> = sessions.get(threadId)?.turn ?? turn;
+              if (!posture.askEveryChange && !posture.projectFolderGrant && (posture.permissionNow?.() ?? posture).noLimits !== true && ask.kind === "permission" && claudeInProjectAllow(ask.tool, ask.input, cwd) && !(laneMarked && claudeLaneShortcutSkip(ask.tool, ask.input, cwd))) {
                 appendDecision(DATA_DIR, { threadId, requestId: ask.id, tool: ask.tool, summary: askSummary(ask), decision: "auto-approved", source: "own-workspace" });
                 if (broker?.settle(ask.id, "allow", undefined, "auto", ask.input)) return;
               }
@@ -5865,7 +5880,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           // Claude starts each stdio server through the shell prefix (murage-exec), whose `env -i` keeps only the names
           // MURAGE_EXEC_KEEP lists: without it ELECTRON_RUN_AS_NODE and the credential-file names are lost (1.0.3).
           const bound = relay?.servers ?? (cred ? bindCredentialPath(stableServers, cred.path) : stableServers);
-          const mcpJson = JSON.stringify({ mcpServers: claudeShellServers(shellMode, await meterProxyServers(bound), process.platform, handed.env, execNonce) });
+          const written = claudeShellServers(shellMode, await meterProxyServers(bound), process.platform, handed.env, execNonce);
+          // the route is in the warm key (baseUrl), so a process never keeps the other route's config
+          const mcpJson = JSON.stringify({ mcpServers: budgetRoute ? claudeFluxMounts(written) : written });
           if (process.env.MURAGE_CLOUD_ROLE === "home") cloudTurnRender(env, "mcp", cloudRenderMcp(bound, () => false, mounted));
           else writeFileSync(mcpConfigPath, mcpJson, { mode: 0o600 });
         }
@@ -5936,7 +5953,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           stdio: ["pipe", "pipe", "pipe"],
           // S4 power (design section 2): the Windows job and the privilege removal; no hostPower on Mac or Linux, where the
           // block does not nest with the CLI's own command sandbox.
-        }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));
+        }, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting }));
       } catch (error) {
         // no child exists: the gate read the entry live at the call, a failed or refused launch gives that back
         e.live = false;
@@ -5978,6 +5995,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         mcpConfigPath,
         systemPromptPath,
         warm,
+        wipeGuard: handed.env.MURAGE_WIPE_GUARD ? keepWipeGuard(threadId, turnId) ?? null : undefined,
         cred,
         sessionId: sessionId ?? newSessionId,
         turn: launchTurn,
@@ -6927,6 +6945,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const heldBgUsage = () => (session.turn?.bg?.waiting ? { ...session.turn.bg.usage } : undefined);
       const onChildClose = (code: number | null) => {
         warmPool.release(session);
+        // First, for every way out of here: the process is gone, whether its turn ends, is tried again or never began.
+        session.wipeGuard?.drop();
         prewarmTurns.delete(turnId);
         if (sessions.get(threadId) === session) heldStarted.delete(threadId);
         if (sessionId && code !== 0 && !session.initHandled && session.turn && !session.turn.settled && !session.turn.stopRequested) {

@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { SlackService } from "./service.ts";
 import type { SlackTransport } from "./transport.ts";
 import { ChannelSendError } from "../durable-delivery.ts";
+import { committedLedgerRecords } from "../delivery-ledger-store.ts";
 import { ledgerFilesIn, rawText } from "../delivery-ledger-test-support.ts";
 import { removeTempDirSync } from "../../testing/cleanup.ts";
 const roots: string[] = [], services: SlackService[] = [];
@@ -16,7 +17,7 @@ function fixture() {
   let chief = true, id = 0;
   const retained = new Map<string, { id: string }>();
   const enqueue = vi.fn(({ deliveryId }: { deliveryId: string; prompt: string }) => { const r = retained.get(deliveryId) ?? { id: "run-" + deliveryId }; retained.set(deliveryId, r); return r; });
-  const result = vi.fn(() => ({ status: "completed", output: "answer" }));
+  const result = vi.fn((_id: string) => ({ status: "completed", output: "answer" }));
   const sendText = vi.fn(async ({ dmId }: { dmId: string; text: string; signal: AbortSignal }) => ({ channel: dmId, ts: "1.2" }));
   const verifyBot = vi.fn(async () => ({ teamId: "TEAM", userId: "UBOT", botId: "BOT" }));
   const stop = vi.fn(async () => {});
@@ -31,7 +32,7 @@ function fixture() {
     event: { type: "message", channel_type: "im", channel: "DOWNER", user: "UOWNER", text } } });
   const emit = async (event: unknown, ack = vi.fn(async () => {})) => { callbacks.at(-1)!(event, ack); await flush(); return ack; };
   const pair = async () => { const p = await service.pair(); await emit(raw("/pair " + p.code)); sendText.mockClear(); return p; };
-  return { dir, options, service, pair, raw, emit, callbacks, health, enqueue, sendText, verifyBot, stop, revokeRuns, retained,
+  return { dir, options, service, pair, raw, emit, callbacks, health, enqueue, result, sendText, verifyBot, stop, revokeRuns, retained,
     invalidate: () => { chief = false; } };
 }
 it.each(["pair ", "/pair ", " /pair "])("accepts Slack composer pairing form %s only for the exact owner and challenge", async prefix => {
@@ -129,4 +130,27 @@ it("Cloud refuses raw sign-in codes before Slack persistence or enqueue", async 
     for (const file of readdirSync(join(f.dir, "channels/slack"))) expect(readFileSync(join(f.dir, "channels/slack", file), "utf8")).not.toContain(code);
     expect(f.sendText).toHaveBeenCalledWith(expect.objectContaining({ text: "That looks like a sign-in code. Paste it in the sign-in dialog, not here." }));
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("a reconnect while a reply waits for its receipt sends the next reply once and keeps newer messages", async () => {
+  const f = fixture(); await f.pair();
+  f.result.mockReturnValue({ status: "running", output: "" });
+  await f.emit(f.raw("first", "EvONE")); await f.emit(f.raw("second", "EvTWO"));
+  f.result.mockImplementation((id: string) => ({ status: "completed", output: "answer " + id.split(":").at(-1) }));
+  let receipt!: (sent: { channel: string; ts: string }) => void;
+  f.sendText.mockImplementationOnce(() => new Promise(resolve => { receipt = resolve; }));
+  vi.useFakeTimers();
+  void f.service.tick(); await flush();
+  const texts = () => f.sendText.mock.calls.map(call => call[0].text);
+  expect(texts()).toEqual(["answer EvONE"]);
+  f.health.at(-1)!("disconnected");
+  await vi.advanceTimersByTimeAsync(2000); expect(f.service.status()).toMatchObject({ state: "connected", enabled: true });
+  await f.service.tick(); await f.emit(f.raw("third", "EvTHREE"));
+  expect(texts()).toEqual(["answer EvONE", "answer EvTWO", "answer EvTHREE"]);
+  // The first reply's receipt arrives only now, on the connection that was replaced.
+  receipt({ channel: "DOWNER", ts: "1.3" }); await flush();
+  expect(texts()).toEqual(["answer EvONE", "answer EvTWO", "answer EvTHREE"]);
+  // The settled second reply left the records when the third message came in.
+  const records = committedLedgerRecords(ledgerFilesIn(join(f.dir, "channels/slack"))[0]!) as Array<{ deliveryId: string; state: string }>;
+  expect(records.map(r => [r.deliveryId.split(":").at(-1), r.state])).toEqual([["EvONE", "uncertain"], ["EvTHREE", "sent"]]);
 });
