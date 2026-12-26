@@ -292,6 +292,24 @@ describe.skipIf(process.platform === "win32")("Linux CUA opt-in and lifecycle", 
     expect(fs.existsSync(path.join(live, "driver.pid"))).toBe(true);
   });
 
+  // GitHub #50: a leftover whose pid another program took over keeps its own folder, and holds up nothing.
+  it.each([true, false])("files a killed app left are no driver of this run (local control %s): the stop before a backup ends", async (preferenceEnabled) => {
+    const context = harness({ preferenceEnabled });
+    const stale = path.join(context.userData, "session", "murage-cua", `${process.pid}-01234567-89a`);
+    fs.mkdirSync(stale, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(stale, "driver.pid"), `${process.pid}\n`, { mode: 0o600 });
+    const descriptor = path.join(context.userData, "cua-connection.json");
+    fs.writeFileSync(descriptor, JSON.stringify({ mode: "linux-supervised", status: "ready", generation: "00000000000f" }));
+    const signals = vi.spyOn(process, "kill");
+    try {
+      await context.runtime.initialize();
+      expect(JSON.parse(fs.readFileSync(descriptor, "utf8")).generation).not.toBe("00000000000f");
+      expect(context.spawnProcess).toHaveBeenCalledTimes(preferenceEnabled ? 1 : 0);
+      await expect(context.runtime.shutdown()).resolves.toMatchObject({ status: "stopped" });
+      expect(signals.mock.calls.filter(([, signal]) => signal !== 0)).toEqual([]);
+    } finally { signals.mockRestore(); }
+  });
+
   it("does not inspect or execute a driver before explicit opt-in", async () => {
     const context = harness();
     await context.runtime.initialize();

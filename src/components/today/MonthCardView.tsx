@@ -7,8 +7,11 @@
 // as of Flux's time, for Flux's month. Not reported yet reads "Spending will
 // show here once Flux reports it", never $0. The heads-up at 80% and at the
 // limit is a notice only: nothing here holds or refuses work.
+import { ChevronRight, Wallet } from "lucide-react";
+import { Lead } from "@/components/ui/Row";
 import { SpendPauseCard } from "../SpendPauseCard";
 import { api } from "@/state/store";
+import { formatClock } from "@/lib/clock-format";
 import { t } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { useAction } from "@/lib/use-action";
@@ -16,8 +19,10 @@ import { ActionButton } from "@/components/ActionButton";
 import { formatDollars, SUGGESTED_MONTHLY_LIMIT_USD, type SpendState } from "@/lib/spend-meter";
 import type { MonthCardProps } from "@/components/shell/shell-contract";
 import { headsUpLine, monthLine, useMonthReading } from "./MonthCard";
+import "./today-cards.css";
 
-const smallButton = "min-h-11 shrink-0 rounded-lg border border-hairline/50 px-3 text-[13px] font-medium text-ink hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:opacity-50";
+/** The kit's button (ui/Button.tsx) on the shared ActionButton, whose state machine these keep. */
+const smallButton = "lk-btn";
 
 function useLeave(state: SpendState) {
   return useAction(
@@ -32,7 +37,7 @@ function useLeave(state: SpendState) {
 /** "As of 14:05, resets 1 Dec", from Flux's own fields. */
 export function asOfLine(reading: { asOf: string; resetsAt: string }): string {
   return t("ux.l2c.month.asOf", {
-    time: new Date(reading.asOf).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    time: formatClock(new Date(reading.asOf)),
     date: new Date(reading.resetsAt).toLocaleDateString([], { day: "numeric", month: "short" }),
   });
 }
@@ -48,10 +53,10 @@ export function MonthNeedsRow({ onOpenUsage }: MonthCardProps) {
 
 function HeadsUp({ state, limit, leave, onOpenUsage }: { state: SpendState; limit: number; leave: ReturnType<typeof useLeave>; onOpenUsage: () => void }) {
   return (
-    <div role="status" data-testid="month-heads-up" className="rounded-lg border border-hairline/50 bg-raised p-3">
-      <p className="text-[14px] font-medium text-ink">{headsUpLine(state, limit)}</p>
-      <p className="mt-0.5 text-[13px] text-ink-secondary">{t("ux.l2c.headsUp.sub")}</p>
-      <div className="mt-2 flex flex-wrap gap-2">
+    <div role="status" data-testid="month-heads-up" className="lk-notice t-headsup">
+      <p className="lk-notice-title">{headsUpLine(state, limit)}</p>
+      <p className="lk-meta">{t("ux.l2c.headsUp.sub")}</p>
+      <div className="flex flex-wrap gap-2">
         <button type="button" className={smallButton} onClick={onOpenUsage}>{t("ux.l2c.headsUp.raise")}</button>
         <ActionButton action={leave} className={smallButton}>{t("ux.l2c.headsUp.leave")}</ActionButton>
       </div>
@@ -72,14 +77,18 @@ export function MonthCardView({ onOpenUsage }: MonthCardProps) {
   const bar = limit !== null && state.percent !== null;
   const fill = bar ? Math.min(100, state.percent ?? 0) : 0;
   return (
-    <div data-testid="month-card" className="mb-2 flex flex-col gap-2 px-2 py-2">
+    <div data-testid="month-card" className="t-month">
       <SpendPauseCard status={pause} onOpenUsage={onOpenUsage} onRefresh={refresh} />
-      <button type="button" onClick={onOpenUsage} className="flex min-h-11 flex-col items-start rounded-lg text-left hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus" aria-label={`${line}. ${t("ux.l2c.month.open")}`}>
-        <span data-testid="month-line" className={cn("text-[14px] tabular-nums", state.level === "limit" ? "text-danger" : state.level === "warn" ? "text-warning" : "text-ink")}>{line}</span>
-        {meta && <span className="text-[13px] text-ink-secondary">{meta}</span>}
+      <button type="button" onClick={onOpenUsage} className="lk-row t-spend" data-press="" aria-label={`${line}. ${t("ux.l2c.month.open")}`}>
+        <Lead icon={Wallet} tone={state.level === "limit" ? "bad" : state.level === "warn" ? "warn" : undefined} />
+        <span className="lk-row-main">
+          <span data-testid="month-line" className="block">{line}</span>
+          {meta && <span className="lk-meta block">{meta}</span>}
+        </span>
+        <ChevronRight aria-hidden="true" className="lk-ico lk-row-arrow lk-flip" />
       </button>
       {bar && (
-        <div role="progressbar" aria-label={line} aria-valuemin={0} aria-valuemax={100} aria-valuenow={fill} className="h-2 overflow-hidden rounded bg-control">
+        <div role="progressbar" aria-label={line} aria-valuemin={0} aria-valuemax={100} aria-valuenow={fill} className="mx-2 h-2 overflow-hidden rounded bg-control">
           <div className={cn("h-full", state.level === "limit" ? "bg-danger" : state.level === "warn" ? "bg-warning" : "bg-accent")} style={{ width: `${fill}%` }} />
         </div>
       )}
