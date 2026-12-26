@@ -1,6 +1,7 @@
 // Preparation tests owner: win-sac-sign; Windows compiler/acquisition witness owner: MAIN.
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { buildProducerFixture } from "./fixtures/windows-build-producer.mjs";
@@ -32,8 +33,10 @@ it("executes the authenticated recipe with a real credential-free child process"
   const output = { ...f.output, tools: [{ component: "node", sha256: toolSha256 }] };
   const planFile = path.join(f.root, "plan.json"), recipeFile = path.join(f.root, "preparation.json");
   fs.writeFileSync(planFile, JSON.stringify({ ...f.plan, outputs: [output] }));
+  // The suite's own launcher (shared/win-hide-child-process.cjs) gives every Windows child this one preload; anything else in NODE_OPTIONS is refused.
+  const hidePreload = process.platform === "win32" ? `--require=${JSON.stringify(fileURLToPath(new URL("../shared/win-hide-child-process.cjs", import.meta.url)))}`.toLowerCase() : "none";
   const invocation = { ...f.invocation, command: process.execPath, tools: [{ component: "node", file: process.execPath }],
-    args: ["-e", "if(Object.keys(process.env).some(k=>/AZURE_|NODE_OPTIONS|GITHUB_/i.test(k)))process.exit(9);require('node:fs').writeFileSync(process.argv[1],Buffer.from(process.argv[2],'base64'));", f.destination, unsignedPeFixture().toString("base64")] };
+    args: ["-e", "if(Object.keys(process.env).some(k=>/AZURE_|NODE_OPTIONS|GITHUB_/i.test(k)&&!(k==='NODE_OPTIONS'&&process.env[k].toLowerCase()===process.argv[3])))process.exit(9);require('node:fs').writeFileSync(process.argv[1],Buffer.from(process.argv[2],'base64'));", f.destination, unsignedPeFixture().toString("base64"), hidePreload] };
   const recipe = { schema: 1, ...f.options, identity: f.plan, toolFiles: [{ path: process.execPath, sha256: toolSha256 }],
     plan: { file: planFile, sha256: peSha256(fs.readFileSync(planFile)) }, invocations: [{ path: output.path, invocation }] };
   fs.writeFileSync(recipeFile, JSON.stringify(recipe));

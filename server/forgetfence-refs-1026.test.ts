@@ -82,6 +82,16 @@ it("FENCE-ROWS a word Forget leaves the owner's line, the action-check reply, th
   expect([ids.line, ids.reply, ids.card, ids.asked, ids.clean].map(id => [id, refs.message(id)])).toEqual([[ids.line, true], [ids.reply, true], [ids.card, true], [ids.asked, true], [ids.clean, false]]);
 });
 
+it("FENCE-TOOL-FILE a step not carried out whose file name alone holds the word is recorded by id, its row unchanged; another file's row is not", () => {
+  const step = (id: string, at: number, notRunFile: string) => appendMessage(THREAD, { id, at, role: "bot", kind: "activity", turnId: `t-${id}`,
+    tool: { name: "Write", ok: false, notRun: true, notRunFile } } as unknown as Message);
+  step("m-step-word", 1, `${WORD}.md`); step("m-step-clean", 2, "report.md");
+  const before = ownerRows();
+  forgetWordsInMessages([WORD], [THREAD], []);
+  expect(ownerRows()).toEqual(before);
+  const refs = forgottenForEngine(database(), THREAD);
+  expect([refs.message("m-step-word"), refs.message("m-step-clean")]).toEqual([true, false]);
+});
 it("FENCE-READERS after the Forget and a full close and reopen, every bot reader leaves the recorded rows out whole and still reads the clean line", async () => {
   seed();
   forgetWordsInMessages([WORD], [THREAD], []);
