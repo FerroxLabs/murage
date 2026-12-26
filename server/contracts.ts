@@ -12,6 +12,7 @@ import type { EngineKind } from "../shared/app-action-grant.ts";
 import type { LocalSetupFailure, ProviderErrorInfo } from "../shared/provider-error.ts";
 import type { RuntimeErrorDiagnostic } from "../shared/error-diagnostic.ts";
 import type { MemoryBundle } from "../shared/memory.ts";
+import type { NotRunStep } from "../shared/message-visibility.ts";
 import type { QuestionAnswer, QuestionSpec } from "../shared/questions.ts";
 import type { AgentPlanEntry } from "../shared/agent-plan.ts";
 import type { EngineCommand } from "../shared/engine-commands.ts";
@@ -196,7 +197,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
     /** `detail` is why the tool failed, as the engine reported it. It reaches
      * the person, not only the model's context. */
-    | { type: "item.completed"; itemType: "tool"; ok: boolean; result?: unknown; detail?: string }
+    | ({ type: "item.completed"; itemType: "tool"; ok: boolean; result?: unknown; detail?: string } & NotRunStep)
     /** `beforeItemId` names a tool item already shown that this text came
      * before (Fuigo hosted tools): the text is saved ahead of that row. */
     | { type: "item.completed"; itemType: "assistant_text"; origin: ItemOrigin; text: string; beforeItemId?: string }
@@ -390,7 +391,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "turn.served-model"; routed: string; requested: string }
     // `setup: true` marks a failure the user fixes by installing or
     // configuring something, not by retrying — the UI offers setup instead.
-    | { type: "runtime.error"; message: string; details?: string; setup?: boolean; authRequired?: boolean; /** the installed Claude Code is too old for the model */ claudeUpdate?: boolean; errorKind?: string; /** the engine's own upper-case error code (OpenCode's QUOTA_EXCEEDED), read from the RPC error, never from text */ engineCode?: string; /** Flux's refusal code (server/flux-refusal.ts), read from the raw error before its text is sanitised */ gatewayCode?: string; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; /** HTTP status retained before ACP display sanitisation. */ httpStatus?: number; /** FLUX-BURN-COPY-1018: when Flux's hourly spend gate lifts (epoch ms), only from the retry_after its body carried */ gatewayResetsAt?: number; /** a reset time the engine reported as data (epoch ms), for limit detection */ limitResetsAt?: number; /** Flux's own wait in seconds as its wire stated it (flux-busyloop-readers.ts explicitFluxWait) */ fluxWaitSeconds?: number; /** A device-side setup failure the chat words from its code (a bot's engine folder); localFailureEngine names the engine. */ localFailure?: LocalSetupFailure; localFailureEngine?: string; providerError?: ProviderErrorInfo; diagnostic?: RuntimeErrorDiagnostic }
+    | { type: "runtime.error"; message: string; details?: string; /** a tool of the turn may have run although none was reported as started */ stepsMayHaveRun?: true; setup?: boolean; authRequired?: boolean; /** the driver saw work of this turn that no event of it shows (a buffered or dropped frame) */ workSeen?: true; /** the driver wrote no prompt of this turn */ nothingSent?: true; /** the installed Claude Code is too old for the model */ claudeUpdate?: boolean; errorKind?: string; /** the engine's own upper-case error code (OpenCode's QUOTA_EXCEEDED), read from the RPC error, never from text */ engineCode?: string; /** Flux's refusal code (server/flux-refusal.ts), read from the raw error before its text is sanitised */ gatewayCode?: string; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; /** HTTP status retained before ACP display sanitisation. */ httpStatus?: number; /** FLUX-BURN-COPY-1018: when Flux's hourly spend gate lifts (epoch ms), only from the retry_after its body carried */ gatewayResetsAt?: number; /** a reset time the engine reported as data (epoch ms), for limit detection */ limitResetsAt?: number; /** Flux's own wait in seconds as its wire stated it (flux-busyloop-readers.ts explicitFluxWait) */ fluxWaitSeconds?: number; /** A device-side setup failure the chat words from its code (a bot's engine folder); localFailureEngine names the engine. */ localFailure?: LocalSetupFailure; localFailureEngine?: string; providerError?: ProviderErrorInfo; diagnostic?: RuntimeErrorDiagnostic }
   );
 
 export type RuntimeEventListener = (event: RuntimeEvent, source?: SourceContext) => void;
@@ -473,6 +474,10 @@ export interface SendTurnInput {
   /** Validate setup before spawning a process that must await readiness before its prompt write.
    * Releases no prompt and authorizes no later write: beforeSubmit still runs at that write. */
   beforePrepare?: () => void;
+  /** Server-only: told by the shared launcher (procs.ts spawnCli) right before an engine process of this turn can run. It books, durably, that
+   * this process must close before the chat goes on; when it throws, nothing is started. The launcher calls the answer when the start itself threw,
+   * so no process exists. A driver only hands it over with the spawn. */
+  processStarting?: () => () => void;
   /** Server-only synchronous submission fence, the one validation contract
    * every adapter honours: called immediately before EVERY engine prompt
    * write of this turn (a relaunch's write too), with no await between the
@@ -1106,6 +1111,8 @@ export interface ModelVariantOption { id: string; label: string }
 
 export interface ModelCatalog {
   default: string;
+  /** Set only when a No limits chat cannot run `default`: its engine starts in a private home without the owner's plan sign-ins. */
+  noLimitsDefault?: string;
   /** "live" only when this catalog came from a successful list by the engine's
    * own CLI in this process; a fallback or built-in list is "static" (or absent).
    * Nothing may rewrite a saved model off a catalog that is not "live". */

@@ -1,7 +1,7 @@
 // Synthetic staging and actual production boot wiring; no live Signal account.
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { cpSync, readFileSync, readdirSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, test, vi } from 'vitest';
 import * as crypto from 'node:crypto';
@@ -34,7 +34,8 @@ test.each(['packaged', 'bundled', 'native'])('T-PATH-CONTRACT: staged evidence a
  expect(bootSignalRuntime(selected).adapters.verified).toBe(false);
 });
 test('T-PATH-CONTRACT: packager and bundled mode use the shared resource', () => {
- expect(signalRuntimeDir({ moduleUrl: 'file:///X/server/index.js' })).toBe('/X/signal-runtime');
+ const app = resolve('/X'); // a drive folder on Windows, /X elsewhere
+ expect(signalRuntimeDir({ moduleUrl: pathToFileURL(join(app, 'server/index.js')).href })).toBe(join(app, 'signal-runtime'));
  const config = parse(readFileSync('electron-builder.yml', 'utf8'));
  const found = [];
  const walk = value => { if (!value || typeof value !== 'object') return;

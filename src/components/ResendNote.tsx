@@ -3,7 +3,9 @@
 import { useState } from "react";
 import { RotateCcw } from "lucide-react";
 import { t } from "@/lib/i18n";
+import { plainError } from "@/lib/plain-error";
 import { resendNoteLabel } from "@/lib/tool-budget-copy";
+import { FUIGO_SIGN_IN_SENTENCES } from "../../shared/fuigo-sign-in";
 import type { Action, Message } from "@/state/store";
 
 /** D7: the server\x27s one line under a blocked rebuild (memory/dispatch.ts RESEND_OFFER_LINE): the message may already have started, so Murage
@@ -41,13 +43,20 @@ export function resendAction(messages: readonly Pick<Message, "id" | "role" | "t
  * server once more and the server claims a row at most once (SU12). */
 export type ResendClaim = () => Promise<boolean>;
 
+/** The server refused before it claimed the row, because the picked model needs a sign-in Fuigo cannot use yet: the row's own words for it.
+ * Known by the answer's body: the error's message is already in the app's language (state/store.tsx apiCore). */
+const signInSentence = (error: unknown): string | undefined => {
+  const sentence = (error as { body?: { error?: unknown } } | null)?.body?.error;
+  return Object.values(FUIGO_SIGN_IN_SENTENCES).some((known) => known === sentence) ? plainError(sentence as string).line : undefined;
+};
+
 export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string; onSendAgain?: () => void; claim?: ResendClaim; used?: boolean }) {
-  const [sent, setSent] = useState(false), [failed, setFailed] = useState(false), [refused, setRefused] = useState(false);
+  const [sent, setSent] = useState(false), [failed, setFailed] = useState<string>(), [refused, setRefused] = useState(false);
   const press = () => {
-    setSent(true); setFailed(false); setRefused(false);
+    setSent(true); setFailed(undefined); setRefused(false);
     if (!claim) { onSendAgain?.(); return; }
     // A refusal can follow this row's own lost answer (the server claimed it, the answer never came): nothing was sent, so say so.
-    void claim().then((claimed) => { if (claimed) onSendAgain?.(); else setRefused(true); }, () => { setSent(false); setFailed(true); });
+    void claim().then((claimed) => { if (claimed) onSendAgain?.(); else setRefused(true); }, (error: unknown) => { setSent(false); setFailed(signInSentence(error) ?? t("sendNotice.sendAgainFailed")); });
   };
   return (
     <div className="flex justify-start">
@@ -61,8 +70,8 @@ export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string
           </button>
         )}
         {/* A lost answer then the row's live update saying it was used: the server won the claim this press never heard, so nothing was sent. */}
-        {(refused || (failed && Boolean(used))) && <span role="status" data-testid="resend-note-used" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainUsed")}</span>}
-        {failed && !used && <span role="alert" data-testid="resend-note-failed" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainFailed")}</span>}
+        {(refused || (Boolean(failed) && Boolean(used))) && <span role="status" data-testid="resend-note-used" className="basis-full text-[12px] text-ink-secondary">{t("sendNotice.sendAgainUsed")}</span>}
+        {failed && !used && <span role="alert" data-testid="resend-note-failed" className="basis-full text-[12px] text-ink-secondary">{failed}</span>}
       </div>
     </div>
   );
@@ -70,13 +79,13 @@ export function ResendNoteRow({ text, onSendAgain, claim, used }: { text: string
 
 /** The chat's Send again, as the chat draws it: the row, and on a click ONE reference-only send (resendAction). The press is the claim: its
  * receipt spends the row, a refusal (409: used elsewhere, or a Forget recorded the line) says nothing was sent, and any other failure gives the
- * button back. A lost answer is the outbox's: it retries the same send id, which the server answers as that one send. */
+ * button back, a sign-in Fuigo cannot use yet (409 before the claim) included. A lost answer is the outbox's: it retries the same send id, which the server answers as that one send. */
 export function ChatResendNote({ messages, note, botId, threadId, mintSendId, dispatch }: { messages: readonly Message[]; note: Message; botId: string; threadId: string; mintSendId: () => string; dispatch: (action: Action) => void }) {
   const hasWords = resendWords(messages, note, { threadId, botId }) !== undefined;
   const claim: ResendClaim = () => new Promise<boolean>((resolve, reject) => {
     const again = resendAction(messages, note, botId, threadId, mintSendId);
     if (!again) { resolve(false); return; }
-    dispatch({ ...again, onReceipt: () => resolve(true), onError: (error: unknown) => { if ((error as { status?: number } | null)?.status === 409) resolve(false); else reject(error); return true; } });
+    dispatch({ ...again, onReceipt: () => resolve(true), onError: (error: unknown) => { if ((error as { status?: number } | null)?.status === 409 && !signInSentence(error)) resolve(false); else reject(error); return true; } });
   });
   return <ResendNoteRow text={note.tool?.name ?? ""} onSendAgain={hasWords ? () => {} : undefined} claim={hasWords ? claim : undefined} used={note.resendUsed} />;
 }
