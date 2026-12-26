@@ -15,7 +15,7 @@ const exec = DatabaseSync.prototype.exec;
 DatabaseSync.prototype.exec = function(sql) {
   const result = exec.call(this, sql);
   if (sql === "DROP TABLE IF EXISTS search_intents") cleanup.set(this, "state");
-  if (sql === "DROP TABLE messages_fts") cleanup.set(this, "index");
+  if (sql === "DROP TABLE messages_fts_retired") cleanup.set(this, "index");
   if (sql === "COMMIT" && cleanup.has(this)) {
     console.log("[search-startup-test] " + cleanup.get(this) + "-commit");
     cleanup.delete(this);
@@ -55,7 +55,7 @@ it.skipIf(process.platform === "win32")("invalidates old search before listen an
     await expect.poll(() => log().indexOf("[search-startup-test] index-commit"), { timeout: 20_000 }).toBeGreaterThan(health);
     const db = new DatabaseSync(file, { readOnly: true });
     try {
-      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name IN ('search_intents','messages_fts')").all()).toEqual([]);
+      expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='search_intents' OR name GLOB 'messages_fts*'").all()).toEqual([]);
       expect(db.prepare("SELECT name FROM transcript_index_state WHERE name='search_owner'").all()).toEqual([]);
     } finally { db.close(); }
     expect(log()).toMatch(/\[startup\] writes before first health=0\b/);

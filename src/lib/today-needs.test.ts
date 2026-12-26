@@ -5,6 +5,7 @@
 // badge count as the truth, one reconnect source, a failed routine dropped when its restore row lists it by key,
 // quiet at 30 minutes, busy hand-offs, and spend jumps.
 import { describe, expect, it } from "vitest";
+import { formatClock } from "@/lib/clock-format";
 import type { RoutineRun } from "@/lib/routines";
 import type { NeedsSummaryRow } from "@/components/shell/shell-contract";
 import type { ConnectionToRestore } from "../../shared/inbox";
@@ -65,7 +66,7 @@ describe("Today's Needs you lines", () => {
     expect(ids(fromRestore.all)).toEqual(["restore:connection:restore"]);
     expect(fromRestore.all[0]).toMatchObject({
       text: { raw: "A connection Inbox sweep depends on is no longer authorized." },
-      meta: { key: "ux.l2a.today.look.reconnectMeta", params: { n: 1, time: "07:00" } },
+      meta: { key: "ux.l2a.today.look.reconnectMeta", params: { n: 1, time: formatClock(at(7)) } },
       target: { type: "link", threadId: "t-r2", messageId: "m-r2" },
     });
     expect(fromRestore.unnamed, "the restore row is the owed connection").toBe(0);
@@ -84,7 +85,7 @@ describe("Today's Needs you lines", () => {
     expect(ids(result.all)).toEqual(["restore:connection:restore", "failed:r3"]);
     expect(result.all[1]).toMatchObject({
       text: { key: "ux.l2a.today.look.failed", params: { routine: "Inbox sweep" } },
-      meta: { key: "ux.l2a.today.look.failedMeta", params: { bot: "Nova", time: "10:00" } },
+      meta: { key: "ux.l2a.today.look.failedMeta", params: { bot: "Nova", time: formatClock(at(10)) } },
       detail: { key: "ux.l2a.today.look.failedGeneric" },
       target: { type: "run", routineId: "r3", runId: "f3" },
     });

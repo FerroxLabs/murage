@@ -6,7 +6,7 @@
 // tool is off; each mode denies the other's shell tool; the isolation overlay restates the hand over every settings `env`.
 
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -342,7 +342,7 @@ describe.skipIf(process.platform === "win32" || !existsSync("/bin/bash"))("1.0.5
   });
   it("a shell replaced at the same path is checked again in the same generation", async () => {
     const shell = join(dir, "bash");
-    copyFileSync("/bin/bash", shell);
+    writeFileSync(shell, '#!/bin/sh\nexec /bin/bash "$@"\n'); // macOS ends a copy of its own bash at once
     chmodSync(shell, 0o755);
     expect(await mod.claudeExecLaunchCheck(shell, hand(), dir, 24, { platform: process.platform })).toEqual({ ok: true });
     writeFileSync(shell, "#!/bin/sh\nexit 3\n");

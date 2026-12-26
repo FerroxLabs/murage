@@ -97,7 +97,17 @@ it("W13-HTTP a forget's flipped receipts are settled by the flip drain itself: w
     expect((await call("POST", `/api/bots/${a.bot.id}/messages`, { threadId: a.bot.threadId, text: `Note ${i}: the box holds ${i} cups.` })).status).toBe(202);
     await expect.poll(idle, { timeout: 60000 }).toBe(true);
   }
-  expect((await call("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${a.bot.threadId}:${a.owner}` })).status).toBe(200);
+  const picture = (when: string) => console.log("PICTURE " + when + " " + JSON.stringify(store(db => ({
+    receipts: db.prepare("SELECT state, count(*) AS n FROM memory_disclosures WHERE thread_id=? GROUP BY state").all(a.bot.threadId),
+    lines: n(db, "SELECT count(*) AS n FROM memory_receipt_lines r JOIN memory_disclosures d ON d.bundle_id=r.bundle_id WHERE d.thread_id=?", a.bot.threadId),
+    all: db.prepare("SELECT state, count(*) AS n FROM memory_disclosures GROUP BY state").all(),
+    queue: n(db, "SELECT count(*) AS n FROM memory_receipt_flips"),
+    jobs: db.prepare("SELECT state, count(*) AS n FROM memory_revoke_jobs GROUP BY state").all(),
+    messages: db.prepare("SELECT role, count(*) AS n FROM messages WHERE thread_id=? GROUP BY role").all(a.bot.threadId),
+  }))));
+  picture("before");
+  const answer = (await call("POST", "/api/memory/action", { action: "forget", kind: "source", id: `message:${a.bot.threadId}:${a.owner}` }));
+  console.log("PICTURE answer " + JSON.stringify(answer)); expect(answer.status).toBe(200); picture("after"); setTimeout(() => { try { picture("later"); } catch (error) { console.log("PICTURE none " + String(error)); } }, 60000);
   const flipped = "FROM memory_disclosures d JOIN memory_receipt_lines r ON r.bundle_id=d.bundle_id WHERE d.state='revoked'";
   // precondition: the forget flipped receipts that cite the line (else every line below is empty)
   await expect.poll(() => store(db => n(db, `SELECT count(*) AS n ${flipped}`)), { timeout: 120000 }).toBeGreaterThan(0);

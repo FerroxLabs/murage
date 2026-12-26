@@ -92,6 +92,12 @@ export class OwnerLimitContinuations {
     if (!t || t.phase !== 'selected' || !this.validate(ticket, application)) return false;
     t.phase = 'claimed'; return true;
   }
+  /** The engine this ticket went to turned the message down with nothing sent: the same source may go to another one. */
+  reopen(ticket: object, application: LimitApplication): boolean {
+    const t = this.tickets.get(ticket);
+    if (!t || !this.validate(ticket, application)) return false;
+    t.phase = 'transferred'; t.application = undefined; return true;
+  }
   cancel(threadId: string, generation?: string): void {
     const thread = this.threads.get(threadId);
     for (const ticket of thread ?? []) {
@@ -199,6 +205,10 @@ export class LimitApplications {
   claim(app: LimitApplication): boolean {
     if (this.failedStops.has(app.snapshot.threadId) || this.epoch(app.snapshot.threadId) !== app.snapshot.epoch) return false;
     return this.db().prepare("UPDATE owner_limit_applications SET state='submitted' WHERE source_key=? AND state='pending' AND value=?").run(app.sourceKey, JSON.stringify(app)).changes === 1;
+  }
+  /** Nothing of this application was sent: its source is free for another choice. */
+  release(app: LimitApplication): boolean {
+    return this.current(app) && this.db().prepare("DELETE FROM owner_limit_applications WHERE source_key=? AND state IN ('pending','submitted') AND value=?").run(app.sourceKey, JSON.stringify(app)).changes === 1;
   }
   cancel(threadId: string): void {
     this.failedStops.add(threadId);

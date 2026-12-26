@@ -4,6 +4,7 @@
 // of calls for the Windows wipe proof's 64 roots: the fast-path-at-most-10ms row stayed red on the Windows runner.
 // Only read -N outside POSIX mode reads in blocks (read.def:664, :734-735). These rows pin that one block read, that
 // it splits the file exactly as the line reads do, and that the caller's POSIXLY_CORRECT reaches the real tool.
+// bash 3.2 (a Mac) ends $( at a bare case pattern's ), so HARNESS writes its patterns as (x).
 import { spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,7 +36,7 @@ LC_ALL=C
 MURAGE_WIPE_GUARD=$1
 . "$2/guard-lib.sh"
 wg_calls=
-read() { wg_calls="$wg_calls$1 $2 $3 $4|$(case :$SHELLOPTS: in *:posix:*) echo posix ;; *) echo bash ;; esac);"; builtin read "$@"; }
+read() { wg_calls="$wg_calls$1 $2 $3 $4|$(case :$SHELLOPTS: in (*:posix:*) echo posix ;; (*) echo bash ;; esac);"; builtin read "$@"; }
 wg_shell_caps
 [ "$3" != line ] || wg_bash_bulk=0
 wg_read_guard 2>/dev/null
@@ -52,14 +53,22 @@ function readGuard(file: string, mode: 'bulk' | 'line', env: Record<string, stri
   return { calls: calls.split(';').filter(Boolean), state };
 }
 
+// macOS ships bash 3.2, which has no read -N: there the guard reads the file by lines (guard-lib.sh wg_shell_caps, 4.4).
+const [major, minor] = (spawnSync('bash', ['-c', 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], { encoding: 'utf8' }).stdout ?? '').trim().split(' ').map(Number);
+const blockRead = major > 4 || (major === 4 && minor >= 4);
+
 describe.skipIf(process.platform === 'win32')('T-WG-BULK-READ: the guard file is read in one block read', () => {
   it.each([
     ['the proof format (no final newline)', compact],
     ['the writer format (final newline)', compact + '\n'],
     ['64 drive-spelled roots (Windows writer)', drive + '\n'],
-  ])('%s: one read -N outside POSIX mode', (_label, text) => {
+  ])('%s: one read -N outside POSIX mode (line reads on an older bash)', (_label, text) => {
     const { calls, state } = readGuard(guardFile(text), 'bulk');
-    expect(calls.join(';')).toMatch(/^-r -N \d+ wg_bulk\|bash$/);
+    if (blockRead) expect(calls.join(';')).toMatch(/^-r -N \d+ wg_bulk\|bash$/);
+    else {
+      expect(calls.filter(call => call.includes('-N')), 'an older bash is never asked for read -N').toEqual([]);
+      expect(calls.length, 'one read splits the line, at most one more looks for text after it, whatever the size').toBeLessThanOrEqual(2);
+    }
     expect(state.slice(0, 2)).toEqual(['0', '1']);
   });
 
@@ -91,9 +100,10 @@ describe.skipIf(process.platform === 'win32')('T-WG-BULK-READ: the guard file is
     for (const file of ['guard.sh', 'guard-lib.sh', 'guard-request.sh']) copyFileSync(join(SHIM, file), join(shim, file));
     copyFileSync(join(SHIM, 'rm'), join(shim, 'rm')); chmodSync(join(shim, 'rm'), 0o755);
     const real = join(dir, 'real-rm'), seen = join(dir, 'seen');
-    writeFileSync(real, `#!/bin/sh\nprintf '%s' "\${POSIXLY_CORRECT-unset}" > '${seen}'\n`, { mode: 0o755 });
+    // Asked with env: on a Mac this script's own /bin/sh is a bash, which sets the variable (not exported) for itself.
+    writeFileSync(real, `#!/bin/sh\nenv | sed -n 's/^POSIXLY_CORRECT=/set:/p' > '${seen}'\n`, { mode: 0o755 });
     const guard = guardFile(writer(['/fixture/protected', '/'], { rm: real }) + '\n');
-    for (const [value, expected] of [['1', 'y'], [undefined, 'unset']] as const) {
+    for (const [value, expected] of [['1', 'set:y\n'], [undefined, '']] as const) {
       const env: Record<string, string> = { PATH: process.env.PATH ?? '', MURAGE_WIPE_GUARD: guard };
       if (value) env.POSIXLY_CORRECT = value;
       const result = spawnSync('bash', [join(shim, 'rm'), '-f', join(dir, 'missing')], { argv0: 'sh', env, encoding: 'utf8' });
