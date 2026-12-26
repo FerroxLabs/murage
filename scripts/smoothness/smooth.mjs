@@ -1,6 +1,6 @@
 import { prepareSourceNative } from "./native-preflight.mjs";
 import { prepareLongThread } from "./long-thread.mjs";
-import { probeEngine, engineTurn } from "./real-engine.mjs";
+import { mustSteer, probeEngine, engineTurn } from "./real-engine.mjs";
 import { firstSendRecorder, allEldWindows } from "./smooth-config.mjs";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -459,6 +459,7 @@ process.on("exit", () => { for (const c of telChildren) { try { c.kill(); } catc
 const sleep1 = ms => new Promise(r => setTimeout(r, ms));
 const onLines = (stream, fn) => { let buf = ""; stream.on("data", d => { buf += d; let i; while ((i = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) fn(line); } }); };
 const invalidLeg = why => refusePackaged(why);
+const REAL_RECEIPT = Boolean(APP) && ENGINES === "real" && [...SCEN].every(name => name === "boot" || name === "realEngine");
 let tel = "none";
 async function linuxTelemetry() {
   tel = "linux-cgroup";
@@ -485,8 +486,11 @@ async function macTelemetry() {
   const first = await macPs();
   if (!first) return invalidLeg("the process table cannot be read");
   const left = leftovers(first, { uid, stampMs: STAMP_MS, selfPid: process.pid });
-  const start = preStartCheck(PRE_START_LOAD1, [...SCEN]); Object.assign(R, { preStartLoad1: Number.isFinite(PRE_START_LOAD1) ? PRE_START_LOAD1 : null, boxBusyAtStart: start.busy }); if (start.refuse) return invalidLeg(start.reason);
-  if (left.length) return invalidLeg(`leftover processes of this user invalidate the leg: ${JSON.stringify(left).slice(0, 400)}`);
+  const start = preStartCheck(PRE_START_LOAD1, [...SCEN]); Object.assign(R, { preStartLoad1: Number.isFinite(PRE_START_LOAD1) ? PRE_START_LOAD1 : null, boxBusyAtStart: start.busy && !REAL_RECEIPT }); // a receipt judges its cold boot as measured: load can only make it slower
+  if (start.refuse) return invalidLeg(start.reason);
+  // The receipt leg judges no CPU or memory row, so an owner's own node or engine processes cannot falsify it: recorded, not refused.
+  if (left.length && REAL_RECEIPT) R.leftoversAtStart = left.length;
+  else if (left.length) return invalidLeg(`leftover processes of this user invalidate the leg: ${JSON.stringify(left).slice(0, 400)}`);
   const top = spawn("top", ["-l", "0", "-s", "1", "-n", "0"], { stdio: ["ignore", "pipe", "ignore"] }); telChildren.push(top); rigPids.add(top.pid); top.once("exit", () => rigPids.release(top.pid));
   let firstTop = true;
   // S9.cpuTree: a second top lists per-process CPU; the tree is the leg user's processes born after the stamp (smooth-config treeCores).
@@ -529,7 +533,7 @@ function winTelemetry() {
   let prev = null;
   onLines(p.stdout, line => {
     const t = Date.now();
-    if (line.startsWith("LEFTOVER")) { const { invalid, left } = winLeftovers(line); if (invalid) invalidLeg("the process snapshot could not be read for the leftover check"); if (left.length) invalidLeg(`leftover processes invalidate the leg: ${left.join(",").slice(0, 400)}`); return; }
+    if (line.startsWith("LEFTOVER")) { const { invalid, left } = winLeftovers(line); if (invalid) invalidLeg("the process snapshot could not be read for the leftover check"); if (left.length && REAL_RECEIPT) R.leftoversAtStart = left.length; else if (left.length) invalidLeg(`leftover processes invalidate the leg: ${left.join(",").slice(0, 400)}`); return; }
     // Windows only: the per-process snapshot at each new RSS maximum. Linux has a cgroup peak and the Mac has its burst log; neither changes.
     if (line.startsWith("PEAKPROCS")) { const pk = winPeakProcs(line); if (pk && pk.rssMb >= (R.rssPeakProcs?.rssMb ?? 0)) R.rssPeakProcs = { atMs: t, rssMb: pk.rssMb, top: pk.top }; return; }
     const v = winLine(line);
@@ -708,7 +712,8 @@ async function loadInstances() {
   const list = (await api("GET", "/api/instances")).json.instances;
   if (!Array.isArray(list)) throw new Error("instances unreadable"); // no list would skip every S10 engine and read failed 0
   // an engine with no default model (an empty string) takes its first listed option; "default" only when it lists none
-  const modelOf = i => i.models?.default || [i.models?.options ?? []].flat().map(o => typeof o === "string" ? o : o?.id ?? o?.value).find(Boolean) || "default";
+  // Fuigo signed in with its own auth.json lists none (Murage holds no Flux key), refuses "default" after 20 s, and Murage refuses flux-* without that key: name a model Fuigo's own sign-in lists
+  const modelOf = i => i.models?.default || [i.models?.options ?? []].flat().map(o => typeof o === "string" ? o : o?.id ?? o?.value).find(Boolean) || (i.instanceId === "fuigo" ? "claude-haiku-5-5" : "default");
   instances = Object.fromEntries(list.map(i => [i.instanceId, { state: i.snapshot?.state, reason: i.snapshot?.reason, version: i.snapshot?.version, model: modelOf(i), driverKind: i.driverKind }]));
   R.instances = Object.fromEntries(Object.entries(instances).filter(([id]) => ["claude", "fuigo", "grok", "codex"].includes(id)).map(([id, v]) => [id, { state: v.state, driverKind: v.driverKind, model: v.model, ...(v.state === "available" ? {} : { reason: String(v.reason ?? "").slice(0, 200), version: v.version }) }]));
 }
@@ -1291,16 +1296,18 @@ await scenario("realEngine", async () => {
     console.error(`REAL-ENGINE: NOT RUN (${engine}: instance ${instances[engine]?.state ?? "absent"})`);
     return { engine, status: "NOT-RUN" };
   }
+  const state = (bot, sendId) => call("GET", `/api/bots/${bot.id}/turn-state?${new URLSearchParams({ threadId: bot.threadId, sendId })}`);
   const proof = await probeEngine({
+    mustSteer: mustSteer(engine), state,
     makeBot: () => makeBotOn(`Nightly ${engine}`, engine),
     setLevel: (bot, level) => setLevel(bot.id, level),
     turn: (bot, text) => engineTurn({ bot, text,
       send: (bot, text, sendId) => call("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId, sendId }),
-      state: (bot, sendId) => call("GET", `/api/bots/${bot.id}/turn-state?${new URLSearchParams({ threadId: bot.threadId, sendId })}`),
+      state,
     }),
     openCards: bot => openCardsOf(bot.threadId, { publicExecution: true }),
     respond: (bot, answer) => call("POST", `/api/bots/${bot.id}/respond`, answer),
-    send: (bot, text) => call("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId, sendId: randomBytes(16).toString("hex") }),
+    send: (bot, text, sendId) => call("POST", `/api/bots/${bot.id}/messages`, { text, threadId: bot.threadId, sendId }),
     busy: async bot => (await getBot(bot.id)).busy,
     stop: bot => settleBot(bot.id, bot.threadId),
     messages: bot => threadMessages(bot.threadId),

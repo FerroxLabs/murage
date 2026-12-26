@@ -4,6 +4,7 @@ import { beforeAll, afterAll, beforeEach, afterEach, expect, it, vi } from 'vite
 import { installDOMHarness, mount, cleanup, settle } from '../testing/dom-harness';
 import { Composer } from './Composer';
 import { initialState, reducer } from '../state/store';
+import { setDraftSubject } from '../lib/drafts';
 import { createOutbox, createSendDelivery } from '../state/send-delivery';
 const f = vi.hoisted(() => ({ state: {} as any, dispatch: vi.fn() }));
 vi.mock('../state/store', async original => ({ ...await original<any>(), useStore: () => ({ state: f.state, dispatch: f.dispatch }), api: vi.fn(async () => ({})) }));
@@ -30,6 +31,17 @@ it.each(['FAILED-NO-LINE', 'RESTORE-HELD', 'STOP-HELD'])('F7-COMPOSER-RESEND-%s:
   if (kind === 'STOP-HELD') expect(action.action.stopGen).toBe('stop');
   const next = reducer(f.state, { type: 'sendReplaced', threadId: 't', sendId: 'old', text: 'kept words', result: { replacementSendId: action.action.replacementSendId, replacementAttemptId: 'new-a', receipt: { state: 'queued', queueId: 'new-q' } } } as any);
   expect(next.pendingQueued.t).toEqual([expect.objectContaining({ sendId: action.action.replacementSendId, queueId: 'new-q' })]);
+});
+it('a chip the server can never send again (a phone message from before a restart): the words go into the box once, after what is typed, with the reason', () => {
+  setDraftSubject('owner'); f.state.config = { ...f.state.config, profile: { subject: 'owner' } };
+  const action = press(); const box = () => document.querySelector('textarea')!.value;
+  expect(action.onError(Object.assign(new Error('HTTP 409'), { status: 409, body: { code: 'stale_action' } })), 'any other refusal keeps its own words').toBe(false);
+  expect(box()).toBe('');
+  const refused = Object.assign(new Error('HTTP 409'), { status: 409, body: { code: 'stale_action', fromBox: true } });
+  let handled: unknown; act(() => { handled = action.onError(refused); });
+  expect(handled).toBe(true); expect(box()).toBe('kept words');
+  expect(f.dispatch).toHaveBeenCalledWith({ type: 'error', message: 'Nothing was sent from this button. If you still need it, send the message again from the message box.' });
+  act(() => { action.onError(refused); }); expect(box(), 'a second press adds nothing').toBe('kept words');
 });
 it('F7-GROUP-RESEND: room chip uses the same action contract', () => { const action = press(true); expect(action.type).toBe('resendSend'); expect(action.kind).toBe('group'); });
 it('F7-COMPOSER-DISMISS GUARD: existing Dismiss still targets the queue', () => {

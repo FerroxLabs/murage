@@ -1,0 +1,48 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-e8bece8251f1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: Run the chosen files
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "0"
+        run: node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=verbose server/browser-read-route-inventory-http.test.ts scripts/web-read-replay/replay.test.mjs scripts/release-workflows.test.mjs
+      - name: The same row with the helper of 1.0.26 (expected red on Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          git fetch -q --depth 1 origin 55fa93d213f3fd93f71f1581d7cc8a00401ba8a9
+          git show FETCH_HEAD:scripts/web-read-replay/evidence-fs.mjs > scripts/web-read-replay/evidence-fs.mjs
+          node -e "const fs=require('node:fs'),p=require('node:path').join(process.env.RUNNER_TEMP,'a','b','c');console.log('RETURNS',fs.mkdirSync(p,{recursive:true}),'FOR',p)"
+          node node_modules/vitest/vitest.mjs run --reporter=verbose scripts/web-read-replay/replay.test.mjs -t new-folders && echo "OLD HELPER GREEN" || echo "OLD HELPER RED"
