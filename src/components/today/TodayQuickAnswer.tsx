@@ -17,7 +17,7 @@ export interface TodayQuickAnswerProps {
   request: NeedsRequest;
   /** the row's line, which names the button group */
   labelledBy: string;
-  /** the answer was accepted: the row leaves */
+  /** the answer was accepted: its controls can retire */
   onSettled: () => void;
   /** the card was read: the row's line says what it asks */
   onSaid: (text: string) => void;

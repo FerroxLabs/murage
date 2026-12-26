@@ -102,6 +102,16 @@ it("T6/T7b forwards proof only on allowed reads; keeps cursor and no-store", asy
   await f.request("/api/bots", f.opened.value, { "x-murage-chats-reader": forged });
   expect(f.seen.at(-1)?.headers["x-murage-chats-reader"]).toBeUndefined();
 });
+it.each(["browser", "device"] as const)("the %s door refuses a search that starts with two question marks", async surface => {
+  const f = await fixture();
+  const port = await listen(createServer(createProxyHandler({ harnessPort: f.harnessPort, companionToken: token, authenticate: () => ({ cloudDesktopAccess: false }), redeem: () => ({ error: "unused" }), serverName: () => "Fixture" })));
+  const ask = (path: string) => surface === "browser" ? f.request(path) : fetch(`http://127.0.0.1:${port}${path}`, { headers: { authorization: "Bearer fake" } });
+  // The harness reads the first name as "?view", so this would be a plain search there.
+  expect((await ask("/api/search??view=chats&q=abc&limit=40")).status).toBe(404);
+  expect(f.seen).toEqual([]);
+  expect((await ask(search)).status).toBe(200);
+  expect(f.seen.map(row => row.url)).toEqual([search]);
+});
 it("T7c no launch secret does not forward a forged proof", async () => {
   const f = await fixture(""); const response = await f.request("/api/chats", f.opened.value, { "x-murage-chats-reader": forged });
   expect(response.status).toBe(404); expect(f.seen).toHaveLength(1); expect(f.seen[0].headers["x-murage-chats-reader"]).toBeUndefined();

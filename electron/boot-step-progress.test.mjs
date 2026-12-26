@@ -220,10 +220,11 @@ test("W3 while a memory-upgrade view owns the window the step line is ignored; t
       const seq = readBootProgress(dir, { pid: run.child.pid }).seq;
       assert.equal(screen.line(), `Step ${seq} · Opening your memory`, "before the upgrade view the step line is shown");
       assert.equal(screen.stageLine(), "", "the step line has its own slot, not the stage line");
-      screen.splash.set({ kind: "upgrade", mode: "copying", title: "Upgrading", line: "Copying", counter: { kind: "text", text: "1 of 2" } });
+      screen.splash.set({ kind: "upgrade", mode: "copying", title: "Upgrading", line: "Copying" });
       await run.step("wiring.10671");
       tick(6_400);
-      assert.equal(screen.line(), "1 of 2", "an upgrade view owns the text");
+      assert.equal(screen.line(), "", "an upgrade view owns the text");
+      assert.equal(screen.stageLine(), "Copying");
     } });
   } finally {
     await run.stop();

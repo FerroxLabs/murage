@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { directPlace, sharedPlace, WORKSPACE_PLACE } from "./places.ts";
 import { redactSecretsInText } from "../redact.ts";
+import { foldLogWithin } from "../sqlite-checkpoint.ts";
 import { FORGET_KEYS_SCHEMA } from "./legacy-removal.ts";
 import { BUMP_EPOCH_SQL } from "./note-store.ts";
 
@@ -208,6 +209,8 @@ export function withSecureDelete<T>(db:DatabaseSync,work:()=>T):T {
   try { return work(); } finally { db.exec(`PRAGMA secure_delete=${SECURE_DELETE_NAMES[prior]??"ON"}`); }
 }
 
+/** How long the purge waits for a lock of either file, each time it needs one. */
+const PURGE_WAIT_MS=1000;
 const FTS_SHADOW_PARTS=["data","idx","content","docsize","config"];
 /** 1.0.24's record index (memory-index.db, derived from the records; it holds their words) is emptied the same way: every table but the
  * FTS shadow tables (the virtual table's own delete clears them) and the read-only fts5vocab views of an FTS table (posting_vocab: it holds
@@ -219,7 +222,7 @@ function clearLegacyRecordIndex(dataDir:string):boolean {
   if(!stat.isFile()||stat.isSymbolicLink())return false;
   const db=openSqlite(path);
   try {
-    db.exec("PRAGMA busy_timeout=0");
+    db.exec(`PRAGMA busy_timeout=${PURGE_WAIT_MS}`);
     const tables=db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'").all().map(row=>({name:String(row.name),sql:String(row.sql)}));
     const virtuals=tables.filter(table=>/^CREATE VIRTUAL TABLE/i.test(table.sql)).map(table=>table.name);
     // a shadow table is an ordinary table named <virtual>_<FTS part>; any other table is cleared, so 1.0.24's word tables that only share the
@@ -248,7 +251,7 @@ function clearLegacyRecordIndex(dataDir:string):boolean {
     });
     // a row 1.0.24 deleted before (without secure_delete) left its bytes in free space no DELETE above reaches: rewrite the now empty file
     db.exec("VACUUM");
-    return Number(db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy??1)===0;
+    return foldLogWithin(db,PURGE_WAIT_MS);
   } finally { db.close(); }
 }
 
@@ -261,9 +264,11 @@ function clearLegacyRecordIndex(dataDir:string):boolean {
 export function purgeLegacyV14(core:DatabaseSync,legacy:DatabaseSync,dataDir:string):{purged:number;flushed:boolean;tables:string[]} {
   core.exec(PURGE_SCHEMA);
   let purged=0,tables:string[]=[];
-  // never wait for a lock on the shared connection (a turn may be running): a purge that cannot take it now reports not flushed
+  // It runs at the start before any turn, or in the step back, never beside a turn. It is not alone on the file there: its own commit wakes
+  // the log's checkpointer (wal-maintenance.ts), which holds the log for some milliseconds. So it waits a bounded time for each lock; giving up
+  // at once left the forgotten words on disk until the next start. A lock held longer: not flushed, still owed.
   const wait=Number(legacy.prepare("PRAGMA busy_timeout").get()?.timeout??0);
-  legacy.exec("PRAGMA busy_timeout=0");
+  legacy.exec(`PRAGMA busy_timeout=${PURGE_WAIT_MS}`);
   try {
     if(legacyV14Present(legacy)){
       tables=legacyPurgeOrder(legacy);
@@ -274,8 +279,9 @@ export function purgeLegacyV14(core:DatabaseSync,legacy:DatabaseSync,dataDir:str
         catch(error){legacy.exec("ROLLBACK");throw error;}
       });
     }
-    const folded=Number(legacy.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get()?.busy??1)===0;
-    const flushed=folded&&clearLegacyRecordIndex(dataDir);
+    const folded=foldLogWithin(legacy,PURGE_WAIT_MS);
+    // the record index holds the words in a file of its own: emptied also when the log above is still held
+    const flushed=clearLegacyRecordIndex(dataDir)&&folded;
     // recorded only when nothing is left in a page or a log: until then the next forget, and the step back, run it again
     if(flushed)core.prepare("INSERT OR IGNORE INTO legacy_purged(one,at) VALUES(1,?)").run(Date.now());
     return {purged,flushed,tables};

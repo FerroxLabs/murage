@@ -1,11 +1,12 @@
 import "../shared/win-hide-child-process.mjs";
 import "./installation-recovery-stderr.ts";
 import { SignalDowngradeError } from "../server/channels/signal/park-downgrade.ts";
-import { downgradeWorkPendingMessage, workPendingReason } from "../electron/prepare-work-pending.mjs";
+import { downgradeWorkPendingMessage, stepBackReason } from "../electron/prepare-work-pending.mjs";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { installationRecoveryCommand, usage } from "../server/installation-recovery-command.ts";
-import { MEMORY_DOWNGRADE_GO_THROUGH_102, MEMORY_DOWNGRADE_GO_THROUGH_102_LINE } from "../server/installation-memory-downgrade.ts";
+import { MEMORY_DOWNGRADE_GO_THROUGH_102, MEMORY_DOWNGRADE_GO_THROUGH_102_LINE, STEP_BACK_NOT_SENT, STEP_BACK_SKILL_CARD_OPEN, STEP_BACK_SKILL_CHANGE_UNCONFIRMED, STEP_BACK_SKILL_RECORD_UNSAVED } from "../server/installation-memory-downgrade.ts";
+import { notebooksCleaned } from "../server/memory/kept-passes.ts";
 import { setPathWalkNotice } from "../server/link-removal.ts";
 import { RESTORE_OPEN_LINE } from "../server/installation-app-schema-downgrade.ts";
 import { SEPARATE_RESTORE_UNDO_LINE } from "../server/installation-restore.ts";
@@ -28,7 +29,7 @@ if (invokedAsMain()) {
     const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : "RECOVERY_COMMAND_FAILED";
     const component = error && typeof error === "object" && "component" in error && ["routines.json", "calendar-calls.json", "webhooks.json", "delegation-receipts.json"].includes(String(error.component)) ? String(error.component) : undefined;
     // an open limit card and a reviewed change still applying each name their own way out (electron/prepare-work-pending.mjs)
-    const reason = code === "DOWNGRADE_WORK_PENDING" && error && typeof error === "object" && "reason" in error ? workPendingReason(error.reason) : undefined;
+    const reason = error && typeof error === "object" && "reason" in error ? stepBackReason(code, error.reason) : undefined;
     const message = code === "VM_WORKSPACE_BACKUP_UNSUPPORTED"
       ? "Backup cannot include persistent VM workspaces yet. Stop the VM and preserve its workspace separately; browser profiles need credential-safe handling. No backup was created and original data is unchanged."
       : error instanceof SignalDowngradeError ? error.message
@@ -37,10 +38,11 @@ if (invokedAsMain()) {
       : code === "DOWNGRADE_RESTORE_OPEN" ? RESTORE_OPEN_LINE
       : code === "SEPARATE_RESTORE_UNDO_IN_MURAGE" ? SEPARATE_RESTORE_UNDO_LINE
       : code === DOWNGRADE_MEMORY_CHECKPOINTS ? MEMORY_CHECKPOINTS_LINE
-      : code === "DOWNGRADE_PRESERVATION_FAILED" && error instanceof Error ? error.message
+      : ["DOWNGRADE_PRESERVATION_FAILED", STEP_BACK_NOT_SENT, STEP_BACK_SKILL_CARD_OPEN, STEP_BACK_SKILL_CHANGE_UNCONFIRMED, STEP_BACK_SKILL_RECORD_UNSAVED].includes(code) && error instanceof Error ? error.message
+      : reason === "notebook-unreachable" && error instanceof Error ? error.message
       : error instanceof Error && error.message === usage ? usage : "The recovery operation could not complete. Preserve the installation, retained copies and recovery receipts; an interrupted restore may require rollback.";
     const retainedDirectory = (process.platform === "win32" || code === "AGE_PROCESS_CLOSE_UNCONFIRMED") && error && typeof error === "object" && "retainedDirectory" in error && typeof error.retainedDirectory === "string" && error.retainedDirectory.length <= 8192 ? error.retainedDirectory : undefined;
-    process.stderr.write(JSON.stringify({ ok: false, error: code, ...(reason ? { reason } : {}), ...(component ? { component } : {}), ...(retainedDirectory ? { retainedDirectory } : {}), message }) + "\n");
+    process.stderr.write(JSON.stringify({ ok: false, error: code, ...(reason ? { reason } : {}), ...(notebooksCleaned() ? { notebooksCleaned: true } : {}), ...(component ? { component } : {}), ...(retainedDirectory ? { retainedDirectory } : {}), message }) + "\n");
     process.exitCode = 1;
   }
 }

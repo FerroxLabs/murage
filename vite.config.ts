@@ -71,6 +71,7 @@ export default defineConfig({
       "electron/**/*.test.mjs",
       "src/**/*.test.ts",
       "src/components/BotSettingsLazy.test.tsx",
+      "src/components/ui/look-kit.dom.test.tsx",
       "src/components/BotFreshStartAction.test.tsx", "src/components/HiddenBotsSettings.test.tsx",
       "src/components/SuggestedNext.test.tsx",
       "src/components/bot-pages/BotVoicePage.suggest.test.tsx",
