@@ -22,3 +22,16 @@ describe("Can talk to, Everyone back to My team", () => {
     expect(canTalkMode(next.bots[0]!)).toBe("team");
   });
 });
+
+describe("a browser choice that was applied", () => {
+  const waiting = { ...ember, browserMode: "chrome-extension", pendingBrowserChoice: { mode: "chrome-extension", profile: "p1" }, browserRelease: { mode: "builtin", revision: 1, key: null } } as unknown as Bot;
+  it.each(["stream", "http"] as const)("the record without the waiting choice clears it (%s)", (source) => {
+    const next = reducer({ ...initialState, bots: [waiting] }, { type: "botPatched", source, bot: { id: "ember", name: "Ember", threadId: "t1", browserMode: "chrome-extension", browserExtensionProfileId: "p1" } } as never);
+    expect(next.bots[0]).toMatchObject({ browserExtensionProfileId: "p1" });
+    expect({ waiting: next.bots[0]!.pendingBrowserChoice, closing: next.bots[0]!.browserRelease }).toEqual({ waiting: undefined, closing: undefined });
+  });
+  it("a change that says nothing about the browser keeps it", () => {
+    const next = reducer({ ...initialState, bots: [waiting] }, { type: "botPatched", source: "stream", bot: { id: "ember", name: "Ember", threadId: "t1" } } as never);
+    expect(next.bots[0]!.pendingBrowserChoice).toEqual(waiting.pendingBrowserChoice);
+  });
+});

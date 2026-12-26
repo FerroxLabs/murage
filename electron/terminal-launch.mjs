@@ -1,5 +1,6 @@
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
+import { execFileOwnFds as execFile } from "./spawn-own-fds.mjs";
 import { lstatSync } from "node:fs";
 import { win32 } from "node:path";
 

@@ -958,7 +958,7 @@ export class FolderTrustStore {
    * the engine's, when the turn's Fuigo home is known). Unrecordable roots
    * (home, a filesystem root) are never written: Fuigo never gates them, so
    * a record would only mislead. Returns the key. */
-  remember(folder: string, decision: FolderTrustDecision, source: FolderTrustSource, options: FolderTrustKeyOptions & { key?: string; consent?: 2 } = {}): string | null {
+  remember(folder: string, decision: FolderTrustDecision, source: FolderTrustSource, options: FolderTrustKeyOptions & { key?: string; consent?: 2; decidedAt?: number } = {}): string | null {
     // a card answers for the key it asked about (the engine's key for that
     // turn, carried by the question), which may no longer be derivable once
     // the turn's home is gone
@@ -972,7 +972,7 @@ export class FolderTrustStore {
     const digest = forgottenDigest(key);
     if (decision === "trust" && source !== "card" && this.forgotten.has(digest)) return key;
     const next = new Map(this.folders);
-    next.set(key, { decision, decidedAt: Date.now(), source, folder: canonicalFolder(folder), ...(options.consent === 2 ? { consent: 2 as const } : {}) });
+    next.set(key, { decision, decidedAt: options.decidedAt ?? Date.now(), source, folder: canonicalFolder(folder), ...(options.consent === 2 ? { consent: 2 as const } : {}) });
     this.commit(next, decision === "trust" && source === "card" && this.forgotten.has(digest) ? { clear: digest } : undefined);
     return key;
   }
