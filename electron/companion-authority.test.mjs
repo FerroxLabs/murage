@@ -1,12 +1,16 @@
 import { remoteControlDirectory, localAppDataDirectory } from "./backup-remote-runtime.mjs";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { expect, it } from "vitest";
 import { packagedGepaManifestEnvironment } from "./harness-resources.mjs";
 import { launchSecretVia, moveWorkspaceSecrets } from "./launch-secret.mjs";
 import { closedControlDirectory } from "./backup-closed-controller.mjs";
 import { desktopFluxEnvironment } from "./workspace-credentials.mjs";
 import { phoneSecretsEnv } from "./phone-secrets.mjs";
+
+// The app's own profile folder, as this OS spells one: off-site backup copies need a local drive on Windows.
+const WINDOWS = process.platform === "win32", USER_DATA = WINDOWS ? "C:\\fixture\\user-data" : "/fixture/user-data";
 
 it("the real main-process launch blocks share one fresh private token without mutating ambient env", async () => {
   const source = readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
@@ -60,7 +64,7 @@ it("the real main-process launch blocks share one fresh private token without mu
   const ambient = {MURAGE_COMPANION_TOKEN:"untrusted-ambient-value",FLUX_API_KEY:"sk-flux-FAKE_SHELL",MURAGE_SECRET_SAVE_REFUSED:"inherited",MURAGE_PHONE_CALL_SECRETS:AMBIENT_PHONE};
   const process = {env:ambient,resourcesPath:"/fixture/resources"};
   // The real GEPA manifest pin helper: an unpackaged launch publishes an empty pin.
-  const invoke = (reason = "keyring") => launch(randomBytes,process,{join:(...parts)=>parts.join("/")},{isPackaged:false,getPath:()=>"/fixture/user-data",getAppPath:()=>"/fixture/app",getVersion:()=>"1.0.0-fixture"},packagedGepaManifestEnvironment,launchSecretVia,moveWorkspaceSecrets,closedControlDirectory,desktopFluxEnvironment,phoneSecretsEnv,reason,remoteControlDirectory,localAppDataDirectory);
+  const invoke = (reason = "keyring") => launch(randomBytes,process,{join:(...parts)=>parts.join("/")},{isPackaged:false,getPath:()=>USER_DATA,getAppPath:()=>"/fixture/app",getVersion:()=>"1.0.0-fixture"},packagedGepaManifestEnvironment,launchSecretVia,moveWorkspaceSecrets,closedControlDirectory,desktopFluxEnvironment,phoneSecretsEnv,reason,remoteControlDirectory,localAppDataDirectory);
   const first = await invoke();
   const second = await invoke();
   // The token reaches the harness over the private parent port, never the
@@ -83,8 +87,10 @@ it("the real main-process launch blocks share one fresh private token without mu
   expect(first.env.MURAGE_DATA_DIR).toBe("/fixture/canonical-installation");
   // The server is told where the closed-app backup controller keeps its state.
   expect(first.env.MURAGE_BACKUP_CONTROL_DIR).toBe(closedControlDirectory("/fixture/canonical-installation"));
-  expect(first.env.MURAGE_CREDENTIAL_TUNNEL_ROOT).toBe("/fixture/user-data/managed-companion-tunnel");
-  expect(first.env.MURAGE_CREDENTIAL_BACKUP_ROOT).toBe(closedControlDirectory("/fixture/canonical-installation") + "/remote");
+  expect(first.env.MURAGE_CREDENTIAL_TUNNEL_ROOT).toBe(`${USER_DATA}/managed-companion-tunnel`);
+  // Windows keeps that state in the short off-site folder (backup-remote-runtime.mjs remoteControlDirectory), Mac and Linux beside the controller's.
+  const control = closedControlDirectory("/fixture/canonical-installation");
+  expect(first.env.MURAGE_CREDENTIAL_BACKUP_ROOT).toBe((WINDOWS ? `${USER_DATA}\\offsite\\${basename(control).slice(0, 16)}` : control) + "/remote");
   expect(first.env.MURAGE_GEPA_MANIFEST_SHA256).toBe("");
   expect(first.options.MURAGE_INTERNAL_DATA_DIR_LEASE).toBeUndefined();
   expect(secondToken).not.toBe(firstToken);

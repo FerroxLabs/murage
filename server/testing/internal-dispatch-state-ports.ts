@@ -169,6 +169,9 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     // queued sends through the real guarded writer over the extracted drainQueuedSends, and asks the real deletion service
     // (production callbacks, this fixture's data directory and database) whether the thread is being deleted.
     port("directEffectRetries",()=>new Set<string>()),
+    // The once-per-start look at what an earlier run left waiting (index.ts sortLeftovers): not yet taken, as at production's module load, and its real time bound.
+    port("leftoversSorted",()=>false),
+    port("LEFTOVER_SEND_MS",()=>indexSourceData("LEFTOVER_SEND_MS")),
     port("wakeAfterDirectCleanup",()=>guardedWriter("direct-attempt-cleanup",context.production("drainQueuedSends"))),
     port("conversationDeletions",()=>new ConversationDeletions(callbacks<ConstructorParameters<typeof ConversationDeletions>[0]>(context,"conversationDeletions",{
       dataDir:context.dataDir,database:context.database,bootSettled,

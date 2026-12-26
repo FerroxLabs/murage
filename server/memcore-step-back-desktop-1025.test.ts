@@ -23,6 +23,7 @@ import { saveNote } from './memcore/note-store.ts';
 import { STEP_BACK_CONFIRM_LINES } from './memcore/step-back.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 
+const { helpStepBacks, stepBackTarget } = await import(new URL('../electron/previous-release.mjs', import.meta.url).href) as Record<string, (version?: string) => unknown>;
 const source = readFileSync(fileURLToPath(new URL('../electron/main.mjs', import.meta.url)), 'utf8');
 const worker = fileURLToPath(new URL('../scripts/installation-recovery-worker.ts', import.meta.url));
 const between = (start: string, end: string) => {
@@ -34,7 +35,7 @@ const between = (start: string, end: string) => {
 const argvSource = between('  const args = operation === "backup-encrypted"', '\n  if (!args ||');
 const desktopArgs = new Function('operation', 'parameters', 'dataDirectory', 'ageTool', `${argvSource}\nreturn args;`) as (operation: string, parameters: Record<string, unknown>, dataDirectory: string, ageTool: null) => string[];
 const prepareSource = between('/** Help menu: prepare the previous release', '// The renderer reports the ready notice');
-const menuSource = between('  if (app.isPackaged) {\n    const prepare', '\n  }\n') + '\n  }';
+const menuSource = between('  if (app.isPackaged) {\n    const stepBackItems', '\n  }\n') + '\n  }';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) removeTempDirSync(root); });
@@ -57,7 +58,7 @@ function desktop(data: string, extraEnv: Record<string, string> = {}) {
     dialog: { showMessageBox: async (...args: unknown[]) => { boxes.push(args.at(-1) as Record<string, string>); return { response: 0 }; } },
     mainWindow: undefined, desktopDataOwner: {}, desktopDataDir: data,
     desktopStepUpLanguage: () => 'en', systemLanguage: () => 'en', fs, path, ownedDesktopDataDir: () => data,
-    downgradeWorkPendingMessage: () => 'work pending', voiceFinishingDialog, noteShutdownCause: () => {},
+    downgradeWorkPendingMessage: () => 'work pending', voiceFinishingDialog, stepBackTarget, noteShutdownCause: () => {},
     runDesktopRecovery: async (operation: string, parameters: Record<string, unknown>) => {
       const call: Call = { operation, parameters }; calls.push(call);
       call.args = desktopArgs(operation, parameters, data, null);
@@ -70,7 +71,7 @@ function desktop(data: string, extraEnv: Record<string, string> = {}) {
       } catch (error) { call.error = (error as { code?: string }).code; throw error; }
     },
   };
-  const make = new Function('scope', `let {app,dialog,mainWindow,desktopDataOwner,desktopDataDir,desktopStepUpLanguage,systemLanguage,fs,path,ownedDesktopDataDir,downgradeWorkPendingMessage,voiceFinishingDialog,noteShutdownCause,runDesktopRecovery}=scope;
+  const make = new Function('scope', `let {app,dialog,mainWindow,desktopDataOwner,desktopDataDir,desktopStepUpLanguage,systemLanguage,fs,path,ownedDesktopDataDir,downgradeWorkPendingMessage,voiceFinishingDialog,stepBackTarget,noteShutdownCause,runDesktopRecovery}=scope;
 let desktopRecoveryMode=false,desktopShutdownStarted=false;
 ${prepareSource}
 return prepareForPreviousVersion;`);
@@ -89,7 +90,7 @@ it('the Help item for 1.0.24 steps the 1.0.25 core back on the real worker and s
 
 it('preparing 1.0.18 while the core file is there names the 1.0.24 step first and leaves the core file', async () => {
   const f = coreFixture(), d = desktop(f.data);
-  await d.prepare();
+  await d.prepare('1.0.18');
   const last = d.boxes.at(-1);
   expect({ argv: d.calls[0]?.args?.slice(3), answer: d.calls[0]?.error, coreFile: existsSync(f.core), names1024: /Choose Help > Prepare to reinstall Murage 1\.0\.24 first/.test(last?.detail ?? ''), quits: d.quits() }).toEqual({ argv: ['--to', '13'], answer: 'MEMORY_STEP_BACK_TO_1024_FIRST', coreFile: true, names1024: true, quits: 1 });
 }, 90_000);
@@ -97,10 +98,10 @@ it('preparing 1.0.18 while the core file is there names the 1.0.24 step first an
 it('the Help menu offers the 1.0.24 step back and its item runs prepare for 1.0.24', () => {
   const appended: Array<{ label: string; click: () => void }> = [], prepared: Array<string | undefined> = [];
   const helpItem = { role: 'help', submenu: { append: (item: { label: string; click: () => void }) => { appended.push(item); } } };
-  const run = new Function('app', 'Menu', 'MenuItem', 'prepareForPreviousVersion', menuSource);
-  run({ isPackaged: true }, { getApplicationMenu: () => ({ items: [helpItem] }), setApplicationMenu: () => {} }, class { constructor(item: object) { Object.assign(this, item); } }, async (version?: string) => { prepared.push(version); });
+  const run = new Function('app', 'Menu', 'MenuItem', 'prepareForPreviousVersion', 'helpStepBacks', menuSource);
+  run({ isPackaged: true, getVersion: () => '1.0.26' }, { getApplicationMenu: () => ({ items: [helpItem] }), setApplicationMenu: () => {} }, class { constructor(item: object) { Object.assign(this, item); } }, async (version?: string) => { prepared.push(version); }, helpStepBacks);
   for (const item of appended) item.click();
-  expect({ labels: appended.map(item => item.label), prepared }).toEqual({ labels: ['Prepare to reinstall Murage 1.0.25…', 'Prepare to reinstall Murage 1.0.24…', 'Prepare to reinstall Murage 1.0.18…', 'Prepare to reinstall Murage 1.0.2…'], prepared: ['1.0.25', '1.0.24', undefined, '1.0.2'] });
+  expect({ labels: appended.map(item => item.label), prepared }).toEqual({ labels: ['Prepare to reinstall Murage 1.0.25…', 'Prepare to reinstall Murage 1.0.24…', 'Prepare to reinstall Murage 1.0.18…', 'Prepare to reinstall Murage 1.0.2…'], prepared: ['1.0.25', '1.0.24', '1.0.18', '1.0.2'] });
 });
 
 it('a step back that stops part way never says the chats and memories are as they were', async () => {
@@ -119,7 +120,7 @@ it('preparing 1.0.18 with no core file finishes the downgrade and says it is rea
   writeFileSync(join(data, 'config.json'), '{"profile":{"name":"Fixture"}}');
   const db = new DatabaseSync(join(data, 'messages.db')); initializeMessageTables(db); migrateMemorySchema(db); db.close();
   const d = desktop(data);
-  await d.prepare();
+  await d.prepare('1.0.18');
   const after = new DatabaseSync(join(data, 'messages.db'), { readOnly: true });
   const version = (() => { try { return after.prepare('SELECT schema_version FROM memory_meta').get()?.schema_version; } finally { after.close(); } })();
   const last = d.boxes.at(-1);
@@ -133,9 +134,9 @@ it('preparing 1.0.18 a second time on a file already at v13 says it is ready', a
   const data = join(root, 'data'); mkdirSync(data, { mode: 0o700 });
   writeFileSync(join(data, 'config.json'), '{"profile":{"name":"Fixture"}}');
   const db = new DatabaseSync(join(data, 'messages.db')); initializeMessageTables(db); migrateMemorySchema(db); db.close();
-  await desktop(data).prepare();
+  await desktop(data).prepare('1.0.18');
   const d = desktop(data);
-  await d.prepare();
+  await d.prepare('1.0.18');
   const after = new DatabaseSync(join(data, 'messages.db'), { readOnly: true });
   const version = (() => { try { return after.prepare('SELECT schema_version FROM memory_meta').get()?.schema_version; } finally { after.close(); } })();
   const last = d.boxes.at(-1);

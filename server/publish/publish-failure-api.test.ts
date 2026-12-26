@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../../scripts/control-murage.ts";
@@ -25,6 +25,19 @@ describe.skipIf(process.platform === "win32")("publish failure shown to the owne
         const mode = readFileSync(join(process.env.MURAGE_DATA_DIR, 'netlify-mode'), 'utf8');
         const deploy = url.pathname.endsWith('/deploys');
         const method = init?.method;
+        if (mode.startsWith('lost') || mode.startsWith('held')) {
+          const { existsSync, writeFileSync } = await import('node:fs');
+          const file = name => join(process.env.MURAGE_DATA_DIR, name);
+          if (method === 'DELETE') return new Response(null, {status: 500});
+          if (deploy) {
+            writeFileSync(file('upload-sent'), '');
+            while (!existsSync(file('upload-answer'))) await new Promise(resolve => setTimeout(resolve, 20));
+            if (mode.startsWith('lost')) throw new TypeError('fetch failed');
+            return Response.json({ id: 'deploy-fixture', ssl_url: 'https://garden.netlify.app' });
+          }
+          return Response.json({ id: 'site-fixture', ssl_url: 'https://garden.netlify.app',
+            published_deploy: { id: existsSync(file('upload-answer')) ? 'deploy-fixture' : 'deploy-before' } });
+        }
         if (method === 'DELETE') return new Response(null, {status: mode === 'delete' ? 429 : 204});
         const status = deploy ? Number(mode) : method === 'GET' && mode === 'lookup' ? 429 : 201;
         return Response.json({ id: deploy ? 'deploy-fixture' : 'site-fixture',
@@ -116,6 +129,54 @@ describe.skipIf(process.platform === "win32")("publish failure shown to the owne
         expect(cards).toEqual([]);
       }
     } finally {
+      if (dump?.pid) writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "");
+      await api("POST", `/api/bots/${id}/interrupt`, { threadId });
+    }
+  }, 60000);
+
+  it.each([
+    { label: "new site lost, owner stop", update: false, mode: "lost", end: "stop", reason: "This turn ended before the site finished going up. The site may be online at https://garden.netlify.app, and it could not be removed yet." },
+    { label: "new site lost, request cut", update: false, mode: "lost", end: "cut", reason: "The site may be online at https://garden.netlify.app, and it could not be removed yet." },
+    { label: "update lost, owner stop", update: true, mode: "lost", end: "stop", reason: "so the new version may still go live. Open https://garden.netlify.app to check." },
+    { label: "update lost, turn goes on", update: true, mode: "lost", end: "none", reason: "so the new version may still go live. Open https://garden.netlify.app to check." },
+    { label: "update live, owner stop", update: true, mode: "held", end: "stop", reason: "This turn ended after the new version was uploaded. It is live at https://garden.netlify.app." },
+    { label: "update live, request cut", update: true, mode: "held", end: "cut", reason: "This turn ended after the new version was uploaded. It is live at https://garden.netlify.app." },
+  ])("at No limits the chat tells: $label", async ({ label, update, mode, end, reason }) => {
+    const instances = (await api("GET", "/api/instances")).body.instances;
+    const model = instances.find((entry: any) => entry.instanceId === "verification").models.options[0].id;
+    const { id } = (await api("POST", "/api/bots", { name: "Garden", modelSelection: { instanceId: "verification", model } })).body.bot;
+    expect((await api("PATCH", `/api/bots/${id}`, { computer: "off", browser: false, composio: false })).status).toBe(200);
+    expect((await raiseLevel(api, id, { noLimits: true, acknowledgeNoLimits: true })).status).toBe(200);
+    const { threadId } = (await api("POST", `/api/bots/${id}/tasks`, { title: "Garden site" })).body.task;
+    const file = (name: string) => join(fixture.info.dataDir, name);
+    for (const name of ["upload-sent", "upload-answer"]) rmSync(file(name), { force: true });
+    writeFileSync(file("netlify-mode"), mode);
+    expect((await api("POST", `/api/bots/${id}/messages`, { threadId, text: label + " __fixture_hold_authority__" })).status).toBe(202);
+    let dump: any;
+    const rows = async () => (await api("GET", `/api/threads/${threadId}/messages?limit=100`)).body.messages as any[];
+    try {
+      await expect.poll(() => {
+        const line = readFileSync(fixture.fixtureDumpLogPath, "utf8").split("\n").find(row => row.includes(label));
+        if (line) dump = withTurnSecrets(JSON.parse(line));
+        return !!dump?.mcpConfig?.mcpServers?.agents?.env?.MURAGE_COMMS_TOKEN;
+      }, { timeout: 15000 }).toBe(true);
+      const site = join((await api("GET", `/api/artifacts/workspace?botId=${id}&threadId=${threadId}`)).body.path, "site");
+      mkdirSync(site, { recursive: true });
+      writeFileSync(join(site, "index.html"), "<title>Garden</title>");
+      const request = new AbortController();
+      const publish = fetch(fixture.info.url + "/api/internal/publish-site", { method: "POST", signal: request.signal, body: JSON.stringify(update ? { siteId: "site-fixture" } : { name: "garden" }),
+        headers: { "content-type": "application/json", authorization: "Bearer " + dump.mcpConfig.mcpServers.agents.env.MURAGE_COMMS_TOKEN } }).catch(() => undefined);
+      await expect.poll(() => existsSync(file("upload-sent")), { timeout: 15000 }).toBe(true);
+      if (end === "stop") expect((await api("POST", `/api/bots/${id}/interrupt`, { threadId })).status).toBe(200);
+      if (end === "cut") { request.abort(); await new Promise(resolve => setTimeout(resolve, 300)); }
+      writeFileSync(file("upload-answer"), "");
+      await publish;
+      await expect.poll(async () => (await rows()).filter(row => row.kind === "text" && row.text?.includes(reason)).length, { timeout: 10000 }).toBe(1);
+      const transcript = await rows();
+      expect(transcript.filter(row => /Nothing was|Nothing is/.test(row.text ?? ""))).toEqual([]);
+      expect(transcript.filter(row => row.card)).toEqual([]);
+    } finally {
+      writeFileSync(file("upload-answer"), "");
       if (dump?.pid) writeFileSync(join(fixture.fixtureFinishGateDir, String(dump.pid)), "");
       await api("POST", `/api/bots/${id}/interrupt`, { threadId });
     }

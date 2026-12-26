@@ -75,8 +75,9 @@ describe("section 1: the row says what the bot wants, in words", () => {
   it("the same line on Needs you, Approvals and Today, and Today's line wraps beside its answer", () => {
     expect(read("../components/Inbox.tsx")).toContain("rowLine(card, botNameFromSource(item.sourceLabel), requestSummary)");
     expect(read("../components/today/TodayQuickAnswer.tsx")).toContain("rowLine(found, request.botName, requestSummary)");
-    const block = read("../components/today/NeedsBlock.tsx");
-    expect(block).toContain('answer ? "break-words" : "truncate"');
+    // since 1.0.27 the row is the kit's: a row with an answer carries data-acts, and Today's stylesheet lets its words run on
+    expect(read("../components/today/NeedsBlock.tsx")).toContain('data-acts={answer ? "" : undefined}');
+    expect(read("../components/today/today-cards.css")).toContain(".t-needs .lk-row[data-acts] .lk-row-title > * { display: block; overflow: visible; }");
     expect(read("../components/needs/NeedsYouPage.tsx")).toContain("rowMeta({ kind: item.toolKind");
   });
   it("Petra and Moss each keep their own one-click Approve and Deny on the row", () => {

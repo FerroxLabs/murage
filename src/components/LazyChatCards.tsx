@@ -74,6 +74,7 @@ export function BotCallCard(props: ComponentProps<typeof BotCallActions>) {
   return <BotCallMessage message={props.message}><BotCallActions {...props} /></BotCallMessage>;
 }
 export const BrowserUnavailableRow = lazyCard(() => import("./BrowserUnavailableRow").then(module => ({ default: module.BrowserUnavailableRow })));
+export const ConciergeOfferCard = lazyCard(() => import("./ConciergeOfferCard").then(module => ({ default: module.ConciergeOfferCard })));
 export const ConnectorCard = lazyCard(() => import("./ConnectorCard").then(module => ({ default: module.ConnectorCard })));
 export const EmailSendCard = lazyCard(() => import("./EmailSendCard").then(module => ({ default: module.EmailSendCard })));
 export const EmailTrustOfferCard = lazyCard(() => import("./EmailSendCard").then(module => ({ default: module.EmailTrustOfferCard })));

@@ -85,6 +85,13 @@ describe("credential env parity with server/workspace-credential-env.ts", () => 
   });
 });
 
+it("masks a bare voice or model key in the log tail", () => {
+  for (const key of ["s" + "k_" + "0fa1b2c3d4e5".repeat(4), "gs" + "k_" + "Ab3Cd5Ef7Gh9".repeat(4)]) {
+    expect(redactSecretsInLine(`voice failed for ${key} (401)`)).toBe(`voice failed for «redacted ${key.length} chars» (401)`);
+  }
+  expect(redactSecretsInLine("sk_buff and sk_test_ stay")).toBe("sk_buff and sk_test_ stay");
+});
+
 it("redacts nested provider banks and private commit credentials", () => {
   const bank = JSON.stringify([{ id: "fixture", key: "opaque-provider-value" }]);
   for (const line of [

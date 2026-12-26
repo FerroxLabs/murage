@@ -1,7 +1,7 @@
 const byId = id => document.getElementById(id);
 const buttons = [...document.querySelectorAll("button[data-action]")];
 let current = null, pending = false;
-const recoveryMessage = state => (state.context?.returnRevoked ? state.context?.updateMessages?.["return-revoked"] : state.context?.updateMessages?.[state.error]) ?? globalThis.murageRecoveryMessages.sentence(state.error, { action: state.errorAction, backupMode: state.context?.backupMode === true, path: state.errorPath });
+const recoveryMessage = state => (state.context?.returnRevoked ? state.context?.updateMessages?.["return-revoked"] : state.context?.updateMessages?.[state.error]) ?? globalThis.murageRecoveryMessages.sentence(state.error, { action: state.errorAction, backupMode: state.context?.backupMode === true, path: state.errorPath, object: state.errorObject });
 function render(state) {
   current = state;
   document.documentElement.dataset.skin = state.context?.skin === "light" ? "light" : "dark";
