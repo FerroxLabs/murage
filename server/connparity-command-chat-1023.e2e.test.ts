@@ -147,7 +147,8 @@ describe.skipIf(process.platform !== "linux")("q1023-connparity-fix: Settings â†
     mkdirSync(join(home, ".murage"), { recursive: true });
     // A command server that appends, to the file named in argv[2], the argv of the process that started it (its parent,
     // Linux /proc), then serves the handshake, two tools and a call. With "banner" in argv[3] it first prints a line
-    // that is not MCP on stdout, as servers that log to stdout do.
+    // that is not MCP on stdout, as servers that log to stdout do. With "crlf" its lines end as a Windows program's do; with
+    // "inner-cr" a carriage return stands inside each line.
     commandServer = join(home, "command-server.mjs");
     writeFileSync(commandServer, `import { appendFileSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -155,7 +156,10 @@ appendFileSync(process.argv[2], JSON.stringify({ parent: readFileSync("/proc/" +
 if (process.argv[3] === "banner") process.stdout.write("command-check 1.0 listening on stdio\\n");
 createInterface({ input: process.stdin }).on("line", (line) => {
   let frame; try { frame = JSON.parse(line); } catch { return; }
-  const reply = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: frame.id, result }) + "\\n");
+  const reply = (result) => {
+    const text = JSON.stringify({ jsonrpc: "2.0", id: frame.id, result });
+    process.stdout.write(process.argv[3] === "crlf" ? text + "\\r\\n" : (process.argv[3] === "inner-cr" ? text.replace(",", ",\\r") : text) + "\\n");
+  };
   if (frame.method === "initialize") reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "command-check", version: "1" } });
   else if (frame.method === "tools/list") reply({ tools: [{ name: "alpha", inputSchema: { type: "object" } }, { name: "beta", inputSchema: { type: "object" } }] });
   else if (frame.method === "tools/call") reply({ content: [{ type: "text", text: "alpha ran" }] });
@@ -214,6 +218,18 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(chat.view).toEqual({ ok: false });
     // THE parity: Test must not pass where the chat gets nothing
     expect(settings.view, JSON.stringify(settings.raw)).toEqual(chat.view);
+  }, 180_000);
+
+  it.each([["crlf", true], ["inner-cr", false]] as const)("W6c a command server whose lines carry a carriage return (%s): Test and a real chat turn agree, works=%s", async (mode, works) => {
+    const marker = join(home, `w6c-${mode}-starts.jsonl`), name = `cmd${mode.replace("-", "")}`;
+    const created = await shell.desktop("POST", "/api/mcp/servers", { name, command: process.execPath, args: [commandServer, marker, mode] });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const settings = await settingsTest(name);
+    expect((await shell.desktop("PATCH", `/api/mcp/servers/${name}`, { enabled: true })).status).toBe(200);
+    const chat = await chatTurn(name);
+    const expected = works ? { ok: true, tools: ["alpha", "beta"] } : { ok: false };
+    expect({ chat: chat.view, settings: settings.view, text: works ? chat.line?.text : undefined }, JSON.stringify(settings.raw))
+      .toEqual({ chat: expected, settings: expected, text: works ? "alpha ran" : undefined });
   }, 180_000);
 
   // ASTRA 14d1f27d48 High 2 (mcp-chat-path-test.ts frameIn): the chat's proxy answers a request the server sends while a

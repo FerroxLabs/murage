@@ -12,37 +12,44 @@ import { openFiles } from "@/components/Files";
 import { Inbox } from "@/components/Inbox";
 import { t } from "@/lib/i18n";
 import { OpenBotListButton } from "@/components/OpenBotListButton";
-import { StatusDot, healthLevelWords } from "@/components/shell/StatusDot";
+import { healthLevelWords } from "@/components/shell/StatusDot";
+import { Chip } from "@/components/ui/Chip";
+import { Notice } from "@/components/ui/Notice";
 import { OtherWorkspacesStrip } from "@/components/shell/lane-slots";
 import { MonthNeedsRow } from "@/components/today/MonthCardView";
 import { RemoteControlNotice } from "@/components/RemoteControlNotice";
-import type { NeedsYouPageProps } from "@/components/shell/shell-contract";
+import type { HealthLevel, NeedsYouPageProps } from "@/components/shell/shell-contract";
+
+/** The Health chip's dot. A level that is not known is grey, never green. */
+const HEALTH_DOT = { ok: "ok", watch: "warn", act: "bad", unknown: "plain" } as const satisfies Record<HealthLevel, string>;
 
 export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps) {
   const { state, dispatch } = useStore();
   const [error, setError] = useState<string>();
+  // One quiet chip in the page's head, which never scrolls, so Health is one click away (Sean 11-01).
+  const healthLink = (
+    <Chip data-needs-health-link dot={HEALTH_DOT[health?.level ?? "unknown"]} onClick={() => dispatch({ type: "showHealth" })}
+      aria-label={t("ux.l2b.health.linkLabel", { level: healthLevelWords(health?.level ?? "unknown") })}>{t("ux.l2b.health.link")}</Chip>
+  );
   return (
-    <main aria-label={t("ux.l2a.door.needsYou")} className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-panel text-ink">
-      <div className="mx-auto flex w-full max-w-4xl items-center justify-between gap-2 px-4 pt-2 sm:px-6">
-        <div className="md:hidden"><OpenBotListButton /></div>
-        <button type="button" data-needs-health-link aria-label={t("ux.l2b.health.linkLabel", { level: healthLevelWords(health?.level ?? "unknown") })} onClick={() => dispatch({ type: "showHealth" })}
-          className="ml-auto inline-flex min-h-10 items-center gap-2 rounded-lg px-2 text-[13px] text-ink-secondary hover:bg-raised-hover hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus">
-          <StatusDot level={health?.level ?? "unknown"} spoken={false} />{t("ux.l2b.health.link")}
-        </button>
-      </div>
+    <main aria-label={t("ux.l2a.door.needsYou")} className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-app text-ink">
       {/* An agency's other owned homes, above the tabs (L6C); nothing for a solo owner. The strip scrolls inside a cap
           (1.0.25 owner report): main clips, so a strip taller than the pane (a long remote-control list) took the Inbox's
           height and left the rest out of reach. Capped, the Inbox keeps the rest of the pane and its own scroller. */}
-      <div className="mx-auto max-h-[40vh] w-full max-w-4xl shrink-0 overflow-y-auto overscroll-contain px-4 sm:px-6">
+      <div className="lk-page max-h-[40vh] !flex-none overflow-y-auto overscroll-contain">
+        <div className="lk-wrap !py-0" data-narrow="">
         <OtherWorkspacesStrip onOpenWorkspace={() => onTabChange("decisions")} />
         {/* The monthly limit heads-up (UX-L2C): a notice only, with Raise limit and Leave it, as on Today. */}
         <div className="pt-2 empty:hidden"><MonthNeedsRow onOpenUsage={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })} /></div>
         {/* 1.0.25 remotedm (A): what the owner's messaging DMs ran, and Pause remote control; nothing when no app is paired. */}
         <div className="pt-2 empty:hidden"><RemoteControlNotice /></div>
+        </div>
       </div>
-      {error && <p role="alert" className="px-4 pt-3 text-[13px] text-danger">{error}</p>}
+      {error && <div role="alert" className="px-4 pt-3"><Notice tone="bad" title={error} /></div>}
       <Inbox
         door
+        headStart={<div className="md:hidden [&>button]:-mx-3 [&>button]:flex [&>button]:size-11 [&>button]:items-center [&>button]:justify-center"><OpenBotListButton /></div>}
+        headEnd={healthLink}
         initialView={tab}
         onViewChange={onTabChange}
         refreshKey={state.routineRuns.length}

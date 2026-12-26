@@ -73,7 +73,7 @@ async function launch() {
     let wsUrl;
     for (let i = 0; i < 200 && !wsUrl && !spawnError && child.exitCode === null && child.signalCode === null; i++) {
       await new Promise(r => setTimeout(r, 100));
-      try { const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); wsUrl = `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
+      try { const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n'); if (path?.startsWith('/devtools/')) wsUrl = `ws://127.0.0.1:${port}${path}`; } catch { /* not yet */ }
     }
     if (spawnError) throw spawnError;
     assert.ok(wsUrl, 'Chrome did not publish its debugging port');
