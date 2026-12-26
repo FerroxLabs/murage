@@ -116,10 +116,12 @@ test("S4: when the note cannot be read the shell keeps moving from the server's 
   let clockNow = 1_000;
   const watch = watchMemoryUpgrade({ dataDir: "/d", read: () => current, onUpdate: (status, percent) => updates.push([status?.upgrade?.state?.phase, status?.upgrade?.state?.step?.awakeElapsedMs, percent]), setTimer: () => 0, clearTimer: () => {}, now: () => clockNow });
   const health = (over, body) => UPGRADING("n4242", { state: over, body });
-  watch.feed(health({ overall: 0.25, step: { awakeElapsedMs: 3000, unit: "none" } }));
-  watch.feed(health({ overall: 0.5, step: { awakeElapsedMs: 4000, unit: "none" } }));
-  watch.feed(health({ overall: 0.5, step: { awakeElapsedMs: 4000, unit: "none" } }));
-  assert.deepEqual(updates, [["migrating", 3000, 25], ["migrating", 4000, 50]]);
+  // the parts of the stage, as the real answer carries them (upgrade-health.ts sends the whole board): the percent is the share of the wait before Murage opens
+  const parts = (done) => ({ phases: [{ id: "migrating", weight: 3, state: "running", done, total: 4 }] });
+  watch.feed(health({ overall: 0.0375, step: { awakeElapsedMs: 3000, unit: "none" } }, parts(1)));
+  watch.feed(health({ overall: 0.075, step: { awakeElapsedMs: 4000, unit: "none" } }, parts(2)));
+  watch.feed(health({ overall: 0.075, step: { awakeElapsedMs: 4000, unit: "none" } }, parts(2)));
+  assert.deepEqual(updates, [["migrating", 3000, 20], ["migrating", 4000, 40]]);
   assert.equal(watch.active(), true);
   // a note that can be read wins
   current = { state: "upgrading", startedAt: 1, updatedAt: 2, phase: "migrating", upgrade: { ok: true, state: stateOf() } };

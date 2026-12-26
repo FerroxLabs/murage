@@ -7,6 +7,7 @@ import { dirname, join, resolve, win32 } from "node:path";
 import { z } from "zod";
 import { syncParentDirectory } from "../../atomic.ts";
 import { ChannelSendError, DurableDelivery, type ChannelRuns } from "../durable-delivery.ts";
+import { ledgerFolderClosed } from "../delivery-ledger-store.ts";
 import { parseRequest, parseResponse, type RpcPolicy } from "./rpc.ts";
 import { readAccountIdentity, type HostEvent, type HostIdentity, type HostNotification, type HostRequestOptions } from "./process-host.ts";
 import { formatSignalRuns, prepareSignalPrompt, SIGNAL_MAX_RESPONSE } from "./transport.ts";
@@ -714,6 +715,8 @@ export class SignalService implements ServiceContract {
         finally { if (timer) clearTimeout(timer); }
       }
       await ledgerClosed;
+      // A receipts file that could not be opened, or was only looked at, has no ledger to stop, but Windows cannot delete it until it is closed.
+      await ledgerFolderClosed(dirname(this.ledgerFile()));
       await this.stopHost();
       const restoring = this.connection.restoring;
       await this.wipe(restoring ? "auth" : "all");
