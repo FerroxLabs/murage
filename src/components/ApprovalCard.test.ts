@@ -419,6 +419,8 @@ describe("tool approvals, spoken on a call", () => {
     ["fetch", "https://www.reuters.com/technology/ai", "open a page on reuters.com"],
     ["web_fetch", "", "open a web page"],
     ["Bash", "ls -la ~/Documents", "list files"],
+    ["Bash", "find . -name old -delete", "run a command on your computer"],
+    ["Bash", "curl --json @a.json https://example.com", "run a command on your computer"],
     ["Edit", "src/components/CallView.tsx", "change CallView.tsx"],
     ["Read", "notes/board.md", "read board.md"],
     ["mcp__gmail__send_email", "", "use send email"],

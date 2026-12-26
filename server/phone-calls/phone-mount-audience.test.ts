@@ -6,7 +6,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  _resetAutomationAncestryForTest, automationAncestry, configureAutomationAncestryFile, hopAutomationAncestry, phoneAncestry, recordAutomationAncestry, recordRequestAncestry,
+  _resetAutomationAncestryForTest, automationAncestry, configureAutomationAncestryFile, hopAutomationAncestry, phoneAncestry, recordAutomationAncestry, turnLevelAt, recordRequestAncestry,
   requestAutomationAncestry, threadAutomationAncestry,
 } from "../automation-ancestry.ts";
 import { delegatedTurnUnattended } from "../browser-extension-integration.ts";
@@ -119,6 +119,7 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
     pairedVenue: null, venueReadMounts: () => false, venuePostMounts: () => null, emailVerdict: { mounted: false },
     database: () => undefined, store, shareMounts: () => null, agentsIntegration, trace: { mark: () => {} },
     userMessage: {}, phoneToolsFor, PHONE_TOOLS_ENV, automationAncestry, phoneAncestry, recordAutomationAncestry,
+    workLevelAt: turnLevelAt, lineLevel: () => undefined, // whose work a turn goes on with: the record alone, no line of the chat
   });
   vm.runInContext(js, context);
   const { startRoutineTurn, list } = context as unknown as {
@@ -280,7 +281,7 @@ it("mounts phone tools only on the owner turn, including on every hop a routine 
   });
   const callback = section("    handoffContinue: info => {", "\n    stopped:").trim().slice("handoffContinue: ".length).replace(/,$/, "");
   const handoffContinue = vm.runInContext(ts.transpileModule(`(${callback})`, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText,
-    vm.createContext({ connectorThread, startCardContinuation })) as (info: unknown) => boolean;
+    vm.createContext({ connectorThread, startCardContinuation, continuedTurn: () => ({}) })) as (info: unknown) => boolean;
   const continued = async (start: () => unknown) => {
     started.length = 0;
     start();

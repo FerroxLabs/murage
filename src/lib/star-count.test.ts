@@ -46,7 +46,8 @@ describe("star count", () => {
   });
 
   it("is null with no fetch at all, and a damaged or future-dated cache reads as missing", async () => {
-    expect(await fetchStarCount(NOW, undefined, memoryStorage())).toBeNull();
+    vi.stubGlobal("fetch", undefined); // (an argument left out means the window's own fetch: the window has none here)
+    try { expect(await fetchStarCount(NOW, undefined, memoryStorage())).toBeNull(); } finally { vi.unstubAllGlobals(); }
     for (const raw of ["x", "null", '{"count":-1,"at":0}', JSON.stringify({ count: 5, at: NOW + 60_000 })]) {
       const storage = memoryStorage();
       storage.setItem(STAR_COUNT_STORE_NAME, raw);

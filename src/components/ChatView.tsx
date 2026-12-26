@@ -183,7 +183,7 @@ import { currentSendKey, subscribeSendKey } from "@/lib/send-key";
 import { fetchOriginalScreenFrame, usePagedScreenFrame } from "@/lib/paged-screen-frame";
 import { isPhoneClient } from "@/lib/phone-client";
 import { commChipAction } from "@/lib/comm-chip-visibility";
-import { useMessageById } from "@/lib/held-message";
+import { useMessageById, useReplyTarget } from "@/lib/held-message";
 import {
   SCROLLBACK_TRIGGER_PX,
   TRANSCRIPT_WINDOW_SIZE,
@@ -1011,7 +1011,7 @@ function Bubble({
 const loadDelegationPack = (packId: string) => api(`/api/delegation-packs/${encodeURIComponent(packId)}`) as Promise<{ rows: PreparedPackRow[] }>;
 
 /** A tool run: spinner while live, check/cross once settled. */
-function ActivityChip({ message, botName }: { message: Message; botName: string }) {
+export function ActivityChip({ message, botName }: { message: Message; botName: string }) {
   const { dispatch } = useStoreActions();
   const { peer, groupVisible } = useStoreSelector(useMemo(() => activitySelector(message.comm), [message.comm?.withBotId, message.comm?.groupId]));
   const tool = message.tool;
@@ -1066,7 +1066,7 @@ function ActivityChip({ message, botName }: { message: Message; botName: string 
       <div className="flex min-w-0 max-w-[min(var(--chat-bubble-max),var(--chat-bubble-pct))] max-md:max-w-full flex-col items-start gap-1">
         <div
           data-testid="tool-chip"
-          className={cn(CHIP, failed ? "text-danger" : "text-ink-secondary")}
+          className={cn(CHIP, failed && !tool.notRun ? "text-danger" : "text-ink-secondary")}
         >
           <span className="shrink-0">
             {noResult ? (
@@ -1074,16 +1074,16 @@ function ActivityChip({ message, botName }: { message: Message; botName: string 
             ) : tool.ok === undefined ? (
               <WorkingDots size={3.5} />
             ) : failed ? (
-              <X size={13} />
+              tool.notRun ? <Minus size={13} aria-hidden="true" /> : <X size={13} />
             ) : (
               <Check size={13} className="text-success" />
             )}
           </span>
-          <span data-testid="tool-chip-name" className={cn(CHIP_NAME, "font-mono")}>{toolBudgetLabel(tool.name) ?? loopNoticeLabel(tool.name) ?? tool.name}</span>
+          <span data-testid="tool-chip-name" className={tool.notRun ? "min-w-0 [overflow-wrap:anywhere]" : cn(CHIP_NAME, "font-mono")}>{tool.notRun ? tool.notRunFile ? t("toolChip.notRunFile", { file: tool.notRunFile }) : t("toolChip.notRun") : toolBudgetLabel(tool.name) ?? loopNoticeLabel(tool.name) ?? tool.name}</span>
           {noResult && <span data-testid="tool-chip-no-result" className="shrink-0">{t("toolChip.noResult")}</span>}
           {/* not mono: the argument reads as prose beside the tool's name, and
               inherits the chip's colour so a failed call stays one piece */}
-          {tool.summary && (
+          {tool.summary && !tool.notRun && (
             <span data-testid="tool-chip-summary" className="min-w-0 truncate">
               {tool.summary}
             </span>
@@ -1364,8 +1364,9 @@ export const MessagesList = memo(function MessagesList({
               // the engine hit its limit: another engine for this message, or wait (1.0.4 SL-I I5)
               if (isLimitOfferCard(m)) return <LimitOfferCard threadId={bot.threadId} message={m} instances={privateChat ? instances : undefined} />;
               // bot email (1.0.9): the email card carries its own Send / Edit / Don't send
-              if (m.card?.emailSend) return <EmailSendCard threadId={bot.threadId} message={m} />;
+              // the trust offer first: its card also carries an emailSend link to its approval record
               if (m.card?.emailTrustOffer) return <EmailTrustOfferCard threadId={bot.threadId} message={m} />;
+              if (m.card?.emailSend) return <EmailSendCard threadId={bot.threadId} message={m} />;
               if (m.card?.requestId && m.card.tool) {
                 return <ApprovalCard bot={bot} message={m} />;
               }
@@ -1491,6 +1492,7 @@ export const MessagesList = memo(function MessagesList({
                   />
                 );
               }
+              if (m.tool?.notRun) return <ActivityChip message={m} botName={bot.name} />;
               if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen) && !m.tool?.handoff && !m.tool?.continuation) return null;
               return <ActivityChip message={m} botName={bot.name} />;
             }
@@ -1654,11 +1656,12 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   const provisioning = state.provisioning[bot.id];
   const mascotMotion = state.mascotMotion?.botId === bot.id ? state.mascotMotion : null;
   const [findOpen, setFindOpen] = useState(false);
-  const { replyTo, selectReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
+  const { replyTo: heldReply, replyId, selectReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
     bot.threadId,
     `bot:${bot.id}:${bot.threadId}`,
     bot.messages,
   );
+  const replyTo = useReplyTarget(bot.threadId, replyId, heldReply, bot.messages);
   useEffect(() => setFindOpen(false), [bot.threadId]);
   useEffect(() => {
     const onFind = (event: KeyboardEvent) => {

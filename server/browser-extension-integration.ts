@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { startBrowserExtensionBroker } from "./browser-extension-broker.ts";
 import { browserExtensionResourcesPath } from "./browser-extension-listing.ts";
 import { extensionRefusal } from "./browser-extension-refusals.ts";
-import { createBrowserExtensionService, type YourTurnInfo } from "./browser-extension-service.ts";
+import { createBrowserExtensionService, type HandoffBy, type YourTurnInfo } from "./browser-extension-service.ts";
 import { BrowserExtensionApprovals, browserActionCardTitle, type ContinuationInfo } from "./browser-extension-approvals.ts";
 import { PayCardFlow } from "./pay-card.ts";
 import { HUMAN_DECISION_MS } from "../shared/browser-extension-protocol.ts";
@@ -99,13 +99,17 @@ export class BrowserExtensionIntegration {
     /** C2: the saved browser state could not be used and was set aside (or is newer than this Murage). Told once, to the owner. */
     stateRecovered?: (info: { kind: "damaged" | "newer"; text: string }) => void;
     /** C2 / T25: the owner pressed Continue after a hand-over. Start the bot's continuation turn. Return false when the bot is busy; it is tried again. */
-    handoffContinue?: (info: { context: BindingContext; site: string; text: string; bot: BotRecord }) => boolean | void | Promise<boolean | void>;
+    handoffContinue?: (info: { context: BindingContext; site: string; text: string; by?: HandoffBy; bot: BotRecord }) => boolean | void | Promise<boolean | void>;
+    /** Whose turn is handing the tab over now (its Continue goes on as that one's). */
+    handoffBy?: (context: BindingContext) => HandoffBy;
     /** The provider instances the bot-engine checker may use (text-only, never the bot's agent session). */
     botFolderOf?: (botId: string, threadId: string) => string | undefined;
     checkerInstances?: () => ProviderInstance[];
     /** T22: the owner answered a card after its call had returned WAITING (or after a restart). Start the continuation turn: the approved step
      * is repeated by the bot and used once, or the owner's decline is told to it. Return false when the bot is busy; it is tried again. */
     continueCard?: (info: ContinuationInfo & { bot: BotRecord }) => boolean | void | Promise<boolean | void>;
+    /** A site card was put to the owner in this conversation, or came back with any answer but Allow. The owner's Share raises one outside a browser call. */
+    siteAsked?: (threadId: string) => void;
     /** T20: a task ended (End task, Stop, idle, 8 hours, routine end, takeover). T34's end-of-task offer reads the status; this is the push. */
     taskEnded?: (info: { context: BindingContext; bot: BotRecord; taskId: string; reason: string }) => void;
     /** T20/T37: this conversation is an unattended routine run. A routine never asks, so it never mints a grant. */
@@ -217,14 +221,17 @@ export class BrowserExtensionIntegration {
         // EXT-RESTART 3.7: one chat line per binding that was running a task when Chrome or Murage closed.
         onConnectionLost: info => { const bot = this.options.bot(info.context.botId); this.ownerLine(info.context, `Chrome or Murage closed while ${bot?.name ?? "your bot"} was using the browser, so the task is paused. Check the page, then press Resume in Murage or in the Murage for Chrome side panel.`); },
         onContinue: info => { this.continueWhenFree(info, 0); },
+        ...(this.options.handoffBy ? { handoffBy: this.options.handoffBy } : {}),
         // The side panel already shows the conversation under the name, so the name is the bot's alone.
         botLabel: context => extensionBindName(this.options.bot(context.botId), context.botId),
         askSite: async (context, origin, binding) => {
           const bot = this.options.bot(context.botId);
           if (!bot) return "never";
+          this.options.siteAsked?.(context.threadId);
           const state = await this.approvals.ask({ bot, threadId: context.threadId, bindingId: context.bindingId, generation: context.generation,
             digest: createHash("sha256").update(JSON.stringify(["site", context, origin])).digest("hex"),
             summary: `Let ${bot.name} read and work on ${origin}? Site access is remembered for this browser task. It does not approve purchases, messages or other changes.`, scope: "site", call:{tool:"browser_site",input:{origin}}, waitMs: HUMAN_WAIT_MS, binding, kind: "site", title: `${bot.name} wants to use ${(() => { try { return new URL(origin).host || origin; } catch { return origin; } })()}` });
+          if (state !== "allow") this.options.siteAsked?.(context.threadId);
           return state === "allow" ? "allow" : state === "waiting" ? "waiting" : "ask";
         },
         askAction: async (context, action, binding) => {
@@ -349,7 +356,7 @@ export class BrowserExtensionIntegration {
     } catch { /* the panel's next status shows what is true */ }
   }
   /** The continuation turn after Continue. A busy bot is tried again every few seconds, for half an hour or until the task is no longer running, and never run twice. */
-  private continueWhenFree(info: { context: BindingContext; site: string; text: string }, attempt: number) {
+  private continueWhenFree(info: { context: BindingContext; site: string; text: string; by?: HandoffBy }, attempt: number) {
     const bot = this.options.bot(info.context.botId); if (!bot) return;
     const status = this.service?.status().bindings.find(binding => binding.bindingId === info.context.bindingId);
     if (!status || status.state !== "active") return;
@@ -427,6 +434,13 @@ export class BrowserExtensionIntegration {
       if (!service.stoppedByExtension(binding.bindingId) && held()) throw new Error('Chrome has not acknowledged stopping the old task.');
     }
   }
+  /** When the owner last stopped browser work in this conversation, until they press Start again there. Read from the saved file while the
+   * service has not started since a restart. */
+  ownerStoppedAt(threadId: string): number | undefined {
+    if (this.service) return this.service.ownerStoppedAt(threadId);
+    try { return (JSON.parse(readFileSync(join(this.options.dataDir, "browser-extension", "state.json"), "utf8")) as { ownerStops?: Record<string, number> }).ownerStops?.[threadId]; }
+    catch { return undefined; /* nothing saved */ }
+  }
   /** A saved task record of this bot (state.json, or its unconfirmed write). Unreadable counts as saved: fail closed. */
   private savedBindingFor(botId: string): boolean {
     const file = join(this.options.dataDir, "browser-extension", "state.json");
@@ -490,7 +504,9 @@ export class BrowserExtensionIntegration {
   async ownerAction(bindingId: string, action: string, input: { origin?: string; access?: "allow" | "ask" | "never"; surface?: "desktop" | "phone" | "panel"; generation?: number } = {}) {
     const service = this.service;
     if (!service) throw new Error("Browser connection is unavailable.");
-    if (action === "stop" || action === "pause") { this.approvals.cancelBinding(bindingId); return service[action](bindingId); }
+    // The owner's own press names its surface; Murage's stops (a switch, Off, a revoked client) name none.
+    if (action === "stop") { this.approvals.cancelBinding(bindingId); return service.stop(bindingId, input.surface !== undefined); }
+    if (action === "pause") { this.approvals.cancelBinding(bindingId); return service.pause(bindingId); }
     // RES-003: a new task after Stop is the owner's to start. It gives no authority back (a new binding, no grants), so the desktop, the panel and the phone may all do it; a bot call never reaches here.
     if (action === "start" || action === "newtask") {
       const binding=service.status().bindings.find(b=>b.bindingId===bindingId);

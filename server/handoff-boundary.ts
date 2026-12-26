@@ -44,7 +44,7 @@ import { type HumanPrincipal } from "./human-principals.ts";
 import { type ProjectCard } from "./project-records.ts";
 import { APP_CHILD_NOT_ALLOWED, assertNotAppChild, refuseAppChild } from "./app-trigger-zero.ts";
 import { readDoneWhen } from "./done-when.ts";
-import { hopAutomationAncestry, recordRequestAncestry } from "./automation-ancestry.ts";
+import { hopAutomationAncestry, recordRequestAncestry, turnLevelAt } from "./automation-ancestry.ts";
 import type { PackAuthority } from "./delegation-pack/types.ts";
 
 export type EventReply = { status: number; body: unknown };
@@ -1289,7 +1289,7 @@ async function holdPeerWork(bx: DelegateBotRouteContext | AskBotRouteContext, fr
       const peer = captureHeldPeerAuthority(bx, target.id);
       if (peer.depth >= bx.MAX_COMMS_DEPTH) { unrun(); return botReply(200, { error: status('depth_exhausted') }); }
       const ref = peer.handoffId;
-      if (!bx.holdBotWork?.(target.id, { kind, fromBotId: claim.botId, fromThreadId: claim.threadId, text: message, peer, ref })) {
+      if (!bx.holdBotWork?.(target.id, { kind, fromBotId: claim.botId, fromThreadId: claim.threadId, text: message, peer, ref, ownWork: turnLevelAt(claim.threadId) === "own" })) {
         unrun(); return botReply(409, { error: status('no_such_bot') });
       }
       slot.commit(); record(`held-bot:${ref}`);
