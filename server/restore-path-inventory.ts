@@ -563,6 +563,10 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Moves engine configuration, credentials or scoped engine workspace entries."
   },
+  "server/earlier-engines.ts::save::renameSync::0": {
+    "kind": "not-live-db",
+    "reason": "Publishes the list of running engines from its temporary sibling. A small JSON file; never a messages database."
+  },
   "server/email/caps-file.ts::writeCapsFile::renameSync::0": {
     "kind": "not-live-db",
     "reason": "Publishes the email capability JSON record."
@@ -1147,6 +1151,8 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
   "server/store.ts::migrateRetiredSelections::move::4": {"kind": "not-live-db", "reason": "Migrates the saved model selection object to a current route in memory."},
   "server/telegram-service.ts::channelForPairing::renameSync::0": {"kind": "not-live-db", "reason": "Quarantines the invalid Telegram pairing state JSON before issuing a challenge."},
   "server/windows-private-directory.ts::persist::renameSync::0": {"kind": "not-live-db", "reason": "Publishes the private directory's ACL verification marker JSON."},
+  "server/wipe-guard/guard-file.ts::arm::linkSync::0": {"kind": "not-live-db", "reason": "Places the current turn's private file in its engine process's own temporary folder."},
+  "server/wipe-guard/guard-file.ts::arm::renameSync::0": {"kind": "not-live-db", "reason": "Places the current turn's private file in its engine process's own temporary folder."},
   "server/wipe-guard/shim/tests/profile_variants.py::<module>::shutil.copytree::0": {"kind": "not-live-db", "reason": "Copies a shim into a test temporary folder to run the profile matrix."},
   "server/wipe-guard/shim/tests/test_shim.py::setUp::shutil.copyfile::0": {"kind": "not-live-db", "reason": "Copies a shim or fixture executable into a test temporary folder."},
   "server/wipe-guard/shim/tests/test_shim.py::test_19_missing_libraries_fail_open::shutil.copytree::0": {"kind": "not-live-db", "reason": "Copies a shim or fixture executable into a test temporary folder."},

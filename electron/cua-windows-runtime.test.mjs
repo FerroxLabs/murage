@@ -1141,3 +1141,77 @@ describe("BLOCK fixes on 7b894ab0dc (ASTRA retry, FABLE locale-independent absen
     });
   }
 });
+
+// GitHub #50: after a force quit, a pid another program took over, or a record the kill cut short, read as a living
+// driver for as long as that lasted, and every backup and update stopped at "could not finish closing".
+describe("GitHub #50: files a killed app left are no living driver", () => {
+  const pidFile = path.join("C:\\U\\cua", "driver.pid");
+  const OURS = "C:\\R\\cua-win32-x64\\cua-driver.exe";
+  const record = (start) => JSON.stringify({ pid: 777, start, generation: "00000000000f" });
+  // what Windows answers for a service's pid: it cannot be opened, tasklist lists it, the process list names it
+  const table = (...others) => [{ pid: 4242, exe: "C:\\R\\Murage.exe", comm: "Murage.exe" }, ...others];
+  const denied = (over) => ({ processStart: vi.fn((pid) => (pid === 777 ? null : "132000000000005000")), terminateIfStart: vi.fn(() => "terminated"), processPresence: vi.fn(() => "unknown"), ...over });
+  const row = '"svchost.exe","777","Services","0","10,000 K"\r\n';
+  const service = { pid: 777, exe: null, comm: "svchost.exe" };
+  const LEFT = [
+    ["its pid now belongs to a Windows service", record("131111111111111111"), denied({ processes: () => table(service) })],
+    ["its start was never recorded and its pid belongs to another program", record(null), denied({ processStart: vi.fn(() => "139999999999999999"), processes: () => table({ pid: 777, exe: "C:\\Other\\notes.exe", comm: "notes.exe" }) })],
+    ["the record was cut short", "", denied({ processes: () => table(service) })],
+    ["the same pid and start run another program", record("131111111111111111"), denied({ processStart: vi.fn(() => "131111111111111111"), processes: () => table({ pid: 777, exe: "C:\\Other\\cua-driver.exe", comm: "cua-driver.exe" }) })],
+  ];
+  for (const pref of [true, false]) for (const [name, text, native] of LEFT) {
+    it(`${name}, Local control ${pref ? "on" : "off"}: the files go at start, nothing is ended, a backup can close`, async () => {
+      const deleteDescriptor = vi.fn();
+      const r = rig({ pref, native, deleteDescriptor, runTasklist: async () => ({ code: 0, stdout: row }) });
+      r.memFs.files.set(ownerRecordPath, text);
+      r.memFs.files.set(pidFile, "777");
+      const starting = r.runtime.initialize();
+      await r.clock.advance(6_000);
+      const status = await starting;
+      expect(status.reasonCode, "no leftover driver is reported").toBeUndefined();
+      expect(r.spawn).toHaveBeenCalledTimes(pref ? 1 : 0);
+      expect(r.memFs.files.has(pidFile)).toBe(false);
+      expect(r.memFs.files.has(ownerRecordPath)).toBe(pref); // the new driver's own
+      expect(deleteDescriptor).toHaveBeenCalled();
+      const closing = r.runtime.shutdown("quit").then(() => "closed", (error) => error.code);
+      await r.clock.advance(6_000);
+      expect(await closing).toBe("closed");
+      expect(r.native.terminateIfStart).not.toHaveBeenCalled();
+      expect(r.killed).toEqual(r.spawned.map((item) => item.child.pid));
+    });
+  }
+  it("a leftover that was still there at start and is gone when the backup closes the app: cleared then, the backup goes on", async () => {
+    let list = table({ pid: 777, exe: OURS, comm: "cua-driver.exe" });
+    const r = rig({ pref: false, native: denied({ processes: () => list }), runTasklist: async () => ({ code: 0, stdout: row }) });
+    r.memFs.files.set(ownerRecordPath, record(null));
+    await r.runtime.initialize();
+    expect(r.memFs.files.has(ownerRecordPath), "our program at that pid is not cleared").toBe(true);
+    list = table(service);
+    await r.runtime.shutdown("quit");
+    expect(r.memFs.files.has(ownerRecordPath)).toBe(false);
+  });
+  it.each([["cut short", "{"], ["without a start", record(null)]])("CONTROL a record %s while our own driver program runs is not cleared and not ended", async (_name, text) => {
+    const r = rig({ pref: true, native: denied({ processes: () => table({ pid: 777, exe: OURS, comm: "cua-driver.exe" }) }), runTasklist: async () => ({ code: 0, stdout: row }) });
+    r.memFs.files.set(ownerRecordPath, text);
+    expect((await r.runtime.initialize()).reasonCode).toBe("driver-stuck");
+    expect(r.spawn).not.toHaveBeenCalled();
+    expect(r.native.terminateIfStart).not.toHaveBeenCalled();
+    expect(r.memFs.files.has(ownerRecordPath)).toBe(true);
+  });
+  it.each([["cua-driver.exe"], [null]])("CONTROL the recorded driver, listed as %s with a program that could not be read, is stopped by pid and start", async (comm) => {
+    let alive = true;
+    const r = rig({ pref: true, native: {
+      processStart: vi.fn((pid) => (pid === 777 ? (alive ? "131111111111111111" : null) : "132000000000005000")),
+      terminateIfStart: vi.fn(() => { alive = false; return "terminated"; }), processPresence: vi.fn(() => (alive ? "present" : "absent")),
+      processes: () => table({ pid: 777, exe: null, comm }) } });
+    r.memFs.files.set(ownerRecordPath, record("131111111111111111"));
+    await r.runtime.initialize();
+    expect(r.native.terminateIfStart).toHaveBeenCalledWith(777, "131111111111111111");
+    expect(r.spawn).toHaveBeenCalledTimes(1);
+  });
+  it.each([["throws", () => { throw new Error("EIO"); }], ["does not name this app", () => [service]]])("CONTROL a process list that %s proves nothing", async (_name, processes) => {
+    const r = rig({ pref: true, native: denied({ processes }), runTasklist: async () => ({ code: 0, stdout: row }) });
+    r.memFs.files.set(ownerRecordPath, record("131111111111111111"));
+    expect((await r.runtime.initialize()).reasonCode).toBe("driver-stuck");
+  });
+});
