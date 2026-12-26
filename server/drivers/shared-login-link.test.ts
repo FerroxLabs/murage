@@ -659,6 +659,8 @@ describe("r15: persistence failures block the launch; deletions are durable; inh
     const first = scopedCodexHome(env, CODEX, "bot-inh")!;
     replaceOwner(codex, "T2");
     writeFileSync(join(codex, "config.toml"), 'model = "NEW-PROVIDER"\n');
+    // as long as the old text: the owner's edit is told by its time, and two writes inside one tick of the kernel's file clock (up to 10 ms) share it
+    utimesSync(join(codex, "config.toml"), 1, 1);
     const second = scopedCodexHome({ HOME: codex, CODEX_HOME: first }, CODEX, "bot-inh")!;
     expect(second).toBe(join(first, "login-g1"));
     expect(readFileSync(join(second, "config.toml"), "utf8")).toContain("NEW-PROVIDER");

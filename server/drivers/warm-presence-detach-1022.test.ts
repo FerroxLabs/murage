@@ -101,11 +101,11 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     const spawnedAt = Date.now();
     const prewarmPid = spawns()[before]!;
     rmSync(hangFile); // the send's own process starts normally
-    const sentAt = Date.now();
+    const sentAt = Date.now(), said = lines.length;
     let failed: unknown = null;
     const second = await send("two").catch((error) => { failed = error; return null; });
     const completed = second ? await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 20_000) : null;
-    const dispatch = lines.find((l) => l.at >= sentAt && l.line.startsWith(`codex dispatch thread=${threadId} `));
+    const dispatch = lines.slice(said).find((l) => l.line.startsWith(`codex dispatch thread=${threadId} `));
     // W-PR6a'-codex:sent — the send is never failed because of the prewarm (base: takeover, TAKEOVER_FAILED_MESSAGE or a late dispatch)
     expect({ failed: failed === null ? null : String(failed), ok: (completed as { ok?: boolean } | null)?.ok ?? null }).toEqual({ failed: null, ok: true });
     // W-PR6a'-codex:at-once — dispatched by the prewarm's own start + the claim bound + 1 s, not after the hung process's slow close
@@ -147,10 +147,10 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     // it reaches its park call (setup for the guard: the same with and without it)
     const parked = await eventually(() => lines.some((l) => l.line === `codex prewarm thread=${threadId} parked=true`), 8_000);
     await new Promise((r) => setTimeout(r, 300));
-    const threeAt = Date.now();
+    const threeAt = Date.now(), saidThree = lines.length;
     const third = await send("three");
     await recorder.until((e) => e.type === "turn.completed" && e.turnId === third.turnId, 20_000);
-    const dispatch3 = lines.find((l) => l.at >= threeAt && l.line.startsWith(`codex dispatch thread=${threadId} `))?.line;
+    const dispatch3 = lines.slice(saidThree).find((l) => l.line.startsWith(`codex dispatch thread=${threadId} `))?.line;
     // W-PR6a-codex-retain:send-engine-kept — send two ran on its own new process and send three reuses THAT process
     // (without the guard the abandoned prewarm is retained over it: send three finds the prewarm's process instead)
     expect({ failed, ok: (done2 as { ok?: boolean } | null)?.ok ?? null, twoWarm, parked, twoNewProcess: afterTwo.length === 1 && afterTwo[0] !== prewarmPid, three: dispatch3, newSpawns: spawns().length - before - 1 - afterTwo.length }).toEqual({ failed: null, ok: true, twoWarm: true, parked: true, twoNewProcess: true, three: `codex dispatch thread=${threadId} process=reused reason=unchanged`, newSpawns: 0 });
@@ -190,10 +190,10 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     writeFileSync(resumeGate, ""); // the given-back start finishes now
     await new Promise((r) => setTimeout(r, 1_500));
     const idleAfter = warmPool.idleCount();
-    const sendAt = Date.now();
+    const sendAt = Date.now(), said = lines.length;
     const second = await send("two");
     await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 20_000);
-    const dispatch2 = lines.find((l) => l.at >= sendAt && l.line.startsWith(`codex dispatch thread=${threadId} `))?.line ?? "";
+    const dispatch2 = lines.slice(said).find((l) => l.line.startsWith(`codex dispatch thread=${threadId} `))?.line ?? "";
     // W-PR6a-codex-epoch:no-late-park — admitted, given back (false past the wait), and after the away edge nothing is parked: the next
     // send spawns its own process (base: the late start parks and the send reuses the prewarm's process)
     expect({ admitted: admitted.ok, started, prewarmSpawned: prewarmPid !== undefined, idleAfter, sendSpawned: dispatch2.includes("process=spawned") }).toEqual({ admitted: true, started: false, prewarmSpawned: true, idleAfter: 0, sendSpawned: true });
@@ -267,11 +267,11 @@ posixOnly("W-PR6 (a') Codex: a send behind a hung prewarm detaches it and runs c
     const prewarmPid = spawns()[before]!;
     rmSync(hangFile);
     (warmPool as { ownerAway?: (cause: string) => number }).ownerAway?.("locked");
-    const sentAt = Date.now();
+    const sentAt = Date.now(), said = lines.length;
     let failed: unknown = null;
     const second = await send("two").catch((error) => { failed = error; return null; });
     const completed = second ? await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 30_000) : null;
-    const dispatch = lines.find((l) => l.at >= sentAt && l.line.startsWith(`codex dispatch thread=${threadId} `));
+    const dispatch = lines.slice(said).find((l) => l.line.startsWith(`codex dispatch thread=${threadId} `));
     // W-PR6a-codex-away:at-once — sent, delivered, and dispatched within 1 s of the send (base / 831b2c39bc: only past the 10 s claim)
     expect({ failed: failed === null ? null : String(failed), ok: (completed as { ok?: boolean } | null)?.ok ?? null, atOnce: dispatch !== undefined && dispatch.at - sentAt < 1_000 + LOAD_SLACK }).toEqual({ failed: null, ok: true, atOnce: true });
     const after = spawns().slice(before + 1);
@@ -347,11 +347,11 @@ posixOnly("W-PR6 (a') Claude: a send behind a hung prewarm detaches it and runs 
       const startedAt = Date.now();
       const warming = instance.adapter.prewarm!(threadId);
       expect(await eventually(() => !hangNext)).toBe(true);
-      const sentAt = Date.now();
+      const said = lines.length; // (the prewarm has said its own dispatch: it can be in the same millisecond as the send)
       let failed: unknown = null;
       const second = await send("two", session).catch((error) => { failed = error; return null; });
       const completed = second ? await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 20_000).catch(() => null) : null;
-      const dispatched = () => lines.filter((l) => l.at >= sentAt && l.line.startsWith(`claude dispatch thread=${threadId} `));
+      const dispatched = () => lines.slice(said).filter((l) => l.line.startsWith(`claude dispatch thread=${threadId} `));
       // W-PR6a'-claude:sent — never failed because of the prewarm (base: stop, wait for its close, "the stopped turn has not closed yet")
       expect({ failed: failed === null ? null : String(failed), ok: (completed as { ok?: boolean } | null)?.ok ?? null }).toEqual({ failed: null, ok: true });
       // W-PR6a'-claude:at-once — dispatched by the prewarm's own start + the claim bound + 1 s
@@ -386,14 +386,14 @@ posixOnly("W-PR6 (a') Claude: a send behind a hung prewarm detaches it and runs 
     expect(await eventually(() => readFileSync(hangLog, "utf8").trim().length > 0)).toBe(true);
     const prewarmPid = Number(readFileSync(hangLog, "utf8").trim().split("\n")[0]);
     rmSync(hangFile);
-    const sentAt = Date.now();
+    const sentAt = Date.now(), said = lines.length;
     let failed: unknown = null;
     const second = await send("two", session).catch((error) => { failed = error; return null; });
     const completed = second ? await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 15_000).catch(() => null) : null;
     // W-PR6a'-claude-park:sent — the reply is delivered (base: the send writes into the hung CLI and never completes)
     expect({ failed: failed === null ? null : String(failed), ok: (completed as { ok?: boolean } | null)?.ok ?? null }).toEqual({ failed: null, ok: true });
     // W-PR6a'-claude-park:cold — dispatched at once on a new process, never on the hung prewarm
-    const dispatch = lines.find((l) => l.at >= sentAt && l.line.startsWith(`claude dispatch thread=${threadId} `));
+    const dispatch = lines.slice(said).find((l) => l.line.startsWith(`claude dispatch thread=${threadId} `));
     const seen = JSON.parse(readFileSync(process.env.FAKE_CLAUDE_DUMP!, "utf8")) as { pid: number };
     expect({ reason: /process=(\S+ reason=\S+)/.exec(dispatch!.line)?.[1], newPid: seen.pid !== prewarmPid, at: dispatch!.at - sentAt < 1_000 }).toEqual({ reason: "spawned reason=prewarm-start-unconfirmed", newPid: true, at: true });
   }, 60_000);

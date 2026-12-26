@@ -11,6 +11,7 @@ import { setLocale, t } from "@/lib/i18n";
 import murageMark from "@/assets/brand/murage-mark.svg";
 import type { AttentionItems, AttentionResult, AttentionWindowBridge } from "../attention-ui/bridge";
 
+const DRAFT = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 let root: Root, container: HTMLDivElement, bridge: AttentionWindowBridge, data: AttentionItems, change: () => void, rev = 0;
 const button = (label: string) => [...container.querySelectorAll("button")].find(node => (node.getAttribute("aria-label") ?? node.textContent) === label)!;
 const click = async (label: string) => { await act(async () => button(label).click()); };
@@ -50,7 +51,7 @@ it("Bubble shows only the pinned avatar; quick chat sends cleaned words exactly 
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => { const send = button(t("trayPanel.send")); send.click(); send.click(); });
-  expect(bridge.sendToPinned).toHaveBeenCalledExactlyOnceWith("hello"); expect(bridge.sendToChief).not.toHaveBeenCalled();
+  expect(bridge.sendToPinned).toHaveBeenCalledExactlyOnceWith("hello", expect.stringMatching(DRAFT)); expect(bridge.sendToChief).not.toHaveBeenCalled();
   await act(async () => finish({ ok: true })); expect(container.textContent).toContain(t("float.sent"));
   expect(input.value).toBe("");
 });
@@ -307,7 +308,7 @@ it("a successful bubble send clears its own composer even if Escape folded it wh
   await act(async () => finish({ ok: true }));
   await choose();
   expect(container.querySelector("input")?.value).toBe("");
-  expect(bridge.sendToPinned).toHaveBeenCalledExactlyOnceWith("hello");
+  expect(bridge.sendToPinned).toHaveBeenCalledExactlyOnceWith("hello", expect.stringMatching(DRAFT));
 });
 
 it.each(["bubble", "dock"] as const)("%s draws the chosen body and prop, and announces the bot and state", async kind => {
@@ -349,4 +350,30 @@ it.each(["bubble", "dock"] as const)("%s loads the portrait delivered by the gat
   expect(image!.style.display).toBe("");
   expect(image!.style.transform).toBe("scale(1.5)");
   expect(container.querySelector(".float-bot [data-mascot-prop]")).toBeNull();
+});
+
+it.each(["bubble", "dock"] as const)("%s: one draft keeps one send id until it is edited, cleared or sent", async kind => {
+  Object.assign(data.bots![0]!, { messageToken: "alpha-message" });
+  const answers: AttentionResult[] = [{ ok: false, reason: "delivery-unknown" }, { ok: false, reason: "arrived" }, { ok: false, reason: "arrived" }, { ok: true }, { ok: true }];
+  const ids: string[] = [];
+  bridge.sendToPinned = vi.fn(async (_text, id) => { ids.push(id); return answers[ids.length - 1]!; });
+  bridge.sendToFloatBot = vi.fn(async (_token, _text, id) => { ids.push(id); return answers[ids.length - 1]!; });
+  const type = async (value: string) => { await act(async () => {
+    const input = container.querySelector("input")!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }); };
+  const alert = () => container.querySelector(".float-card-content [role=alert]")?.textContent;
+  await mount(kind); await choose(); await type("yes"); await click(t("trayPanel.send"));
+  expect(alert()).toBe(t("send.checkFailed"));
+  // folding the card away and coming back is still the same draft
+  await click(t("float.collapse")); await choose(); await click(t("trayPanel.send"));
+  expect(alert()).toBe(`${t("ux.l4b.submittedFailed")} ${t("ux.l4b.missing")}`);
+  expect(container.querySelector("input")!.value).toBe("yes"); expect(container.textContent).not.toContain(t("float.sent"));
+  await type(""); await type("yes"); await click(t("trayPanel.send"));
+  await type("yes!"); await click(t("trayPanel.send"));
+  expect(container.textContent).toContain(t("float.sent")); expect(container.querySelector("input")!.value).toBe("");
+  await type("yes!"); await click(t("trayPanel.send"));
+  expect(ids).toHaveLength(5); for (const id of ids) expect(id).toMatch(DRAFT);
+  expect(ids[1]).toBe(ids[0]); expect(new Set(ids).size).toBe(4);
 });

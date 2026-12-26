@@ -180,14 +180,16 @@ it.each([0, 1, 100, 100_000].flatMap(count => [false, true].map(scheduled => ({ 
   "R4 B3 real dispatch visits bounded records with $count retained runs (scheduled=$scheduled)", async ({ count, scheduled }) => {
   const { manager, definition, state, run } = historyFixture();
   let visits = 0;
+  let measuring = false;
   const visited = new Set<RoutineRun>();
-  const measured = (row: RoutineRun) => new Proxy(row, { get(target, key, receiver) {
-    visits++; visited.add(target);
+  const measure: ProxyHandler<RoutineRun> = { get(target, key, receiver) {
+    if (measuring) { visits++; visited.add(target); }
     return Reflect.get(target, key, receiver);
-  } });
-  state.runs = Array.from({ length: count }, (_, n) => measured(run(`old-${n}`)));
-  // Add a live run after the retained history, through the normal append boundary.
-  state.runs.push(measured(run("live", "running", "execution-thread")));
+  } };
+  const retained = Array.from({ length: count }, (_, n) => new Proxy(run(`old-${n}`), measure));
+  retained.push(new Proxy(run("live", "running", "execution-thread"), measure));
+  // Install the complete history once through the watched boundary.
+  state.runs = retained;
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const start = source.indexOf("        // Actions get an operation identity");
   const end = source.indexOf("        authorize();", start);
@@ -197,7 +199,7 @@ it.each([0, 1, 100, 100_000].flatMap(count => [false, true].map(scheduled => ({ 
   const lookup = vi.spyOn(manager, "routineRunForThread");
   const threadId = scheduled ? "execution-thread" : "ordinary-thread";
   {
-    visits = 0; visited.clear(); list.mockClear(); lookup.mockClear();
+    measuring = true; list.mockClear(); lookup.mockClear();
     let options: any;
     await new Function("composio", "cfg", "routines", "req", "internalClaim", "authorize", "CONNECTED_APP_WAIT_HEADER", "body", "internalCapabilities", "serviceNoLimits", "searchListRead",
       `return (async () => { ${js} })();`)(

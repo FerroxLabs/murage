@@ -102,7 +102,8 @@ for(const engine of ['claude','acp'] as const)for(const change of ['scope','with
 },180000);
 }
 
-for(const engine of ['claude','acp'] as const)for(const size of [300,3000])it.concurrent(`T-LONG ${engine} ${size}: fifty captured room turns and every adapter proof stay bounded`,async(context)=>{
+// One at a time: side by side on three cores the four worlds starve each other (431 s for the slowest row, 107 s alone, and the four together end sooner).
+for(const engine of ['claude','acp'] as const)for(const size of [300,3000])it(`T-LONG ${engine} ${size}: fifty captured room turns and every adapter proof stay bounded`,async(context)=>{
  const {expect}=context;
  const instrumentation=`
   // The text-only turns do not use the tool relays; the fixture still answers the adapter's MCP catalog checks.

@@ -462,13 +462,15 @@ it("T-RUNTIME-INPUTS-GUARD: only G0 may be absent from runtime evidence", async 
 it("T-ARCHIVE-HASH: reads an actual tar archive and rejects a one-byte mutation", async () => {
   const { spawnSync } = await import("node:child_process");
   const f = releaseFixture(), archive = join(f.root, "actual.tar.gz");
-  const packed = spawnSync("tar", ["-czf", archive, "-C", f.input, "."], { encoding: "utf8" });
+  // Windows: its own tar, which a release step started from PowerShell finds. Git Bash puts GNU tar first, which reads "D:" as a remote computer.
+  const tar = process.platform === "win32" ? join(process.env.SystemRoot, "System32", "tar.exe") : "tar";
+  const packed = spawnSync(tar, ["-czf", archive, "-C", f.input, "."], { encoding: "utf8" });
   expect(packed.status).toBe(0);
   const bytes = readFileSync(archive);
   f.pin.releaseInputs[f.target].sha256 = digest(bytes);
   writeTestEvidence(f.pin, f.fixtureRoot);
   f.fetchInput = async () => ({ ok: true, arrayBuffer: async () => bytes });
-  f.run = (file, args, options) => file === "tar" ? spawnSync(file, args, options) : runner(f, f.calls)(file, args, options);
+  f.run = (file, args, options) => file === "tar" ? spawnSync(tar, args, options) : runner(f, f.calls)(file, args, options);
   await expect(staging.stageReleaseRuntime(f)).resolves.toBe(f.destination);
   const changed = Buffer.from(bytes); changed[changed.length - 1] ^= 1;
   f.fetchInput = async () => ({ ok: true, arrayBuffer: async () => changed });
