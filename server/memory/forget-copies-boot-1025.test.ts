@@ -6,7 +6,7 @@
 // a data dir and the Memory screen POSTs /api/memory/action forget. Its notebook free-space rows (FC1f/g/i) went with the notebook sweep
 // (fd-forgetsimple3-ARB, MAIN :17234 (1); q1025-forgetblank fold onto v6b).
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,6 +17,8 @@ import { fileOutsideStore } from "../outside-store.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
 import { InternalCapabilities } from "../internal-capabilities.ts";
+import { groupDeletionKey, recordOwnerDeletion } from "../owner-deletions.ts";
+import { migrateChannelProjects } from "../project-migration.ts";
 import { Store } from "../store.ts";
 import { removeTempDirSync, waitForExit } from "../testing/cleanup.ts";
 import { freePortBlock } from "../testing/ports.ts";
@@ -31,6 +33,7 @@ import { MEMORY_PRE_V2_SNAPSHOT, MEMORY_PRE_V3_SNAPSHOT, MEMORY_PRE_V4_SNAPSHOT 
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const secret = "f1f1f1f1f1f1f1f1".repeat(4);
+const ownerHeaders = { "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
 let server: ChildProcess | undefined, home = "", port = 0, stderr = "";
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); resetDataRootsForTest();
@@ -41,7 +44,7 @@ afterEach(async () => { await stop(); removeTempDirSync(home); });
 
 /** One bot with a saved memory resting on one owner message (as memforget-1024 W10/W11 make it), written by the runtime writers into the
  * data dir the server then boots on. */
-function seed(): { botId: string; record: string } {
+function seed(): { store: Store; botId: string; record: string } {
   const store = new Store(() => ({ instanceId: "", model: "" }));
   const bot = store.createBot({ name: "Finch" }, { seedMessages: false });
   const roster: MemoryRoster = { bots: [{ id: bot.id, threadId: bot.threadId }], groups: [] };
@@ -52,16 +55,16 @@ function seed(): { botId: string; record: string } {
   const registry = new InternalCapabilities(); registry.begin(bot.id, thread, "g");
   const access = memoryAccess(registry, registry.resolve(`Bearer ${registry.mint({ botId: bot.id, threadId: thread, generation: "g", depth: 0, kind: "memory", skillAuthoring: false })}`)!, () => roster);
   const record = saveMemoryCandidate("My locker code is 4417.", [{ sourceId: `message:${thread}:m-locker`, revision: 1, startByte: 0, endByte: 23 }], "k", access);
-  return { botId: bot.id, record };
+  return { store, botId: bot.id, record };
 }
 /** Boots server/index.ts on DATA_DIR (the test's own connection closed first); `disk` "memory" = memory/ short from the first line. */
-async function boot(disk: "" | "memory"): Promise<void> {
+async function boot(disk: "" | "memory", blockedRemovals: string[] = []): Promise<void> {
   closeDatabase();
   writeFileSync(join(DATA_DIR, "config.json"), JSON.stringify({ engineDiscovery: "explicit", instances: {} }));
   port = await freePortBlock([0, 1]); stderr = "";
   const child = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(join(root, "server/testing/forget-disk-preload.mjs")).href, join(root, "server/index.ts")], {
     cwd: root, stdio: ["ignore", "ignore", "pipe", "ipc"], windowsHide: true,
-    env: { ...powerBlockTestEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: DATA_DIR, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: secret, MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", FC_DISK: disk },
+    env: { ...powerBlockTestEnv(), ...(process.env.PATH ? { PATH: process.env.PATH } : {}), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}), HOME: home, USERPROFILE: home, MURAGE_DATA_DIR: DATA_DIR, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_DEV_DESKTOP_SECRET: secret, MURAGE_MODEL_PROVIDER_CONNECTIONS: "", MURAGE_MODEL_PROVIDER_COMMIT_TOKEN: "", FC_DISK: disk, FC_BLOCKED_REMOVALS: JSON.stringify(blockedRemovals) },
   });
   server = child;
   child.stderr!.on("data", (chunk) => { stderr += chunk; });
@@ -76,7 +79,7 @@ async function stop(): Promise<void> {
 }
 /** The Memory screen's Forget: POST /api/memory/action on the booted server, as the desktop owner. */
 async function forget(record: string): Promise<{ status: number; body: Record<string, unknown> }> {
-  const response = await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers: { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret }, body: JSON.stringify({ action: "forget", kind: "record", id: record }) });
+  const response = await fetch(`http://127.0.0.1:${port}/api/memory/action`, { method: "POST", headers: { ...ownerHeaders, "content-type": "application/json" }, body: JSON.stringify({ action: "forget", kind: "record", id: record }) });
   return { status: response.status, body: await response.json() as Record<string, unknown> };
 }
 
@@ -107,4 +110,71 @@ it("FC2d-boot POST forget on a record already forgotten is refused 409 with the 
   mkdirSync(join(DATA_DIR, `${MEMORY_PRE_V3_SNAPSHOT}-wal`)); writeFileSync(join(DATA_DIR, `${MEMORY_PRE_V3_SNAPSHOT}-wal`, "held"), "x");
   const again = await forget(record);
   expect({ status: again.status, error: again.body.error }).toEqual({ status: 409, error: "MEMORY_UPGRADE_COPY_UNREMOVABLE" });
+}, 120_000);
+
+it("PRUNECOPY-FORGET names the boot-time safety copy until the owner removes it", async () => {
+  const { store, botId, record } = seed();
+  const group = store.createGroup("Closing", [botId]);
+  const at = Date.now();
+  store.patchGroup(group.id, { channelProject: { goal: "Close the books", status: "active", startedAt: at, updatedAt: at } });
+  expect(migrateChannelProjects(store)).toBe(1);
+  // Recover the state after a confirmed room deletion left its project rows behind.
+  recordOwnerDeletion(database(), groupDeletionKey(group.id));
+  writeFileSync(join(DATA_DIR, "groups.json"), "[]");
+  await boot("");
+  const names = readdirSync(DATA_DIR).filter(name => /^project-rows-before-prune-\d+\.db$/.test(name));
+  expect(names).toHaveLength(1);
+  const place = join(DATA_DIR, names[0]!);
+  const snapshot = readFileSync(place);
+  expect(snapshot.includes("My locker code is 4417.")).toBe(true);
+  const sidecars = ["-journal", "-shm", "-wal"].map(suffix => place + suffix);
+  for (const path of sidecars) writeFileSync(path, "owner tool frames");
+  writeFileSync(join(DATA_DIR, `${names[0]}.txt`), "owner note");
+
+  const answer = await forget(record);
+  const named = ((answer.body.rescueCopies ?? []) as { place: string }[]).map(copy => copy.place).sort();
+  expect({ status: answer.status, done: answer.body.done, pending: answer.body.pending, named }, "the owner is told the prune copy still holds the forgotten words")
+    .toEqual({ status: 200, done: false, pending: ["rescue-copy"], named: [place, ...sidecars] });
+  expect(readFileSync(place).equals(snapshot)).toBe(true);
+  for (const path of sidecars) expect(readFileSync(path, "utf8")).toBe("owner tool frames");
+
+  for (const path of sidecars) unlinkSync(path);
+  unlinkSync(place);
+  const again = await forget(record);
+  expect({ status: again.status, already: again.body.already, pending: again.body.pending, copies: again.body.rescueCopies })
+    .toEqual({ status: 200, already: true, pending: undefined, copies: undefined });
+}, 120_000);
+
+it("W-PRUNE-LEFT reports interrupted prune artifacts that a reboot could not remove", async () => {
+  const { record } = seed();
+  const interrupted = join(DATA_DIR, "project-rows-before-prune-1790000000000.db.partial");
+  database().prepare("VACUUM INTO ?").run(interrupted);
+  const saved = readFileSync(interrupted);
+  const partials = ["", "-settle"].flatMap(staging =>
+    ["", "-journal", "-wal", "-shm"].map(sidecar => interrupted + staging + sidecar)).sort();
+  const swept = join(DATA_DIR, "project-rows-before-prune-1790000000001.db.partial");
+  const unrelated = `${interrupted}-notes`;
+  for (const path of [...partials.slice(1), swept, unrelated]) writeFileSync(path, saved);
+
+  await boot("", partials);
+  expect(existsSync(swept), "the ordinary boot sweep ran").toBe(false);
+  const answer = await forget(record);
+  const response = await fetch(`http://127.0.0.1:${port}/api/memory/status`, { headers: ownerHeaders });
+  const { forget: card } = await response.json() as { forget?: { pending?: string[]; rescueCopies?: { place: string }[]; bots: unknown[] } };
+  const places = (copies: { place: string }[] = []) => copies.map(copy => copy.place).sort();
+  expect({
+    status: answer.status, done: answer.body.done, pending: answer.body.pending, named: places(answer.body.rescueCopies as { place: string }[]),
+    cardStatus: response.status, cardPending: card?.pending, cardNamed: places(card?.rescueCopies), heldBots: card?.bots,
+  }, "Forget and Settings identify all retained artifacts without holding a bot").toEqual({
+    status: 200, done: false, pending: ["rescue-copy"], named: partials,
+    cardStatus: 200, cardPending: ["rescue-copy"], cardNamed: partials, heldBots: [],
+  });
+  for (const path of partials) {
+    expect(readFileSync(path).equals(saved), path).toBe(true);
+    unlinkSync(path);
+  }
+  const again = await forget(record);
+  expect({ status: again.status, already: again.body.already, pending: again.body.pending, copies: again.body.rescueCopies })
+    .toEqual({ status: 200, already: true, pending: undefined, copies: undefined });
+  expect(readFileSync(unrelated).equals(saved)).toBe(true);
 }, 120_000);

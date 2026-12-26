@@ -3,7 +3,7 @@
 //
 // ASTRA q1026-prod3 r4 pass 3: the matcher a source Forget uses for a short forgotten source in the running owner reply
 // (memory/lineage-write.ts redactTurnText -> forget-match.ts shortSourceSpans). A GUARD for the scripts the booted witness
-// (fence-pending-turn-api.test.ts USERBUG-SEALED-MEMNOTE-SHORT-CJK, Chinese) does not run: the code is taken against any no-space
+// (fence-pending-turn-routes-api.test.ts USERBUG-SEALED-MEMNOTE-SHORT-CJK, Chinese) does not run: the code is taken against any no-space
 // script and against a letter of another kind, never from inside one longer word.
 import { describe, expect, it } from "vitest";
 import { maskSpans, shortSourceSpans } from "./forget-match.ts";

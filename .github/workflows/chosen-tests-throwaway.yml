@@ -1,0 +1,52 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-ee1f3c9a4efp14']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: twenty times (${{ matrix.which }}, ${{ matrix.what }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, which: stack, what: p14-a, part: 14 }
+          - { os: windows-latest, which: stack, what: p14-b, part: 14 }
+          - { os: windows-latest, which: stack, what: p14-c, part: 14 }
+          - { os: windows-latest, which: stack, what: p14-d, part: 14 }
+          - { os: windows-latest, which: stack, what: p14-e, part: 14 }
+          - { os: windows-latest, which: stack, what: p14-f, part: 14 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The exact Windows part, order and settings of ci.yml (server/memory/revokestorm-ckpt-nolock-1026.test.ts)
+        shell: bash
+        env:
+          MURAGE_SKIP_REAL_ELECTRON_BROWSER_FIXTURE: "1"
+        run: |
+          node scripts/ci-test-tiers.mjs list --tier gate --os windows --scope per-change --plan windows --shard "${{ matrix.part }}/60" \
+            --skip server/installation-windows-backup-roundtrip.test.ts --skip server/cloud-home/placeholder-launcher-root.test.ts > "$RUNNER_TEMP/vitest-args.txt"
+          args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"; echo "arguments ${#args[@]}"
+          timeout -k 20 4500 node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=verbose --reporter=github-actions "${args[@]}" && c=0 || c=$?
+          echo "PART ${{ matrix.part }} ${{ matrix.what }} code=$c"

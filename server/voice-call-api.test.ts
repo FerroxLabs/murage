@@ -783,11 +783,36 @@ it("FORGET-TASK-TITLE-REPLAY a reconnecting desktop is not sent a task name from
   } finally { replay.close(); }
 }, 90_000);
 
-it.each(["phone", "demo", "browser"] as const)("TS-CALL %s separates snapshots, hand-downs and live replies", async reader => {
+// A demo pairing is never the owner (companion/src/routes.ts ownerProofToken) and only the owner calls a bot: no call opens for it, on
+// the same bot whose call the owner's own phone opens.
+it("TS-CALL a phone paired with the demo code opens no call; the owner's own phone does", async () => {
+  const phone = { harnessPort: Number(new URL(fixture.info.url).port), companionToken: process.env.MURAGE_TEST_DOOR_TOKEN!, redeem: () => ({ error: "unused" as const }), serverName: () => "Fixture",
+    authenticate: (t?: string) => t === "own" || t === "demo" ? { id: t, cloudDesktopAccess: false, ...(t === "demo" ? { demo: true as const } : {}) } : null };
+  const door = createServer(createProxyHandler(phone)).on("upgrade", createDeviceStreamUpgrade(phone));
+  await new Promise<void>(resolve => door.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${(door.address() as { port: number }).port}`, start = callSockets.length;
+  try {
+    const bot = (await api("POST", "/api/bots", { name: "Orchard", modelSelection: { instanceId: "caller", model: "fake" } })).body.bot;
+    await api("PUT", "/api/config", { tts: { provider: "flux" } });
+    await api("PATCH", `/api/bots/${bot.id}`, { voiceProvider: "flux", voice: "marin" });
+    const caller = (who: string) => ({ authorization: `Bearer ${who}`, "content-type": "application/json" });
+    const refused = await api("POST", "/api/calls/sessions", { botId: bot.id, threadId: bot.threadId, device: "desktop:fixture" }, caller("demo"), url);
+    expect([refused.status, refused.body.error]).toEqual([404, "no such route"]);
+    expect(callSockets.length).toBe(start);
+    await openCall(bot, caller("own"), url);
+    expect(callSockets.length).toBeGreaterThan(start);
+  } finally {
+    for (const socket of callSockets.slice(start)) socket.terminate();
+    door.closeAllConnections();
+    door.close();
+  }
+}, 90_000);
+
+it.each(["phone", "browser"] as const)("TS-CALL %s separates snapshots, hand-downs and live replies", async reader => {
   const harnessPort = Number(new URL(fixture.info.url).port);
   const companionToken = process.env.MURAGE_TEST_DOOR_TOKEN!;
   const phone = { harnessPort, companionToken, redeem: () => ({ error: "unused" as const }), serverName: () => "Fixture",
-    authenticate: (t?: string) => t === reader ? { id: reader, cloudDesktopAccess: false, demo: reader === "demo" } : null };
+    authenticate: (t?: string) => t === reader ? { id: reader, cloudDesktopAccess: false } : null };
   const browser = { harnessPort, companionToken, identity: () => ({ scheme: "http" as const, hosts: new Set(["127.0.0.1"]) }),
     devices: {
       redeem: phone.redeem, openSession: () => null, closeSession: () => false, renewSession: () => null, signOutDevice: () => null,
@@ -805,11 +830,10 @@ it.each(["phone", "demo", "browser"] as const)("TS-CALL %s separates snapshots, 
   const caller: Record<string, string> = reader === "browser" ? { cookie: `${cookieName("http")}=${reader}`, origin: url } : { authorization: `Bearer ${reader}` };
   caller["content-type"] = "application/json";
   const unsigned = { "content-type": "application/json", "x-murage-companion": "1", "x-murage-door-token": companionToken, "x-murage-companion-token": companionToken };
-  const other = reader === "demo" ? desktop : unsigned;
   const bot = (await api("POST", "/api/bots", { name: "Orchard", modelSelection: { instanceId: "caller", model: "fake" } })).body.bot;
   const path = `/api/bots/${bot.id}`;
   const send = async (threadId: string, text: string, own: boolean, reply: string) => {
-    const sent = await api("POST", path + "/messages", { text, threadId }, own ? caller : other, own ? url : fixture.info.url);
+    const sent = await api("POST", path + "/messages", { text, threadId }, own ? caller : unsigned, own ? url : fixture.info.url);
     expect(sent.status, sent.text).toBe(202);
     let id = "";
     await vi.waitFor(async () => {

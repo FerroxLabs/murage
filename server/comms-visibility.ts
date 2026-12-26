@@ -44,6 +44,9 @@ export interface CommsBus {
   canStartHandoff?: (botId: string, sourceThreadId: string, destinationThreadId?: string) => boolean;
   /** Is a turn of this hand-off still running on the conversation it was started in? Send again asks before it sends the same work a second time. */
   handoffRunning?: (threadId: string, handoffId: string) => boolean;
+  /** Is the turn that queued a hand-off still running, or being stopped, in its conversation? Asked when it is queued, and again by the timed pass for a turn that
+   * ended without an ending event. */
+  sendingTurnLive?: (threadId: string, turnId: string | null, generation?: string) => boolean;
   /** SSE broadcast (kind: "message" envelope). */
   broadcast: (payload: Record<string, unknown>) => void;
   /** SSE broadcast (kind: "group" envelope) for a single group. */
