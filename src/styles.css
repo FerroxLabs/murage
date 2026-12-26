@@ -112,6 +112,11 @@
   --ui-hover: color-mix(in srgb, var(--color-raised) 60%, transparent);
   --ui-field: color-mix(in srgb, var(--color-raised) 55%, transparent);
   --ui-segment: var(--color-inset);
+  /* ONE LOOK (components/ui/look.css): the card edge is the hairline at half strength, and the secondary button's ground */
+  --lk-line: color-mix(in srgb, var(--color-hairline) 50%, transparent);
+  --lk-line-soft: color-mix(in srgb, var(--color-hairline) 28%, transparent);
+  --lk-btn: var(--color-control);
+  --lk-btn-hover: var(--color-control-hover);
   --ui-ease: cubic-bezier(0.22, 1, 0.36, 1);   /* = the app's panel-in curve */
   --ui-fast: 120ms;
   --ui-med: 180ms;
@@ -151,6 +156,11 @@
   --ui-hover: color-mix(in srgb, var(--color-raised) 60%, transparent);
   --ui-field: color-mix(in srgb, var(--color-raised) 55%, transparent);
   --ui-segment: var(--color-inset);
+  /* ONE LOOK (components/ui/look.css): the card edge is the hairline at half strength, and the secondary button's ground */
+  --lk-line: color-mix(in srgb, var(--color-hairline) 50%, transparent);
+  --lk-line-soft: color-mix(in srgb, var(--color-hairline) 28%, transparent);
+  --lk-btn: var(--color-control);
+  --lk-btn-hover: var(--color-control-hover);
   --code-color-scheme: dark;
   --color-app: #0a0a0a;           /* Wayland --bg-base, verbatim */
   --color-panel: #171717;         /* sidebar ≈ Wayland --workspace-btn-bg */
@@ -228,6 +238,12 @@
   --ui-hover: var(--color-raised-hover);
   --ui-field: var(--color-card);
   --ui-segment: var(--color-raised-hover);
+  /* ONE LOOK (components/ui/look.css): the card edge is the hairline at half strength, and the secondary button's ground,
+     here one step lighter than a control so a column of buttons on a white card is not a grey slab */
+  --lk-line: color-mix(in srgb, var(--color-hairline) 50%, transparent);
+  --lk-line-soft: color-mix(in srgb, var(--color-hairline) 28%, transparent);
+  --lk-btn: var(--color-raised-hover);
+  --lk-btn-hover: var(--color-control);
   --color-team-lead: #245fa5;
   --code-color-scheme: light;
   --color-app: #f7f7f7;           /* Wayland --bg-1 — the content ground */
@@ -607,6 +623,28 @@ body {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
 }
+/* A title, a window or a page takes focus from the app (tabindex -1), so a
+   screen reader says where the person is and Tab starts there. It is not a
+   control, so it draws no ring; the controls inside it do. */
+:is(h1, h2, h3, h4, h5, h6, [role="dialog"], [role="alertdialog"], [data-lazy-page], [data-lazy-overlay])[tabindex="-1"]:focus-visible {
+  outline: none;
+}
+/* A meter's track is an empty outline, so 0% reads as nothing used. The
+   browser's own <progress> draws a filled grey bar at 0%, hence appearance. */
+.meter-track,
+progress {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+progress {
+  appearance: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+}
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { background: var(--color-accent); }
+progress::-moz-progress-bar { background: var(--color-accent); }
 /* A visually hidden native control (`sr-only` checkbox or radio under a
    styled label) takes focus where nobody can see it; the label wears the
    ring instead. */
@@ -1423,21 +1461,10 @@ button:disabled.bg-danger {
   --wn-dot-violet: #b69cff;
   --wn-dot-mint: #5fd4a4;
 }
-/* The global :focus-visible ring (above) in the panels' own accent. A card's
-   title takes focus only so a screen reader announces the new card; it is
-   not a control, so it shows no ring. */
+/* The global :focus-visible ring (above) in the panels' own accent. */
 .whats-new :focus-visible,
 .announce :focus-visible {
   outline-color: var(--wn-accent);
-}
-.whats-new h2[tabindex="-1"]:focus-visible,
-.announce h2[tabindex="-1"]:focus-visible {
-  outline: none;
-}
-/* Settings takes focus itself as it opens so Tab starts inside it; after
-   Mod+, that counts as keyboard focus, and the whole sheet wore the ring. */
-.settings-dialog:focus-visible {
-  outline: none;
 }
 .whats-new-display {
   font-family: var(--wn-font-display);
@@ -1742,6 +1769,40 @@ body:has([data-testid="workspace-pane"]:not([hidden])):not(:has(.fixed.inset-0:n
 }
 .sb-drag-chip__face { display: grid; flex: none; width: 20px; height: 20px; overflow: hidden; border-radius: 50%; }
 .sb-drag-chip__face > *, .sb-drag-chip__face svg, .sb-drag-chip__face img { width: 20px !important; height: 20px !important; }
+
+/* ONE LOOK: the scales, one of each. New names for sizes the app already ships; no palette owns them. The parts that use
+   them are in src/components/ui (README.md there), and the four values that follow the palette sit in the blocks above. */
+:root {
+  /* type, size/line: badge, meta line, body and controls, row title and button, lead, title, page */
+  --lk-t-badge: 600 11px/16px var(--font-sans);
+  --lk-t-meta: 400 12px/16px var(--font-sans);
+  --lk-t-body: 400 13px/20px var(--font-sans);
+  --lk-t-strong: 500 13px/20px var(--font-sans);
+  --lk-t-lead: 400 14px/20px var(--font-sans);
+  --lk-t-title: 600 16px/22px var(--font-sans);
+  --lk-t-page: 600 22px/28px var(--font-sans);
+  /* space */
+  --lk-1: 4px;
+  --lk-2: 8px;
+  --lk-3: 12px;
+  --lk-4: 16px;
+  --lk-5: 24px;
+  --lk-6: 32px;
+  --lk-7: 48px;
+  /* corners: a control; a row, field or notice; a card; a pill */
+  --lk-r-control: var(--radius-lg);
+  --lk-r-row: var(--radius-xl);
+  --lk-r-card: 16px;
+  --lk-r-pill: 999px;
+  /* icons: in a badge or meta line, in a button or row, in navigation, in an answer */
+  --lk-i-s: 14px;
+  --lk-i-m: 16px;
+  --lk-i-l: 20px;
+  --lk-i-xl: 24px;
+  /* control height, and the square icon button; look.css makes both 44px on touch */
+  --lk-h: 36px;
+  --lk-h-icon: var(--icon-btn);
+}
 
 /* ─────────────────────────────────────────────────────────────────────────
    REDUCED MOTION: the one block. Every rule that honours

@@ -119,6 +119,7 @@ async function bootServer(homeDir: string, port: number, storeFolders?: Record<s
       "fuigo-plain": engine({ FAKE_ACP_TRUST_KINDS: "" }),
       "fuigo-1037": engine({ FAKE_ACP_VERSION: "1.0.37", FAKE_ACP_TRUST_FORCE_REQUEST: "1" }),
       "fuigo-1038": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1" }),
+      "fuigo-1038-plain": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "" }),
       "fuigo-1038-hooks": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "instructions,hooks" }),
       "fuigo-1038-mcp": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "instructions,mcp" }),
       "fuigo-1038-mcp-hooks": engine({ FAKE_ACP_VERSION: "1.0.38", FAKE_ACP_TRUST_FORCE_REQUEST: "1", FAKE_ACP_TRUST_KINDS: "instructions,mcp,hooks" }),
@@ -832,6 +833,23 @@ describe("FUIGO-TRUST-V2 through the harness (generation 2, pooled)", () => {
     await answerCard(owner, folder, FOLDER_TRUST_OPTIONS.reject);
     expect(lastReply(folder), "no grant without the owner's Trust").toEqual({ outcome: "reject" });
     await request("DELETE", `/api/bots/${owner.id}`); await forget(folder);
+  }, 120_000);
+
+  // q1026-roomfolder: the owner chose the bot's whole folder for the room, so another person's turn works in the desk Murage made for the room.
+  // Nobody picked that desk: the desk rule answers the engine and the owner is not asked to trust it.
+  it("another person's room turn moved to the room's own desk raises no trust card for a folder nobody picked", async () => {
+    const bot = await makeBot("Moved desk member", "fuigo-1038-plain");
+    const made = await request("POST", "/api/groups", { name: "Moved desk room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+    expect(made.status, JSON.stringify(made.body)).toBe(201);
+    const room = made.body.group as { id: string; threadId: string };
+    const whole = join(home, ".murage", "workspaces", bot.id), desk = join(whole, "threads", room.threadId);
+    mkdirSync(whole, { recursive: true });
+    expect((await request("PATCH", `/api/groups/${room.id}`, { cwd: whole })).status).toBe(200);
+    expect((await request("POST", `/api/groups/${room.id}/messages`, { text: "hello from somebody else" }, {})).status).toBe(202);
+    await expect.poll(() => requestsFor(desk), { timeout: 30_000, message: "the engine never asked about the room's own desk" }).toBe(1);
+    await expect.poll(async () => Boolean(await openCard(room.threadId)) || (await request("GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === bot.id)?.busy === false, { timeout: 30_000 }).toBe(true);
+    expect((await openCard(room.threadId))?.card.folderTrust.key, "the owner is asked about a folder nobody picked").toBeUndefined();
+    await request("DELETE", `/api/groups/${room.id}`); await request("DELETE", `/api/bots/${bot.id}`);
   }, 120_000);
 
   // H261 D5 W2 (page row W2): a room turn (room dispatch, not the bot's own thread) in a folder whose Trust was forgotten. The engine's

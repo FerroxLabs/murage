@@ -351,14 +351,24 @@ export type Outbox = ReturnType<typeof createOutbox>;
  * the code OR any 503 (a gateway's own 503 carries no code). Only isDatabaseBusyAnswer below is strict about the code. */
 export function isBusyRefusal(error: unknown): boolean {
   const e = error as { status?: unknown; body?: { code?: unknown } } | null;
-  if (isReadOnlyRefusal(error)) return false;
+  if (isReadOnlyRefusal(error) || isUnconfirmedSend(error) || isDiskFullRefusal(error)) return false;
   return e?.body?.code === "DATABASE_BUSY" || e?.status === 503;
+}
+/** The server could not record whether this send went out (index.ts unconfirmedSendError). The person is told on the first answer, never after
+ * a quiet repeat. The send keeps its id: the draft's own check, and the next press of Send, ask the server about that same send. */
+export function isUnconfirmedSend(error: unknown): boolean {
+  return (error as { body?: { code?: unknown } } | null)?.body?.code === "send_unconfirmed";
 }
 /** A read-only start's refusal (boot tolerance G1): the server says retryable:false because nothing is admitted again in that process. It is a
  * refusal the server meant, so it is never repeated and the person sees the server's words (the owner copy) on the first answer. */
 export function isReadOnlyRefusal(error: unknown): boolean {
   const body = (error as { body?: { code?: unknown; retryable?: unknown } } | null)?.body;
   return body?.code === "DATABASE_BUSY" && body.retryable === false;
+}
+/** The server could not record the send because the disk is full (server/index.ts busyJson). Only the owner can cure that, so the send ends
+ * here: they read the disk sentence at once and the words are theirs again. Their next Send carries the same send id, so it is sent once. */
+export function isDiskFullRefusal(error: unknown): boolean {
+  return (error as { body?: { reason?: unknown } } | null)?.body?.reason === "disk-floor";
 }
 /** The server's own busy answer and nothing else: the body names DATABASE_BUSY. A settings write or a delete is repeated only
  * on this (api(), store.tsx); any other 503 (a failed save, a gateway) is the answer the person sees, on the first try. */
@@ -435,7 +445,7 @@ export const isForgetStampUnanswered = (error: unknown): boolean => (error as { 
 
 /** A refusal the server meant: retrying the same words cannot succeed. */
 export function isDefinitiveFailure(error: unknown): boolean {
-  if (isReadOnlyRefusal(error)) return true;
+  if (isReadOnlyRefusal(error) || isUnconfirmedSend(error) || isDiskFullRefusal(error)) return true;
   if (isBusyRefusal(error)) return false;
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429;
@@ -714,6 +724,8 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
       if (deps.outbox.allowed(entry)) hooks?.onReceipt?.(entry, body);
     } catch (error) {
       if (!deps.outbox.allowed(entry) && !isDefinitiveFailure(error)) return;
+      // A Send again is its own action: a new press would be a second one, so this one goes on under its id, and the person is told now.
+      const unconfirmedPress = isUnconfirmedSend(error) && Boolean(entry.sendAction || entry.resend);
       if (isForgetStampHeld(error)) {
         // H211 (b2) C3/D2: a Forget may have reached this send since its press (or the page cannot tell): nothing was posted, and it ends
         // as today's give-up ends, its words kept on this device; it leaves the outbox, so no timer, reconnect or reload sends it
@@ -724,14 +736,16 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
         // The server refused this id while the POST was out: no automatic retry, the chip's Send again resends.
         inFlight.delete(sendId);
         resolveRefused(sendId);
+        if (isDiskFullRefusal(error)) deps.recover(entry, error); // the chip has the words, and its box no longer listens: say why
       } else if (isIndexing(error)) {
         indexing.add(sendId);
         await withOutbox(() => deps.outbox.holdForIndex(entry));
         hooksFor.get(sendId)?.onIndexing?.(entry);
         retryLater(entry, error);
-      } else if (isDefinitiveFailure(error) || (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS)) {
+      } else if ((isDefinitiveFailure(error) && !unconfirmedPress) || (!entry.sendAction && !entry.indexing && !indexing.has(sendId) && deps.now() - entry.at > OUTBOX_GIVE_UP_MS)) {
         await finishFailed(entry, error);
       } else {
+        if (unconfirmedPress && entry.attempts === 0) deps.recover(entry, error);
         await withOutbox(() => deps.outbox.bump(entry));
         // Slow means network trouble only: no HTTP answer at all (fetch failure, abort) or our own attempt clock. A 503,
         // DATABASE_BUSY or any other server answer means the link works.

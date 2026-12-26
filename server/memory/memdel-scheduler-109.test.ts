@@ -5,13 +5,14 @@ import { closeSealed, openTestIndex, put } from "./testing/open-index.ts";
 // in the throwaway HOME (server/testing/setup.ts). No engine, no model, never the user's data. A bulk deletion's batches are each
 // acknowledged at once and share one index merge (plus at most one follow-up), and a helper killed mid-scrub is restarted for the
 // index's durable debt alone and resumes that scrub instead of starting another merge.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { execFile, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { holdingApart, readApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -41,8 +42,8 @@ const merges = () => Number(meta("delete_scrub_merges") ?? 0);
 const entries = () => { const db = new DatabaseSync(indexFile(), { readOnly: true }); try { return Number(db.prepare("SELECT count(*) AS n FROM entries").get()!.n); } finally { db.close(); } };
 /** Main-file pages holding the marker, by table (dbstat), and its WAL and SHM copies. */
 function copies(): { pages: Array<{ name: string; pageno: number }>; logs: string[] } {
-  const logs = [`${indexFile()}-wal`, `${indexFile()}-shm`].filter(file => existsSync(file) && readFileSync(file).includes(Buffer.from(MARKER)));
-  const bytes = readFileSync(indexFile()), numbers = new Set<number>();
+  const logs = holdingApart([`${indexFile()}-wal`, `${indexFile()}-shm`], MARKER);
+  const bytes = readApart([indexFile()])[0]!, numbers = new Set<number>();
   const db = new DatabaseSync(indexFile(), { readOnly: true });
   try {
     const size = Number(db.prepare("PRAGMA page_size").get()!.page_size);

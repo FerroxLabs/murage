@@ -1,7 +1,7 @@
 // Skills owns the executor; decision owns refusal before an unsupported durable store.
 import {afterEach,expect,it,vi} from 'vitest';
 import {readFileSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname,join,toNamespacedPath} from 'node:path';
 import {DATA_DIR} from './config.ts';
 import {fixture,d} from './decision/fixture.ts';
 import * as skills from './skills.ts';
@@ -41,5 +41,25 @@ it('a skill deleted and installed again with changed content can be deleted agai
     install('Read different supplied notes.');
     expect(()=>remove()).not.toThrow();
     expect(skills.readSkillSwitchTarget('b','sample-skill')).toBeUndefined();
+  }finally{host.dispose();}
+});
+it.each(['the same process','a new process'])('a folder whose first flush failed is flushed again before a skill change is saved (%s)',mode=>{
+  const host=fixture('ask'),top=join(DATA_DIR,`fixture-flush-${mode.length}`),file=join(top,'inner','queue.json');
+  const open=(q:ProducerApprovalQueue)=>q.open({authority:{claim:host.claim,proof:'trusted'},ref:'fixture-flush',epoch:'fixture-epoch',tool:'switch_skill',input:{schema:1,name:'sample-skill',action:'turn_on'},
+    action:{requestId:'fixture-flush',options:['Turn on','Deny'],skillRequest:{id:'fixture-flush',action:'turn_on',name:'sample-skill'}},view:{title:'Fixture',subtitle:''},base:{approve:null,source:'no-grant'}});
+  const flushed:string[]=[];let fail=true;
+  vi.spyOn(atomic,'syncParentDirectoryStatus').mockImplementation(path=>{if(fail)return 'unsupported';flushed.push(toNamespacedPath(dirname(String(path))));return 'synced';});
+  try{
+    let q=new ProducerApprovalQueue('skill',file),request=open(q);
+    if(request.outcome.kind!=='card')throw new Error('fixture requires a card');
+    const {ref}=request.outcome;
+    expect(()=>q.stage(request,ref)).toThrow('skill-switch-storage-unavailable');
+    fail=false;
+    if(mode==='a new process'){q=new ProducerApprovalQueue('skill',file);flushed.length=0;}
+    q.stage(request,ref);
+    // the entry of the queue's own folder, and in the process that made both folders the entry of the upper one too
+    expect(flushed).toContain(toNamespacedPath(top));
+    if(mode==='the same process')expect(flushed).toContain(toNamespacedPath(DATA_DIR));
+    expect(JSON.parse(readFileSync(file,'utf8')).entries).toHaveLength(1);
   }finally{host.dispose();}
 });

@@ -120,7 +120,7 @@ import { fakeReviewReply } from "./fake-review.ts";
 import { callFirstCustomTool, claudeMcpLaunch, customToolReply, customToolServer, lostServerEnv, type CustomToolOutcome } from "./fake-custom-tool.ts";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { replayWebRead } from "./fake-web-read.ts";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { turnSecret } from "../turn-credential.ts";
 
@@ -883,6 +883,23 @@ const playPermissionTool = async (): Promise<void> => {
         if (!target) throw new Error(`Missing MCP server ${mcpTool[1]}`);
         await target.ready;
         await target.call(mcpTool[2]!, decision.updatedInput ?? input);
+      }
+      // FAKE_CLAUDE_PERM_RUN_FILE=<file holding how>: an allowed Bash command RUNS. "bash": through CLAUDE_CODE_SHELL_PREFIX, as the CLI
+      // starts its Bash tool and its shell-form hooks; "direct": in the CLI's own environment, as it starts an exec-form hook;
+      // "background": as "bash", left running when the turn ends.
+      const how = process.env.FAKE_CLAUDE_PERM_RUN_FILE && existsSync(process.env.FAKE_CLAUDE_PERM_RUN_FILE) ? readFileSync(process.env.FAKE_CLAUDE_PERM_RUN_FILE, "utf8").trim() : "";
+      if (decision.behavior === "allow" && tool === "Bash" && how) {
+        // Its error text goes to <that file>.stderr, a file, so a command left running can still write when this CLI has ended.
+        const file = process.env.FAKE_CLAUDE_PERM_RUN_FILE!, stderr = openSync(`${file}.stderr`, "w");
+        const command = String((decision.updatedInput ?? input).command), prefix = how === "direct" ? undefined : process.env.CLAUDE_CODE_SHELL_PREFIX;
+        const child = spawn(prefix || "/bin/sh", prefix ? [command] : ["-c", command], { env: process.env, stdio: ["ignore", "ignore", stderr] });
+        closeSync(stderr);
+        // 126 and 127 are the shell's (and murage-exec's) "did not run": said in <that file>.failed and, unless in the background, in the reply.
+        const ran = new Promise<void>((resolve, reject) => {
+          child.once("error", reject);
+          child.once("exit", code => code === 126 || code === 127 ? reject(new Error(`exit ${code}: ${readFileSync(`${file}.stderr`, "utf8").trim()}`)) : resolve());
+        }).catch((error: Error) => { error.message = `the command could not start: ${error.message}`; writeFileSync(`${file}.failed`, error.message); throw error; });
+        if (how === "background") ran.catch(() => undefined); else await ran;
       }
     }
   } catch (error) {

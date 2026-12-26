@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
+import { MEMORY_OPEN_HOLD_MESSAGE_DISK, memoryHeldForDisk } from "./open-set-aside.ts";
 
 export const FORGET_STAMP_KEY = "forget_stamp_1026:";
 const STATE_DDL = "CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID";
@@ -96,13 +97,20 @@ function admittedDrained(ms: number): Promise<boolean> {
 }
 
 /** S3 writing: every live Forget runs inside this. The new stamp is durable before `run`'s first delete (a throw refuses the Forget with
- *  nothing deleted); then A2 waits for the admitted automatic retries; `announce` gets the value THIS Forget wrote, once, at the end. */
+ *  nothing deleted); then A2 waits for the admitted automatic retries; `announce` gets the value THIS Forget wrote, once, at the end.
+ *  1.0.27: refused whole while a full disk holds memory: the open could not finish the lists an older version searched with, so words blanked in
+ *  a saved line would stay in them (database.ts recallPurgeInOpen). The next start with room finishes them, and the Forget goes through. */
 export async function withForgetStamp<T>(db: () => DatabaseSync, run: () => Promise<T> | T, announce: (stamp: string) => void): Promise<T> {
   inFlight++;
   let stamp: string | undefined;
   try {
-    try { stamp = newForgetStamp(db()); }
+    try {
+      const target = db();
+      if (memoryHeldForDisk()) throw Object.assign(new Error(MEMORY_OPEN_HOLD_MESSAGE_DISK), { status: 409, code: "MEMORY_HELD" });
+      stamp = newForgetStamp(target);
+    }
     catch (error) {
+      if ((error as { code?: unknown } | null)?.code === "MEMORY_HELD") throw error;
       throw Object.assign(new Error(`MEMORY_FORGET_NOT_STARTED: ${error instanceof Error ? error.message : String(error)}. Nothing was forgotten.`), { status: 500 });
     }
     if (!await admittedDrained(FORGET_ADMITTED_WAIT_MS)) throw Object.assign(new Error("MEMORY_FORGET_NOT_STARTED: the server is not ready"), { status: 503 });

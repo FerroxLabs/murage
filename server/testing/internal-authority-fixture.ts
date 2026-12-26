@@ -5,6 +5,7 @@ import ts from "typescript";
 import { readFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { extractFunction, currentSourceText, preloadDeclarationAnalysis, preloadStatePortAdmission, type Resolution, type StatePort } from "./source-extract.ts";
 import { freshIndexPorts } from "./index-ports.ts";
 import { assertPortsPristine, registerPortConstructor, observePort, trackPort, withinPortScope } from "./port-integrity.ts";
@@ -528,11 +529,11 @@ async function bindInternalDispatchScoped(options: InternalDispatchOptions): Pro
   const setup = object(setupDescriptor?.value);
   if(options.scope.dispatchAuthoritySetup!==undefined&&!isDispatchAuthoritySetup(setup))throw new Error("FIXTURE_OVERRIDE_REFUSED dispatchAuthoritySetup: real fixture setup required");
   if (!sharedState && typeof setup.bind === "function") return setup.bind(options.expression,options.scope,options.source,options.expose);
-  const file = new URL("../index.ts", import.meta.url);
-  const text=currentSourceText(file.pathname);
+  const file = fileURLToPath(new URL("../index.ts", import.meta.url));
+  const text=currentSourceText(file);
   if(text===undefined)throw new Error("FIXTURE_SOURCE_MISSING index.ts");
   if(options.source&&options.source.text!==text)throw new Error("FIXTURE_SOURCE_REFUSED index.ts: canonical production text required");
-  const source=cachedIndexSource?.text===text?cachedIndexSource:(cachedIndexSource=ts.createSourceFile(file.pathname,text,ts.ScriptTarget.Latest,true));
+  const source=cachedIndexSource?.text===text?cachedIndexSource:(cachedIndexSource=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true));
   let reader = "", denials = "", producers="", origin="";
   const pure = new Map<string,string>();
   const walk = (node: ts.Node): void => {

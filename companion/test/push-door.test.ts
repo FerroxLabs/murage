@@ -185,8 +185,9 @@ describe("through the door", () => {
     resolveSession: () => null, sessionDeadline: () => null,
     issuePushTokens: () => null, pushBinding: () => null, approvalIdentity: () => null,
     authenticatePush: (token, scope) =>
-      (token === DETAIL && scope === "detail") || (token === RESPOND && scope === "respond") ? { deviceId: "d1", bindingId: B } : null,
+      (token === DETAIL && scope === "detail") || (token === RESPOND && scope === "respond") ? { deviceId: "d1", bindingId: B, ...(demo ? { demo: true as const } : {}) } : null,
   };
+  let demo = false;
 
   beforeAll(async () => {
     harness = createServer((req, res) => {
@@ -240,6 +241,17 @@ describe("through the door", () => {
     const { host: _host, connection: _connection, ...headers } = seen[0].headers;
     expect(headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
     expect(JSON.stringify(seen[0])).not.toContain(DETAIL);
+  });
+
+  it("a phone paired with the demo code reads what it was sent, but its notification answers no card", async () => {
+    demo = true;
+    try {
+      const answer = await call("POST", "/api/mobile/push/respond", { authorization: `Bearer ${RESPOND}`, "content-type": "application/json" }, JSON.stringify({ ref: REF, action: "approve" }));
+      expect(seen).toEqual([]);
+      expect({ status: answer.status, body: JSON.parse(answer.body) }).toEqual({ status: 403, body: { code: "step_up", error: "Open Murage to answer this." } });
+      expect((await call("GET", `/api/mobile/push/${REF}`, { authorization: `Bearer ${DETAIL}` })).status).toBe(200);
+      expect(seen[0].headers).not.toHaveProperty("x-murage-paired-profile");
+    } finally { demo = false; }
   });
 
   it("forwards the respond body with the respond scope", async () => {

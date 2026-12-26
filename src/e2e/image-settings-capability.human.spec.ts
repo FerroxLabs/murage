@@ -36,7 +36,7 @@ const UI_PORT = Number(process.env.MURAGE_E2E_UI_PORT || 9542);
 const HARNESS_URL = `http://127.0.0.1:${HARNESS_PORT}`;
 const EVIDENCE = process.env.MURAGE_IMGSET_EVIDENCE_DIR || join(DATA_DIR, "evidence");
 const FAKE_CLI = join(ROOT, "server", "testing", "fake-claude-cli.ts");
-/** Every line ImageSettings can state for a selected model (src/locales/en.json imageSettings.model.*). */
+/** Every line ImageSettings can state for a selected model (src/locales/en-settings/settings.json imageSettings.model.*). */
 const CAPABILITY = /Creates and edits images\.|Creates images only\.|Editing is unavailable with this model\.|This model cannot generate images here\./;
 
 let harness: ChildProcess | undefined, vite: ViteDevServer | undefined, origin = "", logPath = "";

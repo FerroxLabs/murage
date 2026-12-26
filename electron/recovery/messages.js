@@ -142,6 +142,8 @@
     ["Murage could not finish clearing deleted conversations from search before going back to the earlier version. Your conversations are kept. Try going back to the earlier version again.", ["SEARCH_INDEX_NOT_SETTLED"]],
     // main.mjs's Prepare-to-reinstall refusal shows the same sentence for this code (PREPARE_WAITING).
     ["This version keeps saved notes in a file that earlier versions cannot read. Choose Help > Prepare to reinstall Murage 1.0.24 first and install 1.0.24, then go back further from there.", ["MEMORY_STEP_BACK_TO_1024_FIRST"]],
+    // main.mjs's Prepare-to-reinstall refusal shows the same sentence for this code (PREPARE_WAITING).
+    ["A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it.", ["MEMORY_FORGET_UNFINISHED"]],
     ["Murage could not finish writing your conversations database before going back to the earlier version. Your conversations are kept. Close anything else using Murage's data, then try going back to the earlier version again.", ["WAL_CHECKPOINT_INCOMPLETE"]],
     [CANCELLED, ["RECOVERY_CAPTURE_CANCELLED", "SNAPSHOT_CANCELLED"]],
     [EXPIRED, ["RECOVERY_SELECTION_EXPIRED"]],
@@ -193,7 +195,8 @@
   const item = path => typeof path === "string" && path.length <= 1024 && !/[\x00-\x1f\x7f]/.test(path) && !/^(?:[\\/~]|[A-Za-z]:)/.test(path) && !path.split(/[\\/]/).some(part => !part || part === "." || part === "..") ? path : null;
   /** The sentence for `code`. `context.action` is the button that failed,
    * `context.backupMode` whether this is the Backup mode page, and
-   * `context.path` the item inside the data folder it was about. */
+   * `context.path` the item inside the data folder it was about, and
+   * `context.object` the database object. */
   const sentence = (code, context = {}) => {
     // a voice reply still finishing (prepare-voice-finishing.mjs): the minutes left ride in the code
     const voice = typeof code === "string" ? /^DOWNGRADE_VOICE_FINISHING_([1-9][0-9]?)$/.exec(code) : null;
@@ -211,6 +214,8 @@
     if (code === "RESTORE_PREPARATION_FAILED" && RESTORE_ACTIONS.has(context.action) && context.path === "messages.db") return RESTORE_RETRY;
     const capture = CAPTURE_ACTIONS.has(context.action);
     let text = (capture && captureMessages[code]) || messages[code] || DEFAULT;
+    // GitHub #50: the database object a backup refused, in the backup notice's words (captureFailureObject checked its kind)
+    if (capture && code === "DATABASE_SCHEMA_UNSUPPORTED" && typeof context.object?.name === "string" && /^[A-Za-z_][A-Za-z0-9_$]{0,127}$/.test(context.object.name)) text = `Murage couldn't back up the ${context.object.type} ${context.object.name} in your conversation database. Open the diagnostics folder from Backups and contact support.`;
     if (code === "RECOVERY_OWNERSHIP_REQUIRED" && context.backupMode) text = OWNER_BACKUP_MODE;
     // SE05: a recovery copy that ran and failed names its code, so support can tell the three failures apart
     if (CAPTURE_FAILED_CODES.has(code)) text = `${text} Reference: ${code}.`;
@@ -234,7 +239,9 @@
     if (!skipped || typeof skipped !== "object" || !Number.isSafeInteger(skipped.count) || skipped.count < 1 || !Array.isArray(skipped.items)) return [];
     const bots = skipped.bots && typeof skipped.bots === "object" ? skipped.bots : {};
     const groups = new Map();
+    let recovered = 0;
     for (const entry of skipped.items) {
+      if (entry?.reason === "recovered-rows") { recovered = 1; continue; }
       if (!entry || typeof entry.path !== "string" || !Object.hasOwn(SKIP_REASONS, entry.reason)) continue;
       const bot = /^workspaces\/([^/]+)\/(.+)$/.exec(entry.path);
       const where = bot ? (typeof bots[bot[1]] === "string" ? `${bots[bot[1]]}'s folder` : "a bot's folder") : "Murage's data folder";
@@ -243,7 +250,8 @@
       groups.get(where).push(`${shown} (${SKIP_REASONS[entry.reason]})`);
     }
     const lines = [...groups].map(([where, entries]) => `Skipped ${entries.length} ${entries.length === 1 ? "item" : "items"} in ${where}: ${entries.join(", ")}.`);
-    const listed = [...groups.values()].reduce((total, entries) => total + entries.length, 0);
+    const listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
+    if (recovered) lines.unshift("Recovered database fragments were not included. They are still on this computer.");
     if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"} for the same reasons.`);
     if (lines.length) lines.push("Everything else was backed up.");
     return lines;

@@ -86,6 +86,20 @@ describe("reviewed browser vendor build (0.45.0-omb.1; history: omb.2, Windows o
     expect(parseVendorBuildArgs(["--set", "0.45.0", "--target", "darwin-x64", "--output", "/tmp/new"])).toEqual({ set: "0.45.0", target: "darwin-x64", output: "/tmp/new" });
   });
 
+  it("0.45.1 is prepared with its own rebased patches and is not what the app pins", () => {
+    for (const target of VENDOR_SETS["0.45.1"].targets) {
+      const patches = VENDOR_SETS["0.45.1"].patches(target);
+      expect(patches).toEqual(target === "win32-x64" ? ["token0451", "noconsole0451", "noadvisory0451"] : ["token0451", "noadvisory0451"]);
+      expect(vendorAssetUrl("0.45.1", target)).toContain("/browser-engine-v0.45.1-omb.1/agent-browser-");
+    }
+    for (const [name, file] of [["token0451", "murage-control-token"], ["noconsole0451", "murage-windows-no-console"], ["noadvisory0451", "murage-no-chrome-advisory"]]) {
+      expect(() => verifyVendorPatch(name, browser(`patches/${file}.v0451.patch`))).not.toThrow();
+    }
+    const noConsole = browser("patches/murage-windows-no-console.v0451.patch").toString("utf8");
+    expect(noConsole).toContain("+                EXTENDED_STARTUPINFO_PRESENT | crate::native::no_console::CREATE_NO_WINDOW,");
+    expect(browser("patches/murage-no-chrome-advisory.v0451.patch").toString("utf8")).toContain('AGENT_BROWSER_CHROME_ADVISORY');
+  });
+
   it("parses only a full, absolute, known invocation", () => {
     expect(parseVendorBuildArgs(["--set", "0.36.0", "--target", "linux-x64", "--output", "/tmp/new"])).toEqual({ set: "0.36.0", target: "linux-x64", output: "/tmp/new" });
     expect(() => parseVendorBuildArgs(["--set", "0.38.1", "--target", "darwin-arm64", "--output", "/tmp/new"])).toThrow(/does not build/);
@@ -121,6 +135,12 @@ describe("reviewed browser vendor build (0.45.0-omb.1; history: omb.2, Windows o
     // the same comparison the launch check runs, on the pinned Windows asset
     expect(agentBrowserVersionOutputAccepted("agent-browser 0.36.0-omb.3", pinnedDesktopAsset("win32-x64"))).toBe(false);
     expect(agentBrowserVersionOutputAccepted(`agent-browser ${pinnedDesktopAsset("win32-x64").version}`, pinnedDesktopAsset("win32-x64"))).toBe(true);
+  });
+
+  it("a 0.45.1 build passes the smoke only where the pins name it, desktop and Cloud home alike", () => {
+    for (const target of VENDOR_SETS["0.45.1"].targets) {
+      expect(() => checkVendorEngineOutput({ set: "0.45.1", target, output: "agent-browser 0.45.1" })).toThrow(/asset is 0.45.0-omb.1; this build is 0.45.1-omb.1/);
+    }
   });
 
   it("pin gate: the README carries the Apache-2.0 modification notice and the no-longer-Vercel statement", () => {
@@ -161,7 +181,6 @@ describe("packaged linux-x64 engine is built inside the glibc floor image", () =
   const floorScript = readFileSync(new URL("./build-browser-vendor-floor.sh", import.meta.url), "utf8");
   const matrices = [...workflow.matchAll(/matrix='(\{"include":.*?\]\})'/g)].map((m) => JSON.parse(m[1]));
   const matrix = matrices.find((m) => m.include.length > 1 && m.include.some((item) => item.set === "0.36.0"));
-  const matrix045 = matrices.find((m) => m.include.some((item) => item.set === "0.45.0"));
   const entry = (set, target) => matrix.include.find((item) => item.set === set && item.target === target);
 
   it("routes the desktop linux-x64 build through the floor script and no other target", () => {
@@ -190,14 +209,15 @@ describe("packaged linux-x64 engine is built inside the glibc floor image", () =
     expect(workflow).toContain("needs.gate.outputs.only == 'linux-x64' && needs.smoke-windows.result == 'skipped'");
   });
 
-  it("the set: 0.45.0 marker builds all seven targets once, linux-x64 in the floor image, and creates no release", () => {
-    expect(matrix045.include.every((item) => item.set === "0.45.0")).toBe(true);
+  it.each(["0.45.0", "0.45.1"])("the set: %s marker builds all seven targets once, linux-x64 in the floor image, and creates no release", (set) => {
+    const matrix045 = matrices.find((m) => m.include.some((item) => item.set === set));
+    expect(matrix045.include.every((item) => item.set === set)).toBe(true);
     expect(matrix045.include.map((item) => item.target).sort()).toEqual(Object.keys(VENDOR_TARGETS).sort());
     for (const item of matrix045.include) {
       expect(item.floor).toBe(item.target === "linux-x64" ? true : undefined);
       expect(item.runner).toBe(matrix.include.find((old) => old.set === "0.36.0" && old.target === item.target).runner);
     }
-    expect(workflow).toContain('case "$set_" in ""|0.45.0) ;;');
+    expect(workflow).toContain('case "$set_" in ""|0.45.0|0.45.1) ;;');
     expect(workflow).toContain("set: and only: cannot be combined");
     const checksums = workflow.slice(workflow.indexOf("  set-checksums:"));
     expect(checksums).not.toMatch(/gh release|contents: write/);
@@ -227,6 +247,8 @@ describe("packaged linux-x64 engine is built inside the glibc floor image", () =
       }
     };
     expect(gate("set: 0.45.0\n")).toEqual({ build: "true", go: "false", set: "0.45.0" });
+    expect(gate("set: 0.45.1\n")).toEqual({ build: "true", go: "false", set: "0.45.1" });
+    expect(() => gate("set: 0.45.2\n")).toThrow();
     expect(gate("")).toEqual({ build: "true", go: "true", set: "" });
     expect(gate("only: linux-x64\n")).toEqual({ build: "true", go: "true", set: "" });
     expect(gate("only: win32-x64\n")).toEqual({ build: "true", go: "true", set: "" });

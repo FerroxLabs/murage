@@ -435,11 +435,13 @@ it.runIf(LOCAL_MOUNTS)("SR24 route: a click the driver answers with a JSON-RPC e
   }
 }, 90_000);
 
-it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("W5c list_%s keeps plain rows and drops browser rows and extra reply keys", async key => {
+it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("W5c list_%s of a bot without a browser keeps plain and browser rows and drops extra reply keys", async key => {
   const { bot, second, token } = await secondThreadOnScreen(`list-${key}`);
   try {
     const outer = await hostRpc(token, `list_${key}`);
-    const kept = { [key]: [{ pid: 4242, app_name: "Microsoft Word" }] };
+    // SCREENWEB-1027: this bot's browser is off, so browser windows are open to its screen tools and listed.
+    const kept = { [key]: [{ pid: 4242, app_name: "Microsoft Word" }, { pid: 5151, app_name: "Google Chrome" }] };
+    expect(JSON.stringify(outer.body), "a title outside the list").not.toContain("Inbox");
     expect(outer.body).toEqual({ content: [{ type: "text", text: JSON.stringify(kept) }], structuredContent: kept });
   } finally {
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: second });
@@ -448,21 +450,22 @@ it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("W5c list_%s keeps plain rows a
 
 // C4 (MAIN r416): the real driver answers a list as one plain sentence that names every window title, plus the list in
 // structuredContent. The bot gets the filtered list, and as text the same list, never the sentence. Recorded from 0.73.7.
-it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("C4 the real driver's list_%s answer reaches the bot without its browser rows", async key => {
+it.runIf(LOCAL_MOUNTS).each(["windows", "apps"])("C4 the real driver's list_%s answer reaches a bot without a browser as the list alone, nameless windows left out", async key => {
   const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.73.7.json", import.meta.url), "utf8"));
   const lists = join(fixture.info.dataDir, "lists.json");
   writeFileSync(lists, JSON.stringify(recorded));
   const { bot, second, token } = await secondThreadOnScreen(`real-list-${key}`);
   try {
     type Row = { app_name?: string; name?: string; windows?: Row[] };
-    const plain = (row: Row) => !!(row.app_name ?? row.name) && !/chrome/iu.test(String(row.app_name ?? row.name));
+    const plain = (row: Row) => !!(row.app_name ?? row.name);
     const rows = recorded[`list_${key}`].structuredContent[key] as Row[];
     const kept = { [key]: rows.filter(plain).map(row => row.windows ? { ...row, windows: row.windows.filter(plain) } : row) };
     expect(kept[key].length).toBeGreaterThan(0);
-    expect(kept[key].length).toBeLessThan(rows.length);
+    expect(JSON.stringify(kept)).not.toBe(JSON.stringify({ [key]: rows }));
+    expect(JSON.stringify(kept), "the browser window is listed (SCREENWEB-1027)").toMatch(/google-chrome/iu);
     const answer = await hostRpc(token, `list_${key}`);
     expect(answer.body?.isError, `the bot gets its ${key}`).toBeUndefined();
-    expect(JSON.stringify(answer.body), "no browser window title").not.toMatch(/chrome|inbox/iu);
+    expect(JSON.stringify(answer.body), "never the driver's sentence").not.toMatch(/found \d/iu);
     expect(answer.body).toEqual({ content: [{ type: "text", text: JSON.stringify(kept) }], structuredContent: kept });
   } finally {
     rmSync(lists, { force: true });

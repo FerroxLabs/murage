@@ -3,6 +3,7 @@ import "../shared/win-hide-child-process.mjs";
 import { withHideInherit } from '../shared/win-hide-child-process.mjs';
 // Thin, agent-friendly CLI over the same guarded MCP operations exposed to
 // external clients. It deliberately owns no second API client or wait loop.
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { closeSync, copyFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, openSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
@@ -384,6 +385,10 @@ export function verificationInstances(cli: string) {
   return { verification: { driver: "claudeAgent", displayName: "Verification fixture", config: { cli } } };
 }
 
+/** Where a fixture Cloud home's proxy door listens: a socket file, or on Windows (which refuses socket files) a named pipe of this folder. */
+const verificationProxyPath = (dataDir: string): string => process.platform === "win32"
+  ? `\\\\.\\pipe\\murage-verification-proxy-${createHash("sha256").update(dataDir).digest("hex").slice(0, 32)}` : join(dataDir, ".verification-proxy.sock");
+
 /** A launch whose ports were not its own (see launchVerificationServer). */
 class VerificationPortTaken extends Error {}
 
@@ -568,7 +573,7 @@ async function launchVerificationServerOnce(
     } : {}),
     ...(options.dumpLog ? { FAKE_CLAUDE_DUMP_HISTORY: fixtureDumpLogPath } : {}),
     ...options.env,
-    ...(options.cloud ? { MURAGE_CLOUD_ROLE: "home", MURAGE_PUBLIC_ORIGIN: options.cloud.publicOrigin, MURAGE_CLOUD_SECRETS_FD: "3", MURAGE_TRUSTED_PROXY: `unix:${join(proxyRoot ?? dataDir, ".verification-proxy.sock")}` } : {}),
+    ...(options.cloud ? { MURAGE_CLOUD_ROLE: "home", MURAGE_PUBLIC_ORIGIN: options.cloud.publicOrigin, MURAGE_CLOUD_SECRETS_FD: "3", MURAGE_TRUSTED_PROXY: `unix:${verificationProxyPath(proxyRoot ?? dataDir)}` } : {}),
   });
   // Windows: a Claude turn needs Git Bash for its command wrapper (Claude Code's own Windows requirement; with none the
   // turn is refused before launch). The child's PATH is empty, so it is named the way an owner without git on PATH
@@ -586,6 +591,8 @@ async function launchVerificationServerOnce(
     // Preserve the isolated fake CLI's scripted inputs at the driver handoff.
     // A captured owner shell deliberately omits arbitrary server variables.
     const fakeEnvironmentSource = `
+    await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "windows-script-programs.mjs")).href)});
+    await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "windows-screen-driver-live.mjs")).href)});
     await import(${JSON.stringify(pathToFileURL(join(ROOT, "server", "testing", "mount-evidence-preload.mjs")).href)});
     {
       const {registerHooks: registerFixtureHooks} = await import('node:module');
@@ -635,7 +642,7 @@ async function launchVerificationServerOnce(
       if (signal?.aborted) throw new ControlMurageError("verification launch cancelled");
       if (child.exitCode !== null || child.signalCode !== null) {
         const taken = portTaken(readFileSync(logPath, "utf8"), port);
-        throw new (taken ? VerificationPortTaken : Error)(`verification server exited before it was ready; see ${logPath}`);
+        throw new (taken ? VerificationPortTaken : Error)(`verification server exited before it was ready; see ${logPath}\n${readFileSync(logPath, "utf8").trimEnd().split("\n").slice(-12).join("\n").slice(-2_000)}`);
       }
       const health = await verificationHealth(url, 1_000, signal);
       if (health?.app === "murage") {

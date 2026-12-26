@@ -8,7 +8,7 @@
   "fetchedAt": "2026-11-14",
   "etag": "W/\"021f44edf970945e9c4af45c732e0532\""
  },
- "digest": "576240dc090dcbb5327acffbf7a93c5b64dc55f2149578d5fa290358fc9d5c06",
+ "digest": "88844f991a2ee28f6949d5a55cf13ab5aeb1eb4dfbb814f263182d95ae830bc6",
  "providers": {
   "302ai": {
    "name": "302.AI",
@@ -25334,6 +25334,15 @@
      "tools": true,
      "reasoning": true
     },
+    "gemini-4-neon": {
+     "name": "Gemini 4 Neon",
+     "inputPerMillion": 3,
+     "outputPerMillion": 15,
+     "contextWindow": 1048576,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
     "gemini-embedding-001": {
      "name": "Gemini Embedding 001",
      "inputPerMillion": 0.15,
@@ -25360,6 +25369,15 @@
      "name": "Gemini Flash-Lite Latest",
      "inputPerMillion": 0.3,
      "outputPerMillion": 2.5,
+     "contextWindow": 1048576,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "gemini-helium": {
+     "name": "Gemini Helium",
+     "inputPerMillion": 1.5,
+     "outputPerMillion": 7.5,
      "contextWindow": 1048576,
      "vision": true,
      "tools": true,
@@ -45301,6 +45319,15 @@
      "tools": true,
      "reasoning": true
     },
+    "muse-ember-1.1": {
+     "name": "Muse Ember 1.1",
+     "inputPerMillion": 0.07,
+     "outputPerMillion": 0.35,
+     "contextWindow": 1048576,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
     "muse-spark-1.1": {
      "name": "Muse Spark 1.1",
      "inputPerMillion": 1.25,
@@ -45826,6 +45853,24 @@
      "contextWindow": 262144,
      "vision": true,
      "tools": true
+    },
+    "mistral-5-flash": {
+     "name": "Mistral 5 Flash",
+     "inputPerMillion": 0.21,
+     "outputPerMillion": 0.6,
+     "contextWindow": 1048576,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "mistral-5-nano": {
+     "name": "Mistral 5 Nano",
+     "inputPerMillion": 0.105,
+     "outputPerMillion": 0.3,
+     "contextWindow": 1048576,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
     },
     "mistral-embed": {
      "name": "Mistral Embed",
@@ -83085,6 +83130,15 @@
      "name": "GLM-5.3-FlashX",
      "inputPerMillion": 0.37,
      "outputPerMillion": 1.25,
+     "contextWindow": 1000000,
+     "vision": true,
+     "tools": true,
+     "reasoning": true
+    },
+    "glm-5.4": {
+     "name": "GLM-5.4",
+     "inputPerMillion": 1.4,
+     "outputPerMillion": 4.4,
      "contextWindow": 1000000,
      "vision": true,
      "tools": true,

@@ -22,11 +22,30 @@ const num = (value) => (typeof value === "number" && Number.isFinite(value) && v
  * A server that predates the contract has none ("legacy"): the screens then show activity only. This module does not word anything. */
 export function cleanUpgrade(raw) { return raw && typeof raw === "object" && raw.upgrade !== undefined ? parseUpgradeState(raw.upgrade) : { ok: false, reason: "legacy" }; }
 
+/** The part of the wait that is the upgrade; the rest is the start that follows it (upgrade-screen.mjs OPENING_SHARES). Measured on real folders:
+ * 63 to 82 percent of the time from the first upgrade step until Murage opened. */
+export const UPGRADE_PART = 0.8;
+/** The reading with `overall` as the share of the wait BEFORE Murage opens, which is what this window covers. The server's own `overall` is of the
+ * whole upgrade, most of which runs after Murage has opened. The share is made from the parts the server reports for this stage; the copy also counts
+ * the bytes it has written, as the first half of its part (the copied file is then put in order, which writes it once more). No parts: not known. */
+function beforeOpening(upgrade, phases, copied = null) {
+  if (!upgrade.ok || upgrade.state.stage !== "starting" || upgrade.state.overall === "unknown") return upgrade;
+  let all = 0, got = 0;
+  for (const part of Array.isArray(phases) ? phases : []) {
+    const weight = num(part?.weight), done = num(part?.done), total = num(part?.total);
+    if (weight === undefined) continue;
+    all += weight;
+    if (part.state === "done") got += weight;
+    else if (part.state === "running") got += weight * Math.min(1, Math.max(total > 0 && done !== undefined ? done / total : 0, part.id === "copying" && copied !== null ? copied / 2 : 0));
+  }
+  return { ...upgrade, state: { ...upgrade.state, overall: all > 0 ? UPGRADE_PART * got / all : "unknown" } };
+}
+
 /** A note-shaped status from the server's 503 health body (the answer while the server thread is busy). The shell uses it when the note
  * cannot be read: a missing or unwritable note must not blank the screen. */
 export function statusFromHealth(body, now = Date.now()) {
   if (!body || body.upgrading !== true) return null;
-  const upgrade = cleanUpgrade(body);
+  const upgrade = beforeOpening(cleanUpgrade(body), body.phases);
   const state = upgrade.ok ? upgrade.state : null;
   return { state: "upgrading", phase: undefined, startedAt: undefined, updatedAt: now, done: state?.step.done, total: state?.step.total, upgrade };
 }
@@ -41,7 +60,7 @@ export function readMemoryUpgradeStatus(dataDir, { pid } = {}) {
   if (pid !== undefined && raw.pid !== pid) return null;
   if (raw.state === "blocked" && !BLOCKED_CODES.has(raw.code)) return null;
   const partialName = typeof raw.partialName === "string" && /^[A-Za-z0-9._-]{1,120}$/.test(raw.partialName) ? raw.partialName : undefined;
-  return {
+  const status = {
     state: raw.state,
     code: raw.state === "blocked" ? raw.code : undefined,
     phase: PHASES.has(raw.phase) ? raw.phase : undefined,
@@ -59,6 +78,8 @@ export function readMemoryUpgradeStatus(dataDir, { pid } = {}) {
     stepElapsedMs: num(raw.stepElapsedMs),
     partialName,
   };
+  const bytes = status.copyBytes ? copiedBytes(status, dataDir) : null;
+  return { ...status, upgrade: beforeOpening(status.upgrade, raw.progress?.phases, bytes === null ? null : Math.min(1, bytes / status.copyBytes)) };
 }
 
 /** Removes the note (and a temp file its writer left) once the child that wrote
@@ -72,7 +93,7 @@ export function clearMemoryUpgradeStatus(dataDir) {
   } catch { /* absent folder or file */ }
 }
 
-/** 0..100 for the splash bar's key: the server's own launch-wide figure (never backwards within a launch), or the copy's growth; null when there is nothing to measure. */
+/** 0..100 for the splash bar's key: the share of the wait before Murage opens (beforeOpening), or the copy's growth; null when there is nothing to measure. */
 export function memoryUpgradeProgress(status, dataDir, size = (file) => statSync(file).size) {
   if (!status || status.state !== "upgrading") return null;
   const state = status.upgrade?.ok ? status.upgrade.state : null;

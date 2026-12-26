@@ -27,6 +27,16 @@ const instrumentation = (serverDir: string) => `
     const dataDir=process.env.MURAGE_DATA_DIR;const askDir=path.join(dataDir,'ask');fs.mkdirSync(askDir,{recursive:true});
     // memory-core-off in the data folder: this start runs with the memory core off (an install from before it was switched on)
     process.env.MURAGE_MEMCORE=fs.existsSync(path.join(dataDir,'memory-core-off'))?'0':'1';
+    // purge-beside in the data folder: while this start empties the old memory copy, another connection of this process is reading messages.db
+    // and lets go 300 ms later (purge-beside then says "read"), as the server's own threads do for some milliseconds
+    if(fs.existsSync(path.join(dataDir,'purge-beside'))){
+      const sqlite=await import('node:sqlite');const {Worker}=await import('node:worker_threads');const prepare=sqlite.DatabaseSync.prototype.prepare;let met=false;
+      sqlite.DatabaseSync.prototype.prepare=function(sql,...rest){
+        if(!met&&sql==='DELETE FROM memory_records'){met=true;const flag=new Int32Array(new SharedArrayBuffer(4));
+          new Worker("const {workerData:{file,flag}}=require('node:worker_threads');const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync(file);db.exec('BEGIN');db.prepare('SELECT count(*) FROM memory_records').get();Atomics.store(flag,0,1);Atomics.notify(flag,0);Atomics.wait(flag,0,1,300);db.exec('COMMIT');db.close();",{eval:true,execArgv:[],workerData:{file:this.location(),flag}}).unref();
+          if(Atomics.wait(flag,0,0,20000)!=='timed-out')fs.writeFileSync(path.join(dataDir,'purge-beside'),'read');}
+        return prepare.call(this,sql,...rest);};
+    }
     const { BUILT_IN_DRIVERS } = await import(${JSON.stringify(pathToFileURL(join(serverDir, "drivers", "builtIn.ts")).href)});
     const { makeAskDriver } = await import(${JSON.stringify(pathToFileURL(join(serverDir, "testing", "fake-ask-driver.ts")).href)});
     BUILT_IN_DRIVERS.push(makeAskDriver());
@@ -302,4 +312,23 @@ posixOnly("MAIN-RULING 23:36:01Z on :36719: a lesson holding the word with nothi
     expect({ again: again.status, ...after }, "the same request sent again takes the word from both lessons, the list and the next turn, and records the chat line")
       .toEqual({ again: 200, places: [], versions: [{ state: "unsupported", holds: false }, { state: "unsupported", holds: false }], refs: true, listed: 0, engine: false });
   }, 240_000);
+  // the start's purge of the old memory copy (memcore/door.ts purgeIfOwed) beside another reader of messages.db: it is done at this start, so the
+  // forgotten words are off the disk now and not at some later start, and the next Forget does not say the old copy could not be emptied
+  it("a start that owes the purge of the old memory copy finishes it, also while another connection reads messages.db for a moment", async () => {
+    const owed = () => {
+      const core = new DatabaseSync(join(fixture.info.dataDir, "memcore.db"), { readOnly: true });
+      try { return { owed: core.prepare("SELECT count(*) AS n FROM legacy_purge_owed").get()?.n, done: core.prepare("SELECT count(*) AS n FROM legacy_purged").get()?.n }; } finally { core.close(); }
+    };
+    await switchCoreOn();
+    const first = await forget("Hallingbury");
+    await forgetFinished();
+    await fixture.stop();
+    const before = owed(), beside = join(fixture.info.dataDir, "purge-beside");
+    writeFileSync(beside, "");
+    await switchCoreOn();
+    const start = owed(), met = readFileSync(beside, "utf8"), next = await forget("Tolleshunt");
+    rmSync(beside, { force: true });
+    expect({ first: first.status, before, met }, "setup: the Forget owes the purge to the next start").toEqual({ first: 200, before: { owed: 1, done: 0 }, met: "read" });
+    expect({ start, next: next.status, failed: (next.body?.pending ?? []).includes("legacy-copy-removing") }).toEqual({ start: { owed: 1, done: 1 }, next: 200, failed: false });
+  }, 180_000);
 });

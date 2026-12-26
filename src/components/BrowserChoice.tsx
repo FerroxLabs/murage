@@ -26,7 +26,7 @@ export function BrowserChoice({bot,children,compact=false}:{bot:Bot;children?:(c
  // The old connection still closing or a choice that moved meanwhile (LEDGER B15 old chat cards, the Browser tab's SWITCH_SETTLING) is
  // tried again quietly while a fresh preview says exactly what the owner confirmed; a changed disclosure is shown to confirm again.
  const confirm=async()=>{if(!preview)return;const mine=++run.current;setPending(true);setError('');try{let current=preview;for(let tries=1;;tries++){
-  try{await update({browserChoice:{mode:current.destination.mode,profile:current.destination.mode==='chrome-extension'?picked:current.destination.profile,browser:current.destination.browser,baseRevision:current.baseRevision,disclosureKey:current.disclosure.disclosureKey}});setPreview(null);return;}
+  try{await update({browserChoice:{mode:current.destination.mode,profile:current.destination.mode==='chrome-extension'?picked:current.destination.profile,browser:current.destination.browser,baseRevision:current.baseRevision,disclosureKey:current.disclosure.disclosureKey,fromChat:bot.threadId}});setPreview(null);return;}
   catch(e){if(!SWITCH_SETTLING.has((e as {body?:{code?:string}})?.body?.code??'')||!preview.url)throw e;if(tries>=5)throw new Error(t('browser.choiceChange'));}
   await new Promise(resolve=>setTimeout(resolve,1000));if(run.current!==mine)return;
   const fresh:Preview={...await api(preview.url),url:preview.url};if(run.current!==mine)return;if(fresh.disclosure.disclosureKey!==preview.disclosure.disclosureKey){setPreview(fresh);return;}current=fresh;

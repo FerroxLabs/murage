@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readdirSync, mkdtempSync, statSync, unlinkSync, writeFileSync, copyFileSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import vm from "node:vm";
 import ts from "typescript";
@@ -35,7 +35,7 @@ const saved=()=>{const result=Promise.resolve("saved");return {result,terminate:
 
 it.each([false,true])("T1 off-stack record and publication, gave_up=%s",async gaveUp=>{
  const calls:string[]=[],trace:string[]=[];let acquired=0;
- const f=setup({bootId:undefined,bootTime:undefined,recoverLockWaitMs:1000,dataOpsLock:{acquire:()=>gaveUp?false:++acquired>1,release:()=>{}},writeRecord:async()=>{calls.push("record");},publish:()=>{calls.push("publish");return saved();},publishTrace:(s:string)=>trace.push(s),readProc:()=>{calls.push("proc");return "1";},remove:(p:string)=>{calls.push(p.split("/").at(-1)!);try{unlinkSync(p);}catch{} }});
+ const f=setup({bootId:undefined,bootTime:undefined,recoverLockWaitMs:1000,dataOpsLock:{acquire:()=>gaveUp?false:++acquired>1,release:()=>{}},writeRecord:async()=>{calls.push("record");},publish:()=>{calls.push("publish");return saved();},publishTrace:(s:string)=>trace.push(s),readProc:()=>{calls.push("proc");return "1";},remove:(p:string)=>{calls.push(basename(p));try{unlinkSync(p);}catch{} }});
  expect(f.s.recover()).toEqual({action:gaveUp?"stuck":"prepared"});
  expect(calls).toEqual(gaveUp?[]:["restore-carry.json","restore-job.json"]);
  expect(f.s.publishReserved()).toBe(!gaveUp);expect(trace).toEqual(gaveUp?[]:["reserve"]);
@@ -78,7 +78,7 @@ it("G2 source scan confines the operations path to its deferred writer",()=>{
  const files:string[]=[];
  const collect=(root:string):void=>{for(const entry of readdirSync(root,{withFileTypes:true})){if(entry.name==="test-support")continue;const path=join(root,entry.name);if(entry.isDirectory())collect(path);else if(path.endsWith(".ts")&&!path.endsWith(".test.ts"))files.push(path);}};collect("server");
  const references=files.filter(file=>{const sf=ts.createSourceFile(file,readFileSync(file,"utf8"),ts.ScriptTarget.Latest,true);let found=false;const scan=(n:ts.Node):void=>{if(ts.isStringLiteral(n)&&n.text==="restore-boot-wait.json")found=true;ts.forEachChild(n,scan);};scan(sf);return found;});
- expect(references).toEqual(["server/email/restore-job.ts"]);
+ expect(references.map(file=>file.replaceAll("\\","/"))).toEqual(["server/email/restore-job.ts"]);
  const source=readFileSync(new URL("./restore-job.ts",import.meta.url),"utf8"),sf=ts.createSourceFile("restore-job.ts",source,ts.ScriptTarget.Latest,true);
  const helpers=new Set<string>(),uses:Array<{callee:string;owner:string}>=[];
  const walk=(n:ts.Node,owner=""):void=>{
@@ -110,7 +110,7 @@ it("H1w worker termination keeps the store reserved until exit and closes the co
  const next=open(f.path,{timeout:0});try{next.exec("BEGIN EXCLUSIVE; ROLLBACK");}finally{next.close();}
 });
 it("P3 copied bytes cannot carry another inode's notice",()=>{const f=dbFixture();expect((effects as any).publishBootWaitRow(open,statSync,f.req)).toBe("saved");const fx=effects.sqliteRestoreEffects({liveDb:f.path,archivesDir:f.root});const s=new RestoreJobStore({dir:f.root,effects:fx,isLocalArchive:()=>true,captureCarry:()=>({}),now:()=>W,bootId:()=>"boot-A",bootTime:()=>U} as any);expect(s.bootWaitLine()).toContain("waited");copyFileSync(f.path,f.path+".copy");renameSync(f.path,f.path+".original");renameSync(f.path+".copy",f.path);expect(s.bootWaitLine()).toBeNull();renameSync(f.path+".original",f.path);expect(s.bootWaitLine()).toContain("waited");});
-it("RD1 reader rejects replacement during the second stat",()=>{const f=dbFixture();(effects as any).publishBootWaitRow(open,statSync,f.req);copyFileSync(f.path,f.path+".copy");renameSync(f.path,f.path+".original");renameSync(f.path+".copy",f.path);const fx=effects.sqliteRestoreEffects({liveDb:f.path,archivesDir:f.root,openLive:(p:string,o:any)=>{const db=open(p,o);if(existsSync(f.path+".original"))renameSync(f.path+".original",f.path);return db;}} as any);const s=new RestoreJobStore({dir:f.root,effects:fx,isLocalArchive:()=>true,captureCarry:()=>({}),now:()=>W,bootId:()=>"boot-A",bootTime:()=>U} as any);expect(s.bootWaitLine()).toBeNull();expect(s.bootWaitLine()).toContain("waited");});
+it("RD1 reader rejects replacement during the second stat",()=>{const f=dbFixture();(effects as any).publishBootWaitRow(open,statSync,f.req);copyFileSync(f.path,f.path+".copy");renameSync(f.path,f.path+".original");renameSync(f.path+".copy",f.path);const fx=effects.sqliteRestoreEffects({liveDb:f.path,archivesDir:f.root,openLive:(p:string,o:any)=>{const swap=()=>{if(existsSync(f.path+".original"))renameSync(f.path+".original",f.path);};if(process.platform==="win32")swap();/* Windows never replaces an open file: there the swap can only land between the first stat and the open */const db=open(p,o);swap();return db;}} as any);const s=new RestoreJobStore({dir:f.root,effects:fx,isLocalArchive:()=>true,captureCarry:()=>({}),now:()=>W,bootId:()=>"boot-A",bootTime:()=>U} as any);expect(s.bootWaitLine()).toBeNull();expect(s.bootWaitLine()).toContain("waited");});
 
 import {createServer} from "node:http";
 import {once} from "node:events";
@@ -118,6 +118,7 @@ import {open as openFile} from "node:fs/promises";
 import {vi} from "vitest";
 import {writeRecordAtomic} from "./restore-job.ts";
 import {writeFileAtomic} from "../atomic.ts";
+import {ensureIoMeter} from "../io-meter.ts";
 import {restoreOwnerRoute} from "./restore-owner-routes.ts";
 const start = (s:RestoreJobStore,closeForSwap=async()=>true) => restoreOwnerRoute({jobs:s,closeForSwap,restart:()=>{}},{method:"POST",path:"/api/restore-job/start",body:{archiveId:"arc"},surface:"desktop",botCredential:false});
 it("T3r owner restore succeeds when only its journal and carry can be written",async()=>{
@@ -141,9 +142,10 @@ it("D1 default wait clock ignores a wall clock jump",async()=>{
  try{const s:any=new RestoreJobStore({dir:root,effects:fx,isLocalArchive:()=>true,captureCarry:()=>({}),recoverLockWaitMs:600,dataOpsLock:{acquire:()=>{tries++;return false;},release:()=>{}},writeRecord:async(_p,d)=>{record=JSON.parse(d);},log:()=>{}});expect(s.recover()).toEqual({action:"stuck"});expect(tries).toBeGreaterThanOrEqual(3);await(s.opsSettled?.()??s.recordsSettled());expect(record.elapsedMs).toBeGreaterThanOrEqual(500);}finally{spy.mockRestore();}
 });
 it("D2 proc uptime stamps include suspend time",async()=>{const paths:string[]=[];let req:any;const f=setup({bootId:undefined,bootTime:undefined,readProc:(p:string)=>{paths.push(p);return p.endsWith("uptime")?"90061.50 1234.00\n":"boot-A\n";},publish:(r:any)=>{req=r;return saved();}});f.s.recover();await f.s.publishSettled();expect(req.upMs).toBe(90061500);expect(req.bootId).toBe("boot-A");expect(paths).toContain("/proc/uptime");expect(paths).toContain("/proc/sys/kernel/random/boot_id");});
-it("D3 atomic writer syncs file before rename and directory after",async()=>{const root=dir(),file=join(root,"record.json"),probe=await openFile(join(root,"probe"),"w"),prototype=Object.getPrototypeOf(probe);await probe.close();const original=prototype.sync,seen:Array<{exists:boolean;directory:boolean}>=[];const spy=vi.spyOn(prototype,"sync").mockImplementation(async function(this:any){seen.push({exists:existsSync(file),directory:(await this.stat()).isDirectory()});return original.call(this);});try{await writeRecordAtomic(file,"record");expect(seen).toEqual([{exists:false,directory:false},{exists:true,directory:true}]);}finally{spy.mockRestore();}});
+it("D3 atomic writer syncs file before rename and directory after",async()=>{const root=dir(),file=join(root,"record.json"),probe=await openFile(join(root,"probe"),"w"),prototype=Object.getPrototypeOf(probe);await probe.close();const original=prototype.sync,seen:Array<{exists:boolean;directory:boolean}>=[];const spy=vi.spyOn(prototype,"sync").mockImplementation(async function(this:any){seen.push({exists:existsSync(file),directory:(await this.stat()).isDirectory()});return original.call(this);});try{await writeRecordAtomic(file,"record");expect(seen).toEqual([{exists:false,directory:false},...(process.platform==="win32"?[]/* no directory sync exists there (restore-job.ts) */:[{exists:true,directory:true}])]);}finally{spy.mockRestore();}});
 it("D4 waited recovery preserves job ID in both publications",async()=>{let req:any;const f=setup({publish:(r:any)=>{req=r;return saved();}});f.s.recover();await f.s.publishSettled();expect(req.jobId).toBe("A");expect(JSON.parse(readFileSync(join(f.root,"restore-boot-wait.json"),"utf8")).jobId).toBe("A");});
 it("H1 real publisher leaves recovery, first health answer and status responsive",async()=>{
+ ensureIoMeter(); // as the app's own start does before anything else (io-copy-bootstrap.ts); else its one-time load lands in the times measured below
  const f=dbFixture();let held:DatabaseSync|undefined,m=0,n=0;const trace:string[]=[];
  writeFileSync(join(f.root,"restore-job.json"),JSON.stringify({version:1,id:"A",archiveId:"arc",source:"owner",phase:"swapped",at:W}));
  let prepared=false;const fx={...effects.sqliteRestoreEffects({liveDb:f.path,archivesDir:f.root}),marks:()=>({swapped:"A",prepared:prepared?"A":null,blind:null}),prepare:()=>{prepared=true;}};

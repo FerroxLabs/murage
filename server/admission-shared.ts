@@ -56,21 +56,24 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
  const IDLE_BAR=4*1024*1024;
  const me=(BigInt(owner)<<32n)|BigInt((opts?.gen??0)>>>0);
  let seq=0n,held=0n;
+ // The clock as it was when the ledger was made. A test that freezes the global one (fake timers) would otherwise turn the main thread's quarter of a
+ // millisecond into for ever when a checkpointer ended inside the lock: its exit, which recovers the lock, is only seen once this thread lets go.
+ const clock=performance;
  const lock=()=>{
   seq=seq>=0xffffffffn?1n:seq+1n;
   const mine=(BigInt(owner)<<32n)|seq;
-  const t0=performance.now();
+  const t0=clock.now();
   let spins=0;
   for(;;){
    if(Atomics.compareExchange(slots,0,0n,mine)===0n){held=mine;return;}
    if(mainThread){
-    if(performance.now()-t0<MAIN_RETRY_MS)continue;
+    if(clock.now()-t0<MAIN_RETRY_MS)continue;
     const error=new Error("ADMISSION_LOCK_TIMEOUT: the ledger lock is held (the main thread never waits for it)");
     error.name="AdmissionLockTimeout";
     throw error;
    }
    if(++spins<LOCK_SPINS)continue;
-   const left=deadlineMs-(performance.now()-t0);
+   const left=deadlineMs-(clock.now()-t0);
    if(left<=0){
     const error=new Error(`ADMISSION_LOCK_TIMEOUT: the ledger lock stayed held for ${deadlineMs} ms`);
     error.name="AdmissionLockTimeout";
@@ -78,7 +81,7 @@ export function checkpointLedger(buffer:SharedArrayBuffer,owner=0,deadlineMs=200
    }
    const cur=Atomics.load(slots,0);
    if(cur===0n)continue;
-   try{Atomics.wait(slots,0,cur,Math.min(1,left));}catch{const end=performance.now()+1;while(performance.now()<end){/* Atomics.wait is not allowed on this thread: a 1 ms pause on the clock */}}
+   try{Atomics.wait(slots,0,cur,Math.min(1,left));}catch{const end=clock.now()+1;while(clock.now()<end){/* Atomics.wait is not allowed on this thread: a 1 ms pause on the clock */}}
   }
  };
  const unlock=()=>{if(Atomics.compareExchange(slots,0,held,0n)===held)Atomics.notify(slots,0);held=0n;};

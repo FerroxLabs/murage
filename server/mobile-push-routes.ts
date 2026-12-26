@@ -7,7 +7,7 @@ import {revokePhoneOwnerSettlementSession} from './owner-settlement-session.ts';
 // scope) and stamped the launch proof; without the proof these routes do not
 // exist.
 import type { IncomingHttpHeaders } from "node:http";
-import { EVENT_REF, TOKEN_PATTERNS, UUID } from "../shared/mobile-push.ts";
+import { EVENT_REF, GENERIC_TEXT, TOKEN_PATTERNS, UUID } from "../shared/mobile-push.ts";
 import { awaitWriterGate, isDatabaseBusy } from "./database.ts";
 import type { PushOutbox } from "./mobile-push-outbox.ts";
 import type { RelayClient } from "./mobile-push-relay.ts";
@@ -20,6 +20,9 @@ export interface PushRouteDeps {
   authorized(headers: IncomingHttpHeaders): boolean;
   visible(threadId: string): boolean;
   detail(event: PushEventRow, headers: IncomingHttpHeaders): { title: string; body: string };
+  /** Does this phone read what a notification says: a phone the owner paired does, one paired with the demo code never. When it does not, the
+   * answer is the plain notice alone. */
+  shown?(event: PushEventRow, headers: IncomingHttpHeaders): boolean;
   respond(input: { deviceId: string; bindingId: string; body: unknown }): Promise<{ status: number; body: unknown }>;
   now?: () => number;
 }
@@ -179,12 +182,13 @@ export async function mobilePushRoute(
   // found here, and answers exactly as a ref that never existed.
   const event = deps.store.event(bindingId, rest);
   if (!event || event.expiresAt <= now || !deps.visible(event.threadId)) return UNAVAILABLE;
-  const text = deps.detail(event, req.headers);
+  const shown = deps.shown?.(event, req.headers) !== false;
+  const text = shown ? deps.detail(event, req.headers) : GENERIC_TEXT[event.category] ?? GENERIC_TEXT.question;
   return { status: 200, body: { title: text.title, body: text.body, target: {
     bindingId, threadId: event.threadId,
-    ...(event.messageId ? { messageId: event.messageId } : {}),
+    ...(shown && event.messageId ? { messageId: event.messageId } : {}),
     // An approval's request id, so a lock-screen action can answer it; it
     // goes only to this device, over its own tailnet, never to the relay.
-    ...(event.requestId && (event.category === "approval" || event.category === "approval-open") ? { requestId: event.requestId } : {}),
+    ...(shown && event.requestId && (event.category === "approval" || event.category === "approval-open") ? { requestId: event.requestId } : {}),
   } } };
 }

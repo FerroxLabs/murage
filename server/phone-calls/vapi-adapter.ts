@@ -14,6 +14,8 @@ export type PhoneErrorCode = "abandoned" | "not_confirmed" | "not_set_up" | "set
 export class PhoneCallError extends Error {
   readonly code: PhoneErrorCode;
   readonly httpStatus?: number;
+  /** The request never left this computer. */
+  unsent?: true;
   // No parameter properties: the server runs under Node type stripping (strip-only mode).
   constructor(code: PhoneErrorCode, httpStatus?: number) { super(code); this.code = code; if (httpStatus !== undefined) this.httpStatus = httpStatus; }
 }
@@ -46,6 +48,8 @@ export interface PhoneAdapter {
   setup(): Promise<{ numbers: PhoneNumberInfo[] }>;
   applySettings(revision: Revision): Promise<string>;
   deleteAssistant(assistantId: string): Promise<void>;
+  /** Whether the account of the key now held has this assistant. */
+  hasAssistant?(assistantId: string): Promise<boolean>;
   start(request: CallRequest, revision: Revision): Promise<ProjectedCall>;
   reconcile?(operationId: string): Promise<ProjectedCall | undefined>;
   reconcilePage?(operationId: string, range: [number, number]): Promise<ReconcilePage>;
@@ -62,6 +66,9 @@ export function assertAdapterHonoursAll(adapter: PhoneAdapter): void {
 }
 
 // ---- HTTP: one origin, HTTPS only, redirects refused, key added at send time. ----
+
+/** No connection was made, so nothing was sent. A connection that broke later is not in this list. */
+const NOT_SENT = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
 
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; redirect: "error" }) => Promise<{ status: number; json(): Promise<unknown> }>;
 
@@ -92,8 +99,10 @@ export async function phoneVendorFetch(fetchImpl: FetchLike, method: string, pat
     const tag = vendorTag.getStore() ?? "d5";
     vendorCounts.set(tag, (vendorCounts.get(tag) ?? 0) + 1);
     res = await fetchImpl(url.href, { method, headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), redirect: "error" });
-  } catch {
-    throw new PhoneCallError("vendor_unreachable");
+  } catch (error) {
+    const failure = new PhoneCallError("vendor_unreachable");
+    if (NOT_SENT.has((error as { cause?: { code?: string } } | null)?.cause?.code ?? "")) failure.unsent = true;
+    throw failure;
   }
   // A redirect is refused even if a fetch implementation surfaced it instead of throwing.
   if (res.status >= 300 && res.status < 400) throw new PhoneCallError("vendor_refused", res.status);
@@ -242,6 +251,12 @@ export class VapiAdapter implements PhoneAdapter {
   async deleteAssistant(assistantId: string): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(assistantId)) throw new PhoneCallError("vendor_refused");
     await phoneVendorFetch(this.fetchImpl, "DELETE", `/assistant/${assistantId}`);
+  }
+
+  async hasAssistant(assistantId: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(assistantId)) return false;
+    const raw = await phoneVendorFetch(this.fetchImpl, "GET", `/assistant/${assistantId}`);
+    return !!raw && typeof raw === "object" && (raw as Record<string, unknown>).id === assistantId;
   }
 
   async start(request: CallRequest, revision: Revision): Promise<ProjectedCall> {

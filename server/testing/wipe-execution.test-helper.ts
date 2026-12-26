@@ -23,7 +23,7 @@ export function executingPermissionFixture(input:{command:string;cwd:string}):st
   const judged=decision.updatedInput??input,expected=${JSON.stringify(input)};
   if(judged.command!==expected.command||judged.cwd!==expected.cwd)throw Error('unissued fixture command');
   const {execFileSync}=await import('node:child_process');
-  execFileSync('bash',['-c',judged.command],{cwd:judged.cwd,env:{...process.env,PATH:join(judged.cwd,'bin')+':/usr/local/bin:/usr/bin:/bin'}});
+  execFileSync('bash',['-c',judged.command],{cwd:judged.cwd,env:{...process.env,PATH:join(judged.cwd,'bin')+${JSON.stringify(process.platform==='win32'?`;${process.env.PATH??''}`:':/usr/local/bin:/usr/bin:/bin')}}});
   appendFileSync(join(judged.cwd,'effect-log'),JSON.stringify(judged)+'\\n');
  }
  ${anchor}`;

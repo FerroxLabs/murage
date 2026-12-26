@@ -68,6 +68,12 @@ export function lastActivity(threadId: string, db: DatabaseSync = database()): F
   return { threadId, ...rest, ...(instanceId ? { instanceId } : {}), ...(generation ? { generation } : {}), ...(destination ? { destination } : {}) };
 }
 
+/** Whether a saved Trust for this folder was already handed to an engine since the owner chose it, in any conversation. */
+export function savedChoiceSentSince(keyDigest: string, decidedAt: number, db: DatabaseSync = database()): boolean {
+  initializeFolderTrustActivity(db);
+  return db.prepare("SELECT 1 FROM thread_folder_trust_activity WHERE kind='saved-choice-sent' AND key_digest=? AND recorded_at>=? LIMIT 1").get(keyDigest, decidedAt) !== undefined;
+}
+
 /** Called inside the thread-deletion transaction. */
 export function deleteFolderTrustActivity(db: DatabaseSync, threadId: string): void {
   initializeFolderTrustActivity(db);

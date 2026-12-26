@@ -1,5 +1,5 @@
 #!/bin/bash
-# q1026-idledoor wake witness launcher. Usage: docker-run.sh <unpacked Electron 45.8.1 linux-x64 dir> <checkout with node_modules>
+# q1026-idledoor wake witness launcher. Usage: docker-run.sh <unpacked Electron 45.8.2 linux-x64 dir> <checkout with node_modules>
 # Build the image once (network only for this), with the fleet labels:
 #   docker build --label owner=mc63 --label purpose=q1026-idle-wake --label expires_at=<YYYY-MM-DD> -t q1026-idledoor-keyring:r5 scripts/cloud-idledoor-wake
 # The run is --network none, as uid/gid 2001:2001, with the same fleet labels (EXPIRES overrides expires_at).

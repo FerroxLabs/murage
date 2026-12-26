@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const WORD = "Quillmarsh";
 // murage-status.ts result_unavailable: the line the gate gives a result a Forget recorded (a MurageStatus keeps its words private)
@@ -89,7 +90,7 @@ const instrumentation = `
     const {words,reach}=JSON.parse(fs.readFileSync(request,'utf8'));fs.rmSync(request);
     const {forgetOne}=await import(${JSON.stringify(pathToFileURL(join(SERVER, "memory", "forget-one.ts")).href)});
     let reply;try{const body=await forgetOne(words,reach);reply={status:200,messages:body.messages};}catch(error){reply={status:error.status??500,message:String(error.message)};}
-    fs.writeFileSync(path.join(data,'fg3-forgot.json'),JSON.stringify(reply));
+    const forgot=path.join(data,'fg3-forgot.json');fs.writeFileSync(forgot+'.part',JSON.stringify(reply));fs.renameSync(forgot+'.part',forgot);
   },20).unref();
 `;
 
@@ -155,7 +156,7 @@ async function askOnce(label: string, forget: boolean) {
     for (let attempt = 0; attempt < 20; attempt++) {
       const idle = async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === worker.botId)?.busy === false;
       for (const until2 = Date.now() + 15_000; !(await idle()) && Date.now() < until2;) await sleep(200);
-      writeFileSync(dataFile("fg3-forget.json"), JSON.stringify({ words: [WORD], reach: { botId: worker.botId, threadId: worker.threadId } }));
+      writeWhole(dataFile("fg3-forget.json"), JSON.stringify({ words: [WORD], reach: { botId: worker.botId, threadId: worker.threadId } }));
       await until(() => existsSync(dataFile("fg3-forgot.json")));
       forgot = JSON.parse(readFileSync(dataFile("fg3-forgot.json"), "utf8"));
       rmSync(dataFile("fg3-forgot.json"), { force: true });

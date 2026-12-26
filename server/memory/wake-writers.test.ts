@@ -56,11 +56,12 @@ const WRITABLE_OPENERS: Record<string, { opens: string | string[]; sites?: numbe
   "installation-restore.ts": { opens: "the previous installation's database, at the restore switch" },
   "project-updates.ts": { opens: "the P04b project copy's own projects.db (backups/projects-before-1.0.26, never the live file): the rows the 1.0.26 project update changes" },
   "installation-restore-preparation.ts": { opens: "a restore candidate, not the live file" },
-  "installation-database-snapshot.ts": { opens: "the staged backup copy (never the live file): the open-time repair of derived memory objects (repairCopyMemory, q1026-mem1019), drops memory schema entries, then reopens to vacuum and check references", sites: 3 },
+  "installation-database-snapshot.ts": { opens: "the staged backup copy (never the live file): the open-time repair of derived memory objects (repairCopyMemory, q1026-mem1019), drops memory schema entries, then reopens to vacuum and check references; on the same private copy, objects Murage never made are dropped (dropForeignObjects, #50), with one reopening to vacuum, and a retired search index (dropRetiredSearchFrom)", sites: 6 },
   // sites 4 -> 7 in the projpre rehearsal: train7 520b6ed957 adds the core forgotten_ids probe (query_only) and the core write that keeps them,
   // portl5 5d2c1fdbd0 adds --to 15's memory format step back; all three run in the downgrade tool under the data folder's lease.
   // e72e7dfcb1 adds the 8th: assertPreservableDatabase probes a private backup-work copy, never the live file
-  "installation-memory-downgrade.ts": { opens: "the downgrade tool, with the app stopped", sites: 8 },
+  // 33c4ddbefb adds the 9th: endSweptPasses removes the finished notebook-pass rows from messages.db once the step back went through, same lease
+  "installation-memory-downgrade.ts": { opens: "the downgrade tool, with the app stopped", sites: 10 },
   "memcore/index.ts": { opens: "memcore.db and its rebuild file: index and note writes are separate from the main database", sites: 3 },
   "memcore/legacy-v14.ts": { opens: "the separate memory-index.db: erases the legacy derived index" },
   // sites 3 -> 5 in the projpre rehearsal: train7 520b6ed957 keepForgottenIds reads the core's forgotten_ids and keeps them as tombstones in

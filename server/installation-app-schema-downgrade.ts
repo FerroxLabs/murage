@@ -167,7 +167,7 @@ export function assertSendReceiptsMayLeave(db: DatabaseSync): void {
   const sends = table("owner_sends") && new Set(db.prepare("PRAGMA table_info(owner_sends)").all().map(column => String(column.name))).has("queue_id");
   if (attempts && any("SELECT 1 FROM send_attempts WHERE phase<>'terminal' LIMIT 1")
     || table("send_attempt_bindings") && any("SELECT 1 FROM send_attempt_bindings WHERE active=1 LIMIT 1")
-    || table("turn_cleanup_owed") && any("SELECT 1 FROM turn_cleanup_owed WHERE status IN ('owned','pending','owner_stop') LIMIT 1")
+    || table("turn_cleanup_owed") && any("SELECT 1 FROM turn_cleanup_owed WHERE status IN ('owned','unstarted','pending','owner_stop') LIMIT 1")
     // a Send again already pressed on a chip the owner still sees: without its action record a second press would send the words again
     || attempts && sends && table("send_actions") && any(`SELECT 1 FROM send_actions x JOIN send_attempts a ON a.attempt_id=x.target_attempt_id
       JOIN owner_sends o ON o.queue_id=a.queue_id WHERE x.kind='resend' AND x.status='done' AND o.status IN ('failed','refused') LIMIT 1`))

@@ -901,14 +901,17 @@ export type BeginDraftSendResult =
   | { ok: true; sendId: string; attemptId: string; content: DraftContent }
   | { ok: false; reason: "held" | "changed" | "notSaved" | "earlierArrived" | "checkFailed" | "gone" };
 
+type ShownDraft = Pick<DraftContent, "text" | "att" | "mode"> & { reply?: string | null };
+
 const newAttemptId = (): string => newSendId();
 
 /** Send: W1 writes the content, n+1, the pin and the journal in ONE setItem before any POST. A stale pin (the person
  * edited after a failure, or an unproven 1.0.4 pin) is looked up first, outside the lock. `expect` is what the composer
- * showed; the press is refused if the drained draft is not that (nothing is sent that was not shown). */
+ * showed; the press is refused if the drained draft is not that (nothing is sent that was not shown). Its `reply` is the
+ * quoted message shown, null for none; a box that shows no quote leaves it out. */
 export async function beginDraftSend(
   id: string,
-  expect: Pick<DraftContent, "text" | "att" | "mode">,
+  expect: ShownDraft,
   build: (sendId: string, content: DraftContent) => DraftOutboxEntry,
   forgetStamp?: string,
 ): Promise<BeginDraftSendResult> {
@@ -947,7 +950,7 @@ function foldLater(id: string): Promise<void> {
 async function pressOnce(
   id: string,
   at: number,
-  expect: Pick<DraftContent, "text" | "att" | "mode">,
+  expect: ShownDraft,
   build: (sendId: string, content: DraftContent) => DraftOutboxEntry,
   forgetStamp: string | undefined,
 ): Promise<BeginDraftSendResult> {
@@ -967,6 +970,7 @@ async function pressOnce(
         return { ok: false, reason: "changed" };
       }
       const fp = draftFingerprint(content);
+      if (expect.reply !== undefined && (content.reply ?? null) !== expect.reply) return { ok: false, reason: "changed" };
       if (rec.pin && rec.pin.fp !== fp && !checked.has(rec.pin.s)) return { lookup: rec.pin.s, n: rec.n, threadId: threadOfDraft(id, rec) };
       const reuse = rec.pin && rec.pin.fp === fp ? rec.pin : null;
       const sendId = reuse?.s ?? newSendId();
@@ -1844,5 +1848,6 @@ export function useReplyDraft<T extends { id: string }>(
   // The acknowledgement clears the reply with the words (in the record); nothing is left to consume or restore.
   const consumeReply = useCallback(() => { setPicked(null); }, []);
   const restoreReply = useCallback((_message: T, _targetThreadId: string) => {}, []);
-  return { replyTo, selectReply, clearReply, consumeReply, restoreReply };
+  // `replyId` is set even when its message is not among `messages`: the send carries it, so the view must show it (useReplyTarget).
+  return { replyTo, replyId: view.reply, selectReply, clearReply, consumeReply, restoreReply };
 }

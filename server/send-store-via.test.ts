@@ -222,7 +222,7 @@ describe("receipt-backed refusal cleanup", () => {
     s.refuse(first.seq);
     const next = newRow(s.accept(shareInput({ sendId: "later-share" })));
     expect(s.attemptFor(s.bySeq(first.seq)!)).toMatchObject({ phase: "terminal", cleanupOwed: 1 });
-    expect(db.prepare("SELECT count(*) AS n FROM turn_cleanup_owed WHERE generation='live-generation' AND kind='release' AND status='pending'").get()).toMatchObject({ n: 1 });
+    expect(db.prepare("SELECT count(*) AS n FROM turn_cleanup_owed WHERE generation='live-generation' AND kind='release' AND status IN ('pending','unstarted')").get()).toMatchObject({ n: 1 });
     expect(s.queuedRows("t1", "bot").map(row => row.seq)).toEqual([next.seq]);
     expect(s.drainable("t1", "bot")).toEqual([]);
   });

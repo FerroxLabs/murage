@@ -19,6 +19,7 @@
 // FW27-FW29 (MAIN-RULING 2026-12-01T07:03:42Z): the store commits first, then the notebook; no undo; a failed notebook write is said in
 // the answer and the next forget cleans it; a bot edit made while a forget runs survives a forget whose commit fails; FW30 a repeated
 // {id} forget after a failed notebook write says so and names the words call that cleans it.
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +28,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
 import { memorySystemPrompt } from './workspace.ts';
+import { forgottenLineKeys } from './memory/line-keys.ts';
 
 let fixture: VerificationServer;
 let headers: Record<string, string>;
@@ -114,7 +116,12 @@ async function startServer(version = '0.100.0', coreOn = false) {
     // the turn read outside mail (the email runtime's email_read marks the turn through markTurnEmailDerived); while the mail file exists every turn is that turn
     globalThis.__memremoveMail = () => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'memremove-mail'));
     // FW27/FW28: while fw-notebook-fail exists every notebook save fails (a full or failing disk, or a crash before the rename)
-    globalThis.__fwNotebookFail = () => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'fw-notebook-fail'));
+    // FW41: while fw-notebook-kill exists the process dies there instead (SIGKILL, the file goes first): after the Forget's commit, before its first notebook save
+    globalThis.__fwNotebookFail = () => {
+      const kill = path.join(process.env.MURAGE_DATA_DIR, 'fw-notebook-kill');
+      if (fs.existsSync(kill)) { fs.rmSync(kill); process.kill(process.pid, 'SIGKILL'); }
+      return fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, 'fw-notebook-fail'));
+    };
     // FW29: the bot's own engine edits its notebook file while a forget transaction is open (just before its COMMIT): only inside the
     // transaction whose commit the test made fail (fw_child holds its deferred row), once
     globalThis.__fwBotEdit = (db) => {
@@ -770,11 +777,13 @@ it('FW28 a {handle} forget whose notebook write fails: the memory is forgotten a
 }, 300000);
 
 /** The bot's notebook file on disk (the one holding `sentinel`): what its engine edits with its own file tools. */
-function notebookFile(sentinel: string): string {
+function notebookFile(sentinel: string): string;
+function notebookFile(sentinel: string, count: number): string[];
+function notebookFile(sentinel: string, count?: number): string | string[] {
   const root = fixture.info.dataDir;
   const found = (readdirSync(root, { recursive: true }) as string[]).map(name => join(root, name)).filter(file => file.endsWith('MEMORY.md') && readFileSync(file, 'utf8').includes(sentinel));
-  expect(found.length, 'setup: one notebook file holds the sentinel').toBe(1);
-  return found[0]!;
+  expect(found.length, 'setup: one notebook file holds the sentinel').toBe(count ?? 1);
+  return count === undefined ? found[0]! : found;
 }
 it('FW29 a bot edit of the notebook made while a forget runs survives a forget whose commit fails; nothing is half-forgotten', async () => {
   const b = await bot('Forgettool bot edit', { fullAccess: true, acknowledgeFullAccess: true });
@@ -906,6 +915,146 @@ for (const kind of ['record', 'empty', 'replay']) {
     } finally { rmSync(place, { force: true }); await api('DELETE', `/api/bots/${b.id}`); }
   }, 120000);
 }
+
+// FORGETTOOLKILL (q1026-winreds-b, 1.0.27): the {handle}/{id} forget saves its mark for the asking bot in its own commit, so a crash or a failed
+// write between that commit and the notebook pass is finished by the next start, before any turn, in that bot's notes only and once.
+const restarted = async () => {
+  await fixture.restart();
+  const proof = await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string };
+  headers = { 'x-murage-surface': 'desktop', 'x-murage-surface-secret': proof.secret };
+};
+const CUT_OFF = [
+  { name: 'a sentence, as a heading and inside a longer line too', said: 'My dentist is Dr Soyinka.', text: 'My dentist is Dr Soyinka.',
+    gone: ['- My dentist is Dr Soyinka.', '- MY DENTIST IS DR SOYINKA', '## My dentist is Dr Soyinka.', '- Note: my dentist is Dr Soyinka, call on Tuesday'], kept: ['- Bike: green Brompton fw41a'] },
+  { name: 'a number, never a line that differs from it only by its list number', said: 'My gate code is 60418.', text: '60418',
+    gone: ['60418. Gate code'], kept: ['93752. Gate code', '- Case 604187 is open', '- Bike: green Brompton fw41b'] },
+  { name: 'a memory of two short lines, one written another way', said: 'My boat is Merlin and its berth is North.', text: 'Boat is Merlin\nBerth is North',
+    gone: ['- **BOAT IS MERLIN**', 'Berth is North'], kept: ['- Boat is Merlin blue', '- Bike: green Brompton fw41c'] },
+];
+for (const [index, shape] of CUT_OFF.entries()) it(`FW41 the server dies between the {id} forget's commit and its notebook pass: the next start finishes it in that bot's notes, once (${shape.name})`, async () => {
+  const b = await bot(`Forgettool cut off ${index}`, { fullAccess: true, acknowledgeFullAccess: true }), other = await bot(`Forgettool bystander ${index}`);
+  const x = await save(b, shape.said, shape.text, `fw41-${index}`);
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const full = [...shape.gone, ...shape.kept, ''].join('\n'), clean = [...shape.kept, ''].join('\n');
+  for (const one of [b, other]) await setNotebook(one, full);
+  const topics = join(notebookFile(shape.kept.at(-1)!, 2).find(file => file.includes(b.id))!, '..', 'memory');
+  mkdirSync(topics, { recursive: true }); writeFileSync(join(topics, 'people.md'), full);
+  const notes = async () => ({ book: await notebookText(b), topic: readFileSync(join(topics, 'people.md'), 'utf8'), other: await notebookText(other) });
+  writeFileSync(dataFile('fw-notebook-kill'), '1');
+  const pid = fixture.info.pid;
+  writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ path: '/api/internal/memory/forget', body: { id: x.result.candidateId, version: 1 } }));
+  await api('POST', `/api/bots/${b.id}/messages`, { threadId: b.threadId, text: 'Please forget that.' }).catch(() => undefined);
+  await expect.poll(() => { try { process.kill(pid, 0); return 'running'; } catch { return 'gone'; } }, { timeout: 60000, message: 'setup: the server was killed' }).toBe('gone');
+  // preconditions: the kill landed after the commit and before the first notebook save
+  expect({ armed: existsSync(dataFile('fw-notebook-kill')), tombstoned: tombstoned(x.result.candidateId), topic: readFileSync(join(topics, 'people.md'), 'utf8') }, 'setup: committed, notes not cleaned')
+    .toEqual({ armed: false, tombstoned: true, topic: full });
+  await restarted();
+  expect(await notes(), 'FW41 the next start finishes the forget in the asking bot\'s notes only').toEqual({ book: clean, topic: clean, other: full });
+  // once: a line written again later is not taken by a later start
+  await setNotebook(b, full);
+  await restarted();
+  expect((await notes()).book, 'FW41 once').toBe(full);
+}, 300000);
+
+it.each(['16', '15'])('FW45 the same kill, then the step back --to %s instead of a start: no older release finishes it, so the step back does, in that bot\'s notes only', async to => {
+  const b = await bot(`Forgettool step back ${to}`, { fullAccess: true, acknowledgeFullAccess: true }), other = await bot(`Forgettool step back bystander ${to}`);
+  const x = await save(b, `My dentist is Dr Achebe${to}.`, `My dentist is Dr Achebe${to}.`, `fw45-${to}`);
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const kept = `- Bike: green Brompton fw45${to}\n`, full = `- My dentist is Dr Achebe${to}.\n- Note: my dentist is Dr Achebe${to}, call on Tuesday\n${kept}`;
+  for (const one of [b, other]) await setNotebook(one, full);
+  const places = notebookFile(`green Brompton fw45${to}`, 2), own = places.find(file => file.includes(b.id))!, others = places.find(file => file.includes(other.id))!;
+  writeFileSync(dataFile('fw-notebook-kill'), '1');
+  const pid = fixture.info.pid;
+  writeFileSync(dataFile('memremove-order.json'), JSON.stringify({ path: '/api/internal/memory/forget', body: { id: x.result.candidateId, version: 1 } }));
+  await api('POST', `/api/bots/${b.id}/messages`, { threadId: b.threadId, text: 'Please forget that.' }).catch(() => undefined);
+  await expect.poll(() => { try { process.kill(pid, 0); return 'running'; } catch { return 'gone'; } }, { timeout: 60000, message: 'setup: the server was killed' }).toBe('gone');
+  expect({ tombstoned: tombstoned(x.result.candidateId), own: readFileSync(own, 'utf8') }, 'setup: committed, notes not cleaned').toEqual({ tombstoned: true, own: full });
+  const ran = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/installation-recovery.ts', import.meta.url)), 'memory-downgrade', '--data-dir', fixture.info.dataDir, '--to', to], { encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test' }, timeout: 120000 });
+  expect({ status: ran.status, own: readFileSync(own, 'utf8'), other: readFileSync(others, 'utf8') }, ran.stderr.slice(0, 800)).toEqual({ status: 0, own: kept, other: full });
+  await restarted();
+}, 300000);
+
+it('FW42 a notebook write that failed is finished by a later start; a start that cannot write it either still starts and keeps the mark', async () => {
+  const b = await bot('Forgettool failed then start', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My dentist is Dr Emecheta.', 'My dentist is Dr Emecheta.', 'fw42-x');
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const full = '- My dentist is Dr Emecheta.\n- Bike: green Brompton fw42\n';
+  await setNotebook(b, full);
+  failNotebook(true);
+  try {
+    const forgot = await forgetNow(b, 'Forget who my dentist is.', { body: { id: x.result.candidateId, version: 1 } });
+    expect({ tombstoned: tombstoned(x.result.candidateId), cleaned: forgot.result?.notebookCleaned }, 'setup: forgotten, notebook not cleaned').toEqual({ tombstoned: true, cleaned: false });
+    await idleBot(b);
+    await restarted();
+    expect(await notebookText(b), 'FW42 a start that cannot write the notebook still starts').toBe(full);
+  } finally { failNotebook(false); }
+  await restarted();
+  expect(await notebookText(b), 'FW42 the start after it cleans the notebook').toBe('- Bike: green Brompton fw42\n');
+}, 300000);
+
+it.skipIf(process.platform === 'win32')('FW44 a notebook that cannot be read while the forget runs: once it can, the next start takes the longer line that holds the memory too', async () => {
+  const b = await bot('Forgettool unreadable then start', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My gate code is 70529.', '70529', 'fw44-x');
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const kept = '- Case 705291 is open\n- Bike: green Brompton fw44\n';
+  await setNotebook(b, `70529. Gate code\n${kept}`);
+  const file = notebookFile('green Brompton fw44');
+  chmodSync(file, 0o000);
+  try {
+    const forgot = await forgetNow(b, 'Forget my gate code.', { body: { id: x.result.candidateId, version: 1 } });
+    expect({ tombstoned: tombstoned(x.result.candidateId), cleaned: forgot.result?.notebookCleaned }, 'setup: forgotten, notebook not read').toEqual({ tombstoned: true, cleaned: false });
+    await idleBot(b);
+  } finally { chmodSync(file, 0o600); }
+  await restarted();
+  expect(readFileSync(file, 'utf8'), 'FW44 the next start cleans the notebook').toBe(kept);
+}, 300000);
+
+it('FW43 a forget whose commit fails leaves no mark: the memory stays, and no later start takes its line out of the notebook', async () => {
+  const b = await bot('Forgettool commit fails then start', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My safe code is 7718.', 'My safe code is 7718.', 'fw43-x');
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const full = '- My safe code is 7718.\n- Bike: green Brompton fw43\n';
+  await setNotebook(b, full);
+  const change = (sql: string) => { const db = new DatabaseSync(dataFile('messages.db')); try { db.exec(`PRAGMA busy_timeout=5000; ${sql}`); } finally { db.close(); } };
+  change("CREATE TRIGGER fw_forget_fails BEFORE INSERT ON memory_tombstones BEGIN SELECT RAISE(ABORT, 'fixture: forget fails'); END;");
+  let forgot: { status: number; result: any };
+  try { forgot = await forgetNow(b, 'Please forget my safe code.', { body: { id: x.result.candidateId, version: 1 } }); }
+  finally { change('DROP TRIGGER IF EXISTS fw_forget_fails;'); }
+  expect({ refused: forgot.status !== 200, tombstoned: tombstoned(x.result.candidateId) }, 'setup: nothing forgotten').toEqual({ refused: true, tombstoned: false });
+  await idleBot(b);
+  await restarted();
+  expect({ notebook: await notebookText(b), state: stateOf(x.result.candidateId) }, 'FW43 a failed forget takes nothing').toEqual({ notebook: full, state: 'active' });
+}, 300000);
+
+// last of this server: its folder is a restored one after it
+it('FW46 a finished forget of a number, then an older backup restored: its longer line stays out, and a line that differs from it only by its number stays', async () => {
+  const b = await bot('Forgettool then restore', { fullAccess: true, acknowledgeFullAccess: true });
+  const x = await save(b, 'My gate code is 60418.', '60418', 'fw46-x');
+  expect(x.result?.state, 'setup: active').toBe('active');
+  const rest = '93752. Gate code\n- Bike: green Brompton fw46\n', backup = `${fixture.info.dataDir}-fw46.zip`;
+  await setNotebook(b, `60418. Gate code\n${rest}`);
+  await idleBot(b);
+  const file = notebookFile('green Brompton fw46');
+  const recovery = (...args: string[]) => {
+    const ran = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/installation-recovery.ts', import.meta.url)), args[0]!, '--data-dir', fixture.info.dataDir, ...args.slice(1)], { encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test' }, timeout: 120000 });
+    expect(ran.status, `setup ${args[0]}: ${ran.stderr.slice(0, 800)}`).toBe(0);
+    return JSON.parse(ran.stdout);
+  };
+  await fixture.stop();
+  try {
+    const { sha256 } = recovery('backup', '--output', backup);
+    await restarted();
+    const forgot = await forgetNow(b, 'Forget my gate code.', { body: { id: x.result.candidateId, version: 1 } });
+    expect(forgot.result?.forgotten, 'setup: forgotten').toBe(true);
+    await idleBot(b);
+    expect(await notebookText(b), 'setup: the live notebook').toBe(rest);
+    // what 1.0.26 needs to keep the longer line out of a restore after a step back (downgrade-1026-gate.test.ts runs that restore)
+    expect(row('SELECT name FROM transcript_index_state WHERE name=?', `forgotten_requester_1026:${JSON.stringify(['line', ...forgottenLineKeys('60418. Gate code'), b.id, 'longer'])}`), 'FW46 the longer line is saved for 1.0.26').toBeTruthy();
+    await fixture.stop();
+    recovery('restore', '--archive', backup, '--sha256', sha256);
+    expect(readFileSync(file, 'utf8'), 'FW46 the restored notebook').toBe(rest);
+  } finally { rmSync(backup, { force: true }); }
+}, 300000);
 
 describe('P04b words Forget', () => {
   beforeAll(async () => {

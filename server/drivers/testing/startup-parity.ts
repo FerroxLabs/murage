@@ -3,6 +3,8 @@
 export function normalizeStartup(value: unknown, cwd: string): unknown {
  const text = (s: string) => s.split(cwd).join('<cwd>')
   // MAIN RULING INT-CONFLICT-DEFAULT 83a3a611ca / e7f3da9ccf2: normalize the isolated worker's temporary root/home; preserve every argv field.
+  // a Mac's isolated worker sits under Apple's temp folder with a short name
+  .replace(/(?:\/private)?\/var\/folders\/[^/\s]+\/[^/\s]+\/T\/mw-([A-Za-z0-9]{6})(?=\/)/g, '/tmp/murage-worker-$1')
   .replace(/\/tmp\/murage-worker-[A-Za-z0-9]{6}\/home(?=\/|$)/g, '/tmp/murage-test-home-<temp>')
   .replace(/\/tmp\/murage-worker-[A-Za-z0-9]{6}\//g, '/tmp/')
   .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<uuid>')

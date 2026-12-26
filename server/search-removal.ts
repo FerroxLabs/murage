@@ -12,7 +12,7 @@ import { beginWrite, endWrite, undoWrite } from "./write-tx.ts";
 
 /** In the order an earlier build's reset removed them: the log before the file it belongs to. */
 export const SEARCH_FILES = ["search.db-wal", "search.db-shm", "search.db"] as const;
-const INHERITED_NAMES = ["messages_fts", ...Array.from({ length: 8 }, (_, i) => "messages_fts_retired" + (i === 0 ? "" : `_${i + 1}`))];
+const RETIRED_NAMES = Array.from({ length: 8 }, (_, i) => "messages_fts_retired" + (i === 0 ? "" : `_${i + 1}`));
 const INHERITED_PROBE_SQL = "SELECT 1 FROM sqlite_schema WHERE name GLOB 'messages_fts_retired*' OR name='messages_fts' LIMIT 1";
 
 /** An inherited in-file index still holds terms of rows that are gone (contentless FTS keeps postings until its pages are erased). */
@@ -53,10 +53,16 @@ function unlinkSearchFiles(dir: string): void {
 }
 
 /** One slice of an inherited index: 64 rows of one shadow table under secure_delete, or the DROP once its shadows are empty. FTS keeps
- * its two header rows until the DROP so a crash between slices can still open and drop the table. */
+ * its two header rows until the DROP so a crash between slices can still open and drop the table. From its first slice to the DROP
+ * SQLite's integrity check calls the index corrupt, so an index is emptied only under a retired name, which every private copy drops
+ * (settle-copy.ts RETIRED_SEARCH_TABLES): messages_fts, which a copy keeps, is renamed first, as 1.0.24 did. */
 export function drainInheritedSearchSlice(db: DatabaseSync): boolean {
-  const name = INHERITED_NAMES.find(name => db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
-  if (!name) return false;
+  const has = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+  let name = RETIRED_NAMES.find(has);
+  if (!name) {
+    if (!has("messages_fts")) return false;
+    name = retireLiveName(db) ? RETIRED_NAMES[0]! : "messages_fts"; // a refused rename never keeps its words from being erased
+  }
   try {
     // Node SQLite protects FTS shadows by default; off only for this synchronous slice over the closed name list above.
     db.enableDefensive?.(false);
@@ -69,6 +75,20 @@ export function drainInheritedSearchSlice(db: DatabaseSync): boolean {
     return true;
   } catch (error) { undoWrite(db, "search_removal"); throw error; }
   finally { db.enableDefensive?.(true); }
+}
+
+/** messages_fts takes the first retired name, in one transaction. Called only when no retired index is left, so that name is free. */
+function retireLiveName(db: DatabaseSync): boolean {
+  beginWrite(db, "search_removal");
+  try {
+    db.exec(`ALTER TABLE messages_fts RENAME TO ${RETIRED_NAMES[0]}`);
+    endWrite(db, "search_removal");
+    return true;
+  } catch (error) {
+    undoWrite(db, "search_removal");
+    console.warn("[search-removal] earlier search index not renamed:", (error as Error).message);
+    return false;
+  }
 }
 
 const yieldLoop = () => new Promise<void>(resolve => setImmediate(resolve));

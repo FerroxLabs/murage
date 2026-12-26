@@ -150,6 +150,11 @@ export const OWN_UNASKED: readonly OwnUnaskedRow[] = [
     boundary: "writes only this bot's image library on an owner-audience turn (/api/internal/image-prompt-block, image-library-audience.ts); leaves are a name, text, reference ids and a version",
   },
   {
+    mount: "own:browser",
+    tools: ["agent_browser_upload"],
+    boundary: "BROWSERUPLOAD-1027: below No limits the route holds every upload on Murage's own card, which names the files and the checked site, before any byte reaches the page (server/index.ts askBrowserUpload); the folders, key and private-data rules hold at every level (server/browser-upload-files.ts)",
+  },
+  {
     mount: "own:dweb",
     tools: ["dweb_status", "dweb_repo_status", "dweb_opencode_models"],
     boundary: "reads of Murage's own dweb state",
@@ -188,6 +193,8 @@ export const OWN_HANDLER_CARDED: readonly { mount: `own:${OwnBuiltin}`; tool: st
   { mount: "own:agents", tool: "propose_library_add" },
   // VENUE-POST-1017: admitted only on a turn that mounts it (agentsIntegration sets MURAGE_VENUE_POST=1); held on the Post it card
   { mount: "own:agents", tool: "venue_post", mountEnv: "MURAGE_VENUE_POST" },
+  // BROWSERUPLOAD-1027: a file leaves the computer, so it waits on Murage's one upload card below No limits
+  { mount: "own:browser", tool: "agent_browser_upload" },
 ];
 
 /** Whether an own tool is handler-carded: its mount and exact name are an OWN_HANDLER_CARDED row (and so also an OWN_UNASKED one). */

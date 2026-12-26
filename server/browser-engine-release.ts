@@ -4,7 +4,7 @@
 // vendor build (0.45.0-omb.1) with the control-token patch, hashed from its CI build assets. Update pins through a reviewed native end-to-end run.
 // The Dockerfile retains the official Linux version.
 import { CLOUD_BROWSER_PINS } from "./cloud-home/browser-pins.ts";
-export const AGENT_BROWSER_VERSION = "0.45.0";
+export const AGENT_BROWSER_VERSION = "0.45.1";
 
 export interface AgentBrowserReleaseAsset {
   /** `<platform>-<arch>`; Linux adds `-musl` on Alpine-style systems. */
@@ -35,31 +35,31 @@ function vendorAsset(target: string, bytes: number, sha256: string): AgentBrowse
 const RELEASES = new Map<string, AgentBrowserReleaseAsset>([
   [
     "darwin-arm64",
-    vendorAsset("darwin-arm64", 20467040, "e380931b335bd90d1cb9d96ed085afd9f5a036d5ff340b220aa047be3164c951"),
+    vendorAsset("darwin-arm64", 0, "0000000000000000000000000000000000000000000000000000000000000000"),
   ],
   [
     "darwin-x64",
-    vendorAsset("darwin-x64", 22471492, "3362bd957d7a0beae0555bba75058efc72f995ef5ec699f411c49df5a3bdebcf"),
+    vendorAsset("darwin-x64", 0, "0000000000000000000000000000000000000000000000000000000000000000"),
   ],
   [
     "linux-arm64",
-    vendorAsset("linux-arm64", 20595984, "22037ef1f8457105e9ebd5ca908803ff67a72ee1ed5b94cda831adec489c8bb2"),
+    vendorAsset("linux-arm64", 0, "0000000000000000000000000000000000000000000000000000000000000000"),
   ],
   [
     "linux-musl-arm64",
-    vendorAsset("linux-musl-arm64", 20407032, "5e7f6ea0e7095d57fa8830d35c5d08615aafec5eb2054c56707a549ba0c20a55"),
+    vendorAsset("linux-musl-arm64", 0, "0000000000000000000000000000000000000000000000000000000000000000"),
   ],
   [
     "linux-musl-x64",
-    vendorAsset("linux-musl-x64", 23688496, "6b16c2a2f60e2b63fd93f65c84d25d769c12b8ec221b69b659126e4c25c70db5"),
+    vendorAsset("linux-musl-x64", 0, "0000000000000000000000000000000000000000000000000000000000000000"),
   ],
   [
     "linux-x64",
-    vendorAsset("linux-x64", 23485056, "a8265e3af1c76615ac360b97e18b4d3253abac815111c4363cb7c2299049d0d5"), // CI run 46495422607 (AlmaLinux 8 floor)
+    vendorAsset("linux-x64", 0, "0000000000000000000000000000000000000000000000000000000000000000"), // CI run 46495422607 (AlmaLinux 8 floor)
   ],
   [
     "win32-x64",
-    vendorAsset("win32-x64", 22860288, "0c72d1218f54ba0299a1e9524a8cc190dcf322182268e37a7bd04b4bd6668943"),
+    vendorAsset("win32-x64", 0, "0000000000000000000000000000000000000000000000000000000000000000"),
   ],
 ]);
 

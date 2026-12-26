@@ -9,11 +9,11 @@
 //   - a 1.0.17 archive (no speech tables) still restores;
 //   - a tampered speech definition, or a trigger on a speech table, is refused;
 //   - the downgrade leaves no speech object behind.
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { ensureForgetTable } from "./harness/event-log.ts";
@@ -74,6 +74,23 @@ describe("the real open path and the snapshot registry", () => {
     const unknown = schemaOf(db).filter(row => !memory.has(row.name) && !isInboxProjectionObject(row) && !known.has(row.name)).map(row => `${row.type}:${row.name}`);
     expect(unknown).toEqual([]);
     expect(() => inspectInstallationDatabase(db)).not.toThrow();
+  });
+
+  it("GitHub #50: no object of a fresh database is taken for foreign when every one is spelled in capitals, which SQLite reads as the same name", async () => {
+    const all = schemaOf(database()).filter(row => row.sql !== null && !row.name.startsWith("sqlite_")), file = join(DATA_DIR, "messages.db");
+    closeDatabase(); await stopWalMaintenance();
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(file + suffix, { force: true });
+    const db = new DatabaseSync(file);
+    try {
+      const order = ["table", "view", "index", "trigger"];
+      for (const { name, sql } of all.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type))) db.exec(sql!.replace(name, name.toUpperCase()));
+      expect(schemaOf(db).filter(row => row.sql !== null && !row.name.startsWith("sqlite_")).map(row => row.name).sort()).toEqual(all.map(row => row.name.toUpperCase()).sort());
+    } finally { db.close(); }
+    const warn = vi.spyOn(console, "warn");
+    try {
+      await expect(snapshotInstallationDatabase(DATA_DIR, join(dirname(DATA_DIR), `capitals-${process.pid}.db`))).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
+      expect(warn.mock.calls.flat().filter(line => String(line).includes("not made by Murage"))).toEqual([]);
+    } finally { warn.mockRestore(); }
   });
 
   it("the downgrade's speech list is exactly what initializeReplySchema makes, and the open path makes all of it", async () => {
@@ -325,7 +342,8 @@ describe("a tampered speech object is refused", () => {
 });
 
 // SH01 (MAIN-RULING :21189 term 5, reason = that line): the OWNER'S OWN backup of a speech index under its own name on its own table takes
-// this build's text (the copy holds it, the live file keeps its own); every other tampered speech object stays refused by name. Each row's
+// this build's text (the copy holds it, the live file keeps its own); a trigger or table Murage did not make leaves the copy, named (GitHub
+// #50); a speech table with another definition stays refused by name. Each row's
 // twin feeds the same shape to the real restore of a real archive, which refuses it (no replacement step on restore).
 const SPEECH_OWN_BACKUP = new Set(["the automatic claim index made total (its WHERE dropped)", "an index re-targeted to another column"]);
 // the object each tampered shape is refused by (the restore names it)
@@ -338,6 +356,7 @@ const TAMPERED_NAME: Record<string, string> = {
   "a speech table with an extra column": "speech_accounts",
   "an unknown speech_ table": "speech_extra",
 };
+const SPEECH_LEFT_OUT = new Set(["a trigger on a speech table", "a trigger on messages named like a speech object", "an unknown speech_ table"]);
 describe("the owner's own backup of a tampered speech object", () => {
   it("restore twin control: a re-written archive of an untouched speech folder is prepared", async () => {
     const f = backupFixture();
@@ -357,7 +376,14 @@ describe("the owner's own backup of a tampered speech object", () => {
       f.db.exec(sql);
       const older = name ? indexSql(f.db) : "";
       const target = join(f.parent, "snapshot.db");
-      const outcome = await snapshotInstallationDatabase(f.data, target).then(done => done.status, (error: { code?: string }) => error.code);
+      const made = await snapshotInstallationDatabase(f.data, target).then(done => done, (error: { code?: string }) => ({ status: error.code }));
+      const outcome = made.status;
+      if (SPEECH_LEFT_OUT.has(label)) {
+        expect(made).toMatchObject({ status: "copied", foreign: [expect.stringMatching(new RegExp(` ${TAMPERED_NAME[label]}$`))] });
+        const copy = new DatabaseSync(target);
+        try { expect(() => inspectInstallationDatabase(copy)).not.toThrow(); expect(counts(copy)).toEqual(ONE_EACH); } finally { copy.close(); }
+        return;
+      }
       if (!SPEECH_OWN_BACKUP.has(label)) { expect(outcome).toBe("DATABASE_SCHEMA_UNSUPPORTED"); return; }
       // THE behavioural assertion: on the base the own backup refuses this (DATABASE_SCHEMA_UNSUPPORTED)
       expect(outcome).toBe("copied");

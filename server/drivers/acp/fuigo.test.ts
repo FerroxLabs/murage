@@ -45,7 +45,7 @@ import { fixtureBotFolder } from "../../testing/bot-folder-fixture.ts";
 // q1024-toolgaps2: the turns below mount no agents server, so nothing serves ask_user or show_widget: the rule line is the
 // fenced-block one (TURN_ASK_FENCE_RULES), never a tool the turn does not have.
 import { TURN_ASK_FENCE_RULES } from "../../../shared/ask-wording.ts";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cacheEnvFromProcess, markMountIncomplete } from "../../connector-cache.ts";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -156,6 +156,11 @@ const mcpMode = process.env.FUIGO_FAKE_MCP ?? "ready";
 const order = (event) => {
   if (process.env.FUIGO_FAKE_DUMP_DIR) appendFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "order.log"), event + " " + Date.now() + "\\n");
 };
+// FUIGO_FAKE_MODEL_CHANGE: this session's model changes to that id. FUIGO_FAKE_MODEL_CHANGE_AT: "mcp" (default, while the
+// turn waits for its MCP servers) or "new" (in the same write as the session/new answer).
+// The "mcp" change happens once per test, so a second send meets an engine that stays put.
+// FUIGO_FAKE_LOAD_COLD: the session/load answer lists no models, as an engine whose list cannot be loaded.
+const modelChange = () => ({ jsonrpc: "2.0", method: "session/update", params: { sessionId: SID, update: { sessionUpdate: "model_changed", model_id: process.env.FUIGO_FAKE_MODEL_CHANGE } } });
 const mcpReady = (sessionId) => {
   if (sessionId === SID) mcpSettled = true;
   order("mcp-ready:" + sessionId);
@@ -281,7 +286,11 @@ process.stdin.on("data", (d) => {
       if (hasMcp) send({ jsonrpc: "2.0", method: "_fuigo/mcp/init_progress", params: { sessionId: SID, total: 1, connected: 0 } });
       if (hasMcp && mcpMode === "before") mcpReady(SID);
       // FUIGO_FAKE_NEW_LISTED: the session answer lists exactly these ids (a JSON array; "[]" is a cold engine); otherwise FAKE_MODELS.
-      if (process.env.FUIGO_FAKE_NEW_LISTED) ok(withAck(m, { sessionId: SID, models: { currentModelId: process.env.FUIGO_FAKE_NEW_MODEL ?? "flux-auto", availableModels: JSON.parse(process.env.FUIGO_FAKE_NEW_LISTED).map((modelId) => ({ modelId, name: modelId })) } }, "new"));
+      if (process.env.FUIGO_FAKE_NEW_LISTED) {
+        const opened = withAck(m, { sessionId: SID, models: { currentModelId: process.env.FUIGO_FAKE_NEW_MODEL ?? "flux-auto", availableModels: JSON.parse(process.env.FUIGO_FAKE_NEW_LISTED).map((modelId) => ({ modelId, name: modelId })) } }, "new");
+        if (process.env.FUIGO_FAKE_MODEL_CHANGE_AT === "new") { order("model-changed"); process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: opened }) + "\\n" + JSON.stringify(modelChange()) + "\\n"); }
+        else ok(opened);
+      }
       else ok(withAck(m, { sessionId: SID, models: models(process.env.FUIGO_FAKE_NEW_MODEL) }, "new"));
       order("new-response");
       // FUIGO_FAKE_MODELS_UPDATE: 1.0.53 answers session/new without waiting for its model list; the list arrives 200 ms later
@@ -307,7 +316,10 @@ process.stdin.on("data", (d) => {
       if (hasMcp && mcpMode === "ready") {
         // Another session's readiness must not release this one.
         mcpReady("some-other-session");
-        setTimeout(() => mcpReady(SID), Number(process.env.FUIGO_FAKE_MCP_DELAY_MS ?? 0));
+        setTimeout(() => {
+          if (process.env.FUIGO_FAKE_MODEL_CHANGE && process.env.FUIGO_FAKE_MODEL_CHANGE_AT !== "new" && !readFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "order.log"), "utf8").includes("model-changed")) { order("model-changed"); send(modelChange()); }
+          mcpReady(SID);
+        }, Number(process.env.FUIGO_FAKE_MCP_DELAY_MS ?? 0));
       }
     }
     else if (m.method === "session/load") {
@@ -330,7 +342,7 @@ process.stdin.on("data", (d) => {
       // re-applied servers are announced again, as 1.0.20 does.
       if (process.env.FUIGO_FAKE_DUMP_DIR) appendFileSync(join(process.env.FUIGO_FAKE_DUMP_DIR, "loads.log"), JSON.stringify(m.params) + "\\n");
       const isReconnect = (m.params?.mcpServers ?? []).some((server) => (server.env ?? []).some((item) => item.name === "MURAGE_MCP_RECONNECT"));
-      ok(withAck(m, { models: models(process.env.FUIGO_FAKE_CURRENT_MODEL) }, isReconnect ? "reconnect" : "load"));
+      ok(withAck(m, { models: process.env.FUIGO_FAKE_LOAD_COLD ? { currentModelId: "flux-auto", availableModels: [] } : models(process.env.FUIGO_FAKE_CURRENT_MODEL) }, isReconnect ? "reconnect" : "load"));
       if (Array.isArray(m.params?.mcpServers) && m.params.mcpServers.length) mcpReady(m.params.sessionId);
       for (const server of m.params?.mcpServers ?? []) {
         if (process.env.FUIGO_FAKE_MCP_RECONNECT_TO && (server.env ?? []).some((item) => item.name === "MURAGE_MCP_RECONNECT")) reconnected[server.name] = process.env.FUIGO_FAKE_MCP_RECONNECT_TO;
@@ -452,7 +464,7 @@ function dump(kind: "models" | "version" | "agent"): { argv: string[]; env: Reco
 
 /** Run one turn and hand back exactly what the CLI was spawned with. */
 async function runTurn(
-  options: { resumeCursor?: string; images?: Array<{ mimeType: string; data: string }>; model?: string; effort?: "low" | "high"; fullAuto?: boolean; environment?: Record<string, string>; integrations?: SendTurnInput["integrations"]; text?: string; system?: string; engineCommand?: SendTurnInput["engineCommand"]; providerRoute?: SendTurnInput["providerRoute"] } = {},
+  options: { resumeCursor?: string; images?: Array<{ mimeType: string; data: string }>; model?: string; effort?: "low" | "high"; fullAuto?: boolean; environment?: Record<string, string>; integrations?: SendTurnInput["integrations"]; text?: string; system?: string; engineCommand?: SendTurnInput["engineCommand"]; providerRoute?: SendTurnInput["providerRoute"]; turn?: Partial<SendTurnInput> } = {},
 ): Promise<EventRecorder> {
   instance = await FuigoAgentDriver.create({
     instanceId: "fuigo-test",
@@ -473,6 +485,7 @@ async function runTurn(
     ...(options.effort ? { effort: options.effort } : {}),
     ...(options.integrations ? { integrations: options.integrations } : {}),
     ...(options.providerRoute ? { providerRoute: options.providerRoute } : {}),
+    ...options.turn,
   });
   await recorder.until((e) => e.type === "turn.completed");
   return recorder;
@@ -839,6 +852,145 @@ describe("fuigo model pick over the wire", () => {
     const order = orderOf();
     expect(order.indexOf("set-model")).toBeGreaterThanOrEqual(0);
     expect(order.indexOf("set-model")).toBeLessThan(order.indexOf("prompt"));
+  });
+
+  it.each([
+    { list: [], result: { _meta: { model: "flux-standard" } } },
+    { list: ["flux-auto", "claude-opus", "gpt-5", "gemini-pro"], error: { code: -32602, message: "unknown model flux-auto" } },
+  ])("sends the first Flux Auto prompt when the catalog is unavailable ($list)", async ({ list, ...reply }) => {
+    const rec = await runTurn({ model: "flux-auto", environment: {
+      FUIGO_FAKE_NEW_LISTED: JSON.stringify(list),
+      FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify("result" in reply ? { result: reply.result } : { error: reply.error }),
+    } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(lines("set-model.log")).toEqual([]);
+    expect(orderOf()).toContain("prompt");
+  });
+
+  // The cold path confirms nothing with the engine, so a model change before the prompt write must still stop the prompt.
+  const BUNDLED = ["flux-auto", "claude-opus", "gpt-5", "gemini-pro"];
+  const COLD_REFUSAL = { FUIGO_API_BASE_URL: "http://127.0.0.1/v1", FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ error: { code: -32602, message: "unknown model id" } }) };
+  const HANDED = { agents: { command: process.execPath, args: [IDLE_MCP], env: {} } };
+
+  it.each([
+    { name: "an empty list, during MCP readiness", list: [], at: "mcp", setModels: 0, environment: {} },
+    { name: "the bundled list, during MCP readiness", list: BUNDLED, at: "mcp", setModels: 0, environment: {} },
+    { name: "a cold refusal of the pin, during MCP readiness", list: [], at: "mcp", setModels: 1, environment: COLD_REFUSAL },
+    { name: "an empty list, with the session answer", list: [], at: "new", setModels: 0, environment: {} },
+  ])("sends no cold Flux Auto prompt after the session changed model ($name)", async ({ list, at, setModels, environment }) => {
+    const rec = await runTurn({ model: "flux-auto", integrations: HANDED, environment: {
+      ...environment, FUIGO_FAKE_NEW_LISTED: JSON.stringify(list), FUIGO_FAKE_MCP: "ready", FUIGO_FAKE_MCP_DELAY_MS: "300",
+      FUIGO_FAKE_MODEL_CHANGE: "flux-reasoning", FUIGO_FAKE_MODEL_CHANGE_AT: at,
+    } });
+    expect(orderOf()).toEqual(expect.arrayContaining(["model-changed", "mcp-ready:fake-fuigo-session"]));
+    expect(orderOf()).not.toContain("prompt");
+    expect(lines("set-model.log")).toHaveLength(setModels);
+    expect(JSON.stringify(rec.events.filter(e => e.type === "runtime.error"))).toContain("changed model before the prompt");
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+
+  it.each([
+    { name: "the engine confirms the pick by then", environment: {} },
+    { name: "the model list is still down", environment: { ...COLD_REFUSAL, FUIGO_FAKE_LOAD_COLD: "1" } },
+  ])("lets the owner send again after the model change stopped a cold Flux Auto prompt ($name)", async ({ environment }) => {
+    const rec = await runTurn({ model: "flux-auto", integrations: HANDED, environment: {
+      ...environment, FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_MCP: "ready", FUIGO_FAKE_MCP_DELAY_MS: "300", FUIGO_FAKE_MODEL_CHANGE: "flux-reasoning",
+    } });
+    expect(orderOf()).toContain("model-changed");
+    expect(orderOf()).not.toContain("prompt");
+    const resumeCursor = rec.events.flatMap(e => e.type === "session.started" ? [e.sessionId] : []).at(-1);
+    expect(resumeCursor).toBe("fake-fuigo-session");
+    const again = await instance!.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-fuigo", text: "hi again", model: "flux-auto", integrations: HANDED, resumeCursor });
+    const done = await rec.until(e => e.type === "turn.completed" && e.turnId === again.turnId);
+    expect(done, JSON.stringify({ order: orderOf(), errors: rec.events.filter(e => e.type === "runtime.error") })).toMatchObject({ ok: true });
+    expect(lines("prompts.log")).toHaveLength(1);
+    expect(JSON.stringify(lines("prompts.log")[0])).toContain("hi again");
+  });
+
+  it.each([
+    { name: "an empty list", list: [], environment: {} },
+    { name: "a cold refusal of the pin", list: [], environment: COLD_REFUSAL },
+  ])("still sends the cold Flux Auto prompt when the change names flux-auto ($name)", async ({ list, environment }) => {
+    const rec = await runTurn({ model: "flux-auto", integrations: HANDED, environment: {
+      ...environment, FUIGO_FAKE_NEW_LISTED: JSON.stringify(list), FUIGO_FAKE_MCP: "ready", FUIGO_FAKE_MCP_DELAY_MS: "300", FUIGO_FAKE_MODEL_CHANGE: "flux-auto",
+    } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(orderOf().slice(-3)).toEqual(["model-changed", "mcp-ready:fake-fuigo-session", "prompt"]);
+  });
+
+  const STANDARD = JSON.stringify({ result: { _meta: { model: "flux-standard" } } });
+
+  it.each([
+    { name: "a chat with an earlier message and no cursor", turn: { transcript: [{ id: "m1", role: "user" as const, text: "earlier" }, { id: "m2", role: "assistant" as const, text: "answer" }], ownerMessageId: "m3" } },
+    { name: "a room member", turn: { roomMember: true as const } },
+  ])("asks Fuigo to confirm Flux Auto when the turn is not a new chat's first prompt ($name)", async ({ turn }) => {
+    const rec = await runTurn({ model: "flux-auto", turn, environment: { FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
+    expect(orderOf()).not.toContain("prompt");
+    expect(lines("set-model.log")).toHaveLength(1);
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+  });
+
+  it("sends a new chat's first Flux Auto prompt when the transcript holds only this message and a greeting", async () => {
+    const rec = await runTurn({ model: "flux-auto", turn: { ownerMessageId: "m1", transcript: [{ id: "m0", role: "assistant", text: "Hello" }, { id: "m1", role: "user", text: "hi" }] },
+      environment: { FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(lines("set-model.log")).toEqual([]);
+  });
+
+  const overlayFile = (name: string, text: string) => { const path = join(home, name); writeFileSync(path, text); return path; };
+  it.each([
+    { name: "inline model", strict: true, env: () => ({ FUIGO_CONFIG: '{"model":{"flux-auto":{"model":"fixture-alias"}}}' }) },
+    { name: "inline endpoints", strict: true, env: () => ({ FUIGO_CONFIG: '{"endpoints":{"fuigo_api_base_url":"http://127.0.0.1/v1"}}' }) },
+    { name: "TOML file model", strict: true, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.toml", '[model."flux-auto"]\nmodel = "fixture-alias"\n') }) },
+    { name: "TOML file endpoints", strict: true, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.toml", '[endpoints]\nfuigo_api_base_url = "http://127.0.0.1/v1"\n') }) },
+    { name: "JSON file model", strict: true, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.json", '{"model":{"flux-auto":{"model":"fixture-alias"}}}') }) },
+    { name: "unreadable file", strict: true, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.json", "{") }) },
+    { name: "inline settings without either", strict: false, env: () => ({ FUIGO_CONFIG: '{"models":{"default_reasoning_effort":"high"}}' }) },
+    { name: "TOML file without either", strict: false, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.toml", '[session]\ntitle_policy = "engine"\n') }) },
+  ])("reads the Fuigo configuration overlay before a cold Flux Auto prompt ($name)", async ({ strict, env }) => {
+    const rec = await runTurn({ model: "flux-auto", environment: { ...env(), FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: !strict });
+    expect(lines("set-model.log")).toHaveLength(strict ? 1 : 0);
+    expect(orderOf().includes("prompt")).toBe(!strict);
+  });
+
+  it("reads a relative FUIGO_HOME from the engine's folder, not Murage's", async () => {
+    const configDir = join(fixtureBotFolder(), "engine-settings");
+    mkdirSync(configDir, { recursive: true });
+    try {
+      writeFileSync(join(configDir, "config.toml"), '[model."flux-auto"]\nmodel = "fixture-alias"\n');
+      const rec = await runTurn({ model: "flux-auto", environment: {
+        FUIGO_HOME: "engine-settings", FUIGO_FAKE_NEW_LISTED: "[]",
+        FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "fixture-alias" } } }),
+      } });
+      expect(orderOf()).not.toContain("prompt");
+      expect(lines("set-model.log")).toHaveLength(1);
+      expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    } finally {
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(["router catalog", "configured alias", "configured address", "custom environment address"])("keeps strict Flux Auto confirmation with a %s", async (kind) => {
+    const environment: Record<string, string> = {};
+    if (kind === "configured alias" || kind === "configured address") {
+      const configDir = join(home, "engine-settings");
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, "config.toml"), kind === "configured alias"
+        ? '[model."flux-auto"]\nmodel = "fixture-alias"\n'
+        : '[endpoints]\nfuigo_api_base_url = "http://127.0.0.1/v1"\n');
+      environment[process.platform === "win32" ? "fuigo_home" : "FUIGO_HOME"] = configDir;
+    } else if (kind === "custom environment address") {
+      environment[process.platform === "win32" ? "fuigo_api_base_url" : "FUIGO_API_BASE_URL"] = "http://127.0.0.1/v1";
+    }
+    const rec = await runTurn({ model: "flux-auto", environment: {
+      ...environment,
+      FUIGO_FAKE_NEW_LISTED: kind === "router catalog" ? '["flux-auto","flux-fast"]' : '[]',
+      FUIGO_FAKE_SET_MODEL_REFUSAL: JSON.stringify({ result: { _meta: { model: "fixture-alias" } } }),
+    } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: false });
+    expect(lines("set-model.log")).toHaveLength(1);
+    expect(orderOf()).not.toContain("prompt");
   });
 
   it("fails the turn and sends no prompt when set_model never answers", async () => {

@@ -54,17 +54,22 @@ export function connectedAppCallTimeoutMs(message: unknown, limits: { lookupMs?:
   return isConnectedAppLookup(name) || isConnectedAppStatusTool(name) ? lookup : action;
 }
 
-/** The app actions one call runs, from its arguments: the slugs a multi-run
- * names, or the single tool slug. Empty for lookups and unknown shapes. */
-export function connectedAppActions(args: unknown): Array<{ app: string; action: string }> {
+/** The entries one call runs: a multi-run's list, or the call itself. */
+export function connectedAppRows(args: unknown): unknown[] {
   let input = object(args);
   // A wrapper call (Grok's `use_tool`) carries the real arguments inside.
   const inner = object(input?.tool_input) ?? object(input?.toolInput);
   if (inner && (typeof input?.tool_name === "string" || typeof input?.toolName === "string")) input = inner;
   if (!input) return [];
-  const rows = Array.isArray(input.tools) ? input.tools : [input];
+  return Array.isArray(input.tools) ? input.tools : [input];
+}
+
+/** The app actions one call runs, from its arguments: the slugs a multi-run
+ * names, or the single tool slug. Empty for lookups and unknown shapes; shorter
+ * than connectedAppRows when an entry was not recognised. */
+export function connectedAppActions(args: unknown): Array<{ app: string; action: string }> {
   const out: Array<{ app: string; action: string }> = [];
-  for (const row of rows) {
+  for (const row of connectedAppRows(args)) {
     const slug = object(row)?.tool_slug ?? object(row)?.toolSlug ?? object(row)?.slug;
     const named = typeof slug === "string" ? appAction(slug) : null;
     if (named) out.push(named);

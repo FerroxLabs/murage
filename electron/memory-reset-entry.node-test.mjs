@@ -50,6 +50,15 @@ test("the flag runs the bundled command as Node with this executable, and its ex
   assert.equal(calls[0].options.stdio, "inherit");
 });
 
+// cl-1027-stepback26 round 3: the command loads the native addon, which a packaged app has in its resources folder only.
+test("the command is told the app's own resources folder, never one from the launching shell", () => {
+  const was = Object.getOwnPropertyDescriptor(process, "resourcesPath"), calls = [];
+  Object.defineProperty(process, "resourcesPath", { value: "/res", configurable: true });
+  try { runMemoryReset({ argv: [exe, MEMORY_RESET_FLAG], execPath: exe, env: { MURAGE_RESOURCES_PATH: "/elsewhere" }, spawn: (_file, _args, options) => { calls.push(options.env); return { status: 0 }; }, entry: "/res/server/x.js", write: () => {} }); }
+  finally { if (was) Object.defineProperty(process, "resourcesPath", was); else delete process.resourcesPath; }
+  assert.deepEqual(calls.map(env => env.MURAGE_RESOURCES_PATH), ["/res"]);
+});
+
 test("arguments that are not understood, a build without the command, or a start failure never start anything else", () => {
   let started = 0; const spawn = () => { started++; return { status: 0 }; };
   assert.equal(runMemoryReset({ argv: [exe, MEMORY_RESET_FLAG, "--inspect"], execPath: exe, env: {}, spawn, entry: "/res/server/x.js", write: () => {} }), MEMORY_RESET_USAGE_EXIT);

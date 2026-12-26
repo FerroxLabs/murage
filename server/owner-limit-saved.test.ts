@@ -23,7 +23,7 @@ function saved() {
     limitApplications: applications, limitDispatches: new Map(), limitAnswersInFlight: new Set(), failoverPhoneCarry: new Map(),
     limitTurns: { observe() {}, get: () => turn, settle: () => turn },
     limitActiveDispatches: new Map(), directRuns: { get: () => ({ generation: 'owner' }) }, internalCapabilities: { activeGeneration: () => 'owner' }, turnSucceeded: () => false, gatewayBusyOfTurn: () => undefined,
-    briefRefusalOfTurn: () => null, acpBriefStreaks: { succeeded() {} }, limitRefusalOfTurn: () => ({ until: 100, resetsAt: 100 }), backupVerdict: () => ({ ok: true }),
+    briefRefusalOfTurn: () => null, acpBriefStreaks: { succeeded() {} }, limitRefusalOfTurn: () => ({ until: 100, resetsAt: 100 }), backupVerdict: () => ({ ok: true }), savedBackupVerdict: (_backup: unknown, verdict: unknown) => verdict,
     limitOutcome: () => ({ kind: 'failover', to: backup }),
     // fenceg8 800d825af20 refuses a failover on a forgotten line (its own witness); this fixture's source line is not forgotten.
     failoverSourceForgotten: () => false,
@@ -43,7 +43,7 @@ function saved() {
     bus: { sourceForExecution() {} }, engineLabelOf: () => 'Fixture', failoverLine: () => 'Fixture continued',
     murageLine: (line: unknown) => line, rememberCarry() {}, failoverSendProof: () => ({}), acceptBotSend: sent,
   };
-  const functions = wiring(['observeOwnerLimitProvider', 'onDirectLimitTurnCompleted', 'continueSelectedOwnerLimitTurn', 'failOverThread', 'resendFailover', 'authorizeFailoverResend'], globals);
+  const functions = wiring(['observeOwnerLimitProvider', 'unsentSwitchOf', 'onDirectLimitTurnCompleted', 'continueSelectedOwnerLimitTurn', 'failOverThread', 'resendFailover', 'authorizeFailoverResend'], globals);
   return { db, applications, tickets, ticket, sent, task, globals, functions, turn, row: () => row, revoke: () => { current = false; } };
 }
 

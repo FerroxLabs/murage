@@ -506,25 +506,58 @@ export function fillSlice(db: DatabaseSync, threadId: string, maxRows: number, b
 }
 
 // ── a check that the derived rows still name the rows they were made for ────
-/** The derived tables are keyed by messages.rowid. A rewrite of the file that renumbers rowids (a VACUUM on a build whose
- * messages table has no integer key, a restore) would leave them naming other rows. Sample some: when one names a row of
- * another thread, or of none, every thread is marked unprepared and filled again (the fill rebuilds all of it). Returns
- * whether they were found sound. */
+/** The derived tables are keyed by messages.rowid, and SQLite promises to keep those numbers through a rewrite of the file only for a table with an
+ * integer key (messages has none). The one it ships does keep them (derived-rows-rewrite-1027.test.ts), so the proof below is expected to hold.
+ * This mark (a transcript_index_state row, which 1.0.25 and 1.0.26 ignore by name) stands from before such a rewrite until every row is proven. */
+const UNPROVEN = "derived_rows_unproven";
+/** The rewrite, as plain JavaScript shared with the workers that make it (they cannot import). After it, on the same connection and off the
+ * serving thread, EVERY line and every turn's first row is looked up under its own chat (one seek in an index that holds the answer), so the
+ * work is a small share of the rewrite just made. A check that fails, or never ran, leaves the mark: verifyDerivedRows then fills again. */
+export const REWRITE_FILE_JS = `
+function rewriteFile(db) {
+  const kept = Number(db.prepare("SELECT COUNT(*) AS n FROM sqlite_schema WHERE type='table' AND name IN ('messages','line','thread_key','turn_first','transcript_index_state')").get().n) === 5;
+  if (!kept) { db.exec("VACUUM"); return; }
+  const last = () => Number(db.prepare("SELECT max(rowid) AS r FROM messages").get().r || 0);
+  const proven = () => db.exec("DELETE FROM transcript_index_state WHERE name='${UNPROVEN}'");
+  const marked = Number(db.prepare("INSERT OR IGNORE INTO transcript_index_state(name,done,cursor,skipped) VALUES('${UNPROVEN}',0,0,0)").run().changes) > 0;
+  const before = last();
+  try { db.exec("VACUUM"); }
+  catch (error) { if (marked) { try { proven(); } catch {} } throw error; } // the file is as it was
+  try {
+    const wrong = db.prepare("SELECT 1 FROM line l JOIN thread_key k ON k.key=l.key WHERE (k.state=${THREAD_PREPARED} OR k.fill_cursor>0) AND NOT EXISTS (SELECT 1 FROM messages m INDEXED BY messages_thread WHERE m.thread_id=k.thread_id AND m.rowid=l.mrow)"
+      + " UNION ALL SELECT 1 FROM turn_first t WHERE NOT EXISTS (SELECT 1 FROM messages m INDEXED BY messages_thread WHERE m.thread_id=t.thread_id AND m.rowid=t.first_rowid) LIMIT 1").get();
+    if (!wrong && last() >= before) proven();
+  } catch {} // not proven
+}`;
+/** The same on a caller's own connection. */
+export const rewriteFile = new Function(`${REWRITE_FILE_JS}; return rewriteFile;`)() as (db: DatabaseSync) => void;
+
+/** After a rewrite (rewriteFile) and at every start: a rewrite whose proof did not come about, or an error here, counts as unsound, and every
+ * thread is marked unprepared and filled again (the fill rebuilds all of it). For a file put in place by other means (a restore) the newest
+ * line of `samples` threads is looked up as well: a few seeks whatever the history's size, so a sample and no proof. Returns whether the
+ * derived rows were kept. */
 export function verifyDerivedRows(db: DatabaseSync, samples = 24): boolean {
   const table = (name: string) => db.prepare("SELECT 1 AS present FROM sqlite_schema WHERE name = ?").get(name) !== undefined;
   if (!table("line") || !table("thread_key")) return true;
-  const threads = db.prepare("SELECT key, thread_id AS threadId FROM thread_key WHERE state = ? ORDER BY random() LIMIT ?").all(THREAD_PREPARED, samples) as Array<{ key: number; threadId: string }>;
-  const newestLine = db.prepare("SELECT mrow FROM line WHERE key = ? AND cls = ? ORDER BY mrow DESC LIMIT 1");
-  const threadOf = db.prepare("SELECT thread_id AS threadId FROM messages WHERE rowid = ?");
-  let sound = true;
-  for (const thread of threads) {
-    const line = newestLine.get(thread.key, LINE_TEXT) as { mrow: number } | undefined;
-    if (!line) continue;
-    const stored = threadOf.get(line.mrow) as { threadId: string } | undefined;
-    if (!stored || stored.threadId !== thread.threadId) { sound = false; break; }
-  }
+  const state = table("transcript_index_state");
+  let sound = false;
+  try {
+    sound = !(state && db.prepare("SELECT 1 FROM transcript_index_state WHERE name = ?").get(UNPROVEN));
+    const threads = !sound ? [] : db.prepare("SELECT key, thread_id AS threadId FROM thread_key WHERE state = ? ORDER BY random() LIMIT ?").all(THREAD_PREPARED, samples) as Array<{ key: number; threadId: string }>;
+    const newestLine = db.prepare("SELECT mrow FROM line WHERE key = ? AND cls = ? ORDER BY mrow DESC LIMIT 1");
+    const threadOf = db.prepare("SELECT thread_id AS threadId FROM messages WHERE rowid = ?");
+    for (const thread of threads) {
+      const line = newestLine.get(thread.key, LINE_TEXT) as { mrow: number } | undefined;
+      if (!line) continue;
+      const stored = threadOf.get(line.mrow) as { threadId: string } | undefined;
+      if (!stored || stored.threadId !== thread.threadId) { sound = false; break; }
+    }
+  } catch { sound = false; }
   if (sound) return true;
+  // the mark stands until the last of these, so a stop between two of them is finished by the next start
+  if (state) db.prepare("INSERT OR IGNORE INTO transcript_index_state(name, done, cursor, skipped) VALUES (?, 0, 0, 0)").run(UNPROVEN);
   db.exec("DELETE FROM seg; DELETE FROM msg_branch; DELETE FROM line; DELETE FROM fill_pending; DELETE FROM turn_first; UPDATE thread_key SET state = 0, fill_cursor = 0, root_seg = NULL;");
+  if (state) db.prepare("DELETE FROM transcript_index_state WHERE name = ?").run(UNPROVEN);
   forgetLineMemo(db);
   return false;
 }

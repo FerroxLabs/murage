@@ -4,8 +4,9 @@
 // cleanup signals and raw index bytes show when an owned copy may be removed.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { holdingApart } from "../testing/read-apart.ts";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
@@ -39,9 +40,8 @@ afterEach(async () => {
 
 const WORD = "zentrolith", KEPT_WORD = "brightfennel", OTHER_WORD = "quillmarsh";
 const indexPath = () => join(DATA_DIR, "memory-index.db");
-const scan = () => readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db")).filter(name => {
-  try { return statSync(join(DATA_DIR, name)).isFile() && readFileSync(join(DATA_DIR, name)).includes(WORD); } catch { return false; }
-});
+const scan = () => holdingApart(readdirSync(DATA_DIR).filter(name => name.startsWith("memory-index.db")).map(name => join(DATA_DIR, name))
+  .filter(file => statSync(file, { throwIfNoEntry: false })?.isFile()), WORD).map(file => basename(file));
 const listed = () => readdirSync(DATA_DIR).filter(name => /^memory-index\.db\.corrupt-/.test(name)).sort();
 /** The set-aside main files only (a set is the main file and its log members). */
 const asideMains = () => listed().filter(name => /\.corrupt-\d+$/.test(name));
@@ -52,7 +52,7 @@ const overrun = () => {
   return (db.prepare(`SELECT state,reset_id FROM ${INDEX_OVERRUN_TABLE} WHERE id=1`).get() as { state: string; reset_id: number } | undefined) ?? null;
 };
 const pending = () => memoryDeletionStatus().pending > 0;
-const keptInIndex = () => ["memory-index.db", "memory-index.db-wal"].some(name => { try { return readFileSync(join(DATA_DIR, name)).includes(KEPT_WORD); } catch { return false; } });
+const keptInIndex = () => holdingApart([indexPath(), `${indexPath()}-wal`], KEPT_WORD).length > 0;
 
 /** The kept record is captured and indexed by this build's own controller (settled receipt), then the index file gets n entries and one
  * entry of a record forgotten elsewhere (WORD: no record in messages.db knows it), and an ordinary stop (marker + row, reason log_over_c)

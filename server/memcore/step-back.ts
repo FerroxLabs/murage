@@ -117,6 +117,21 @@ export function excludeFlaggedChats(legacy:DatabaseSync):number {
   }catch(error){legacy.exec("ROLLBACK");throw error;}
 }
 
+/** The step back of a core file refuses any Forget still owed, its log row too. The --to 14 command asks this before its format step, so a
+ * refusal leaves the folder one 1.0.24 cannot open (q1026-extb :47308, MAIN r711: it opened there, a forgotten note among its old records). */
+export function refuseOwedStepBack(dataDir:string):void {
+  // Step back 0 (ASTRA :14933, DESIGN-FORGETONE2-1026 section 2): a words forget writes its call row before it deletes in this file, so a
+  // crash in between leaves notes here that hold the forgotten words; exported, 1.0.24 would have them again. Stop with this file kept
+  // (fail closed): the next 1.0.25 start finishes the forget before any turn (finishOwedForgets), then the step back exports what is left.
+  if(existsSync(memcoreFile(dataDir))&&existsSync(join(dataDir,"messages.db"))){
+    const legacy=openSqlite(join(dataDir,"messages.db"),{readOnly:true});
+    try {
+      if(hasForgetRows(legacy,FORGET_OWED))
+        throw Object.assign(new Error("MEMORY_FORGET_UNFINISHED: a forget is not finished yet. Start Murage once so it finishes, then step back again. Nothing was changed."),{code:"MEMORY_FORGET_UNFINISHED"});
+    } finally { legacy.close(); }
+  }
+}
+
 /**
  * 1. A purged rollback copy stays purged (nothing here writes messages.db).
  * 2. Every chat holding a line with the no-memory flag (said while memory was paused or off; messages.json $.memoryOff, written by lane
@@ -135,16 +150,7 @@ export function stepBackMemcoreTo1024(dataDir:string):StepBack {
   const file=memcoreFile(dataDir);
   if(!existsSync(file))return {exported:{},purged:false,removed:false,excluded:0};
   refuseUnexportableStepBackNotes(dataDir);
-  // Step back 0 (ASTRA :14933, DESIGN-FORGETONE2-1026 section 2): a words forget writes its call row before it deletes in this file, so a
-  // crash in between leaves notes here that hold the forgotten words; exported, 1.0.24 would have them again. Stop with this file kept
-  // (fail closed): the next 1.0.25 start finishes the forget before any turn (finishOwedForgets), then the step back exports what is left.
-  if(existsSync(join(dataDir,"messages.db"))){
-    const legacy=openSqlite(join(dataDir,"messages.db"),{readOnly:true});
-    try {
-      if(hasForgetRows(legacy,FORGET_OWED))
-        throw Object.assign(new Error("MEMORY_FORGET_UNFINISHED: a forget is not finished yet. Start Murage once so it finishes, then step back again. Nothing was changed."),{code:"MEMORY_FORGET_UNFINISHED"});
-    } finally { legacy.close(); }
-  }
+  refuseOwedStepBack(dataDir);
   // design-forgetd4 C5 (and C1 if the core was never opened on this build): an owner source Forget this core never saw (the recovery command
   // can run straight after a restore or an Undo, with no open between) takes its pins out before their ids are kept and anything is exported;
   // the removal makes a purge owed, so the purge below runs. Any failure refuses the step back, core kept.

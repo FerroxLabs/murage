@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1027-looktoday-copyrev2",
+    "account": "claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them"
+  },
+  "author": "cl-1027-looktoday",
+  "date": "2026-12-25",
+  "base": "a9df3402e49",
+  "scope": "Today in the one look",
+  "strings": {
+    "de:ux.l2a.today.engineStops": {
+      "text": "{n} Bots laufen darüber und können erst wieder antworten, wenn das behoben ist.",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.today.engineStopsOne": {
+      "text": "1 Bot läuft darüber und kann erst wieder antworten, wenn das behoben ist.",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.today.lead.failed": {
+      "text": "{n} sin terminar",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.lead.need": {
+      "text": "{n} t'attendent",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.lead.needOne": {
+      "text": "1 t'attend",
+      "en": "1 needs you",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.today.lead.failed": {
+      "text": "{n} en échec",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.lead.working": {
+      "text": "{n} काम पर",
+      "en": "{n} working",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.today.lead.failed": {
+      "text": "पूरा नहीं हुआ: {n}",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.engineStops": {
+      "text": "{n} bots dependem dele e não podem responder até que isso seja resolvido.",
+      "en": "{n} bots use it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.engineStopsOne": {
+      "text": "1 bot depende dele e não pode responder até que isso seja resolvido.",
+      "en": "1 bot uses it and cannot answer until this is fixed.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.today.lead.failed": {
+      "text": "{n} sem terminar",
+      "en": "{n} did not finish",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.lead.need": {
+      "text": "{n} 项需要你处理",
+      "en": "{n} need you",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.today.lead.needOne": {
+      "text": "1 项需要你处理",
+      "en": "1 needs you",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

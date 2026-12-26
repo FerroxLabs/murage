@@ -12,6 +12,7 @@
 // route the card in the conversation posts to. No second answering path, and
 // no second copy of the question.
 import { useEffect, useRef, useState } from "react";
+import { Check, Loader2, TriangleAlert } from "lucide-react";
 
 import { api } from "@/state/store";
 import { permissionAnswerBody } from "@/state/permission-answer";
@@ -27,6 +28,7 @@ import { approvalTitle } from "@/lib/pending-approval";
 import { t } from "@/lib/i18n";
 import { answersInOneTap, isQuestionCard, questionsForCard, type QuestionAnswer } from "../../shared/questions";
 import { QuestionCardView, questionDisplayAction, questionDisplayActionByLabel } from "./QuestionCard";
+import { Button } from "./ui/Button";
 
 /** A request that is still open: nothing answered it, dismissed it, and the
  * bot has not stopped waiting. */
@@ -204,6 +206,9 @@ export function quickAnswerChoices(quick: QuickAnswer): Array<{ key: string; lab
   return quick.options.map((label, at) => ({ key: `option-${at}`, label, choice: "answer" as const, body: { behavior: "answer", answers: [{ id: quick.questionId, selected: [label] }] } }));
 }
 
+/** GitHub #46: clear space between the answers of one request, so a press that lands a little off hits nothing. */
+const ANSWERS_APART = "gap-4";
+
 /** Posting an answer to a waiting request, for the open card and the Needs you
  *  row alike: ONE route (`POST /api/threads/:id/respond`), fresh authentication
  *  where the card needs it, held buttons while it is in flight. */
@@ -340,7 +345,7 @@ export function InboxRequestAnswer({
       {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
       {computerOnly && <ComputerOnlyNotice className="mb-2 text-[12.5px] text-ink-secondary" />}
       <ApprovalConfirmLine prompting={feedback.prompting} className="mb-2 text-[12.5px] text-ink-secondary" />
-      <div role="group" aria-label="Answer" className="flex flex-wrap gap-2" aria-busy={feedback.busy !== null}>
+      <div role="group" aria-label="Answer" className={`flex flex-wrap ${ANSWERS_APART}`} aria-busy={feedback.busy !== null}>
         {!computerOnly && (
           <>
             <button
@@ -371,6 +376,25 @@ export function InboxRequestAnswer({
   );
 }
 
+/** A shared button whose words may be long (a bot's own option, a bot's name): it grows a line instead of being cut. */
+export const WRAPS = "h-auto min-h-(--lk-h) max-w-full whitespace-normal py-1.5 text-start [overflow-wrap:anywhere]";
+
+/** The words of a quick answer. "Sending…" is laid out from the start, so the button keeps its width when it is pressed,
+ *  and its own word stays in the spoken name while it is out. A narrow page has no room for it beside the other answer
+ *  (#46): there the button keeps its own word, with the turning mark. */
+function QuickFace({ label, check, sending }: { label: string; check: boolean; sending: boolean }) {
+  const busy = t("questions.sending");
+  return (
+    <span className="lk-btn-in">
+      <span className="lk-btn-face">
+        {sending ? <Loader2 aria-hidden="true" className="lk-ico animate-spin" /> : check && <Check aria-hidden="true" className="lk-ico" />}
+        {sending ? <><span className="sr-only">{label}</span><span aria-hidden="true" className="lk-wide">{busy}</span><span aria-hidden="true" className="lk-narrow">{label}</span></> : <span>{label}</span>}
+      </span>
+      {[label, busy].map((word) => <span key={word} aria-hidden="true" className={word === busy ? "lk-btn-size lk-wide" : "lk-btn-size"} data-word={word} />)}
+    </span>
+  );
+}
+
 /** NEEDSYOU-INLINE-APPROVE: the one-click answer on a collapsed Needs you row.
  *  The same hook, route and bodies as the open card above; nothing at all for
  *  a card that keeps Open only (quickAnswerOf). A failure says why, here. */
@@ -382,7 +406,11 @@ export function InboxQuickAnswer({
   onSettled,
   onApprover,
   onAnswering,
+  kit = false,
 }: {
+  /** ONE LOOK (1.0.27): the shared buttons, all of one weight (the page's one primary is Approve all). Today still asks
+   *  for the old pair until its own page moves over. */
+  kit?: boolean;
   threadId: string;
   card: OptionCardData;
   botName?: string;
@@ -414,8 +442,30 @@ export function InboxQuickAnswer({
     return () => onApprover(null);
   }, [onApprover, approvable]);
   // A refusal can take the buttons away (the server said only the computer may answer): its reason still shows.
-  if (!quick) return error ? <p role="alert" className="max-w-xs text-right text-[12px] text-danger">{error}</p> : null;
+  const refused = error && (kit
+    ? <p role="alert" className="lk-line lk-line-bad max-w-xs"><TriangleAlert aria-hidden="true" className="lk-ico" /><span className="min-w-0 break-words">{error}</span></p>
+    : <p role="alert" className="max-w-xs text-right text-[12px] text-danger">{error}</p>);
+  if (!quick) return refused || null;
   const choices = quickAnswerChoices(quick);
+  if (kit) return (
+    <div className="flex min-w-0 flex-col items-start gap-1">
+      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className={`flex min-w-0 self-stretch ${ANSWERS_APART} ${quick.kind === "approval" ? "" : "flex-wrap"}`}>
+        {choices.map((entry) => {
+          if (entry.choice === "answer") return <Button key={entry.key} data-needs-quick className={WRAPS} aria-disabled={busy || undefined} onClick={() => { if (!busy) void respond(entry.body); }}>{entry.label}</Button>;
+          const { choice } = entry;
+          const { className: _old, ...held } = btn(choice, "");
+          return (
+            <button key={entry.key} type="button" data-needs-quick data-kind="secondary" {...held} className={`lk-btn ${held["aria-busy"] ? "cursor-progress" : held["aria-disabled"] ? "cursor-not-allowed opacity-50" : ""}`}
+              onClick={() => decide(choice, choice === "allow" ? ALLOW_ONCE_BODY : DENY_BODY)}>
+              <QuickFace label={entry.label} check={choice === "allow"} sending={feedback.busy === choice} />
+            </button>
+          );
+        })}
+      </div>
+      <ApprovalConfirmLine prompting={feedback.prompting} className="lk-meta" />
+      {refused}
+    </div>
+  );
   const quickButton = "whitespace-nowrap";
   // APPROVALS-SIMPLE-1018: no command beside the buttons. The row's line says what the bot wants, in words, and wraps
   // (so all of it is seen); the command is one press away under Show details.
@@ -442,7 +492,7 @@ export function InboxQuickAnswer({
             ))}
       </div>
       <ApprovalConfirmLine prompting={feedback.prompting} className="text-[12px] text-ink-secondary" />
-      {error && <p role="alert" className="max-w-xs text-right text-[12px] text-danger">{error}</p>}
+      {refused}
     </div>
   );
 }

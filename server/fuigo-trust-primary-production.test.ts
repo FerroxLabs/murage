@@ -1,7 +1,7 @@
 import { fixture as decisionFixture, d } from './decision/fixture.ts';
 import type { Initiator } from './decision/types.ts';
 import { useOutsideStoreFixture } from './testing/outside-store-fixture.ts';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,11 +46,12 @@ beforeEach(() => {
 });
 afterEach(async () => { authority?.dispose(); authority = undefined; vi.restoreAllMocks(); delete process.env.MURAGE_ACP_POOL; recorder?.stop(); await instance?.dispose(); instance = undefined; await removeTempDir(root); });
 
-async function run(options: { model?: string; cause?: string; version?: string; scoped?: boolean; ownGrant?: boolean; routed?: boolean; transport?: 'delay' | 'error' | 'stop' | 'authority-change'; drop?: AuthorityCut; dropEvery?: boolean; savedStore?: 'still' | 'moves'; rebuild?: 'trust' | 'reject' | 'none'; command?: string; slowStart?: boolean; localModel?: boolean; askedScope?: string; sourced?: boolean; login?: 'no-symlink' | 'symlink'; ownerAuthPath?: string; refresh?: string } = {}) {
+async function run(options: { model?: string; cause?: string; version?: string; scoped?: boolean; ownGrant?: boolean; routed?: boolean; transport?: 'delay' | 'error' | 'stop' | 'authority-change'; drop?: AuthorityCut; dropEvery?: boolean; savedStore?: 'still' | 'moves'; rebuild?: 'trust' | 'reject' | 'none'; command?: string; slowStart?: boolean; localModel?: boolean; askedScope?: string; sourced?: boolean; login?: 'no-symlink' | 'symlink'; ownerAuthPath?: string; refresh?: string; models?: boolean } = {}) {
   authority = decisionFixture();
   const timeline: string[] = [];
   let revision = 'fixture-revision';
   let selectedConfig: string | null = null;
+  let keyLists: string | null = null;
   const originalWrite = delivery.writeAcpResponse;
   // W-T07: the owner's authority changes at exactly one cut; every later read sees the replacement revision
   const activityRows: Array<{ kind: unknown; observation: unknown; reason: unknown }> = [];
@@ -81,12 +82,15 @@ async function run(options: { model?: string; cause?: string; version?: string; 
       return made;
     });
   }
-  if (options.transport || options.localModel || options.drop) vi.spyOn(delivery, 'writeAcpResponse').mockImplementation((stream, value, done, ...rest) => {
+  if (options.transport || options.localModel || options.models || options.drop) vi.spyOn(delivery, 'writeAcpResponse').mockImplementation((stream, value, done, ...rest) => {
     const frame = value as { id?: number; method?: string; result?: unknown };
     if (frame.method === 'session/prompt') {
       timeline.push('prompt');
-      if (options.localModel) {
+      if (options.localModel || options.models) {
         const privateHome = JSON.parse(readFileSync(dump, 'utf8')).env.FUIGO_HOME;
+        // what the engine does with a stale list during a turn: a new file renamed onto the old one
+        keyLists = existsSync(join(privateHome, 'provider-keys')) ? realpathSync(join(privateHome, 'provider-keys')) : null;
+        if (keyLists) { writeFileSync(join(privateHome, 'provider-keys/.tmp1'), 'renewed'); renameSync(join(privateHome, 'provider-keys/.tmp1'), join(privateHome, 'provider-keys/models-openai.json')); }
         const file = join(privateHome, 'config.toml');
         selectedConfig = existsSync(file) ? readFileSync(file, 'utf8') : null;
       }
@@ -145,6 +149,7 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     ...(cause === 'unreadable' ? { upstreamReadable: false } : {}),
     ...(cause === 'incomplete' ? { seedComplete: false } : {}),
     ...(cause === 'unpicked' ? { noCardPickKeys: [] } : {}),
+    ...(cause === 'forgotten' ? { noCardPickKeys: [], forgotten: true, forgottenNow: () => true } : {}),
     ...(ownGrant ? { upstreamTrusted: true } : {}),
     ...(cause === 'saved-trust' ? { decision: 'trust', fromRecord: true, trustKeys: [cwd] } : {}),
     ...(options.savedStore ? {
@@ -167,9 +172,9 @@ async function run(options: { model?: string; cause?: string; version?: string; 
     const choice = options.rebuild === 'reject' ? { decision: 'reject', rejects: [{ key: cwd, folder: cwd }], trustKeys: [] } : { decision: 'trust', trustKeys: [cwd] };
     return { folderTrust: { ...gate, ...choice, fromRecord: true, snapshot: { ...gate.snapshot!, revision: storeRevision } } as FolderTrustTurnInput };
   };
-  const input = { warmIdentity: { botId: 'b', audience: 'owner' }, threadId: 'trust-fixture-thread', text: 'go', cwd, stopLine: true, noLimits: ['actor-filtered-level', 'unavailable-provenance'].includes(cause) ? undefined : true,
+  const input = { warmIdentity: { botId: 'b', audience: 'owner' }, threadId: 'trust-fixture-thread', text: 'go', cwd, stopLine: true, noLimits: ['actor-filtered-level', 'unavailable-provenance', 'forgotten'].includes(cause) ? undefined : true,
     folderTrust: gate, ...(options.rebuild ? { folderTrustRebuild } : {}), ...(options.model ? { model: options.model } : {}), ...(options.localModel ? { model: 'omlx::fixture-model' } : {}),
-    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: 'unlimited', owner: !['actor-filtered-level'].includes(cause) && folderTrustOwner(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
+    folderTrustAuthorityNow: () => ['missing-proof', 'unavailable-provenance'].includes(cause) ? null : ({ generation: 'fixture-generation', level: cause === 'forgotten' ? 'ask' : 'unlimited', owner: !['actor-filtered-level'].includes(cause) && folderTrustOwner(trustOriginNow({ threadId: 'trust-fixture-thread', generation: 'fixture-generation', botId: 'b' })), revision }),
     ...(routed ? { model: 'fixture-model', providerRoute: { connectionId: 'fixture-route', preset: 'openai', protocol: 'openai', baseUrl: 'http://127.0.0.1:49999/v1', apiKey: 'fixture-provider-key', model: 'fixture-model', revision: 'fixture-revision' } } : {}),
   } as SendTurnInput;
   const { turnId } = await instance.adapter.sendTurn(input);
@@ -192,7 +197,7 @@ async function run(options: { model?: string; cause?: string; version?: string; 
   const seedGateRecord = existsSync(native) ? readFileSync(native, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.msg?.acpPool === 'folder-config-seed').at(-1)?.msg : undefined;
   const unfitRows = existsSync(native) ? readFileSync(native, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(row => row.msg?.acpPool === 'unfit').map(row => row.msg.reason) : [];
   const seedGateTrace = seedGateRecord ? { seed: seedGateRecord.reason === 'seed-suppressed' ? 'suppressed' : 'present', preset: seedGateRecord.outcome === 'trust' ? 'allowed' : 'withheld' } : undefined;
-  return { input, wire, timeline, activity: activityRows, commandCards, commandReplies: events.filter(e => e.event === 'command-reply').map(e => JSON.parse(e.raw).result?.outcome), selectedConfig, seedGateTrace, unfitRows, events: recorder.events, replies: (scoped ? events.filter(e => e.event === 'reply').map(e => JSON.parse(e.raw).result) : [wire.decision]), text: recorder.events.filter(e => e.type === 'content.delta').map(e => (e as { delta?: string }).delta ?? '').join('') };
+  return { input, wire, timeline, activity: activityRows, commandCards, commandReplies: events.filter(e => e.event === 'command-reply').map(e => JSON.parse(e.raw).result?.outcome), selectedConfig, keyLists, seedGateTrace, unfitRows, events: recorder.events, replies: (scoped ? events.filter(e => e.event === 'reply').map(e => JSON.parse(e.raw).result) : [wire.decision]), text: recorder.events.filter(e => e.type === 'content.delta').map(e => (e as { delta?: string }).delta ?? '').join('') };
 }
 
 describe('F02/F03 real ACP spawn, seed, wire and prompt', () => {
@@ -441,5 +446,55 @@ describe('C01 Fuigo login without the symlink privilege (real driver sendTurn)',
     const result = await started({ login: 'symlink', refresh: refreshed });
     expect(readFileSync(owner, 'utf8'), "the refreshed login is in the owner's auth.json").toBe(refreshed);
     expect(result.wire.login.homeEntries, 'no login copy was left in the turn home').toEqual([]);
+  });
+});
+
+// 1.0.27: the picker reads the owner's Fuigo home, so a turn in a private home must reach the same models.
+describe("the owner's own models in a private launch home (real driver sendTurn)", () => {
+  const OWNER_CONFIG = `[session]
+title_policy = "engine"
+[model.mine]
+model = "wire-mine"
+model_provider = "gw"
+[model_providers.gw]
+base_url = "http://127.0.0.1:49999/v1"
+env_key = "FIXTURE_GATEWAY"
+[auth_provider.corp]
+command = "fixture-signin"
+[permission]
+allow = ["Bash(*)"]
+[folder_trust]
+enabled = false
+[hooks]
+marker = "fixture-hook"
+[mcp_servers.fixture]
+command = "fixture-server"
+`;
+  const owner = () => join(home, '.fuigo');
+  it.each([['No limits', 'picked'], ['a level below No limits', 'actor-filtered-level']])('%s: the key model lists are the owner folder itself, and a list renewed in the turn lands there', async (_level, cause) => {
+    mkdirSync(join(owner(), 'provider-keys')); writeFileSync(join(owner(), 'provider-keys/models-openai.json'), 'old');
+    const result = await run({ models: true, cause });
+    expect(result.wire.env.FUIGO_HOME).not.toBe(owner());
+    expect(result.keyLists, 'the turn home reaches the owner folder in place').toBe(realpathSync(join(owner(), 'provider-keys')));
+    expect(readFileSync(join(owner(), 'provider-keys/models-openai.json'), 'utf8'), 'the owner folder survives the end of the turn with the renewed list').toBe('renewed');
+  });
+  it.each([['No limits', 'picked'], ['a level below No limits', 'actor-filtered-level']])('%s: a missing key folder is not made in the owner home', async (_level, cause) => {
+    const result = await run({ models: true, cause });
+    expect(result.keyLists).toBeNull();
+    expect(readdirSync(owner())).not.toContain('provider-keys');
+    expect(readdirSync(owner())).not.toContain('subscriptions');
+  });
+  it("a level below No limits: the owner's model and provider tables are there, permission, trust, hooks and MCP servers are not", async () => {
+    writeFileSync(join(owner(), 'config.toml'), OWNER_CONFIG);
+    const { selectedConfig } = await run({ models: true, cause: 'actor-filtered-level' });
+    for (const kept of ['[model.mine]', 'model = "wire-mine"', '[model_providers.gw]', 'env_key = "FIXTURE_GATEWAY"', '[auth_provider.corp]']) expect(selectedConfig).toContain(kept);
+    for (const left of ['permission', 'folder_trust', 'hooks', 'mcp_servers', 'fixture-server', '"engine"']) expect(selectedConfig).not.toContain(left);
+    expect(String(selectedConfig).match(/\[session\]/g)).toHaveLength(1);
+    expect(selectedConfig).toContain('title_policy = "host"');
+    expect(readFileSync(join(owner(), 'config.toml'), 'utf8'), 'the owner file is only read').toBe(OWNER_CONFIG);
+  });
+  it.each([['No limits', 'picked', 'chatgpt/fixture', 'ChatGPT'], ['No limits', 'picked', 'xai/fixture', 'xAI'], ['a forgotten folder', 'forgotten', 'chatgpt/fixture', 'ChatGPT']])('%s (%s), %s: refused at once with the sign-in named, no engine is started', async (_level, cause, model, name) => {
+    await expect(run({ model, cause })).rejects.toThrow(`Fuigo's own ${name} sign-in doesn't work here yet.`);
+    expect(existsSync(dump) ? readFileSync(dump, 'utf8') : '', 'no engine was started for a turn').not.toContain('"stdio"');
   });
 });

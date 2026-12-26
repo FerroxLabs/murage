@@ -31,16 +31,22 @@ export function removeMessageSearchFiles(dataDir: string): void {
   for (const name of SEARCH_FILES) rmSync(join(dataDir, name), { force: true });
 }
 
-/** Offline cleanup route for inert retired indexes. Never call on the serving connection. */
+/** Offline cleanup route for inert retired indexes. Never call on the serving connection. Foreign keys are off for the drops, as in
+ * discardInboxProjection (inbox.ts): a drop then deletes no row first, so no cascade fires a trigger nothing has checked yet. Inside a
+ * caller's transaction (the offline downgrades) the pragma does nothing. */
 export function dropRetiredSearchTables(db: DatabaseSync): number {
   let dropped = 0;
-  for (const name of RETIRED_SEARCH_TABLES) {
-    if (hasTable(db, name)) { db.exec(`DROP TABLE "${name}"`); dropped++; }
-    // A killed/older retirement can leave only shadows. These fixed names never come from archive SQL.
-    for (const suffix of ["_data", "_idx", "_docsize", "_config"]) {
-      if (hasTable(db, name + suffix)) { db.exec(`DROP TABLE "${name + suffix}"`); dropped++; }
+  const foreignKeys = (db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys;
+  db.exec("PRAGMA foreign_keys=OFF");
+  try {
+    for (const name of RETIRED_SEARCH_TABLES) {
+      if (hasTable(db, name)) { db.exec(`DROP TABLE "${name}"`); dropped++; }
+      // A killed/older retirement can leave only shadows. These fixed names never come from archive SQL.
+      for (const suffix of ["_data", "_idx", "_docsize", "_config"]) {
+        if (hasTable(db, name + suffix)) { db.exec(`DROP TABLE "${name + suffix}"`); dropped++; }
+      }
     }
-  }
+  } finally { if (foreignKeys) db.exec("PRAGMA foreign_keys=ON"); }
   return dropped;
 }
 
@@ -184,7 +190,8 @@ export function settleFtsCopy(partial: string, options: SettleCopyOptions): void
     db.exec("PRAGMA temp_store=MEMORY");
     expectPragma(db, "PRAGMA temp_store", 2);
     expectPragma(db, "PRAGMA secure_delete=ON", 1);
-    if (options.check) expectPragma(db, "PRAGMA quick_check", "ok");
+    // a retired index that is still being emptied fails the check although it leaves the copy anyway: it goes first, the check reads the rest
+    if (options.check) { dropRetiredSearchTables(db); expectPragma(db, "PRAGMA quick_check", "ok"); }
     settleCopyIo.step("opened", partial);
     options.beforeAny?.(db);
     dropRetiredSearchTables(db);

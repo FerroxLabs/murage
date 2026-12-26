@@ -83,7 +83,8 @@ describe("with a real forked fixture child", () => {
     expect(options).not.toHaveProperty("windowsHide");
     expect(options.stdio).toEqual(["ignore", "ignore", "ignore", "ipc"]);
     expect(options.env.ELECTRON_RUN_AS_NODE).toBe("1");
-    expect(options.execArgv).toEqual(["--experimental-strip-types", "--max-old-space-size=512"]);
+    // Windows adds one preload, which keeps console windows of the child's own children hidden (shared/win-hide-child-process.cjs).
+    expect(options.execArgv).toEqual([...(process.platform === "win32" ? [expect.stringMatching(/^--require=.*[\\/]win-hide-child-process\.cjs$/)] : []), "--experimental-strip-types", "--max-old-space-size=512"]);
     expect(JSON.stringify({ script, args, execArgv: options.execArgv, env: options.env })).not.toContain(KEY);
     expect(Object.keys(options.env).sort()).toEqual(expect.arrayContaining(["ELECTRON_RUN_AS_NODE", "WA_FIXTURE_MODE"]));
   });

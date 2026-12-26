@@ -29,19 +29,22 @@ export const isPrivateName = (segment: string): boolean => DENY_SEGMENT.some(pat
 
 const mb = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
+/** One spelling per file: on Windows the same path can differ in letter case or be a short (8.3) name. */
+const realPath = (path: string) => realpathSync.native(path);
+
 /** The site folder inside the bot's workspace, or a refusal. The folder must be a
  * relative path that stays inside the workspace after symlinks are resolved. */
 export function resolveSiteFolder(workspace: string, folder: string, noLimits = false): string {
   const outside = () => new PublishError("outside", "The site folder has to be a folder inside this bot's own files. Put the site in a folder such as \"site\" and try again.");
   if (typeof folder !== "string" || !folder.trim() || folder.includes("\0") || folder.includes("\\") || isAbsolute(folder) || /^[A-Za-z]:/.test(folder)) throw outside();
-  const base = realpathSync(workspace);
+  const base = realPath(workspace);
   const target = resolve(base, folder.trim());
   if (target !== base && !target.startsWith(base + sep)) throw outside();
   if (target === base) throw outside();
   // The deny list covers the folders on the way in too: ".private/site" or "node_modules/x" is not a public site.
   if (!noLimits && target.slice(base.length + 1).split(sep).some(isPrivateName)) throw new PublishError("outside", "That folder is private (its path has a hidden or protected name), so it cannot be published. Put the site in a plain folder such as \"site\".");
   let real: string;
-  try { real = realpathSync(target); } catch { return target; }  // a missing folder is reported by listSite
+  try { real = realPath(target); } catch { return target; }  // a missing folder is reported by listSite
   if (!real.startsWith(base + sep)) throw outside();
   return target;
 }
@@ -52,7 +55,7 @@ const sameFile = (a: Stats, b: Stats) => a.dev === b.dev && a.ino === b.ino && a
 function snapshot(path: string, rel: string, root: string, expected: Stats, entry: Stats, noLimits: boolean): Buffer {
   const changed = () => new PublishError("changed", `"${rel}" changed while I was getting it ready. Nothing was published; try again.`);
   let real: string;
-  try { real = realpathSync(path); } catch { throw changed(); }
+  try { real = realPath(path); } catch { throw changed(); }
   if (!real.startsWith(root + sep)) throw new PublishError("symlink", `"${rel}" leads outside the site folder. Replace it with the real file and try again.`);
   if (!sameFile(entry, lstatSync(path))) throw changed();
   let fd: number;
@@ -62,7 +65,7 @@ function snapshot(path: string, rel: string, root: string, expected: Stats, entr
     if (!info.isFile() || !sameFile(expected, info)) throw changed();
     if (!noLimits && info.nlink > 1) throw new PublishError("symlink", `"${rel}" is linked to another file on this computer, and that file could be private. Make a plain copy of it and try again.`);
     const data = readFileSync(fd);
-    if (data.length !== info.size || !sameFile(info, fstatSync(fd)) || !sameFile(info, lstatSync(real)) || !sameFile(entry, lstatSync(path)) || realpathSync(path) !== real) throw changed();
+    if (data.length !== info.size || !sameFile(info, fstatSync(fd)) || !sameFile(info, lstatSync(real)) || !sameFile(entry, lstatSync(path)) || realPath(path) !== real) throw changed();
     return data;
   } finally { closeSync(fd); }
 }
@@ -72,7 +75,7 @@ export function listSite(dir: string, limits: SiteLimits = SITE_LIMITS, noLimits
   try { root = lstatSync(dir); } catch { throw new PublishError("no-folder", "I could not find the site folder. Make the site first, then publish it."); }
   if (root.isSymbolicLink()) throw new PublishError("symlink", "The site folder is a shortcut (symlink). Put the real files in a normal folder.");
   if (!root.isDirectory()) throw new PublishError("no-folder", "The site folder is not a folder.");
-  const realRoot = realpathSync(dir);
+  const realRoot = realPath(dir);
   const found: { rel: string; size: number; path: string; stat: Stats; entry: Stats }[] = [], skipped: string[] = [];
   // Pass 1: names, kinds and sizes only. Caps are enforced here, before any file is read.
   const walk = (current: string, prefix: string) => {
@@ -83,7 +86,7 @@ export function listSite(dir: string, limits: SiteLimits = SITE_LIMITS, noLimits
       let info = entry;
       if (info.isSymbolicLink()) {
         if (!noLimits) throw new PublishError("symlink", `"${rel}" is a shortcut (symlink), and a shortcut could point at a private file. Replace it with the real file and try again.`);
-        const target = realpathSync(path);
+        const target = realPath(path);
         if (!target.startsWith(realRoot + sep)) throw new PublishError("symlink", `"${rel}" leads outside the site folder. Replace it with the real file and try again.`);
         info = lstatSync(target);
         if (!info.isFile()) throw new PublishError("not-a-file", `"${rel}" is not a regular file. Remove it and try again.`);

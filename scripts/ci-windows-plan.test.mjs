@@ -19,10 +19,8 @@ const TARGET_S = 45 * 60; // r215: every shard under 45 minutes, setup included;
 const SETUP_S = 490; // hosted windows-latest, job start to Vitest RUN: slowest of 24 shards (CI 51335728039)
 const PER_FILE_S = 2.6; // wall time a file costs beyond its own row, mean over the same 24 shards
 const SHARD_1_EXTRA_S = 900; // shard 1 also runs the files with their own Vitest config and the standard-user backup round trip
-// One file each, in a shard of its own: the first takes 38 min by itself; the others never finished on Windows (a hang there must not
-// hide another file's result). Splitting or repairing them is the only way under the target; the 60-minute cap stays.
-const SOLO = ['server/crash-interrupted-input-privacy.test.ts', 'server/index-4.test.ts', 'server/held-back-attack-1022.test.ts',
-  'server/browser-read-route-inventory.test.ts', 'server/drivers/claude-bash-hook.test.ts'];
+// Keep this crash test alone until it can share a shard within the time budget.
+const SOLO = 'server/crash-interrupted-input-privacy.test.ts';
 
 const ci = parse(readFileSync(join(ROOT, '.github/workflows/ci.yml'), 'utf8'));
 const { vitest } = ci.jobs;
@@ -58,7 +56,19 @@ it('keeps every Windows shard under 45 minutes by the measured times, files adde
   const long = windowsShards().map(({ files }, i) => ({ shard: i + 1, files, minutes: Math.round((SETUP_S + (i === 0 ? SHARD_1_EXTRA_S : 0) + files.reduce((sum, file) => sum + PER_FILE_S + (estimate.get(file) ?? 2), 0)) / 6) / 10 }))
     .filter(row => row.minutes * 60 >= TARGET_S);
   expect(long.map(row => row.shard), 'a file that may hang would keep shard 1 from its own extra steps').not.toContain(1);
-  expect(long.filter(row => !(row.files.length === 1 && SOLO.includes(row.files[0]))).map(({ shard, minutes }) => ({ shard, minutes }))).toEqual([]);
+  expect(long.filter(row => !(row.files.length === 1 && row.files[0] === SOLO)).map(({ shard, minutes }) => ({ shard, minutes }))).toEqual([]);
+});
+
+it.each([
+  ['server/index-4', ['', '-authority', '-connectors', '-delegation', '-intake', '-surfaces']],
+  ['server/browser-read-route-inventory', ['', '-consent', '-extension', '-fields', '-http']],
+  ['server/held-back-attack-1022', ['', '-repeat', '-repeat-later', '-retract']],
+  ['server/drivers/claude-bash-hook', ['', '-recovery', '-scripts', '-unknown']],
+])('schedules each part of %s in a separate Windows job', (prefix, suffixes) => {
+  const rows = new Map(planRows().map(({ file, shard }) => [file, shard]));
+  const assigned = suffixes.map(suffix => rows.get(`${prefix}${suffix}.test.ts`));
+  expect(assigned).not.toContain(undefined);
+  expect(new Set(assigned).size).toBe(suffixes.length);
 });
 
 it('keeps every Windows shard below the command line Windows can start', () => {
@@ -79,6 +89,10 @@ it('runs every Ubuntu gate file exactly once over the shards ci.yml starts, each
   expect(shards.every(files => files.length > 0)).toBe(true);
   expect(shards.flat().sort()).toEqual(select({ tier: 'gate', os: 'linux', skip: SKIPS }).files);
   expect(VITEST_SHARDS['ubuntu-24.04']).toBe(count);
+  const phoneFiles = ['', '-owner-routes', '-regenerate', '-resend', '-resume'].map(suffix => `server/phone-asking-device-e2e${suffix}.test.ts`);
+  const phoneShards = phoneFiles.map(file => shards.findIndex(files => files.includes(file)));
+  expect(phoneShards).not.toContain(-1);
+  expect(new Set(phoneShards).size).toBe(phoneFiles.length);
 });
 
 it('never waits for a self-hosted Windows PC', () => {

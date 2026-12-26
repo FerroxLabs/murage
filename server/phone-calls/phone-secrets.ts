@@ -7,6 +7,8 @@
 // from main when the owner saves it in the key box. There is NO config.json fallback: dev and headless runs never hold it, so
 // they register no phone tools. The key is only ever added to a request by phoneVendorFetch at send time.
 
+import { createHash } from "node:crypto";
+
 export const PHONE_SECRETS_ENV = "MURAGE_PHONE_CALL_SECRETS";
 export const PHONE_KEY_ORIGIN = "https://api.vapi.ai";
 
@@ -53,6 +55,11 @@ export function applyPhoneShellMessage(message: { doc?: unknown }): boolean { re
 /** Only the desktop shell isolates this secret, so only a desktop run offers phone calls (section 1, 3a). */
 export function phoneCallsSupported(): boolean { return desktopShell; }
 export function phoneKeyPresent(): boolean { return desktopShell && held !== null; }
+
+/** Marks which held key a call was made with, so a later answer can be told from another account's. One way: never the key itself. */
+export function phoneAccountMark(): string | undefined {
+  return phoneKeyPresent() ? createHash("sha256").update(`murage-phone-account:${held!.key}`).digest("hex").slice(0, 16) : undefined;
+}
 
 /** Internal to phoneVendorFetch. Never exported through any tool, route, log or config. */
 export function _heldPhoneKeyForSend(origin: string): string | null {

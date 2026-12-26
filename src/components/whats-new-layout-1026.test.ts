@@ -36,12 +36,19 @@ describe("q1026-wnlayout: 1.0.26's What's new in the house layout", () => {
     expect(tiles.match(/data-whats-new-tile=/g)?.length).toBe(6);
   });
 
-  it("sends every 1.0.26 tile and the hero button somewhere in the app", () => {
-    const page = whatsNewContent("1.0.26")!;
+  it.each(["1.0.26", "1.0.27"])("sends every %s tile and the hero button somewhere in the app", (version) => {
+    const page = whatsNewContent(version)!;
     for (const action of [page.hero.action, ...page.tiles.map((tile) => tile.action)]) {
       const dispatch = vi.fn();
       expect({ action, went: runWhatsNewAction(action, dispatch, () => {}), dispatched: dispatch.mock.calls.length > 0 }).toEqual({ action, went: true, dispatched: true });
     }
+  });
+
+  it("sends the 1.0.27 drive tile to Settings, Storage, where the room left is shown", () => {
+    const tile = whatsNewContent("1.0.27")!.tiles.find((one) => one.title.startsWith("Drive full?"))!;
+    const dispatch = vi.fn();
+    expect(runWhatsNewAction(tile.action, dispatch, () => {})).toBe(true);
+    expect(dispatch.mock.calls).toEqual([[{ type: "toggleAppSettings", open: true, section: "storage" }]]);
   });
 
   it("ends on a short summary, some bullets and the release notes link, with the long list folded away", () => {

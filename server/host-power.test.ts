@@ -141,14 +141,14 @@ describe("where the block is applied (section 2)", () => {
     // Codex: Windows only (revision 4.1).
     // NOLIMITS 1.0.18 envfix c0f4afed4: spawnCli also takes the thread whose PATH it notes; the job is unchanged
     // STOP-NONACP 628bc2fab: the spawn now sits inside gate.launch(entry, () => spawnCli(...)); the job and thread arguments are unchanged
-    expect(codex).toContain("}, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId));");
+    expect(codex).toContain("}, engineJob({ posixHostPower: false, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting }));");
     // ACP: Fuigo is not wrapped on Mac or Linux, every other ACP engine is.
     expect(acp).toMatch(/const hostPowerOptions = \{ posixHostPower: support\.driverKind !== "fuigoAgent",\s+noLimits: .*powerSession, ownerTurn: turn\.hostPowerOwnerTurn === true \};/);
-    expect(acp).toContain("}, engineJob(hostPowerOptions), undefined, threadId);"); // envfix c0f4afed4
+    expect(acp).toContain("}, engineJob(hostPowerOptions), undefined, { threadId, processStarting: turn.processStarting });"); // envfix c0f4afed4
     // Antigravity: the turn and the helper prompt pass engineJob() on every OS; Pi's turn too.
     expect(antigravity).toContain("engineJob({ noLimits: noLimits(), powerSession, ownerTurn: turn.hostPowerOwnerTurn === true })");
     expect(antigravity.match(/engineJob\(/g)!.length).toBeGreaterThanOrEqual(2);
-    expect(pi).toContain("}, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId);"); // envfix c0f4afed4
+    expect(pi).toContain("}, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting });"); // envfix c0f4afed4
     // The block does not read the channel flag, and this phase does not edit auto-approve.ts.
     expect(source("host-power.ts")).not.toContain("fullAccessChannelMessages");
   });

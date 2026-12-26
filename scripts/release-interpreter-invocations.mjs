@@ -1,4 +1,5 @@
-import { posix, relative, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 
 // Option parsing supplies context (especially inline code), never an exemption
@@ -42,9 +43,21 @@ export function interpreterInvocation(command, args) {
 }
 
 // Bound shared parser state: a repository audit must not retain every source
-// string (and its results) for the lifetime of a multi-file test worker.
-const javascriptCache = new Map();
-const JAVASCRIPT_CACHE_LIMIT = 128;
+// string for the lifetime of a multi-file test worker. Sources are kept by their digest, so the limit can hold a whole
+// audit; one smaller than the audit would drop every entry before the next audit asks for it.
+const invocationCache = new Map();
+const INVOCATION_CACHE_LIMIT = 50_000;
+function remembered(key, calls) {
+  if (invocationCache.size >= INVOCATION_CACHE_LIMIT) invocationCache.delete(invocationCache.keys().next().value);
+  invocationCache.set(key, calls);
+  return calls;
+}
+// The visitor recognizes only these call names, and only with a string literal as the first argument. Space and comments
+// may stand between any two parts. Each comment matches in one way only, so a long row of slashes cannot stall the search.
+// Type arguments are left to the parser.
+const GAP = String.raw`(?:\s|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/|//[^\n\r\u2028\u2029]*(?![^\n\r\u2028\u2029]))*`;
+const CALL_ON_A_LITERAL = new RegExp(String.raw`\b(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)\b${GAP}(?:\?\.${GAP})?(?:<|\(${GAP}["'` + '`])');
+
 export function interpreterInvocations(source, javascript = false) {
   return collectInvocations(source, javascript, false);
 }
@@ -52,27 +65,28 @@ export function interpreterInvocations(source, javascript = false) {
 // MAIN 2026-11-11 13:25Z: every literal operand is a candidate file, including
 // option values and operands after dynamic arguments or spreads. Callers check
 // repository membership/existence; option arity cannot remove a candidate.
-export function interpreterFileInvocations(source, javascript = false, treeFactory) {
-  return collectInvocations(source, javascript, true, treeFactory);
+// A caller with its own tree names the file it was read as: the same text can be a call in .ts and none in .mjs.
+export function interpreterFileInvocations(source, javascript = false, treeFactory, parsedAs = '') {
+  return collectInvocations(source, javascript, true, treeFactory, parsedAs);
 }
 
 export function repositoryTarget(root, target) {
-  const name = relative(resolve(root), resolve(root, target));
-  if (name === '..' || name.startsWith('../') || posix.isAbsolute(name)) return;
+  // Both audits key files by git's name (always "/"); Windows answers "\\", or an absolute path for another drive.
+  const path = relative(resolve(root), resolve(root, target)), name = path.split(sep).join('/');
+  if (name === '..' || name.startsWith('../') || isAbsolute(path)) return;
   return name;
 }
 
-function collectInvocations(source, javascript, fileCandidates, treeFactory) {
+function collectInvocations(source, javascript, fileCandidates, treeFactory, parsedAs = '') {
   // The AST visitor below only recognizes these callee names. A word-only
   // prefilter retains comments, optional calls and generic argument syntax,
   // while avoiding a parse for source that cannot contain a recognized call.
   if (javascript && !/\b(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)\b/.test(source)) return [];
   if (!/\b(?:bash|dash|zsh|ksh|ash|sh|node|nodejs|tsx|ts-node|python[\d.]*|perl|ruby|pwsh|powershell|source)\b/.test(source) && !/(?:^|\s)\.\s+/.test(source)) return [];
-  const cacheKey = `${fileCandidates}:${source}`;
-  if (javascript && javascriptCache.has(cacheKey)) return javascriptCache.get(cacheKey);
-  // The visitor recognizes only these call names. Rejecting a source with
-  // none of the names avoids building an AST for ordinary application files.
-  if (javascript && !/\b(?:exec(?:File)?(?:Sync)?|spawn(?:Sync)?|run|checked|execa(?:Sync)?|system|execute)\b(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*(?:\n|$))*(?:\?\.\s*)?[<(]/.test(source)) return [];
+  // Rejecting a source with no such call avoids building an AST for ordinary application files.
+  if (javascript && !CALL_ON_A_LITERAL.test(source)) return [];
+  const cacheKey = `${Boolean(javascript)}:${fileCandidates}:${parsedAs}:${createHash('sha256').update(source).digest('base64')}`;
+  if (invocationCache.has(cacheKey)) return invocationCache.get(cacheKey);
   const calls = [];
   const add = (command, args, contextArgs = args) => {
     const kind = interpreterInvocation(command, ['__candidate__']);
@@ -114,9 +128,7 @@ function collectInvocations(source, javascript, fileCandidates, treeFactory) {
       ts.forEachChild(node, visit);
     }
     visit(tree);
-    if (javascriptCache.size >= JAVASCRIPT_CACHE_LIMIT) javascriptCache.delete(javascriptCache.keys().next().value);
-    javascriptCache.set(cacheKey, calls);
-    return calls;
+    return remembered(cacheKey, calls);
   }
   // Preserve quoted operands (notably -c code) and command boundaries. Ignore
   // comments and escaped newlines; flags belong to the interpreter, not targets.
@@ -129,5 +141,5 @@ function collectInvocations(source, javascript, fileCandidates, treeFactory) {
     while (end < tokens.length && !/^[\n;&|()<>`]$/.test(tokens[end])) end++;
     add(tokens[i], tokens.slice(i + 1, end));
   }
-  return calls;
+  return remembered(cacheKey, calls);
 }

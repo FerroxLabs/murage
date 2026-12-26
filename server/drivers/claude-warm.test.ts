@@ -1538,6 +1538,16 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     cursors.set(threadId, "mini-session");
     return sent.turnId;
   };
+  /** A message whose changed spawn contract replaces the thread's engine: it waits, starting nothing, until that one is gone (1.0.27). Resolves
+   * once it waits; `sent` is how its own send ends. */
+  const replacing = async (threadId: string, text: string): Promise<{ sent: Promise<string> }> => {
+    const before = mine(), replaced = () => closes.filter(line => line.includes("reason=spawn contract changed")).length, earlier = replaced();
+    const sent = instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text, warmIdentity: identity, resumeCursor: "mini-session", model: "claude-other" }).then(() => "sent", (error: Error) => error.message);
+    await vi.waitFor(() => expect(replaced()).toBe(earlier + 1), { timeout: 5_000 });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(mine()).toEqual(before);
+    return { sent };
+  };
   const eventsOf = (turnId: string) => recorder.events.filter((e) => e.turnId === turnId);
   const deltas = (turnId: string) => eventsOf(turnId).filter((e) => e.type === "content.delta").map((e) => (e as { delta: string }).delta).join("|");
 
@@ -1697,11 +1707,11 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     await turn("t-replace", "one");
     const [old] = mine();
     // a changed spawn contract replaces the session while the old process ignores EOF and SIGTERM
-    await turn("t-replace", "two", { model: "claude-other" });
-    expect(mine()).toHaveLength(2);
+    const next = await replacing("t-replace", "two");
     expect(alive(old!)).toBe(true);
     await instance.adapter.interruptTurn("t-replace");
     expect(alive(old!)).toBe(false);
+    await next.sent; expect(mine()).toEqual([old]); // the stopped message started none
   }, 30_000);
 
   it("B: dispose reaches a replaced session whose shutdown is pending", async () => {
@@ -1712,15 +1722,15 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     instance.adapter.sendTurn = input => send({ ...input, draftOnly: true, integrations: undefined });
     await turn("t-replace-d", "one");
     const [old] = mine();
-    await turn("t-replace-d", "two", { model: "claude-other" });
+    const next = await replacing("t-replace-d", "two");
     expect(alive(old!)).toBe(true);
-    await instance.dispose();
+    await instance.dispose(); await next.sent;
     expect(mine().every((pid) => !alive(pid))).toBe(true);
   }, 30_000);
 
   // A must outlive the reset's stop. On Windows a stop is TerminateProcess, which no process can ignore, so A is gone and
   // the thread is rightly free; the quarantine this row proves exists only where a process can ignore SIGTERM.
-  it.skipIf(process.platform === "win32")("reset confirms EVERY older retiring process: A retiring, B current, A alive after reset keeps the thread quarantined so C cannot launch", async () => {
+  it.skipIf(process.platform === "win32")("reset confirms EVERY older retiring process: A retiring, B waiting for it, A alive after reset keeps the thread quarantined so neither B nor C can launch", async () => {
     process.env.MINI_STUBBORN = "1";
     await create();
     // S1:10: exercise retained predecessors on mount-free drafts.
@@ -1728,22 +1738,20 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     instance.adapter.sendTurn = input => send({ ...input, draftOnly: true, integrations: undefined });
     await turn("t-older", "one");
     const [old] = mine();
-    // a changed spawn contract replaces A with B; A ignores EOF and SIGTERM and stays retiring
-    await turn("t-older", "two", { model: "claude-other" });
-    expect(mine()).toHaveLength(2);
+    // a changed spawn contract replaces A; A ignores EOF and SIGTERM and stays retiring, and B waits for it
+    probe.forceFailPid = old!; // the forced stop cannot confirm A
+    const next = await replacing("t-older", "two");
     expect(alive(old!)).toBe(true);
-    // the forced stop cannot confirm A (B's is real)
-    probe.forceFailPid = old!;
     await instance.adapter.resetSession!("t-older");
     expect(alive(old!)).toBe(true);
     const refused = await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-older", text: "three", warmIdentity: identity, resumeCursor: "mini-session" }).then(() => "sent", (error: unknown) => String(error));
     expect(refused).toMatch(/CLAUDE_SESSION_NOT_STOPPED|MOUNT_RELAY_STOP_UNCONFIRMED/);
-    expect(mine()).toHaveLength(2); // C never launched
+    expect(mine()).toEqual([old]); // C never launched, nor did B
     // A is confirmed on a later attempt: the thread is free and A is really gone
     probe.forceFailPid = null; await probe.releaseStops();
+    await next.sent;
     await turn("t-older", "three");
     expect(alive(old!)).toBe(false);
-    expect(mine()).toHaveLength(3);
   }, 40_000);
 
   it("holdIdle includes a replaced predecessor that is still shutting down: not confirmed while it may still be writing the transcript, confirmed once it is gone", async () => {
@@ -1754,9 +1762,9 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     instance.adapter.sendTurn = input => send({ ...input, draftOnly: true, integrations: undefined });
     await turn("t-hold-retiring", "one");
     const [old] = mine();
-    await turn("t-hold-retiring", "two", { model: "claude-other" }); // a changed spawn contract replaces A with B; A ignores EOF and SIGTERM and stays retiring
-    expect(alive(old!)).toBe(true);
     probe.stopFails = true; // no stop can be confirmed: A (and anything else closing) reads "not stopped"
+    const next = await replacing("t-hold-retiring", "two"); // a changed spawn contract replaces A; A ignores EOF and SIGTERM and stays retiring
+    expect(alive(old!)).toBe(true);
     const refused = await instance.adapter.holdIdle!();
     expect(refused.confirmed).toBe(false);
     refused.release();
@@ -1764,7 +1772,7 @@ describe("ClaudeDriver warm process (stale frames and shutdown)", () => {
     const allowed = await instance.adapter.holdIdle!();
     expect(allowed.confirmed).toBe(true);
     expect(alive(old!)).toBe(false);
-    allowed.release();
+    allowed.release(); await next.sent;
   }, 40_000);
 
   it("A times out, B is still pending, then A's stop is confirmed: the aggregation does not quarantine A again", async () => {

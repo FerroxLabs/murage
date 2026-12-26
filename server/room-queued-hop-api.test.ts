@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { FAKE_FLUX_BROKER_INSTRUMENTATION } from "./testing/fake-flux-broker.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
+import { plainMentions } from "./drivers/outsider-turn.ts";
 import { TURN_SECRET_ENV } from "./drivers/turn-credentials.ts";
 import { senderSubjectOf } from "./sender-subject-store.ts";
 
@@ -106,8 +107,9 @@ const transcript = async () => (await messages(legacy.threadId)).map((m) => `${m
 const roomRun = async (text: string, proven: boolean | Record<string, string>, options: { hold?: boolean } = {}): Promise<{ lead: Turn[]; second: Turn[] }> => {
   // A turn words nobody proved started mounts no agents tools (MAIN-RULING :32646 row 2, :33813(b)), so the fixture cannot read its
   // bot and thread from the agents env; such a turn is Second's in this room when its prompt carries these words and answers as Second.
+  // A mention in words nobody proved are the owner's reaches the engine as plain text (drivers/outsider-turn.ts plainMentions).
   const ofSecond = (turn: Turn) => turn.botId === null
-    ? turn.prompt.includes(text) && turn.prompt.includes("(Reply to the conversation above as Second.)")
+    ? turn.prompt.includes(plainMentions(text)) && turn.prompt.includes("(Reply to the conversation above as Second.)")
     : turn.botId === second.id && turn.threadId === legacy.threadId;
   const release = options.hold ? await holdSecond() : undefined;
   const from = turns().length;
@@ -325,11 +327,13 @@ posixOnly("a queued room turn runs as the turn it was queued for", () => {
     const from = turns().length;
     const retried = await api("POST", `/api/groups/${legacy.id}/requests/${requestId}/retry`, {});
     expect(retried.status, JSON.stringify(retried.body)).toBe(200);
-    await expect.poll(() => turns().slice(from).some((turn) => turn.botId === second.id && turn.threadId === legacy.threadId), { timeout: 30000 }).toBe(true)
+    // a turn that is not the owner's mounts no agents tools, so it is found by whom it answers as (roomRun)
+    const ofSecond = (turn: Turn) => turn.botId === null ? turn.prompt.includes("(Reply to the conversation above as Second.)") : turn.botId === second.id && turn.threadId === legacy.threadId;
+    await expect.poll(() => turns().slice(from).some((turn) => ofSecond(turn)), { timeout: 30000 }).toBe(true)
       .catch(async (error) => { throw new Error(`${error}\n${await transcript()}`); });
     await expect.poll(async () => await idle(legacy.id) && (await openRequests(legacy.id)).length === 0, { timeout: 30000 }).toBe(true);
-    const ran = turns().slice(from).filter((turn) => turn.threadId === legacy.threadId);
-    return { request: retried.body.request, lead: ran.filter((turn) => turn.botId === lead.id), second: ran.filter((turn) => turn.botId === second.id) };
+    const ran = turns().slice(from).filter((turn) => turn.threadId === legacy.threadId || ofSecond(turn));
+    return { request: retried.body.request, lead: ran.filter((turn) => turn.botId === lead.id), second: ran.filter(ofSecond) };
   };
 
   it("a retried teammate @mention runs as the teammate's mention (hop 1), never as the owner's turn", async () => {

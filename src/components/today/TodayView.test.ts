@@ -15,14 +15,16 @@ import { dayTimeline } from "@/lib/today-day";
 import { leadLine, type DoneRow } from "@/lib/today-model";
 import type { NeedsSummaryRow } from "@/components/shell/shell-contract";
 import { NeedsBlock } from "./NeedsBlock";
-import { YourDay, emptyDayLine } from "./YourDay";
+import { YourDay, dayShows, emptyDayLine } from "./YourDay";
 import { tellChief, todayChiefId } from "@/lib/today-tell";
 import { TellSentLine, tellReceiptShows } from "./TellSentLine";
 import { DoneTodayCard, TeamChips } from "./TodayCards";
-import { leadSentence } from "./say";
+import { clockLabel, leadSentence, whenLabel } from "./say";
+import { asOfLine } from "./MonthCardView";
+import { formatClock } from "@/lib/clock-format";
 import { todayViewController, type TodayView, type TodayViewState } from "./use-today-view";
 import { TodayViewSwitch } from "./TodayViewSwitch";
-import { RoutinesLine, SpendCard } from "./SpendCard";
+import { SpendCard } from "./SpendCard";
 import { DoneDetailed, TeamToday } from "./TeamToday";
 import type { RoutineRun } from "@/lib/routines";
 
@@ -35,13 +37,13 @@ const block = (needs: ReturnType<typeof needsLines>, opts: { expanded?: boolean;
   renderToStaticMarkup(createElement(NeedsBlock, { needs, count: "count" in opts ? opts.count : needs.unnamed + needs.decide, expanded: opts.expanded ?? false, mode: opts.mode, stale: opts.stale, onExpand: vi.fn(), onCollapse: vi.fn(), onOpenLine: vi.fn(), onOpenDoor: vi.fn() }));
 
 describe("Needs you on Today", () => {
-  it("quiet: one line with a green dot, no box", () => {
+  it("quiet: one line with a green dot, no box; Today itself folds the card (1.0.27: an empty block says nothing)", () => {
     const html = block(lines({ count: 0 }), { count: 0 });
     expect(html).toContain("Nothing needs you");
-    expect(html).toContain("When a bot needs a yes, a sign-in or an answer, it shows here.");
     expect(html).toContain('data-needs="quiet"');
-    expect(html).toContain("bg-success");
-    expect(html).not.toContain("rounded-xl border");
+    expect(html).toContain('class="lk-dot" data-tone="ok"');
+    expect(html).not.toContain("lk-card");
+    expect(read("./TodayView.tsx")).toContain("if (needsBlock && (needsHeld || !lines.nothing)) add(\"needs\", needsBlock);");
     expect(html).not.toContain("<ul");
   });
 
@@ -99,8 +101,26 @@ describe("Needs you on Today", () => {
     const lookOnly = block(lines({ count: 0, reconnectApps: [{ slug: "gmail", label: "Gmail" }] }), { count: 0 });
     expect(lookOnly).toContain("Worth a look");
     expect(lookOnly).toContain("Sign in to Gmail again");
+    // it is the card's title then, with its own count, and nothing claims to need the owner
+    expect(lookOnly).toMatch(/<h2 id="today-needs"[^>]*>Worth a look<\/h2><span class="lk-badge lk-count">1</);
+    expect(both).toMatch(/<h2 id="today-needs"[^>]*>Needs you<\/h2><span class="lk-badge lk-count" data-loud="">1</);
     expect(lookOnly).not.toContain(">Decide<");
     expect(lookOnly).not.toContain("Nothing needs you");
+  });
+
+  it("a failed run says why in plain words, with the raw text behind Details and the next run (1.0.27)", () => {
+    const failed = (error: string) => renderToStaticMarkup(createElement(NeedsBlock, {
+      needs: lines({ count: 0, botNames: { b: "Atlas" }, routines: [{ id: "r" }], runs: [{ id: "x", routineId: "r", routineName: "World watch", botId: "b", target: "bot", runOn: "ember", manual: false, createdAt: 1, status: "failed", scheduledFor: NOW - 60_000, finishedAt: NOW - 60_000, error } as RoutineRun] }),
+      count: 0, expanded: false, onExpand: vi.fn(), onCollapse: vi.fn(), onOpenLine: vi.fn(), onOpenDoor: vi.fn(), nextRun: (id) => `Next Friday for ${id}`,
+    }));
+    const busy = failed("GET https://news.example.com/feed failed: 429 Too Many Requests");
+    expect(busy).toContain("Atlas · ");
+    expect(busy).toContain("The service it needs is busy · Next Friday for r");
+    expect(busy).toMatch(/<details[^>]*><summary>Details.*<p dir="auto">GET https:\/\/news\.example\.com\/feed failed: 429 Too Many Requests<\/p><\/details>/);
+    // a sentence is already plain: it stays, and there is nothing to hide
+    const plain = failed("The review site did not answer.");
+    expect(plain).toContain("The review site did not answer · Next Friday");
+    expect(plain).not.toContain("<details");
   });
 
   it("rows refresh when one decision is replaced by another at the same count", () => {
@@ -305,13 +325,20 @@ describe("Your day", () => {
     const html = day([routine("r1", "Inbox brief", NOW + 3_600_000)]);
     expect(html).toContain("Your day");
     expect(html).toContain("Now");
-    expect(html).toContain("11:00");
+    expect(html).toContain(formatClock(NOW + 3_600_000));
     expect(html).toContain("Inbox brief");
     expect(html).toContain("Max");
     expect(html).toContain("Midnight");
     // A placeholder that promises a future feature is not part of the owner's day.
     expect(html).not.toContain("coming update");
     expect(html).not.toContain('data-day="meetings"');
+  });
+  it("folds only when there is nothing to say: routines, none of them due, and the read has answered (1.0.27)", () => {
+    const none = dayTimeline([routine("r1", "Brief", null)], NOW);
+    expect(dayShows(none, true)).toBe(false);
+    expect(dayShows(none, false)).toBe(true);
+    expect(dayShows(dayTimeline([], NOW), true)).toBe(true);
+    expect(dayShows(dayTimeline([routine("r1", "Brief", NOW + 90_000_000)], NOW), true)).toBe(true);
   });
   it("empty: the next run, or no routines at all", () => {
     const tomorrow = new Date(2026, 10, 5, 8, 0).getTime();
@@ -325,13 +352,17 @@ describe("Your day", () => {
 
 describe("Done today, the lead line and the team", () => {
   const done = (status: DoneRow["status"], extra: Partial<DoneRow> = {}): DoneRow => ({ id: `done:${status}`, runId: status, routineId: "r", botId: "b", title: "Inbox brief", line: null, status, tone: status === "completed" ? "ok" : "bad", botName: "Max", at: NOW, time: "10:00", ...extra });
-  it("Done today: rows titled by routine, the empty line otherwise", () => {
-    const empty = renderToStaticMarkup(createElement(DoneTodayCard, { rows: [], onOpen: vi.fn(), onOpenResults: vi.fn() }));
-    expect(empty).toContain("Done today");
-    expect(empty).toContain("Nothing finished yet today. Results show here.");
+  // The empty line is gone (1.0.27, owner: an empty block folds away): with nothing done the page has the last result or no card.
+  it("Done today: rows titled by routine; a quiet day shows the last result with its day", () => {
+    const last = renderToStaticMarkup(createElement(DoneTodayCard, { last: true, when: () => "Tuesday 06:30", rows: [done("completed", { line: { raw: "Two invoices due" } })], onOpen: vi.fn(), onOpenResults: vi.fn() }));
+    expect(last).toContain("Last result");
+    expect(last).toContain("Tuesday 06:30");
+    expect(last).toContain("Two invoices due");
     const html = renderToStaticMarkup(createElement(DoneTodayCard, { rows: [done("failed", { line: { key: "ux.l2a.today.look.failedGeneric" } }), done("completed")], onOpen: vi.fn(), onOpenResults: vi.fn() }));
     expect(html).toContain("Open it to see what happened");
-    expect(html).toContain("Max · 10:00");
+    // who, and when at the row's right end (was one line "Max · 10:00")
+    expect(html).toMatch(/data-done="completed">Max<.*<span>10:00<\/span>/s);
+    expect(html).toContain("Did not finish");
     expect(html.indexOf('data-done="failed"')).toBeLessThan(html.indexOf('data-done="completed"'));
     expect(html).not.toContain("data-done-more");
     const seven = Array.from({ length: 7 }, (_, i) => done("completed", { id: `d${i}` }));
@@ -340,16 +371,39 @@ describe("Done today, the lead line and the team", () => {
     expect(over).toContain("data-done-more");
     expect(over).toContain("and 2 more");
   });
-  it("lead line: counts joined, zero parts dropped, the quiet line when nothing happened", () => {
-    const at = new Date(2026, 10, 4, 14, 0).getTime();
-    expect(leadSentence(leadLine({ ran: 1, look: 2, decide: 0, next: { name: "Brief", at } }))).toBe("Today: 1 routine ran, 2 worth a look. Next: Brief at 14:00.");
-    expect(leadSentence(leadLine({ ran: 3, look: 0, decide: 1, next: null }))).toBe("Today: 3 routines ran. 1 to decide.");
-    expect(leadSentence(leadLine({ ran: 4, look: 2, decide: 1, next: { name: "Brief", at } }))).toBe("Today: 4 routines ran, 2 worth a look. 1 to decide. Next: Brief at 14:00.");
-    expect(leadSentence(leadLine({ ran: 0, look: 0, decide: 2, next: null }))).toBe("Today: 2 to decide.");
-    expect(leadSentence(leadLine({ ran: 0, look: 0, decide: 0, next: null }))).toBe("Your team is ready. Nothing ran yet today.");
+  it("a run that only finished says Ran with a neutral mark; a proven one has the tick, a stopped one says so", () => {
+    const card = (row: DoneRow, detailFor?: () => string) => renderToStaticMarkup(createElement(DoneTodayCard, { rows: [row], onOpen: vi.fn(), onOpenResults: vi.fn(), detailFor }));
+    const ran = done("completed", { tone: "ran", line: { raw: "I couldn't run today's sweep" } });
+    expect(card(ran)).toContain("Ran · I couldn&#x27;t run today&#x27;s sweep");
+    // the time moved to the row's right end, the detail to its own line under the result; the tick is the kit's "ok" mark
+    expect(card(ran, () => "Max · took 2m")).toMatch(/Ran · I couldn.*data-done-detail=""[^>]*>Max · took 2m</s);
+    for (const html of [card(ran), card(ran, () => "Max")]) expect(html).not.toContain('data-tone="ok"');
+    expect(card(done("completed", { tone: "ran" }))).toContain("Ran · Max<");
+    expect(card(done("completed"))).toContain('class="lk-lead" data-tone="ok"');
+    expect(card(done("cancelled", { tone: "stopped" }))).toContain("Stopped · Max<");
+  });
+  it("every time on the page is in the one format of the owner's system (23:30 stood beside 11:30 PM)", () => {
+    const late = new Date(2026, 10, 4, 23, 30).getTime(), tomorrow = late + 86_400_000;
+    expect(clockLabel(late)).toBe(formatClock(late));
+    expect(whenLabel(late, NOW)).toBe(formatClock(late));
+    expect(whenLabel(tomorrow, NOW).endsWith(formatClock(tomorrow))).toBe(true);
+    const early = new Date(2026, 10, 4, 8, 39);
+    expect(asOfLine({ asOf: early.toISOString(), resetsAt: new Date(2026, 11, 1).toISOString() })).toContain(`As of ${formatClock(early)},`);
+    for (const file of ["./TodayView.tsx", "./say.ts", "./MonthCardView.tsx", "../../lib/today-model.ts", "../../lib/today-needs.ts"]) expect(read(file), file).not.toMatch(/padStart\(2|hour: "2-digit"/);
+  });
+  // The words approved with the 1.0.27 design: what needs the owner first; what is next is said once, in Your day.
+  it("lead line: needs, working, ran; zero parts dropped; the quiet line only when it is known", () => {
+    const lead = (input: Partial<Parameters<typeof leadLine>[0]>) => leadSentence(leadLine({ needs: 0, working: 0, ran: 0, failed: 0, quiet: false, ...input }));
+    expect(lead({ needs: 6, working: 4, ran: 18, failed: 2 })).toBe("6 need you · 4 working · 18 routines ran, 2 did not finish.");
+    expect(lead({ needs: 1, ran: 1 })).toBe("1 needs you · 1 routine ran.");
+    expect(lead({ ran: 5, failed: 3 })).toBe("5 routines ran, 3 did not finish.");
+    expect(lead({ working: 2 })).toBe("2 working.");
+    expect(lead({ quiet: true })).toBe("Your team is ready. Nothing ran yet today.");
+    // nothing happened, but the engine or the count is not known to be fine: nothing is claimed
+    expect(lead({})).toBe("");
   });
   it("team chips with the working dot replace the joined names; Try next and Today's routines are gone", () => {
-    const html = renderToStaticMarkup(createElement(TeamChips, { bots: [{ id: "a", name: "Max", working: true }, { id: "b", name: "Ember", working: false }], onOpen: vi.fn(), onHire: vi.fn() }));
+    const html = renderToStaticMarkup(createElement(TeamChips, { bots: [{ bot: { id: "a", name: "Max", color: "orange" }, working: true }, { bot: { id: "b", name: "Ember", color: "teal" }, working: false }], onOpen: vi.fn(), onHire: vi.fn() }));
     expect(html.match(/data-working=""/g)).toHaveLength(1);
     expect(html).toContain(">Max<");
     expect(html).toContain(">Ember<");
@@ -445,18 +499,20 @@ describe("Calm | Detailed (design 2b)", () => {
 
   it("the head's Needs you tag gets NeedsBlock's conditions: stale, unknown and Worth a look lines (H6)", () => {
     const view = read("./TodayView.tsx");
-    expect(view).toContain("needsState: { stale: needsShown && needs.stale === true, lines: needsShown ? lines.all.length : 0, reads: needsShown },");
+    // `block`: the card beside it says the count, so the chip does not say it again (1.0.27)
+    expect(view).toContain("needsState: { stale: needsShown && needs.stale === true, lines: needsShown ? lines.all.length : 0, reads: needsShown, block: needsShown },");
     // the lines are read before the head's model, from the same needsLines the block draws
     expect(view.indexOf("const lines = needsLines(")).toBeLessThan(view.indexOf("const model = todayModel("));
   });
 
-  it("Detailed desktop: DOM order is the order seen, with no CSS order, and focus is kept across a layout change", () => {
+  // Was detailedOrder(narrow): one order per layout. 1.0.27 has one reading order for every width and both views
+  // (board.test.ts), so what is checked here is that the view hands the board its cards in that order.
+  it("the cards go to the board in reading order, with no CSS order", () => {
     const view = read("./TodayView.tsx");
     expect(view).not.toMatch(/md:order-\d/);
-    expect(view).toContain("{detailedOrder(narrow).map((key) => {");
-    expect(view).toContain("const narrow = useNarrowViewport();");
-    expect(view).toContain("useFocusKept(detailedGrid, narrow);");
-    expect(view).toContain("<div key={key} data-today-block={key}");
+    expect(read("./today.css")).not.toMatch(/\border:/);
+    const added = [...view.matchAll(/\badd\("(\w+)"/g)].map((match) => match[1]!);
+    expect([...new Set(added)]).toEqual(["needs", "working", "day", "done", "cost", "team"]);
   });
 
   it("rapid presses flip at once, write one at a time, and the latest press wins over a delayed GET", async () => {
@@ -532,7 +588,7 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(visits.last().view).toBe("detailed");
   });
 
-  it("the switch is a radiogroup of two radios, the chosen one in the tab order, 44 px under 760 px, arrow keys move", () => {
+  it("the switch is a radiogroup of two radios, the chosen one in the tab order, arrow keys move", () => {
     const html = renderToStaticMarkup(createElement(TodayViewSwitch, { view: "detailed", failed: false, onPick: vi.fn() }));
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('aria-label="How much Today shows"');
@@ -541,13 +597,15 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(html).toMatch(/aria-checked="false"[^>]*tabindex="-1"[^>]*data-view-option="calm"/);
     expect(html).toContain(">Calm<");
     expect(html).toContain(">Detailed<");
-    expect(html).toContain("max-[760px]:h-11");
+    // the kit's segmented look: 44 px on a phone and under a finger is look.css's, measured by look-today.human.spec.ts
+    expect(html).toContain('class="lk-seg"');
     expect(html).not.toContain("That did not save");
     const source = read("./TodayViewSwitch.tsx");
     for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"]) expect(source).toContain(key);
     const view = read("./TodayView.tsx");
-    expect(view).toContain('{viewSwitch && <div className="ml-auto md:hidden">{viewSwitch}</div>}');
-    expect(view).toContain('{viewSwitch && <div className="hidden md:block">{viewSwitch}</div>}');
+    // one switch on the page: in the bar on a phone, beside the greeting elsewhere (was two, one of them hidden)
+    expect(view).toContain('{narrow && <BoxHead className="t-top"><OpenBotListButton />{viewSwitch}</BoxHead>}');
+    expect(view).toContain("{!narrow && viewSwitch}");
   });
 
   it("Detailed shows every Needs you line with no Show less; Calm caps at three", () => {
@@ -571,6 +629,7 @@ describe("Calm | Detailed (design 2b)", () => {
   });
 
   const cost = (id: string, day: number, value: number | null): RoutineRun => ({ id, routineId: "r1", routineName: "Brief", target: "bot", botId: "a", runOn: "ember", scheduledFor: new Date(2026, 10, day, 8).getTime(), finishedAt: new Date(2026, 10, day, 9).getTime(), startedAt: new Date(2026, 10, day, 8, 58).getTime(), status: "completed", manual: false, createdAt: 0, cost: value } as RoutineRun);
+  // The routines line beside it is gone (1.0.27): the lead line says what ran, Your day says what is next.
   it("the cost card: 7 div bars, today in the accent, a hollow bar for a day with no reported cost, values in its label", () => {
     const html = renderToStaticMarkup(createElement(SpendCard, { runs: [cost("a", 1, 0.2), cost("b", 2, null), cost("c", 3, 0.4), cost("d", 4, 0.3)], now: NOW, onOpenUsage: vi.fn() }));
     expect(html).toContain("Reported routine cost");
@@ -581,12 +640,10 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(html.match(/data-bar=/g)).toHaveLength(7);
     expect(html).toContain('data-bar="unreported"');
     expect(html).toMatch(/aria-label="Last 7 days: [^"]*\$0\.20[^"]*no cost reported[^"]*\$0\.30"/);
-    expect(html).not.toMatch(/<svg|<canvas/);
-    expect(html.match(/bg-accent/g)).toHaveLength(1);
-    expect(renderToStaticMarkup(createElement(SpendCard, { runs: [], now: NOW, onOpenUsage: vi.fn() }))).toContain("No routine reported a cost this week.");
-    const line = renderToStaticMarkup(createElement(RoutinesLine, { routines: [{ id: "r1", name: "Brief", enabled: true, nextRunAt: null } as never], runs: [cost("d", 4, 0.3)], now: NOW }));
-    expect(line).toContain("Routines today: 1 ran, 0 failed. Nothing else scheduled.");
-    expect(renderToStaticMarkup(createElement(RoutinesLine, { routines: [], runs: [], now: NOW }))).toBe("");
+    expect(html.slice(html.indexOf("data-cost-bars"))).not.toMatch(/<svg|<canvas/);
+    expect(html.match(/data-on=""/g)).toHaveLength(1);
+    // nothing reported: no card at all (1.0.27: an empty block folds away; was a line saying so)
+    expect(renderToStaticMarkup(createElement(SpendCard, { runs: [], now: NOW, onOpenUsage: vi.fn() }))).toBe("");
   });
 
   it("Your team today lists every visible bot with its state, last and next; Done today detailed has the detail line", () => {
@@ -600,12 +657,14 @@ describe("Calm | Detailed (design 2b)", () => {
     expect(team).toContain("Not responding");
     expect(team).toContain("Waiting for you");
     expect(team).not.toContain("Ghost");
-    expect(team).toContain("Last run 09:00");
+    expect(team).toContain(`Last run ${formatClock(new Date(2026, 10, 4, 9, 0))}`);
     expect(team).toContain("No runs yet");
     expect(team).toContain("Nothing scheduled");
     expect(team.indexOf("Ember")).toBeLessThan(team.indexOf("Max"));
     const doneRows = [{ id: "done:d", runId: "d", routineId: "r1", botId: "a", title: "Brief", line: null, status: "completed" as const, tone: "ok" as const, botName: "Max", at: NOW, time: "09:00" }];
     const done = renderToStaticMarkup(createElement(DoneDetailed, { rows: doneRows, runs: [cost("d", 4, null)], bots, instances: [{ instanceId: "fuigo", displayName: "Fuigo" }], onOpen: vi.fn(), onOpenResults: vi.fn() }));
-    expect(done).toContain("Max · 09:00 · took 2m 00s · no cost reported · runs on Fuigo");
+    // the time is at the row's right end, so the detail line does not repeat it (1.0.27; was "Max · 09:00 · took ...")
+    expect(done).toContain("<span>09:00</span>");
+    expect(done).toContain("Max · took 2m 00s · no cost reported · runs on Fuigo");
   });
 });

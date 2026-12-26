@@ -59,7 +59,7 @@ async function fixture() {
       const bot = (id: string) => ({ id, name: "Sable password: hst0002", description: "Details password: hst0003", persona: "Style password: hst0004", threadId: "thread", busy: false,
         tasks: [{ threadId: "thread", title: "Task password: hst0005", createdAt: 1 }, { threadId: "other", title: "Other password: hst0006", createdAt: 1 }] });
       await handleVoiceHostRoute("POST", req.url!, req, res, {
-        readBody, bot, group: () => ({ id: "room", name: "Room password: hst0007", threadId: "thread", memberIds: ["bot", "member"], busyBotId: "member" }),
+        readBody, bot, group: () => ({ id: "room", name: "Room password: hst0007", threadId: "thread", memberIds: ["bot", "member"], workingThreads: { thread: { botId: "member" } } }),
         activePath: () => rows, lastActivityAt: () => 1, needsYou: () => [{ title: "Notice password: hst0008", summary: "Detail password: hst0009", at: 1 }],
         endpoints: () => ({ host: { via: "flux", label: "fixture", baseUrl: base + "/model", key: "synthetic", model: "fixture" }, lookup: [] }),
         presentation: (_req, thread, botId, reply) => speech.openPresentation("call", "owner", thread, botId, reply),

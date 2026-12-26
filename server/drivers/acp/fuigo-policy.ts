@@ -151,7 +151,8 @@ export const FUIGO_SESSION_POLICY_CONFLICT_LINE = "Fuigo did not start this turn
 
 function policyErrorWords(code: string): string {
   if (code === "session_policy_conflict") return FUIGO_SESSION_POLICY_CONFLICT_LINE;
-  return fuigoPolicyRefusal(POLICY_ERROR_WORDS[code] ?? `policy check "${code.replace(/[^a-z_]/g, "").slice(0, 40)}"`);
+  // A code Murage does not know is engine text: it is never quoted, because nothing here can tell what it holds.
+  return fuigoPolicyRefusal(Object.hasOwn(POLICY_ERROR_WORDS, code) ? POLICY_ERROR_WORDS[code]! : "Fuigo did not accept your approval settings");
 }
 
 /** The policy failure an error carries, or undefined: Murage's own check, or Fuigo's session error whose `data` is a

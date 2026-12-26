@@ -101,6 +101,8 @@ function fixture() {
     // a Stop notice asks the busy-resend queue whether a resend owns the leaf (index.ts noteDirectClose, busyresendfix 2d06736f74b): the real
     // queue, empty, since this fixture schedules no resend
     busyResends: new BusyResends(),
+    // the Stop marks what the turn handed on (delegations.ts); this fixture hands nothing on
+    sendingTurnStopped: noop,
     activeVpsThreads: new Map(), turnUsage: new Map(), retryDelegationsWaitingOn: vi.fn(), drainQueuedSends: vi.fn(),
     drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), browserSetup: { drain: vi.fn() }, browserExtension: { approvals: { drain: vi.fn(async () => {}) }, cancelThread: vi.fn() },
     drainTeamIncidents: vi.fn(), routineToken: undefined,

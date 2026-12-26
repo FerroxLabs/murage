@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { listHeadlessBrowserTools, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
+import { listHeadlessBrowserTools, uploadToolEntry, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
 
 describe("headless browser tool policy", () => {
   it("rejects forged scope, launch configuration and file destinations before dispatch", () => {
     for (const key of ["session", "namespace", "extraArgs", "restore", "restoreSave", "allowedDomains", "caCert", "headed", "webmcp", "path", "screenshotDir", "all"]) {
       expect(() => validateHeadlessBrowserCall("agent_browser_open", { [key]: "forged" })).toThrow("not permitted");
     }
-    for (const name of ["eval", "tools_profiles", "profiles", "state_load", "upload", "download", "get_cdp_url", "wait_for_function"]) {
+    for (const name of ["eval", "tools_profiles", "profiles", "state_load", "download", "get_cdp_url", "wait_for_function"]) {
       expect(() => validateHeadlessBrowserCall(`agent_browser_${name}`, {})).toThrow("not permitted");
     }
     expect(() => validateHeadlessBrowserCall("agent_browser_screenshot", { path: "/tmp/overwrite" })).toThrow("not permitted");
@@ -40,5 +40,16 @@ describe("headless browser tool policy", () => {
     expect(tools[0].inputSchema).toEqual({ type: "object", properties: { url: { type: "string" } }, required: [], additionalProperties: false });
     expect((tools[1].inputSchema as { properties: unknown }).properties).toEqual({});
     expect(listHeadlessBrowserTools(null)).toEqual([]);
+  });
+  it("offers Murage's own upload tool, never the engine's: files and site only, and it names the frame limit", () => {
+    expect(listHeadlessBrowserTools([{ name: "agent_browser_upload", inputSchema: { properties: { selector: {}, files: {}, extraArgs: {} } } }])).toEqual([]);
+    expect(uploadToolEntry()).toMatchObject({ name: "agent_browser_upload", inputSchema: { required: ["files", "site"], additionalProperties: false } });
+    expect(uploadToolEntry().description).toContain("a page with an embedded frame is closed to you");
+    expect(uploadToolEntry().description).not.toContain("Nothing is submitted");
+    const args = { files: ["/work/cv.pdf"], site: "jobs.example.com" };
+    expect(validateHeadlessBrowserCall("agent_browser_upload", args).arguments).toEqual(args);
+    expect(() => validateHeadlessBrowserCall("agent_browser_upload", { files: args.files })).toThrow("`site`");
+    expect(() => validateHeadlessBrowserCall("agent_browser_upload", { ...args, files: [] })).toThrow("`files`");
+    for (const key of ["selector", "session", "extraArgs"]) expect(() => validateHeadlessBrowserCall("agent_browser_upload", { ...args, [key]: "x" })).toThrow("not permitted");
   });
 });

@@ -10,6 +10,8 @@ export interface FolderTrustLookup {
   readonly consent: 2 | null;
   readonly picked: boolean;
   readonly reject: FolderTrustReject | null;
+  /** When the owner made this choice; null without a record. */
+  readonly decidedAt: number | null;
 }
 export interface FolderTrustIndex {
   /** Changes with every durable decision change; equal revisions mean equal decisions. */
@@ -33,7 +35,7 @@ export interface FolderTrustIndex {
 }
 export type FolderTrustSnapshot = FolderTrustIndex;
 const PREFIX_LOOKUP_MAX = 64;
-const NONE: FolderTrustLookup = Object.freeze({ decision: 'none', consent: null, picked: false, reject: null });
+const NONE: FolderTrustLookup = Object.freeze({ decision: 'none', consent: null, picked: false, reject: null, decidedAt: null });
 const ancestors = function* (path: string) {
   for (let at = trustPath(path); ; at = dirname(at)) { yield at; if (dirname(at) === at) return; }
 };
@@ -88,7 +90,7 @@ export function buildFolderTrustSnapshot(records: ReadonlyMap<string, FolderTrus
     lookup: key => {
       const record = byKey.get(key);
       if (!record) return NONE;
-      return Object.freeze({ decision: record.decision, consent: record.consent === 2 ? 2 as const : null, picked: record.source === 'picker', reject: record.decision === 'reject' ? Object.freeze({ key, folder: record.folder }) : null });
+      return Object.freeze({ decision: record.decision, consent: record.consent === 2 ? 2 as const : null, picked: record.source === 'picker', reject: record.decision === 'reject' ? Object.freeze({ key, folder: record.folder }) : null, decidedAt: record.decidedAt });
     },
     prefixLookup: root => {
       const bucket = descendants.get(trustPath(root)) ?? [];

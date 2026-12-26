@@ -44,6 +44,11 @@ export function backupRefusalLine(reason: BackupRefusal, engine: string, from: s
   }
 }
 
+/** The engine Murage switched to turned the message down before any of it was sent. */
+export function backupNotStartedLine(engine: string): string {
+  return `${engine} could not start, so it did not take over. Your message was not sent to it.`;
+}
+
 /** A dispatch-boundary refusal of a limit backup. Its message is the owner's line, carried through a late settlement too (Codex and ACP
  * can refuse at a write after they handed the turn id back; the settlement then shows this line, not a generic one). */
 export class BackupRefusedError extends Error {

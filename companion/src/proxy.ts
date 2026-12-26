@@ -26,7 +26,7 @@ import {
   MAX_COMPANION_ENDPOINTS,
   type CompanionEndpoint,
 } from "./endpoints.ts";
-import { approvalDeviceHeaders, hasLaunchCredential, pairedProfileHeaders, sendDeviceHeaders, denyReason, deviceProofHeaders, doorForwardHeaders, isCloudDesktopJoin, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket } from "./routes.ts";
+import { approvalDeviceHeaders, hasLaunchCredential, ownerProofToken, pairedProfileHeaders, sendDeviceHeaders, denyReason, deviceProofHeaders, doorForwardHeaders, isCloudDesktopJoin, isRoutineWrite, callSourceHeaders, isCallSourceRoute, isStreamTicket } from "./routes.ts";
 import { CALL_CHANNEL_UPGRADE, STREAM_UPGRADE_PATH, forwardStreamUpgrade, rejectUpgrade } from "./stream-upgrade.ts";
 import { createSseScrubber, isJson, scrub } from "./wire.ts";
 
@@ -485,6 +485,7 @@ export function createProxyHandler(options: ProxyOptions) {
     // Forwarding is a closure because one gate below has to read the request
     // body before it can decide, and a stream that has been read cannot be
     // piped. `body` is the raw bytes when that happened, null otherwise.
+    const ownerProof = ownerProofToken(device, options.companionToken);
     const forward = (body: Buffer | null): void => {
       const upstream = httpRequest(
         {
@@ -496,15 +497,15 @@ export function createProxyHandler(options: ProxyOptions) {
             ...forwardHeaders(req, body),
             // The owner phone's proof: the shared routes plus the reads that
             // carry a shared bot's rows, which the browser door never sends.
-            ...deviceProofHeaders(method, path, options.companionToken),
-            ...(device?.id && device.demo !== true ? pairedProfileHeaders(method, path, options.companionToken) : {}),
+            ...deviceProofHeaders(method, path, ownerProof),
+            ...(device?.id ? pairedProfileHeaders(method, path, ownerProof) : {}),
             // Not owner proof: tells the harness this came through the door (audit C5).
             ...doorForwardHeaders(options.companionToken),
             ...callSourceHeaders(method, path, req.headers["x-murage-call-id"]),
             // SEC-006: which device is answering, from the registry, beside the launch proof only.
-            ...(hasLaunchCredential(options.companionToken) && device?.id && options.approvalIdentity ? approvalDeviceHeaders(method, path, options.approvalIdentity(device.id)) : {}),
+            ...(hasLaunchCredential(ownerProof) && device?.id && options.approvalIdentity ? approvalDeviceHeaders(method, path, options.approvalIdentity(device.id)) : {}),
             // q1026-askpush: which phone sent a chat line, so its turn's done push reaches it (beside the launch proof only).
-            ...(hasLaunchCredential(options.companionToken) && device?.id && device.demo !== true ? sendDeviceHeaders(method, path, device.id, options.approvalIdentity?.(device.id)?.cls) : {}),
+            ...(hasLaunchCredential(ownerProof) && device?.id ? sendDeviceHeaders(method, path, device.id, options.approvalIdentity?.(device.id)?.cls) : {}),
             // the streaming ticket is bound to this device; forwardHeaders is an
             // allowlist, so a client's own copy of the header never passes
             ...((isStreamTicket(method, path) || isCallSourceRoute(method, path)) && device?.id ? { "x-murage-stream-principal": `companion:${device.id}:bearer` } : {}),
@@ -837,17 +838,18 @@ export function createDeviceStreamUpgrade(options: ProxyOptions) {
     const token = bearerToken(req.headers.authorization);
     const device = options.authenticate(token);
     if (!device?.id) return rejectUpgrade(socket, 401, "unauthorized");
-    if (!options.companionToken || !/^[a-f0-9]{64}$/.test(options.companionToken)) {
+    const ownerProof = ownerProofToken(device, options.companionToken);
+    if (!hasLaunchCredential(ownerProof)) {
       return rejectUpgrade(socket, 503, "calls require Murage and its companion to be started together by the desktop app or murage start");
     }
     const deviceId = device.id;
     const replace = new URL(req.url ?? "/", "http://door").searchParams.get("replace") === "1";
     forwardStreamUpgrade(req, socket, head, {
       harnessPort: options.harnessPort,
-      companionToken: options.companionToken,
+      companionToken: ownerProof,
       principal: `companion:${deviceId}:bearer`,
       callChannel,
-      pairedProfile: device.demo !== true,
+      pairedProfile: true,
       slots: callChannel ? callSlots : slots,
       maxOpen: replace ? 2 : 1,
       onOpen: (disconnect) => options.connected?.(deviceId, disconnect) ?? (() => {}),

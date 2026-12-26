@@ -480,7 +480,7 @@ it("no connection of the server process runs TRUNCATE or RESTART on messages.db 
     "memcore/index.ts",                 // memcore.db only (never messages.db)
     "memcore/chat-windows.ts",          // memcore.db only
     "memcore/legacy-removal.ts",        // memcore.db only
-    "memcore/legacy-v14.ts",            // 1.0.24's memory copy, purged whenever it is owed (a Forget can make it owed again): messages.db at the first open of the memory core in a process (the start opens it before listen, memcore/door.ts purgeIfOwed) and in the step back, then its memory-index.db on a connection of its own; busy_timeout 0, so it never waits for a lock
+    "memcore/legacy-v14.ts",            // 1.0.24's memory copy, purged whenever it is owed (a Forget can make it owed again): messages.db at the first open of the memory core in a process (the start opens it before listen, memcore/door.ts purgeIfOwed) and in the step back, then its memory-index.db on a connection of its own; each waits at most one second for whoever holds the file (PURGE_WAIT_MS, foldLogWithin), and what is still held stays owed
     "memory/forget-one.ts",             // messages.db: the pass of a cut-off Forget, one TRUNCATE under busy_timeout 1000: up to 1 s each time while something else reads the file. (1) At the start, before listen. (2) After listen, behind the worker's VACUUM and the scrub of its log (finishOwedForgetVacuum). (3) The owner's Try again in Settings (retryOwedForgets), with no scrub before it.
                                         // MEASURED on a booted server at 0d3eed22aa (q1026-linuxnew3, 2026-12-23): with no other reader the reset is 1 ms and its pass 9 to 11 ms. With another program reading throughout, the scrub gave up at 93 s, its answer is not looked at, and the reset then froze the whole server for 1.0 s, and 1.0 s again at each Try again. The waiting before it is the VACUUM's write lock, not this reset: 2.3 s at 256 MB, 6 to 13 s at 1 GB; a message sent at the start was taken and its turn then failed with "database is locked" (6 of 6), its words stay in the chat.
                                         // Accepted for 1.0.26 by MAIN (r308 (1), r309 (2), r310 (3), r319 (5)); LEDGER-1027 FORGETRESETWAIT: rewrite only when no turn is starting, no reset after a failed scrub
@@ -496,7 +496,7 @@ it("no connection of the server process runs TRUNCATE or RESTART on messages.db 
       if (entry.isDirectory()) { if (!["node_modules", "testing"].includes(entry.name)) walk(path); continue; }
       if (!/\.(ts|mjs)$/.test(entry.name) || /\.(test|bench)\./.test(entry.name)) continue;
       const text = readFileSync(path, "utf8");
-      if (/wal_checkpoint\(\s*(TRUNCATE|RESTART)|checkpointTruncate\(|truncateWal\b/.test(text)) found.push(path.slice(root.length).replace(/\\/g, "/")); // '/' on every platform, as the allow list is written
+      if (/wal_checkpoint\(\s*(TRUNCATE|RESTART)|checkpointTruncate\(|truncateWal\b|foldLogWithin\(/.test(text)) found.push(path.slice(root.length).replace(/\\/g, "/")); // '/' on every platform, as the allow list is written
     }
   };
   walk(root);

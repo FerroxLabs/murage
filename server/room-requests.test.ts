@@ -39,6 +39,7 @@ import {
   reconcileRoomRequestsAtBoot,
   recoverCommittedAskResults,
   requestReplyTarget,
+  roomCardRequest,
   roomRequest,
   rootCounters,
   type RoomRequestLineage,
@@ -780,5 +781,59 @@ describe("spend park out of the runnable index", () => {
     requeueSpendHeldRoomRequest(db, spend.id, 50_000, false);
     expect(db.prepare("SELECT attempts FROM room_request_retry WHERE request_id=?").get(spend.id)).toEqual({ attempts: 1 });
     expect(roomRequest(db, spend.id)).toMatchObject({ refusal: "spend_limit" });
+  });
+});
+
+describe("whose turn raised a room card that names no request", () => {
+  const now = Date.now(), at = now - 60_000;
+  /** One turn of the bot in this thread; times are around the card's, in ms. `begun` null: it never started. */
+  const add = (other: boolean, created: number, begun: number | null, ended: number | null, verb: "room_turn" | "owner_send" = "room_turn") => {
+    const { id } = insertRoomRequest(db, { groupId: "g1", verb, fromKind: "owner", toBotId: "a", targetThreadId: "room-t", admissionKey: `card-${Math.random()}`, now: at + created,
+      lineage: other ? { ...lineage, origin: "unproven", audienceFingerprint: "unproven", notOwnerAudience: true } : lineage }).request;
+    db.prepare("UPDATE room_requests SET state=?,dispatched_at=?,finished_at=? WHERE id=?").run(ended === null ? begun === null ? "queued" : "running" : "done", begun === null ? null : at + begun, ended === null ? null : at + ended, id);
+    return id;
+  };
+  const raised = (card: { requestId?: string; at?: number } = {}) => roomCardRequest(db, "room-t", "a", { at, ...card });
+  /** As index.ts reads it: the request that raised the card, else whether another person is in the room. */
+  const other = (card: { requestId?: string; at?: number } = {}, anotherPerson = false) => raised(card)?.notOwnerAudience ?? anotherPerson;
+  const OWNER = false, OTHER = true;
+
+  it.each<[string, boolean, () => unknown]>([
+    ["the owner's turn ran", false, () => add(OWNER, -10, -10, 10)],
+    ["the owner's turn ran, another person's waited and never started", false, () => { add(OWNER, -10, -10, 10); add(OTHER, -5, null, null); }],
+    ["the owner's turn ran, another person's waited and started after it", false, () => { add(OWNER, -10, -10, 10); add(OTHER, -5, 11, 20); }],
+    ["the owner's turn ran, another person's message waited in the room's queue", false, () => { add(OWNER, -10, -10, 10); add(OTHER, -5, 11, 11, "owner_send"); }],
+    ["the owner's turn ran while another person's older one waited for an answer it asked for", false, () => { add(OTHER, -30, -30, 40); add(OWNER, -10, -10, 10); }],
+    ["the owner's turn was started again after a crash", false, () => add(OWNER, -10, 30, 40)],
+    ["another person's turn ran", true, () => add(OTHER, -10, -10, 10)],
+    ["another person's turn still runs", true, () => add(OTHER, -10, -10, null)],
+    ["another person's turn ran, the owner's waited", true, () => { add(OTHER, -10, -10, 10); add(OWNER, -5, 11, 20); }],
+    ["another person's turn ran while the owner's older one waited for an answer it asked for", true, () => { add(OWNER, -30, -30, 40); add(OTHER, -10, -10, 10); }],
+    ["another person's turn was started again after a crash, after the owner's had ended", true, () => { add(OWNER, -30, -30, -20); add(OTHER, -10, 30, 40); }],
+  ])("%s: another person's = %s", (_name, expected, records) => {
+    records();
+    expect([other({}, false), other({}, true)]).toEqual([expected, expected]);
+  });
+
+  // what the records leave open is the owner's in a room of the owner alone, and nobody's once another person is in it
+  it.each<[string, () => unknown]>([
+    ["no request left", () => {}],
+    ["only a request of another person that never started", () => add(OTHER, -5, null, null)],
+    ["another person's turn ended before the card", () => add(OTHER, -20, -20, -10)],
+    ["the owner's turn ended before the card", () => add(OWNER, -20, -20, -10)],
+    ["the owner's turn was started again after a crash, another person's waited", () => { add(OWNER, -10, 30, 40); add(OTHER, -5, 41, 50); }],
+  ])("%s: no record proves whose card it is", (_name, records) => {
+    records();
+    expect([raised(), other({}, false), other({}, true)]).toEqual([null, false, true]);
+  });
+
+  it("the request a card names answers alone; past the retention time what is left proves nothing about a card that names none", () => {
+    const month = { at: now - 31 * 24 * 60 * 60 * 1000 };
+    const theirs = add(OTHER, -10, -10, 10), owners = add(OWNER, -10, -10, 10);
+    expect([other({ requestId: theirs }), other({ requestId: owners }, true), other({ ...month, requestId: owners }, true)]).toEqual([true, false, false]);
+    expect([raised({ requestId: "gone" }), raised({ ...month, requestId: "gone" })]).toEqual([null, null]);
+    // an owner's turn that waited long for an answer outlives the other person's request that raised the card
+    db.prepare("UPDATE room_requests SET created_at=?,dispatched_at=? WHERE id=?").run(month.at - 10, month.at - 10, owners);
+    expect([raised(month), other(month, true), other(month, false)]).toEqual([null, true, false]);
   });
 });

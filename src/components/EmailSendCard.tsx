@@ -7,6 +7,7 @@ import { useState } from "react";
 import { Mail } from "lucide-react";
 import { api, type Message } from "@/state/store";
 import { respondWithFreshAuth } from "@/lib/fresh-auth";
+import { permissionAnswerBody } from "@/state/permission-answer";
 import { EMAIL_TRUST_COPY, type EmailCardAction } from "../../shared/email-copy.ts";
 
 export interface EmailAnswerBody { requestId: string; behavior: "allow" | "deny" | "answer"; emailAction: EmailCardAction; emailRevision: number; emailDraft?: { text: string; subject?: string } }
@@ -88,8 +89,8 @@ export function EmailSendCard({ threadId, message, onManage }: { threadId: strin
         </div>
       )}
       <div className="mt-2 flex flex-wrap gap-3 text-[12.5px]">
-        {email.links.checkSent && <span className="text-ink-secondary">{email.links.checkSent}</span>}
-        {onManage && <button type="button" onClick={onManage} className="text-accent underline-offset-2 hover:underline">{email.links.manage}</button>}
+        {email.links?.checkSent && <span className="text-ink-secondary">{email.links.checkSent}</span>}
+        {onManage && email.links?.manage && <button type="button" onClick={onManage} className="text-accent underline-offset-2 hover:underline">{email.links.manage}</button>}
       </div>
     </div>
   );
@@ -107,19 +108,21 @@ export function EmailTrustOfferCard({ threadId, message }: { threadId: string; m
   const offer = card?.emailTrustOffer;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  if (!card || !offer || !card.requestId) return null;
+  const requestId = permission?.requestHandle ?? permission?.requestId;
+  if (!card || !offer || !requestId) return null;
   const answer = async (add: boolean) => {
     setBusy(true); setError(null);
     try {
-      const body = emailTrustAnswerBody(permission!.requestId!, add);
+      // a card read from a transcript names only its display handle: its answer is that handle's own action
+      const body = permission!.requestHandle ? permissionAnswerBody(permission, requestId, add ? "allow" : "deny") : emailTrustAnswerBody(requestId, add);
       const post = (extra?: Record<string, unknown>) => api(`/api/threads/${threadId}/respond`, { method: "POST", body: JSON.stringify({ ...body, ...extra }) });
-      if (add) await respondWithFreshAuth(post, { threadId, requestId: permission!.requestId!, decision: "allow", card: permission!, reason: EMAIL_TRUST_COPY.add(offer.address) });
+      if (add) await respondWithFreshAuth(post, { threadId, requestId, decision: "allow", card: permission!, reason: EMAIL_TRUST_COPY.add(offer.address) });
       else await post();
     } catch (caught) {
       setError(caught instanceof Error && caught.message ? caught.message : EMAIL_TRUST_COPY.failed);
     } finally { setBusy(false); }
   };
-  const open = offer.phase === "open";
+  const open = offer.phase === "open" && !permission!.orphaned;
   return (
     <div className={`w-full max-w-[840px] rounded-2xl border bg-card p-4 ${open ? "border-accent/40" : "border-hairline/30 opacity-80"}`} data-testid="email-trust-card">
       <div className="flex items-baseline gap-2 text-[15px] font-semibold text-ink"><Mail size={15} aria-hidden /> {card.title}</div>

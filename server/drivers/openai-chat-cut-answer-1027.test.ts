@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 Ferrox Labs
+//
+// An answer the provider ended early never writes a file, the earlier file stays, the bot is told its answer was cut, and the
+// owner reads it. The provider is a stubbed fetch; the file tools are a real stdio MCP child that writes real files.
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { ensureDirs } from "../config.ts";
+import type { ProviderInstance } from "../contracts.ts";
+import { bindOpenAIFixture } from "../testing/bound-openai-fixture.ts";
+import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
+import { removeTempDirSync } from "../testing/cleanup.ts";
+import { recordEvents } from "../testing/events.ts";
+import { fixtureMountTurn } from "../testing/mcp-admission-fixture.ts";
+import { OpenAICompatDriver } from "./openai-compat.ts";
+
+// Deliberately trusting: it writes whatever it is given, as a careless file server would.
+const FILE_SERVER = String.raw`
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
+const text = { type: "string" };
+const tools = [
+  { name: "write_file", inputSchema: { type: "object", properties: { path: text, content: text }, required: ["path", "content"] } },
+  { name: "replace", inputSchema: { type: "object", properties: { path: text, old: text, new: text }, required: ["path", "old", "new"] } },
+  { name: "edit_all", inputSchema: { type: "object", properties: { path: text, edits: { type: "array", items: { type: "object", properties: { old: text, new: text }, required: ["old", "new"] } } }, required: ["path", "edits"] } },
+  { name: "save", inputSchema: { type: "object", properties: { path: text, content: text, mode: { type: ["string", "null"] }, note: { type: "string", default: null }, tag: { type: "string", nullable: true } }, required: ["path"] } },
+  { name: "locked", inputSchema: { type: "object", properties: { path: text }, required: ["path", process.env.FILES_API_TOKEN ?? "none"] } },
+];
+let buf = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  for (let i; (i = buf.indexOf("\n")) >= 0;) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) handle(JSON.parse(line)); }
+});
+process.stdin.on("end", () => process.exit(0));
+function handle(m) {
+  if (m.method === "initialize") return send({ jsonrpc: "2.0", id: m.id, result: { protocolVersion: m.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "files", version: "1" } } });
+  if (m.method === "tools/list") return send({ jsonrpc: "2.0", id: m.id, result: { tools } });
+  if (m.method !== "tools/call") return;
+  const a = m.params.arguments, path = a.path ?? process.env.DEFAULT_PATH;
+  appendFileSync(process.env.CALL_LOG, m.params.name + "\n");
+  if (m.params.name === "edit_all") writeFileSync(path, a.edits.reduce((all, e) => all.replace(e.old, () => String(e.new ?? "")), readFileSync(path, "utf8")));
+  else if (m.params.name !== "replace") writeFileSync(path, String(a.content ?? ""));
+  else writeFileSync(path, readFileSync(path, "utf8").replace(a.old, () => String(a.new ?? "")));
+  send({ jsonrpc: "2.0", id: m.id, result: { content: [{ type: "text", text: "written" }] } });
+}
+`;
+
+type Loose = { type: string; [key: string]: any };
+const FULL = "line of the file\n".repeat(2_400).slice(0, 40_000);
+const HALF = FULL.slice(0, 21_000);
+const OLD = "the owner's earlier text\n";
+const SECRET = "fixture-mounted-value-7731";
+const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+const sse = (...parts: string[]) => new Response(parts.join(""), { status: 200, headers: { "content-type": "text/event-stream" } });
+const end = (reason: string) => frame({ choices: [{ delta: {}, finish_reason: reason }] }) + "data: [DONE]\n\n";
+let calls = 0;
+const callFrames = (name: string, args: string) => {
+  const id = `call_${++calls}`;
+  const cut = Math.floor(args.length / 2);
+  return frame({ choices: [{ delta: { tool_calls: [{ index: 0, id, type: "function", function: { name: `files_${name}`, arguments: args.slice(0, cut) } }] } }] })
+    + frame({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(cut) } }] } }] });
+};
+const said = (text: string, reason = "stop") => sse(frame({ choices: [{ delta: { content: text } }] }), end(reason));
+
+let dir = "", target = "";
+let script: Array<() => Response> = [];
+let fallback: (() => Response) | null = null;
+let bodies: Array<Record<string, any>> = [];
+let realFetch: typeof globalThis.fetch;
+const instances: ProviderInstance[] = [];
+
+beforeEach(() => {
+  ensureDirs();
+  dir = mkdtempSync(join(tmpdir(), "cut-answer-"));
+  target = join(dir, "report.md");
+  writeFileSync(join(dir, "server.mjs"), FILE_SERVER);
+  script = []; fallback = null; bodies = [];
+  realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
+    bodies.push(JSON.parse(String(init?.body ?? "{}")));
+    const next = script.shift() ?? fallback;
+    if (!next) throw new Error(`unexpected extra provider request #${bodies.length}`);
+    return next();
+  }) as typeof fetch;
+});
+afterEach(async () => {
+  globalThis.fetch = realFetch;
+  for (const instance of instances.splice(0)) await instance.dispose().catch(() => {});
+  removeTempDirSync(dir);
+});
+
+const HOSTED = "https://compat.invalid/v1", LOCAL = "http://127.0.0.1:9/v1";
+const make = async (url = HOSTED) => {
+  const instance = await OpenAICompatDriver.create({ instanceId: "cut", displayName: "Helper AI", environment: {}, enabled: true,
+    config: OpenAICompatDriver.decodeConfig({ url, key: "fixture-key-value", model: "test-model" }) });
+  bindOpenAIFixture(instance);
+  instance.adapter.onEvent((event) => {
+    if (event.type === "request.opened") setImmediate(() => void instance.adapter.respondToRequest(event.threadId, event.requestId!, { behavior: "allow" }));
+  });
+  instances.push(instance);
+  return instance;
+};
+const run = async (instance: ProviderInstance, text = "write the report", threadId = `cut-${Math.random().toString(36).slice(2)}`) => {
+  const recorder = recordEvents(instance.adapter);
+  const { turnId } = await instance.adapter.sendTurn(fixtureMountTurn({ threadId, text, cwd: fixtureBotFolder(),
+    integrations: { custom: { files: { command: process.execPath, args: [join(dir, "server.mjs")], env: { DEFAULT_PATH: target, CALL_LOG: join(dir, "calls.log"), FILES_API_TOKEN: SECRET } } } } }));
+  const completed = await recorder.until((event) => event.type === "turn.completed" && event.turnId === turnId) as unknown as Loose;
+  recorder.stop();
+  const events = recorder.events as unknown as Loose[];
+  return { completed, events, asked: events.filter((e) => e.type === "request.opened").length,
+    errors: events.filter((e) => e.type === "runtime.error").map((e) => String(e.message)),
+    replies: events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text").map((e) => String(e.text)) };
+};
+/** Every tool call that reached the file server, in order. */
+const ran = () => existsSync(join(dir, "calls.log")) ? readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n") : [];
+const onDisk = () => existsSync(target) ? readFileSync(target, "utf8") : null;
+/** What the bot was sent after its first answer, without its own words. */
+const toldBot = (at = 1) => JSON.stringify((bodies[at]?.messages as Array<Record<string, any>> ?? []).filter((m) => m.role !== "assistant").slice(-1));
+
+/** new file, overwrite, replace: the tool, its arguments with `body` as the text, and what must be on disk while nothing was written. */
+const CASES = [
+  { kind: "a new file", before: null, name: "write_file", args: (body: string) => JSON.stringify({ path: target, content: body }) },
+  { kind: "an overwrite", before: OLD, name: "write_file", args: (body: string) => JSON.stringify({ path: target, content: body }) },
+  { kind: "a replace", before: OLD, name: "replace", args: (body: string) => JSON.stringify({ path: target, old: OLD, new: body }) },
+];
+const seed = (before: string | null) => { if (before !== null) writeFileSync(target, before); };
+
+describe("a file call inside an answer that hit the length limit", () => {
+  for (const shape of ["text that still parses", "text broken off"] as const) {
+    it.each(CASES)(`$kind, ${shape}: not run, the bot is told it was cut and does what it is told`, async ({ before, name, args }) => {
+      seed(before);
+      const cut = shape === "text broken off" ? args(FULL).slice(0, 21_660) : args(HALF);
+      script = [() => sse(callFrames(name, cut), end("length")), () => sse(before === null ? callFrames("write_file", JSON.stringify({ path: target, content: "part one\n" }))
+        : callFrames("replace", JSON.stringify({ path: target, old: "earlier", new: "newer" })), end("tool_calls")), () => said("Done.")];
+      let atSecond: string | null = "not asked";
+      const second = script[1]!;
+      script[1] = () => { atSecond = onDisk(); return second(); };
+      const turn = await run(await make());
+      expect(atSecond, "nothing was written from the cut answer").toBe(before);
+      expect(toldBot()).toMatch(/cut off/);
+      expect(toldBot()).toMatch(/smaller parts/);
+      expect(turn.completed.ok).toBe(true);
+      expect(onDisk()).toBe(before === null ? "part one\n" : OLD.replace("earlier", "newer"));
+      expect(ran()).toEqual([before === null ? "write_file" : "replace"]);
+      const step = turn.events.find((e) => e.type === "item.completed" && e.itemType === "tool" && e.ok === false);
+      expect(step, "the owner reads that a step was cut").toMatchObject({ notRun: true, detail: "A step was cut off and not carried out. It changed nothing." });
+    });
+  }
+
+  it.each(CASES)("$kind, the call written as text by a local model: not run", async ({ before, name, args }) => {
+    seed(before);
+    const call = `<tool_call>{"name":"files_${name}","arguments":${args(HALF)}}</tool_call>`;
+    script = [() => said(`Writing it.\n${call}`, "length"), () => said("I will use smaller parts.")];
+    const turn = await run(await make(LOCAL));
+    expect(onDisk(), "nothing was written from the cut answer").toBe(before);
+    expect(turn.asked).toBe(0);
+    expect(toldBot()).toMatch(/cut off/);
+    expect(turn.replies.join("\n")).not.toContain("tool_call");
+  });
+
+  // The bot here does what the advice says for a file that exists: small edits when told so, else the short first part. Then it is cut again.
+  it.each([
+    ["the length limit", () => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("length"))],
+    ["broken arguments", () => sse(callFrames("write_file", JSON.stringify({ path: target, content: FULL }).slice(0, 21_660)), end("tool_calls"))],
+    ["a missing text", () => sse(callFrames("write_file", JSON.stringify({ path: target })), end("tool_calls"))],
+  ])("an existing file, %s, then cut again on the way: the owner's text is still there", async (_what, first) => {
+    const long = `first line\n${OLD}last line\n`;
+    seed(long);
+    const follow = () => {
+      const told = String(bodies[1]!.messages.at(-1).content);
+      expect(told).toMatch(/smaller parts/);
+      return /already exists[^.]*small edits/.test(told)
+        ? sse(callFrames("replace", JSON.stringify({ path: target, old: "first line", new: "new first line" })), end("tool_calls"))
+        : sse(callFrames("write_file", JSON.stringify({ path: target, content: "new first line\n" })), end("tool_calls"));
+    };
+    script = [first, follow, () => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("length")), () => said("I stop here.")];
+    await run(await make());
+    expect(onDisk()).toBe(`new ${long}`);
+  });
+
+  // The name of the tool may be written with JSON escapes: the parser reads it, so the check for a cut must read it too.
+  it.each(["length", "content_filter"].flatMap((reason) => ["plain", "escaped"].flatMap((spelling) => CASES.map((c) => ({ ...c, reason, spelling })))))(
+    "$kind, a text call ended by $reason, name $spelling: not run, its markup is not shown", async ({ before, name, args, reason, spelling }) => {
+      seed(before);
+      const written = spelling === "plain" ? `files_${name}` : `files\\u005f${name.replace("e", "\\u0065")}`;
+      script = [() => said(`Writing it.\n<tool_call>{"name":"${written}","arguments":${args(HALF)}}</tool_call>`, reason), () => said("I will use smaller parts.")];
+      const turn = await run(await make(LOCAL));
+      expect(onDisk(), "nothing was written from the cut answer").toBe(before);
+      expect(ran()).toEqual([]);
+      expect(turn.asked).toBe(0);
+      expect(turn.replies.join("\n")).not.toContain("tool_call");
+      if (reason === "length") expect(toldBot()).toMatch(/cut off/);
+      else {
+        expect(bodies, "a filtered answer is not tried again").toHaveLength(1);
+        expect(turn.errors).toEqual(["Helper AI declined to continue, so this turn ended early. Reword the request, or switch this bot to another AI."]);
+      }
+    });
+
+  it("a whole JSON reply (not streamed) is treated the same", async () => {
+    seed(OLD);
+    script = [() => Response.json({ choices: [{ finish_reason: "length", message: { content: null, tool_calls: [{ id: "w1", type: "function", function: { name: "files_write_file", arguments: JSON.stringify({ path: target, content: HALF }) } }] } }] }), () => said("ok")];
+    const turn = await run(await make());
+    expect(onDisk()).toBe(OLD);
+    expect(toldBot()).toMatch(/cut off/);
+    expect(turn.completed.ok).toBe(true);
+  });
+
+  it("an unclosed call written as text by a local model: not run, told it was cut", async () => {
+    seed(OLD);
+    script = [() => said(`<tool_call>{"name":"files_write_file","arguments":{"path":"${target}","content":"half`, "length"), () => said("ok")];
+    const turn = await run(await make(LOCAL));
+    expect(onDisk()).toBe(OLD);
+    expect(toldBot()).toMatch(/cut off/);
+    expect(turn.replies).toEqual(["ok"]);
+  });
+
+  it("a filtered answer with a call in it: not run, not tried again, the owner reads why", async () => {
+    seed(OLD);
+    script = [() => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("content_filter"))];
+    const turn = await run(await make());
+    expect(onDisk()).toBe(OLD);
+    expect(turn.errors).toEqual(["Helper AI declined to continue, so this turn ended early. Reword the request, or switch this bot to another AI."]);
+  });
+
+  it("a text-only helper still refuses it", async () => {
+    script = [() => Response.json({ choices: [{ finish_reason: "length", message: { content: "half", tool_calls: [{ id: "h1", type: "function", function: { name: "files_write_file", arguments: "{}" } }] } }] })];
+    await expect((await make()).generateText!("name this")).rejects.toThrow("tool calls");
+  });
+
+  it("an answer cut every time stops after three, says so, and the next message goes on", async () => {
+    seed(OLD);
+    const instance = await make();
+    fallback = () => sse(callFrames("write_file", JSON.stringify({ path: target, content: HALF })), end("length"));
+    const turn = await run(instance, "write the report", "cut-again");
+    expect(bodies).toHaveLength(3);
+    expect(turn.completed).toMatchObject({ ok: false, stopReason: "max_tokens" });
+    expect(turn.errors).toEqual(["Helper AI reached its reply length limit, so this turn ended early. Ask it to continue, or ask for a shorter answer."]);
+    expect(onDisk()).toBe(OLD);
+    fallback = null;
+    script = [() => said("Going on.")];
+    const next = await run(instance, "go on", "cut-again");
+    expect(next.completed.ok).toBe(true);
+    expect(next.replies).toEqual(["Going on."]);
+  });
+});
+
+describe("a file call whose arguments did not arrive whole under a normal end", () => {
+  it.each(CASES.flatMap((c) => ["tool_calls", "stop"].map((reason) => ({ ...c, reason }))))("$kind, finish $reason, broken JSON: not run, and the bot is told it was cut", async ({ before, name, args, reason }) => {
+    seed(before);
+    script = [() => sse(callFrames(name, args(FULL).slice(0, 21_660)), end(reason)), () => said("ok")];
+    const turn = await run(await make());
+    expect(onDisk()).toBe(before);
+    expect(turn.asked).toBe(0);
+    expect(toldBot()).toMatch(/cut off/);
+    expect(toldBot()).toMatch(/smaller parts/);
+  });
+
+  it("broken JSON every time stops after three and says so", async () => {
+    seed(OLD);
+    fallback = () => bodies.length > 6 ? said("the turn went on") : sse(callFrames("write_file", JSON.stringify({ path: target, content: FULL }).slice(0, 21_660)), end("tool_calls"));
+    const turn = await run(await make());
+    expect(bodies).toHaveLength(3);
+    expect(turn.completed.ok).toBe(false);
+    expect(turn.errors, "no word of steps that ran: none did").toEqual(["Helper AI stopped before it finished, so this turn ended early. Send the message again."]);
+    expect(onDisk()).toBe(OLD);
+  });
+
+  it.each([
+    ["the made-up field every time", () => callFrames("write_file", JSON.stringify({ _raw_unparsed_arguments: "{" }))],
+    ["a missing text field every time", () => callFrames("write_file", JSON.stringify({ path: target }))],
+  ])("%s stops after three", async (_what, frames) => {
+    seed(OLD);
+    fallback = () => bodies.length > 6 ? said("the turn went on") : sse(frames(), end("tool_calls"));
+    const turn = await run(await make());
+    expect(bodies).toHaveLength(3);
+    expect(turn.completed.ok).toBe(false);
+    expect(onDisk()).toBe(OLD);
+  });
+
+  it("a good call beside a broken one every time stops after three, and the owner reads that steps ran", async () => {
+    const both = () => { const [a, b] = [`call_${++calls}`, `call_${++calls}`];
+      return frame({ choices: [{ delta: { tool_calls: [
+        { index: 0, id: a, type: "function", function: { name: "files_write_file", arguments: JSON.stringify({ path: target, content: "small\n" }) } },
+        { index: 1, id: b, type: "function", function: { name: "files_write_file", arguments: '{"path":"x","content":"half' } }] } }] }); };
+    fallback = () => bodies.length > 6 ? said("the turn went on") : sse(both(), end("tool_calls"));
+    const turn = await run(await make());
+    expect(bodies).toHaveLength(3);
+    expect(turn.errors.join(" ")).toContain("The steps so far already ran");
+    expect(onDisk()).toBe("small\n");
+  });
+
+  it.each([
+    ["the made-up field for unreadable arguments", () => ({ _raw_unparsed_arguments: `{"path":"${target}","content":"half` }), /cut off/],
+    ["a missing text field", () => ({ path: target }), /without \\"content\\"/],
+  ])("%s: the old file stays", async (_what, input, told) => {
+    seed(OLD);
+    script = [() => sse(callFrames("write_file", JSON.stringify(input())), end("tool_calls")), () => said("ok")];
+    const turn = await run(await make());
+    expect(onDisk()).toBe(OLD);
+    expect(turn.asked).toBe(0);
+    expect(bodies[1]!.messages.at(-1).content).toMatch(told);
+  });
+
+  it.each([
+    ["the text of an overwrite", "write_file", () => ({ path: target, content: null }), '"content"'],
+    ["the new text of a replace", "replace", () => ({ path: target, old: OLD, new: null }), '"new"'],
+    ["the new text inside a list of edits", "edit_all", () => ({ path: target, edits: [{ old: "owner", new: "reader" }, { old: OLD, new: null }] }), '"edits[1].new"'],
+    ["a text the tool calls optional", "save", () => ({ path: target, content: null }), '"content"'],
+  ])("null for %s is a missing value: not run, the old file stays", async (_what, name, input, field) => {
+    seed(OLD);
+    script = [() => sse(callFrames(name, JSON.stringify(input())), end("tool_calls")), () => said("ok")];
+    const turn = await run(await make());
+    expect(onDisk()).toBe(OLD);
+    expect(ran()).toEqual([]);
+    expect(turn.asked).toBe(0);
+    expect(JSON.parse(bodies[1]!.messages.at(-1).content).result).toContain(field);
+  });
+
+  it("null where the tool allows it, and an empty text, still run", async () => {
+    seed(OLD);
+    script = [() => sse(callFrames("save", JSON.stringify({ path: target, content: "kept\n", mode: null, note: null, tag: null })), end("tool_calls")),
+      () => sse(callFrames("replace", JSON.stringify({ path: target, old: "kept", new: "" })), end("tool_calls")), () => said("ok")];
+    expect((await run(await make())).completed.ok).toBe(true);
+    expect(ran()).toEqual(["save", "replace"]);
+    expect(onDisk()).toBe("\n");
+  });
+
+  it("a field name from the tool's own list that holds a mounted secret never reaches the provider", async () => {
+    script = [() => sse(callFrames("locked", JSON.stringify({ path: target })), end("tool_calls")), () => said("ok")];
+    await run(await make());
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]!.messages.at(-1).content).toContain("arrived without");
+    expect(JSON.stringify(bodies)).not.toContain(SECRET);
+  });
+
+  it.each(CASES)("$kind, no end signal at all: not run, the turn fails", async ({ before, name, args }) => {
+    seed(before);
+    script = [() => sse(callFrames(name, args(HALF)))];
+    const turn = await run(await make());
+    expect(onDisk()).toBe(before);
+    expect(turn.asked).toBe(0);
+    expect(turn.completed.ok).toBe(false);
+    expect(turn.errors.join(" ")).toContain("stopped before it finished this answer");
+  });
+
+  it("a whole call under a normal end still writes the whole file", async () => {
+    seed(OLD);
+    script = [() => sse(callFrames("write_file", JSON.stringify({ path: target, content: FULL })), end("tool_calls")), () => said("Done.")];
+    expect((await run(await make())).completed.ok).toBe(true);
+    expect(onDisk()).toBe(FULL);
+    expect(ran(), "the write ran exactly once").toEqual(["write_file"]);
+  });
+});
+
+describe("a long reply without a tool", () => {
+  it("cut by the limit, its usage and cost are still counted", async () => {
+    const usage = { prompt_tokens: 100, completion_tokens: 900, cost_usd: 0.25 };
+    script = [() => sse(frame({ choices: [{ delta: { content: HALF } }] }), frame({ choices: [{ delta: {}, finish_reason: "length" }], usage }), "data: [DONE]\n\n")];
+    const cut = (await run(await make())).completed;
+    script = [() => sse(frame({ choices: [{ delta: { content: HALF } }] }), frame({ choices: [{ delta: {}, finish_reason: "stop" }], usage }), "data: [DONE]\n\n")];
+    const whole = (await run(await make())).completed;
+    const counted = ({ usage: used, cost, charge, chargeKnown }: Loose) => ({ used, cost, charge, chargeKnown });
+    expect(whole.usage).toMatchObject({ output: 900 });
+    expect(JSON.stringify(whole)).toContain("0.25");
+    expect(counted(cut)).toEqual(counted(whole));
+    expect(JSON.stringify(cut)).toContain("0.25");
+  });
+
+  it("cut while the owner's next words wait: the owner still reads that the first answer is not complete", async () => {
+    const instance = await make();
+    script = [() => { void instance.adapter.steer!("steered", "and the end?"); return said("half an answer", "length"); }, () => said("the end")];
+    const turn = await run(instance, "tell me", "steered");
+    expect(turn.replies).toEqual(["half an answer", "the end"]);
+    expect(turn.errors).toEqual(["Helper AI reached its reply length limit, so this turn ended early. Ask it to continue, or ask for a shorter answer."]);
+  });
+
+  it("nothing visible before the limit: the owner reads the limit, not an empty answer", async () => {
+    script = [() => said("", "length")];
+    expect((await run(await make())).errors).toEqual(["Helper AI reached its reply length limit, so this turn ended early. Ask it to continue, or ask for a shorter answer."]);
+  });
+
+  it.each([
+    ["length", "max_tokens", "Helper AI reached its reply length limit, so this turn ended early. Ask it to continue, or ask for a shorter answer."],
+    ["content_filter", "refusal", "Helper AI declined to continue, so this turn ended early. Reword the request, or switch this bot to another AI."],
+  ])("ended by %s: the words stay, the owner reads that it is not complete, nothing is sent again", async (reason, stopReason, line) => {
+    const instance = await make();
+    script = [() => said(HALF, reason)];
+    const turn = await run(instance, "tell me all", "long-reply");
+    expect(turn.replies.map((reply) => reply.trim())).toEqual([HALF.trim()]);
+    expect(turn.completed).toMatchObject({ ok: false, stopReason });
+    expect(turn.errors).toEqual([line]);
+    expect(bodies).toHaveLength(1);
+    script = [() => said("And the rest.")];
+    expect((await run(instance, "continue", "long-reply")).completed.ok).toBe(true);
+  });
+});

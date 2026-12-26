@@ -96,7 +96,7 @@ describe("Needs you on a phone", () => {
   it("the open sheet has Next under the thumb, and none on the last request", () => {
     setPhone(true);
     const html = row({ open: true, onNext: vi.fn() });
-    expect(html).toMatch(/data-phone-sheet-footer[^>]*><button type="button" data-needs-next="r1"[^>]*>Next<\/button>/);
+    expect(html).toMatch(/data-phone-sheet-footer[^>]*><button type="button"[^>]* data-needs-next="r1"[^>]*>(<span[^>]*>)+Next(<\/span>)+<\/button>/); // ONE LOOK (1.0.27): the shared button wraps its word
     expect(row({ open: true })).not.toContain("data-phone-sheet-footer");
   });
 

@@ -37,4 +37,6 @@ const WORK_PENDING_LINES = {
   "bot-create-open": "Murage has not finished adding a bot. Reopen this version of Murage, let it finish starting, then quit and try again. Nothing was changed.",
   "limit-failover": "A chat here once moved to its bot's backup when it hit a limit, and 1.0.18 and earlier can't read this version's record of that move, so Murage can't go back that far. To go back, choose Help > Prepare to reinstall Murage 1.0.24.",
 };
+/** The reason a stopped step back may name, by its code; anything else is left out. */
+export function stepBackReason(code, value) { return code === "DOWNGRADE_WORK_PENDING" ? workPendingReason(value) : code === "MEMORY_FORGET_UNFINISHED" && value === "notebook-unreachable" ? value : undefined; }
 export function workPendingReason(value) { return typeof value === "string" && Object.hasOwn(WORK_PENDING_LINES, value) ? value : undefined; }

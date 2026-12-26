@@ -246,6 +246,29 @@ describe("Windows: a real encrypted backup restores, byte for byte where it must
     } finally { restored.close(); }
   });
 
+  // GitHub #50: messages.db also holds tables Murage did not make (a SQLite recovery's and another tool's). Every other Windows test of
+  // this uses a stand-in for age.exe or no encryption. Before 1.0.27 the backup was refused DATABASE_SCHEMA_UNSUPPORTED (fixture_notes).
+  it.skipIf(!enabled)("a database with foreign tables backs up through the helper without them, says so, and every row of Murage's own comes back", { timeout: 300_000 }, async () => {
+    const foreign = ["fixture_notes", "lost_and_found"], words = "Foreign words canary 5W2D";
+    const { fixture, options, written } = await backUp(db => { db.exec(`CREATE TABLE fixture_notes(id INTEGER PRIMARY KEY, t TEXT); INSERT INTO fixture_notes(t) VALUES('${words}'),('second note');
+      CREATE TABLE lost_and_found(rootpgno INTEGER, pgno INTEGER, nfield INTEGER, id INTEGER, c0, c1, c2); INSERT INTO lost_and_found VALUES(0, 7, 3, 1, '${words}', x'0001ff', NULL);`); });
+    expect(readFileSync(written.path).subarray(0, 21).toString("latin1"), "age.exe wrote an age archive").toBe("age-encryption.org/v1");
+    expect(JSON.stringify(written.skipped), "the backup names what it left out").toContain("messages.db/table fixture_notes");
+    const meaning = meaningOf(fixture.data);
+    expect(foreign.map(name => meaning.tables[name]?.length), "the live database keeps the foreign tables and their rows").toEqual([2, 1]);
+    // What must come back: everything of the live folder except those two tables. Compared in full, every table and every row.
+    for (const name of foreign) delete meaning.tables[name];
+    meaning.schema.objects = meaning.schema.objects.filter(object => !foreign.includes(object.name));
+    const target = join(fixture.parent, "restored-installation");
+    const result = await restoreEncryptedInstallationNew(target, written.path, written.sha256, options);
+    expect(result.status, "the restore reports success").toBe("restored-review-required");
+    expectRestoredByMeaning(meaning, fixture.data, target, result, file => {
+      expect(fileHash(join(target, file)), `${file} did not come back byte for byte`).toBe(fileHash(join(fixture.data, file)));
+    });
+    expect(readFileSync(join(target, "messages.db")).includes(words), "no foreign words in the restored file").toBe(false);
+    console.info(`WINRT_FOREIGN tables=${Object.keys(meaning.tables).length} rows=${Object.values(meaning.tables).reduce((n, rows) => n + rows.length, 0)} skipped=${JSON.stringify(written.skipped)}`);
+  });
+
   // SH08 (MAIN-RULING :22500): a data folder whose parent path is 112 characters. The backup's private stage sits 165 characters below that parent
   // (.murage-backup-work\<32 hex>\run-<pid>-XXXXXX\.murage-state-snapshot-XXXXXX\state\.murage-database-snapshot-XXXXXX\
   // messages.db-settle-journal), so its SQLite files pass Windows MAX_PATH (259) once the parent is over 94. Before the fix SQLite could not

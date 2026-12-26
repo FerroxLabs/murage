@@ -54,6 +54,13 @@ describe("q1024-s-display (1) the owner's read of a stored row masks per field",
     // OV-SHARED below keeps the shared reader's whole-row mask
     expect(shown.attachments?.map((a: any) => a.name)).toEqual([`${SHAPED}.txt`, "second.txt"]);
   });
+  it("the level a card's turn asked at stays in the store: no reader gets it", () => {
+    const store = new Store(selection), bot = store.createBot();
+    store.setCardLevel(() => ({ permissionMode: "ask", triggerSource: "manual" }));
+    const saved = store.appendMessage(bot.threadId, { role: "bot", kind: "secret", text: "A key is needed" } as never) as any;
+    expect(saved.continueAt).toEqual({ permissionMode: "ask", triggerSource: "manual" });
+    for (const slim of [true, false]) expect(wireThread(store, bot.threadId, { message: saved }, { slim, ownerOnly: true }).message).not.toHaveProperty("continueAt");
+  });
   it("OV-SHARED a shared reader of the same row keeps the whole-row mask and loses the attachments", () => {
     const shown = readRow(false);
     expect(JSON.stringify(shown)).not.toContain(SHAPED);

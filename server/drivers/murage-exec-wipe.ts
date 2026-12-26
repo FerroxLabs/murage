@@ -16,6 +16,7 @@ import { degradedWipeContext, wipeContextFor } from '../wipe/context.ts';
 import type { WipeContext } from '../wipe/types.ts';
 import { envGeneration, wipeGuardEnvironment, wipeGuardRuntimeDirectory, wipeGuardShimDirectory } from '../env-path.ts';
 import { installWipeGuardShim, wipeGuardPrivateDirectory } from './murage-exec.ts';
+import type { KeptGuard, WrittenGuard } from '../wipe-guard/guard-file.ts';
 import { gitBashPath } from '../tool-discovery.ts';
 import { murageStartFailureLine } from '../../shared/murage-start-failure.ts';
 
@@ -23,7 +24,7 @@ import { murageStartFailureLine } from '../../shared/murage-start-failure.ts';
 // is a standalone bundle; no missing-module import is hidden from the packager.
 export interface ExecGuardCard { command: string; cardCommand: string; cwd: string; targets: readonly string[] }
 export interface ExecGuardOperation { tool: string; argv: readonly string[]; cwd: string; targets: readonly string[] }
-interface Guard { file: string; end(): Promise<void>; approveOnce?(operation: ExecGuardOperation): boolean }
+interface Guard { file: string; written?: WrittenGuard; end(): Promise<void>; keep?(): KeptGuard; approveOnce?(operation: ExecGuardOperation): boolean }
 export interface GuardStartOptions {
   directory: string; threadId: string; roots: readonly string[];
   client: readonly [string, string]; realTools: Readonly<Record<string, string>>;
@@ -152,7 +153,7 @@ export interface TurnGuardEnvOptions {
   roots?: readonly string[];
   installShim?: (tools: Readonly<Record<string, string>>) => string;
 }
-const liveGuards = new Map<string, { end(): Promise<void>; approveOnce(operation: ExecGuardOperation): boolean; execCards: number }>();
+const liveGuards = new Map<string, { written: WrittenGuard | undefined; end(): Promise<void>; keep(): KeptGuard | undefined; approveOnce(operation: ExecGuardOperation): boolean; execCards: number }>();
 const guardKey = (threadId: string, turnId: string) => JSON.stringify([threadId, turnId]);
 const reportCleanupFailure = () => { console.error('[wipe-guard] turn cleanup failed'); };
 
@@ -160,6 +161,18 @@ const reportCleanupFailure = () => { console.error('[wipe-guard] turn cleanup fa
  * The S1 producer must call before releasing the exact concrete operation. */
 export function approveExecWipeOnce(threadId: string, turnId: string, operation: ExecGuardOperation): boolean {
   return liveGuards.get(guardKey(threadId, turnId))?.approveOnce(operation) === true;
+}
+
+/** The process this turn started may serve later turns. Its environment names this turn's guard file for as long as it
+ * lives, so the folder stays until that process has ended and the caller drops it. */
+export function keepWipeGuard(threadId: string, turnId: string): KeptGuard | undefined { return liveGuards.get(guardKey(threadId, turnId))?.keep(); }
+
+/** Before a kept process gets its next prompt: the file its environment names becomes this turn's guard, or goes when this
+ * turn has none. Throws when that cannot be done; the turn then starts a process of its own. */
+export function armKeptWipeGuard(kept: KeptGuard | null, threadId: string, turnId: string, file: string | undefined): void {
+  const current = file === undefined ? undefined : liveGuards.get(guardKey(threadId, turnId))?.written;
+  if (!kept || current?.file !== file) throw Error('wipe-guard-ended');
+  kept.arm(current);
 }
 
 /** Retire synchronously, then await cleanup before publishing the terminal.
@@ -198,7 +211,7 @@ export async function wipeGuardTurnEnvironment(o: TurnGuardEnvOptions): Promise<
     retired = true; controller.abort(); off(); o.signal.removeEventListener('abort', abort);
     return ending ??= guard?.end() ?? Promise.resolve();
   };
-  const active = { end, execCards: 0, approveOnce: (operation: ExecGuardOperation) => live() && enabled() && guard?.approveOnce?.(operation) === true };
+  const active = { get written() { return guard?.written; }, end, keep: () => guard?.keep?.(), execCards: 0, approveOnce: (operation: ExecGuardOperation) => live() && enabled() && guard?.approveOnce?.(operation) === true };
   const abort = () => { void end().catch(reportCleanupFailure); };
   o.signal.addEventListener('abort', abort, { once: true });
   off = o.subscribe(event => {

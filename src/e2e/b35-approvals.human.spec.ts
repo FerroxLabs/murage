@@ -87,7 +87,9 @@ test("B35 canonical offscreen approval survives reload and outage, opens exact t
     // UX L7: on a phone the card rises as a sheet named by that same heading, drawn once.
     if (width === 390) await expect(page.getByRole("dialog", { name: "Which format should the report use?" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).toHaveClass(/bg-accent /);
+    // ONE LOOK (1.0.27): the chosen list is the raised chip; orange is kept for the one primary button.
+    await expect(page.getByRole("button", { name: "Needs you (1)", exact: true })).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(page.getByRole("button", { name: "Decisions (1)", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
     // The breakdown tabs sit beside the umbrella (8e8a3afa, bad39136); the
     // question is counted under "Decisions", and the Inbox opens on "Needs you".
     await expect(page.getByRole("button", { name: /^Approvals( \(\d+\))?$/ })).toHaveAttribute("aria-pressed", "false");

@@ -21,6 +21,8 @@ async function api(method: string, path: string, body?: unknown) {
 
 beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+    // Reflection waits while the whole computer is overloaded, as it should; this row is about what it says once it runs.
+    await import(${JSON.stringify(new URL("./testing/idle-load-preload.mjs", import.meta.url).href)});
     const fs = await import("node:fs");
     const path = await import("node:path");
     const home = path.join(process.env.MURAGE_DATA_DIR, "fixture-grok");

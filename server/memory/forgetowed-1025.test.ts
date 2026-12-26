@@ -10,7 +10,8 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { crashSignal } from "../testing/forget-crash.ts";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
@@ -57,11 +58,11 @@ it("an owner record Forget killed right after its own commit leaves every versio
   rest("fixture-owed-sibling", 1, "fact", fern, LINE.length); // other bytes: keeps the message (KEEPS_SIBLING)
   closeDatabase(); await stopWalMaintenance();
 
-  const run = spawnSync(process.execPath, ["--import", PRELOAD, CHILD, "record", "fixture-owed-target"], {
+  const run = spawnSync(process.execPath, ["--import", pathToFileURL(PRELOAD).href, CHILD, "record", "fixture-owed-target"], {
     env: { ...process.env, MURAGE_DATA_DIR: DATA_DIR, FORGETKILL_1025_CHILD: "1", FORGETKILL_BOT: BOT, FORGETKILL_THREAD: THREAD, FORGETKILL_AT: "after:0" }, encoding: "utf8", timeout: 120_000 });
   const out = `${run.stdout}${run.stderr}`;
   // preconditions, not the witness: the Forget's own commit (0) is durable and the process died before any later statement
-  expect(run.signal, out).toBe("SIGKILL");
+  expect(crashSignal(run.signal, run.status, out), out).toBe("SIGKILL");
   expect(out).toContain("FORGETKILL-POINT after:0");
 
   const look = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });

@@ -128,7 +128,7 @@ it("copies v2 memory classification and learning controls into a separate paused
 
 it.each([
   ["missing required column", "ALTER TABLE messages DROP COLUMN text", "DATABASE_SCHEMA_UNSUPPORTED"],
-  ["unknown trigger", "CREATE TRIGGER hostile AFTER UPDATE ON messages BEGIN DELETE FROM thread_state; END", "DATABASE_SCHEMA_UNSUPPORTED"],
+  ["a known table with another definition", "ALTER TABLE thread_state ADD COLUMN extra TEXT", "DATABASE_SCHEMA_UNSUPPORTED"],
 ])("refuses %s while preserving the source", async (_name, sql, code) => {
   const f = fixture(); f.db.exec(sql);
   await expect(snapshotInstallationDatabase(f.data, f.target)).rejects.toMatchObject({ code });
@@ -188,11 +188,12 @@ it("does not hold the Inbox projection to its byte-exact text: it is derived dat
     DROP INDEX inbox_raw_rank_5; CREATE INDEX inbox_raw_rank_5 ON inbox_raw(source_key,at DESC);
     DROP INDEX setup_marks_tail_5; CREATE INDEX setup_marks_tail_5 ON setup_marks(thread_id,at);`);
   expect(await snapshotInstallationDatabase(f.data, f.target)).toMatchObject({ status: "copied", messages: 1 });
-  // a trigger that is not the projection's is still refused
+  // a trigger that is not the projection's never reaches the copy (GitHub #50), and a restore still refuses it
   const hostile = fixture();
   initializeInbox(hostile.db);
   hostile.db.exec("CREATE TRIGGER hostile AFTER INSERT ON messages BEGIN DELETE FROM thread_state; END");
-  await expect(snapshotInstallationDatabase(hostile.data, hostile.target)).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
+  expect(() => inspectInstallationDatabase(hostile.db)).toThrow(expect.objectContaining({ code: "DATABASE_SCHEMA_UNSUPPORTED" }));
+  expect(await snapshotInstallationDatabase(hostile.data, hostile.target)).toMatchObject({ status: "copied", messages: 1, threads: 1, foreign: ["trigger hostile"] });
 });
 
 it("accepts conversation snoozes with and without the until-new-activity column", async () => {
@@ -329,24 +330,39 @@ it("accepts the saved prompt block, reference pack, render prompt and model chec
   expect(await snapshotInstallationDatabase(f.data, f.target)).toMatchObject({ status: "copied", messages: 1 });
 });
 
+// GitHub #50: an object Murage did not make leaves the private copy, named; a restore of the same shape still refuses it.
 it.each([
-  ["an unknown table", "CREATE TABLE plugins(id TEXT PRIMARY KEY)"],
-  ["an image operation trigger", "CREATE TRIGGER hostile_image AFTER UPDATE ON image_operations BEGIN DELETE FROM thread_state; END"],
+  ["an unknown table", "CREATE TABLE plugins(id TEXT PRIMARY KEY)", "table plugins"],
+  ["an image operation trigger", "CREATE TRIGGER hostile_image AFTER UPDATE ON image_operations BEGIN DELETE FROM thread_state; END", "trigger hostile_image"],
+  ["an image operation index", "CREATE INDEX hostile_image ON image_operations(state)", "index hostile_image"],
+  ["a reference pack trigger", "CREATE TRIGGER hostile_pack AFTER INSERT ON image_reference_packs BEGIN DELETE FROM thread_state; END", "trigger hostile_pack"],
+  ["an allowed index name moved to another known table", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON thread_state(thread_id)", "index messages_thread"],
+  ["an unknown index on a known table", "CREATE INDEX hostile ON artifacts(name)", "index hostile"],
+  // Names every plain object inherits must not pass as allowlisted tables.
+  ["a table named constructor", `CREATE TABLE "constructor"(payload TEXT)`, "table constructor"],
+  ["a table named __proto__", `CREATE TABLE "__proto__"(payload TEXT)`, "table __proto__"],
+  ["a table named toString", `CREATE TABLE "toString"(payload TEXT)`, "table toString"],
+  ["a table named hasOwnProperty", `CREATE TABLE "hasOwnProperty"(payload TEXT)`, "table hasOwnProperty"],
+  ["a table named valueOf", `CREATE TABLE "valueOf"(payload TEXT)`, "table valueOf"],
+  ["an autoindex on a table named constructor", `CREATE TABLE "constructor"(id TEXT PRIMARY KEY)`, "table constructor"],
+  ["a named index on a table named constructor", `CREATE TABLE "constructor"(payload TEXT); CREATE INDEX messages_thread_ctor ON "constructor"(payload)`, "table constructor"],
+])("leaves %s out of the own backup; a restore still refuses it", async (_name, sql, left) => {
+  const f = fixture();
+  initializeInbox(f.db); initializeArtifacts(f.db);
+  initializeImageOperations(f.db); initializeImageLibrary(f.db);
+  f.db.exec(sql);
+  expect(() => inspectInstallationDatabase(f.db)).toThrow(expect.objectContaining({ code: "DATABASE_SCHEMA_UNSUPPORTED" }));
+  expect(await snapshotInstallationDatabase(f.data, f.target)).toMatchObject({ status: "copied", messages: 1, threads: 1, foreign: [left] });
+  const copy = new DatabaseSync(f.target, { readOnly: true });
+  try { expect(() => inspectInstallationDatabase(copy)).not.toThrow(); } finally { copy.close(); }
+  expect(f.db.prepare("SELECT 1 FROM sqlite_schema WHERE type=? AND name=?").get(...left.split(" ") as [string, string]), "the live file keeps it").toBeDefined();
+});
+
+it.each([
   ["an image operation column", "ALTER TABLE image_operations ADD COLUMN extra TEXT"],
-  ["an image operation index", "CREATE INDEX hostile_image ON image_operations(state)"],
   ["a prompt block column", "ALTER TABLE image_prompt_blocks ADD COLUMN extra TEXT"],
-  ["a reference pack trigger", "CREATE TRIGGER hostile_pack AFTER INSERT ON image_reference_packs BEGIN DELETE FROM thread_state; END"],
-  ["an unknown index on a known table", "CREATE INDEX hostile ON artifacts(name)"],
   ["a known table with a foreign column", "ALTER TABLE inbox_item_state ADD COLUMN extra TEXT"],
   ["a migrated column out of order", "ALTER TABLE artifacts DROP COLUMN producer"],
-  // Names every plain object inherits must not pass as allowlisted tables.
-  ["a table named constructor", `CREATE TABLE "constructor"(payload TEXT)`],
-  ["a table named __proto__", `CREATE TABLE "__proto__"(payload TEXT)`],
-  ["a table named toString", `CREATE TABLE "toString"(payload TEXT)`],
-  ["a table named hasOwnProperty", `CREATE TABLE "hasOwnProperty"(payload TEXT)`],
-  ["a table named valueOf", `CREATE TABLE "valueOf"(payload TEXT)`],
-  ["an autoindex on a table named constructor", `CREATE TABLE "constructor"(id TEXT PRIMARY KEY)`],
-  ["a named index on a table named constructor", `CREATE TABLE "constructor"(payload TEXT); CREATE INDEX messages_thread_ctor ON "constructor"(payload)`],
 ])("still refuses %s", async (_name, sql) => {
   const f = fixture();
   initializeInbox(f.db); initializeArtifacts(f.db);
@@ -400,9 +416,8 @@ it.each([
   expect(indexSql(f.db)).toBe(older);
 });
 
-// A name moved to another table, a generated column, a CHECK and a conflict clause stay refusals of the own backup too (term 1).
+// A generated column, a CHECK and a conflict clause stay refusals of the own backup too (term 1).
 it.each([
-  ["an allowed index name moved to another known table", "DROP INDEX messages_thread; CREATE INDEX messages_thread ON thread_state(thread_id)"],
   ["a generated column PRAGMA table_info does not list", "ALTER TABLE inbox_item_state ADD COLUMN shadow TEXT GENERATED ALWAYS AS (source_key) VIRTUAL"],
   ["a CHECK constraint on a known table", "DROP TABLE thread_state; CREATE TABLE thread_state(thread_id TEXT PRIMARY KEY,active_leaf_id TEXT CHECK(length(active_leaf_id)<8)); INSERT INTO thread_state VALUES('t','m')"],
   ["a replacing conflict clause on a known table", "DROP TABLE thread_state; CREATE TABLE thread_state(thread_id TEXT PRIMARY KEY ON CONFLICT REPLACE,active_leaf_id TEXT); INSERT INTO thread_state VALUES('t','m')"],

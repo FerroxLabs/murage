@@ -440,11 +440,11 @@ describe("a backup of a database the app opens is never refused over one convers
     expect(ids(file)).toEqual(["hurt/h1", "hurt/h3", "kept/k1", "kept/k2"]);
   });
 
-  it("a refusal that is not about a row still refuses: an unreadable row beside a table Murage does not know", { timeout: 120_000 }, async () => {
+  it("a refusal that is not about a row still refuses: an unreadable row beside a known table with another definition", { timeout: 120_000 }, async () => {
     database(); await settle(); asInstallation();
     plant([...KEPT, { ...good("hurt", "bad", 5), json: "not json" }], { kept: "k2", hurt: "h3" });
     const db = new DatabaseSync(join(DATA_DIR, "messages.db"));
-    db.exec("CREATE TABLE stranger(id TEXT)"); db.close();
+    db.exec("ALTER TABLE thread_state ADD COLUMN stranger TEXT"); db.close();
     const parent = mkdtempSync(join(tmpdir(), "murage-row-backup-test-")); parents.push(parent);
     await expect(writeInstallationArchive(DATA_DIR, join(parent, "backup.murage-backup.zip"))).rejects.toMatchObject({ code: "DATABASE_SCHEMA_UNSUPPORTED" });
   });

@@ -8,6 +8,7 @@ import type { Duplex } from "node:stream";
 import { closeSocketQuietly } from "./browser-socket-teardown.ts";
 import { browserRefusal } from "./browser-lock.ts";
 import { protectedDocumentTargeted } from "./browser-floor-builtin.ts";
+import { documentsIn, uploadToPage, type AskedField, type SeenPage, type UploadReply, type UploadRequest } from "./browser-upload.ts";
 import { SECRET_CLASSIFIER_SOURCE } from "../shared/browser-secret-classifier.ts";
 const WORLD = "murage-protected-document-v1";
 // The closed-shadow check reads the whole pierced DOM tree in one CDP message (browser-floor-builtin.ts). An ordinary long article (en.wikipedia.org/wiki/Hobart,
@@ -132,7 +133,7 @@ export class BrowserDocumentGuard {
   private permitted() { if (this.permit && !this.permit()) throw browserRefusal("browser_not_authorized"); }
   private fail() {
     for(const p of this.pending.values()) {clearTimeout(p.timer);p.reject(new Error("Browser document guard disconnected"));}
-    this.pending.clear();this.sessions.clear();this.autoAttached.clear();this.frameOwner.clear();this.frameCount.clear();this.frameUnsure.clear();this.socket=undefined;this.opening=undefined;
+    this.pending.clear();this.sessions.clear();this.autoAttached.clear();this.frameOwner.clear();this.frameCount.clear();this.frameUnsure.clear();this.fileSessions.clear();this.asked=undefined;this.socket=undefined;this.opening=undefined;
   }
   private async open() {
     if(this.socket?.readyState===WebSocket.OPEN)return;
@@ -149,7 +150,8 @@ export class BrowserDocumentGuard {
           if(message.id===undefined&&message.method==="Target.attachedToTarget"){this.frameAttached(message.sessionId,message.params);return;}
           if(message.id===undefined&&message.method==="Target.detachedFromTarget"){this.frameDetached(message.params?.sessionId);return;}
           if(message.id===undefined&&message.method==="Page.javascriptDialogOpening"&&typeof message.sessionId==="string"){this.answerDialog(message.params?.type,message.sessionId);return;}
-          const p=this.pending.get(message.id);if(!p)return;this.pending.delete(message.id);clearTimeout(p.timer);if(message.error)p.reject(new Error("Browser document guard command refused"));else p.resolve(message.result);}
+          if(message.id===undefined&&message.method==="Page.fileChooserOpened"&&typeof message.sessionId==="string"&&Number.isSafeInteger(message.params?.backendNodeId)){this.asked={session:message.sessionId,frameId:String(message.params.frameId),backendNodeId:message.params.backendNodeId};this.pickerHeld=true;return;}
+          const p=this.pending.get(message.id);if(!p)return;this.pending.delete(message.id);clearTimeout(p.timer);if(message.error)p.reject(new Error("Browser document guard command refused",{cause:message.error.message}));else p.resolve(message.result);}
         catch{socket.terminate();}
       });
       socket.on("close",()=>this.fail());
@@ -190,6 +192,7 @@ export class BrowserDocumentGuard {
   }
   private frameDetached(child:unknown){
     if(typeof child!=="string")return;
+    for(const [target,session] of this.fileSessions)if(session===child)this.fileSessions.delete(target);
     const owner=this.frameOwner.get(child);if(!owner)return;
     this.frameOwner.delete(child);
     const left=(this.frameCount.get(owner.page)??1)-1;
@@ -253,6 +256,63 @@ export class BrowserDocumentGuard {
       if((this.frameCount.get(session!)??0)>0||this.frameUnsure.has(session!))protectedDocument=true;
     }
     return protectedDocument;
+  }
+  /** File fields (browser-upload.ts): a session per bot page that carries no guard script, so No limits (where no page check runs) has it too. */
+  private fileSessions=new Map<string,string>();
+  private asked?:AskedField;
+  private pickerHeld=false;
+  private async fileSessionOf(targetId:string):Promise<string>{
+    let session=this.fileSessions.get(targetId);
+    if(!session){
+      if(!(await this.pages()).some(page=>page.id===targetId))throw new Error("Browser document inventory unavailable");
+      session=(await this.send("Target.attachToTarget",{targetId,flatten:true})).sessionId as string;
+      await this.send("Page.enable",{},session);
+      this.fileSessions.set(targetId,session);
+    }
+    return session;
+  }
+  /** The sessions of a page's out-of-process frames. */
+  private async framesOf(page:string):Promise<string[]>{
+    await this.outOfProcessFrame(page);
+    return [...this.frameOwner].filter(([,owner])=>owner.page===page).map(([child])=>child);
+  }
+  /** While the bot clicks on its page `targetId`, a page that asks for a file opens no system picker: its field is remembered for the
+   * upload. The returned function ends it (the owner's own click then works as ever) and says whether a picker was held back. */
+  async holdPicker(targetId:string):Promise<()=>Promise<boolean>>{
+    await this.open();
+    const page=await this.fileSessionOf(targetId);
+    this.pickerHeld=false;this.asked=undefined;
+    const sessions=[page,...await this.framesOf(page)];
+    const release=async()=>{
+      for(const session of sessions)await this.send("Page.setInterceptFileChooserDialog",{enabled:false},session).catch(async()=>{
+        // A frame that left has nothing to end. On the page itself it must not stay on: letting go of the session ends it.
+        if(session!==page)return;
+        this.fileSessions.delete(targetId);await this.send("Target.detachFromTarget",{sessionId:page}).catch(()=>{});
+      });
+      return this.pickerHeld;
+    };
+    try{
+      for(const session of sessions){
+        if(session!==page)await this.send("Page.enable",{},session);
+        await this.send("Page.setInterceptFileChooserDialog",{enabled:true},session);
+      }
+    }catch(error){await release();throw error;}
+    return release;
+  }
+  /** The documents the bot's page `targetId` holds now, for the upload that may follow (browser-upload.ts SeenPage). */
+  async seen(targetId:string):Promise<SeenPage>{
+    await this.open();
+    const page=await this.fileSessionOf(targetId);
+    return {target:targetId,documents:await documentsIn((method,params,session)=>this.send(method,params,session),[page,...await this.framesOf(page)])};
+  }
+  /** Files onto one field of the bot's page `targetId`. `step`: the calling step's own authorization, read at every send. */
+  async upload(targetId:string,request:UploadRequest,step:()=>boolean):Promise<UploadReply>{
+    await this.open();
+    const send=(method:string,params:Record<string,unknown>={},session?:string,timeoutMs?:number):Promise<any>=>step()?this.send(method,params,session,timeoutMs):Promise.reject(browserRefusal("browser_not_authorized"));
+    const page=await this.fileSessionOf(targetId);
+    const reply=await uploadToPage(send,targetId,[page,...await this.framesOf(page)],request,this.asked);
+    if(!reply.isError)this.asked=undefined;
+    return reply;
   }
   // Same defect as the relay's `resetStream`, and the same fix. This guard
   // opens with a 5s handshakeTimeout, so "closed before connected" is a state

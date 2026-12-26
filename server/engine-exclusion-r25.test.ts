@@ -113,6 +113,83 @@ describe("macOS: an unreadable root process (every Mac runs root daemons) does n
   });
 });
 
+// ── 5. Apple's own services that macOS lets nobody read (r5 of q1026-macreds) ──────────────────────────────────────────
+
+describe("macOS: Apple's own services of this user, which macOS lets nobody read, do not keep a deleted chat's copy", () => {
+  // as measured on a Mac (15.8, SIP on): listed, started by launchd, their open files never readable by the user they run as
+  const APPLE = [
+    "/usr/libexec/lsd", "/usr/libexec/routined", "/usr/libexec/nsurlsessiond", "/usr/libexec/dmd", "/usr/libexec/UserEventAgent",
+    "/System/Library/PrivateFrameworks/ScreenTimeCore.framework/Versions/A/ScreenTimeAgent",
+    "/System/Library/Frameworks/QuickLookThumbnailing.framework/Support/com.apple.quicklook.ThumbnailsAgent",
+  ];
+  const own = () => exclOps.ownUid() ?? 0;
+  type Row = { exe: string | null; ppid?: number; uid?: number | null; listed?: boolean };
+  const view = exclOps.procView;
+  afterEach(() => { exclOps.procView = view; });
+  /** One removal while these processes run and cannot be read. */
+  const run = (rows: Row[], extra: { view?: typeof exclOps.procView; writer?: boolean; listFailsAfter?: boolean } = {}) => {
+    const fx = buildFixture("codex", scratch);
+    const rollout = join(fx.homes[0]!.home, ...ROLLOUT);
+    exclOps.procView = extra.view === undefined ? "darwin" : extra.view;
+    fake.processes = rows.flatMap((row, at) => row.listed === false ? [] : [{ pid: 700 + at, ppid: row.ppid ?? 1, mine: row.uid === null ? null : true, start: 1, uid: row.uid === undefined ? own() : row.uid, exe: row.exe, comm: "service", argv: row.exe ? [row.exe] : null }]);
+    fake.onWriters = () => {
+      if (extra.listFailsAfter) { fake.processesFail = true; queueMicrotask(() => { fake.processesFail = false; }); }
+      return { writers: extra.writer ? [{ pid: 4242, index: 0 }] : [], unreadable: rows.map((row, at) => ({ pid: 700 + at, uid: row.uid === undefined ? own() : row.uid })) };
+    };
+    const ran = removeEngineHistoryFiles(fx.homes, fx.folders, fx.memoryFolders, fx.sessions);
+    fake.processesFail = false;
+    return { ran, fx, there: existsSync(rollout), reason: ran.homeReasons?.[key(fx)] };
+  };
+
+  it("the conversation is removed while they run", () => {
+    const { ran, fx, there } = run(APPLE.map((exe) => ({ exe })));
+    expect(there, "Codex's copy of the deleted conversation is still there").toBe(false);
+    expect(ran.failedHomes).toEqual([]);
+    expect(canaryHits(fx.root, fx.canaries)).toEqual([]);
+  });
+
+  const services: Row[] = APPLE.map((exe) => ({ exe }));
+  for (const [label, row] of [
+    // Astra on f74b017cbf: an engine's child whose engine has ended has launchd as its parent, and keeps the files it was given
+    ["an Apple program that is not one of these services, left behind by an engine that ended", { exe: "/usr/libexec/PlistBuddy" }],
+    ["another program under /System, left behind the same way", { exe: "/System/Library/CoreServices/ReportCrash" }],
+    ["a program in the owner's part of the disk under /System/Volumes", { exe: "/System/Volumes/Data/Users/owner/bin/renamed" }],
+    ["a program in /usr/local/libexec", { exe: "/usr/local/libexec/renamed" }],
+    ["a program whose folder only starts like Apple's", { exe: "/usr/libexec-mine/renamed" }],
+    ["a program of the owner's own", { exe: "/Users/owner/bin/renamed" }],
+    ["a path that leaves Apple's folder", { exe: "/usr/libexec/../local/bin/renamed" }],
+    ["an Apple program that something other than macOS started", { exe: APPLE[0]!, ppid: 812 }],
+    ["a process whose program cannot be read", { exe: null }],
+    ["a process whose user cannot be read", { exe: APPLE[0]!, uid: null }],
+    ["a process that is not on the list", { exe: APPLE[0]!, listed: false }],
+  ] as Array<[string, Row]>) {
+    it(`${label} beside them still keeps the file, and the home is pending`, () => {
+      const got = run([...services, row]);
+      expect(got.there).toBe(true);
+      expect(got.ran.failedHomes).toEqual([key(got.fx)]);
+      expect(got.reason).toBe("engine-unchecked");
+    });
+  }
+
+  it("a process that has the file open for writing beside them still keeps it", () => {
+    const got = run(services, { writer: true });
+    expect(got.there).toBe(true);
+    expect(got.reason).toBe("held");
+  });
+
+  it("the process list cannot be read: the file stays", () => {
+    const got = run(services, { listFailsAfter: true });
+    expect(got.there).toBe(true);
+    expect(got.reason).toBe("engine-unchecked");
+  });
+
+  it("on Linux the same paths mean nothing: the file stays", () => {
+    const got = run(services, { view: "linux" });
+    expect(got.there).toBe(true);
+    expect(got.reason).toBe("engine-unchecked");
+  });
+});
+
 // ── 2. an undo of a join never cuts bytes that are not the join's own ──────────────────────────────────────────────────
 
 /** A Kimi home as an earlier attempt left it: the old index set aside, and the new one Kimi started at the name meanwhile; then a join

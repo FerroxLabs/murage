@@ -168,6 +168,8 @@ async function vendoredUpdater(state, dir) {
   const updater = new vendor.AppImageUpdater(null, app);
   updater.forceDevUpdateConfig = true; // AppImageUpdater is otherwise inactive outside an AppImage (no $APPIMAGE here)
   updater._testOnlyOptions = { platform: "linux" }; // electron-updater's own seam: its providers read latest-linux.yml on any host, as AppImageUpdater does in the field
+  // The same seam for the machine type: this origin serves the x64 file, whatever computer runs the test.
+  process.env.TEST_UPDATER_ARCH = "x64";
   updater.autoDownload = false;
   updater.logger = { info() {}, warn() {}, error() {}, debug() {} };
   const base = "https://github.com/FerroxLabs/murage-releases/releases";
@@ -547,7 +549,7 @@ async function relaunch(t, network_) {
     app: { isPackaged: true }, process: { platform: "darwin", env: {} }, require: () => ({ autoUpdater: f.updater }), updaterLogger: () => f.updater.logger,
     linuxPackageType: () => null, HAND_OFF_TYPES: new Set(), createUpdateDownloadVerifier: () => null,
     createGithubFallbackFeed: () => ({ activate: async () => false, reset() {} }), createDesktopRingFeed: () => f.ringFeed ?? null,
-    installWindowsUpdateVerifier: () => false, runningVersion: () => RUNNING, setState: (patch) => states.push(patch),
+    startUpdatedApp: () => {}, installWindowsUpdateVerifier: () => false, runningVersion: () => RUNNING, setState: (patch) => states.push(patch),
     // records what showInstallerOffer returned so the row can wait for it; the coordinator itself is the real one
     createUpdaterCoordinator: (...args) => { const real = createUpdaterCoordinator(...args); return { ...real, showInstallerOffer: (...a) => (shown = real.showInstallerOffer(...a)) }; },
     setTimeout: () => ({ unref() {} }), setInterval: () => ({ unref() {} }),

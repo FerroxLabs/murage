@@ -40,12 +40,22 @@ import { credentialEnv } from "../workspace-secrets.ts";
 const DRIVER_KIND = "boxAgent";
 const BOX_API = BOX_AGENT_API;
 
+// The box forwards an explicit model id to Claude Code or Codex unchanged (boat.dev/openapi.yaml, prompt `model`) and brings both to
+// their latest release when it prepares a machine (docs.boat.dev/machines/tools). Claude Code 2.1.358 and Codex 0.180.0, the latest on
+// 2026-12-26, carry every id below.
 const MODELS = {
   default: "claude-fable-5",
   options: [
+    { id: "claude-fable-5-2", label: "Claude Fable 5.2 · on the box" },
     { id: "claude-fable-5-1", label: "Claude Fable 5.1 · on the box" },
     { id: "claude-fable-5", label: "Claude Fable 5 · on the box" },
+    { id: "claude-opus-5-6", label: "Claude Opus 5.6 · on the box" },
+    { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6 · on the box" },
+    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5 · on the box" },
     { id: "sonnet", label: "Claude Sonnet · on the box" },
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra (Codex) · on the box" },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol (Codex) · on the box" },
+    { id: "gpt-6.2-astra", label: "GPT-6.2 Astra (Codex) · on the box" },
     { id: "gpt-5.4", label: "GPT-5.4 (Codex) · on the box" },
   ],
 };
