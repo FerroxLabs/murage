@@ -69,6 +69,8 @@ export class SignalPrivateWriter {
     }
     return missing;
   }
+  /** Files another library has just created inside a private directory (SQLite's -wal and -shm). */
+  protectNew(files:readonly string[]):void { this.protect(files); }
   mkdir(path:string):void { this.mkdirAll([path]); }
   mkdirAll(paths:readonly string[]):void { this.protect([...new Set(paths.flatMap(path=>this.directories(path)))]); }
   /** The returned root is ours and empty: protect it before any caller can
@@ -186,4 +188,4 @@ export class SignalPrivateWriter {
 }
 export const signalPrivateWriter=new SignalPrivateWriter();
 atProcessExit(()=>signalPrivateWriter.release());
-export const writeSignalFileAtomic=(file:string,data:string|Uint8Array):void=>signalPrivateWriter.write(file,data);
+export const writeSignalFileAtomic=Object.assign((file:string,data:string|Uint8Array):void=>signalPrivateWriter.write(file,data),{protectNew:(files:readonly string[]):void=>signalPrivateWriter.protectNew(files)});

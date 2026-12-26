@@ -51,7 +51,7 @@ export function runMemoryReset({ argv = process.argv, execPath = process.execPat
   const args = memoryResetArguments(argv);
   if (!args) { write(`usage: ${MEMORY_RESET_FLAG} [--data-dir <folder>] [--finish-minutes <n>] [--dry-run] [--no-check]\n`); return MEMORY_RESET_USAGE_EXIT; }
   if (!entry) { write("memory clean-up: this build does not carry the command\n"); return 1; }
-  const childEnv = { ...env, ELECTRON_RUN_AS_NODE: "1" };
+  const childEnv = { ...env, ...(process.resourcesPath ? { MURAGE_RESOURCES_PATH: process.resourcesPath } : {}), ELECTRON_RUN_AS_NODE: "1" };
   delete childEnv.NODE_OPTIONS;
   const done = spawn(execPath, [entry, ...args], withHideInherit({ env: childEnv, stdio: "inherit" }));
   if (done.error) { write("memory clean-up: the command could not be started\n"); return 1; }
