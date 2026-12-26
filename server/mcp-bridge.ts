@@ -368,7 +368,8 @@ export function runMcpBridge(options: BridgeOptions): void {
   // started by a plain spawn; resolve it the way every engine launch does
   // (OpenMausBot #2055, Apache-2.0). Identity on other systems.
   const resolved = resolveCliSpawn(options.command, options.args);
-  const childEnv: NodeJS.ProcessEnv = { ...process.env, PATH: augmentedPath() };
+  // The owner's command gets the complete environment prepared by the wipe wrapper.
+  const childEnv: NodeJS.ProcessEnv = options.releaseRole === "wipeMcp" ? {} : { ...process.env, PATH: augmentedPath() };
   for (const key of Object.keys(childEnv)) if (/^MURAGE_RELEASE_/i.test(key)) delete childEnv[key];
   const child = spawn(resolved.command, [...resolved.args], withHideInherit({
     shell: false,
