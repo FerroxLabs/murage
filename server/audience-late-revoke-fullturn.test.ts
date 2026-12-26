@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { fixtureEvidenceStamp } from "./memory/testing/writetime-fixture.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const moduleUrl = (file: string) => pathToFileURL(join(process.cwd(), "server", file)).href;
 const instructionMarker = "Fixture instruction marker";
@@ -107,7 +108,7 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
         return result;
       };
       (await import('node:module')).syncBuiltinESMExports();
-      globalThis.__areaEObserve = value => fs.writeFileSync(path.join(dir,'e-observation.json'),JSON.stringify(value));
+      globalThis.__areaEObserve = value => { const seen=path.join(dir,'e-observation.json'); fs.writeFileSync(seen+'.part',JSON.stringify(value)); fs.renameSync(seen+'.part',seen); };
       const {MemoryDispatchReceipt} = await import(${JSON.stringify(moduleUrl("memory/dispatch.ts"))});
       const originalCheck=MemoryDispatchReceipt.prototype.assertCurrent;
       MemoryDispatchReceipt.prototype.assertCurrent=function(...args) {
@@ -193,7 +194,7 @@ describe.skipIf(process.platform === "win32")("Area E actual direct/room admissi
     const group = config.startsWith("R") ? (await api("POST", "/api/groups", { name: "E isolated room", memberIds: [bot.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group : undefined;
     const task = group ?? (await api("POST", `/api/bots/${bot.id}/tasks`, { title: "E isolated conversation" })).task;
     activeCase = { botId: bot.id, threadId: task.threadId, groupId: group?.id };
-    writeFileSync(join(server.info.dataDir, "e-command.json"), JSON.stringify({ botId: bot.id, threadId: task.threadId, groupId: group?.id, config, route, admission, flip, mutation }));
+    writeWhole(join(server.info.dataDir, "e-command.json"), JSON.stringify({ botId: bot.id, threadId: task.threadId, groupId: group?.id, config, route, admission, flip, mutation }));
     await expect.poll(() => result()?.prepared ?? result()?.denied, { timeout: 15000 }).toBe(1);
     if (!result()?.prepared) console.error("Area E admission failed", JSON.stringify(result()));
     appendFileSync(`${server.info.logPath}.area-e.jsonl`, JSON.stringify({ phase: "prepared", config, route, admission, mutation, flip: Number(flip), ...result() }) + "\n");
