@@ -16,6 +16,8 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { writeFileAtomic } from "./atomic.ts";
+import { ROUTINE_PERMISSION_MODES } from "./routine-permissions.ts";
+import type { CardLevel } from "./store.ts";
 
 /** What one turn carries from the hop that started it; every field is server-owned. */
 export interface AncestryInput {
@@ -42,7 +44,10 @@ export interface AncestryInput {
   threadId: string;
 }
 
-interface Entry { at: number; automation: boolean }
+/** `level`: whose work the turn did, "own" (the owner's) or an automation's at that level; decided once, when the turn is admitted. Every card,
+ *  Your turn, wake, ask and hand-over of the turn reads it here. `automation` does not say it: that is the phone's strict value, true for the
+ *  owner's own Continue too. Absent: automation false is the owner's, true was recorded by 1.0.26. */
+interface Entry { at: number; automation: boolean; level?: CardLevel }
 /** Per thread, a few of the newest admitted turns, oldest first. */
 const MAX_PER_THREAD = 8;
 const MAX_THREADS = 1024;
@@ -73,7 +78,14 @@ export function phoneAncestry(automation: boolean, input: Pick<AncestryInput, "r
 /** Records an admitted turn's ancestry on its thread, so a later hop rooted here, or a continuation of it, inherits it. The file is written
  *  first: a write that throws publishes nothing (Astra 1: a start given back after a failed write leaves no record readers can see). */
 export function recordAutomationAncestry(threadId: string, automation: boolean, at = Date.now()): void {
-  const entries = [...byThread.get(threadId) ?? [], { at, automation }].slice(-MAX_PER_THREAD);
+  publish(threadId, [...byThread.get(threadId) ?? [], { at, automation }].slice(-MAX_PER_THREAD));
+}
+/** Whose work the turn just recorded does, kept beside its ancestry in a write of its own: a crash between the two leaves it unknown, as in 1.0.26. */
+export function recordTurnLevel(threadId: string, level: CardLevel): void {
+  const entries = byThread.get(threadId) ?? [], newest = entries.at(-1);
+  if (newest) publish(threadId, [...entries.slice(0, -1), { ...newest, level }]);
+}
+function publish(threadId: string, entries: Entry[]): void {
   const threads = new Map(byThread);
   threads.delete(threadId);
   threads.set(threadId, entries);
@@ -96,11 +108,15 @@ export function hopAutomationAncestry(sourceThreadId: string): boolean {
 /** The ancestry of the turn that was running on the thread at `at` (the newest one admitted at or before it); undefined when the
  *  ledger does not reach back that far. Without `at`: the newest. */
 export function automationAncestryAt(threadId: string, at?: number): boolean | undefined {
-  const entries = byThread.get(threadId);
-  if (!entries?.length) return undefined;
-  if (at === undefined) return entries.at(-1)!.automation;
-  for (let index = entries.length - 1; index >= 0; index--) if (entries[index].at <= at) return entries[index].automation;
-  return undefined;
+  return entryAt(threadId, at)?.automation;
+}
+function entryAt(threadId: string, at?: number): Entry | undefined {
+  return byThread.get(threadId)?.findLast(entry => at === undefined || entry.at <= at);
+}
+/** Whose work the turn running on the thread at `at` did (without `at`: the newest); undefined when it is not known. */
+export function turnLevelAt(threadId: string, at?: number): CardLevel | undefined {
+  const entry = entryAt(threadId, at);
+  return entry?.level ?? (entry?.automation === false ? "own" : undefined);
 }
 
 /** A room request's own mark, set once when it is queued; never lowered. Written to the file before it is published, as above. */
@@ -129,7 +145,8 @@ export function configureAutomationAncestryFile(path: string | undefined): void 
     if (raw.v !== 1) return;
     for (const [threadId, list] of Object.entries((raw.threads ?? {}) as Record<string, unknown>)) {
       if (!Array.isArray(list)) continue;
-      const entries = list.filter((entry): entry is Entry => typeof entry?.at === "number" && typeof entry?.automation === "boolean").slice(-MAX_PER_THREAD);
+      const entries = list.filter((entry): entry is Entry => typeof entry?.at === "number" && typeof entry?.automation === "boolean")
+        .map(({ level, ...entry }) => isLevel(level) ? { ...entry, level } : entry).slice(-MAX_PER_THREAD);
       if (entries.length) byThread.set(threadId, entries);
     }
     for (const [requestId, value] of Object.entries((raw.requests ?? {}) as Record<string, unknown>)) if (typeof value === "boolean") byRequest.set(requestId, value);
@@ -138,6 +155,8 @@ export function configureAutomationAncestryFile(path: string | undefined): void 
     byRequest.clear();
   }
 }
+
+const isLevel = (raw: CardLevel | undefined): raw is CardLevel => raw === "own" || Boolean(raw) && ROUTINE_PERMISSION_MODES.includes(raw!.permissionMode) && ["manual", "schedule"].includes(raw!.triggerSource);
 
 function persist(threads: Map<string, Entry[]>, requests: Map<string, boolean>): void {
   if (!file) return;

@@ -9,12 +9,15 @@
 import { mkdirSync } from "node:fs";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "./config.ts";
-import { closeDatabase, database } from "./database.ts";
+import { closeDatabase, database, transaction } from "./database.ts";
+import { recordForgetRefs } from "./forget-refs.ts";
 import { InternalCapabilities } from "./internal-capabilities.ts";
 import { reconcileMemoryRoster, type MemoryRoster } from "./memory/policy.ts";
 import { fixtureMemoryAccess as memoryAccess } from "./testing/recall-access-fixture.ts";
 import { LineageAllowance } from "./memory/lineage-allowance.ts";
 import { appendMessage, updateMessage } from "./message-db.ts";
+import { clearCardAnswerSendStamps } from "./owner-card-answer-stamps-1026.ts";
+import { groupDeletionKey, initializeOwnerDeletions } from "./owner-deletions.ts";
 import { roomTranscriptForTurn, roomTranscriptWithoutMemory, type OwnerSendBinding } from "./room-transcript.ts";
 import { SEND_ATTEMPT_SCHEMA_SQL, SendAttemptStore } from "./send-attempt-state.ts";
 import type { Message } from "./store.ts";
@@ -127,4 +130,56 @@ it("a non-owner audience is unchanged: the line being delivered stays out of its
   const room = deliveringRoom();
   const view = roomTranscriptWithoutMemory(LineageAllowance.tool(1_000_000_000), ROOM, room.rows(), false, undefined, false, { reader: { audience: null }, sending: room.sending })!;
   expect(present(view, room.answer.id)).toBe(false);
+});
+
+it.each([
+  "answered", "stale note", "interrupted write", "failed turn", "missing reply", "unrelated turn", "pruned turn",
+  "stop token", "stop line", "forgotten", "forgotten note", "denied thread", "deleted thread", "deleted room",
+] as const)("checks the saved proof for a waiting line: %s", which => {
+  const db = database();
+  const note = which === "stale note" || which === "interrupted write" ? true : which === "forgotten note" ? "forgotten" : undefined;
+  const line: Message = { id: "line", at: 1, role: "user", kind: "text", text: WORDS, parentId: null, sendId: "typed", requestId: "root", withheldFromBots: note };
+  appendMessage(ROOM, line);
+  if (which !== "missing reply") appendMessage(ROOM, { id: "reply", at: 2, role: "bot", kind: "text", text: "Noted.", parentId: "line", requestId: "turn" });
+  if (which === "stop line") appendMessage(ROOM, { id: "restart-stop-root", at: 3, role: "bot", kind: "activity", text: "", parentId: "line", requestId: "root" });
+  const sends = new SendAttemptStore(db);
+  const { attemptId } = sends.create({ ownerId: "closing", botId: "finch", threadId: ROOM, sendId: "typed", fingerprint: "fixture" });
+  sends.link(attemptId, line.id);
+  db.prepare("UPDATE send_attempts SET phase='starting',delivery='uncertain',stop_gen=? WHERE attempt_id=?").run(which === "stop token" ? "stop" : null, attemptId);
+  db.prepare("UPDATE send_replay_exclusions SET reason='uncertain' WHERE attempt_id=?").run(attemptId);
+  if (which !== "pruned turn") db.prepare(`INSERT INTO room_requests(id,root_id,parent_id,group_id,verb,from_kind,origin,root_thread_id,audience_fingerprint,not_owner_audience,unattended,admission_key,state,created_at,source_message_id,result_message_id)
+    VALUES ('turn','root','root','closing','room_turn','owner','desktop',?,'fixture',0,0,'turn',?,1,?,'reply')`)
+    .run(ROOM, which === "failed turn" ? "failed" : "done", which === "unrelated turn" ? "other" : line.id);
+  if (which === "forgotten") recordForgetRefs(db, [{ threadId: ROOM, kind: "message", id: line.id }]);
+  if (which === "denied thread") db.prepare("INSERT INTO memory_deny(kind,id,epoch,created_at) VALUES ('thread',?,1,1)").run(ROOM);
+  if (which === "deleted thread" || which === "deleted room") {
+    initializeOwnerDeletions(db);
+    db.prepare("INSERT INTO owner_deleted_threads VALUES (?,1)").run(which === "deleted thread" ? ROOM : groupDeletionKey("closing"));
+  }
+  const repair = (interrupt = false) => clearCardAnswerSendStamps({
+    db, isRoomThread: () => true,
+    clear: (thread, id, within) => transaction(() => {
+      expect(id).toBe(line.id);
+      updateMessage(thread, { ...line, withheldFromBots: undefined }, within);
+    }),
+    arrived: id => {
+      sends.arrivedInRoom(id);
+      if (interrupt) throw new Error("fixture write interrupted");
+    },
+  });
+  if (which === "interrupted write") {
+    expect(repair(true)).toBe(0);
+    expect(noteOf(line.id)).toEqual({ withheldFromBots: true });
+    expect(sends.byId(attemptId)!.replayPolicy).toBe("exclude");
+  }
+  const clearNote = which === "stale note" || which === "interrupted write";
+  expect(repair()).toBe(clearNote ? 1 : 0);
+  if (clearNote) expect(noteOf(line.id)).toEqual({});
+  const read = which === "answered" || clearNote;
+  expect(sends.byId(attemptId)!.replayPolicy).toBe(read ? "allow" : "exclude");
+  expect(db.prepare("SELECT reason FROM send_replay_exclusions WHERE attempt_id=?").get(attemptId))
+    .toEqual(read ? undefined : { reason: "uncertain" });
+  const revision = sends.byId(attemptId)!.revision;
+  expect(repair()).toBe(0);
+  expect(sends.byId(attemptId)!.revision).toBe(revision);
 });

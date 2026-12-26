@@ -450,6 +450,21 @@ export function roomRequestByKey(db: DatabaseSync, admissionKey: string): RoomRe
   return row ? fromRow(row, db) : null;
 }
 
+/** The request whose turn raised this room card, or null when no record proves one. A card names its request (store.ts setCardRequest); one of
+ * 1.0.25 or 1.0.26 names none: of the requests open when it was raised, the last one begun is it. With none begun, a turn was started again
+ * after a crash: that proves whose only when every request open then was of the same side. Requests are pruned after the retention time, so
+ * what is left proves nothing about an unnamed card older than that. */
+export function roomCardRequest(db: DatabaseSync, threadId: string, botId: string, card: { requestId?: string; at: number }): RoomRequest | null {
+  if (card.requestId !== undefined) return roomRequest(db, card.requestId);
+  if (card.at < Date.now() - ROOM_REQUEST_RETENTION_MS) return null;
+  // an owner_send row is a message in the queue, never a bot's turn
+  const open = (db.prepare("SELECT * FROM room_requests WHERE to_bot_id=? AND target_thread_id=? AND verb<>'owner_send' AND created_at<=? AND (finished_at IS NULL OR finished_at>=?) ORDER BY dispatched_at DESC, rowid DESC")
+    .all(botId, threadId, card.at, card.at) as unknown[]).map(row => fromRow(row as Parameters<typeof fromRow>[0], db));
+  const running = open.find(row => row.dispatchedAt !== null && row.dispatchedAt < card.at);
+  if (running) return running;
+  return open.some(row => row.dispatchedAt !== null) && open.every(row => row.notOwnerAudience === open[0]!.notOwnerAudience) ? open[0]! : null;
+}
+
 /** Insert a request, or return the one already holding its admission key
  * (an HTTP retry, a repeated tool call or envelope: SPEC-P 5.2). */
 export function insertRoomRequest(db: DatabaseSync, input: NewRoomRequest): { request: RoomRequest; created: boolean } {

@@ -8,7 +8,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { Message } from "@/state/store";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { ChatResendNote, RoomResendNote } from "./ResendNote";
-import { t } from "@/lib/i18n";
+import { setLocale, t } from "@/lib/i18n";
+import { FUIGO_SIGN_IN_SENTENCES } from "../../shared/fuigo-sign-in";
 
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });
@@ -82,6 +83,21 @@ describe("Send again, by the real click", () => {
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(document.querySelector('[data-testid="resend-note-used"]')).not.toBeNull();
       expect(button()!.disabled).toBe(true);
+    });
+    it.each(["en", "de"])("a sign-in Fuigo cannot use yet (409 before the claim), in %s: the row says so and keeps its button", async (language) => {
+      await setLocale(language);
+      try {
+        const body = { error: FUIGO_SIGN_IN_SENTENCES.chatgpt };
+        // as the API throws it (state/store.tsx apiCore): the message in the app's language, the server's own sentence in the body
+        const dispatch = vi.fn((a: Sent) => { expect(a.onError?.(Object.assign(new Error(t("fuigoSignIn.chatgpt")), { status: 409, body })), "said in the row, not a second time").toBe(true); });
+        render(base, dispatch);
+        await click();
+        expect(document.querySelector('[data-testid="resend-note"]')!.textContent).toContain(t("fuigoSignIn.chatgpt"));
+        expect(document.querySelector('[data-testid="resend-note-used"]')).toBeNull();
+        expect(button()!.disabled).toBe(false);
+        await click(); // another model was picked meanwhile
+        expect(dispatch).toHaveBeenCalledTimes(2);
+      } finally { await setLocale("en"); }
     });
     it("any other failure gives the button back with one line", async () => {
       const dispatch = vi.fn((a: Sent) => { a.onError?.(Object.assign(new Error("bad gateway"), { status: 502 })); });

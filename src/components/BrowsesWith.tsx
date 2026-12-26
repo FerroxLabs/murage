@@ -14,7 +14,7 @@ export type BrowseMode = "builtin" | "chrome-direct" | "chrome-extension";
 export function browseMode(bot: Pick<Bot, "browserMode" | "useMyChrome" | "browserTransport">): BrowseMode {
   return bot.browserMode ?? (bot.useMyChrome ? bot.browserTransport === "extension" ? "chrome-extension" : "chrome-direct" : "builtin");
 }
-type ExtensionStatus = { profiles: { profileId: string; browser: string }[]; storeUrl?: string | null; extensionBuild?: "release" | "development" | "none"; helper?: { problem?: "repair" | "foreign" | "failed"; reason?: string } };
+type ExtensionStatus = { profiles: { profileId: string; browser: string }[]; bindings?: { bindingId: string; threadId: string; profileId?: string; clientId?: string; state: string }[]; storeUrl?: string | null; extensionBuild?: "release" | "development" | "none"; helper?: { problem?: "repair" | "foreign" | "failed"; reason?: string } };
 const INSTALL = "Install extension";
 // Installation belongs to Chrome, so the hint survives tab and bot changes only in this renderer.
 let installPressedThisSession = false;
@@ -42,14 +42,29 @@ type Dispatch = ReturnType<typeof useStore>["dispatch"];
 /** One click selects a mode: the server's revision + disclosure check stays, the client sends preview and confirm together (DESIGN-BROWSER-1026 section 7).
  * The mode is named, never "your-chrome": nothing re-picks it for the owner. Only the profile the owner picked is sent: the preview's
  * resolved profile (a lone Chrome, browser-mode-policy.ts extensionProfileForChoice) is never stored as a pairing before Authorize. */
-export async function chooseBrowseMode(bot: Pick<Bot, "id">, choice: { mode: BrowseMode; profile?: string; browser?: string }, dispatch: Dispatch, live: () => boolean = () => true): Promise<Bot | undefined> {
+export async function chooseBrowseMode(bot: Pick<Bot, "id"> & { threadId?: string }, choice: { mode: BrowseMode; profile?: string; browser?: string }, dispatch: Dispatch, live: () => boolean = () => true): Promise<Bot | undefined> {
   const base = `/api/bots/${encodeURIComponent(bot.id)}`;
   const q = new URLSearchParams({ mode: choice.mode, ...(choice.profile ? { profile: choice.profile } : {}), ...(choice.browser ? { browser: choice.browser } : {}) });
   const preview = await api(`${base}/browser-choice/preview?${q}`) as { destination: { mode: BrowseMode; profile?: string; browser?: string }; baseRevision: number; disclosure: { disclosureKey: string } };
   if (!live()) return undefined;
-  const result = await api(base, { method: "PATCH", body: JSON.stringify({ browserChoice: { mode: preview.destination.mode, profile: choice.profile, browser: preview.destination.browser, baseRevision: preview.baseRevision, disclosureKey: preview.disclosure.disclosureKey } }) }) as { bot?: Bot };
+  const result = await api(base, { method: "PATCH", body: JSON.stringify({ browserChoice: { mode: preview.destination.mode, profile: choice.profile, browser: preview.destination.browser, baseRevision: preview.baseRevision, disclosureKey: preview.disclosure.disclosureKey, fromChat: bot.threadId } }) }) as { bot?: Bot };
   if (result?.bot) dispatch({ type: "botPatched", ...fromAnswer(result.bot), bot: result.bot });
   return result?.bot;
+}
+/** The owner's own press on a choice that waits: the server stops the running turn and the paused steps, then switches. */
+export async function switchBrowserNow(bot: Pick<Bot, "id" | "name" | "selectionRevision"> & { threadId?: string }, dispatch: Dispatch): Promise<void> {
+  const result = await api(`/api/bots/${encodeURIComponent(bot.id)}/browser-choice/switch-now`, { method: "POST", body: JSON.stringify({ baseRevision: bot.selectionRevision ?? 0, fromChat: bot.threadId }) }) as { bot?: Bot; stopping?: boolean };
+  if (result?.bot) dispatch({ type: "botPatched", ...fromAnswer(result.bot), bot: result.bot });
+  if (result?.stopping) throw new Error(t("browser.stopping", { name: bot.name }));
+}
+/** The owner's own press on the extension they already authorized: if the browser task of the chat they are in is stopped, a new one starts. */
+export async function startStoppedChat(bot: Pick<Bot, "id" | "threadId" | "browserExtensionProfileId">): Promise<boolean> {
+  const base = `/api/bots/${encodeURIComponent(bot.id)}/browser-extension`;
+  const { bindings = [] } = await api(base) as ExtensionStatus;
+  const newest = bindings.filter(b => b.threadId === bot.threadId && b.profileId === bot.browserExtensionProfileId && (b.clientId ?? "owner") === "owner").at(-1);
+  if (newest?.state !== "stopped") return false;
+  await api(`${base}/start-task`, { method: "POST", body: JSON.stringify({ bindingId: newest.bindingId }) });
+  return true;
 }
 export const SWITCH_SETTLING = new Set(["release_pending", "revision_changed"]);
 const btn = "rounded-lg px-3 py-2 text-sm disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent";
@@ -64,14 +79,16 @@ export function BrowsesWith({ bot, directConnected, onConnect }: { bot: Bot; dir
   const [picked, setPicked] = useState("");
   const base = `/api/bots/${encodeURIComponent(bot.id)}`;
   // Mode 3 only: whether the extension is in Chrome. Polled while it is the chosen mode and not yet authorized, so Install turns into Authorize by itself.
-  const watchExt = mode === "chrome-extension";
+  const waiting = bot.pendingBrowserChoice;
+  // A choice that waits may wait for a paused step in Chrome, whatever the mode is now.
+  const watchExt = mode === "chrome-extension" || !!waiting;
   useEffect(() => {
-    if (mode !== "chrome-extension") return;
+    if (!watchExt) return;
     let alive = true; let timer: ReturnType<typeof setTimeout>;
     const load = async () => { try { const next = await api(`${base}/browser-extension`) as ExtensionStatus; if (alive) setExt(next); } catch { if (alive) setExt("failed"); } finally { if (alive && watchExt) timer = setTimeout(load, 2500); } };
     void load();
     return () => { alive = false; clearTimeout(timer); };
-  }, [base, mode, watchExt]);
+  }, [base, watchExt]);
   const run = async (work: () => Promise<void>) => {
     setPending(true); setError("");
     try { await work(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setPending(false); }
@@ -94,8 +111,8 @@ export function BrowsesWith({ bot, directConnected, onConnect }: { bot: Bot; dir
     }
   };
   const select = (next: BrowseMode) => run(async () => {
-    if (next === mode && !bot.pendingBrowserChoice) return;
-    await settled({ mode: next, ...(next === "builtin" && bot.browserProfile ? { profile: bot.browserProfile } : {}), ...(next === "chrome-extension" ? { browser: "chrome" } : {}) });
+    if (next === mode && !bot.pendingBrowserChoice) { if (next === "chrome-extension" && ready) await startStoppedChat(bot); return; }
+    await settled({ mode: next, ...(next === "builtin" && bot.browserProfile ? { profile: bot.browserProfile } : {}), ...(next === "chrome-extension" ? { browser: "chrome", ...(waiting?.mode === next && waiting.profile ? { profile: waiting.profile } : {}) } : {}) });
   });
   const install = () => run(async () => {
     installPressedThisSession = true;
@@ -120,6 +137,9 @@ export function BrowsesWith({ bot, directConnected, onConnect }: { bot: Bot; dir
   const several = !named;
   const installed = chromeProfiles(status).length > 0;
   const fallback = fallbackChoice(bot);
+  const pausedIn = (status?.bindings ?? []).filter(binding => binding.state === "paused").map(binding => binding.threadId);
+  const running = bot.busy || !!bot.tasks?.some(task => task.busy);
+  const waitsFor = [...new Set((bot.tasks ?? []).filter(task => running ? task.busy : pausedIn.includes(task.threadId)).map(task => task.title))].join(" · ");
   const tiles = [
     ["builtin", Globe, `${bot.name}'s browser`, "Private · its own logins"],
     ["chrome-direct", Compass, "My Chrome", "Your logins · direct"],
@@ -139,7 +159,12 @@ export function BrowsesWith({ bot, directConnected, onConnect }: { bot: Bot; dir
         </button>;
       })}
     </div>
-    {!ready && <div data-connect-row className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+    {waiting && <div data-switch-row className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
+      <span role="status" className="min-w-36 flex-1 text-ink-secondary">{running ? t("browser.queued", { name: bot.name }) : pausedIn.length ? t("browser.server.browser-mode-transition.4", { value0: bot.name }) : null}
+        {waitsFor && <span className="block font-medium text-ink">{waitsFor}</span>}</span>
+      <button disabled={pending} onClick={() => void run(() => switchBrowserNow(bot, dispatch))} className={`${btn} bg-accent text-accent-ink`}>{t("browser.BrowserChoice.7")}</button>
+    </div>}
+    {!ready && !(waiting?.mode === mode && waiting.profile) && <div data-connect-row className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-sm">
       {mode === "chrome-direct"
         ? <><span className="min-w-36 flex-1 text-ink-secondary">Not connected yet. Chrome asks you to Allow once.</span><button disabled={pending} onClick={() => void run(onConnect)} className={`${btn} bg-accent text-accent-ink`}>Connect</button></>
         : ext === "failed"

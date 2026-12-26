@@ -5,6 +5,7 @@
 import { Suspense, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import { settingsSectionLabel } from "@/lib/settings-sections";
 import { ImageSettings } from "./ImageSettings";
 import { LazyBoundary, retryableLazy } from "./LazyBoundary";
@@ -53,7 +54,7 @@ export function ImagesSettings() {
         ) : (
           <div className="rounded-xl bg-card p-4">
             <LazyBoundary inline onRetry={ImageLibrary.retry}>
-              <Suspense fallback={<p role="status" className="text-[12px] text-ink-secondary">{t("imageLibrary.busy")}</p>}>
+              <Suspense fallback={<p role="status" className="text-[12px] text-ink-secondary">{sw("imageLibrary.busy")}</p>}>
                 <ImageLibrary.Component />
               </Suspense>
             </LazyBoundary>

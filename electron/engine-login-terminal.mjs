@@ -12,7 +12,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 //            input and output, which a spawned child with ignored stdio never has. Quoted word by word, and any word cmd would read
 //            refuses the launch. No PowerShell.
 //   Linux    the first emulator from a fixed absolute list, else the plain "Finish in your terminal" line.
-import { spawn } from "node:child_process";
+import { spawnOwnFds as spawn } from "./spawn-own-fds.mjs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
