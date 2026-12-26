@@ -1,0 +1,715 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1027-lookhealth-copyrev",
+    "account": "claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them"
+  },
+  "author": "cl-1027-lookhealth",
+  "date": "2026-12-25",
+  "base": "a9df3402e4",
+  "scope": "Health screen in the one look",
+  "strings": {
+    "en:ux.l2a.health.also": {
+      "text": "Also to fix",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.moreOne": {
+      "text": "1 more thing to fix below.",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.moreMany": {
+      "text": "{n} more things to fix below.",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.nothingElse": {
+      "text": "Nothing else needs a look.",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.partial": {
+      "text": "Your engines and key are working.",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.partialEngines": {
+      "text": "Your engines are working.",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.notHere": {
+      "text": "Not checked here",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.word.working": {
+      "text": "Working",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.word.onTime": {
+      "text": "On time",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.word.normal": {
+      "text": "Normal",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.backup.title": {
+      "text": "Backups need a look",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.others": {
+      "text": "Other engines",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.othersMeta": {
+      "text": "{n} that no bot uses",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.switchingOn": {
+      "text": "Switching on",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "en:ux.l2a.health.backingUp": {
+      "text": "Backing up",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "Your newest work is not backed up yet.",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "Your newest work is not backed up until one finishes.",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "en:ux.l2b.health.issue.dispatch.matters": {
+      "text": "Each of those messages shows what happened in its own chat.",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.also": {
+      "text": "Außerdem zu beheben",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.moreOne": {
+      "text": "Unten ist noch 1 Sache zu beheben.",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.moreMany": {
+      "text": "Unten sind noch {n} Dinge zu beheben.",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.nothingElse": {
+      "text": "Sonst braucht nichts einen Blick.",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.partial": {
+      "text": "Deine Engines und dein Schlüssel funktionieren.",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.partialEngines": {
+      "text": "Deine Engines funktionieren.",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.notHere": {
+      "text": "Hier nicht geprüft",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.word.working": {
+      "text": "Funktioniert",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.word.onTime": {
+      "text": "Pünktlich",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.word.normal": {
+      "text": "Unauffällig",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.backup.title": {
+      "text": "Backups brauchen einen Blick",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.others": {
+      "text": "Weitere Engines",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.othersMeta": {
+      "text": "{n}, die kein Bot nutzt",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.switchingOn": {
+      "text": "Wird eingeschaltet",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "de:ux.l2a.health.backingUp": {
+      "text": "Wird gesichert",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "Deine neueste Arbeit ist noch nicht gesichert.",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "Deine neueste Arbeit ist nicht gesichert, bis eins fertig wird.",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "de:ux.l2b.health.issue.dispatch.matters": {
+      "text": "Jede dieser Nachrichten zeigt in ihrem eigenen Chat, was passiert ist.",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.also": {
+      "text": "También por arreglar",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.moreOne": {
+      "text": "Abajo hay 1 cosa más por arreglar.",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.moreMany": {
+      "text": "Abajo hay {n} cosas más por arreglar.",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.nothingElse": {
+      "text": "Nada más merece un vistazo.",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.partial": {
+      "text": "Tus motores y tu clave funcionan.",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.partialEngines": {
+      "text": "Tus motores funcionan.",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.notHere": {
+      "text": "No se comprueba aquí",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.word.working": {
+      "text": "Funciona",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.word.onTime": {
+      "text": "Al día",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.word.normal": {
+      "text": "Sin incidencias",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.others": {
+      "text": "Otros motores",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.othersMeta": {
+      "text": "{n} que ningún bot usa",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.switchingOn": {
+      "text": "Activando",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "es:ux.l2a.health.backingUp": {
+      "text": "Haciendo la copia",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "Tu trabajo más reciente aún no tiene copia.",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "Tu trabajo más reciente no tiene copia hasta que termine una.",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "es:ux.l2b.health.issue.dispatch.matters": {
+      "text": "Cada uno de esos mensajes muestra lo ocurrido en su propio chat.",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.also": {
+      "text": "À régler aussi",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.moreOne": {
+      "text": "Encore 1 point à régler ci-dessous.",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.moreMany": {
+      "text": "Encore {n} points à régler ci-dessous.",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.nothingElse": {
+      "text": "Rien d'autre à surveiller.",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.partial": {
+      "text": "Tes moteurs et ta clé fonctionnent.",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.partialEngines": {
+      "text": "Tes moteurs fonctionnent.",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.notHere": {
+      "text": "Non vérifié ici",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.word.working": {
+      "text": "Fonctionne",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.word.onTime": {
+      "text": "À jour",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.word.normal": {
+      "text": "Rien à signaler",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.backup.title": {
+      "text": "Sauvegardes à vérifier",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.others": {
+      "text": "Autres moteurs",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.othersMeta": {
+      "text": "{n} qu'aucun bot n'utilise",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.switchingOn": {
+      "text": "Activation",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "fr:ux.l2a.health.backingUp": {
+      "text": "Sauvegarde en cours",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "Ton travail le plus récent n'est pas encore sauvegardé.",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "Ton travail le plus récent n'est pas sauvegardé tant qu'une sauvegarde ne se termine pas.",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "fr:ux.l2b.health.issue.dispatch.matters": {
+      "text": "Chacun de ces messages montre ce qui s'est passé dans son propre chat.",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.also": {
+      "text": "यह भी ठीक करना है",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.moreOne": {
+      "text": "नीचे ठीक करने की 1 और बात है।",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.moreMany": {
+      "text": "नीचे ठीक करने की {n} और बातें हैं।",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.nothingElse": {
+      "text": "देखने लायक और कुछ नहीं है।",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.partial": {
+      "text": "आपके इंजन और कुंजी काम कर रहे हैं।",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.partialEngines": {
+      "text": "आपके इंजन काम कर रहे हैं।",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.word.working": {
+      "text": "काम कर रहा है",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.word.onTime": {
+      "text": "समय पर",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.word.normal": {
+      "text": "सामान्य",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.backup.title": {
+      "text": "बैकअप पर एक नज़र डालें",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.others": {
+      "text": "दूसरे इंजन",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.switchingOn": {
+      "text": "चालू हो रहा है",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "hi:ux.l2a.health.backingUp": {
+      "text": "बैकअप लिया जा रहा है",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "आपका सबसे नया काम अभी बैकअप में नहीं है।",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "एक पूरा होने तक आपका सबसे नया काम बैकअप में नहीं है।",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "hi:ux.l2b.health.issue.dispatch.matters": {
+      "text": "उनमें से हर संदेश अपनी चैट में दिखाता है कि क्या हुआ।",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.also": {
+      "text": "ほかに直すもの",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.moreOne": {
+      "text": "下に、直すものがあと1件あります。",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.moreMany": {
+      "text": "下に、直すものがあと{n}件あります。",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.nothingElse": {
+      "text": "ほかに確認しておきたい項目はありません。",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.partial": {
+      "text": "エンジンもキーも正常です。",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.partialEngines": {
+      "text": "エンジンは正常です。",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.notHere": {
+      "text": "ここでは未確認",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.word.working": {
+      "text": "正常",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.word.onTime": {
+      "text": "予定どおり",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.backup.title": {
+      "text": "バックアップの確認が必要です",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.others": {
+      "text": "その他のエンジン",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.othersMeta": {
+      "text": "ボットが使っていないもの: {n}件",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.switchingOn": {
+      "text": "オンにしています",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "ja:ux.l2a.health.backingUp": {
+      "text": "バックアップ中",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "最新の作業はまだバックアップされていません。",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "完了するまで、最新の作業はバックアップされません。",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "ja:ux.l2b.health.issue.dispatch.matters": {
+      "text": "それぞれのメッセージのチャットで状況を確認できます。",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.also": {
+      "text": "Também para resolver",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.moreOne": {
+      "text": "Há mais 1 ponto para resolver abaixo.",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.moreMany": {
+      "text": "Há mais {n} pontos para resolver abaixo.",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.nothingElse": {
+      "text": "Nada mais precisa de uma olhada.",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.partial": {
+      "text": "Seus motores e sua chave estão funcionando.",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.partialEngines": {
+      "text": "Seus motores estão funcionando.",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.notHere": {
+      "text": "Não verificado aqui",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.word.working": {
+      "text": "Funcionando",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.word.onTime": {
+      "text": "Em dia",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.word.normal": {
+      "text": "Sem problemas",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.backup.title": {
+      "text": "Vale uma olhada nos backups",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.others": {
+      "text": "Outros motores",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.othersMeta": {
+      "text": "{n} que nenhum bot usa",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.switchingOn": {
+      "text": "Ligando",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2a.health.backingUp": {
+      "text": "Fazendo o backup",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "Seu trabalho mais novo ainda não tem backup.",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "Seu trabalho mais novo fica sem backup até que um termine.",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l2b.health.issue.dispatch.matters": {
+      "text": "Cada uma dessas mensagens mostra o que aconteceu no próprio chat.",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.also": {
+      "text": "还需要修复",
+      "en": "Also to fix",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.moreOne": {
+      "text": "下面还有 1 项需要修复。",
+      "en": "1 more thing to fix below.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.moreMany": {
+      "text": "下面还有 {n} 项需要修复。",
+      "en": "{n} more things to fix below.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.nothingElse": {
+      "text": "没有其他需要留意的。",
+      "en": "Nothing else needs a look.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.partial": {
+      "text": "你的引擎和密钥都正常。",
+      "en": "Your engines and key are working.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.partialEngines": {
+      "text": "你的引擎都正常。",
+      "en": "Your engines are working.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.notHere": {
+      "text": "此处不检查",
+      "en": "Not checked here",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.word.working": {
+      "text": "正常",
+      "en": "Working",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.word.onTime": {
+      "text": "按时",
+      "en": "On time",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.word.normal": {
+      "text": "正常",
+      "en": "Normal",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.backup.title": {
+      "text": "备份需要看一下",
+      "en": "Backups need a look",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.others": {
+      "text": "其他引擎",
+      "en": "Other engines",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.othersMeta": {
+      "text": "{n} 个没有机器人在用",
+      "en": "{n} that no bot uses",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.switchingOn": {
+      "text": "正在打开",
+      "en": "Switching on",
+      "verdict": "pass"
+    },
+    "zh:ux.l2a.health.backingUp": {
+      "text": "正在备份",
+      "en": "Backing up",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.issue.backupOverdue.matters": {
+      "text": "你最新的工作还没有备份。",
+      "en": "Your newest work is not backed up yet.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.issue.backupStalled.matters": {
+      "text": "在备份完成之前，你最新的工作不会被备份。",
+      "en": "Your newest work is not backed up until one finishes.",
+      "verdict": "pass"
+    },
+    "zh:ux.l2b.health.issue.dispatch.matters": {
+      "text": "每条消息都会在它自己的聊天里显示发生了什么。",
+      "en": "Each of those messages shows what happened in its own chat.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}
