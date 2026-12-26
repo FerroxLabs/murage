@@ -31,7 +31,7 @@ import { withHideInherit } from "../shared/win-hide-child-process.mjs";
 // host-status.json (owner-only, in the Sentinel output root, enums and times only) is the fixed file the server's
 // owner API reads for the host's view: { version: 1, installationId, at, registration, mechanism, heartbeat,
 // heartbeatAt, rootState }.
-import { execFile, spawn as spawnProcess } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -39,6 +39,7 @@ import { pathToFileURL } from "node:url";
 import {
   APPRUN_NO_SANDBOX, MAC_SENTINEL_PAUSED, createSentinelScheduleProvider, proveSentinelRegistration, readRegistrationRecord, reconcileSentinelRegistration, usesMacAppBinary, writeRegistrationRecord,
 } from "./sentinel-schedule.mjs";
+import { spawnOwnFds as spawnProcess } from "./spawn-own-fds.mjs";
 
 export const SENTINEL_HOST_STATUS_FILE = "host-status.json";
 export const SENTINEL_LAST_INSTALLATION_FILE = "sentinel-installation.json";

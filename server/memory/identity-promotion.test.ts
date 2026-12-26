@@ -18,10 +18,16 @@ import { buildEagerIndexes } from "./optional-index.ts";
 import { holdWritersForIndexBuild, writersHeldForIndexBuild } from "../database.ts";
 import { identityRecomputeStats, ensureIdentityIndexes, identityGeneration, identityIndexesReady, identitySourceSet, IDENTITY_SQL, recomputeIdentityOffThread, SMALL_STORE_ROWS } from "./provenance-stamp.ts";
 import { assertSkillProcedureEvidence, type SkillProcedureContext } from "../skills.ts";
-import { dropRecordKeys } from "./schema.ts";
+import { dropRecordKeys, IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX } from "./schema.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
-beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture"); });
+// A new install builds both identity indexes at its first open (database.ts, 1.0.27). These rows are about a store that does not have them
+// yet, as one an older build made: they are dropped, and the next open, no longer a first one, leaves them out.
+beforeEach(() => {
+  closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); setMemoryMode("capture");
+  for (const index of [IDENTITY_CANON_INDEX, IDENTITY_PARTITION_INDEX]) database().exec(`DROP INDEX IF EXISTS ${index}`);
+  closeDatabase();
+});
 
 function source(threadId: string) {
   const id = `source:${threadId}`;

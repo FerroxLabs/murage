@@ -13,27 +13,32 @@ import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { database, transaction } from "../database.ts";
 import { DATA_DIR } from "../config.ts";
+import { PROJECT_PRUNE_COPY_NAME, PROJECT_PRUNE_PARTIAL_NAME } from "../data-dir-inventory.ts";
 import { memcoreOn, openMemcore, memcoreEpochsReload, memcoreFile } from "../memcore/door.ts";
 import type { MemoryIndex } from "../memcore/index.ts";
 import { chatWindowsRepurged } from "../memcore/chat-windows.ts";
 import { BUMP_EPOCH_SQL, WORKSPACE_BOT } from "../memcore/note-store.ts";
 import { executionStore } from "../execution-audience.ts";
 import { forgetNotebookLines } from "../workspace.ts";
+import { foldLogWithin } from "../sqlite-checkpoint.ts";
 import { assertWalWriteAdmission, scrubWalAfterDelete, walReaderHolders } from "../wal-maintenance.ts";
-import { clearFreedPages, forgetVacuumOwed, forgetVacuumSettled, handBackFreePages } from "./root-set-compaction.ts";
+import { clearFreedPages, forgetVacuumOwed, forgetVacuumRefused, forgetVacuumSettled, handBackFreePages } from "./root-set-compaction.ts";
+import { serverQuitting } from "../quit-latch.ts";
+import { sealedForShutdown } from "../shutdown-seal.ts";
 import { holdWritersForIndexBuild, isDatabaseBusy, OWNER_SEND_QUEUE_MS } from "../db-busy.ts";
 import { foldedView, holdsWords } from "./forget-match.ts";
 import { deleteKept, deleteOwed, ensureForgetTables, FORGET_OWED, forgetRows, hasForgetRows, holdsDigest, holdsPhraseDigest, keptRows, nextKeptSeq, noteForgottenPhrases, phraseDigest, putKept, putOwed, type KeptRow, type PhraseDigest } from "./forgotten-phrases.ts";
 import { forgetWordsInput } from "./forget-words.ts";
 import { copyLineKeysHolding, forgetCopyLinesHolding } from "./restore.ts";
 import { forgottenLineKey, forgottenLineKeys, phraseLineKey } from "./line-keys.ts";
+import { KEPT_LINE_KEY, KEPT_OWNER_LINE, KEPT_PHRASE, KEPT_WORD, keptMatcher, keptRule, ownerLineDigest, type KeptMatch } from "./kept-passes.ts";
 import { WORKSPACE_PLACE } from "../memcore/places.ts";
 import { connectionHoldCode } from "./integrity-flags.ts";
 import { MEMORY_OPEN_HOLD } from "./open-set-aside.ts";
 import { cleanSetAside, setAsideRowInReach } from "./set-aside.ts";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { copyPlaceAbsent, projectUpdateCopyPlaces, removeProjectUpdateCopy } from "../project-update-copy.ts";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { indexQuarantineNames } from "./index-quarantine.ts";
 
 /** Reach: the tool's (one bot, the chat it was asked in) or the owner's Settings forget (every bot). */
@@ -57,6 +62,8 @@ export interface ForgetStops {
    *  names gets that waiting pass: when it ends, once `notebook.done` answers (false: a proven refusal, no sweep), runKeptPasses runs it from
    *  its rows (DESIGN-TURNKEEP-R8 T3), so a native write during the turn cannot keep the words. */
   protectKeptTurns?(botId: string, words: readonly string[], notebook?: { holds: (line: string) => boolean; done: Promise<boolean>; ids: ReadonlyMap<string, string> }): void;
+  /** messages.db is not free for a rewrite nobody waits for: a backup runs, a restart for one is prepared, or the writers have begun to close. */
+  filesHeld?(): boolean;
   /** A kept turn's notebook pass of this bot still waits for its turn to end (Try again leaves its rows to that end). */
   keptWaiting?(botId: string): boolean;
 }
@@ -130,9 +137,11 @@ function rescueReport(): Rescue | undefined {
   const rescueCopies: SafetyCopy[] = [];
   let unreadable = false;
   const parent = dirname(DATA_DIR), prefix = basename(DATA_DIR) + "-rescue-";
+  // Windows folder names have no letter case and DATA_DIR is held in lower case there, so a copy is matched in any case.
+  const named = (name: string) => (process.platform === "win32" ? name.toLowerCase().startsWith(prefix.toLowerCase()) : name.startsWith(prefix));
   try {
     for (const entry of readdirSync(parent, { withFileTypes: true })) {
-      if (!entry.name.startsWith(prefix) || !entry.isDirectory()) continue;
+      if (!named(entry.name) || !entry.isDirectory()) continue;
       const place = join(parent, entry.name);
       const date = /^\d{4}-\d{2}-\d{2}/.exec(entry.name.slice(prefix.length))?.[0] ?? lstatSync(place).mtime.toISOString().slice(0, 10);
       rescueCopies.push({ place, date });
@@ -140,7 +149,8 @@ function rescueReport(): Rescue | undefined {
   } catch { unreadable = true; }
   try {
     for (const entry of readdirSync(DATA_DIR, { withFileTypes: true })) {
-      if (entry.isFile() && (entry.name.startsWith("memcore.db.corrupt-") || /^messages\.pre-memory-v[234]\.db(?:-wal|-shm|-journal)?$/.test(entry.name)))
+      if (entry.isFile() && (entry.name.startsWith("memcore.db.corrupt-") || /^messages\.pre-memory-v[234]\.db(?:-wal|-shm|-journal)?$/.test(entry.name)
+        || PROJECT_PRUNE_COPY_NAME.test(entry.name) || PROJECT_PRUNE_PARTIAL_NAME.test(entry.name)))
         rescueCopies.push({ place: join(DATA_DIR, entry.name) });
     }
     for (const name of indexQuarantineNames(join(DATA_DIR, "memory-index.db"))) rescueCopies.push({ place: join(DATA_DIR, name) });
@@ -212,7 +222,9 @@ export function notebookPass(copyBots: readonly string[] | null, holds: (line: s
 // A door can commit before throwing. Reserve its restart pass first, and never retire another forget's row. `keys` (a phrase's line keys,
 // FORGET-DESIGN-1222 B1) are owed in the same transaction, units 0 (no window matches them), and a phrase's own folded digest with its
 // length, so the start's core pass can match its notes (Astra 602079d1b2 High); `fresh` gets the rows this call wrote.
+let logsReserved = 0; // how many Forgets have asked for the log row (runOwedRewrite)
 function reserveLog(keys: ReadonlyArray<readonly [string, string, number]> = [], fresh: Array<readonly [string, string]> = []): boolean {
+  logsReserved++;
   try {
     return transaction(db => {
       for (const [bot, key, units] of keys) if (putOwed(db, bot, key, units)) fresh.push([bot, key]);
@@ -262,6 +274,7 @@ async function saidAfterPasses<T>(answer: T, pass: { copies: boolean; files: boo
   let scrubbed = false;
   try { scrubbed = await clearFreedPages(database(), { hold: holdWritersForIndexBuild }) && await scrubWalAfterDelete(); } catch { scrubbed = false; }
   if (scrubbed && written) releaseLog();
+  if (!scrubbed) rewriteLeftOwed();
   const owed = [...pass.copies || pass.files ? ["notebook"] : [], ...scrubbed ? [] : ["disk-log"]];
   if (!owed.length) return answer;
   const said = answer as T & { pending?: string[] };
@@ -336,7 +349,7 @@ export async function forgetOne(rawWords: readonly string[], reach: ForgetReach)
     try { scrubbed = await clearFreedPages(database(), { hold: holdWritersForIndexBuild }) && await scrubWalAfterDelete(); } catch { scrubbed = false; }
     // windows that could not go now are said and owed: their call rows stay, so their bots are held until a pass re-purges them (Astra 032b154686 H2)
     if (!windows) left.push("chat-windows");
-    if (!scrubbed || !flushed) left.push("disk-log");
+    if (!scrubbed || !flushed) { left.push("disk-log"); rewriteLeftOwed(); }
     // 6 DONE (DESIGN-FORGETSTART-1026 rev 1 rule 3): the call rows settle by the pass's rule; rows that could not or may not be deleted hold
     // their bots (a core delete that failed, left "notes", holds them at once: W-LIVE-NOTES); a busy log alone leaves the log row, nobody held
     // a copies pass that failed is not per bot: the call rows stay whole, as for the core
@@ -383,15 +396,6 @@ function decodedHolds(value: unknown, words: readonly string[]): boolean {
  *  never the words), committed BEFORE its Forget deletes anything (T1); the owner editor's added lines are owner rows; every row carries an
  *  order (SEQ). THE RULE, at turn end (T3), start and Try again (T4): pass P takes line L of file F iff P's rows match L and no owner row
  *  (F, L) is newer than P. */
-export type KeptMatch = { digest: string; units: number; kind: number };
-const KEPT_WORD = 0, KEPT_PHRASE = 1, KEPT_LINE_KEY = 2, KEPT_OWNER_LINE = 3;
-// keyed by the file's path inside the data folder, never the absolute path: a folder restored at another path keeps its owner rows (Astra :35745)
-const ownerLineDigest = (file: string, line: string) => `${digestOf(relative(DATA_DIR, file).split(sep).join("/"))}:${digestOf(line)}`;
-function keptMatcher(rows: readonly KeptMatch[]): (line: string) => boolean {
-  const words = rows.filter(row => row.kind === KEPT_WORD), phrases = rows.filter(row => row.kind === KEPT_PHRASE), keys = new Set(rows.filter(row => row.kind === KEPT_LINE_KEY).map(row => row.digest));
-  return line => (words.length > 0 && holdsDigest(words, line)) || (keys.size > 0 && keys.has(forgottenLineKey(line) ?? ""))
-    || phrases.some(row => { for (let at = 0; at + row.units <= line.length; at++) if (digestOf(line.slice(at, at + row.units)) === row.digest) return true; return false; });
-}
 const turnRunning = (live: readonly string[]) => Object.assign(new Error(`MEMORY_FORGET_TURN_RUNNING: a turn could not be stopped${live.length ? ` in chat ${live[0]}` : ""}, so nothing was forgotten. Stop it there, then ask again.`), { status: 409, chats: live });
 /** One pass per kept generation of each bot, its id made before any row is written. */
 type KeptPlan = { bot: string; generation: string; threadId: string; id: string };
@@ -442,9 +446,7 @@ export function runKeptPasses(botId: string, ids: readonly string[] | null, reti
   try { mine = keptRows(database()).filter(row => row.bot === botId); } catch (error) { console.error(`[forget] the kept turn passes of bot ${botId} could not be read`, error); return false; }
   const run = mine.filter(row => row.kind !== KEPT_OWNER_LINE && (ids === null || ids.includes(row.pass)));
   const gone = [...new Set(run.map(row => row.pass))];
-  const passes = gone.map(pass => { const rows = run.filter(row => row.pass === pass); return { seq: Math.max(...rows.map(row => row.seq)), holds: keptMatcher(rows) }; });
-  const owner = new Map(mine.filter(row => row.kind === KEPT_OWNER_LINE).map(row => [row.digest, row.seq] as const));
-  if (passes.length && !forgetKeptTurnLines(botId, (line, file) => passes.some(pass => pass.holds(line) && !((owner.get(ownerLineDigest(file, line)) ?? 0) > pass.seq)))) return false;
+  if (gone.length && !forgetKeptTurnLines(botId, keptRule(DATA_DIR, mine, run))) return false;
   // W17: a sweep of a generation whose close is unconfirmed keeps its rows (`retire` false): that engine may still write
   if (!retire) return true;
   try {
@@ -491,7 +493,7 @@ export function ownerNotebookSave(botId: string, file: string, before: string | 
       added = [...new Set(text.split("\n"))].filter(line => !had.has(line) && passes.some(holds => holds(line)));
       if (!added.length) return;
       const seq = nextKeptSeq(db);
-      for (const line of added) putKept(db, { bot: botId, pass: "", digest: ownerLineDigest(file, line), units: 0, kind: KEPT_OWNER_LINE, seq }, true);
+      for (const line of added) putKept(db, { bot: botId, pass: "", digest: ownerLineDigest(DATA_DIR, file, line), units: 0, kind: KEPT_OWNER_LINE, seq }, true);
     });
   } catch (error) {
     console.error(`[forget] the owner lines of bot ${botId} could not be kept; the save is refused`, error);
@@ -500,7 +502,7 @@ export function ownerNotebookSave(botId: string, file: string, before: string | 
   return saved => {
     const now = new Set(text.split("\n")), gone = saved ? [...new Set((before ?? "").split("\n"))].filter(line => !now.has(line)) : added;
     if (!gone.length) return;
-    try { transaction(db => { for (const line of gone) deleteKept(db, { bot: botId, kind: KEPT_OWNER_LINE, digest: ownerLineDigest(file, line) }); }); }
+    try { transaction(db => { for (const line of gone) deleteKept(db, { bot: botId, kind: KEPT_OWNER_LINE, digest: ownerLineDigest(DATA_DIR, file, line) }); }); }
     catch (error) { console.error(`[forget] the owner lines of bot ${botId} could not be settled after a save`, error); }
   };
 }
@@ -616,6 +618,7 @@ export function forgetIdsWithNotebook<T>(door: () => T, db: DatabaseSync, ids: {
   // a door that throws may have committed part of its work first: the row stays for the start's pass (fail closed; Astra cdefa115d8)
   let answer: T;
   try { answer = door(); stops?.settleOriginal?.(); }
+  catch (error) { startPassOwed = true; throw error; }
   finally {
     // after the door returns or throws: only the asked ids gone count (a refused id leaves no row); this read failing leaves every row and
     // holds the bot "notebook"; the waiting pass is registered whenever rows stay, its live guards from the narrowed texts only
@@ -727,7 +730,7 @@ export function retryOwedForgets(): ReturnType<typeof forgetHeldState> {
 export function finishOwedForgets(): void {
   const db = database();
   const rows = db.prepare(`SELECT bot_id,digest,units FROM ${forgetRows(db, OWED)}`).all() as Array<{ bot_id: string; digest: string; units: number }>;
-  if (!rows.length) { held = new Map(); return; }
+  if (!rows.length) { held = new Map(); startPassOwed = false; return; }
   const byBot = new Map<string, Array<{ digest: string; units: number }>>();
   for (const row of rows) if (row.bot_id !== "") { const list = byBot.get(row.bot_id) ?? []; list.push({ digest: row.digest, units: Number(row.units) }); byBot.set(row.bot_id, list); }
   const corePath = memcoreFile(DATA_DIR);
@@ -772,17 +775,22 @@ export function finishOwedForgets(): void {
   let windows = true;
   if (core) try { openMemcore(DATA_DIR); windows = chatWindowsRepurged(undefined, true); } catch { windows = false; }
   // the log of each file (the start's own TRUNCATE, as the migrating start runs it, database.ts): busy leaves the log row, which holds nobody
-  const truncate = (target: DatabaseSync) => { target.exec("PRAGMA busy_timeout=1000"); return Number((target.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy?: number } | undefined)?.busy ?? 1) === 0; };
+  // one second for each file is all this pass may ever wait (sqlite-checkpoint.ts foldLogWithin)
   let log = false, step = "pages";
-  try { log = handBackFreePages(db) && (step = "messages log", truncate(db)) && (step = "core log", !core || truncate(openMemcore(DATA_DIR).database)); } catch { log = false; }
+  try { log = handBackFreePages(db) && (step = "messages log", foldLogWithin(db, 1000)) && (step = "core log", !core || foldLogWithin(openMemcore(DATA_DIR).database, 1000)); } catch { log = false; }
   if (!log) console.info(`[forget] the owed log pass stopped at the ${step} (transaction open ${db.isTransaction}, readers ${walReaderHolders().join(",") || "none"}); its row stays`);
   settle(groups, windows, log, keep || aside, true);
   vacuumOwed = !log && !keep && !aside;
+  if (windows) startPassOwed = false;
 }
 /** H117 C3 (MAIN-RULING n4:25282): the one VACUUM a forget cut off before it owes runs in the hand-back worker, off the serving thread, once
  *  the start has listened (index.ts runAfterListen: inside the start its lock would refuse the start's own writes); the log row stays until
- *  it reports, then the start's pass runs again. Not owed, busy or failed: the row stays for the next start or Try again. */
+ *  it reports, then the start's pass runs again. Refused for now (root-set-compaction.ts forgetVacuumRefused: the start's own check of
+ *  earlier memory is still running, say): the rewrite alone is asked for again (runOwedRewrite). A rewrite that ran and failed: the row
+ *  stays for the next start or Try again. */
 let vacuumOwed = false;
+/** A Forget by id whose door threw may owe the start's pass more than the log: its log row is not the timer's (runOwedRewrite) to take. */
+let startPassOwed = false;
 let owedPass: Promise<void> | undefined;
 /** N-10 (MAIN-RULING n4:26298, N1): the start's owed VACUUM and the scrub of its log. The VACUUM leaves its whole new copy (about the file's
  *  size) in messages.db's log, which no write is admitted past (wal-maintenance.ts WAL_ADMISSION_BYTES) until the scrub and the pass copy it:
@@ -794,7 +802,11 @@ let owedFinish: Promise<void> = Promise.resolve();
 export const forgetWritesSettled = (): Promise<void> => Promise.all([forgetVacuumSettled(), owedFinish]).then(() => undefined, () => undefined).then(() => assertWalWriteAdmission());
 export function finishOwedForgetVacuum(): void {
   if (!vacuumOwed || owedPass) return;
-  try { if (!forgetVacuumOwed(database())) return; } catch { return; }
+  try {
+    const db = database();
+    if (!forgetVacuumOwed(db)) return;
+    if (forgetVacuumRefused(db)) { askOwedRewrite(); return; }
+  } catch { return; }
   // a forget running when it reports: the pass runs once that forget has ended (its settle keeps the log row), never dropped (N-13). Its
   // log is first scrubbed off the serving thread as a live forget's is (wal-maintenance copies the VACUUM's log, which the pass's one TRUNCATE
   // found busy with no transaction open and no reader, q1026-forgetkill r14 ev/diagA, diagB), so that TRUNCATE has nothing left to wait on
@@ -814,4 +826,49 @@ export function finishOwedForgetVacuum(): void {
     owedPass = undefined;
     stops?.ended();
   });
+}
+
+/** The rewrite alone, for a start or a Forget it was refused to: asked again every second, by one timer, until it may run. It only rewrites
+ *  messages.db, marks that done and scrubs its log (and the core file's). It deletes, matches and replays nothing: what a Forget still owes beyond the rewrite
+ *  (its call rows) stays for the next start or Try again, whose pass knows no reach (guest places) and no cut (notes saved since). */
+const OWED_REWRITE_ASK_MS = 1_000;
+let owedAsk: ReturnType<typeof setTimeout> | undefined;
+function askOwedRewrite(): void {
+  owedAsk ??= setTimeout(() => { owedAsk = undefined; runOwedRewrite(); }, OWED_REWRITE_ASK_MS).unref();
+}
+/** A Forget that answered "disk-log" while the folder still owes the rewrite. */
+function rewriteLeftOwed(): void { try { if (forgetVacuumOwed(database())) askOwedRewrite(); } catch { /* the next start asks */ } }
+const turnLive = (): boolean => (stops?.bots() ?? []).some(bot => stops!.liveChats(bot).length > 0 || (stops!.keptChats?.(bot).length ?? 0) > 0);
+function runOwedRewrite(): void {
+  // (Quit has begun: the next start finishes it, never a rewrite inside the few seconds a close has)
+  if (serverQuitting() || sealedForShutdown()) return;
+  let rewrite = false;
+  try {
+    const db = database();
+    if (!hasForgetRows(db, OWED, "bot_id='' AND digest=''")) return;
+    rewrite = forgetVacuumOwed(db); // false: another Forget did it, or this timer before; only its log is left
+    if (running || owedPass || turnLive() || stops?.filesHeld?.() || (rewrite && forgetVacuumRefused(db))) { askOwedRewrite(); return; }
+  } catch { askOwedRewrite(); return; }
+  const begun = forgetsBegun, reserved = logsReserved;
+  let freed = false;
+  const scrubbed = clearFreedPages(database(), { hold: holdWritersForIndexBuild }).then(done => { freed = done; return done && scrubWalAfterDelete(rewrite ? OWNER_SEND_QUEUE_MS : undefined); }).catch(() => false);
+  const pass = scrubbed.then(async done => {
+    // (a Forget that waited for this starts first, as for the start's rewrite: its own words are in the log again, so the log is asked once more)
+    await new Promise(resolve => setImmediate(resolve));
+    if (running || forgetsBegun !== begun || logsReserved !== reserved) askOwedRewrite();
+    // a rewrite that ran and failed, a file that cannot hand pages back, or a Forget that threw: the row is the next start's
+    else if (!freed || startPassOwed) return;
+    else if (done && coreLogFolded()) releaseLog();
+    else askOwedRewrite(); // rewritten, but a reader still holds a log: asked until it lets go
+  });
+  if (!rewrite) return; // the log alone holds up no turn and no Forget
+  owedFinish = scrubbed.then(() => undefined);
+  owedPass = pass.finally(() => {
+    owedPass = undefined;
+    stops?.ended();
+  });
+}
+/** The core file's log too, as the start's pass does before the log row goes. One short try: a reader is met again at the next ask. */
+function coreLogFolded(): boolean {
+  try { return !memcoreOn() || !existsSync(memcoreFile(DATA_DIR)) || foldLogWithin(openMemcore(DATA_DIR).database, 25); } catch { return false; }
 }

@@ -30,6 +30,8 @@ beforeAll(async () => {
         const auth=init?.headers?.authorization;
         // Flux Router answering, and saying no to this key.
         if(auth==='Bearer sk-flux-FAKE_REFUSED')return Promise.resolve(new Response('{"error":"invalid api key"}',{status:401}));
+        if(auth==='Bearer sk-flux-FAKE_REFUSED_AT_FIRST_RUN')return Promise.resolve(new Response('{}',{status:401}));
+        if(auth==='Bearer sk-flux-FAKE_UNASKED_AT_FIRST_RUN')return Promise.reject(new TypeError('fetch failed'));
         // Nothing answering at all. A good key on a machine with no way out.
         if(auth==='Bearer sk-flux-FAKE_UNREACHABLE')return Promise.reject(new TypeError('fetch failed'));
         if(auth!=='Bearer '+process.env.FLUX_API_KEY)throw Error('Wrong fixture credential');
@@ -98,4 +100,41 @@ it("says whether a failed test was the key or the trip, and never echoes either 
   expect(offline.body.code).toBe("offline");
   expect(offline.body.code).not.toBe("unauthorized");
   expect(JSON.stringify(offline.body)).not.toContain("FAKE");
+}, 30_000);
+
+it("answers the desktop, and nobody else, whether a key made now would be kept", async () => {
+  const saved = await api("GET", "/api/flux-connection");
+  const empty = await api("POST", "/api/flux-connection/mutate", { action: "disconnect", revision: saved.body.revision });
+  const ready = await api("POST", "/api/flux-connection/mutate", { action: "connect", revision: empty.body.revision, key: "sk-flux-FAKE_READY" });
+  expect(ready.status).toBe(200);
+  expect((await api("POST", "/api/flux-connection/replace", { phase: "check", action: "replace" })).status).toBe(404);
+  expect(await api("POST", "/api/flux-connection/replace", { phase: "check", action: "replace" }, true)).toEqual({ status: 200, body: { revision: ready.body.revision, flux: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+  expect((await api("POST", "/api/flux-connection/replace", { phase: "check", action: "connect" }, true)).status).toBe(409);
+  // It held nothing and changed nothing.
+  expect((await api("GET", "/api/flux-connection")).body.revision).toBe(ready.body.revision);
+  expect((await api("POST", "/api/flux-connection/mutate", { action: "disconnect", revision: ready.body.revision })).status).toBe(200);
+}, 30_000);
+
+/** The first run keeps "Try again" on screen for as long as the step is open, so this route is what takes it away. */
+it("a key Flux refuses never finishes the first run's Flux step, and neither does one still being saved", async () => {
+  const done = async () => (await api("GET", "/api/setup")).body.steps.find((step: any) => step.id === "flux").status === "done";
+  const save = async (action: string, revision: string, key: string) => {
+    const { lease } = (await api("POST", "/api/flux-connection/replace", { phase: "begin", input: { action, revision, key } }, true)).body;
+    const saved = await api("POST", "/api/flux-connection/replace", { phase: "commit", lease }, true); expect(saved.status).toBe(200);
+    const meanwhile = await done();
+    expect((await api("POST", "/api/flux-connection/replace", { phase: "finish", lease }, true)).status).toBe(200);
+    return { revision: saved.body.revision as string, meanwhile };
+  };
+  expect(await done()).toBe(false);
+  const refused = await save("connect", (await api("GET", "/api/flux-connection")).body.revision, "sk-flux-FAKE_REFUSED_AT_FIRST_RUN");
+  expect(refused.meanwhile).toBe(false);
+  expect((await api("POST", "/api/flux-connection/test", {})).body.code).toBe("unauthorized");
+  expect(await done()).toBe(false);
+  // Flux could not be asked about the next one: it counts once it is saved, as before, and not while it is being saved.
+  const unasked = await save("replace", refused.revision, "sk-flux-FAKE_UNASKED_AT_FIRST_RUN");
+  expect(unasked.meanwhile).toBe(false);
+  expect(await done()).toBe(true);
+  // A step already finished is not taken back by a later key.
+  await save("replace", unasked.revision, "sk-flux-FAKE_REFUSED_AT_FIRST_RUN");
+  expect(await done()).toBe(true);
 }, 30_000);

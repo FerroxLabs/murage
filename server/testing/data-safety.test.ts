@@ -196,6 +196,7 @@ const ALLOWLIST: Record<string, string> = {
   "server/cloud-home/own-server.ts": "removeConnection deletes only <data dir>/own-server/bin, the fixed wrapper folder writeWrapper made; the path is rebuilt from the data dir, never from a caller or request, and never the data dir itself",
   "src/e2e/function-sweep-fixture.ts": "'rm -rf ~/Documents/old-drafts' is the subtitle text of a fixture Needs-you card the sweep spec looks for on screen; no command string here is ever run",
   "src/e2e/function-sweep-needs.human.spec.ts": "'rm -rf ~/Documents/old-drafts' is the visible row text the spec finds and asserts on in the browser page; nothing executes it",
+  "src/e2e/function-sweep-today.human.spec.ts": "'rm -rf ~/Documents/old-drafts' is the visible row text the spec finds on the Today page and asserts on; nothing executes it",
   "src/e2e/needs-inline-approve.human.spec.ts": "'rm -rf ~/Documents/old-drafts' is the subtitle of a fixture approval card the spec draws in the browser; nothing executes it",
 };
 
