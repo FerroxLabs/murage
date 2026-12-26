@@ -78,7 +78,7 @@ import { instructionsPreview } from "@/lib/channel-instructions";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { JumpToLatestButton } from "./JumpToLatestButton";
 import { jumpScrollBehavior, jumpToLatestVisible, shortTranscriptReveal, useCanScroll } from "@/lib/transcript-viewport";
-import { ErrorBanner, ErrorRow, MessageActionSheet, type MessageAction } from "./ChatView";
+import { ActivityChip, ErrorBanner, ErrorRow, MessageActionSheet, type MessageAction } from "./ChatView";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { Composer } from "./Composer";
 import { GroupTaskPicker } from "./TaskPicker";
@@ -166,7 +166,7 @@ import { useRoomChips } from "@/lib/learned-chips";
 import { ChipsProvider, MessageChip } from "./LearnedChip";
 import { useReplyDraft } from "@/lib/drafts";
 import { modShortcut } from "@/lib/mod-shortcut";
-import { useMessageById } from "@/lib/held-message";
+import { useMessageById, useReplyTarget } from "@/lib/held-message";
 import { findTask, isTruncated } from "@/lib/task-window";
 import { loadProjectTab, projectViewTab, saveProjectTab, type ProjectTab } from "@/lib/project-tab";
 import { fromAnswer } from "@/state/answer-tag";
@@ -447,6 +447,8 @@ export const Transcript = memo(function Transcript({
           ) : m.kind === "activity" && m.murage?.held ? (
             // SE03 (ASTRA f33c75a6f4): a room's held items get the same row as a 1:1 chat: Retry, or for an ended run Dismiss + Run again
             <HeldQueueRow text={m.tool?.name ?? ""} count={m.murage.held.count} items={m.murage.held.items} bots={state.bots} onRetry={async (id, botId, restoreGen) => { await api(`/api/bots/${botId}/held-continuations/${id}/retry`, { method: "POST", body: JSON.stringify({ threadId: group.threadId, ...(restoreGen ? { restoreGen } : {}) }) }); }} onDismiss={async (id, botId) => { await api(`/api/bots/${botId}/held-continuations/${id}/dismiss`, { method: "POST", body: JSON.stringify({ threadId: group.threadId }) }); }} onRunAgain={routineId => dispatch({ type: "runRoutine", routineId })} onJump={messageId => dispatch({ type: "focusMessage", threadId: group.threadId, messageId })} />
+          ) : m.kind === "activity" && m.tool?.notRun ? (
+            <ActivityChip message={m} botName={memberOf(m.from?.botId)?.name ?? m.from?.name ?? "This bot"} />
           ) : actor === "murage" || (errorRow && (group.channelProject || m.murage || !memberFor(m))) ? (
             <MurageMessageRow message={m} group={group} members={members} disabledReason={group.channelProject ? projectWriteReason(project) : state.config?.features?.roomsQueue === true ? null : "Request controls are not available yet"} />
           ) : m.kind === "secret" && m.secret && m.from?.botId ? (
@@ -469,11 +471,12 @@ export const Transcript = memo(function Transcript({
             <div className="flex justify-start">
               <QuestionCard message={m} threadId={group.threadId} groupId={group.id} botName={memberOf(m.from?.botId)?.name} />
             </div>
+          ) : m.kind === "options" && m.card?.emailTrustOffer ? (
+            // the trust offer first: its card also carries an emailSend link to its approval record
+            <div className="flex justify-start"><EmailTrustOfferCard threadId={group.threadId} message={m} /></div>
           ) : m.kind === "options" && m.card?.emailSend ? (
             // bot email (1.0.9): the email card answers with its own Send / Edit / Don't send, never the generic approval box
             <div className="flex justify-start"><EmailSendCard threadId={group.threadId} message={m} /></div>
-          ) : m.kind === "options" && m.card?.emailTrustOffer ? (
-            <div className="flex justify-start"><EmailTrustOfferCard threadId={group.threadId} message={m} /></div>
           ) : m.kind === "options" && m.card?.requestId && m.card.tool ? (
             <div className="flex justify-start">
               <ApprovalCard bot={memberOf(m.from?.botId)} message={m} />
@@ -1536,11 +1539,12 @@ export function GroupView({ group }: { group: Group }) {
   // A dialog whose chunk is loading or failed never mounted, so it cannot hand focus back: the menu button gets it.
   const dismissLifecycleDialog = () => { setLifecycleDialog(null); };
   const closeDetails = useCallback(() => setDetailsSection(null), []);
-  const { replyTo, selectReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
+  const { replyTo: heldReply, replyId, selectReply, clearReply, consumeReply, restoreReply } = useReplyDraft(
     group.threadId,
     `group:${group.id}:${group.threadId}`,
     roomMessages,
   );
+  const replyTo = useReplyTarget(group.threadId, replyId, heldReply, roomMessages);
   const membersTriggerRef = useRef<HTMLButtonElement>(null);
   const closeMembers = useCallback(() => setMembersOpen(false), []);
   useEffect(() => setFindOpen(false), [group.threadId]);

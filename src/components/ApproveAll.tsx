@@ -15,6 +15,9 @@
 // closes, and a preview still loading is dropped. An apply in flight keeps its lock; its result line stays only while
 // the list just loses rows it was pressed over. Nothing here decides eligibility.
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { createPortal } from "react-dom";
+import { ListChecks, Loader2 } from "lucide-react";
+import { Button } from "./ui/Button";
 import { api, requestFailedSentence, useStoreIfAny } from "@/state/store";
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
@@ -107,7 +110,12 @@ export function stepAfterListChange(step: { at: string; pressed?: readonly strin
 /** The kind under a line on the phone sheet, the same words as a row's grey line. */
 const kindWords = (kind: string) => t(`ux.l2b.door.kind.${["command", "edit", "app"].includes(kind) ? kind : "other"}` as LocaleKey);
 
-export function ApproveAllButton({ ready, listed, threadId, counts: displayedCounts, scope = "screen", screen, refreshes, onApplied, onChanged }: {
+export function ApproveAllButton({ ready, listed, threadId, counts: displayedCounts, scope = "screen", screen, refreshes, onApplied, onChanged, head, calm }: {
+  /** ONE LOOK (1.0.27): the place in the page's head where the button is drawn, as the page's one primary button (null until
+   *  it is on the page). Left out: the button stays above its panel, in the old look (the Inbox dialog, a chat). */
+  head?: HTMLElement | null;
+  /** head only: an open card has its own primary button, so this one steps back */
+  calm?: boolean;
   /** NOLIM-1019 N3: the Inbox's own tally of the approvals on screen (shown) and the ones the server stamped ok */
   counts?: ReturnType<typeof approveAllCounts>;
   /** "screen" (Inbox, Needs you): a press answers exactly the ok rows on screen. "thread" (the chat, Rev 3.3, which cannot
@@ -217,6 +225,16 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
     focusBack.current = false;
     document.querySelector<HTMLButtonElement>("[data-approve-all]")?.focus();
   }, [step.at]);
+
+  const inHead = head !== undefined;
+  // In the page's head the button stays on screen while the list scrolls, but what it opens, says or fails with is at the
+  // top of that list: bring it into view when it comes. One taller than the list starts at its top.
+  const root = useRef<HTMLDivElement>(null);
+  const shows = error ?? (step.at === "idle" || step.at === "previewing" || step.at === "saving" || (step.at === "applying" && !step.rv) ? null : step.at);
+  useEffect(() => {
+    const at = root.current, list = at?.closest("[data-box-body]");
+    if (inHead && shows && at && list) at.scrollIntoView?.({ block: at.offsetHeight > list.clientHeight ? "start" : "nearest" });
+  }, [inHead, shows]);
 
   // NOLIM-1019 N3: two waiting approvals show the button, whether or not any can go in bulk (the 11-06 gate counted only
   // `bulk: ok` rows, so a list of held cards hid it). Under 2 there is no button. The chat does not know which cards are
@@ -439,10 +457,18 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
     return { ...cur, selection: next };
   });
 
-  return <div className="mt-3">
-    {/* "The list changed" is never a dead end (Astra): the note keeps an enabled Approve all */}
-    {(step.at === "idle" || step.at === "note" || step.at === "result" || step.at === "done") && counts.visible && <button type="button" data-approve-all className={`${button} bg-accent text-accent-ink`} disabled={counts.disabled} onClick={press}>{label}</button>}
-    {(step.at === "applying" || step.at === "previewing" || step.at === "saving") && <button type="button" data-approve-all className={`${button} bg-accent text-accent-ink`} disabled aria-busy="true">{t("approveAll.busy", { n: step.n })}</button>}
+  const busyLabel = step.at === "applying" || step.at === "previewing" || step.at === "saving" ? t("approveAll.busy", { n: step.n }) : null;
+  /* "The list changed" is never a dead end (Astra): the note keeps an enabled Approve all */
+  const offered = (step.at === "idle" || step.at === "note" || step.at === "result" || step.at === "done") && counts.visible;
+  const kind = calm ? "secondary" : "primary";
+  const control = inHead
+    ? offered ? <Button key="approve-all" kind={kind} icon={ListChecks} data-approve-all disabled={counts.disabled} onClick={press}>{label}</Button>
+      : busyLabel && <Button key="approve-all" kind={kind} icon={Loader2} className="[&_svg]:animate-spin" data-approve-all disabled aria-busy="true">{busyLabel}</Button>
+    : offered ? <button type="button" data-approve-all className={`${button} bg-accent text-accent-ink`} disabled={counts.disabled} onClick={press}>{label}</button>
+      : busyLabel && <button type="button" data-approve-all className={`${button} bg-accent text-accent-ink`} disabled aria-busy="true">{busyLabel}</button>;
+
+  return <div ref={root} className={inHead ? "empty:hidden [&>:first-child]:mt-0" : "mt-3"}>
+    {inHead ? head && createPortal(control, head) : control}
     {error && <p role="alert" className="mt-2 text-[13px] text-danger">{error}</p>}
     {(step.at === "review" || step.at === "refreshing" || (step.at === "applying" && step.rv) || step.at === "done") && (() => {
       const mode = step.at === "review" ? (step.expired ? "expired" : "review") : step.at === "applying" ? "applying" : step.at === "refreshing" ? "refreshing" : "done";
