@@ -191,6 +191,18 @@ describe("stop-fence r3.2 cards: the provider home and the card gate", () => {
     expect(engine.started()).toBe(false);
     expect(hooks.spawns).toBe(0);
   });
+  it("STOPEARLY a Stop while the folder card is open, before any spawn: the exact turn's Stop and close are confirmed [mutant: launchedNothing dropped from settle]", async () => {
+    const engine = engineOf();
+    const { instance, events } = await boot(engine, trustDriver);
+    const { turnId } = await instance.adapter.sendTurn(cardTurn());
+    await waitFor(() => expect(events.some((event) => event.type === "request.opened")).toBe(true));
+    const atCompletion: Array<Promise<boolean>> = [];
+    instance.adapter.onEvent((event) => { if (event.type === "turn.completed") atCompletion.push(instance.adapter.awaitTurnTeardown!("c1", turnId).then((result) => result.closeConfirmed)); });
+    const stopped = await instance.adapter.interruptTurn("c1", turnId).catch((error: unknown) => ({ closeConfirmed: false, reason: String(error) }));
+    await waitFor(() => expect(completions(events).length).toBe(1));
+    expect({ stopped, atCompletion: await Promise.all(atCompletion), known: instance.adapter.knowsTurnClose!("c1", turnId), spawns: hooks.spawns })
+      .toEqual({ stopped: { closeConfirmed: true }, atCompletion: [true], known: true, spawns: 0 });
+  });
   it("T18c a card nobody answers: the home is cleaned once when the question times out [mutant: handOff missing]", async () => {
     const engine = engineOf();
     const { instance, events } = await boot(engine, trustDriver);

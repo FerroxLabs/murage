@@ -327,19 +327,21 @@ type Built = Omit<ImageModelCapabilities, "sizeRuleText" | "source" | "promptBud
 function finish(value: Built, source: ImageModelCapabilities["source"] = "built-in"): ImageModelCapabilities {
   return { ...value, promptBudgetSource: value.promptBudgetSource ?? "built-in", sizeRuleText: describeSizeRule(value.sizeRule), source };
 }
-export const OPENAI_IMAGE_MODELS = ["gpt-image-2", "gpt-image-2-2026-04-21", "gpt-image-2.6-sunburst", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"] as const;
+export const OPENAI_IMAGE_MODELS = ["gpt-image-2", "gpt-image-2-2026-04-21", "gpt-image-2.6-sunburst", "gpt-image-2.6-flare", "gpt-image-2.5-sunburst", "gpt-image-2.5-flare", "gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"] as const;
 function openai(id: string): ImageModelCapabilities | null {
   const base = { maxPromptChars: 32_000, qualityMode: "param" as const, formats: [...IMAGE_FORMATS], maxReferences: 16, maxReferenceBytes: IMAGE_REFERENCE_BYTES_DEFAULT, maxReferenceBytesTotal: IMAGE_REFERENCE_TOTAL_CEILING,
     defaultQuality: "medium", defaultSize: "1024x1024", delivery: { stream: true, streamEdits: true, jobs: false } };
   if (id === "gpt-image-2" || id === "gpt-image-2-2026-04-21") return finish({ ...base, sizeRule: OPENAI_FREE, qualities: ["low", "medium", "high"], supports: { edit: true, background: false, seed: false, negative: false, n: 10, compression: true } });
   if (["gpt-image-1.5", "gpt-image-1", "gpt-image-1-mini"].includes(id)) return finish({ ...base, sizeRule: OPENAI_LIST, qualities: ["low", "medium", "high"], supports: { edit: true, background: true, seed: false, negative: false, n: 10, compression: true } });
-  if (id === "gpt-image-2.6-sunburst" || id === "gpt-image-2.5-sunburst" || id === "gpt-image-2.5-flare") return finish({ ...base, sizeRule: OPENAI_FREE, qualities: ["low", "medium", "high", "xhigh", "max"], supports: { edit: true, background: true, seed: false, negative: false, n: 10, compression: true } });
+  if (id === "gpt-image-2.6-sunburst" || id === "gpt-image-2.6-flare" || id === "gpt-image-2.5-sunburst" || id === "gpt-image-2.5-flare") return finish({ ...base, sizeRule: OPENAI_FREE, qualities: ["low", "medium", "high", "xhigh", "max"], supports: { edit: true, background: true, seed: false, negative: false, n: 10, compression: true } });
   return null;
 }
 function google(id: string): ImageModelCapabilities | null {
-  const tiers = id === "gemini-3.1-flash-image" ? ["512", "1K", "2K", "4K"] : id === "gemini-3-pro-image" ? ["1K", "2K", "4K"] : id === "gemini-3.1-flash-lite-image" ? ["1K"] : null;
+  // Nano Banana 3 also makes 8K, which no Murage resolution asks for (RESOLUTION_TIER stops at 4K).
+  const banana = id === "gemini-nano-banana-3" || id === "gemini-nano-banana-2.1";
+  const tiers = banana ? ["1K", "2K", "4K"] : id === "gemini-3.1-flash-image" ? ["512", "1K", "2K", "4K"] : id === "gemini-3-pro-image" ? ["1K", "2K", "4K"] : id === "gemini-3.1-flash-lite-image" ? ["1K"] : null;
   if (!tiers) return null;
-  const ratios = id === "gemini-3.1-flash-image" ? [...GEMINI_STANDARD_RATIOS, "1:4", "4:1", "1:8", "8:1"] : GEMINI_STANDARD_RATIOS;
+  const ratios = banana || id === "gemini-3.1-flash-image" ? [...GEMINI_STANDARD_RATIOS, "1:4", "4:1", "1:8", "8:1"] : GEMINI_STANDARD_RATIOS;
   return finish({ maxPromptChars: 32_000, promptBudgetNote: GOOGLE_TOKENS,
     sizeRule: { kind: "ratioTier", ratios, tiers }, defaultSize: "1024x1024", qualities: [], qualityMode: "param", formats: ["png"],
     maxReferences: 14, maxReferenceBytes: IMAGE_REFERENCE_BYTES_DEFAULT, maxReferenceBytesTotal: IMAGE_REFERENCE_TOTAL_DEFAULT,

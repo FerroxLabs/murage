@@ -29,7 +29,9 @@ it("Q22DISK-LOG rotates by size during one run and keeps the newest lines", asyn
   const maxBytes = 16 * 1024;
   const w = runningWriter({ maxBytes });
   const n = 2000; // ~180 KB, about 11x the bound
-  for (let i = 0; i < n; i += 1) w.write(line(i));
+  // About half a bound at a time: a running app writes over days, and Windows refuses to replace the old copy while the
+  // stream that filled it is still closing.
+  for (let i = 0; i < n; i += 1) { w.write(line(i)); if (i % 60 === 59) await flush(); }
   await flush();
   const size = fs.statSync(log).size;
   expect(size, "Q22DISK-LOG live server.log size").toBeLessThanOrEqual(maxBytes + line(0).length);

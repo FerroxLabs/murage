@@ -173,18 +173,19 @@ entries:
       - Is the OpenAI-compatible engine chat only?
     answer: >
       Yes. A bot on an OpenAI-compatible engine, hosted or local, gets Murage's tools: memory, asking
-      other bots, your phone, connected apps, a computer and your own MCP servers, each call through
-      your normal approvals.
+      other bots, Murage's built-in browser, your phone, connected apps, a computer and your own MCP
+      servers, each call through your normal approvals.
     limits: >
-      It has no shell or file tools of its own and no built-in browser. Draft-only bots and
-      text-only models run without tools.
+      It has no shell or file tools of its own. The built-in browser is available in chats and rooms where you're the
+      only person, when it's on for both Murage and the bot. Draft-only bots and text-only models run without tools.
     platforms: [mac, windows, linux]
     engines: [openai-compatible]
     anchors:
       - file:server/drivers/openai-chat.ts#buildMcpServers(turn
+      - 'file:server/drivers/openai-chat.ts#browserMcp: true, agentsMcp: true'
       - file:server/drivers/mcp-mounts.ts#export function buildMcpServers
-    verified: 1.0.10
-    internal: CANNOT-ANSWERS-109 item c. Cloud left out of platforms at MurageCloud's request (chat-engine tools are off on a Cloud home in their lane); docs/custom-engines.md "chat only" is stale (fix/1010-copy rewrites it).
+    verified: 1.0.26
+    internal: CANNOT-ANSWERS-109 item c. Cloud left out of platforms at MurageCloud's request (chat-engine tools are off on a Cloud home in their lane).
   - id: engines.default-models
     name: Default models and saved choices
     status: can

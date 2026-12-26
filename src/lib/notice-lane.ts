@@ -15,11 +15,13 @@
 // floats (ReconnectAppsBanner.tsx).
 import { useLayoutEffect, useState, useSyncExternalStore, type RefObject } from "react";
 
-/** Highest first: what answers something the person just did, then what Murage wants to tell them. */
+/** Highest first: what answers something the person just did, then what Murage wants to tell them. `first-start` is no notice:
+ * while a card of the first start is on screen (App.tsx) it holds the turn, so none of the ones below lies over its buttons. */
 export const NOTICE_PRIORITY = {
   undo: 40,
   "team-feedback": 30,
   "call-budget": 25,
+  "first-start": 22,
   update: 20,
   "update-stale": 10,
   install: 5,
