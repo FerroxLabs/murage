@@ -5,6 +5,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 /** Chrome's own remote-debugging switch (DESIGN-BROWSER-1026 3.4 step 3). Opened in Chrome, never printed on screen. */
 export const CHROME_DEBUGGING_PAGE='chrome://inspect/#remote-debugging';
+/** The longest the owner's button waits for macOS `open` to answer. */
+const MAC_OPEN_ANSWER_MS=10_000;
 /** Owner-only fixed launch. No command, profile or flag comes from a request; `page` is chosen by the server (the debugging switch
  *  above, or this build's own Chrome Web Store listing), so a page always opens in Chrome itself, never the OS default browser. */
 export async function openOwnerChrome(page?: string, platform: NodeJS.Platform = process.platform): Promise<void> {
@@ -20,6 +22,11 @@ export async function openOwnerChrome(page?: string, platform: NodeJS.Platform =
   // (Windows, Linux) keeps running, so there the launch is the answer.
   const waitExit=platform==='darwin';
   await new Promise<void>((resolve,reject)=>{const child=spawn(command,[...args,...(page?[page]:[])],withHideInherit({detached:true,stdio:'ignore',windowsHide:true}));child.once('error',reject);
-    if(waitExit)child.once('exit',code=>code===0?resolve():reject(new Error(browserCopy("browser.server.browser-open-chrome.2"))));
+    if(waitExit){
+      // An `open` that never ends is closed and answered like a failed one, so the button comes back.
+      const late=setTimeout(()=>{child.kill();reject(new Error(browserCopy("browser.server.browser-open-chrome.2")));},MAC_OPEN_ANSWER_MS);
+      child.once('error',()=>clearTimeout(late));
+      child.once('exit',code=>{clearTimeout(late);if(code===0)resolve();else reject(new Error(browserCopy("browser.server.browser-open-chrome.2")));});
+    }
     else child.once('spawn',()=>{child.unref();resolve();});});
 }

@@ -23,7 +23,7 @@ export type WhatsNewAction =
   | "teams" | "rooms" | "blocks" | "packs" | "shapes" | "gemini" | "longwork"
   | "memory" | "routing" | "engines" | "chrome" | "speed" | "desktops" | "library"
   | "allChats" | "draftOnly" | "venues" | "ownWords" | "fuigo" | "backups"
-  | "needsYou" | "health" | "skills";
+  | "needsYou" | "health" | "skills" | "storage";
 
 /** The pictures in src/assets/whats-new, by file name. */
 export type WhatsNewArt =
@@ -348,6 +348,30 @@ const WHATS_NEW_SHORT_1026: string[] = [
   "A message that did not land comes back as a card with Retry",
 ];
 
+/** The 1.0.27 tiles, each opening a real place in the app. */
+export const WHATS_NEW_TILES_1027: WhatsNewTile[] = [
+  { action: "health", art: "tile-speed", alt: "One calm ribbon of mint light running smoothly across a dark plane", dot: "bg-[var(--wn-dot-mint)]", title: "Health gives the answer first", body: "See what is working, or the first thing to fix and what to do about it." },
+  { action: "storage", art: "tile-blocks", alt: "A stack of gold glass slabs with one slid forward", dot: "bg-[var(--wn-dot-gold)]", title: "Drive full? Your words stay", body: "Murage says so when you press Send and keeps what you typed. Make some room, then send." },
+  { action: "fuigo", art: "tile-fuigo-start", alt: "A small blue sphere of light settling into a softly lit glass cradle", dot: "bg-[var(--wn-dot-blue)]", title: "Fuigo keeps its tools", body: "If an added tool server doesn't answer, Fuigo carries on with the rest, and the chat names the one it couldn't use." },
+  { action: "venues", art: "tile-rooms", alt: "Three glowing orange glass pebbles sharing one pool of light", dot: "bg-[var(--wn-accent)]", title: "A clearer Team map", body: "See each bot's status and how many are waiting on you." },
+];
+
+export const WHATS_NEW_MORE_1027: string[] = [
+  "ChatGPT bots use the apps you connect in Murage, not the ones connected only inside ChatGPT itself. To use one of those in Murage, connect it in Settings, Connected apps.",
+  "Needs you has one bar for its lists, bot filter and search",
+  "All chats has a new layout, with previews in plain words",
+  "Answering a card lets the chat continue with your answer and the messages queued behind it",
+  "If Claude Code doesn't answer in time when a reply is about to start, the chat says so",
+  "Fuigo also sees photos you add after your first message, with a model that can see pictures",
+  "Deleting a bot cancels its booked phone calls first",
+  "On Windows, ask in chat to turn a bot's skill on or off, and it saves",
+  "On Windows, WhatsApp and Signal disconnect and unlink cleanly",
+  "Telegram approval requests come through when many tasks are waiting",
+  "Reconnect badges clear when you pause or delete the routine",
+  "If project settings can't be saved, what you typed stays on the screen",
+  "Settings can get your data ready for going back to 1.0.26",
+];
+
 const PAGE_0161: WhatsNewPageContent = {
   hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your team, in step.", body: "Every bot in a room sees what its teammates said, on every engine. Images get saved looks and reference packs, and long work runs until it is done.", action: "teams", button: "Open Teams" },
   tiles: WHATS_NEW_TILES,
@@ -411,6 +435,11 @@ export const WHATS_NEW_PAGES: Readonly<Record<string, WhatsNewPageContent>> = {
     moreSummary: "This is the first page since 1.0.19, so it covers 1.0.20 to 1.0.26. Here are a few more changes. Every change is listed below, and the release notes have the details.",
     moreShort: WHATS_NEW_SHORT_1026,
     moreAllLabel: "Every change since 1.0.19",
+  },
+  "1.0.27": {
+    hero: { art: "team-hero", alt: "A constellation of orange orbs of light, each joined to every other by fine threads", fit: "object-cover", title: "Your new Today page", body: "What needs you, what's working now, your day and what's done sit side by side when the window is wide enough. Answered requests stay put, marked Answered, while your pointer is on the list.", action: "needsYou", button: "Open Needs you" },
+    tiles: WHATS_NEW_TILES_1027,
+    more: WHATS_NEW_MORE_1027,
   },
 };
 
