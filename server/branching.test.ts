@@ -59,7 +59,7 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
   let stderr = "";
   let stdout = "";
 
-  const api = fixtureDisplayApi(() => join(home, ".murage", "messages.db"), async (method: string, path: string, body?: unknown, headers: Record<string, string> = method === "GET" ? {} : DESKTOP_HEADERS): Promise<{ status: number; body: any }> => {
+  const api = fixtureDisplayApi(() => join(home, ".murage", "messages.db"), async (method: string, path: string, body?: unknown, headers: Record<string, string> = DESKTOP_HEADERS): Promise<{ status: number; body: any }> => {
     const res = await fetch(`${BASE}${path}`, {
       method,
       headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers },
@@ -339,10 +339,12 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
 
       const bot = await getBot(created.id);
       const second: Msg = bot.messages.find((m: Msg) => m.role === "user" && m.text === "second try");
-      expect(second.parentId).toBe(first.parentId);
+      // siblings, read in one view: a line placed above them later (store.ts insertMessageAfter) moves both
+      expect(second.parentId).toBe(bot.messages.find((m: Msg) => m.id === first.id).parentId);
       // exactly one visible tail: the fork is the leaf, the old branch is off-path
       const path = activePath(bot.messages, bot.activeLeafId);
-      expect(path.at(-1)?.id).toBe(second.id);
+      expect(path.filter((m) => m.role === "user").at(-1)?.id).toBe(second.id);
+      expect(path.slice(path.findIndex((m) => m.id === second.id) + 1).filter((m) => m.role !== "bot"), "only the new turn's own lines follow the fork").toEqual([]);
       expect(path.map((m) => m.text)).not.toContain("first try");
       // and only one copy of each attempt ever exists — no duplicated turns
       expect(bot.messages.filter((m: Msg) => m.text === "first try")).toHaveLength(1);
@@ -351,12 +353,13 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
     45_000,
   );
 
-  // Upstream #1387: the rerun is admitted BEFORE the conversation forks. A
-  // refusal the route cannot see (here the bot's three-thread limit, held by
-  // three other tasks) used to leave a forked message with no turn behind it
-  // and the thread marked rewound.
+  // Upstream #1387: the rerun is admitted BEFORE the conversation forks, so an
+  // edit never leaves a forked message with no turn behind it. The bot's
+  // three-thread limit no longer refuses the owner (SPEC-P 7.2 [AMB-6], owner
+  // first): with three other tasks held, the owner's edit still gets its turn.
+  // An edit that is refused (a live thread) leaves no fork: the case above.
   it(
-    "a refused rerun leaves the conversation exactly as it was, with no orphan fork",
+    "an edit past the three-thread limit forks once and its turn answers, with no orphan fork",
     async () => {
       const created = (await api("POST", "/api/bots")).body.bot;
       expect((await desktopApi("PATCH", `/api/bots/${created.id}`, {
@@ -388,17 +391,26 @@ posixOnly("conversation branching e2e (fake ACP fleet)", () => {
         return held.every((threadId) => b.tasks?.find((t: any) => t.threadId === threadId)?.busy === true);
       }, "three held tasks");
 
-      const refused = await api("POST", `/api/bots/${created.id}/messages/${original.id}/edit`, {
+      const edited = await api("POST", `/api/bots/${created.id}/messages/${original.id}/edit`, {
         threadId: home,
         text: "rewritten question",
-        sendId: "edit-refused-000000001",
+        sendId: "edit-limit-0000000001",
       });
-      expect(refused.status).toBe(409);
-      const after = (await api("GET", `/api/threads/${home}/messages?limit=100`)).body.messages as Msg[];
-      expect(after.filter((m) => m.text === "rewritten question")).toHaveLength(0);
-      expect(after.map((m) => m.id)).toEqual(before.map((m) => m.id));
-      const task = (await getBot(created.id)).tasks?.find((t: any) => t.threadId === home);
-      expect(task?.rewound ?? false).toBe(false);
+      expect(edited.status).toBe(202);
+      let after: Msg[] = [];
+      await waitFor(async () => {
+        after = (await api("GET", `/api/threads/${home}/messages?limit=100`)).body.messages as Msg[];
+        const b = await getBot(created.id);
+        return !b.tasks?.find((t: any) => t.threadId === home)?.busy
+          && after.some((m) => m.role === "bot" && m.kind === "text" && !before.some((old) => old.id === m.id));
+      }, "the reply on the edited branch");
+      const forks = after.filter((m) => m.text === "rewritten question");
+      expect(forks.map((m) => m.parentId)).toEqual([original.parentId]);
+      // the reply hangs under the fork, and the three held tasks were not touched
+      const reply = after.find((m) => m.role === "bot" && m.kind === "text" && !before.some((old) => old.id === m.id))!;
+      expect(activePath(after, reply.id).map((m) => m.id)).toContain(forks[0]!.id);
+      const b = await getBot(created.id);
+      expect(held.map((threadId) => b.tasks?.find((t: any) => t.threadId === threadId)?.busy)).toEqual([true, true, true]);
 
       for (const threadId of held) {
         expect((await api("POST", `/api/bots/${created.id}/interrupt`, { threadId })).status).toBe(200);

@@ -43,6 +43,7 @@ function admitted(mode: permissions.RoutinePermissionMode, source: typeof source
   const maps = { routinePeerSources: new Map(), conversationCeilings: new Map(), admittedRoutineCeilings: new Map() };
   if (source === 'cardContinuation' || source === 'memoryRedispatch') maps.routinePeerSources.set(threadId, authority);
   const ports: Record<string, any> = { ...permissions, ...maps, threadId, botId, opts, humanIsOwner: true, surfacesForOwner: true,
+    goesOnAs: undefined, // the fixture's card continuation names no card, so it reads the chat's record
     // No live provider turn in this admission-only fixture.
     turnGenerationFor: () => undefined, decisionProvenance: new Map(),
     bot: permissions.applyRoutinePermissionMode({}, 'unlimited'), profile: permissions.applyRoutinePermissionMode({}, 'unlimited'),
