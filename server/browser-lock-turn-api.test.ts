@@ -15,7 +15,7 @@ import { createInterface } from "node:readline";
 import { spawnBoundProxy } from "./testing/bound-proxy-fixture.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 import { waitForExit } from "./testing/cleanup.ts";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
@@ -34,6 +34,7 @@ process.env.MURAGE_AGENT_BROWSER_PATH = binary;
 const sensitive = path.join(dataDir, 'page-is-sensitive');
 const everyTab = path.join(dataDir, 'every-tab-is-sensitive');
 const reached = path.join(dataDir, 'reached.log');
+const uploads = path.join(dataDir, 'uploads.log');
 const engineDown = path.join(dataDir, 'engine-is-down');
 const file = path.join(dataDir, 'config.json');
 const cfg = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -56,6 +57,7 @@ registerHooks({ load(url, context, nextLoad) {
       },
       pages: async () => tabs.map(id => ({ id, url: 'about:blank' })),
       protected: async (_armed, skip) => existsSync(\${JSON.stringify(everyTab)}) || (existsSync(\${JSON.stringify(sensitive)}) && !skip?.has('fixture-tab-1')),
+      upload: async (request) => { appendFileSync(\${JSON.stringify(uploads)}, JSON.stringify({ site: request.site, files: request.files.map(file => [file.name, file.bytes.toString()]) }) + String.fromCharCode(10)); return { content: [{ type: 'text', text: 'attached' }] }; },
       resetStream() {}, input() {}, command: async () => '',
       connect: async () => 'fixture-stream', close: async () => {},
     }; }
@@ -166,7 +168,7 @@ it("keeps the browser's tools listed once its page is protected, and every refus
     expect(first.systemPrompt).toContain(renderMurageTools(UNIFIED_BROWSER_SYSTEM_PROMPT, CLAUDE_TOOL_SURFACE, { browser: "browser" }));
     expect(first.systemPrompt).not.toContain("is locked");
     client = await openBrowser(first);
-    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(2);
+    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(3); // the engine's two and Murage's own agent_browser_upload
 
     writeFileSync(sensitiveFlag(), "1");
     const refused = await client.request("tools/call", { name: "agent_browser_snapshot", arguments: {} }) as any;
@@ -174,7 +176,7 @@ it("keeps the browser's tools listed once its page is protected, and every refus
     expect(refused.content[0].text).toContain("password, one-time-code or payment field, an embedded frame");
     expect(refused.content[0].text).toContain("Do not switch to another browser");
     // The lock does not empty the tool list (the next turn's fresh connection is checked below).
-    expect(((await client.request("tools/list", {})) as any).tools?.length ?? 0).toBe(2);
+    expect(((await client.request("tools/list", {})) as any).tools?.length ?? 0).toBe(3);
     await client.close(); client = undefined;
     await stopTurn(bot);
 
@@ -221,7 +223,7 @@ it("keeps the browser's tools listed once its page is protected, and every refus
     expect((await api("POST", `/api/bots/${bot.id}/browser`, { action: "release", generation: reopened.body.generation, expectedRevision: reopened.body.selectionRevision, expectedKey: reopened.body.sessionKey })).status).toBe(200);
     const third = await holdTurn(bot, "after-leaving");
     client = await openBrowser(third);
-    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(2);
+    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(3); // the engine's two and Murage's own agent_browser_upload
     expect(((await client.request("tools/call", { name: "agent_browser_snapshot", arguments: {} })) as any).content[0].text).toBe("fixture page");
     expect(third.systemPrompt).not.toContain("Your browser is locked:");
   } finally {
@@ -247,10 +249,44 @@ it("MACMOUNTS-ROUTE: an engine that cannot list its tools is answered browser_no
     await expect(client.request("tools/list", {})).rejects.toThrow("Murage's browser is not running right now");
     // Not sealed: the same connection answers once the engine is back.
     rmSync(engineDownFlag(), { force: true });
-    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(2);
+    expect(((await client.request("tools/list", {})) as any).tools).toHaveLength(3); // the engine's two and Murage's own agent_browser_upload
   } finally {
     await client?.close();
     rmSync(engineDownFlag(), { force: true });
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+  }
+}, 120_000);
+
+// BROWSERUPLOAD: the owner's turn attaches files from the bot's own folder through the real proxy and route; nothing else of Murage's leaves.
+it("a bot's upload carries files from its own folder, and never Murage's data or another bot's folder", async () => {
+  const bots = [];
+  for (const name of ["Upload fixture", "Neighbour fixture"]) {
+    const created = await api("POST", "/api/bots", { name, modelSelection: { instanceId: "verification", model } });
+    expect(created.status).toBe(201);
+    bots.push(created.body.bot);
+  }
+  const [bot, neighbour] = bots;
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { computer: "off", composio: false })).status).toBe(200);
+  const desk = join(fixture.info.dataDir, "workspaces", bot.id), next = join(fixture.info.dataDir, "workspaces", neighbour.id);
+  for (const folder of [desk, next]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(desk, "cv.pdf"), "cv"); writeFileSync(join(desk, "letter.pdf"), "letter"); writeFileSync(join(next, "notes.pdf"), "notes");
+  const sent = () => { try { return readFileSync(join(fixture.info.dataDir, "uploads.log"), "utf8").trim().split("\n").map(line => JSON.parse(line)); } catch { return []; } };
+  let client: EngineClient | undefined;
+  try {
+    const turn = await holdTurn(bot, "upload-turn");
+    expect(turn.systemPrompt).toContain("Never use the system file picker");
+    client = await openBrowser(turn);
+    const upload = async (...files: string[]) => (await client!.request("tools/call", { name: "agent_browser_upload", arguments: { files, site: "jobs.example.com" } })) as any;
+    expect((await upload(join(desk, "cv.pdf"), join(desk, "letter.pdf"))).content[0].text).toBe("attached");
+    expect(sent()).toEqual([{ site: "jobs.example.com", files: [["cv.pdf", "cv"], ["letter.pdf", "letter"]] }]);
+    for (const path of [join(fixture.info.dataDir, "config.json"), join(next, "notes.pdf")]) {
+      const refused = await upload(path);
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain("belongs to Murage itself");
+    }
+    expect(sent()).toHaveLength(1);
+  } finally {
+    await client?.close();
     await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
   }
 }, 120_000);

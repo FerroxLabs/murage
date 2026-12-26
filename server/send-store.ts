@@ -1099,8 +1099,10 @@ export class SendStore {
    * FORGET RACE (cl-fencerace1): the sender read the row's words (`read.text`) and its quoted line (`read.quoteId`) before an await
    * (index.ts admitDirectSend: the S2 import, a refused steer). The re-check and the marker are ONE transaction: a row a Forget held, or
    * whose words or quote a Forget took since that read, is not marked and the answer is false, so the caller asks no engine. A row still
-   * waiting whose words or quote changed under it is held here, as forgetInOwnerSends holds one (its chip keeps the rewritten words). */
-  markDispatched(seq: number, read?: { text: string; quoteId?: string }): boolean {
+   * waiting whose words or quote changed under it is held here, as forgetInOwnerSends holds one (its chip keeps the rewritten words).
+   * `steer`: the words go into a running turn, whose receipt never says so (it stays not_submitted, so a stopped turn can give the line
+   * back). The row itself does, in the marker's own commit: from here on a restart says they may have reached the bot (recover). */
+  markDispatched(seq: number, read?: { text: string; quoteId?: string }, steer = false): boolean {
     const out = this.atomically((db) => {
       const row = this.one(db, "SELECT * FROM owner_sends WHERE seq=?", seq);
       if (!row) throw new Error("send record is gone");
@@ -1114,7 +1116,7 @@ export class SendStore {
         if (row.status === "sending" || row.status === "queued" || row.status === "dispatched") holdForgottenRow(db, seq, Date.now());
         return { row, marked: false };
       }
-      db.prepare("UPDATE owner_sends SET status='dispatched', dispatched=1, updated_at=? WHERE seq=?").run(Date.now(), seq);
+      db.prepare("UPDATE owner_sends SET status='dispatched', dispatched=1, notice=?, updated_at=? WHERE seq=?").run(steer ? "notConfirmed" : null, Date.now(), seq);
       return { row, marked: true };
     });
     if (!out.marked) this.lateOpen.delete(seq);
@@ -1128,7 +1130,7 @@ export class SendStore {
     const threads = new Set<string>();
     this.atomically((db) => {
       for (const seq of seqs) {
-        const info = db.prepare("UPDATE owner_sends SET status='dispatched', dispatched=1, updated_at=? WHERE seq=? AND status='queued'").run(Date.now(), seq);
+        const info = db.prepare("UPDATE owner_sends SET status='dispatched', dispatched=1, notice=NULL, updated_at=? WHERE seq=? AND status='queued'").run(Date.now(), seq);
         if (Number(info.changes) !== 1) throw new Error("send record is not waiting");
         const row = this.one(db, "SELECT * FROM owner_sends WHERE seq=?", seq);
         if (row) threads.add(row.threadId);
@@ -1519,7 +1521,7 @@ export class SendStore {
    * earlier row that has not resolved, so nothing ever overtakes it.
    */
   drainable(threadId: string, kind: SendKind): SendRow[] {
-    if (this.attempts() && this.db().prepare("SELECT 1 FROM turn_cleanup_owed WHERE thread_id=? AND kind='release' AND status='pending' LIMIT 1").get(threadId)) return [];
+    if (this.attempts()?.releaseOwed(threadId)) return [];
     const rows = this.db().prepare("SELECT * FROM owner_sends WHERE thread_id=? AND kind=? AND status IN ('sending','queued','dispatched','unconfirmed') ORDER BY seq").all(threadId, kind) as Array<Record<string, unknown>>;
     const out: SendRow[] = [];
     for (const raw of rows) {
@@ -1557,6 +1559,60 @@ export class SendStore {
     return Boolean(row);
   }
 
+  /** Every waiting line that only the owner may run again becomes a refused chip, inside the caller's transaction: for `recover`, and for a step back. */
+  private holdWaiting(refused: readonly string[], refusedUnknown: boolean, now: number, allOrNothing = false): void {
+    const db = this.db();
+    mintMissingStopTokens(db);
+    // Messages that were waiting when the owner pressed Stop never run on their own after a restart: each is held as a chip (Send again / Dismiss),
+    // with the words and the time they were typed. Within the session they ran as a steer after the stop; only a restart holds them.
+    const held = db.prepare("UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, existing_message_id=NULL, notice='notConfirmed', updated_at=? WHERE stopped=1 AND status IN ('sending','queued') AND dispatched=0 AND COALESCE(text,'')<>'' RETURNING seq").all(now) as Array<{ seq: number }>;
+    if (refused.length) held.push(...db.prepare(`UPDATE owner_sends SET status='refused', prompt=NULL, existing_message_id=NULL, notice='refused', updated_at=? WHERE (status='sending' OR (status='queued' AND existing_message_id IS NULL))
+      AND dispatched=0 AND queue_id IN (SELECT value FROM json_each(?)) RETURNING seq`).all(now, JSON.stringify(refused)) as Array<{ seq: number }>);
+    if (refusedUnknown) held.push(...db.prepare("UPDATE owner_sends SET status='refused', prompt=NULL, notice='notConfirmed', updated_at=? WHERE status='sending' AND dispatched=0 AND existing_message_id IS NULL AND COALESCE(text,'')<>'' RETURNING seq").all(now) as Array<{ seq: number }>);
+    // A Send again whose replacement a crash stopped before the engine had any of it (its receipt still not_submitted) is not run by
+    // the restart either (MAIN 12-16, option b): the replacement is held as its own chip, with the words and the stop of the chip it
+    // replaced, and that chip leaves the list, so the line is one chip. Its receipt ends refused below, as a held chip's does.
+    // One steered into a running turn (markDispatched `steer`) is no chip: the engine may have it, so it gets its line (completeUnresolved).
+    const replaced = this.attempts() ? db.prepare(`SELECT r.seq AS seq, o.seq AS original, r.status IN ('dispatched','unconfirmed') AND COALESCE(r.notice,'')='notConfirmed' AS steered, t.stop_gen AS stopGen, COALESCE(NULLIF(r.text,''), o.text) AS text
+      FROM send_actions a JOIN send_attempts t ON t.attempt_id=a.replacement_attempt_id AND t.phase<>'terminal' AND t.delivery='not_submitted'
+      JOIN owner_sends r ON r.send_id=a.replacement_send_id AND r.thread_id=a.thread_id AND r.status IN ('sending','queued','dispatched','unconfirmed','started')
+      JOIN send_attempts p ON p.attempt_id=a.target_attempt_id JOIN owner_sends o ON o.queue_id=p.queue_id AND o.thread_id=a.thread_id
+      WHERE a.kind='resend' AND a.status='done' AND COALESCE(NULLIF(r.text,''), o.text, '')<>''`).all() as Array<{ seq: number; original: number; steered: number; stopGen: string | null; text: string }> : [];
+    for (const row of replaced) {
+      if (row.steered) { this.settle(row.original, "cancelled"); continue; }
+      db.prepare("UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, existing_message_id=NULL, notice='notConfirmed', text=?, stopped=?, stop_gen=?, updated_at=? WHERE seq=?")
+        .run(row.text, row.stopGen ? 1 : 0, row.stopGen, now, row.seq);
+      this.settle(row.original, "cancelled");
+      held.push({ seq: row.seq });
+    }
+    // ...and its receipt ends refused with it, or the chip's Send again is refused (stop_required) and the line can never be sent.
+    // Held chips whose receipt an earlier start left open join them: 1.0.25 held stopped lines without ending their receipts, and a
+    // settle below that threw is tried again. Read through send_attempts_open, so this is only the receipts not ended yet. Only a
+    // receipt the engine never had (not_submitted): one restore kept open because it may have been sent stays as restore left it.
+    // Each row in its own savepoint: a receipt that cannot be settled leaves that chip as it was and never stops the start; a step back (`allOrNothing`) stops at the first.
+    const attempts = this.attempts();
+    if (attempts) {
+      const open = db.prepare(`SELECT s.seq AS seq FROM send_attempts a JOIN owner_sends s ON s.thread_id=a.thread_id AND s.send_id=a.send_id
+        WHERE a.phase<>'terminal' AND a.delivery='not_submitted' AND s.stopped=1 AND s.status='refused' AND s.dispatched=0`).all() as Array<{ seq: number }>;
+      for (const row of open) if (!held.some((h) => h.seq === row.seq)) held.push({ seq: row.seq });
+    }
+    for (const { seq } of attempts ? held : []) {
+      try {
+        this.atomically(() => {
+          const row = this.bySeq(seq)!, receipt = this.attemptFor(row);
+          if (receipt && receipt.phase !== "terminal") settleReceiptOn(this.db(), attempts!, receipt, "refused", true, row.stopGen);
+        });
+      } catch (error) {
+        // SQLite ended the whole transaction (a full disk does): the holds above are undone, so nothing may go on as if they stood
+        if (allOrNothing || !db.isTransaction) throw error;
+        console.error("[sends] could not settle the receipt of a held message", error);
+      }
+    }
+  }
+  /** A step back to an older release (installation-memory-downgrade.ts), whose start holds none of these: this version's start holds them now, or
+   * nothing is changed and it throws. `refused`: as for `recover`. */
+  holdForStepBack(refused: readonly string[]): void { this.atomically(() => this.holdWaiting(refused, false, Date.now(), true)); }
+
   /**
    * Startup. Rows left "sending" never reached the engine (no marker): they
    * wait again, in their original order. Rows left "dispatched" may have
@@ -1564,47 +1620,19 @@ export class SendStore {
    * returned, untouched, for `completeUnresolved`, which gives each its line and
    * its state in one transaction. Nothing is sent again on the person's behalf.
    * Runs on EVERY start, so a crash at any point of an earlier run is finished.
+   * `refused`: queue ids of sends the owner was already told did not go out while that could not be written here (refused-sends.ts):
+   * each is held as a refused chip, never queued. So is the waiting row a Send again made. `refusedUnknown`: that list could not be read, so every
+   * send that never got an answer is held for the owner ("may not have reached the bot"), never run on a guess.
    */
-  recover(): { requeued: SendRow[]; unresolved: SendRow[] } {
+  recover(refused: readonly string[] = [], refusedUnknown = false): { requeued: SendRow[]; unresolved: SendRow[] } {
     return this.atomically((db) => {
       const now = Date.now();
-      mintMissingStopTokens(db);
-      // Messages that were waiting when the owner pressed Stop never run on their own after a restart: each is held as a chip (Send again / Dismiss),
-      // with the words and the time they were typed. Within the session they ran as a steer after the stop; only a restart holds them.
-      const held = db.prepare("UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, existing_message_id=NULL, notice='notConfirmed', updated_at=? WHERE stopped=1 AND status IN ('sending','queued') AND dispatched=0 AND COALESCE(text,'')<>'' RETURNING seq").all(now) as Array<{ seq: number }>;
-      // A Send again whose replacement a crash stopped before the engine had any of it (its receipt still not_submitted) is not run by
-      // the restart either (MAIN 12-16, option b): the replacement is held as its own chip, with the words and the stop of the chip it
-      // replaced, and that chip leaves the list, so the line is one chip. Its receipt ends refused below, as a held chip's does.
-      const replaced = this.attempts() ? db.prepare(`SELECT r.seq AS seq, o.seq AS original, t.stop_gen AS stopGen, COALESCE(NULLIF(r.text,''), o.text) AS text
-        FROM send_actions a JOIN send_attempts t ON t.attempt_id=a.replacement_attempt_id AND t.phase<>'terminal' AND t.delivery='not_submitted'
-        JOIN owner_sends r ON r.send_id=a.replacement_send_id AND r.thread_id=a.thread_id AND r.status IN ('sending','queued','dispatched','unconfirmed','started')
-        JOIN send_attempts p ON p.attempt_id=a.target_attempt_id JOIN owner_sends o ON o.queue_id=p.queue_id AND o.thread_id=a.thread_id
-        WHERE a.kind='resend' AND a.status='done' AND COALESCE(NULLIF(r.text,''), o.text, '')<>''`).all() as Array<{ seq: number; original: number; stopGen: string | null; text: string }> : [];
-      for (const row of replaced) {
-        db.prepare("UPDATE owner_sends SET status='refused', dispatched=0, prompt=NULL, existing_message_id=NULL, notice='notConfirmed', text=?, stopped=?, stop_gen=?, updated_at=? WHERE seq=?")
-          .run(row.text, row.stopGen ? 1 : 0, row.stopGen, now, row.seq);
-        this.settle(row.original, "cancelled");
-        held.push({ seq: row.seq });
+      try { this.atomically(() => this.attempts()?.freeUnstarted()); }
+      catch (error) {
+        if (!db.isTransaction) throw error; // SQLite ended the whole transaction (as in holdWaiting): nothing below may be kept on its own
+        console.error("[sends] could not give back a chat whose turn no engine had", error);
       }
-      // ...and its receipt ends refused with it, or the chip's Send again is refused (stop_required) and the line can never be sent.
-      // Held chips whose receipt an earlier start left open join them: 1.0.25 held stopped lines without ending their receipts, and a
-      // settle below that threw is tried again. Read through send_attempts_open, so this is only the receipts not ended yet. Only a
-      // receipt the engine never had (not_submitted): one restore kept open because it may have been sent stays as restore left it.
-      // Each row in its own savepoint: a receipt that cannot be settled leaves that chip as it was and never stops the start.
-      const attempts = this.attempts();
-      if (attempts) {
-        const open = db.prepare(`SELECT s.seq AS seq FROM send_attempts a JOIN owner_sends s ON s.thread_id=a.thread_id AND s.send_id=a.send_id
-          WHERE a.phase<>'terminal' AND a.delivery='not_submitted' AND s.stopped=1 AND s.status='refused' AND s.dispatched=0`).all() as Array<{ seq: number }>;
-        for (const row of open) if (!held.some((h) => h.seq === row.seq)) held.push({ seq: row.seq });
-      }
-      for (const { seq } of attempts ? held : []) {
-        try {
-          this.atomically(() => {
-            const row = this.bySeq(seq)!, receipt = this.attemptFor(row);
-            if (receipt && receipt.phase !== "terminal") settleReceiptOn(this.db(), attempts!, receipt, "refused", true, row.stopGen);
-          });
-        } catch (error) { console.error("[sends] could not settle the receipt of a held message", error); }
-      }
+      this.holdWaiting(refused, refusedUnknown, now);
       const sending = (db.prepare("SELECT * FROM owner_sends WHERE status='sending' AND dispatched=0 ORDER BY seq").all() as Array<Record<string, unknown>>).map(row => toRow(row, db));
       const unresolved = (db.prepare("SELECT * FROM owner_sends WHERE status IN ('dispatched','unconfirmed') ORDER BY seq").all() as Array<Record<string, unknown>>).map(row => toRow(row, db));
       db.prepare("UPDATE owner_sends SET status='queued', updated_at=? WHERE status='sending' AND dispatched=0").run(now);

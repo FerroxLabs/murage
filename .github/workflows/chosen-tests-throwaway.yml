@@ -1,0 +1,46 @@
+name: chosen-tests-throwaway
+run-name: ${{ format('chosen tests {0}', github.sha) }}
+# THROWAWAY: a few named test files on Windows and macOS. Never merged.
+on:
+  push:
+    branches: ['ci/try-1027-n9-2b11c4957ff1']
+permissions:
+  contents: read
+jobs:
+  chosen:
+    name: chosen tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-ci-tools
+        if: runner.os == 'Windows'
+      - uses: ./.github/actions/setup-pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/vitest-runtime
+      - name: Test temp folder on the work disk (Windows, as in ci.yml)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/test-tmp"; mkdir -p "$dir"; win="$(cygpath -w "$dir")"; { echo "TEMP=$win"; echo "TMP=$win"; } >> "$GITHUB_ENV"
+      - name: The pinned browser engine and Chromium
+        run: node scripts/prepare-browser.mjs --current
+      - name: Run the chosen files
+        shell: bash
+        run: |
+          node --input-type=module --experimental-strip-types -e 'import { browserBundlePaths } from "./server/browser-bundle-release.ts"; import { join } from "node:path"; const p = browserBundlePaths(`${process.platform}-${process.arch}`); console.log(JSON.stringify(p));' || true
+          find dist-native -maxdepth 5 -type f -perm +111 | head -20 || true
+          export MURAGE_REAL_AGENT_BROWSER="$(find "$PWD/dist-native" -type f -name agent-browser | head -1)"
+          export AGENT_BROWSER_EXECUTABLE_PATH="$(find "$PWD/dist-native" -type f -name 'chrome-headless-shell' | head -1)"
+          echo "ENGINE $MURAGE_REAL_AGENT_BROWSER CHROME $AGENT_BROWSER_EXECUTABLE_PATH"; test -x "$MURAGE_REAL_AGENT_BROWSER"; test -x "$AGENT_BROWSER_EXECUTABLE_PATH"
+          node node_modules/vitest/vitest.mjs run --reporter=verbose server/browser-upload.real-chrome.test.ts

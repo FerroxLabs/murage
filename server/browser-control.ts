@@ -13,10 +13,17 @@ import { judgeDaemonIdentity, validDaemonIdentity, validCloseTarget, closeTarget
 import { writeFileAtomic } from "./atomic.ts";
 import type { AgentBrowserSpec } from "./browser-engine.ts";
 import { createNativeBrowser, type NativeBrowser, type BrowserFrame } from "./browser-native-relay.ts";
+import { classifyFloor } from "./browser-floor.ts";
+import { PICKER_HELD_TEXT } from "./browser-upload.ts";
+import { readUploadFiles, type UploadFolders } from "./browser-upload-files.ts";
 import { BROWSER_ENGINE_COPY, BrowserEngineError, browserEngineDown } from "./browser-engine-error.ts";
-import { listHeadlessBrowserTools, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
+import { listHeadlessBrowserTools, UPLOAD_TOOL, uploadToolEntry, validateHeadlessBrowserCall } from "./browser-engine-policy.ts";
 import { browserRefusal, isBrowserRefusal, protectionRefusal, type BrowserProtection } from "./browser-lock.ts";
 
+/** What the calling turn may upload from (read at the call), and whether the owner typed it. */
+export type UploadScope = () => { folders: UploadFolders; ownerTurn: boolean };
+/** Steps of the bot that can press a page's upload button. */
+const CLICKING_TOOLS = new Set(["agent_browser_click", "agent_browser_dblclick", "agent_browser_press", "agent_browser_keydown"]);
 export type BrowserStatus = { closing?: boolean; closeFailed?: boolean; generation: number; held: boolean; owner: string | null; connected: boolean; protectedDocument: boolean; protectedReason: BrowserProtection | null; url: string;
   /** The bot's browser engine is not running or not answering. Its own state:
    * never a page lock. Restart browser (restart()) starts it again. */
@@ -551,7 +558,7 @@ export class UnifiedBrowserController {
   private ownerTabsStill(tabs: OwnerTab[] | undefined, listed: { id: string }[]): OwnerTab[] {
     return (tabs ?? []).filter(t => listed.some(p => p.id === t.id));
   }
-  async dispatch(key: string, method: string, params: Record<string, unknown> = {}, authorize: () => boolean = () => false, options: { readScope?: string; authority?: ServiceAuthority } = {}): Promise<unknown> {
+  async dispatch(key: string, method: string, params: Record<string, unknown> = {}, authorize: () => boolean = () => false, options: { readScope?: string; authority?: ServiceAuthority; upload?: UploadScope } = {}): Promise<unknown> {
     const e = this.entry(key); this.available(e); const generation = e.generation;
     const noLimits = () => serviceOwnerNoLimits(options.authority);
     // Listing tools reads nothing from any page, so neither a protected page
@@ -562,7 +569,7 @@ export class UnifiedBrowserController {
       const result = await this.native(e).request(method) as { tools?: unknown };
       this.available(e);
       if (!authorize()) throw browserRefusal("browser_not_authorized");
-      return { tools: listHeadlessBrowserTools(result.tools) };
+      return { tools: [...listHeadlessBrowserTools(result.tools), uploadToolEntry()] };
     }
     if (method !== "tools/call") throw new Error("Unsupported browser method");
     const call = validateHeadlessBrowserCall(params.name, params.arguments ?? {});
@@ -636,8 +643,27 @@ export class UnifiedBrowserController {
         if ("error" in outcome) throw outcome.error;
         return outcome.result;
       };
+      const upload = async () => {
+        const scope = options.upload?.();
+        const told = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+        if (!scope || !native.upload) return told("Files cannot be attached from this browser.");
+        const read = readUploadFiles(call.arguments.files as string[], scope.folders);
+        if (!read.ok) return told(`Nothing was attached. ${read.line}`);
+        return native.upload({ files: read.files, site: String(call.arguments.site), ...(typeof call.arguments.field === "number" ? { field: call.arguments.field } : {}),
+          // The floor of every other step (browser-floor-builtin.ts): lifted at No limits, and on the owner's own turn it needs evidence.
+          ...(noLimits() ? {} : { floor: facts => { const verdict = classifyFloor(facts); return scope.ownerTurn && verdict.unsure ? { ...verdict, floor: null } : verdict; } }) }, () => { try { allowed(); return true; } catch { return false; } });
+      };
+      const act = async () => {
+        // Best effort: a page whose picker cannot be held back is clicked as before.
+        const release = CLICKING_TOOLS.has(call.name) ? await native.holdPicker?.(authorize).catch(() => undefined) : undefined;
+        let held = false, answer: unknown;
+        try { allowed(); answer = await native.request(method, call, { permit: authorize }); }
+        finally { held = await release?.().catch(() => false) ?? false; }
+        const content = (answer as { content?: unknown } | null)?.content;
+        return held && Array.isArray(content) ? { ...(answer as object), content: [...content, { type: "text", text: PICKER_HELD_TEXT }] } : answer;
+      };
       // The step's own authorization goes with it: the relay reads it at the send and before any tab it opens for this step (Stop ends it).
-      const result = call.name === "agent_browser_read" ? await read() : await native.request(method, call, { permit: authorize });
+      const result = call.name === "agent_browser_read" ? await read() : call.name === UPLOAD_TOOL ? await upload() : await act();
       allowed();
       await oneBotTab(native, false);
       const after = !noLimits() && await native.protected(true, skip);

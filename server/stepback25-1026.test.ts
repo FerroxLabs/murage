@@ -7,28 +7,37 @@
 // the sender context and the Forget records are rows of transcript_index_state, which 1.0.25 carries and ignores by name. A step back here is
 // a plain connection (no TEMP object of this build), a 1.0.25 delete is a plain DELETE, and its backup and restore a copy of the file.
 import { spawn } from "node:child_process";
-import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import fs, { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
+import { fixture } from "./decision/fixture.ts";
+import { ADDON_VERSION, exclusionAddonPath, HANDLE_FUNCTIONS, WINDOWS_NATIVE_FUNCTIONS } from "./engine-exclusion.ts";
 import { downgradeApplicationSchemaTo101 } from "./installation-app-schema-downgrade.ts";
 import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
+import { INDEX_PASS_MARK } from "./conversation-deletion.ts";
 import { installationRecoveryCommand } from "./installation-recovery-command.ts";
 import { STEP_BACK_MAILBOX_CONNECTED } from "./installation-memory-downgrade.ts";
+import { admitAutoRetry, readForgetStampForPage } from "./memory/forget-stamp.ts";
+import { projectUpdateCopyDir } from "./project-update-copy.ts";
+import { memcoreFile } from "./memcore/door.ts";
 import { initializeMailAccounts } from "./mailbox/accounts.ts";
 import { getPromptBlock, listPromptBlocksForBot, savePromptBlock } from "./image-library.ts";
 import { imageLibraryRef, recordPromptBlockSave, shownPromptBlocks } from "./image-library-shown.ts";
 import { appendMessage, closeMessageDb } from "./message-db.ts";
+import { ProducerApprovalQueue } from "./narrow-denials.ts";
 import { closeTurnLineage, openTurnLineage } from "./memory/lineage-write.ts";
 import { drainRevokeMarker } from "./memory/memory-revocation.ts";
 import { recordTurnObject } from "./memory/prompt-parts.ts";
 import { commitRevoke } from "./memory/revoke-commit.ts";
-import { FORGET_CORE_ID_KEY, FORGET_CORE_IDS, FORGET_MARK_KEY, FORGET_MARKS, FORGET_OWED_KEY, FORGOTTEN_PHRASE_KEY, forgetRows, holdsForgottenPhrase, LEGACY_1026_FORGET_DDL, noteForgottenPhrases, putCoreId, putMark, putOwed } from "./memory/forgotten-phrases.ts";
+import { FORGET_CORE_ID_KEY, FORGET_CORE_IDS, FORGET_MARK_KEY, FORGET_MARKS, FORGET_OWED_KEY, FORGOTTEN_PHRASE_KEY, forgetRows, holdsForgottenPhrase, LEGACY_1026_FORGET_DDL, deleteOwed, noteForgottenPhrases, putCoreId, putKept, putMark, putOwed } from "./memory/forgotten-phrases.ts";
 import { cleanSetAside, openSetAsidePlace, SET_ASIDE_FILE, SET_ASIDE_STEP_MAX, setAsideRows } from "./memory/set-aside.ts";
+import { forgottenLineKeys } from "./memory/line-keys.ts";
 import { mergeDestinationMemoryDeletions } from "./memory/restore.ts";
 import { forgetVacuumOwed } from "./memory/root-set-compaction.ts";
 import { insertRoomRequest, roomRequest, type RoomRequestLineage } from "./room-requests.ts";
@@ -64,7 +73,8 @@ function backupAndRestore25() {
   copyFileSync(copy, FILE);
   rmSync(copy, { force: true });
 }
-function seed() {
+/** `owed`: also a words forget that is not finished, which the step back to 1.0.25 refuses (W-PREVVERSION-FORGET-OPEN). */
+function seed(owed = false) {
   const db = database();
   const room = insertRoomRequest(db, { groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: "owner_send:g1:s-1", lineage, payloadText: "hello", sendId: "s-1", now: 1000, senderSubject: "fixture-subject-room" }).request;
   const gone = insertRoomRequest(db, { groupId: "g1", verb: "owner_send", fromKind: "owner", admissionKey: "owner_send:g1:s-2", lineage, payloadText: "later", sendId: "s-2", now: 1001, senderSubject: "fixture-subject-gone" }).request;
@@ -74,7 +84,7 @@ function seed() {
   if (accepted.kind !== "new") throw new Error("fixture send not new");
   noteForgottenPhrases(db, "bot-1", ["Zanzibar"], 7);
   // a words forget's call row, a phrase mark and a forgotten core id, written by the build's own writers
-  putOwed(db, "bot-1", "fixture-owed", 4);
+  if (owed) putOwed(db, "bot-1", "fixture-owed", 4);
   putMark(db, "bot-1", "fixture-digest", "fixture-mark");
   putCoreId(db, "note", "fixture-note");
   return { room: room.id, gone: gone.id, unsigned: unsigned.id, send: accepted.row.queueId };
@@ -84,7 +94,7 @@ beforeEach(async () => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync
 afterEach(async () => { closeDatabase(); });
 
 it("W-STEPBACK25-ROUNDTRIP a 1.0.26 home holds only what 1.0.25 accepts, and after 1.0.25, its backup and its restore keeps every sender context and Forget", async () => {
-  const ids = seed();
+  const ids = seed(true);
   await closed();
   // 1.0.25 opens the file: nothing it refuses is there
   as25(db => {
@@ -124,7 +134,7 @@ it("W-STEPBACK25-STEPBACK-COMMAND the --to 15 step back leaves nothing 1.0.25 re
   expect(["project_forget_clock", "send_attempts_open"].filter(name => before.includes(name)), "setup: a 1.0.26 start made both").toEqual(["project_forget_clock", "send_attempts_open"]);
   const started = Date.now();
   expect(await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "15"])).toMatchObject({ ok: true, memoryFormat: { from: 16, to: 15 } });
-  // the words Forget's call row is still owed (seed putOwed), so the cut saved is the step back's own time
+  // a words Forget is on record (seed noteForgottenPhrases), so the cut saved is the step back's own time
   const cut = existsSync(join(DATA_DIR, "project-forget-cut.json")) ? Number(JSON.parse(readFileSync(join(DATA_DIR, "project-forget-cut.json"), "utf8")).at) : null;
   expect({ objects: as25(db => mainObjects(db)).filter(name => ["project_forget_clock", "send_attempts_open", ...REFUSED_BY_25].includes(name)), cut: cut !== null && cut >= started },
     "W-STEPBACK25-STEPBACK-COMMAND").toEqual({ objects: [], cut: true });
@@ -146,7 +156,7 @@ it("W-STEPBACK25-STEPBACK-MAILBOX with a bot mailbox connected the --to 15 step 
 });
 
 it("W-STEPBACK25-MOVE a file an earlier 1.0.26 build wrote is moved at the open, in one step, into the form 1.0.25 accepts, losing nothing", async () => {
-  const ids = seed();
+  const ids = seed(true);
   await closed();
   // the earlier 1.0.26 layout: the appended columns hold the values, the Forget records are tables
   as25(db => {
@@ -639,6 +649,7 @@ it("W-STEPBACK25-IMAGE-FULL a reply forgotten before the full downgrade keeps it
 const { runInstallationRecoveryWorker } = await import(new URL("../electron/installation-recovery-runner.mjs", import.meta.url).href) as { runInstallationRecoveryWorker: (options: Record<string, unknown>) => Promise<Record<string, unknown>> };
 const { createServerChildLifecycle } = await import(new URL("../electron/server-child-lifecycle.mjs", import.meta.url).href) as { createServerChildLifecycle: unknown };
 const { voiceFinishingDialog } = await import(new URL("../electron/prepare-voice-finishing.mjs", import.meta.url).href) as { voiceFinishingDialog: (failure: unknown, language: string) => unknown };
+const { helpStepBacks, previousRelease, stepBackTarget } = await import(new URL("../electron/previous-release.mjs", import.meta.url).href) as Record<string, (version?: string) => unknown>;
 const mainSource = readFileSync(fileURLToPath(new URL("../electron/main.mjs", import.meta.url)), "utf8");
 const WORKER = fileURLToPath(new URL("../scripts/installation-recovery-worker.ts", import.meta.url));
 const between = (start: string, end: string) => {
@@ -648,7 +659,7 @@ const between = (start: string, end: string) => {
 };
 const desktopArgs = new Function("operation", "parameters", "dataDirectory", "ageTool", `${between('  const args = operation === "backup-encrypted"', "\n  if (!args ||")}\nreturn args;`) as (operation: string, parameters: Record<string, unknown>, dataDirectory: string, ageTool: null) => string[];
 const prepareSource = between("/** Help menu: prepare the previous release", "// The renderer reports the ready notice");
-const menuSource = between("  if (app.isPackaged) {\n    const prepare", "\n  }\n") + "\n  }";
+const menuSource = between("  if (app.isPackaged) {\n    const stepBackItems", "\n  }\n") + "\n  }";
 type Box = { title?: string; message: string; detail: string };
 /** One run of the worker the way runDesktopRecovery forks it. */
 const runWorker = (args: string[], entry = WORKER) => runInstallationRecoveryWorker({ fork: (file: string, argv: string[], options: Record<string, unknown>) => spawn(process.execPath, [file, ...argv], options),
@@ -661,21 +672,21 @@ function desktop(data: string) {
     dialog: { showMessageBox: async (...args: unknown[]) => { boxes.push(args.at(-1) as Box); return { response: 0 }; } },
     mainWindow: undefined, desktopDataOwner: {}, desktopDataDir: data,
     desktopStepUpLanguage: () => "en", systemLanguage: () => "en", fs, path, ownedDesktopDataDir: () => data,
-    downgradeWorkPendingMessage: () => "work pending", voiceFinishingDialog, noteShutdownCause: () => {},
+    downgradeWorkPendingMessage: () => "work pending", voiceFinishingDialog, stepBackTarget, noteShutdownCause: () => {},
     runDesktopRecovery: async (operation: string, parameters: Record<string, unknown>) => {
       const call: { args: string[]; summary?: Record<string, unknown>; error?: string } = { args: desktopArgs(operation, parameters, data, null) }; calls.push(call);
       try { call.summary = await runWorker(call.args); return call.summary; } catch (error) { call.error = (error as { code?: string }).code; throw error; }
     },
   };
-  const prepare = new Function("scope", `let {app,dialog,mainWindow,desktopDataOwner,desktopDataDir,desktopStepUpLanguage,systemLanguage,fs,path,ownedDesktopDataDir,downgradeWorkPendingMessage,voiceFinishingDialog,noteShutdownCause,runDesktopRecovery}=scope;
+  const prepare = new Function("scope", `let {app,dialog,mainWindow,desktopDataOwner,desktopDataDir,desktopStepUpLanguage,systemLanguage,fs,path,ownedDesktopDataDir,downgradeWorkPendingMessage,voiceFinishingDialog,stepBackTarget,noteShutdownCause,runDesktopRecovery}=scope;
 let desktopRecoveryMode=false,desktopShutdownStarted=false;
 ${prepareSource}
 return prepareForPreviousVersion;`)(scope) as (version?: string) => Promise<void>;
   // the Help menu as main.mjs builds it; a click runs prepare as the item's own click does
   const items: Array<{ label: string; click: () => void }> = [], runs: Array<Promise<void>> = [];
   const helpItem = { role: "help", submenu: { append: (item: { label: string; click: () => void }) => { items.push(item); } } };
-  new Function("app", "Menu", "MenuItem", "prepareForPreviousVersion", menuSource)({ isPackaged: true }, { getApplicationMenu: () => ({ items: [helpItem] }), setApplicationMenu: () => {} },
-    class { constructor(item: object) { Object.assign(this, item); } }, (version?: string) => { const run = prepare(version); runs.push(run); return run; });
+  new Function("app", "Menu", "MenuItem", "prepareForPreviousVersion", "helpStepBacks", menuSource)({ isPackaged: true, getVersion: () => "1.0.26" }, { getApplicationMenu: () => ({ items: [helpItem] }), setApplicationMenu: () => {} },
+    class { constructor(item: object) { Object.assign(this, item); } }, (version?: string) => { const run = prepare(version); runs.push(run); return run; }, helpStepBacks);
   return { prepare, items, runs, calls, boxes, quits: () => quits };
 }
 const format = () => as25(db => Number(db.prepare("SELECT schema_version AS v FROM memory_meta WHERE id=1").get()?.v));
@@ -693,6 +704,204 @@ it("W-STEPBACK25-DESKTOP-READY Help > Prepare to reinstall Murage 1.0.25 runs me
     final: "Ready for Murage 1.0.25.", done: "Install it now; your chats and memories are kept.", under25: ["kept-look"], quits: 1 });
   expect(confirm?.detail).toContain("A saved prompt block that came from a reply you forgot leaves the image library.");
   expect(d.items.map(item => item.label)).toEqual(["Prepare to reinstall Murage 1.0.25…", "Prepare to reinstall Murage 1.0.24…", "Prepare to reinstall Murage 1.0.18…", "Prepare to reinstall Murage 1.0.2…"]);
+}, 120_000);
+
+/** The Settings row as React draws it in a page of its own, over the given desktop bridge; the answer presses its one button. */
+async function settingsPrepareButton(updater: { preparePreviousVersion: () => Promise<unknown> }) {
+  const { JSDOM } = await import("jsdom" as string) as { JSDOM: new (html: string) => { window: any } }; // the server program is compiled without the DOM types
+  const page = new JSDOM("<!doctype html><div id='root'></div>").window;
+  vi.stubGlobal("window", Object.assign(page, { muragebox: { updater } })); vi.stubGlobal("document", page.document); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const { act, createElement } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { PreviousVersionRow } = await import(/* @vite-ignore */ "../src/components/PreviousVersionRow.tsx" as string) as { PreviousVersionRow: () => null };
+  const root = createRoot(page.document.getElementById("root"));
+  await act(async () => root.render(createElement(PreviousVersionRow)));
+  const buttons = [...page.document.querySelectorAll("button")] as Array<{ textContent: string; click: () => void }>;
+  expect(buttons.map(button => button.textContent)).toEqual(["Prepare"]);
+  return async () => { await act(async () => { buttons[0].click(); }); await act(async () => root.unmount()); vi.unstubAllGlobals(); page.close(); };
+}
+// MAIN-RULING r261 (3): Settings > About & help > "Go back to the previous version" > Prepare. Entry point: the row's own button
+// (PreviousVersionRow.tsx), electron/preload.cjs's own bridge line, main.mjs's own "update:prepare-previous-version" handler, then the same
+// prepare, runner, worker and command as above. Stubbed besides: ipcRenderer and ipcMain (one channel map), and the sender gate around ipcMain.
+// RED on 4736c03d47: the handler named no version, so the button asked for 1.0.18 (--to 13).
+async function pressSettingsPrepare(d: ReturnType<typeof desktop>, version = "1.0.26") {
+  const runs: Array<Promise<void>> = [], answers: unknown[] = [];
+  const channels = new Map<string, (event: object, ...args: unknown[]) => unknown>();
+  const prepare = (...args: [string?]) => { const run = d.prepare(...args); runs.push(run); return run; };
+  new Function("ipcMain", "app", "prepareForPreviousVersion", "previousRelease", `let desktopRecoveryMode=false,desktopShutdownStarted=false;\n${between('ipcMain.handle("update:prepare-previous-version"', "\nlet recoveryAttempt = null;")}`)(
+    { handle: (name: string, handler: (event: object, ...args: unknown[]) => unknown) => channels.set(name, handler) }, { isPackaged: true, getVersion: () => version }, prepare, previousRelease);
+  const preload = readFileSync(fileURLToPath(new URL("../electron/preload.cjs", import.meta.url)), "utf8");
+  const bridgeLine = preload.split("\n").find(line => line.trim().startsWith("preparePreviousVersion:"));
+  const updater = new Function("ipcRenderer", `return {${bridgeLine}};`)({ invoke: async (name: string, ...args: unknown[]) => channels.get(name)!({}, ...args) }) as { preparePreviousVersion: () => Promise<unknown> };
+  await (await settingsPrepareButton({ preparePreviousVersion: async () => { const answer = await updater.preparePreviousVersion(); answers.push(answer); return answer; } }))();
+  await Promise.all(runs);
+  return { answers, confirm: d.boxes[0]?.message, argv: d.calls.map(call => call.args.slice(3)), format: format(), final: d.boxes.at(-1)?.message, quits: d.quits() };
+}
+const SETTINGS_READY = { answers: [{ started: true }], confirm: "Prepare to reinstall Murage 1.0.25?", argv: [["--to", "15"]], format: 15, final: "Ready for Murage 1.0.25.", quits: 1 };
+// cl-1027-stepback26: the same press in 1.0.27, and in a version whose previous release has no step back.
+it("W-PREVVERSION-SETTINGS-1027 at 1.0.27 the Settings button prepares for 1.0.26 on the real worker and every row of the database stays", async () => {
+  seed(); seedLibrary(); await closed();
+  const file = join(DATA_DIR, "messages.db"), was = readFileSync(file);
+  const seen = await pressSettingsPrepare(desktop(DATA_DIR), "1.0.27");
+  expect(readFileSync(file).equals(was)).toBe(true);
+  expect(seen).toEqual({ answers: [{ started: true }], confirm: "Prepare to reinstall Murage 1.0.26?", argv: [["--to", "16"]], format: 16, final: "Ready for Murage 1.0.26.", quits: 1 });
+}, 120_000);
+it("W-PREVVERSION-SETTINGS-UNKNOWN a version whose previous release has no step back: one plain refusal, nothing runs, the data stays as it is", async () => {
+  seed(); seedLibrary(); await closed();
+  const file = join(DATA_DIR, "messages.db"), was = readFileSync(file);
+  const seen = await pressSettingsPrepare(desktop(DATA_DIR), "1.0.28");
+  expect({ argv: seen.argv, only: seen.confirm, final: seen.final, quits: seen.quits, format: seen.format }).toEqual({ argv: [], only: "Murage can't go back to 1.0.27.", final: "Murage can't go back to 1.0.27.", quits: 0, format: 16 });
+  expect(readFileSync(file).equals(was)).toBe(true);
+}, 120_000);
+it("W-PREVVERSION-SETTINGS the Settings button prepares for 1.0.25 on the real worker to the Ready dialog", async () => {
+  seed(); seedLibrary(); await closed();
+  const seen = await pressSettingsPrepare(desktop(DATA_DIR));
+  expect({ ...seen, under25: library25() }, "W-PREVVERSION-SETTINGS").toEqual({ ...SETTINGS_READY, under25: ["kept-look"] });
+}, 120_000);
+
+// The refusal a 1.0.18 step gives a folder with conversation summaries names Help > Prepare to reinstall Murage 1.0.24, a menu Windows and
+// Linux keep hidden. 1.0.25 reads those summaries, so the button goes through with them and names no menu.
+// RED on 4736c03d47: helpMenu true, "Murage can't go back to 1.0.18."
+it("W-PREVVERSION-SETTINGS-SUMMARIES the Settings button goes through with conversation summaries kept and sends nobody to the Help menu", async () => {
+  database(); await closed();
+  as25(db => db.exec("INSERT INTO memory_checkpoint_heads(family_id,scope_id,thread_id) VALUES('fixture-family','fixture-scope','fixture-thread')"));
+  const d = desktop(DATA_DIR), seen = await pressSettingsPrepare(d);
+  expect({ ...seen, summaries: as25(db => db.prepare("SELECT family_id AS id FROM memory_checkpoint_heads").all().map(row => row.id)), helpMenu: d.boxes.some(box => /Help >/.test(box.detail)) },
+    "W-PREVVERSION-SETTINGS-SUMMARIES").toEqual({ ...SETTINGS_READY, summaries: ["fixture-family"], helpMenu: false });
+}, 120_000);
+
+// MAIN-RULING 2026-12-23T15:27:49Z (3)(a). RED on 244bdec6c1 (and through the 1.0.25 Help item on 4736c03d47): the step back went through to
+// "Ready" while 1.0.26 still held the bot for words left in its notebook, and 1.0.25 ignores the rows that hold it.
+const OPEN_FORGETS: Array<[what: string, open: (db: DatabaseSync) => void, end: (db: DatabaseSync) => void]> = [
+  ["a words forget owed for one bot", db => { putOwed(db, "bot-1", "fixture-owed", 4); }, db => { deleteOwed(db, "bot_id='bot-1'"); }],
+  ["a forget owed for every bot", db => { putOwed(db, "*", "fixture-owed", 4); }, db => { deleteOwed(db, "bot_id='*'"); }],
+];
+for (const [what, open, end] of OPEN_FORGETS) it(`W-PREVVERSION-FORGET-OPEN ${what} refuses the Settings step back before any change, and it goes through once finished`, async () => {
+  seed(); open(database()); await closed();
+  const state = () => as25(db => ({ objects: mainObjects(db).sort(), format: format(), rows: db.prepare("SELECT * FROM transcript_index_state ORDER BY name").all() }));
+  const before = state(), d = desktop(DATA_DIR), seen = await pressSettingsPrepare(d), after = state(), cut = existsSync(join(DATA_DIR, "project-forget-cut.json"));
+  end(database()); await closed();
+  const again = await pressSettingsPrepare(desktop(DATA_DIR));
+  expect({ code: d.calls[0]?.error, argv: seen.argv, after, cut, message: seen.final, detail: d.boxes.at(-1)?.detail, quits: seen.quits, again },
+    "W-PREVVERSION-FORGET-OPEN").toEqual({ code: "MEMORY_FORGET_UNFINISHED", argv: [["--to", "15"]], after: before, cut: false, message: "Murage will be ready for 1.0.25 once this is done.",
+    detail: "Your chats and memories are as they were. A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it.", quits: 1, again: SETTINGS_READY });
+}, 120_000);
+// MAIN-RULING r306 (2): a kept owner turn's notebook pass (its rows K) as a kill leaves it. RED on 4736c03d47: the 1.0.25 step back went through
+// with the forgotten words still in the bot's notebook, which 1.0.25 sends to the model. RED on 6b294369d1: refused for good, because every
+// start keeps these rows (forget-one.ts R4). The pass itself runs at the step back; its rows go once the step back went through, never before.
+const sha = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+function openNotebookPass() {
+  const home = join(DATA_DIR, "workspaces", "bot-1"), general = join(DATA_DIR, "workspaces", "bot-1.general");
+  const files = [join(home, "MEMORY.md"), join(home, "memory", "shelf.md"), join(general, "GENERAL.md")];
+  mkdirSync(join(home, "memory"), { recursive: true }); mkdirSync(join(general, "memory"), { recursive: true });
+  for (const target of files) writeFileSync(target, "Unrelated line.\nNative Quagga line.\nThe umber gasket note.\n");
+  writeFileSync(files[0], `${readFileSync(files[0], "utf8")}My Quagga line.\n`);
+  const db = database();
+  putKept(db, { bot: "bot-1", pass: "pass-words", digest: sha("quagga"), units: 6, kind: 0, seq: 1 });
+  putKept(db, { bot: "bot-1", pass: "pass-phrase", digest: sha("umber gasket"), units: 12, kind: 1, seq: 2 });
+  // the owner typed this line in the editor after both Forgets
+  putKept(db, { bot: "bot-1", pass: "", digest: `${sha("workspaces/bot-1/MEMORY.md")}:${sha("My Quagga line.")}`, units: 0, kind: 3, seq: 3 });
+  return { files, topics: join(home, "memory"), rows: () => as25(plain => (plain.prepare("SELECT name FROM transcript_index_state WHERE name LIKE 'forget_kept_1026:%'").all()).length) };
+}
+const SWEPT = ["Unrelated line.\nMy Quagga line.\n", "Unrelated line.\n", "Unrelated line.\n"];
+it("W-PREVVERSION-PASS an open notebook pass runs at the 1.0.25 step back: the forgotten lines leave every notebook file, the owner's later line stays, and it goes through", async () => {
+  seed(); const open = openNotebookPass(); await closed();
+  const d = desktop(DATA_DIR);
+  await d.prepare("1.0.25");
+  expect({ files: open.files.map(target => readFileSync(target, "utf8")), rows: open.rows(), error: d.calls[0]?.error, format: format(), final: d.boxes.at(-1)?.message, quits: d.quits() },
+    "W-PREVVERSION-PASS").toEqual({ files: SWEPT, rows: 0, error: undefined, format: 15, final: "Ready for Murage 1.0.25.", quits: 1 });
+}, 120_000);
+it("W-PREVVERSION-PASS-UNREADABLE a notebook pass that cannot finish refuses the 1.0.25 step back; once the notebook is readable it goes through", async () => {
+  seed(); const open = openNotebookPass(); await closed();
+  const aside = join(DATA_DIR, "topics-aside");
+  fs.renameSync(open.topics, aside); writeFileSync(open.topics, "not a folder");
+  const d = desktop(DATA_DIR);
+  await d.prepare("1.0.25");
+  const refused = { code: d.calls[0]?.error, untouched: /Native Quagga/.test(readFileSync(open.files[0]!, "utf8")), rows: open.rows(), format: format(), message: d.boxes.at(-1)?.message, tryAgain: d.boxes.at(-1)?.detail.includes("A forget is not finished yet. Open this version of Murage again so it finishes, then try again.") };
+  rmSync(open.topics); fs.renameSync(aside, open.topics);
+  const again = desktop(DATA_DIR);
+  await again.prepare("1.0.25");
+  expect({ refused, files: open.files.map(target => readFileSync(target, "utf8")), again: again.boxes.at(-1)?.message, format: format() },
+    "W-PREVVERSION-PASS-UNREADABLE").toEqual({ refused: { code: "MEMORY_FORGET_UNFINISHED", untouched: true, rows: 3, format: 16, message: "Murage will be ready for 1.0.25 once this is done.", tryAgain: true }, files: SWEPT, again: "Ready for Murage 1.0.25.", format: 15 });
+}, 120_000);
+/** Two bots' notebooks that hold the line of a Settings Forget cut off before its notebook pass (its mark, settings.ts forgetInNotebooks). */
+function cutOffForget() {
+  const files = ["bot-1", "bot-2"].map(bot => join(DATA_DIR, "workspaces", bot, "MEMORY.md"));
+  for (const target of files) { mkdirSync(path.dirname(target), { recursive: true }); writeFileSync(target, "Unrelated line.\nThe shed code is juniper.\n"); }
+  database().prepare("INSERT INTO memory_tombstones VALUES('cut-off','import','cut-off',NULL,?,0,'notebook-pending',1)").run(forgottenLineKeys("The shed code is juniper.")[0]!);
+  return { files, texts: () => files.map(target => readFileSync(target, "utf8")), mark: () => as25(db => db.prepare("SELECT reason FROM memory_tombstones WHERE id='cut-off'").get()?.reason) };
+}
+const HELD_LINE = "Unrelated line.\nThe shed code is juniper.\n", CLEANED = "Unrelated line.\n";
+for (const release of ["1.0.26", "1.0.25"]) it(`W-NOTEBOOK-UNREACHABLE one notebook that cannot be reached stops the ${release} step back before any notebook changes, with the reason`, async () => {
+  seed(); const open = cutOffForget(); await closed();
+  rmSync(open.files[1]!); mkdirSync(open.files[1]!);
+  const d = desktop(DATA_DIR);
+  await d.prepare(release);
+  expect({ code: d.calls[0]?.error, first: readFileSync(open.files[0]!, "utf8"), mark: open.mark(), format: format(), detail: d.boxes.at(-1)?.detail }, "W-NOTEBOOK-UNREACHABLE")
+    .toEqual({ code: "MEMORY_FORGET_UNFINISHED", first: HELD_LINE, mark: "notebook-pending", format: 16, detail: "Your chats and memories are as they were. A forget is not finished yet. Open this version of Murage again so it finishes, then try again. If Settings > Memory shows Try again, choose it. Murage could not open a bot's notebook. If your workspaces folder is on another disk, connect that disk first." });
+}, 120_000);
+const CLEANED_LINE = "Your chats stay. Lines you asked Murage to forget may already have left some bots' notebooks.";
+for (const release of ["1.0.26", "1.0.25", "1.0.18"]) it.skipIf(process.platform === "win32")(`W-NOTEBOOK-PART a ${release} step back that stops after it cleaned one notebook does not say that nothing changed`, async () => {
+  // the 1.0.18 step refuses a folder with more than its own data, so that row has the Forget alone
+  if (release !== "1.0.18") seed();
+  const open = cutOffForget(); await closed();
+  fs.chmodSync(path.dirname(open.files[1]!), 0o500);
+  const d = desktop(DATA_DIR);
+  try { await d.prepare(release); } finally { fs.chmodSync(path.dirname(open.files[1]!), 0o700); }
+  const detail = d.boxes.at(-1)!.detail;
+  expect({ code: d.calls[0]?.error, texts: open.texts(), mark: open.mark(), says: detail.startsWith(`${CLEANED_LINE} A forget is not finished yet.`), claims: /as they were|nothing was changed/i.test(detail) }, `W-NOTEBOOK-PART ${detail}`)
+    .toEqual({ code: "MEMORY_FORGET_UNFINISHED", texts: [CLEANED, HELD_LINE], mark: "notebook-pending", says: true, claims: false });
+}, 120_000);
+it("W-NOTEBOOK-LATER a 1.0.26 step back that stops for another reason after the notebooks were cleaned does not say that nothing changed", async () => {
+  seed(); const open = cutOffForget(); await closed();
+  as25(db => db.exec("CREATE TRIGGER fixture_stop BEFORE UPDATE ON memory_tombstones BEGIN SELECT RAISE(ABORT,'fixture'); END"));
+  const d = desktop(DATA_DIR);
+  await d.prepare("1.0.26");
+  const detail = d.boxes.at(-1)!.detail;
+  expect({ code: d.calls[0]?.error, texts: open.texts(), mark: open.mark(), says: detail.startsWith(CLEANED_LINE), claims: /as they were|nothing was changed/i.test(detail) }, `W-NOTEBOOK-LATER ${detail}`)
+    .toEqual({ code: "ERR_SQLITE_ERROR", texts: [CLEANED, CLEANED], mark: "notebook-pending", says: true, claims: false });
+}, 120_000);
+// the app's own recovery process: this one keeps the folder model of an earlier test, which would refuse the notebook pass for another reason
+const to14 = () => runWorker(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "14"]).then(() => "went through", (error: { code?: string }) => error.code ?? "stopped");
+// RED on 62c437c3d2: the rows were deleted with the format step, before the core step stopped (Astra), so the 1.0.26 the owner stays on had lost
+// its pass. The core step stops here on a damaged core file (a table without its column), which nothing before it reads.
+it("W-PREVVERSION-PASS-TO14 a 1.0.24 step back that its core step stops keeps the rows of the notebook pass; once it goes through they are gone", async () => {
+  seed(); const open = openNotebookPass(); await closed();
+  const core = new DatabaseSync(memcoreFile(DATA_DIR)); core.exec("CREATE TABLE legacy_purged(damaged)"); core.close();
+  const stopped = await to14(), kept = open.rows(), at = format();
+  rmSync(memcoreFile(DATA_DIR), { force: true });
+  const again = await to14();
+  expect({ stopped, at, kept, files: open.files.map(target => readFileSync(target, "utf8")), again, rows: open.rows() }, "W-PREVVERSION-PASS-TO14")
+    .toEqual({ stopped: "ERR_SQLITE_ERROR", at: 15, kept: 3, files: SWEPT, again: "went through", rows: 0 });
+}, 120_000);
+// q1026-extb :47308 (MAIN r711). RED on 4736c03d47: "Nothing was changed", but the file was at format 15 with the project Forget clock dropped,
+// which 1.0.24 opens, old records of the forgotten note included.
+it("W-PREVVERSION-OWED-TO14 a 1.0.24 step back with a forget's log row still owed refuses before any change", async () => {
+  seed(); const open = openNotebookPass(); putOwed(database(), "", "", 0); await closed();
+  writeFileSync(memcoreFile(DATA_DIR), ""); // an empty file is a valid, empty database
+  const state = () => ({ ...as25(db => ({ objects: mainObjects(db).sort(), rows: db.prepare("SELECT * FROM transcript_index_state ORDER BY name").all() })), format: format(), files: open.files.map(target => readFileSync(target, "utf8")) });
+  const before = state(), refused = await to14();
+  expect({ refused, after: state() }, "W-PREVVERSION-OWED-TO14").toEqual({ refused: "MEMORY_FORGET_UNFINISHED", after: before });
+}, 120_000);
+it("W-PREVVERSION-FORGET-LOG the rows of a forget that hold no bot do not stop the step back", async () => {
+  seed(); putOwed(database(), "", "", 0); putOwed(database(), "", "rescue-copy", 0); await closed();
+  expect(await pressSettingsPrepare(desktop(DATA_DIR)), "W-PREVVERSION-FORGET-LOG").toEqual(SETTINGS_READY);
+}, 120_000);
+
+// Same ruling (b), (c). RED on 244bdec6c1: the retry was still admitted after the return, and the mark and the copy were still there.
+it("W-PREVVERSION-STAMP an automatic retry from before the step back is not admitted after the return, and the index mark and project copy are gone", async () => {
+  seed();
+  const stamp = readForgetStampForPage(database())!, admittedBefore = admitAutoRetry(stamp, () => database());
+  admittedBefore?.();
+  await closed();
+  const mark = join(DATA_DIR, INDEX_PASS_MARK), copy = projectUpdateCopyDir(DATA_DIR);
+  writeFileSync(mark, ""); mkdirSync(copy, { recursive: true }); writeFileSync(join(copy, "groups.json"), "[]");
+  const seen = await pressSettingsPrepare(desktop(DATA_DIR)), left = { mark: existsSync(mark), copy: existsSync(copy) };
+  // a Forget under 1.0.25 touches no stamp; then this version opens the folder again
+  as25(db => noteForgottenPhrases(db, "bot-1", ["Quagga"], 8));
+  const db = database(), fresh = readForgetStampForPage(db)!, old = admitAutoRetry(stamp, () => db), now = admitAutoRetry(fresh, () => db);
+  old?.(); now?.();
+  expect({ ...seen, before: admittedBefore !== null, old: old !== null, fresh: now !== null, left }, "W-PREVVERSION-STAMP").toEqual({ ...SETTINGS_READY, before: true, old: false, fresh: true, left: { mark: false, copy: false } });
 }, 120_000);
 
 // RED on facafa59c9 at the real --to 15 answer: the worker's protocol refused it after the step back committed (RECOVERY_OPERATION_FAILED,
@@ -736,6 +945,56 @@ it("W-STEPBACK25-DESKTOP-MAILBOX a connected bot mailbox refuses the 1.0.25 step
   expect({ refused: d.calls[0]?.error, argv: d.calls[0]?.args.slice(3), after: objects(), cut: existsSync(join(DATA_DIR, "project-forget-cut.json")), message: last?.message, detail: last?.detail, quits: d.quits() },
     "W-STEPBACK25-DESKTOP-MAILBOX").toEqual({ refused: STEP_BACK_MAILBOX_CONNECTED, argv: ["--to", "15"], after: before, cut: false, message: "Murage will be ready for 1.0.25 once this is done.",
     detail: "Your chats and memories are as they were. A bot mailbox is connected, and Murage 1.0.25 can't keep it. Disconnect each bot's mailbox in this version, then try again.", quits: 1 });
+}, 120_000);
+
+// cl-1027-stepback26 round 3: the packaged app has the native addon in its resources folder only, and the worker's environment is what
+// main.mjs's own runDesktopRecovery gives it. The bundled worker (scripts/bundle-server.mjs's recovery bundle) runs from <resources>/server.
+// Windows runs the real addon; elsewhere a stand-in takes its place, .node files load as scripts and only process.platform is set.
+// RED on 3f4151c6c1: the worker got no resources folder, so the answered skill change refused every step back (STEP_BACK_SKILL_RECORD_UNSAVED).
+it.each([["1.0.26", "16"], ["1.0.25", "15"]])("W-STEPBACK-PACKAGED-ADDON the packaged Windows worker finds the addon in the resources folder, so an answered skill change does not stop the step back to %s", async (_release, to) => {
+  const real = process.platform === "win32";
+  // the folder's lease names it in small letters on Windows: a folder without capitals serves both
+  let root = realpathSync(mkdtempSync(real ? join(tmpdir(), "stepback-packaged-") : "/tmp/stepback-packaged-"));
+  if (!real) { renameSync(root, root.toLowerCase()); root = root.toLowerCase(); }
+  const resources = join(root, "resources"), data = join(root, "data"), file = join(data, "decision-queues", "skill.json"), host = fixture("ask");
+  try {
+    mkdirSync(data);
+    const lifted = /await build\(\{\n  entryPoints: \[join\(root, "scripts", "installation-recovery\.ts"\)[\s\S]*?\n\}\);/.exec(readFileSync(fileURLToPath(new URL("../scripts/bundle-server.mjs", import.meta.url)), "utf8"));
+    expect(Boolean(lifted), "setup: the recovery bundle in scripts/bundle-server.mjs").toBe(true);
+    const { build } = await import("esbuild"), { windowsHideBundlePlugin } = await import("../scripts/windows-hide-bundle-plugin.mjs");
+    const { windowsHideImport } = await import(new URL("../shared/win-hide-child-process.mjs", import.meta.url).href) as { windowsHideImport: string };
+    await new Function("build", "windowsHideImport", "windowsHideBundlePlugin", "join", "root", `return (async () => { ${lifted![0]} })();`)(
+      (options: Parameters<typeof build>[0]) => build({ ...options, outdir: join(resources, "server"), logLevel: "silent" }), windowsHideImport, windowsHideBundlePlugin, join, fileURLToPath(new URL("..", import.meta.url)));
+    for (const name of ["murage-exec", "murage-exec.shapes"]) copyFileSync(fileURLToPath(new URL(`./drivers/${name}`, import.meta.url)), join(resources, "server", name)); // files the bundle reads as it loads
+    const addon = join(resources, "engine-exclusion.node");
+    if (real) copyFileSync(exclusionAddonPath()!, addon);
+    else writeFileSync(addon, `for (const name of ${JSON.stringify([...HANDLE_FUNCTIONS, ...WINDOWS_NATIVE_FUNCTIONS, "lock", "processes", "renameNoReplace"])}) exports[name] = () => { throw new Error("fixture: " + name); };
+      Object.assign(exports, { version: () => ${ADDON_VERSION}, openFile: () => 1, handleSync: () => {}, handleClose: () => {} });`);
+    // Electron gives every utility process its resourcesPath; a node child has none
+    const preload = join(root, "utility-process.mjs");
+    writeFileSync(preload, `Object.defineProperty(process, "resourcesPath", { value: ${JSON.stringify(resources)} });${real ? "" : `
+      import Module from "node:module"; import { readFileSync } from "node:fs";
+      Object.defineProperty(process, "platform", { value: "win32" }); Module._extensions[".node"] = (m, f) => m._compile(readFileSync(f, "utf8"), f);`}`);
+
+    const queue = new ProducerApprovalQueue("skill", file);
+    const request = queue.open({ authority: { claim: host.claim, proof: "trusted" }, ref: "the-change", epoch: "epoch-1", tool: "switch_skill", input: { schema: 1, name: "weather", action: "turn_on" },
+      action: { requestId: "the-change", options: ["Turn on", "Deny"], skillRequest: { id: "the-change", action: "turn_on", name: "weather" } }, view: { title: "Use the weather skill", subtitle: "" }, base: { approve: null, source: "no-grant" } } as Parameters<typeof queue.open>[0]);
+    if (request.outcome.kind !== "card") throw new Error("setup: a card");
+    queue.refuseBeforeEffect(queue.stage(request, request.outcome.ref), "fixture", "Not run.");
+    const changes = () => (JSON.parse(readFileSync(file, "utf8")).entries as unknown[]).length;
+    expect(changes(), "setup: the answered change is in the queue").toBe(1);
+
+    const scope = {
+      desktopRecoveryMode: true, desktopShutdownStarted: false, desktopSelectionActive: false, desktopDataDir: data, desktopDataOwner: { utilityServerLeaseEnvironment: () => ({}) },
+      canRestoreSeparateInstallation: () => false, desktopStartup: Promise.resolve(), ownedServerChildren: new Set(), credentialWrites: new Set(), companionStarts: new Set(), browserLifecycleCleanups: new Map(),
+      browserSurface: null, browserHost: null, cuaReady: Promise.resolve(), awaitOwnedWork: (work: unknown) => work, SERVER_CHILD_STOP_TIMEOUT_MS: 20_000, stopDesktopCompanion: async () => {}, stopCua: async () => {}, beginCuaShutdown: () => {},
+      process: { platform: "win32", resourcesPath: resources, env: { ...process.env, HOME: root, USERPROFILE: root } }, path, withHideInherit: (options: unknown) => options, trackOwnedServerChild: createServerChildLifecycle, runInstallationRecoveryWorker,
+      utilityProcess: { fork: (entry: string, argv: string[], options: Record<string, unknown>) => spawn(process.execPath, ["--import", pathToFileURL(preload).href, entry, ...argv], options) },
+    };
+    const recover = new Function(...Object.keys(scope), `let serverProc = null;\n${between("async function runDesktopRecovery(", "\n/** Undoing the restore of a separate installation hands")}\nreturn runDesktopRecovery;`)(...Object.values(scope)) as (operation: string, parameters: object) => Promise<{ ok?: boolean }>;
+    const answer = await recover("memory-downgrade", { to }).then(result => result.ok, (error: { code?: string }) => error.code);
+    expect({ answer, changes: changes() }, "W-STEPBACK-PACKAGED-ADDON").toEqual({ answer: true, changes: 0 });
+  } finally { host.dispose(); rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
 
 // RED on 55a803a076: the oldest step back drops transcript_index_state while this connection's sender context delete fences still name it,
