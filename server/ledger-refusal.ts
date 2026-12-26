@@ -102,6 +102,8 @@ export function createLedgerRefusal(identity: ConsumingIdentity, ports: LedgerRe
  * Refusal before hand-back still interrupts that exact id when it arrives. */
 export function createLedgerLease(identity: ConsumingIdentity, ports: Omit<LedgerRefusalPorts, "interrupt"> & {
   interrupt(providerTurnId: string): Promise<boolean>;
+  /** TurnSubmissionBoundary.endUnstarted of this turn. */
+  endUnstarted?(): boolean;
 }) {
   // one lease = one admitted turn: a refusal an earlier turn of this generation left (closed, then rebuilt) is not this turn's
   beginRefusalTurn(identity.dispatchGeneration);
@@ -158,6 +160,8 @@ export function createLedgerLease(identity: ConsumingIdentity, ports: Omit<Ledge
     get providerTurnId() { return providerTurnId; },
     teardownConfirmed,
     teardownEnded,
+    /** The turn has ended: true when no engine ever had it, so no close is waited for (settleDirect). */
+    endUnstarted: (): boolean => ports.endUnstarted?.() === true,
     /** q1024-steerhang: the refusal's close ended without a confirmation (and none came since): its session is never continued. */
     get closeUnconfirmed() { return closeUnconfirmed; },
     /** SR09 (c): the refusal's close confirmed (its stop was observed closed); never reverts. */

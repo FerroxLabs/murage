@@ -7,11 +7,15 @@
 // the owner's linked account. Real server, real Slack ingress and permission relay; only the engine and the Slack SDK are fixtures.
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createProxyHandler } from "../companion/src/proxy.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "./owner-first.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
@@ -207,8 +211,60 @@ describe.skipIf(process.platform === "win32")("the bot's own folder on a turn th
       expect(held(await outcome(step(), async () => expect((await request("POST", `/api/bots/${chief.id}/messages`, { threadId: third, text: ASK }, { "content-type": "application/json" })).status).toBe(202)))).toBe("held");
     }, START_WAIT_MS + 60_000);
 
+    /** A message through the real phone door, from a phone paired with the demo code or from the owner's own. */
+    const fromPhone = async (demo: boolean) => {
+      const door: Server = createServer(createProxyHandler({ harnessPort: port, companionToken: String(process.env.MURAGE_TEST_DOOR_TOKEN), redeem: () => ({ error: "unused" }), serverName: () => "Fixture",
+        authenticate: given => given === "demo-device" ? { id: "demo-phone", cloudDesktopAccess: false, ...(demo ? { demo: true } : {}) } : null } as Parameters<typeof createProxyHandler>[0]));
+      await new Promise<void>(done => door.listen(0, "127.0.0.1", done));
+      try {
+        const url = `http://127.0.0.1:${(door.address() as AddressInfo).port}/api/bots/${chief.id}/messages`;
+        const sent = await fetch(url, { method: "POST", headers: { authorization: "Bearer demo-device", "content-type": "application/json" }, body: JSON.stringify({ threadId: third, text: ASK }) });
+        expect(sent.status, await sent.text()).toBe(202);
+      } finally { door.closeAllConnections(); door.close(); }
+    };
+
+    it.each(cases)("a phone paired with the demo code: %s", async (_name, step) => {
+      expect(held(await outcome(step(), () => fromPhone(true)))).toBe("held");
+    }, START_WAIT_MS + 60_000);
+
+    it("Full access: the owner's desktop and own phone act with no card, a phone paired with the demo code does not", async () => {
+      // a command Full access runs and Automatic asks about
+      const step = { tool: "Bash", input: { command: "sudo apt-get install jq" } };
+      await clear();
+      await api("PATCH", `/api/bots/${chief.id}/tasks/${third}`, { fullAccess: true, acknowledgeFullAccess: true });
+      try {
+        expect(await outcome(step, () => api("POST", `/api/bots/${chief.id}/messages`, { threadId: third, text: ASK }))).toBe("allowed");
+        expect(await outcome(step, () => fromPhone(false))).toBe("allowed");
+        expect(held(await outcome(step, () => fromPhone(true)))).toBe("held");
+        expect(await outcome(step, () => api("POST", `/api/bots/${chief.id}/messages`, { threadId: third, text: ASK }))).toBe("allowed");
+      } finally { await clear(); await api("PATCH", `/api/bots/${chief.id}/tasks/${third}`, { fullAccess: false, autoApprove: false }); }
+    }, START_WAIT_MS + 120_000);
+
+    it("a chat whose chosen folder is the bot's own: the owner's phone works in it, a phone paired with the demo code in the chat's own", async () => {
+      const chosen = join(data, "workspaces", chief.id), cwd = async (demo: boolean) => { await clear(); rmSync(dump, { force: true }); await fromPhone(demo); await until(() => existsSync(dump), true); const at = JSON.parse(readFileSync(dump, "utf8")).cwd; await clear(); return at; };
+      await clear();
+      await api("PATCH", `/api/bots/${chief.id}/tasks/${third}`, { cwd: chosen });
+      try { expect([await cwd(false), await cwd(true), await cwd(false)]).toEqual([chosen, join(chosen, "threads", third), chosen]); }
+      finally { await api("PATCH", `/api/bots/${chief.id}/tasks/${third}`, { cwd: join(home, "project") }); }
+    }, START_WAIT_MS + 60_000);
+
     it.each(cases)("a webhook: %s", async (_name, step) => {
       expect(held(await outcome(step(), sendHook))).toBe("held");
+    }, START_WAIT_MS + 60_000);
+
+    it("the owner's press on a contact's line runs nothing", async () => {
+      const threadId = (await channelFolder()).split("/").at(-1)!;
+      await clear();
+      const db = new DatabaseSync(join(data, "messages.db"), { readOnly: true });
+      const rows = () => db.prepare("SELECT json FROM messages WHERE thread_id=? AND role='user' ORDER BY rowid").all(threadId).map((row: any) => JSON.parse(row.json));
+      try {
+        const before = rows(), line = before.findLast(row => String(row.text).includes(ASK));
+        expect(line, JSON.stringify(before)).toBeDefined();
+        const pressed = await request("POST", `/api/bots/${chief.id}/messages/${line.id}/edit`, { threadId, text: line.text });
+        expect([403, 409], JSON.stringify(pressed)).toContain(pressed.status);
+        expect(rows().length).toBe(before.length);
+      } finally { db.close(); }
+      expect((await openCards()).length).toBe(0);
     }, START_WAIT_MS + 60_000);
 
     it("another bot's notes stay behind a card for the contact", async () => {
