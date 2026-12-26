@@ -14,8 +14,9 @@ import { claudeOwnUnaskedTools } from "./drivers/claude.ts";
 import { routeDelivery, type HookDelivery, type RouteContext } from "./drivers/codex-hook.ts";
 import { fuigoMemoryAllowOnce, newFuigoMemoryAlias } from "./drivers/acp/fuigo-memory-permission.ts";
 import { GATE_UNASKED } from "./drivers/pi-permission-gate.ts";
-import { isOwnQuiet, isOwnRead, isOwnUnasked } from "../shared/own-servers.ts";
+import { isOwnHandlerCarded, isOwnQuiet, isOwnRead, isOwnUnasked } from "../shared/own-servers.ts";
 import { hermesOwnUnasked } from "./drivers/acp/hermes.ts";
+import { cursorOwnReadAllow } from "./drivers/acp/cursor.ts";
 import type { GrantCall } from "../shared/app-action-grant.ts";
 import type { McpMountRecord } from "../shared/mount-identity.ts";
 
@@ -157,5 +158,37 @@ describe("memory_forget at Ask follows the MURAGE_MEMCORE switch", () => {
     const fuigo = () => [fuigoMemoryAllowOnce(stamped(`${alias}__memory_forget`), once, alias), fuigoMemoryAllowOnce(stamped("crm__memory_forget"), once, alias), fuigoMemoryAllowOnce(stamped(`${alias}__memory_save`), once, alias)];
     expect({ on: withSwitch(true, fuigo), off: withSwitch(false, fuigo), piTable: GATE_UNASKED.filter(([, tools]) => tools.includes("memory_forget")).map(([mount]) => mount) })
       .toEqual({ on: ["once", null, "once"], off: [null, null, "once"], piTable: ["own:memory"] });
+  });
+});
+
+// BROWSERUPLOAD-1027: an upload waits on Murage's one card (server/index.ts askBrowserUpload), so no engine puts its own in front of it, at any
+// level; every other browser tool is asked about as before. The card itself, per level: server/browser-lock-turn-api.test.ts.
+describe("agent_browser_upload has one card, Murage's, on every engine", () => {
+  const mounts: McpMountRecord[] = [{ engineName: "browser", mountId: "own:browser", provenance: "own" }, { engineName: "shop", mountId: "custom:shop", provenance: "custom" }];
+  const TOOL = "agent_browser_upload", input = { files: ["/work/cv.pdf"], site: "jobs.example.com" };
+  const verdict = (engine: "claude" | "codex" | "acp", bot: Parameters<typeof autoVerdict>[0], tool: string, server = "browser") => {
+    const name = engine === "acp" ? `${server}__${tool}` : `mcp__${server}__${tool}`;
+    const call: GrantCall = { engine, ...(engine === "acp" ? { toolIdentity: { namespace: "mcp", name } } : {}), toolCall: { name, input }, mcpMounts: mounts };
+    return autoVerdict(bot, engine === "claude" ? name : tool, tool, { call });
+  };
+  it("is a handler-carded own tool of the browser mount only", () => {
+    expect([isOwnHandlerCarded("own:browser", TOOL), isOwnHandlerCarded("custom:shop", TOOL), isOwnRead("own:browser", TOOL)]).toEqual([true, false, false]);
+  });
+  it("Claude, Codex, Pi, Hermes and Cursor are handed it as unasked, and no other browser tool", () => {
+    expect(claudeOwnUnaskedTools("browser")).toEqual([`mcp__browser__${TOOL}`]);
+    expect(routeDelivery({ tool_name: `mcp__browser__${TOOL}`, tool_input: input, tool_use_id: "u1", turn_id: "t1", cwd: "/work/project" }, { project: "/work/project", home: "/work/home", mounts })).toEqual({ route: "allow", final: true, why: "own-unasked" });
+    expect(GATE_UNASKED.find(([mount]) => mount === "own:browser")?.[1]).toEqual([TOOL]);
+    expect(hermesOwnUnasked().filter(tool => tool.includes("browser"))).toEqual([`mcp__browser__${TOOL}`]);
+    expect(cursorOwnReadAllow({ integrations: { browser: {} } } as never)).toEqual([`Mcp(browser:${TOOL})`]);
+    expect(cursorOwnReadAllow({ integrations: {} } as never)).toEqual([]);
+  });
+  it.each([["Ask", { autoApprove: false }], ["Automatic", { autoApprove: true }], ["Full access", { autoApprove: true, fullAccess: true }]] as const)("at %s the shared verdict raises no card in front of that one", (_level, bot) => {
+    for (const engine of ["claude", "codex", "acp"] as const) expect(verdict(engine, bot, TOOL).approve).toBeTruthy();
+  });
+  it("another browser tool and another server's tool of that name still ask at Ask", () => {
+    for (const engine of ["claude", "codex", "acp"] as const) {
+      expect(verdict(engine, ASK, "agent_browser_click").approve).toBeNull();
+      expect(verdict(engine, ASK, TOOL, "shop").approve).toBeNull();
+    }
   });
 });

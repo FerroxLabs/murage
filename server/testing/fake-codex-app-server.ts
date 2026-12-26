@@ -271,6 +271,16 @@ async function playSubagents(ask: (id: number, method: string, params: Record<st
 
 if (process.argv[2] === "app-server" && process.env.FAKE_CODEX_SPAWN_LOG) appendFileSync(process.env.FAKE_CODEX_SPAWN_LOG, `${process.pid}\n`);
 if (process.argv[2] === "app-server" && process.env.FAKE_CODEX_GATED_SPAWN_LOG && process.env.MURAGE_CODEX_HOOK_ENV) appendFileSync(process.env.FAKE_CODEX_GATED_SPAWN_LOG, `${process.pid}\n`);
+const crashTrace = process.env.FAKE_CODEX_CRASH_TRACE;
+if (process.argv[2] === "app-server" && crashTrace) {
+  const parked = join(crashTrace, "parked");
+  const timer = setInterval(() => {
+    if (!existsSync(parked)) return;
+    clearInterval(timer);
+    process.stderr.write(readFileSync(parked));
+  }, 10);
+  timer.unref();
+}
 const warmMode = process.env.FAKE_CODEX_WARM === "1";
 let turnSeq = 0;
 const accumulated = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -798,6 +808,22 @@ process.stdin.on("data", (chunk) => {
         // Plan usage: an account rate-limit notification on the connection, as Codex sends after a model response.
         if (process.env.FAKE_CODEX_RATE_LIMITS_EVENT) out({ jsonrpc: "2.0", method: "account/rateLimits/updated", params: JSON.parse(process.env.FAKE_CODEX_RATE_LIMITS_EVENT) });
         if (warmMode) nativeTurnId = `turn-${++turnSeq}`;
+        if (crashTrace && mode === "stderr-reply") process.stderr.write(readFileSync(join(crashTrace, "prior")));
+        if (crashTrace && mode === "stderr-exit") {
+          const before = join(crashTrace, "before");
+          const output = () => {
+            out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+            notify("item/reasoning/textDelta", { itemId: "fixture", delta: "still thinking" });
+            void waitForGate(join(crashTrace, "exit")).then(() => {
+              process.stderr.write(readFileSync(join(crashTrace, "after")), () => process.exit(1));
+            });
+          };
+          if (existsSync(before)) {
+            process.stderr.write(readFileSync(before));
+            void waitForGate(join(crashTrace, "output")).then(output);
+          } else output();
+          break;
+        }
         if (process.env.FAKE_CODEX_STOP_RACE) {
           const heldId = msg.id;
           process.once("SIGTERM", () => {
@@ -885,11 +911,11 @@ process.stdin.on("data", (chunk) => {
           else if (mode === "parent-early-large") frames = [...[0, 1].map((n) => notification("item/agentMessage/delta", { itemId: "parent-large", delta: String.fromCharCode(97 + n).repeat(20 * 1024 * 1024) })), ...parent, ack];
           else if (mode === "parent-invalid-ack") frames = [ack, ...parent];
           // a tool item announced ahead of a turn/start that then fails (OpenMausBot 7045f15a1, adapted)
-          else if (mode === "parent-early-tool-fail" || mode === "parent-early-text-fail") {
-            const early = mode === "parent-early-tool-fail"
+          else if (mode.startsWith("parent-early-")) {
+            const early = mode.startsWith("parent-early-tool")
               ? notification("item/started", { item: { id: "early-tool", type: "commandExecution", command: "touch report.md" } })
               : notification("item/agentMessage/delta", { itemId: "early-text", delta: "early words" });
-            frames = [early, { jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "turn could not start" } }];
+            frames = [early, { jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: mode.endsWith("-unauthorized") ? "unexpected status 401 Unauthorized" : "turn could not start" } }];
           }
           else {
             frames = [

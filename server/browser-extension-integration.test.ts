@@ -130,6 +130,9 @@ describe("browser tools only when the owner's browser is ready for this bot", ()
     const text = extensionBrowserUnavailablePrompt("Browser control is paused.");
     expect(text).toContain("Murage for Chrome");
     expect(text).toContain("Browser control is paused.");
+    // SCREENWEB-1027: the screen takes over a browser that is not ready, so the text never says the bot cannot browse.
+    expect(text).toContain("If you have computer tools, do the web steps with them in a browser window");
+    expect(text).not.toMatch(/can browse now/u);
     expect(text).not.toContain("request_browser_connection");
     expect(text).not.toMatch(/end your turn|send the task again/i);
     expect(text).not.toMatch(/—|\bsafe|\bunsafe|safety/i); expect(text.length).toBeLessThan(700);

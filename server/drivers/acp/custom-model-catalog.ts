@@ -18,6 +18,8 @@ const MAX_MODELS = 128;
 export const DISCOVERY_CLIENT_NAME = "murage-model-discovery";
 
 export interface AcpDiscoveryOptions {
+  /** False for an engine whose own turns start outside the power block (procs.ts engineJob). */
+  posixHostPower?: boolean;
   /** A saved id listed first that leaves the native session's model unchanged; it becomes the default. */
   passthrough?: { id: string; label: string };
   /** Mark every option `custom: true`, as a custom-only engine's picker lists only those. */
@@ -162,7 +164,7 @@ export async function discoverAcpModels(
     });
   };
   try {
-    child = spawnCli(cli, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }, engineJob());
+    child = spawnCli(cli, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }, engineJob({ posixHostPower: discovery.posixHostPower }));
     child.on("error", () => fail("Could not start the ACP agent for model discovery."));
     child.on("close", () => fail("ACP agent closed during model discovery."));
     child.stdout.on("data", (chunk: Buffer) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { monotone } from "./testing/provider-secret-assertions.ts";
 import { scanSecretText } from "./md-secret-label.mjs";
-import { redactSecrets, redactSecretsForSink, redactSecretsForSinkWalk, redactSecretsInText, scanTurnText } from "../server/redact.ts";
+import { redactOwnerHistory, redactOwnerZone, redactSecrets, redactSecretsForSink, redactSecretsForSinkWalk, redactSecretsInText, scanTurnText } from "../server/redact.ts";
 import { scrubSecrets as preview } from "../src/lib/screen-envelope.ts";
 import { scrubFeedbackText } from "../server/feedback-relay.ts";
 import { redact as gateway } from "../server/model-gateway.ts";
@@ -109,9 +109,40 @@ describe("shared vendor secret masking", () => {
   });
 });
 
+describe("a bare ElevenLabs key (sk_ and lowercase hex)", () => {
+  // Invented material.
+  const key = "s" + "k_" + "0fa1b2c3d4e5".repeat(4);
+  // Two callers do not read the shared key list, for any vendor: the control plane has its own
+  // (cloudflare/control-plane/src/owner-feedback.ts) and the model gateway drops the keys it holds by value.
+  const local = masks.filter(([sink]) => sink !== "feedback storage" && sink !== "model gateway");
+  for (const [sink, mask] of [...local, ["owner chat", redactOwnerZone], ["owner history", redactOwnerHistory]] as const) {
+    it(`is masked in place in ${sink}`, () => {
+      for (const value of [key, key.slice(0, 35)]) for (const [place, wrap] of placements) {
+        const out = mask(wrap(value));
+        expect(out, place).not.toContain(value.slice(0, 12));
+        expect(out, place).not.toContain(value.slice(-8));
+        expect(out, place).toMatch(/redacted|removed/);
+        expect(mask(out), place).toBe(out);
+      }
+      expect(mask(`before ${key} after`)).toMatch(/^before («redacted( \d+ chars)?»|\[removed\]) after$/);
+    });
+    it(`leaves names, hashes and code as they were in ${sink}`, () => {
+      const hash = "0fa1b2c3d4e5".repeat(4);
+      for (const text of [
+        "sk_buff *skb = alloc_skb(len);", "sk_test_ and sk_live_ are prefixes", "const sk_id = row.sk_id", `sha ${hash}`, `icon_${hash}.png`,
+        `task_${hash}`, `disk_${hash}`, "s" + "k_" + hash.slice(0, 31), "s" + "k_" + hash.slice(0, 40) + "g", "s" + "k_" + hash.slice(0, 40) + "-old.txt",
+      ]) expect(mask(text), text).toBe(text);
+    });
+  }
+  it("a payment key keeps its own rule", () => {
+    const payment = "s" + "k_test_" + "0fa1b2c3".repeat(4);
+    expect(redactSecretsInText(`use ${payment} now`)).toBe(`use «redacted ${payment.length} chars» now`);
+  });
+});
+
 // Streaming boundaries must use the same provider registry as complete text.
 import { createTurnTextPolicy, type ManifestBatch, type TurnAdmission } from "../server/redact-turn.ts";
-for (const [kind, value] of [...fixtures, ["AWS session", `AWS_SESSION_TOKEN=${session}`]]) {
+for (const [kind, value] of [...fixtures, ["AWS session", `AWS_SESSION_TOKEN=${session}`], ["ElevenLabs", "s" + "k_" + "0fa1b2c3d4e5".repeat(4)]]) {
   it(`${kind}: every delta split in chat and tool streams`, () => {
     for (const stream of ["assistant", "tool"]) for (let at = 0; at <= value.length; at++) {
       const policy = createTurnTextPolicy(), admission = {} as TurnAdmission;

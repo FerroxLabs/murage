@@ -54,7 +54,7 @@ it.each(['current','hidden','removed','at-limit','downgrade','Stop','replacement
     const dispatch = vi.fn(), offer = vi.fn();
     const { continueOwnerLimitTurn } = wiring(['continueOwnerLimitTurn', 'continueSelectedOwnerLimitTurn'], {
       ownerLimitContinuations: registry, limitApplications: applications, ownerLimitSnapshotCurrent: () => current,
-      limitChoicesFor: () => listing, backupUsable: () => usable,
+      limitChoicesFor: () => listing, limitChatOf: () => ({ noLimits: true }), backupUsable: () => usable,
       limitFailovers: { bySendId: () => undefined }, failOverThread: dispatch, postLimitOffer: offer,
       randomUUID: () => 'fixture',
     });
@@ -119,7 +119,7 @@ it('idle-card Stop commits cancellation before its first await; an exact old-gen
   // fixture's refusedTurnOf, which models no refusal here), as direct-setup-stop and nativecrash-stop-schedules extract it.
   const {interruptDirectThread}=wiring(['interruptDirectThread','ownedRefusalOf'],{
     internalTurnOwners:owners,directRuns:{get:()=>undefined},botForDirectThread:()=>({modelSelection:{instanceId:'fixture'}}),
-    ownerLimitContinuations:{cancel},limitApplications:applications,ownWriteHolds:{stop(){}},bus:{captureTurnCancellation:()=>()=>{}},callSpeech:{invalidate(){}},replyState:{invalidate(){}},cancelDirectTurnDispatch:()=>undefined,
+    noteStopPressed(){},ownerLimitContinuations:{cancel},limitApplications:applications,ownWriteHolds:{stop(){}},bus:{captureTurnCancellation:()=>()=>{}},callSpeech:{invalidate(){}},replyState:{invalidate(){}},cancelDirectTurnDispatch:()=>undefined,
     stopEmailForTurn:async()=>{},emailRuntime:{},emailGeneration:{},browserExtension:undefined,releaseBrowserCapabilityForThread:()=>waiting,
   });
   const stopped=interruptDirectThread('bot','thread');
@@ -154,7 +154,7 @@ it.each([false,true])('a consumed backup cannot automatically replay after a lat
   expect(initializer).toBeDefined();
   for(const consumed of [false,true]) {
     const boundary=new TurnSubmissionBoundary();
-    if(hasGate)boundary.setPersistenceGate({invocation(){},write(){}});
+    if(hasGate)boundary.setPersistenceGate({invocation(){},write(){},process(){}});
     const context=vm.createContext({submissionBoundary:boundary,directReader:{audience:null},turnLineage:{},dispatchClaimId:'successor',
       limitActiveDispatches:new Map(consumed?[['successor',{application:{sourceKey:'thread:source'}}]]:[]),instance:{adapter:{capabilities:{fencedWrites:true}}},memcoreNoteCheck:undefined,
       attemptBatch:undefined,opts:undefined}); // a direct dispatch with no queued batch or busy retry
