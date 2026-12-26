@@ -11,11 +11,12 @@ import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { discoverAcpModels } from "./custom-model-catalog.ts";
 import { resolveDeepseekDestination } from "./deepseek-destination.ts";
 
+// deepseek-flash names no build: DeepSeek moves it to a newer one (1214 since 2026-12-14, api-docs.deepseek.com/quick_start/pricing).
 export const DEEPSEEK_MODELS: ModelCatalog = {
   default: "deepseek-official/deepseek-v4-flash",
   options: [
     { id: "deepseek-official/deepseek-v4-flash", label: "DeepSeek-V4-Flash" },
-    { id: "deepseek-official/deepseek-flash", label: "DeepSeek-V4.1-Flash-1017" },
+    { id: "deepseek-official/deepseek-flash", label: "DeepSeek-V4.1-Flash" },
     { id: "deepseek-official/deepseek-v4-pro", label: "DeepSeek-V4-Pro" },
   ],
 };

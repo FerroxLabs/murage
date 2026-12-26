@@ -6,8 +6,10 @@ import { needsReconcile } from "./store.ts";
 import type { PhoneAdapter, ProjectedCall } from "./vapi-adapter.ts";
 
 interface ShippedReconcileDeps {
-  rows: Pick<ShippedCallStore, "abandoned" | "get" | "put">;
+  rows: Pick<ShippedCallStore, "abandoned" | "get">;
   adapter: Pick<PhoneAdapter, "reconcile" | "cancel">;
+  /** The service's terminal write: a confirmed stop of a cancel call also settles its booking. */
+  write: (row: CallRow) => boolean;
 }
 
 /** The adapter need not support cancellation. Stop waiting at the owner deadline and
@@ -42,10 +44,10 @@ export async function reconcileAbandonedLegacy(deps: ShippedReconcileDeps, signa
       if (!found?.vendorId || !row || row.status !== "abandoned" || row.abandonCancel) continue;
       row.vendorId = found.vendorId;
       row.abandonCancel = "attempted";
-      deps.rows.put(row);
+      if (!deps.write(row)) continue;
       try { await ownerRequest(() => deps.adapter.cancel(found.vendorId), signal); row.abandonCancel = "confirmed"; }
       catch { if (signal?.aborted) return; row.abandonCancel = "failed"; }
-      deps.rows.put(row);
+      deps.write(row);
     } catch { /* Discovery remains pending; a persisted attempt is never repeated. */ }
   }
 }

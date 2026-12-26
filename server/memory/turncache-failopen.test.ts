@@ -707,6 +707,7 @@ it("TCFO-METER: a reply whose roots are chat lines under 200 forgets: the root c
 
 it("TCFO-METER: the forget list falls back to the range scan when the schema has no index, whatever the error's wording, and only then", async () => {
   const db = database();
+  db.exec(`DROP INDEX IF EXISTS ${TOMBSTONE_FORGETS_INDEX}`); // a new database builds it at the first open
   expect(forgetIndexMissing(db), "not built yet: the fallback").toBe(true);
   expect(await buildOptionalIndexOffThread(db as never, TOMBSTONE_FORGETS, { inline: true })).toBe(true);
   expect(optionalIndexReady(db as never, TOMBSTONE_FORGETS_INDEX)).toBe(true);
