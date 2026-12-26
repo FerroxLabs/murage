@@ -569,6 +569,7 @@ export function cursorOwnReadAllow(turn: Pick<SendTurnInput, "integrations">): s
   }
   // VENUE-POST-1017: a handler-carded tool with its own mount key is allowed only on a turn whose agents mount carries that key
   for (const row of OWN_HANDLER_CARDED) if (row.mount === "own:agents" && row.mountEnv && agents?.env?.[row.mountEnv] === "1") allow.push(`Mcp(${agents.serverName ?? OWN_BUILTINS.agents}:${row.tool})`);
+  if (turn.integrations?.browser) for (const row of OWN_HANDLER_CARDED) if (row.mount === "own:browser") allow.push(`Mcp(${OWN_BUILTINS.browser}:${row.tool})`);
   return allow;
 }
 

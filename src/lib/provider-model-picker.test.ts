@@ -8,6 +8,9 @@
 // a server on the exact loopback port Murage guessed.
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { FLUX_SHIPPED_MODELS } from "../../shared/flux-models.ts";
+import { FUIGO_SIGN_IN_SENTENCES, fuigoSignInOf } from "../../shared/fuigo-sign-in.ts";
+import { plainError } from "./plain-error.ts";
 import {
   CHOOSE_ENGINE_OPTION,
   ENGINE_DISABLED_SUFFIX,
@@ -112,6 +115,21 @@ function engine(options: PickerEngine["models"]["options"]): PickerEngine {
     models: { default: options[0]?.id ?? "", options },
   };
 }
+
+describe("a sign-in Fuigo cannot use yet", () => {
+  it("the refusal is about Fuigo's own sign-in only, and offers the connected plan, which does work", () => {
+    expect(FUIGO_SIGN_IN_SENTENCES).toEqual({
+      chatgpt: "Fuigo's own ChatGPT sign-in doesn't work here yet. Choose Codex, a GPT model under Flux Router, or a ChatGPT plan model.",
+      xai: "Fuigo's own xAI sign-in doesn't work here yet. Choose a Grok model under Flux Router, or a Grok plan model.",
+    });
+  });
+  it("the refusal names models that are really on Fuigo's list, and only for its two sign-ins", () => {
+    expect(["chatgpt/gpt-5.5", "xai/grok-4", "xai-key/grok-4", "openai-key/x", "chatgpt", "constructor/x", ""].map(fuigoSignInOf)).toEqual(["chatgpt", "xai", null, null, null, null, null]);
+    for (const family of ["gpt", "grok"]) expect(FLUX_SHIPPED_MODELS.some(id => id.startsWith(`flux-pinned-${family}-`))).toBe(true);
+    expect(plainError(FUIGO_SIGN_IN_SENTENCES.chatgpt).line).toBe(FUIGO_SIGN_IN_SENTENCES.chatgpt);
+    expect(plainError(`error: ${FUIGO_SIGN_IN_SENTENCES.xai}`).line).toBe(FUIGO_SIGN_IN_SENTENCES.xai);
+  });
+});
 
 describe("a local row names its machine (spec V3)", () => {
   const rows = pickerModels(
