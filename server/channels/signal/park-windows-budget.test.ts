@@ -103,7 +103,7 @@ test('one write protects every new directory and empty temp in one child before 
    expect(entries.slice(0,2).map(entry=>entry.path)).toEqual([created,join(created,'nested')]);
    expect(entries[2]!.path).toMatch(/metadata[.]json[.].*[.]tmp$/);
    expect(readFileSync(entries[2]!.path)).toHaveLength(0);
-   expect(opts.input).toContain('Set-Acl -LiteralPath');
+   expect(opts.input).toContain('$item.SetAccessControl($acl)');
    expect(opts.input).not.toContain(created);protectedBatch=true;
   }
   return run(exe,args,opts);

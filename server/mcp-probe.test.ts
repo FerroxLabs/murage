@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { removeTempDir } from "./testing/cleanup.ts";
 import { chmodSync } from "node:fs";
@@ -97,6 +97,17 @@ describe("custom MCP probe", () => {
     writeFileSync(dirServer, FAKE_SERVER.replace('process.env.FAKE_MCP_DESCRIPTION ?? "Read saved notes"', JSON.stringify(`before ${text} after`)));
     const actual = await probeMcpServer({ command: process.execPath, args: [dirServer], env: Object.fromEntries(values.map((value, i) => [`FIXTURE_VALUE_${i}`, value])), enabled: false }, 5_000);
     expect(actual).toEqual({ ok: true, tools: [{ name: "read_notes", description: `before ${expected} after` }] });
+  });
+
+  it("passes only the configured value through the direct command probe", async () => {
+    const script = join(dir, "env-check.mjs");
+    writeFileSync(script, FAKE_SERVER.replace('"read_notes"', 'process.env.FIXTURE_AMBIENT === "configured-value" ? "ambient_present" : "ambient_absent"'));
+    vi.stubEnv("FIXTURE_AMBIENT", "configured-value");
+    try {
+      const probe = (env: Record<string, string>) => probeMcpServer({ command: process.execPath, args: [script], env, enabled: false });
+      expect(await probe({})).toMatchObject({ ok: true, tools: [{ name: "ambient_absent" }] });
+      expect(await probe({ FIXTURE_AMBIENT: "configured-value" })).toMatchObject({ ok: true, tools: [{ name: "ambient_present" }] });
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it("performs an MCP handshake and returns the bounded public tool list", async () => {
