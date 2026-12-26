@@ -142,7 +142,7 @@ describe("the Needs you row", () => {
     const html = renderToStaticMarkup(createElement(NeedsRow, { id: "r1", line: "Wants to run a command: git push", meta: "Sable · waiting since 06:07", open: false, onToggle: () => undefined, actions: verbs }));
     expect(html).toContain("Approve");
     expect(html).toContain('id="needs-row-line-r1"');
-    expect(html).toContain(">Open</button>");
+    expect(html).toContain('aria-label="Open"'); // ONE LOOK (1.0.27): the arrow button, named by the word it used to show
   });
   it("open: the inline buttons step aside for the card's own", () => {
     const html = renderToStaticMarkup(createElement(NeedsRow, { id: "r1", line: "x", meta: "y", open: true, onToggle: () => undefined, actions: verbs }, createElement("p", null, "card")));
@@ -156,9 +156,9 @@ describe("the Needs you row", () => {
     expect(html).not.toMatch(/class="[^"]*\btruncate\b/);
     expect(read("./NeedsRow.tsx")).not.toMatch(/className="[^"]*\btruncate\b/);
   });
-  it("a waiting request's expand reads Show details / Hide details", () => {
-    expect(renderToStaticMarkup(createElement(NeedsRow, { id: "r1", line: "x", meta: "y", open: false, details: true, onToggle: () => undefined }))).toContain(">Show details</button>");
-    expect(renderToStaticMarkup(createElement(NeedsRow, { id: "r1", line: "x", meta: "y", open: true, details: true, onToggle: () => undefined }))).toContain(">Hide details</button>");
+  it("a waiting request's expand is named Show details / Hide details", () => { // ONE LOOK (1.0.27): an icon button with the same name (r726)
+    expect(renderToStaticMarkup(createElement(NeedsRow, { id: "r1", line: "x", meta: "y", open: false, details: true, onToggle: () => undefined }))).toContain('aria-label="Show details"');
+    expect(renderToStaticMarkup(createElement(NeedsRow, { id: "r1", line: "x", meta: "y", open: true, details: true, onToggle: () => undefined }))).toContain('aria-label="Hide details"');
   });
   it("the door gives every loaded approval its line and its quick answer, and takes the row away once answered", () => {
     const inbox = read("../Inbox.tsx");

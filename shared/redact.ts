@@ -567,6 +567,7 @@ export const baseSecretsForSink = (text: string) => runStages(text, SINK_SECRET_
 export const baseDiagnosticCredentials = (text: string) => runStages(text, DIAGNOSTIC_SECRET_STAGES);
 
 // The fixed budget includes the 14 independent prefix passes from c08bf7096b, even after provider detection was combined.
+// These are positions in KEY_PREFIXES: add a new rule at its END. Later rules need no pass here, the combined pass finds them.
 const FIXED_PREFIXES = [0, 1, 3, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16, 17].map(i => new RegExp(KEY_PREFIXES[i]!));
 const PREFIX_HINT = /sk-|gh[pousr]_|github_pat_|gl(?:pat|dt|rtr?)-|xox[abposr]-|xapp-|AKIA|AIza|npm_|xai-|gsk_|hf_/i;
 

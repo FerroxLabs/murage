@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mutateProviderBank, parseProviderBank } from "../electron/provider-connections.mjs";
 import { retiredAnthropicReplacement } from "../shared/retired-anthropic-models.ts";
 import { flushCoalesced } from "./atomic.ts";
@@ -254,9 +254,12 @@ describe("S9 the limit offer (limitChoicesFor, server/index.ts) never names a re
     const { wiring } = await import("./decision-wiring/fixture.ts");
     const { withoutRetiredModels } = await import("../shared/retired-anthropic-models.ts");
     const { defaultModel } = await import("./default-engine.ts");
+    const { filterFluxRows } = await import("./flux-surface.ts");
+    const { withInstanceMark } = await import("./key-rejections.ts");
+    const { engineRowUsable } = await import("./limit-backup.ts");
     const { limitChoicesFor } = wiring(["limitChoicesFor"], {
       registry: { instances: () => [instance] }, defaultModel, withoutRetiredModels,
-      backupUsable: () => true, engineNameOf: () => "Droid", engineBilling: () => "subscription", billingFactsOf: () => ({}),
+      filterFluxRows, withInstanceMark, engineRowUsable, connectedFuigoRows: () => [], backupUsable: () => true, engineNameOf: () => "Droid", engineBilling: () => "subscription", billingFactsOf: () => ({}),
     });
     const choices = await limitChoicesFor({ instanceId: "other", model: "gpt-5.5" }, Date.now()) as Array<{ selection: { model: string } }>;
     expect(choices.map((choice) => choice.selection.model)).toEqual(["claude-sonnet-5-5"]);
@@ -265,6 +268,8 @@ describe("S9 the limit offer (limitChoicesFor, server/index.ts) never names a re
 
 describe("r245 the limit offer never names a Flux pin that is ending (Astra on 2d2794a5e6)", () => {
   it("a Fuigo whose live list still defaults to one is offered on a model Flux keeps", async () => {
+    vi.stubEnv("FLUX_API_KEY", ["sk", "flux", "limitofferfixture0000000000000000000"].join("-")); // the engine is set up: a Flux row needs a Flux key
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const instance = {
       instanceId: "fuigo", driverKind: "fuigoAgent", enabled: true,
       models: { default: "flux-pinned-kimi-k2-6", options: [{ id: "flux-auto" }, { id: "flux-pinned-kimi-k2-6" }] },
@@ -273,9 +278,12 @@ describe("r245 the limit offer never names a Flux pin that is ending (Astra on 2
     const { wiring } = await import("./decision-wiring/fixture.ts");
     const { withoutRetiredModels } = await import("../shared/retired-anthropic-models.ts");
     const { defaultModel } = await import("./default-engine.ts");
+    const { filterFluxRows } = await import("./flux-surface.ts");
+    const { withInstanceMark } = await import("./key-rejections.ts");
+    const { engineRowUsable } = await import("./limit-backup.ts");
     const { limitChoicesFor } = wiring(["limitChoicesFor"], {
       registry: { instances: () => [instance] }, defaultModel, withoutRetiredModels,
-      backupUsable: () => true, engineNameOf: () => "Fuigo", engineBilling: () => "subscription", billingFactsOf: () => ({}),
+      filterFluxRows, withInstanceMark, engineRowUsable, connectedFuigoRows: () => [], backupUsable: () => true, engineNameOf: () => "Fuigo", engineBilling: () => "subscription", billingFactsOf: () => ({}),
     });
     const choices = await limitChoicesFor({ instanceId: "other", model: "gpt-5.5" }, Date.now()) as Array<{ selection: { model: string } }>;
     expect(choices.map((choice) => choice.selection.model)).toEqual(["flux-auto"]);

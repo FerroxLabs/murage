@@ -422,7 +422,17 @@ export class EmailCards {
   }
 
   /** "Add [address]" (exact address, source earned) or "Not now" (no new offer for 30 days). A second click returns the settled card. */
-  async resolveTrust(threadId:string,requestId:string,action:'add'|'not_now'):Promise<ResolveResult> {
+  resolveTrust(threadId:string,requestId:string,action:'add'|'not_now'):Promise<ResolveResult> {
+    // one answer at a time: a press while Flux is still taking the first one hears that one's outcome
+    const key=JSON.stringify([threadId,requestId]);
+    const running=this.trustAnswers.get(key);
+    if(running)return running;
+    const answer=this.resolveTrustNow(threadId,requestId,action).finally(()=>this.trustAnswers.delete(key));
+    this.trustAnswers.set(key,answer);
+    return answer;
+  }
+  private readonly trustAnswers = new Map<string, Promise<ResolveResult>>();
+  private async resolveTrustNow(threadId:string,requestId:string,action:'add'|'not_now'):Promise<ResolveResult> {
     const item=this.options.send.pendingApprovals().find(item=>item.ref===requestId);
     if(!item||readApproval(item.approvalId)?.threadId!==threadId){
       const queue = this.options.send.approvalQueue();
