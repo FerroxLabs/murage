@@ -1169,7 +1169,7 @@ export const PiDriver: ProviderDriver<PiConfig> = {
             stdio: ["pipe", "pipe", "pipe"],
             cwd: botFolderOrThrow(turn),
             env: handed.env,
-          }, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, threadId);
+          }, engineJob({ noLimits: (turn.permissionNow?.() ?? turn).noLimits === true, powerSession, ownerTurn: turn.hostPowerOwnerTurn === true }), undefined, { threadId, processStarting: turn.processStarting });
           // Register before any runtime emission can reenter Store. A failed
           // invalidation terminates the exact owned engine without Pi's abort
           // grace period, even when the stale inventory could not be removed.
