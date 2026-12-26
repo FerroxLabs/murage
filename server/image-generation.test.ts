@@ -306,7 +306,7 @@ it("GOOG-1 lists Google with its Gemini image models and no network read",async(
  const f=fixture("google",CANARY.google);
  expect(f.service.listConnections()).toEqual([{id:"google",provider:"google",defaultModel:"gemini-3.1-flash-image"}]);
  const catalog=await f.service.getCatalog("google");
- expect(catalog.models.map(model=>model.id)).toEqual(["gemini-3.1-flash-image","gemini-3.1-flash-lite-image","gemini-3-pro-image"]);
+ expect(catalog.models.map(model=>model.id)).toEqual(["gemini-nano-banana-3","gemini-nano-banana-2.1","gemini-3.1-flash-image","gemini-3.1-flash-lite-image","gemini-3-pro-image"]);
  expect(catalog.models.every(model=>model.generate&&model.edit&&model.maxReferences===14&&model.qualities.length===0&&model.capabilities.sizeRule.kind==="ratioTier")).toBe(true);
  expect(f.fetcher).not.toHaveBeenCalled();expect(JSON.stringify(catalog)).not.toContain("CANARY");
 });
@@ -338,7 +338,7 @@ it("GOOG-4 refuses a text-only reply, a quality setting and a model outside the 
  expect(()=>assertCredentialOrigin("google","https://api.openai.com/v1/images/generations")).toThrow();
 });
 it("GOOG-5 names local models without the network, and leaves OpenRouter's to its live list",()=>{
- const google=fixture("google",CANARY.google);expect(google.service.localModelIds("google")).toEqual(["gemini-3.1-flash-image","gemini-3.1-flash-lite-image","gemini-3-pro-image"]);
+ const google=fixture("google",CANARY.google);expect(google.service.localModelIds("google")).toEqual(["gemini-nano-banana-3","gemini-nano-banana-2.1","gemini-3.1-flash-image","gemini-3.1-flash-lite-image","gemini-3-pro-image"]);
  const router=fixture("openrouter");expect(router.service.localModelIds("openrouter")).toBeNull();
  expect(google.fetcher).not.toHaveBeenCalled();expect(router.fetcher).not.toHaveBeenCalled();
 });

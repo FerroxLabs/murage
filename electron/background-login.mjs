@@ -1,15 +1,31 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
+import { requestedRootOfCopy } from "./installation-selection.mjs";
 
 const LOGIN_FLAG="--murage-login";
+/** Returns true when both folders of this launch came from the sign-in entry, none from the environment. */
 export function applyLoginProfileArguments(argv,env){
-  if(!argv.includes(LOGIN_FLAG))return;
+  if(!argv.includes(LOGIN_FLAG))return false;
+  let applied=0;
   for(const [flag,key] of [["--murage-data-dir","MURAGE_DATA_DIR"],["--murage-user-data","MURAGE_USER_DATA"]]){
     const index=argv.indexOf(flag);if(index<0)continue;
     if(argv.lastIndexOf(flag)!==index||!isAbsolute(argv[index+1]??""))throw new Error("Invalid Murage sign-in profile.");
-    if(env[key]===undefined)env[key]=argv[index+1];
+    if(env[key]===undefined){env[key]=argv[index+1];applied++;}
   }
+  return applied===2;
+}
+const realFolder=folder=>{try{return realpathSync.native(folder);}catch{return folder;}};
+/** The sign-in entry names its folders for the ordinary installation too. Those two are the default ones, so the launch goes on as any other
+ * start of it does, without an override; every other pair stays a custom profile. An entry an earlier version wrote for a restored copy names
+ * the copy itself: the launch asks for the folder the copy was made for, whose selection says what opens. Returns that copy's folder, else null. */
+export function settleLoginProfile(env,standard){
+  const copy=env.MURAGE_DATA_DIR,requested=requestedRootOfCopy(env.MURAGE_USER_DATA,copy);
+  const ordinary=realFolder(requested??copy)===realFolder(standard.dataDir)&&realFolder(env.MURAGE_USER_DATA)===realFolder(standard.userData);
+  if(ordinary){delete env.MURAGE_DATA_DIR;delete env.MURAGE_USER_DATA;}
+  else if(requested&&existsSync(requested))env.MURAGE_DATA_DIR=requested;
+  else return null;
+  return requested?copy:null;
 }
 
 /** Exec has two escaping passes: desktop-string unescape, then argv quoting. */
@@ -52,7 +68,9 @@ export function createBackgroundLogin({platform,app,installed,primaryProfile,pro
     if(platform==="darwin"&&!primaryProfile)return unavailable("macOS sign-in startup is available for the primary Murage profile. This profile will not register a different installation.");
     if(platform==="linux"){
       if(!file||!isAbsolute(executable)||executable.includes("="))return unavailable("This installation has no stable sign-in launch path.");
-      const text=linuxText();return {supported:true,openAtLogin:text!==null&&!/^Hidden=true$/m.test(text),wasOpenedAtLogin:false};
+      const text=linuxText();
+      // Two user-data folders can share one data folder, and so this file: the entry is this one's only when it opens this one.
+      return {supported:true,openAtLogin:text!==null&&text.includes(["--murage-user-data",userDataDir].map(desktopExecArgument).join(" "))&&!/^Hidden=true$/m.test(text),wasOpenedAtLogin:false};
     }
     if(platform!=="darwin"&&platform!=="win32")return unavailable("Sign-in startup is unavailable on this platform.");
     if(platform==="win32"){
@@ -70,7 +88,7 @@ export function createBackgroundLogin({platform,app,installed,primaryProfile,pro
   const api={read,
     async reconcile(){
       if(!installed||!profileDir||!Array.isArray(previousProfileDirs))return;
-      for(const previous of previousProfileDirs.slice(0,4)){
+      for(const previous of previousProfileDirs.slice(0,6)){
         if(typeof previous!=="string"||!isAbsolute(previous)||previous===profileDir)continue;
         const oldId=createHash("sha256").update(previous).digest("hex").slice(0,16),oldArgs=[LOGIN_FLAG,"--murage-data-dir",previous,"--murage-user-data",userDataDir];
         if(platform==="linux"&&autostartDir){
