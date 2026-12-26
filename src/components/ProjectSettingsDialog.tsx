@@ -64,8 +64,12 @@ export default function ProjectSettingsDialog({ group, members, project, initial
 
 function General({ group, project, onClose, onContext, onDelete }: { group: Group; project: ProjectRead | null; onClose: () => void; onContext: () => void; onDelete: () => void }) {
   const { dispatch } = useStore();
-  const [name, setName] = useState(group.name);
-  const [instructions, setInstructions] = useState(group.bulletin);
+  // A field nobody typed in shows the project as it is now and is never sent. `was` is what the instructions said when
+  // typing began: the server refuses the write if they changed elsewhere since.
+  const [nameEdit, setName] = useState<string | null>(null);
+  const [instructionsEdit, setInstructions] = useState<{ text: string; was: string } | null>(null);
+  const name = nameEdit ?? group.name;
+  const instructions = instructionsEdit?.text ?? group.bulletin;
   const [saved, setSaved] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState("");
@@ -92,14 +96,15 @@ function General({ group, project, onClose, onContext, onDelete }: { group: Grou
   const [saveError, setSaveError] = useState<string | null>(null);
   const pending = useInstructionsSave(group.id);
   const hearRef = useRef<(answer: InstructionsAnswer) => void>(() => {});
-  hearRef.current = ({ refused, kept, keptName }) => {
+  hearRef.current = ({ text, refused }) => {
     if (refused) {
-      setName(group.name);
-      setInstructions(group.bulletin);
+      // The typed name and instructions stay. Changed elsewhere: saving again writes them over what is there now.
+      const now = (refused.cause as { body?: { instructionsNow?: unknown } } | null)?.body?.instructionsNow;
+      if (typeof now === "string") setInstructions({ text, was: now });
       setSaveError(refused.cause instanceof Error ? refused.cause.message : String(refused.cause));
     } else {
-      setName(keptName ?? group.name);
-      setInstructions(kept ?? group.bulletin);
+      setName(null);
+      setInstructions(null);
       setSaved(true);
     }
   };
@@ -111,17 +116,20 @@ function General({ group, project, onClose, onContext, onDelete }: { group: Grou
   }, [pending, hear]);
   const save = () => {
     if (pending) return;
-    const write = saveChannelInstructions(dispatch, group.id, instructions, name.trim() || group.name);
+    setSaveError(null);
+    const newName = name.trim() !== group.name && name.trim() ? name.trim() : undefined;
+    const edit = instructionsEdit && instructionsEdit.text !== group.bulletin ? instructionsEdit : undefined;
+    if (newName === undefined && !edit) { setName(null); setInstructions(null); setSaved(true); return; }
+    const write = saveChannelInstructions(dispatch, group.id, edit?.text, newName, edit?.was);
     if (!write) return;
     write.hear = hear;
     setSaved(false);
-    setSaveError(null);
   };
   return <>
     <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-settings-name">{t("projects.settings.name")}</label>
     <input id="project-settings-name" readOnly={Boolean(pending)} className={`${FIELD} mb-3`} value={name} onChange={(event) => { setName(event.target.value); setSaved(false); }} />
     <label className="mb-1 block text-[13px] font-semibold text-ink" htmlFor="project-settings-instructions">{t("projects.settings.instructions")}</label>
-    <textarea id="project-settings-instructions" rows={7} readOnly={Boolean(pending)} className={FIELD} value={instructions} onChange={(event) => { setInstructions(event.target.value); setSaved(false); }} />
+    <textarea id="project-settings-instructions" rows={7} readOnly={Boolean(pending)} className={FIELD} value={instructions} onChange={(event) => { const text = event.target.value; setInstructions((edit) => ({ text, was: edit?.was ?? group.bulletin })); setSaved(false); }} />
     <p className="mb-3 mt-1 text-[12px] text-ink-secondary">{t("projects.settings.instructionsHelp")}</p>
     <p className="mb-1 text-[13px] font-semibold text-ink">{t("projects.page.sources")}</p>
     <button type="button" className={`${BTN} mb-4`} onClick={() => { onClose(); onContext(); }}>{t("projects.settings.manageInContext")}</button>

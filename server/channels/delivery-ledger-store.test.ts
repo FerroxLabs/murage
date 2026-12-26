@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as atomic from "../atomic.ts";
 import * as checkpoint from "../sqlite-file-checkpoint.ts";
@@ -14,7 +14,7 @@ import * as boot from "./boot-id.ts";
 import * as winAcl from "../win-acl.ts";
 import { inheritableOwnerOnlyVerdict } from "../sentinel/win-acl.ts";
 import { DurableDelivery } from "./durable-delivery.ts";
-import { committedLedgerRecords, exportChannelLedgersForDowngrade, LedgerStore } from "./delivery-ledger-store.ts";
+import { committedLedgerRecords, exportChannelLedgersForDowngrade, ledgerFolderClosed, LedgerStore } from "./delivery-ledger-store.ts";
 import { metaOf, putState, rowOf, stored, writeV1 } from "./delivery-ledger-test-support.ts";
 
 const workerProbe = vi.hoisted(() => ({
@@ -57,7 +57,14 @@ const allGone = (files: string[]) => files.every(file => !existsSync(file));
 /** Migrates the v1 fixture and leaves a stopped instance behind, so the next open is a different instance. */
 function migrate(f: ReturnType<typeof setup>) { const files = f.v1(); new DurableDelivery(f.options).stop(); return files; }
 
-it("W-NAME-UNPROVEN: no directory sync and no restart keeps v1 files, whatever the clock does", async () => {
+/** The name proofs are the rule everywhere but Windows, which has its own (W-NAME-WIN). On a Windows run these cases still check that rule. */
+const elsewhere = async (work: () => Promise<void>) => {
+  if (process.platform !== "win32") return work();
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "linux" });
+  try { await work(); } finally { Object.defineProperty(process, "platform", platform); }
+};
+it("W-NAME-UNPROVEN: no directory sync and no restart keeps v1 files, whatever the clock does", () => elsewhere(async () => {
   vi.spyOn(atomic, "syncDirectory").mockImplementation(() => { throw unsupported(); });
   const f = setup(), files = migrate(f), before = files.map(file => readFileSync(file, "utf8"));
   const ledger = new DurableDelivery(f.options);
@@ -66,8 +73,8 @@ it("W-NAME-UNPROVEN: no directory sync and no restart keeps v1 files, whatever t
   expect(rowOf(f.options.file)?.legacy).toBe("kept");
   expect(metaOf(f.options.file, "name_proof")).toBeUndefined();
   ledger.stop();
-});
-it("W-LATER-BOOT: a different boot id proves the name; the same boot id does not", async () => {
+}));
+it("W-LATER-BOOT: a different boot id proves the name; the same boot id does not", () => elsewhere(async () => {
   vi.spyOn(atomic, "syncDirectory").mockImplementation(() => { throw unsupported(); });
   const spy = vi.spyOn(boot, "bootId").mockReturnValue("boot-one");
   const f = setup(), files = migrate(f);
@@ -78,7 +85,7 @@ it("W-LATER-BOOT: a different boot id proves the name; the same boot id does not
   expect((await ledger.sweepPages()).removed).toBe(files.length); expect(allGone(files)).toBe(true);
   expect(rowOf(f.options.file)?.legacy).toBe("removed");
   ledger.stop();
-});
+}));
 it("W-NAME-WIN: Windows retires the v1 files on a later open once the store copy is read back and folded (no boot id or directory sync needed)", async () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   Object.defineProperty(process, "platform", { value: "win32" });
@@ -109,7 +116,7 @@ it("W-NAME-WIN-SAME: on Windows the instance that migrated never retires its own
 });
 it("W-NAME-DIRSYNC: a directory sync that ran is recorded and a second open retires", async () => {
   const f = setup(), files = migrate(f);
-  expect(metaOf(f.options.file, "name_proof")).toBe("dirsync");
+  expect(metaOf(f.options.file, "name_proof")).toBe(process.platform === "win32" ? undefined : "dirsync"); // Windows has no directory sync to record
   const ledger = new DurableDelivery(f.options);
   expect((await ledger.sweepPages()).removed).toBe(files.length); expect(allGone(files)).toBe(true);
   ledger.stop();
@@ -278,8 +285,9 @@ function killFixture() {
     { deliveryId: "c", prompt: "p", occurredAt: now, attempts: 1, state: "sent" }] });
   const child = (mode: "commit" | "begin", n: number) => {
     const run = spawnSync(process.execPath, ["--experimental-transform-types", fileURLToPath(new URL("./delivery-kill-child.fixture.ts", import.meta.url)), f.options.file, mode, String(n)],
-      { stdio: ["ignore", "ignore", "inherit", "pipe"] });
-    return { killed: run.signal === "SIGKILL", sends: String(run.output?.[3] ?? "").split("\n").filter(Boolean) };
+      { stdio: ["ignore", "ignore", "inherit", "pipe", "pipe"], windowsHide: true });
+    // Windows reports no signal, only exit code 1, which a crash would give too: the child says on fd 4 that it is killing itself.
+    return { killed: String(run.output?.[4] ?? "") === "kill" && (process.platform === "win32" ? run.status === 1 : run.signal === "SIGKILL"), sends: String(run.output?.[3] ?? "").split("\n").filter(Boolean) };
   };
   return { ...f, child };
 }
@@ -331,6 +339,26 @@ it.each(["broad", "unknown"] as const)("W-WIN-ACL: an existing folder with a %s 
     const f = setup();
     expect(() => new DurableDelivery(f.options)).toThrow("Channel receipt data is invalid");
     expect(existsSync(join(f.root, "delivery-ledger.db"))).toBe(false);
+  } finally { Object.defineProperty(process, "platform", platform); }
+});
+
+it.each([
+  { name: "protected: opens", restrict: true, after: "owner-only", opens: true },
+  { name: "icacls fails: refused", restrict: false, after: "owner-only", opens: false },
+  { name: "another account's own entry survives: refused", restrict: true, after: "broad", opens: false },
+  { name: "cannot be read back: refused", restrict: true, after: "unknown", opens: false },
+] as const)("W-WIN-ACL-OWN: a receipt folder that inherited everyone's access is made private first ($name)", ({ restrict, after, opens }) => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    let done = false;
+    vi.spyOn(winAcl, "windowsDirectoryInheritCheck").mockImplementation(() => done ? after : "broad");
+    const protect = vi.spyOn(winAcl, "windowsAclRestrict").mockImplementation(() => { done = true; return restrict; });
+    const f = setup();
+    if (opens) { const ledger = new DurableDelivery(f.options); expect(ledger.accept({ deliveryId: "one", prompt: "Hi", occurredAt: 1_000_000_000 })).toBe("accepted"); ledger.stop(); }
+    else expect(() => new DurableDelivery(f.options)).toThrow("Channel receipt data is invalid");
+    expect(protect.mock.calls.map(call => call[0])).toEqual([f.root]); // this folder only, never its parent
+    expect(existsSync(join(f.root, "delivery-ledger.db"))).toBe(opens);
   } finally { Object.defineProperty(process, "platform", platform); }
 });
 
@@ -674,6 +702,83 @@ it("W-CLOSE-PIN-FAILURE: a failed worker pin keeps custody pending until an off-
     expect(done).toBe(true);
     expect(existsSync(join(f.root, "delivery-ledger.db-wal"))).toBe(false);
   } finally { workerProbe.rewrite = undefined; await closing; }
+});
+
+it("W-SIDE-FILES: an adapter protects the files SQLite makes itself before a receipt is stored, and never one that was already there", async () => {
+  const f = setup(), root = join(f.root, "adapter"), file = join(root, "receipts.json"), db = join(root, "delivery-ledger.db"), calls: Array<{ files: string[]; rows: number }> = [];
+  const adapter = Object.assign((path: string, data: string) => writeFileSync(path, data), { protectNew: (files: readonly string[]) => {
+    const reader = new DatabaseSync(db); // what is stored at that moment
+    try { calls.push({ files: files.map(name => basename(name)).sort(), rows: (reader.prepare("SELECT count(*) n FROM delivery_ledger").get() as { n: number }).n }); } finally { reader.close(); }
+  } });
+  mkdirSync(root);
+  const store = new LedgerStore(file, adapter);
+  store.commit({ version: 1 as const, bindingKey: "binding", recipient: "owner", records: [], tombstones: [] });
+  expect(calls).toEqual([{ files: ["delivery-ledger.db-shm", "delivery-ledger.db-wal"], rows: 0 }]);
+  await store.release();
+  const other = new DatabaseSync(db); other.prepare("SELECT count(*) FROM delivery_ledger").get(); // the two files exist again, made by somebody else
+  try { const again = new LedgerStore(file, adapter); await again.release(); } finally { other.close(); }
+  expect(calls).toHaveLength(1);
+});
+
+it("W-SIDE-FILES: a store first opened by a bare look is protected when the adapter's lease joins it, and a failed protection refuses the lease", async () => {
+  const f = setup(), root = join(f.root, "adapter"), file = join(root, "receipts.json"), db = join(root, "delivery-ledger.db"), calls: string[][] = [];
+  let deny = true;
+  const adapter = Object.assign((path: string, data: string) => writeFileSync(path, data), { protectNew: (files: readonly string[]) => {
+    calls.push(files.map(name => basename(name)).sort()); if (deny) throw new Error("denied"); } });
+  mkdirSync(root);
+  const look = new LedgerStore(file);
+  try {
+    expect(() => new LedgerStore(file, adapter)).toThrow("denied");
+    deny = false; const lease = new LedgerStore(file, adapter), next = new LedgerStore(file, adapter);
+    const both = ["delivery-ledger.db-shm", "delivery-ledger.db-wal"];
+    expect(calls).toEqual([both, both]); // refused once, then done once for every later lease
+    await next.release(); await lease.release();
+  } finally { await look.release(); }
+  expect(existsSync(`${db}-wal`)).toBe(false); // the refused lease holds nothing open
+});
+
+it("W-CLOSE-PIN-FAILURE: whoever waits for the folder also waits through the pause before the retried close", async () => {
+  const f = setup(), store = new LedgerStore(f.options.file), log = join(f.root, "delivery-ledger.db-wal");
+  let fail = true;
+  workerProbe.rewrite = source => { if (fail) { fail = false; throw new Error("worker unavailable"); } return source; };
+  const closing = store.release();
+  try {
+    const { coordination } = (store as unknown as { handle: { coordination: { closing?: Promise<void> } } }).handle;
+    while (coordination.closing) await new Promise(resolve => setImmediate(resolve));
+    expect(existsSync(log)).toBe(true); // the first close failed; the retry has not started
+    await ledgerFolderClosed(f.root);
+    expect(existsSync(log)).toBe(false);
+  } finally { workerProbe.rewrite = undefined; await closing; }
+});
+
+it("W-CLOSE-NO-WORKER: a closing worker that can never start does not hold a stop forever; the receipts are closed here and kept", async () => {
+  const f = setup(), store = new LedgerStore(f.options.file), log = join(f.root, "delivery-ledger.db-wal");
+  const state = { version: 1 as const, bindingKey: "binding", recipient: "owner", records: [{ deliveryId: "a", prompt: "p", occurredAt: 1, state: "uncertain" as const, attempts: 1, response: "x" }], tombstones: [] };
+  store.commit(state);
+  let starts = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  workerProbe.rewrite = () => { starts++; throw new Error("worker unavailable"); };
+  const closing = store.release().then(() => "closed");
+  try {
+    expect(await Promise.race([closing, new Promise(resolve => { timer = setTimeout(resolve, 5000, "still waiting"); })])).toBe("closed");
+    expect(starts).toBe(4); // retried off-thread first
+    expect(existsSync(log)).toBe(false); // SQLite removes this file at the last close
+  } finally { clearTimeout(timer); workerProbe.rewrite = undefined; await closing; }
+  const again = new LedgerStore(f.options.file);
+  try { expect(committedLedgerRecords(f.options.file)).toMatchObject(state.records); } finally { await again.release(); }
+});
+
+it("W-CLOSE-NO-WORKER: a lease taken while the worker keeps failing keeps its connection", async () => {
+  const f = setup(), first = new LedgerStore(f.options.file);
+  const state = { version: 1 as const, bindingKey: "binding", recipient: "owner", records: [], tombstones: [] };
+  first.commit(state);
+  let starts = 0, second: LedgerStore | undefined;
+  workerProbe.rewrite = () => { if (++starts === 4) second = new LedgerStore(f.options.file); throw new Error("worker unavailable"); };
+  const closing = first.release();
+  try {
+    await vi.waitFor(() => expect(second).toBeDefined(), 5000);
+    await new Promise(resolve => setTimeout(resolve, 600));
+    expect(() => second!.commit(state)).not.toThrow();
+  } finally { workerProbe.rewrite = undefined; await second?.release(); await closing; }
 });
 
 it("W-WRITER-RESET: an unavailable reset reservation never admits a conflicting write or waits beyond 200 ms", async () => {
