@@ -309,11 +309,12 @@ it('H-PROVE-UNCHANGED: the proof (proveRetainedSession and everything it calls i
  * -1 runs to the end and exits. Nothing it held in memory survives the kill. */
 const CRASH_CHILD = `
 const [dbUrl, schemaUrl, kill] = process.argv.slice(1);
+const { writeSync } = await import('node:fs');
 const { database } = await import(dbUrl), { collectSessionChecksSlice, deleteSessionChecks } = await import(schemaUrl);
 const db = database(), limit = Number(kill);
 let writes = 0;
 const prepare = db.prepare.bind(db);
-const boundary = () => { if (writes >= 0 && ++writes === limit) process.kill(process.pid, 'SIGKILL'); };
+const boundary = () => { if (writes >= 0 && ++writes === limit) { writeSync(1, 'killed at write ' + writes); process.kill(process.pid, 'SIGKILL'); } };
 db.prepare = (sql) => { const s = prepare(sql); if (!/^\\s*(DELETE|INSERT|UPDATE)/i.test(sql)) return s; const run = s.run.bind(s); s.run = (...a) => { const r = run(...a); boundary(); return r; }; return s; };
 let now = Date.now();
 collectSessionChecksSlice(db, now); // the upkeep tick ran before the reset
@@ -326,6 +327,10 @@ for (let n = 0; n < 40; n++, now += 1500) collectSessionChecksSlice(db, now);
 process.stdout.write('writes=' + writes);
 process.exit(0);
 `;
+/** How a run ended, 'SIGKILL' only for the kill at its write. Windows reports a kill as exit code 1 with no signal, as it does any quiet exit
+ * with that code, so there the run must also have reached the intended write: the child says so right before it kills itself. */
+const crashEnd = (run: { status: number | null; signal: string | null; stdout: string; stderr: string }, kill: number, platform: string = process.platform) =>
+  run.signal ?? (platform === 'win32' && run.status === 1 && !/Error/.test(run.stderr) && run.stdout.endsWith(`killed at write ${kill}`) ? 'SIGKILL' : run.status);
 const CRASH_AT = Date.now(); // every run builds the same rows, so two end states compare byte for byte
 function crashRun(kill: number): { status: number | null; signal: string | null; stdout: string; stderr: string } {
   const db = database();
@@ -353,6 +358,15 @@ function restartState(): string {
   return dump.join('\n');
 }
 
+it('H-CRASH: on Windows only a run that reached its write counts as killed there; a quiet exit with the same code does not', () => {
+  const run = crashRun(2);
+  // a Windows kill, as Node reports it there
+  const killed = { ...run, status: 1, signal: null };
+  expect(crashEnd(killed, 2, 'win32'), run.stdout + run.stderr).toBe('SIGKILL');
+  expect(crashEnd({ ...killed, stdout: '' }, 2, 'win32')).toBe(1);
+  expect(crashEnd(killed, 3, 'win32')).toBe(1);
+});
+
 // H-R3-RED1 (ASTRA 1587 on 22bf92a4ef): the marker of this build is written before the kill, so nothing but the rows can name the work.
 it('H-CRASH / H-R3-RED1: a kill at every write boundary of ending checks and clearing their rows, then a restart of the same build, ends where an uninterrupted run ends', () => {
   const full = crashRun(-1);
@@ -367,7 +381,8 @@ it('H-CRASH / H-R3-RED1: a kill at every write boundary of ending checks and cle
   const ends: Record<number, string> = {};
   for (let kill = 1; kill <= writes; kill++) {
     const run = crashRun(kill);
-    if (kill < writes) expect(run.signal, `kill ${kill}: ${run.stdout}`).toBe('SIGKILL');
+    // killed at that write, not ended by an error or a quiet exit on the way
+    if (kill < writes) expect(crashEnd(run, kill), `kill ${kill}: ${run.stdout}${run.stderr}`).toBe('SIGKILL');
     ends[kill] = restartState();
   }
   const differ = Object.entries(ends).filter(([, end]) => end !== expected).map(([kill]) => Number(kill));

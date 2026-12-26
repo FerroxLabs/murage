@@ -2,7 +2,7 @@ import { assertExternalEvidencePath, evidencePath } from '../evidence-path.mjs';
 // Mutation qualification of the proof gate. Files in the candidate tree are
 // never rewritten: each child sees exactly one source mutation via a loader.
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { runChild } from './run-child.mjs';
 // These are independent CLI children, not Node test-runner IPC workers.
 const cliEnv={...process.env};delete cliEnv.NODE_TEST_CONTEXT;
 import { tmpdir } from 'node:os';
@@ -93,19 +93,27 @@ const mutants = [
  ['release-refusal','scripts/nolim-replay/release-check.mjs',"if(rejected && (label.kind==='feature-off' || !parityRequired({...row,label}))){refusals++;errors.push('refusal or hold');}","if(false){refusals++;errors.push('refusal or hold');}",release],
 ];
 const report = { mode:'fake-only gate mutation qualification', releaseGate:false, baselines:[], mutants:[], verdict:'FAIL' };
-// Qualifying a mutant requires a green unmodified control in the same environment.
-for (const test of new Set(mutants.map(m=>m[4]))) {
- const r=spawnSync(process.execPath,['--experimental-strip-types','--test',join(root,test)],{cwd:root,encoding:'utf8',timeout:30000,env:cliEnv});
- writeFileSync(join(out,`control-${test.replaceAll('/','-')}.log`),(r.stdout??'')+(r.stderr??''));
- report.baselines.push({test,exit:r.status,verdict:r.status===0?'PASS':'FAIL'});
+// Each child is its own process with its own loader folder and none rewrites the tree, so three run side by side. One at a
+// time, these children alone took 163 to 175 s on hosted Windows, against the caller's limit of 175 s. The report keeps list order.
+const AT_ONCE = 3;
+async function sideBySide(items, work) {
+ const results=[], queue=items.entries();
+ await Promise.all(Array.from({length:AT_ONCE},async()=>{for(const [index,item] of queue)results[index]=await work(item);}));
+ return results;
 }
+// Qualifying a mutant requires a green unmodified control in the same environment.
+report.baselines=await sideBySide([...new Set(mutants.map(m=>m[4]))],async test=>{
+ const r=await runChild(['--experimental-strip-types','--test',join(root,test)],{cwd:root,timeout:30000,env:cliEnv});
+ writeFileSync(join(out,`control-${test.replaceAll('/','-')}.log`),r.stdout+r.stderr);
+ return {test,exit:r.status,verdict:r.status===0?'PASS':'FAIL'};
+});
 const controlGreen=report.baselines.every(b=>b.verdict==='PASS');
 if (!controlGreen) {
  report.mutants=mutants.map(([id])=>({id,killed:false,status:'control-red'}));
  writeFileSync(join(out,'verdict.json'),JSON.stringify(report,null,2)+'\n');
  process.exit(1);
 }
-for (const [id, file, before, after, test] of mutants) {
+report.mutants=await sideBySide(mutants,async([id, file, before, after, test])=>{
   const source = readFileSync(join(root,file),'utf8');
   if(!source.includes(before)) throw Error(`Mutant anchor absent: ${id}`);
   const dir = mkdtempSync(join(tmpdir(),'gnl-mutant-'));
@@ -113,16 +121,16 @@ for (const [id, file, before, after, test] of mutants) {
     const activated=join(dir,'activated'),preload=join(dir,'mutant.mjs');
     writeFileSync(preload, `import {registerHooks} from 'node:module'; import {writeFileSync} from 'node:fs';
 registerHooks({load(url,ctx,next){const r=next(url,ctx);if(url===${JSON.stringify(pathToFileURL(join(root,file)).href)}){const s=typeof r.source==='string'?r.source:Buffer.from(r.source).toString();if(!s.includes(${JSON.stringify(before)}))throw Error('mutant anchor');writeFileSync(${JSON.stringify(activated)},'yes');return {...r,source:s.replace(${JSON.stringify(before)},${JSON.stringify(after)})};}return r;}});`);
-    const r=spawnSync(process.execPath,['--experimental-strip-types','--test',join(root,test)],{cwd:root,encoding:'utf8',timeout:test.endsWith('/launch.node-test.mjs')?100000:30000,
+    const r=await runChild(['--experimental-strip-types','--test',join(root,test)],{cwd:root,timeout:test.endsWith('/launch.node-test.mjs')?100000:30000,
       env:{...cliEnv,NODE_OPTIONS:`--import=${pathToFileURL(preload).href}`}});
-    const diagnostic=(r.stdout??'')+(r.stderr??'');
-    const killed=controlGreen&&r.status===1&&existsSync(activated)&&/fail [1-9]/.test(r.stdout??'')
+    const diagnostic=r.stdout+r.stderr;
+    const killed=controlGreen&&r.status===1&&existsSync(activated)&&/fail [1-9]/.test(r.stdout)
       && /AssertionError|ERR_ASSERTION/.test(diagnostic) && !/SyntaxError|Cannot find module|ERR_MODULE_NOT_FOUND/.test(diagnostic);
-    writeFileSync(join(out,`${id}.log`),(r.stdout??'')+(r.stderr??''));
-    report.mutants.push({id,killed,exit:r.status,activated:existsSync(activated)});
+    writeFileSync(join(out,`${id}.log`),r.stdout+r.stderr);
     console.log(`${id}: ${killed?'KILLED':'SURVIVED'}`);
+    return {id,killed,exit:r.status,activated:existsSync(activated)};
   } finally {rmSync(dir,{recursive:true,force:true});}
-}
+});
 report.verdict=controlGreen&&report.mutants.every(m=>m.killed)?'PASS':'FAIL';
 writeFileSync(join(out,'verdict.json'),JSON.stringify(report,null,2)+'\n');
 if(report.verdict!=='PASS')process.exitCode=1;
