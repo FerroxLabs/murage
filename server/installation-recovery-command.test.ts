@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { acquireDataDirLease } from "../electron/data-dir-lease.mjs";
 import { assertRestoreReviewed } from "../electron/restore-review.mjs";
+import { stepBackTarget } from "../electron/previous-release.mjs";
 import { downgradeInstallationMemorySchema, MEMORY_DOWNGRADE_GO_THROUGH_102, MEMORY_DOWNGRADE_GO_THROUGH_102_LINE } from "./installation-memory-downgrade.ts";
 import { installationRecoveryCommand } from "./installation-recovery-command.ts";
 import { MEMORY_SCHEMA_V1, MEMORY_SCHEMA_VERSION, migrateMemorySchema, validateMemorySchema } from "./memory/schema.ts";
@@ -246,8 +247,10 @@ it("the refusal is three plain sentences, and the Help menu's step stays --to 10
   // MAIN RULING INT-CONFLICT-DEFAULT 9f6d2a93c9 b63dd2f29e: the reviewed menu keeps explicit older-target 10 alongside previous-target 13.
   // 1.0.25 adds the 1.0.24 step back (--to 14, its own Help item, memcore-step-back-desktop-1025.test.ts); 1.0.26 adds the 1.0.25 step back
   // (--to 15, its own Help item, stepback25-1026.test.ts W-STEPBACK25-DESKTOP-*, MAIN-RULING :34079); 10 and 13 are unchanged.
-  expect(main).toContain('operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to === "10" ? "10" : parameters.to === "14" ? "14" : parameters.to === "15" ? "15" : "13"]');
-  expect(main).toContain('runDesktopRecovery("memory-downgrade", { to: release === "1.0.2" ? "10" : release === "1.0.24" ? "14" : release === "1.0.25" ? "15" : "13" })');
+  expect(main).toContain('operation === "memory-downgrade" ? ["memory-downgrade", "--data-dir", dataDirectory, "--to", parameters.to]');
+  expect(main).toContain('runDesktopRecovery("memory-downgrade", { to })');
+  // the one table of releases and their steps (electron/previous-release.mjs); 1.0.27 adds the 1.0.26 step back (--to 16)
+  expect(["1.0.2", "1.0.18", "1.0.24", "1.0.25", "1.0.26"].map(stepBackTarget)).toEqual(["10", "13", "14", "15", "16"]);
 });
 
 it("only test files take the tests' route to a target of 6 or below", async () => {
@@ -328,8 +331,8 @@ it("memory-downgrade --to 10 steps 1.0.3 back to 1.0.2 without the 1.0.1 applica
  expect(JSON.parse((await run(["memory-downgrade","--data-dir",f.data,"--to","10"])).stdout)).toMatchObject({status:"already-v10",from:10,to:10});
  // 11 (1.0.3 before the lineage door epoch) is a target since memory schema 12, 12 (1.0.3 to 1.0.6) since 13, 13 (1.0.17) since 1.0.18,
  // 14 (the step back from 1.0.25 to 1.0.24, memcore/step-back.ts) since 1.0.25, 15 (the step back from 1.0.26, installation-recovery-command.ts
- // stepBackMemoryFormatTo15) since 1.0.26 (portl5 5d2c1fdbd0); 16, the current format, is not
- const refused=await run(["memory-downgrade","--data-dir",f.data,"--to","16"]).catch(error=>error);
+ // stepBackMemoryFormatTo15) since 1.0.26 (portl5 5d2c1fdbd0), 16 (the step back from 1.0.27, stepBackTo1026) since 1.0.27; 17 is not
+ const refused=await run(["memory-downgrade","--data-dir",f.data,"--to","17"]).catch(error=>error);
  expect(refused.stderr).toContain("--to 7|8|9|10|11|12|13|14 |");
  // and one below the oldest target (MAIN-RULING 11:12Z on :34009 (4)): refused, sent through 1.0.2 (installation-memory-downgrade.ts refuseStepBefore102)
  const below=await run(["memory-downgrade","--data-dir",f.data,"--to","6"]).catch(error=>error);

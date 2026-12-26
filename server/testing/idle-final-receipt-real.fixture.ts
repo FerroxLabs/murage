@@ -135,6 +135,8 @@ const say = (id: number, text = `Remember fixture backup preference ${id}.`) => 
 });
 const status = () => database().prepare("SELECT status FROM memory_jobs ORDER BY rowid").all().map(job => job.status);
 const event = (run: Run, direction: Event["direction"], type: string) => run.events.find(e => e.direction === direction && e.message.type === type);
+const chargeAck = (run: Run, charge: Message) => run.events.find(e => e.direction === "out" && e.message.type === "charge-ack"
+  && ["helperRunId", "fileId", "attempt"].every(key => e.message[key] === charge[key]));
 const accepted = (controller: MemoryWorkerController) => Reflect.get(controller, "childIo") as {
   receipts: { final: boolean; negotiated: boolean; bytes: number; blocks: number }; last?: string;
 };
@@ -267,6 +269,7 @@ const stalledBeforeSeal = (source: string) => preload(`
 `);
 
 export {
+  chargeAck,
   accepted, ASK_IDLE_EXIT, beginCheckpoint, dbFile, diagnostics, entryRows, event, failures, finalExit, firstRun,
   fixture, formatTrace, indexed, indexText, meter, modelDirectory, noGrant, preload, root, sameReceipt, say,
   sleep, stalledBeforeSeal, start, state, status, waitFor, writePressure, type Event, type Message, type Run,
