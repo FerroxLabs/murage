@@ -5,6 +5,8 @@ export type SubmissionRefusalContext = Readonly<{ priorSubmissionReleased: boole
 export interface SubmissionPersistenceGate {
   invocation(fencedWrites: boolean): void;
   write(ordinal: number): void;
+  /** An engine process of the turn is about to start. */
+  process(): void;
 }
 
 /** Only a trusted callback refusal proves an invoked adapter did not submit. */
@@ -94,6 +96,23 @@ export class TurnSubmissionBoundary {
     this.started(fencedWrites);
     return operation();
   }
+  private processes = 0;
+  private endedUnstarted = false;
+  /** SendTurnInput.processStarting: booked before the process can run; it throws, and nothing starts, when that is not written or the turn has
+   * ended. The answer takes the start back, for a launch that threw with no process made. */
+  processStarting(): () => void {
+    if (this.endedUnstarted) throw new Error("the turn ended before its engine started");
+    this.persistence?.process();
+    this.processes++;
+    return () => { this.processes--; };
+  }
+  /** The turn has ended. True when no engine ever had it (no process started for it, no write released, no unfenced invocation), so there is no
+   * close to wait for; from that answer on nothing of this turn can start or be written. */
+  endUnstarted(): boolean {
+    if (this.processes !== 0 || this.released !== 0 || this.confirmedWrite || this.unfencedInvocation) return false;
+    this.endedUnstarted = true;
+    return true;
+  }
   /** A further check run on every submission, after the caller's own. */
   alsoCheck(check: () => void) { this.checks.push(check); }
   /** The server accepted the provider turn. An adapter that writes after
@@ -124,6 +143,7 @@ export class TurnSubmissionBoundary {
     this.beforePrepare(validate);
     // A compatibility preparation scope validates but cannot release a prompt.
     if (this.preparationScope) return;
+    if (this.endedUnstarted) throw new Error("the turn ended before its engine started");
     try { this.persistence?.write(this.released + 1); }
     catch (error) { this.seal(error); throw error; }
     this.released++;
@@ -360,5 +380,6 @@ export function attemptSubmissionGate(
         for (const key of bindings) store.releaseWrite(key, store.byId(key.attemptId)?.revision ?? -1, ordinal);
       });
     },
+    process() { store.transaction(() => { for (const key of bindings) store.oweClose(key); }); },
   };
 }

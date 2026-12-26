@@ -47,6 +47,9 @@ function fixture() {
   const local = async () => { clear(); const result = await resolver.resolve({ mode: 'local' }); expect(run).not.toHaveBeenCalled(); expect(fetch).not.toHaveBeenCalled(); expect(authenticode).not.toHaveBeenCalled(); return result; };
   return { resolver, options, evidence, run, fetch, local };
 }
+/** The same bytes written again, at another time. A Linux kernel stamps files once per clock tick (up to 10 ms): two writes inside one tick leave
+ * the file with the very same identity, so the later time is given and not left to how fast the machine is. */
+function rewriteSameBytes(file: string) { fs.writeFileSync(file, fs.readFileSync(file)); fs.utimesSync(file, 1, 1); }
 it('Linux prepare establishes provenance and local succeeds without child/native/network calls', async () => {
   const f = fixture(); expect(await f.local()).toHaveProperty('cause', 'linux_evidence_needed');
   expect(await f.resolver.resolve({ mode: 'prepare' })).toHaveProperty('ok'); expect(fs.existsSync(f.evidence)).toBe(true);
@@ -55,7 +58,7 @@ it('Linux prepare establishes provenance and local succeeds without child/native
 it.each(['identity', 'database', 'bytes', 'extra', 'missing'] as const)('invalidates disk and memory on %s change and recovers in one prepare', async change => {
   const f = fixture(); expect(await f.resolver.resolve({ mode: 'prepare' })).toHaveProperty('ok');
   const lib = join(root, 'opt/google/chrome/lib.so');
-  if (change === 'identity') fs.writeFileSync(lib, 'lib.so');
+  if (change === 'identity') rewriteSameBytes(lib);
   if (change === 'database') fs.writeFileSync(join(root, 'var/lib/rpm/Packages'), 'updated database');
   if (change === 'bytes') fs.writeFileSync(lib, 'evil');
   if (change === 'extra') fs.writeFileSync(join(root, 'opt/google/chrome/extra'), 'evil');
@@ -70,7 +73,7 @@ it.each(['identity', 'database', 'bytes', 'extra', 'missing'] as const)('invalid
 });
 it('prepare after restart discards a stale disk manifest and completes fresh verification', async () => {
   const f = fixture(); expect(await f.resolver.resolve({ mode: 'prepare' })).toHaveProperty('ok');
-  fs.writeFileSync(join(root, 'opt/google/chrome/lib.so'), 'lib.so'); f.fetch.mockClear();
+  rewriteSameBytes(join(root, 'opt/google/chrome/lib.so')); f.fetch.mockClear();
   expect(await createWindowChromeResolver(f.options).resolve({ mode: 'prepare' })).toHaveProperty('ok'); expect(f.fetch).toHaveBeenCalled();
 });
 it('a restart with unchanged disk evidence prepares offline after a local recheck', async () => {

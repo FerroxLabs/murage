@@ -145,7 +145,7 @@ describe.skipIf(process.platform === "win32")("engine command admission", () => 
             return { ...loaded, source: inject(text, anchor, ' if (globalThis.n5QueueControl(row.threadId, "before")) { store.patchTask(bot.id, row.threadId, { rewound: true }); task = store.taskByThread(bot.id, row.threadId); }') };
           }
           if (url.endsWith("/server/steer-queue.ts") && String(loaded.source).includes('try { sendStore.refuse(rows[0]!.seq, decision.notice); }')) {
-            return { ...loaded, source: inject(String(loaded.source), 'try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return false; }', ' globalThis.n5QueueControl(threadId, "refused");') };
+            return { ...loaded, source: inject(String(loaded.source), 'try { sendStore.refuse(rows[0]!.seq, decision.notice); } catch { return stop("a refused command could not be written"); }', ' globalThis.n5QueueControl(threadId, "refused");') };
           }
           return loaded;
         } });

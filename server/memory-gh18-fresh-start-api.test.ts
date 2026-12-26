@@ -14,6 +14,12 @@ import { sessionKeyOf } from './memory/session-incarnation.ts';
 const ownerPath = './memory/gh18-fresh-start-owner.ts';
 const module: any = await import(ownerPath).catch(() => ({}));
 const absent = { request: async () => ({ status: 404, body: { error: 'no such route' } }), recover: () => {}, barrier: async () => {} };
+/** The four eager indexes are built, by a worker after listen ("done") or, since 1.0.27 on a new installation, at its first open ("before listen"). */
+const eagerIndexesBuilt = (logPath: string) => {
+  const log = readFileSync(logPath, 'utf8');
+  return [schema.IDENTITY_CANON_INDEX, schema.IDENTITY_PARTITION_INDEX, schema.WAITING_REVIEW_INDEX, schema.TOMBSTONE_FORGETS_INDEX]
+    .every(name => log.includes(`index build done name=${name} `) || log.includes(`index build before listen name=${name} `));
+};
 const closes: Array<() => void> = [];
 afterEach(() => { for (const close of closes.splice(0)) close(); });
 function fixture() {
@@ -283,11 +289,7 @@ it.each(['gh18_crash_before_flush_reapplies_on_start','gh18_next_turn_opens_new_
     // The fixture's first fake-engine event must not race the fresh database's
     // eager index workers (an observed SQLITE_BUSY lost its reply before GH18 ran).
     // Wait for the worker completion signals, not an arbitrary startup delay.
-    await expect.poll(() => {
-      const log=readFileSync(fixture.info.logPath,'utf8');
-      return [schema.IDENTITY_CANON_INDEX,schema.IDENTITY_PARTITION_INDEX,schema.WAITING_REVIEW_INDEX,schema.TOMBSTONE_FORGETS_INDEX]
-        .every(name=>log.includes(`index build done name=${name} `));
-    },{timeout:60000}).toBe(true);
+    await expect.poll(() => eagerIndexesBuilt(fixture.info.logPath),{timeout:60000}).toBe(true);
     const {body:{bot}} = await api('POST','/api/bots',{name:'GH18 synthetic',modelSelection:{instanceId:'gh18',model:'late-1'}});
     await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false});
     for (const extra of [{ 'x-murage-surface': 'desktop' }, { ...headers, origin: 'https://not-murage.invalid' }]) {
@@ -428,7 +430,7 @@ it('gh18_live_room_turn_keeps_idle_direct_session_and_blocks_owner_action', asyn
     const {secret}=await(await fetch(fixture.info.url+'/api/desktop-secret')).json() as any;
     const headers={'content-type':'application/json','x-murage-surface':'desktop','x-murage-surface-secret':secret};
     const api=async(method:string,path:string,body?:unknown)=>{const r=await fetch(fixture.info.url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,body:await r.json() as any};};
-    await expect.poll(()=>[schema.IDENTITY_CANON_INDEX,schema.IDENTITY_PARTITION_INDEX,schema.WAITING_REVIEW_INDEX,schema.TOMBSTONE_FORGETS_INDEX].every(name=>readFileSync(fixture.info.logPath,'utf8').includes(`index build done name=${name} `)),{timeout:60000}).toBe(true);
+    await expect.poll(()=>eagerIndexesBuilt(fixture.info.logPath),{timeout:60000}).toBe(true);
     const made=await api('POST','/api/bots',{name:'GH18 room proof',modelSelection:{instanceId:'roomProof',model:'late-1'}});
     expect(made.status).toBe(201); const bot=made.body.bot;
     expect((await api('PATCH',`/api/bots/${bot.id}`,{computer:'off',browser:false,composio:false})).status).toBe(200);
@@ -527,7 +529,7 @@ it('gh18_started_server_press_after_memory_catch_up_runs', async () => {
     const login=async()=>{const {secret}=await(await fetch(fixture.info.url+'/api/desktop-secret')).json() as any;headers={'content-type':'application/json','x-murage-surface':'desktop','x-murage-surface-secret':secret};};
     await login();
     const api=async(method:string,path:string,body?:unknown)=>{const r=await fetch(fixture.info.url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,body:await r.json() as any};};
-    await expect.poll(()=>[schema.IDENTITY_CANON_INDEX,schema.IDENTITY_PARTITION_INDEX,schema.WAITING_REVIEW_INDEX,schema.TOMBSTONE_FORGETS_INDEX].every(name=>readFileSync(fixture.info.logPath,'utf8').includes(`index build done name=${name} `)),{timeout:60000}).toBe(true);
+    await expect.poll(()=>eagerIndexesBuilt(fixture.info.logPath),{timeout:60000}).toBe(true);
     const makeBot=async(name:string)=>{const made=await api('POST','/api/bots',{name,modelSelection:{instanceId:'catchUpProof',model:'late-1'}});expect(made.status).toBe(201);
       expect((await api('PATCH',`/api/bots/${made.body.bot.id}`,{computer:'off',browser:false,composio:false})).status).toBe(200);return made.body.bot;};
     const turn=async(bot:any,text:string)=>{expect((await api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text})).status).toBe(202);

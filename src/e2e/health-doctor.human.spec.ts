@@ -65,7 +65,7 @@ async function open(page: import("@playwright/test").Page, answer: unknown, path
     const path = new URL(route.request().url()).pathname;
     const json = path === "/api/engine-health" ? answer
       : path === "/api/sentinel/summary" ? summary
-        : path === "/api/sentinel/issues" ? { ok: true, items: [], next: null }
+        : path === "/api/sentinel/issues" ? { ok: true, storeRevision: 1, items: [], next: null }
           : path === "/api/bots" ? { bots: [], groups: [], computerControl: {} } : path === "/api/instances" ? { instances: [] } : {};
     return route.fulfill({ json });
   });
@@ -76,10 +76,6 @@ async function shots(page: import("@playwright/test").Page, name: string, info: 
   const dir = process.env.HEALTH_DOCTOR_SHOTS;
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    if (width === 390) {
-      const toggle = page.getByRole("button", { name: "What was checked" });
-      if (await toggle.isVisible()) await toggle.click();
-    }
     await page.screenshot({ path: dir ? join(dir, `health-${name}-${width}.png`) : info.outputPath(`health-${name}-${width}.png`), fullPage: true });
   }
 }
@@ -87,17 +83,19 @@ async function shots(page: import("@playwright/test").Page, name: string, info: 
 test("all fine: nothing to fix, nothing red, and the receipt's Fuigo version on the card", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, FIXTURES["all-fine"]);
-  const headline = page.locator('p[role="status"]').first();
+  const headline = page.locator("[data-health-level]").getByRole("heading"); // 1.0.27 look: the answer's title is the headline
   await expect(page.getByText("Fuigo 1.0.39 · Flux Router")).toBeVisible();
-  await expect(headline).not.toContainText("to fix");
+  await expect(headline).toHaveText("Everything is working.");
+  await expect(page.getByRole("main")).not.toContainText("to fix");
   await shots(page, "all-fine", info);
 });
 
 test("Flux used up: the finding leads and nothing says all clear", async ({ page }, info) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, FIXTURES["flux-used-up"]);
-  const headline = page.locator('p[role="status"]').first();
-  await expect(headline).toContainText("1 thing to fix");
+  const headline = page.locator("[data-health-level]").getByRole("heading"); // 1.0.27 look: the answer's title is the headline
+  await expect(headline).toHaveText("Flux Router: allowance used up"); // the one thing to fix is the headline itself
+  await expect(page.getByRole("main")).not.toContainText("Everything is working.");
   await shots(page, "flux-used-up", info);
 });
 
