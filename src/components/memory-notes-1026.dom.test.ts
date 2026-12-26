@@ -186,6 +186,7 @@ const STILL_REMOVING = "Removed from your notes. Not fully forgotten yet: a copy
 it("W-START: a purge that fails at start stays owed (the card says still wiping), is not run while the server runs, and the next start finishes it before any turn", async () => {
   const words = "The fixture keeps cobalt lanterns.";
   seedLegacyWords(words); seedLegacyIndex();
+  expect(wordsThere(words).index, "setup: the record index holds the words").toEqual(INDEX_WORDS.map(row => row.site));
   const release = holdReader();
   let said = "", held: ReturnType<typeof wordsThere>;
   try {
@@ -194,12 +195,13 @@ it("W-START: a purge that fails at start stays owed (the card says still wiping)
     await mount();
     said = await forgetOnCard(NOTE.stays);
   } finally { release(); }
-  // (1) right after restart 1 the owed mark is on disk, not recorded done, and the words are still there
-  expect({ bytes: held!.bytes, index: held!.index, owed: held!.owed, purged: held!.purged }).toEqual({ bytes: true, index: ["lexical_age", "lexical_retired", "lexical_age row 1.0.24 deleted"], owed: true, purged: false });
+  // (1) right after restart 1 the owed mark is on disk, not recorded done, and the words are still in the held log. The record index is a
+  // file of its own that the reader does not hold: it is emptied at once (legacy-v14.ts purgeLegacyV14)
+  expect({ bytes: held!.bytes, index: held!.index, owed: held!.owed, purged: held!.purged }).toEqual({ bytes: true, index: [], owed: true, purged: false });
   // and a forget now says the copy still holds it and is wiped at a start (no purge runs while the server runs)
   expect(said).toBe(STILL_REMOVING);
   // nothing holds the log now, but no purge runs while the server runs (MAIN-RULING :12614): still not recorded done with no restart (the
-  // server's own log fold may carry the deleted row's bytes away meanwhile; the 1.0.24 record index is emptied only by the purge)
+  // server's own log fold may carry the deleted row's bytes away meanwhile)
   await new Promise(resolve => setTimeout(resolve, 12_000));
   const { owed, purged } = wordsThere(words);
   expect({ owed, purged }).toEqual({ owed: true, purged: false });
