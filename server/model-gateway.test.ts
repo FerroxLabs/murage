@@ -360,6 +360,26 @@ describe("the model gateway", () => {
     expect(g.calls.every(call => call.url === "https://chatgpt.com/backend-api/codex/responses")).toBe(true);
   });
 
+  it.each([
+    ["max_output_tokens", "length"],
+    ["content_filter", "content_filter"],
+    ["no status", "length"],
+  ])("a chat answer with a tool call that ended early (%s) says so, streamed and not", async (why, finish) => {
+    const item = { type: "function_call", id: "fc_1", call_id: "call_1", name: "write_file", arguments: "{\"path\":\"a\",\"content\":\"half\"}" };
+    const g = await gateway({ upstream: () => sse([
+      { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
+      { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta: item.arguments },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.incomplete", response: { ...(why === "no status" ? {} : { status: "incomplete", incomplete_details: { reason: why } }), output: [item] } },
+    ]) });
+    const ask = async (stream: boolean) => await fetch(`${g.base()}/chat/completions`, { method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", stream, messages: [{ role: "user", content: "hi" }] }) });
+    const chunks = (await (await ask(true)).text()).split("\n\n").filter(block => block.startsWith("data: {")).map(block => JSON.parse(block.slice(6)));
+    expect(chunks.map(chunk => chunk.choices[0].finish_reason).filter(Boolean)).toEqual([finish]);
+    const plain: Body = await (await ask(false)).json();
+    expect(plain.choices[0].message.tool_calls).toHaveLength(1);
+    expect(plain.choices[0].finish_reason).toBe(finish);
+  });
+
   it("a chat stream that stops before the answer finished is an error, not a quiet ending", async () => {
     const g = await gateway({ upstream: () => sse([{ type: "response.created" }]) });
     const response = await fetch(`${g.base()}/chat/completions`, { method: "POST", headers: g.auth(), body: JSON.stringify({ model: "gpt-5.5", stream: true, messages: [{ role: "user", content: "hi" }] }) });

@@ -1,16 +1,20 @@
 import { useState } from 'react';
 import { api, useStore } from '@/state/store';
 import { t } from '@/lib/i18n';
+import { browseMode, startStoppedChat, switchBrowserNow } from './BrowsesWith';
 import { browserOwnerFields } from '@/lib/browser-owner-request';
 import { writeComputerPanelView } from '@/lib/computer-panel-view';
-import { browserFailure } from '../../shared/browser-choice-eligibility';
-export function BrowserRecoveryAction({botId,code}:{botId:string;code:string}){
- const {dispatch}=useStore();const [pending,setPending]=useState(false),[error,setError]=useState('');
+import { browserFailure, switchWaits } from '../../shared/browser-choice-eligibility';
+export function BrowserRecoveryAction({botId,code,threadId}:{botId:string;code:string;/** The chat or room this line stands in. */threadId?:string}){
+ const {state,dispatch}=useStore();const [pending,setPending]=useState(false),[error,setError]=useState('');
  const failure=browserFailure(code),base=`/api/bots/${encodeURIComponent(botId)}/browser`;
  const run=async()=>{
   setPending(true);setError('');
   try{
-   if(code==='browser_sandbox_enable')await api('/api/browser/linux-sandbox/enable',{method:'POST',body:'{}'});
+   const known=state.bots.find(b=>b.id===botId),bot=known&&threadId?{...known,threadId}:known;
+   if(code==='stopped'&&bot&&browseMode(bot)==='chrome-extension'&&await startStoppedChat(bot))return;
+   if(switchWaits(code))await switchBrowserNow(bot??{id:botId,name:''},dispatch);
+   else if(code==='browser_sandbox_enable')await api('/api/browser/linux-sandbox/enable',{method:'POST',body:'{}'});
    else if(code==='builtin_restart'||code==='builtin_check_failed'||code==='builtin_page_locked'){
     let status=await api(base);
     const act=async(action:string)=>api(base,{method:'POST',body:JSON.stringify({action,...browserOwnerFields(status),generation:status.generation,control:status.control})});

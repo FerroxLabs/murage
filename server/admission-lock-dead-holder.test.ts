@@ -292,3 +292,12 @@ it("T6r the owner's one CAS never writes inside a contender's hold (backfilled a
     expect((await done).violations, "admit: no write inside the hold").toBe(0);
   } finally { await c2.worker.terminate(); }
 });
+
+it("a test's frozen clock does not hold the main thread for ever at a lock a dead checkpointer kept", { timeout: 30_000 }, async () => {
+  const buf = newBuffer();
+  await holderKilled(buf);
+  // the main thread's side (owner 0) in its own worker; its global clock stands still after the ledger was made, as under fake timers
+  const main = start(buf, `const main = make(workerData.buf); globalThis.performance = { now: () => 5 };
+    let r = "locked"; try { main.lock(); } catch (e) { r = e.name; } parentPort.postMessage(r);`);
+  try { expect(await answerOrStuck<string>(main, 5_000)).toBe("AdmissionLockTimeout"); } finally { await main.terminate(); }
+});

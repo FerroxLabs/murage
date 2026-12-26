@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { expect, it, vi } from "vitest";
+import { EngineStderrCapture } from "./core.ts";
 import { OpenCodeQuiet } from "./opencode-quiet.ts";
 
 // OPENCODE-QUIET-1023 W5 (new pin, hook level): an in-turn respawn (replaceForBudget) detaches the old
@@ -24,7 +25,7 @@ it("W5 the respawned turn's old child stderr reaches no hook; the new child's re
   const hook = (text: string) => quiet.feed(text);
   const listeners: Array<(chunk: Buffer) => void> = [];
   const makeProc = () => {
-    const proc = { owner: { hooks: { stderr: vi.fn(hook) } as { stderr: (text: string) => void } | null }, child: { stderr: { on: (_: string, fn: (chunk: Buffer) => void) => listeners.push(fn) } } };
+    const proc = { stderr: new EngineStderrCapture(), owner: { hooks: { stderr: vi.fn(hook) } as { stderr: (text: string) => void } | null }, child: { stderr: { on: (_: string, fn: (chunk: Buffer) => void) => listeners.push(fn) } } };
     return proc;
   };
   const oldProc = makeProc(), newProc = makeProc();

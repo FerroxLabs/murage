@@ -1230,7 +1230,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
     "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
     "url": "https://murage.ai/docs/changelog/v1-0-26#notch-pill-bot-bubble-and-edge-dock",
-    "text": "Turn these on in Settings, under Notify me.\n- The notch pill now also appears when a bot finishes a job or has a problem. With nothing to show it stays out of sight, unless Chief at the notch is on. That switch keeps your chief of staff there, with Dictate, Call and Chat, and starts on if you already use the pill.\n- With notification previews on, bot bubbles and the edge dock show each bot's face. A status ring shows when a bot is working, needs you or has a problem.\n- Cards from the bot bubble and the edge dock fit what they show. With nothing waiting, a bot's card is a one-line message box with Dictate, Call and Chat.…"
+    "text": "Turn these on in Settings, under Notify me.\n- The notch pill now also appears when a bot finishes a job or has a problem. With nothing to show it stays out of sight, unless Chief at the notch is on. That switch keeps your chief of staff there, with Dictate, Call and Chat, and starts on if you already use the pill.\n- With notification previews on, bot bubbles and the edge dock show each bot's face. A status ring shows when a bot is working, needs you or has a problem."
+  },
+  {
+    "id": "changelog/v1-0-26#floating-controls-and-edge-dock-settings",
+    "title": "What changed in Murage 1.0.26",
+    "description": "Start a new chat from your project, get a next step when a reply can't start, and save routine schedules in your chosen time zone.",
+    "heading": "Floating controls and edge dock settings",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
+    "url": "https://murage.ai/docs/changelog/v1-0-26#floating-controls-and-edge-dock-settings",
+    "text": "- Cards from the bot bubble and the edge dock fit what they show. With nothing waiting, a bot's card is a one-line message box with Dictate, Call and Chat.\n- The notch pill, bot bubble and edge dock follow your mouse to the screen you're working on and step aside while Murage is in front. Drag the pill where you want it. Click elsewhere to close a card, and your unsent text stays.\n- Pick up to six bots for the edge dock in Settings, under Notify me."
   },
   {
     "id": "changelog/v1-0-26#models-and-sidebar",
@@ -1351,6 +1361,95 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Changelog → What changed in Murage 1.0.26",
     "url": "https://murage.ai/docs/changelog/v1-0-26#how-to-update",
     "text": "Murage shows an update banner when 1.0.26 is ready, or choose Check for updates in Settings.\n- Download: https://murage.ai/download\n- Changelog: https://murage.ai/changelog"
+  },
+  {
+    "id": "changelog/v1-0-27#overview",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27",
+    "text": "Murage 1.0.27 brings a new Today page and a new Health page, keeps your words when your drive is full, and lets you sign in to Flux Router in your browser during setup."
+  },
+  {
+    "id": "changelog/v1-0-27#what-s-new",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "What's new",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#what-s-new",
+    "text": "- Today has a new layout. What needs you, what's working now, your day and what's done sit side by side when the window is wide enough.\n- Answer a request on Today and its row stays put, marked Answered, while your pointer is on the list.\n- Health leads with the answer: what is working, or the first thing to fix and what to do about it. The other things to fix and what was checked come below.\n- Needs you puts its lists, bot filter and search in one bar, with every request in one list below. Approve and Deny sit further apart.\n- When your drive is almost full, Murage says so when you press Send. Murage keeps your words in the message box or in a Not sent entry.…"
+  },
+  {
+    "id": "changelog/v1-0-27#pages",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "Pages",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#pages",
+    "text": "- On a quiet day, Today shows what's next and your last result.\n- Health tells you when backups need a look and when a routine did not finish.\n- All chats has a new layout, with previews in plain words.\n- The Team map has a new layout. It shows each bot's status and how many are waiting on you.\n- Update notices wait while the latest message is an unanswered first-setup card. A page that is still loading shows its shape.\n- In a full-size window, the \"?\" for help has its own place at the bottom of the sidebar."
+  },
+  {
+    "id": "changelog/v1-0-27#chats-and-calls",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "Chats and calls",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#chats-and-calls",
+    "text": "- If you stop a reply before its AI has started, the chat is ready for your next message.\n- Answering a card lets the chat continue with your answer and the messages queued behind it.\n- If Claude Code doesn't answer in time when a reply is about to start, the chat says so and asks you to send your message again.\n- If an added tool server doesn't answer, Fuigo carries on with the ones that do, and the chat names the one it couldn't use.\n- With an OpenAI-compatible AI, the chat tells you when a step was cut off and not carried out.\n- Fuigo also sees photos you add after your first message, with a model that can see pictures.…"
+  },
+  {
+    "id": "changelog/v1-0-27#connected-apps-and-phone",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "Connected apps and phone",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#connected-apps-and-phone",
+    "text": "- If Slack reconnects while a bot is replying, its next reply is sent once.\n- When three tasks from Telegram are unfinished, new messages wait their turn and approval requests still come through.\n- On Windows, WhatsApp and Signal disconnect and unlink cleanly, and Signal works from an ordinary Windows account.\n- Reconnect badges clear when you pause or delete the routine that needed the connection."
+  },
+  {
+    "id": "changelog/v1-0-27#your-computer",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "Your computer",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#your-computer",
+    "text": "- On Mac, the Connect button for Chrome comes back to you even if the browser is slow to open.\n- On Linux, Murage opens its normal window again after it closed unexpectedly."
+  },
+  {
+    "id": "changelog/v1-0-27#your-projects-and-data",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "Your projects and data",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#your-projects-and-data",
+    "text": "- If a project's older files were still waiting after the last update, Murage can now copy them into its \"From before the update\" folder when it starts. The originals stay where they are.\n- If project settings can't be saved, the name and instructions you typed stay on the screen.\n- If publishing a site stops partway, Murage tells you whether the new version is live or may still go live, with the address to check.\n- If your conversation database holds something Murage did not make, such as a table from a repair tool, Murage now makes the backup without it and tells you what it left out. The original stays on your computer.…"
+  },
+  {
+    "id": "changelog/v1-0-27#good-to-know",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "Good to know",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#good-to-know",
+    "text": "- If you update from 1.0.25 or older, the update window shows the current step and how far along it is.\n- Settings can get your data ready for going back to 1.0.26, which you then install. Answer any open skill request first.\n- If a command tool you added needs a proxy or certificate setting, add it to that tool's settings and press Test."
+  },
+  {
+    "id": "changelog/v1-0-27#how-to-update",
+    "title": "What changed in Murage 1.0.27",
+    "description": "A new Today page, a clearer Health page, words that stay when your drive is full, and Flux Router sign-in in your browser.",
+    "heading": "How to update",
+    "breadcrumb": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "where": "Murage docs → Changelog → What changed in Murage 1.0.27",
+    "url": "https://murage.ai/docs/changelog/v1-0-27#how-to-update",
+    "text": "Murage shows an update banner when 1.0.27 is ready, or choose Check for updates in Settings."
   },
   {
     "id": "changelog/v1-0-3#always-ask-in-1-0-3",
@@ -1928,6 +2027,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Open Connected apps from the sidebar (Sidebar → Apps, in the row under Needs you), choose a service, and sign in to it in your normal browser. Murage then lets your bots use that service, on every engine that supports connected apps."
   },
   {
+    "id": "connected-apps#flux-router-and-connected-apps",
+    "title": "Connected apps",
+    "description": "Let your bots use Gmail, GitHub, Slack, Notion and hundreds more apps, with your permission.",
+    "heading": "Flux Router and connected apps",
+    "breadcrumb": "Murage docs → Connected apps",
+    "where": "Settings → Models & engines",
+    "url": "https://murage.ai/docs/connected-apps#flux-router-and-connected-apps",
+    "text": "Connected apps need Flux Router. Under Settings → Models & engines, sign in to Flux Router or add your Flux Router key to unlock them. App allowances and model charges are separate."
+  },
+  {
     "id": "connected-apps#connecting-an-app",
     "title": "Connected apps",
     "description": "Let your bots use Gmail, GitHub, Slack, Notion and hundreds more apps, with your permission.",
@@ -1935,7 +2044,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Connected apps",
     "where": "Sidebar → Apps",
     "url": "https://murage.ai/docs/connected-apps#connecting-an-app",
-    "text": "1. Open Sidebar → Apps (Connected apps).\n2. Search for Gmail, GitHub, Slack, Notion, or another app.\n3. Select Connect.\n4. Sign in on the service's own page in the browser window that opens. Murage never sees your password.\n5. Return to the app and ask a bot to use the service.\n\nConnected apps run through Flux Router. Add your Flux Router key under Settings → Models & engines and the apps unlock. There is no separate key to find or paste.\n\nMurage keeps its own sign-in in your computer's secure storage. Your sign-ins to each service stay with the connected-apps service: they are never put into a bot's instructions or shown on screen."
+    "text": "1. Open Sidebar → Apps (Connected apps).\n2. Search for Gmail, GitHub, Slack, Notion, or another app.\n3. Select Connect.\n4. Sign in on the service's own page in the browser window that opens. Murage never sees your password.\n5. Return to the app and ask a bot to use the service.\n\nMurage keeps its own sign-in in your computer's secure storage. Your sign-ins to each service stay with the connected-apps service: they are never put into a bot's instructions or shown on screen."
   },
   {
     "id": "connected-apps#if-you-used-a-key-of-your-own-before",
@@ -2063,7 +2172,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Settings → Phone and other devices",
     "url": "https://murage.ai/docs/devices/phone-app#pair-a-phone",
-    "text": "On the computer, open Settings → Phone and other devices and press Turn on. A card called \"Sign in on another device\" shows a QR code. Scan it with the Murage app on your phone, or with the phone's camera. A computer with no camera can type the six digit code instead. The code works once and expires after about two minutes. Press Create a new code if it ran out."
+    "text": "On the computer, open Settings → Phone and other devices and press Turn on. A card called \"Sign in on another device\" shows a QR code. Scan it with the Murage app on your phone, or with the phone's camera. A computer with no camera can type the six digit code instead. The code works once and lasts ten minutes. Press Create a new code if it ran out."
   },
   {
     "id": "devices/phone-app#how-the-phone-reaches-the-computer",
@@ -2083,7 +2192,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Murage docs → Devices → The Murage phone app",
     "url": "https://murage.ai/docs/devices/phone-app#what-the-phone-can-do",
-    "text": "From the phone you can read your conversations and send messages, answer approval cards and questions, and edit a message. You can make a voice call to a bot, add pictures to a message, and use your Inbox. You can run a routine now, make a new bot, and watch a bot's browser. For projects you can open the project, read and edit the brief, work on goals and Board cards, read Activity and usage, and stop, pause or resume a project."
+    "text": "From the phone you can read your conversations and send messages, answer approval cards and questions, and edit a message. You can make a voice call to a bot, add pictures to a message, and use your Inbox. You can run a routine now, make a new bot, and watch a bot's browser. Open a project to talk in its Main chat. Use the thread picker at the top to open or start another thread. In project settings, Usage shows token use and Advanced lets you stop running threads, pause the project or resume it."
   },
   {
     "id": "devices/phone-app#phone-tools",
@@ -4661,6 +4770,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "When Test passes, press Turn on for my bots. Bots that can use your own connected tools get them in your own chats: Fuigo, Claude, Codex and the other engines that mount tools. Each call asks you first unless the bot is on Full access or No limits.\n\nOnly you can use them. People who message your bots on Telegram, Slack or Discord never get your connected tools.\n\nIf a sign-in ends while a bot is working, the chat shows a Sign in card. On the computer running Murage the button signs you in and the bot carries on. On your phone the card says to finish sign-in on the computer running Murage."
   },
   {
+    "id": "features/mcp-servers#values-a-command-server-needs",
+    "title": "Connected tools (MCP servers)",
+    "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
+    "heading": "Values a command server needs",
+    "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
+    "where": "Murage docs → Features → Connected tools (MCP servers)",
+    "url": "https://murage.ai/docs/features/mcp-servers#values-a-command-server-needs",
+    "text": "In chats and during Test, a command server gets standard system settings such as the executable search path and home folder, plus the environment values you set for that server. If your command usually gets a value from your terminal, add it to the server's environment settings and press Test. Examples are proxy settings (HTTPS_PROXY and NO_PROXY) and certificate settings (NODE_EXTRA_CA_CERTS and SSL_CERT_FILE), which some work networks need."
+  },
+  {
     "id": "features/mcp-servers#secrets-in-a-command-server",
     "title": "Connected tools (MCP servers)",
     "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
@@ -4719,6 +4838,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Settings → Memory",
     "url": "https://murage.ai/docs/features/memory-and-learning#memory",
     "text": "Each bot keeps plain-text memory that you can read, correct and delete. Open Settings → Memory to search saved knowledge, see where each item came from and choose who can use it. Memory mode is Off, Capture only, Capture and recall, or Paused. Recalled context is sent to the engine you choose. Learning needs memory to be on."
+  },
+  {
+    "id": "features/memory-and-learning#old-project-safety-copies",
+    "title": "Memory and learning",
+    "description": "What bots remember, how a bot learns from your feedback, the Learned chip, the Learning screen, suggestions, marking wins and losses, and how to undo or turn learning off.",
+    "heading": "Old project safety copies",
+    "breadcrumb": "Murage docs → Features → Memory and learning",
+    "where": "Murage docs → Features → Memory and learning",
+    "url": "https://murage.ai/docs/features/memory-and-learning#old-project-safety-copies",
+    "text": "Forget can stay unfinished because of a copy on your computer, and it names the place.\n\nYou can delete the folder backups/projects-before-1.0.26, also when .partial or .removing follows its name. It's the record of how your projects stood before the 1.0.26 update. Once it's deleted, that record can't be brought back. To remove it, quit Murage and permanently delete only that folder. Reopen Murage and choose Try again if Forget is still waiting.\n\nAny other file or folder Forget names may be the only copy of some notes or chats. Keep it until you're sure you don't need it."
   },
   {
     "id": "features/memory-and-learning#learn-about-me",
@@ -4988,7 +5117,17 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Phone calls",
     "where": "Murage docs → Features → Phone calls",
     "url": "https://murage.ai/docs/features/phone-calls#results-and-transcripts",
-    "text": "The bot gets only the outcome: the status, done or not done, a short reason, whether a reference was given, an agreed time, the length and the cost. It never gets the words the business said.\n\nRecent calls in the card show each call with its transcript, which only you see. Press Share transcript with bot to add it to your next message. You can cancel a scheduled call there, and View in Vapi opens the call in your Vapi dashboard.\n\nIf you also add Vapi's own connector (MCP), calls made through it do not use these settings, and it never gets this key."
+    "text": "The bot gets only the outcome: the status, done or not done, a short reason, whether a reference was given, an agreed time, the length and the cost. It never gets the words the business said.\n\nRecent calls in the card show each call with its transcript, which only you see. Press Share transcript with bot to add it to your next message. You can cancel a scheduled call there, and View in Vapi opens the call in your Vapi dashboard."
+  },
+  {
+    "id": "features/phone-calls#deleting-a-bot-that-has-calls-planned",
+    "title": "Phone calls",
+    "description": "Let a bot phone a business for you, like booking a table, with your own Vapi account and number. Set up in Settings, Calls, Phone calls.",
+    "heading": "Deleting a bot that has calls planned",
+    "breadcrumb": "Murage docs → Features → Phone calls",
+    "where": "Murage docs → Features → Phone calls",
+    "url": "https://murage.ai/docs/features/phone-calls#deleting-a-bot-that-has-calls-planned",
+    "text": "When you delete a bot, Murage first cancels its planned calls at Vapi. The bot is deleted once Vapi confirms that each of its calls has ended, was cancelled or no longer exists. If a call can't be confirmed, the bot stays, and the message names the call, when it is due and where to end it in your Vapi dashboard. End it there, then delete the bot again. If you changed to another Vapi account since the call was placed, save the first account's key again before you delete.\n\nIf you also add Vapi's own connector (MCP), calls made through it do not use these settings, and it never gets this key."
   },
   {
     "id": "features/projects#what-a-project-is",
@@ -5310,6 +5449,26 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "Detailed shows every line in Needs you, a Reported routine cost card, a line about the routines that ran, every run in Done today with how long it took and the engine it ran on, and Your team today in place of the team chips.\n\nThe switch is not shown in first run. If saving your choice does not go through, Today says \"That did not save. Try again.\""
   },
   {
+    "id": "features/today#what-the-marks-in-done-today-mean",
+    "title": "Today",
+    "description": "Your day at a glance, with a Calm view for a short summary and a Detailed view for the full list.",
+    "heading": "What the marks in Done today mean",
+    "breadcrumb": "Murage docs → Features → Today",
+    "where": "Murage docs → Features → Today",
+    "url": "https://murage.ai/docs/features/today#what-the-marks-in-done-today-mean",
+    "text": "A tick means the run's own record shows it reached its goal, or a watch finished its check. Ran means the run ended but nothing on record says whether the work succeeded, so open it to see. A run that failed or was stopped says so."
+  },
+  {
+    "id": "features/today#answer-a-card-on-today",
+    "title": "Today",
+    "description": "Your day at a glance, with a Calm view for a short summary and a Detailed view for the full list.",
+    "heading": "Answer a card on Today",
+    "breadcrumb": "Murage docs → Features → Today",
+    "where": "Murage docs → Features → Today",
+    "url": "https://murage.ai/docs/features/today#answer-a-card-on-today",
+    "text": "After you answer a card in Needs you on Today, it stays in place as Answered while you use the list, and the next waiting card is added below. Answered cards leave when you move the pointer off the list, tap outside it on a touch screen, or open Today again."
+  },
+  {
     "id": "features/usage-and-limits#plan-usage",
     "title": "Plan usage and the monthly limit",
     "description": "See what your AI plan last reported, and set a monthly dollar limit that gives you a heads-up on Today.",
@@ -5427,7 +5586,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Settings → General",
     "url": "https://murage.ai/docs/features/voice-and-memory#where-murage-reaches-you",
-    "text": "The Notify me card, right below Notifications in Settings → General, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.\n\nEach bot also has Notifications under Bot settings → Voice & alerts."
+    "text": "The Notify me card, right below Notifications in Settings → General, chooses where Murage reaches you on this computer: notifications, finished-job receipts, the menu bar or tray panel, the notch pill on a Mac, the count on the icon, the pinned bot bubble, the edge dock and a global shortcut.\n\nIf a card in the pinned bot bubble or edge dock briefly loses its connection, Murage tries the read again. You can continue your draft if the same card returns and you still have access to it.\n\nEach bot also has Notifications under Bot settings → Voice & alerts."
   },
   {
     "id": "features/voice-and-memory#dictation",
@@ -5804,7 +5963,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Agent engines",
     "where": "Settings → Models & engines",
     "url": "https://murage.ai/docs/providers#sign-in-with-flux",
-    "text": "Open Settings → Models & engines in the Murage desktop app and press Sign in with Flux Router on the Flux Router card. Your browser opens, you sign in there, and Murage saves the connection. It is on by default, and pasting a Flux Router key on the same card works too. Flux models use your Flux Router balance."
+    "text": "Open Settings → Models & engines in the Murage desktop app and press Sign in with Flux Router on the Flux Router card. Your browser opens, you sign in there, and Murage saves the connection. It is on by default, and pasting a Flux Router key on the same card works too. Flux models use your Flux Router balance.\n\nConnected apps need Flux Router, even if your bots use another engine. App allowances and model charges are separate."
   },
   {
     "id": "providers#muse-code",
@@ -6032,7 +6191,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Self hosting → Data and backups",
     "where": "Murage docs → Self hosting → Data and backups",
     "url": "https://murage.ai/docs/self-hosting/data-and-backups#back-up-now",
-    "text": "Once your backup folder and recovery key are chosen and you have allowed Murage to restart for backups, Back up now runs one backup straight away instead of waiting for the daily time. Murage closes its idle services, restarts to take the backup, then reopens. It will not start while a bot is working or another backup is in progress. The result shows as your latest verified backup, just like a scheduled one."
+    "text": "Once your backup folder and recovery key are chosen and you have allowed Murage to restart for backups, Back up now runs one backup straight away instead of waiting for the daily time. Murage closes its idle services, restarts to take the backup, then reopens. It will not start while a bot is working or another backup is in progress. The result shows as your latest verified backup, just like a scheduled one.\n\nIf SQLite recovery left a lost_and_found table in your conversation database, your backups leave those rows out, because they can contain email text or words you deleted.…"
   },
   {
     "id": "self-hosting/data-and-backups#keep-an-off-site-copy",
@@ -6308,6 +6467,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "where": "Murage docs → Troubleshooting → Desktop updates",
     "url": "https://murage.ai/docs/troubleshooting/updates#restart-to-update-does-nothing",
     "text": "Quit Murage completely and launch it again. If the version did not change, install the latest release manually. Your conversations and settings live outside the application bundle and are not removed by replacing the app."
+  },
+  {
+    "id": "troubleshooting/updates#memory-is-set-aside-after-an-update",
+    "title": "Desktop updates",
+    "description": "Fix a stuck download or restart, and see how each kind of install updates.",
+    "heading": "Memory is set aside after an update",
+    "breadcrumb": "Murage docs → Troubleshooting → Desktop updates",
+    "where": "Murage docs → Troubleshooting → Desktop updates",
+    "url": "https://murage.ai/docs/troubleshooting/updates#memory-is-set-aside-after-an-update",
+    "text": "You can still use your chats, bots and files. Murage leaves memory off for this session and tries to open it again the next time it starts. Until then a chat, room or bot cannot be deleted. Murage says so and changes nothing."
   },
   {
     "id": "troubleshooting/updates#no-terminal-opened",

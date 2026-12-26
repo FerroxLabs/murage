@@ -24,13 +24,22 @@ import type { ApprovalMode, LevelFacts } from './browser-levels.ts';
 import { fencePageText, fenceToolResult } from './browser-untrusted.ts';
 import type { ApprovalBinding, ApprovalKind } from './browser-extension-approvals.ts';
 import { ownerPayStep } from './pay-owner-step.ts';
+import { ROUTINE_PERMISSION_MODES, type RoutinePeerSource } from './routine-permissions.ts';
+import type { CardLevel } from './store.ts';
 import { readPayPage, type PayCardFlow, type PayBinding } from './pay-card.ts';
 import { PAY_HOLD_CAPABILITY } from './pay-press-guard.ts';
 import type { ExtensionPayRead } from './browser-extension-executor.ts';
 import { BROWSER_APP_PROTOCOL, browserCommandDeadlineMs, type BrowserExtensionCommand, type BrowserExtensionHello, type BrowserExtensionMessage, type BrowserExtensionResponse, type ExtensionObject } from '../shared/browser-extension-protocol.ts';
 
 type Broker = { profiles(): BrowserExtensionHello[]; request(profileId: string, command: BrowserExtensionCommand, timeoutMs?: number): Promise<BrowserExtensionResponse>; /** SABLE-B 5.7: close that profile's connection. Required: fail-closed (5.6) depends on it. */ drop(profileId: string): boolean };
-type StoredBinding = { context: BindingContext; state: 'active' | 'paused' | 'stopped'; sites: Record<string, SiteAccess>; retired?: boolean; /** Allow always sites that an unconfirmed write turned back into Ask; told to the owner once, then cleared. */ lowered?: string[]; /** A hand-over (Your turn) survives a restart as one. */ pausedReason?: PausedReason; handoffText?: string; handoffNote?: string; handoffRule?: string; outcomeUnknown?: boolean };
+type StoredBinding = { context: BindingContext; state: 'active' | 'paused' | 'stopped'; sites: Record<string, SiteAccess>; retired?: boolean; /** Allow always sites that an unconfirmed write turned back into Ask; told to the owner once, then cleared. */ lowered?: string[]; /** A hand-over (Your turn) survives a restart as one. */ pausedReason?: PausedReason; handoffText?: string; handoffNote?: string; handoffRule?: string; handoffBy?: HandoffBy; outcomeUnknown?: boolean };
+/** Whose turn handed the tab over: the owner's own, or an automation's with the level it ran at. Kept with the hand-over itself, never read
+ * back from the chat: other turns run there meanwhile, and the Your turn line may be missing. */
+export type HandoffBy = CardLevel;
+const handoffByOf = (raw: unknown): HandoffBy | undefined => {
+  const by = raw as Partial<RoutinePeerSource> | undefined;
+  return raw === 'own' ? 'own' : by?.permissionMode && ROUTINE_PERMISSION_MODES.includes(by.permissionMode) && (by.triggerSource === 'manual' || by.triggerSource === 'schedule') ? { permissionMode: by.permissionMode, triggerSource: by.triggerSource } : undefined;
+};
 /** State version 2 (T22): the task and its grants survive a restart. A version 1 file has none of these and loads with no task. */
 const STATE_VERSION = 2;
 const MAX_STORED_GRANTS = 64;
@@ -79,7 +88,7 @@ const originOnly = (value: unknown): value is string => { if (typeof value !== '
 // What the page did that the bot cannot otherwise see (a dialog, a blocked download, a new tab) is
 // told in plain words on the next result. Page-supplied text is quoted and labelled as the page's.
 const NOTICE_LIMIT = 8;
-type Entry = StoredBinding & { runtimeNoLimits?: boolean; avatarBound?: number; avatarEpoch: number; avatarFailed?: boolean; avatarHeld?: string; avatarDirty?: boolean; avatarJob?: Promise<void>; freeNavigation?: string; /** A7: the owner instruction id whose turn has already delivered a browser result (anything outside may have been read). */ outsideSeen?: string; /** A7: counts every delivered result, whatever the lookup found, so a cached exemption sees any delivery since it was computed. Memory only. */ outsideMarks?: number; /** A7: set while this call's admitted exempt open is on its way: its address and the delivery count it was admitted at, checked again right before that navigate goes out. */ exemptOpen?: { url: string; marks: number }; runtimeState?: 'active' | 'paused' | 'stopped'; siteEpoch: number; taskL1: Set<string>; /** Effective No limits grants are memory-only and end on downgrade. */ noLimitsL1?: Set<string>; /** Read access for this dispatch only. Never persisted as task consent. */ readL1?: Set<string>; autoL1?: Set<string>; endedFor?: { id: string | undefined; reason?: TaskEndReason }; taskL2: Set<string>; taskEnded?: boolean; taskEndReason?: TaskEndReason; notices: string[]; pageRead: boolean; documents: Map<number, ExtensionDocument>; executor?: BrowserExtensionExecutor; busy: boolean; revision: number; selectedTabId?:number; fence?:Fence; /** SABLE-B 5.4: the one step being checked on this binding (prediction to end of admission). */ checking?: Step; navigation?:{tabId:number;url?:string}; mutationLease?:boolean; effect?:{tabId:number;navigationEpoch:number;origin:string}; release?: () => void; authorize?: () => boolean; pausedReason?: PausedReason; handoffText?: string; /** The one sentence for the browser's side panel while the owner has the turn. */ handoffNote?: string; /** An uncertain restart report: the last step may have run. Held until the owner resumes or stops. */ outcomeUnknown?: boolean; unbound?: boolean; task?: TaskState; /** SABLE-B 5.6: a site grant's bind failed; set to a fresh number in the failure's tick, compare-and-cleared only by a bind sent after it whose answer settles. Memory only (row 17). */ setOwed?: number; /** SABLE-B 5.6: the handoff pause is a failed grant's, so Continue tells the bot the step did not run. */ grantPause?: boolean;
+type Entry = StoredBinding & { /** Loaded already paused; until Chrome's first hello after that load. */ savedPause?: boolean; runtimeNoLimits?: boolean; avatarBound?: number; avatarEpoch: number; avatarFailed?: boolean; avatarHeld?: string; avatarDirty?: boolean; avatarJob?: Promise<void>; freeNavigation?: string; /** A7: the owner instruction id whose turn has already delivered a browser result (anything outside may have been read). */ outsideSeen?: string; /** A7: counts every delivered result, whatever the lookup found, so a cached exemption sees any delivery since it was computed. Memory only. */ outsideMarks?: number; /** A7: set while this call's admitted exempt open is on its way: its address and the delivery count it was admitted at, checked again right before that navigate goes out. */ exemptOpen?: { url: string; marks: number }; runtimeState?: 'active' | 'paused' | 'stopped'; siteEpoch: number; taskL1: Set<string>; /** Effective No limits grants are memory-only and end on downgrade. */ noLimitsL1?: Set<string>; /** Read access for this dispatch only. Never persisted as task consent. */ readL1?: Set<string>; autoL1?: Set<string>; endedFor?: { id: string | undefined; reason?: TaskEndReason }; taskL2: Set<string>; taskEnded?: boolean; taskEndReason?: TaskEndReason; notices: string[]; pageRead: boolean; documents: Map<number, ExtensionDocument>; executor?: BrowserExtensionExecutor; busy: boolean; revision: number; selectedTabId?:number; fence?:Fence; /** SABLE-B 5.4: the one step being checked on this binding (prediction to end of admission). */ checking?: Step; navigation?:{tabId:number;url?:string}; mutationLease?:boolean; effect?:{tabId:number;navigationEpoch:number;origin:string}; release?: () => void; authorize?: () => boolean; pausedReason?: PausedReason; handoffText?: string; /** The one sentence for the browser's side panel while the owner has the turn. */ handoffNote?: string; /** An uncertain restart report: the last step may have run. Held until the owner resumes or stops. */ outcomeUnknown?: boolean; unbound?: boolean; task?: TaskState; /** SABLE-B 5.6: a site grant's bind failed; set to a fresh number in the failure's tick, compare-and-cleared only by a bind sent after it whose answer settles. Memory only (row 17). */ setOwed?: number; /** SABLE-B 5.6: the handoff pause is a failed grant's, so Continue tells the bot the step did not run. */ grantPause?: boolean;
   /** EXT-RESTART r6 (memory only). resumedGen: the newest resumedAt consumed (consume-once, set before any await). takenInGen: the
    * resumedAt of a Resume actually taken in (the late-event marker). resumeHeard: the newest valid resumedAt heard (3.3b). adoptDue: the
    * next hello or owner action reads again. */
@@ -258,7 +267,9 @@ export async function createBrowserExtensionService(options: {
   /** The saved state could not be used and was set aside (`damaged`), or was written by a newer Murage and was kept untouched (`newer`). Called once at start. */
   onStateRecovered?: (info: { kind: 'damaged' | 'newer'; text: string }) => void;
   /** The owner pressed Continue after a hand-over: start the bot's continuation turn with this text (C2 / T25). */
-  onContinue?: (info: { context: BindingContext; site: string; text: string }) => void;
+  onContinue?: (info: { context: BindingContext; site: string; text: string; by?: HandoffBy }) => void;
+  /** Whose turn is handing the tab over now. */
+  handoffBy?: (context: BindingContext) => HandoffBy;
   /** EXT-RESTART 3.7: Chrome or Murage closed while this binding ran a task; it is paused (connection_lost). Once per binding per hello. */
   onConnectionLost?: (info: { context: BindingContext }) => void;
   /** The bot's own name, for the Your turn note. */
@@ -356,18 +367,23 @@ export async function createBrowserExtensionService(options: {
     // False: the log is still there. No screen says it was deleted; this line is the report.
     try { if (browserActivityStore()?.deleteBinding(entry.context.bindingId) === false) console.warn('[browser-extension] a retired binding\'s activity log could not be removed'); } catch { /* best effort */ }
   };
+  /** When the owner last pressed Stop in a conversation (never a fault's stop, a switch or Off). It belongs to the conversation, so no end of a
+   * task takes it away; only Start again does (a message of the owner is read from the conversation itself). A build without this field ignores it. */
+  const ownerStops = new Map<string, number>();
+  /** Always moves on, so a start under way sees that a Stop came (freshBinding). */
+  const ownerStopped = (threadId: string) => { ownerStops.set(threadId, Math.max(now(), (ownerStops.get(threadId) ?? 0) + 1)); };
   let saving = Promise.resolve();
   /** The last state queued for writing, without the activity clock. A write that would change nothing but the clock is not made; the debounced save (force) still keeps the clock fresh. */
   let queuedSignature: string | undefined;
   const persist = (force = false) => {
     // Finished (retired) tasks are kept for a while so their Stop stays final, then forgotten oldest first.
     for (const [id, entry] of entries) { if (entries.size <= 192) break; if (entry.retired && entry.state === 'stopped') { retire(entry); entries.delete(id); } }
-    const document = { version: STATE_VERSION, bindings: [...entries.values()].map(entry => {
+    const document = { version: STATE_VERSION, ...(ownerStops.size ? { ownerStops: Object.fromEntries(ownerStops) } : {}), bindings: [...entries.values()].map(entry => {
       const { context, state, sites, retired } = entry; const task = entry.task;
       // A stopped or retired task holds nothing. A running one keeps its id, its clock and exactly the grants it holds now.
       const live = task && state !== 'stopped' && !retired;
       return { context, state, sites, ...(retired ? { retired: true } : {}), ...(entry.lowered?.length ? { lowered: entry.lowered } : {}),
-        ...(state === 'paused' && entry.pausedReason && !retired ? { pausedReason: entry.pausedReason, ...(entry.pausedReason === 'handoff' && entry.handoffRule ? { handoffRule: entry.handoffRule } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffText ? { handoffText: entry.handoffText } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffNote ? { handoffNote: entry.handoffNote } : {}) } : {}),
+        ...(state === 'paused' && entry.pausedReason && !retired ? { pausedReason: entry.pausedReason, ...(entry.pausedReason === 'handoff' && entry.handoffRule ? { handoffRule: entry.handoffRule } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffText ? { handoffText: entry.handoffText } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffNote ? { handoffNote: entry.handoffNote } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffBy ? { handoffBy: entry.handoffBy } : {}) } : {}),
         ...(entry.outcomeUnknown && state !== 'stopped' && !retired ? { outcomeUnknown: true } : {}),
         ...(live && probe.isFlagged(context.bindingId) ? { probeFlagged: true } : {}),
         ...(live ? { task: { taskId: task.taskId, startedAt: task.startedAt, lastAt: task.lastAt, ...(task.instructionId ? { instructionId: task.instructionId } : {}) }, taskL1: [...entry.taskL1].filter(origin => !entry.noLimitsL1?.has(origin)), taskL2: [...entry.taskL2] }
@@ -421,6 +437,7 @@ export async function createBrowserExtensionService(options: {
     if (stored && typeof stored === 'object' && Number.isSafeInteger(stored.version) && stored.version > STATE_VERSION) fail('newer_state');
     // Version 1 (before T22) has no task or grants and loads as it always did. Anything else that is not a file this code wrote is set aside (below), never guessed at.
     if (!stored || typeof stored !== 'object' || (stored.version !== 1 && stored.version !== STATE_VERSION) || !Array.isArray(stored.bindings) || stored.bindings.length > 256) fail('invalid_service_state');
+    for (const [threadId, at] of Object.entries((stored as { ownerStops?: Record<string, number> }).ownerStops ?? {})) if (Number.isSafeInteger(at)) ownerStops.set(threadId, at);
     const upgraded = stored.version === STATE_VERSION;
     const restoredEnds: { entry: Entry; taskId: string; reason: TaskEndReason }[] = [];
     let repair = false;
@@ -434,7 +451,7 @@ export async function createBrowserExtensionService(options: {
       const { generation, ...identity } = record.context;
       const context = policy.bind(identity, generation);
       const entry: Entry = { context, state: record.state === 'stopped' ? 'stopped' : 'paused', // Round 9 (R8-12): a saved Allow always carries no proof of who wrote it, like a saved task grant. Nothing allowed resumes from disk; the owner allows again.
-        sites: Object.fromEntries(Object.entries(record.sites).map(([origin, access]) => [origin, access === 'allow' ? 'ask' : access])) as typeof record.sites, ...(record.retired === true ? { retired: true } : {}), ...(record.state === 'paused' && record.pausedReason === 'handoff' && typeof record.handoffText === 'string' && record.handoffText.length <= 2000 ? { pausedReason: 'handoff' as const, handoffText: record.handoffText, ...(typeof record.handoffRule === 'string' && record.handoffRule.length <= 128 ? { handoffRule: record.handoffRule } : {}), ...(typeof record.handoffNote === 'string' && record.handoffNote.length <= 2000 ? { handoffNote: record.handoffNote } : {}) } : record.state === 'paused' && record.pausedReason === 'uncertain' ? { pausedReason: 'uncertain' as const } : {}), ...(record.outcomeUnknown === true && record.state !== 'stopped' ? { outcomeUnknown: true } : {}), ...(loweredNow(record, hadMarker).length ? { lowered: loweredNow(record, hadMarker) } : {}), siteEpoch: 0, taskL1: new Set(), taskL2: new Set(), notices: [], pageRead: false, documents: new Map(), busy: false, revision: 0, avatarEpoch: 0 };
+        sites: Object.fromEntries(Object.entries(record.sites).map(([origin, access]) => [origin, access === 'allow' ? 'ask' : access])) as typeof record.sites, ...(record.retired === true ? { retired: true } : {}), ...(record.state === 'paused' && record.pausedReason === 'handoff' && typeof record.handoffText === 'string' && record.handoffText.length <= 2000 ? { pausedReason: 'handoff' as const, handoffText: record.handoffText, ...(typeof record.handoffRule === 'string' && record.handoffRule.length <= 128 ? { handoffRule: record.handoffRule } : {}), ...(typeof record.handoffNote === 'string' && record.handoffNote.length <= 2000 ? { handoffNote: record.handoffNote } : {}), ...(handoffByOf(record.handoffBy) ? { handoffBy: handoffByOf(record.handoffBy) } : {}) } : record.state === 'paused' && record.pausedReason === 'uncertain' ? { pausedReason: 'uncertain' as const } : {}), ...(record.outcomeUnknown === true && record.state !== 'stopped' ? { outcomeUnknown: true } : {}), ...(loweredNow(record, hadMarker).length ? { lowered: loweredNow(record, hadMarker) } : {}), siteEpoch: 0, taskL1: new Set(), taskL2: new Set(), notices: [], pageRead: false, documents: new Map(), busy: false, revision: 0, avatarEpoch: 0 };
       // EXT-RESTART 3.6: a record saved `active` comes back paused `connection_lost` (unless a hand-over or `uncertain` applies), and a
       // saved `connection_lost` round-trips. Its owner line waits for flushRestoreLines (ER3-07). 3.5: with the marker, every record that is
       // not stopped and not retired is `outcomeUnknown` and `uncertain` unless a hand-over (stricter only).
@@ -451,6 +468,7 @@ export async function createBrowserExtensionService(options: {
       }
       seedNever(entry);
       entries.set(context.bindingId, entry);
+      entry.savedPause = record.state === 'paused' && !entry.retired;
       if (upgraded && record.taskEnded === true) {
         entry.taskEnded = true; if (END_REASONS.includes(record.taskEndReason as string)) entry.taskEndReason = record.taskEndReason as TaskEndReason;
         // M3: the instruction an ended task belonged to still cannot start another one after a restart. Anything malformed is dropped (the strict direction is a new task only on a new message, so a drop here only loosens to "ask again").
@@ -649,13 +667,13 @@ export async function createBrowserExtensionService(options: {
   /** The bind's own raw answer shows the extension cannot be left without a Continue: active, stopped, or paused FOR HANDOFF. */
   const settles = (raw: unknown) => { const s = raw as { state?: string; pausedReason?: string } | undefined; return s?.state === 'active' || s?.state === 'stopped' || (s?.state === 'paused' && s?.pausedReason === 'handoff'); };
   /** Never throws; the caller throws its own refusal. Never reads entry.runtimeState or entry.state to decide what the extension did. */
-  const failClosed = async (entry: Entry, origin: string) => {
+  const failClosed = async (entry: Entry, origin: string, by = options.handoffBy?.({ ...entry.context })) => {
     // (1) synchronous, in the tick the bind rejected (the caller's undo has just run in the same tick)
     entry.setOwed = ++setSeq;
     if (entry.state === 'stopped') { await persist().catch(() => {}); return; }
     const bot = options.botName?.({ ...entry.context }) ?? 'Your bot', host = originHost(origin);
     const g0 = entry.context.generation;
-    entry.state = 'paused'; entry.pausedReason = 'handoff'; entry.grantPause = true; entry.handoffRule = 'site-grant'; entry.revision++;
+    entry.state = 'paused'; entry.pausedReason = 'handoff'; entry.grantPause = true; entry.handoffRule = 'site-grant'; entry.handoffBy = by; entry.revision++;
     const note = siteNotSetNote(bot, host);
     entry.handoffText = GRANT_FAILED_TEXT; entry.handoffNote = note;
     // (2) the extension: a positive answer, or cut off. Offline: it fenced itself when the connection closed.
@@ -700,7 +718,7 @@ export async function createBrowserExtensionService(options: {
   /** The owner-resume steps (the resumed handler's, for an extension the app's Continue found already active): adopt the owner resume,
    * bind the server's set (a failure fails closed again), and tell the bot once. */
   const ownerResumeSteps = async (entry: Entry, raw: unknown, notify = true, authorize?: () => boolean) => {
-    const wasHandoff = entry.pausedReason === 'handoff', grant = entry.grantPause === true;
+    const wasHandoff = entry.pausedReason === 'handoff', grant = entry.grantPause === true, by = entry.handoffBy;
     entry.revision++;
     await reconcile(entry, raw, true);
     entry.outcomeUnknown = undefined; entry.task?.tally.reset(); if (entry.task) entry.task.lastAt = now();
@@ -709,8 +727,8 @@ export async function createBrowserExtensionService(options: {
     if (authorize && !authorize()) return;
     const document = entry.documents.get(entry.selectedTabId ?? -1) ?? entry.documents.values().next().value;
     try { await bind(entry); }
-    catch (error) { if (entry.setOwed !== undefined) await failClosed(entry, document?.origin ?? 'the page'); throw error; }
-    if (wasHandoff && notify) { const host = document ? hostOf(document) : 'the page'; try { options.onContinue?.({ context: { ...entry.context }, site: host, text: grant ? GRANT_CONTINUE_TEXT : handoffContinueText(host) }); } catch { /* the owner can type to the bot instead */ } }
+    catch (error) { if (entry.setOwed !== undefined) await failClosed(entry, document?.origin ?? 'the page', wasHandoff ? by : undefined); throw error; }
+    if (wasHandoff && notify) { const host = document ? hostOf(document) : 'the page'; try { options.onContinue?.({ context: { ...entry.context }, site: host, text: grant ? GRANT_CONTINUE_TEXT : handoffContinueText(host), ...(by ? { by } : {}) }); } catch { /* the owner can type to the bot instead */ } }
   };
   // A permission hand-off from an earlier level is not an owner-message ticket at No limits.
   // `authorize` is the caller's own gate (the owner's grant): canResume re-reads it after each read, so an Off stored meanwhile sends no resume.
@@ -803,6 +821,32 @@ export async function createBrowserExtensionService(options: {
     if (fromEvent) entry.adoptDue = true;
     return undefined;
   };
+  /** Chrome holds nothing under this id any more, so there is nothing left there to stop. */
+  const noLongerHeld = (error: unknown) => ['unknown_binding', 'binding_retired'].includes(errorCode(error));
+  const stopEntry = async (entry: Entry) => {
+    const already = entry.state === 'stopped' && entry.runtimeState === 'stopped';
+    // Round 10 (R10-03): the extension is fenced FIRST, before any file is written. Stop is never delayed by a disk write.
+    entry.state = 'stopped'; entry.revision++; const rev = entry.revision;
+    // Stopping what is already stopped asks the extension for nothing: each stop advances its generation.
+    // EXT-RESTART 3.3: the server Stop is final at once and never throws for an extension failure. A stale refusal is answered by
+    // reading (observe only, the local stop wins) and the owner's own Stop once more, only if no later owner action moved the binding.
+    let summary: unknown;
+    if (online(entry) && !already) {
+      try { summary = await request(entry, 'stop'); }
+      catch (error) {
+        if (errorCode(error) === 'stale_generation' && entry.revision === rev) {
+          try { await reconcile(entry, await request(entry, 'status')); } catch { /* observe only */ }
+          if (entry.revision === rev) { try { summary = await request(entry, 'stop'); } catch { /* the extension holds paused, not ready */ } }
+        } else if (noLongerHeld(error)) entry.runtimeState = 'stopped';
+      }
+    }
+    await endTask(entry, 'stop').catch(() => {});
+    entry.state = 'stopped';
+    // A task found stopped after a restart has tabs this process never shared: Stop is already true, so that is not an error.
+    // Chrome did stop, so nothing waits for its word any more (releaseBot).
+    if (summary) { try { await reconcile(entry, summary); } catch { if ((summary as Summary).state === 'stopped') entry.runtimeState = 'stopped'; } }
+    await persist().catch(() => {});
+  };
   /** 3.2: the hello step after `resend`. Its synchronous prefix pauses the entry in the hello's own tick (the extension already holds every
    * binding paused and not ready, R1); the rest runs on the profile chain and only reads (adopt with no Resume authority). */
   const restartAdopt = async (entry: Entry) => {
@@ -811,6 +855,7 @@ export async function createBrowserExtensionService(options: {
     const profileId = entry.context.profileId;
     entry.adoptDue = true;
     if (entry.state === 'stopped') { await onProfile(profileId, () => adopt(entry)); return; }
+    const savedPause = entry.savedPause === true; entry.savedPause = undefined;
     const wasActive = entry.state === 'active', wasLive = wasActive && !!entry.task;
     entry.revision++; entry.state = 'paused';
     if (entry.pausedReason === 'handoff') { /* stays a hand-over */ }
@@ -821,7 +866,18 @@ export async function createBrowserExtensionService(options: {
       await persist().catch(() => {});
       if (wasLive && !entry.outcomeUnknown) { try { options.onConnectionLost?.({ context: { ...entry.context } }); } catch { /* telling the owner is best effort */ } }
       if (entry.adoptDue) await adopt(entry);
+      if (savedPause) await closeWithoutTab(entry);
     });
+  };
+  /** A pause loaded from disk whose tab Chrome no longer has can never be carried on: it is stopped at Chrome's first hello after that
+   * load. A hand-over, or a step that may not have finished, still waits for the owner. */
+  const closeWithoutTab = async (entry: Entry) => {
+    if (entry.state !== 'paused' || entry.outcomeUnknown || (entry.pausedReason !== undefined && entry.pausedReason !== 'connection_lost')) return;
+    const revision = entry.revision;
+    let gone = false;
+    try { const raw = await request(entry, 'status') as Summary; gone = raw?.state === 'paused' && Array.isArray(raw.tabs) && raw.tabs.length === 0; }
+    catch (error) { gone = noLongerHeld(error); }
+    if (gone && entry.state === 'paused' && entry.revision === revision) await stopEntry(entry);
   };
   helloSteps.push({ name: 'restartAdopt', step: restartAdopt });
   /** 3.3b: the app's refused Pause fails closed exactly as SB 5.6. Never throws. At most one status and a drop. */
@@ -1264,7 +1320,7 @@ export async function createBrowserExtensionService(options: {
   /** Pause a task (owner Pause or the floor's hand-off) and fence it, so nothing more runs until the owner resumes. */
   const pauseEntry = async (entry: Entry, reason?: PausedReason) => {
     if (entry.state === 'stopped') fail('stopped');
-    entry.state = 'paused'; if (reason) entry.pausedReason = reason; entry.revision++;
+    entry.state = 'paused'; if (reason) entry.pausedReason = reason; if (reason === 'handoff') entry.handoffBy = options.handoffBy?.({ ...entry.context }); entry.revision++;
     const g0 = entry.context.generation;   // EXT-RESTART 3.3b: the generation this Pause frame carries
     // Round 10 (R10-03): the extension is fenced FIRST. The owner's Pause never waits on a disk write, and a failed write leaves it fenced.
     let summary: unknown; let failure: unknown; let asked = false;
@@ -1631,17 +1687,33 @@ export async function createBrowserExtensionService(options: {
    * A failed save of that drop is marked unconfirmed and redone by the next save; the caller still gets the refusal (S2). A failed first save
    * drops the record and its slot and throws its error; that save is already marked unconfirmed, so the next one writes (S3). */
   const freshBinding = async ({ botId, threadId, profileId, clientId }: { botId: string; threadId: string; profileId: string; clientId: string }, authorize: () => boolean) => {
+    const stopsBefore = ownerStops.get(threadId);
     const context = policy.bind({ workspaceId, bindingId: randomUUID(), botId, threadId, profileId, clientId });
     const entry: Entry = { context, state: 'active', sites: {}, siteEpoch: 0, taskL1: new Set(), taskL2: new Set(), notices: [], pageRead: false, documents: new Map(), busy: false, revision: 0, avatarEpoch: 0 };
     seedNever(entry); entries.set(context.bindingId, entry); await persist().catch(error => { retire(entry); entries.delete(context.bindingId); throw error; });
-    if (!authorize()) { retire(entry); entries.delete(context.bindingId); await persist().catch(() => {}); fail('binding_unauthorized'); }
-    await bind(entry).catch(async error => {
-      if (errorCode(error) === 'binding_capacity') {
-        retire(entry); entries.delete(context.bindingId); await persist().catch(() => {});
+    let sent = false;
+    try {
+      const wanted = () => { if (!authorize()) fail('binding_unauthorized'); };
+      wanted(); sent = true; await bind(entry); wanted();
+      return entry;
+    } catch (error) {
+      // A start that failed, or that nobody wants any more, leaves nothing: no task here that Chrome never made, and none in Chrome when only
+      // its answer was lost. One the owner stopped meanwhile stays, stopped: that is their word for this chat's next turns.
+      const stopped = entry.state === 'stopped' || ownerStops.get(threadId) !== stopsBefore;
+      // Refused because the task was paused or stopped in Chrome while its first tab was made (the second code: the tab was already in it).
+      // Chrome's event may still be on its way and says which; until then it is paused, unless a Resume was already taken in.
+      const endedInChrome = ['binding_inactive', 'document_reconciliation_required'].includes(errorCode(error));
+      // The owner's own Pause in the app, pressed while Chrome was still answering, is kept the same way: only their Resume ends it.
+      const keptPaused = !stopped && (endedInChrome || entry.state === 'paused');
+      if (!keptPaused) entry.state = 'stopped'; else if (entry.takenInGen === undefined) entry.state = 'paused';
+      entry.revision++;
+      if (!stopped && !keptPaused) {
+        if (sent && online(entry)) void request(entry, 'stop').catch(() => {});
+        retire(entry); entries.delete(context.bindingId);
       }
+      await persist().catch(() => {});
       throw error;
-    });
-    return entry;
+    }
   };
   await persist();
   return {
@@ -1667,9 +1739,14 @@ export async function createBrowserExtensionService(options: {
     async startNewTask(bindingId: string, authorize: () => boolean = () => true) {
       const old = entryFor(bindingId);
       if (old.state !== 'stopped') fail('not_stopped');
+      // A second press finds the task the first one started: one chat never gets two.
+      const newest = [...entries.values()].reverse().find(item => (['botId', 'threadId', 'profileId', 'clientId'] as const).every(key => item.context[key] === old.context[key]));
+      if (newest && newest.state !== 'stopped' && !newest.retired) return { ...newest.context };
       const profile = broker.profiles().find(item => item.profileId === old.context.profileId) ?? fail('host_offline');
       if (!['scoped_cdp', 'durable_stop', 'explicit_share', 'manual_pause', 'engine_cdp_v1', 'unexpected_input_pause', 'ordered_requests_v1'].every(capability => profile.capabilities.includes(capability))) fail('incompatible_capabilities');
-      return { ...(await freshBinding(old.context, authorize)).context };
+      const stopsBefore = ownerStops.get(old.context.threadId), fresh = await freshBinding(old.context, authorize);
+      if (ownerStops.get(old.context.threadId) === stopsBefore && ownerStops.delete(old.context.threadId)) await persist().catch(() => {});
+      return { ...fresh.context };
     },
     /** SABLE-B 5.7: the broker accepted a hello for this profile. Every entry of that profile runs each registered hello step, in order,
      * none awaited; this returns at once. */
@@ -1903,33 +1980,17 @@ export async function createBrowserExtensionService(options: {
       if (taken.length) await persist().catch(() => {});
       return [...new Set(taken)];
     },
+    ownerStoppedAt(threadId: string) { return ownerStops.get(threadId); },
     async expireTasks() { for (const entry of entries.values()) await expireDue(entry).catch(() => {}); },
     stoppedByExtension(bindingId: string): boolean {
       const entry = entries.get(bindingId);
       return entry?.state === 'stopped' && entry.runtimeState === 'stopped';
     },
-    async stop(bindingId: string) {
-      const entry = entryFor(bindingId); const already = entry.state === 'stopped' && entry.runtimeState === 'stopped';
-      // Round 10 (R10-03): the extension is fenced FIRST, before any file is written. Stop is never delayed by a disk write.
-      entry.state = 'stopped'; entry.revision++; const rev = entry.revision;
-      // Stopping what is already stopped asks the extension for nothing: each stop advances its generation.
-      // EXT-RESTART 3.3: the server Stop is final at once and never throws for an extension failure. A stale refusal is answered by
-      // reading (observe only, the local stop wins) and the owner's own Stop once more, only if no later owner action moved the binding.
-      let summary: unknown;
-      if (online(entry) && !already) {
-        try { summary = await request(entry, 'stop'); }
-        catch (error) {
-          if (errorCode(error) === 'stale_generation' && entry.revision === rev) {
-            try { await reconcile(entry, await request(entry, 'status')); } catch { /* observe only */ }
-            if (entry.revision === rev) { try { summary = await request(entry, 'stop'); } catch { /* the extension holds paused, not ready */ } }
-          }
-        }
-      }
-      await endTask(entry, 'stop').catch(() => {});
-      entry.state = 'stopped';
-      // A task found stopped after a restart has tabs this process never shared: Stop is already true, so that is not an error.
-      if (summary) { try { await reconcile(entry, summary); } catch { /* the server stays stopped */ } }
-      await persist().catch(() => {});
+    /** `byOwner`: the owner's own press, not a stop Murage makes for them (a switch, Off, a revoked client). */
+    async stop(bindingId: string, byOwner = false) {
+      const entry = entryFor(bindingId);
+      if (byOwner) ownerStopped(entry.context.threadId);
+      await stopEntry(entry);
     },
     /** F32 ladder (owner: q1025-browserladder), MAIN-RULING :17654: the owner's Off stops the task and the app forgets it, so after On the
      * next bind is a first start (a fresh binding, no grants). Nothing about Off is kept. Its activity log stays until the 30-day prune. */
@@ -1983,6 +2044,9 @@ export async function createBrowserExtensionService(options: {
       if (message.type !== 'event') return;
       const entry = entries.get(message.bindingId);
       if (!entry || entry.context.profileId !== profileId || message.generation < entry.context.generation) return;
+      // A Stop the server did not send itself was pressed in the browser: the side panel, the page or the extension's Off. Noted in the tick
+      // it arrives, ahead of the answer of a start it cut off.
+      if (message.event === 'stopped' && entry.state !== 'stopped') ownerStopped(entry.context.threadId);
       // EXT-RESTART 3.3b (r6): the explicit owner-Resume signal, from data.resumedAt only, in the synchronous prefix before the chain.
       if (message.event === 'resumed') { const ra = resumedAtOf(message); if (ra !== undefined) entry.resumeHeard = Math.max(entry.resumeHeard ?? -1, ra); }
       if(message.event==='cdp'){

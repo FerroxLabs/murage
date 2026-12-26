@@ -298,6 +298,8 @@ it("the real CLI --to 13 with every call ended: phone-calls.db stays in place, a
     "owner_limit_applications", "owner_limit_card_epochs", "owner_limit_epochs", "owner_limit_pending_thread", "limit_failover_rows",
     "mailbox_sealed_media", "mailbox_sealed_media_cursor", "mailbox_sealed_rows", "mailbox_sealed_threads", "forget_vacuum_1026",
     "messages_engine_limit_notice",
+    // an index of 1.0.18; since 1.0.27 (0ad75f4bf9) a new installation has it at its first open, so this short-lived one has it to drop too
+    "memory_tombstones_forgets",
     // the project Forget clock (project-forget.ts, 1.0.26): 9068169d74 drops it on every step back after
     // saveProjectForgetCutForDowngrade keeps the cut (installation-memory-downgrade.ts:618, MAIN :32095)
     "project_forget_clock",
