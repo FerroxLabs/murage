@@ -22,7 +22,7 @@ export interface CapabilityEntry extends HelpEntry {
 }
 
 /** sha256 over every entry's id and rev. The release asserts the packaged server carries this value. */
-export const CAPABILITY_DB_REV = "6ad8eb83c6b6ec1c01e7db461edb28956477b96cc7757d10d9ac8b07ba5ea5ad";
+export const CAPABILITY_DB_REV = "6cdf5b388d68ee7baf95bbfff9160b847c6b490721fe1ec25b6c0430c7a97781";
 
 export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
   {
@@ -233,11 +233,11 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "breadcrumb": "Murage capabilities",
     "where": "Bot settings → Permissions → Approvals",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
-    "text": "New installs start new bots on Automatic: they work in their own folders and on your computer without asking. Below No limits they still ask before spending money, messaging someone new, and posting where other people will see it, but an email you ask for can go to someone new without a card. At every level Murage asks before a wipe it can recognize, such as deleting your home folder. To approve each change instead, click Automatic under the message box to switch to Ask first, or choose it in Bot settings, Permissions, Approvals. Auto and No limits are under Advanced. An upgraded install keeps every bot's level. The notice above the message box and the Automatic and Ask first switch are in the desktop app.",
+    "text": "Bots start on Automatic and work without asking. At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine. Ask first is under the desktop message box, Auto and No limits in Advanced. An update keeps every bot's level.",
     "capability": "bots.automatic-mode",
     "status": "can",
-    "answer": "New installs start new bots on Automatic: they work in their own folders and on your computer without asking. Below No limits they still ask before spending money, messaging someone new, and posting where other people will see it, but an email you ask for can go to someone new without a card. At every level Murage asks before a wipe it can recognize, such as deleting your home folder. To approve each change instead, click Automatic under the message box to switch to Ask first, or choose it in Bot settings, Permissions, Approvals. Auto and No limits are under Advanced. An upgraded install keeps every bot's level.",
-    "limits": "The notice above the message box and the Automatic and Ask first switch are in the desktop app.",
+    "answer": "Bots start on Automatic and work without asking. At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine. Ask first is under the desktop message box, Auto and No limits in Advanced. An update keeps every bot's level.",
+    "limits": "",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -248,7 +248,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "34e00b3dbdb93df30238a356a881a424bbef9663131a6f8c8bcd12d4951b2445"
+    "rev": "2c63bfcc1e0b37763510f2a17b3ad9f36cd07ed1138d90495ce66257b9c53d45"
   },
   {
     "id": "cap:engines.continue-with-chatgpt-grok",
@@ -388,11 +388,11 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "breadcrumb": "Murage capabilities",
     "where": "Murage capabilities",
     "url": "https://murage.ai/docs",
-    "text": "Yes. A bot on an OpenAI-compatible engine, hosted or local, gets Murage's tools: memory, asking other bots, your phone, connected apps, a computer and your own MCP servers, each call through your normal approvals. It has no shell or file tools of its own and no built-in browser. Draft-only bots and text-only models run without tools.",
+    "text": "Yes. A bot on an OpenAI-compatible engine, hosted or local, gets Murage's tools: memory, asking other bots, Murage's built-in browser, your phone, connected apps, a computer and your own MCP servers, each call through your normal approvals. It has no shell or file tools of its own. The built-in browser is available in chats and rooms where you're the only person, when it's on for both Murage and the bot. Draft-only bots and text-only models run without tools.",
     "capability": "engines.openai-compatible-tools",
     "status": "can",
-    "answer": "Yes. A bot on an OpenAI-compatible engine, hosted or local, gets Murage's tools: memory, asking other bots, your phone, connected apps, a computer and your own MCP servers, each call through your normal approvals.",
-    "limits": "It has no shell or file tools of its own and no built-in browser. Draft-only bots and text-only models run without tools.",
+    "answer": "Yes. A bot on an OpenAI-compatible engine, hosted or local, gets Murage's tools: memory, asking other bots, Murage's built-in browser, your phone, connected apps, a computer and your own MCP servers, each call through your normal approvals.",
+    "limits": "It has no shell or file tools of its own. The built-in browser is available in chats and rooms where you're the only person, when it's on for both Murage and the bot. Draft-only bots and text-only models run without tools.",
     "askYourBot": "",
     "platforms": [
       "mac",
@@ -403,7 +403,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "openai-compatible"
     ],
     "applies": "Applies to Mac, Windows, Linux; OpenAI-compatible engines.",
-    "rev": "1541a17b07978e99607de92d84a5cbf102ef80aa605f047c5bdd8dd7cba97c3e"
+    "rev": "78d63beb5a1ff4754c7b1f1064e6ba433046def69336b102ba6626615d4d9b60"
   },
   {
     "id": "cap:engines.default-models",
@@ -919,10 +919,10 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "breadcrumb": "Murage capabilities",
     "where": "Settings → Phone and other devices",
     "url": "https://murage.ai/docs/devices/phone-app#pair-a-phone",
-    "text": "Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on. Scan the QR code with the phone app or the phone's camera, or type the six digit code, which works once and expires after about two minutes. Tailscale is the recommended way for the phone to reach the computer. The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.",
+    "text": "Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on. Scan the QR code with the phone app or the phone's camera, or type the six digit code. The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer. The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.",
     "capability": "settings.phone-app",
     "status": "can",
-    "answer": "Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on. Scan the QR code with the phone app or the phone's camera, or type the six digit code, which works once and expires after about two minutes. Tailscale is the recommended way for the phone to reach the computer.",
+    "answer": "Install the Murage phone app. On the computer, open Settings, then Phone and other devices, and press Turn on. Scan the QR code with the phone app or the phone's camera, or type the six digit code. The code works once and lasts ten minutes. Tailscale is the recommended way for the phone to reach the computer.",
     "limits": "The computer must be on and running Murage. The phone cannot change keys, engines or apps, and can never switch on No limits.",
     "askYourBot": "",
     "platforms": [
@@ -934,7 +934,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "9dc32ae70d2d778282b679f19258cbcc4c57fe11947b9c6dab5413d01996061d"
+    "rev": "930d005b3545f4332c8a1d61c2f45aac58e838ef8c08e576d2cc235d6a7f6130"
   },
   {
     "id": "cap:skills.library",
