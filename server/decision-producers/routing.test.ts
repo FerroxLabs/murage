@@ -122,7 +122,8 @@ for(const [name,run]of cases)for(const scenario of ['run','deny','guest'])it(`${
  fake.scenario=scenario;
  await expect(Promise.resolve().then(run).then(() => true)).resolves.toBe(true);
  await vi.waitFor(()=>expect(fake.sources.size).toBeGreaterThan(0));
- expect(fake.presented.length).toBe(scenario==='run'?0:1);
+ // a room share asks on its own card (room-shares.ts shareCard), never on an approval beside it
+ expect(fake.presented.length).toBe(scenario==='run'||name==='room-share'?0:1);
  expect(fake.base).toBe(scenario==='guest'?1:0);
  const sources=[...fake.sources.values()];expect(sources[0].claim).toBe(authority.claim);
  expect(Object.isFrozen(sources[0].call)).toBe(true);

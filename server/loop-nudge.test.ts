@@ -18,7 +18,7 @@ afterEach(() => { for (const fixture of fixtures.splice(0)) fixture.close(); });
 let seq = 0;
 const base = (itemId?: string) => ({ eventId: `e${++seq}`, provider: "claude" as const, threadId: T, createdAt: "2026-10-20T00:00:00Z", ...(itemId ? { itemId } : {}) });
 type Start = { title?: string; input?: unknown; toolIdentity?: { name?: string } };
-type Done = { ok: boolean; result?: unknown; detail?: string };
+type Done = { ok: boolean; result?: unknown; detail?: string; notRun?: true; notRunFile?: string };
 const started = (itemId: string, start: Start) => ({ ...base(itemId), type: "item.started", itemType: "tool", origin: "engine", ...start }) as RuntimeEvent;
 const completed = (itemId: string, done: Done) => ({ ...base(itemId), type: "item.completed", itemType: "tool", ...done }) as RuntimeEvent;
 
@@ -158,6 +158,28 @@ describe("loop nudge (SL-N GATE)", () => {
     await r.fail(6, acpShell, { ok: false, detail: "very long output\n…" });
     await r.fail(6, acpShell, { ok: false, detail: "z".repeat(4000) });
     expect(r.steer).not.toHaveBeenCalled();
+  });
+
+  // a step the engine ended without running it (contracts.ts notRun): the engine itself ends the turn on the sixth
+  it.each([5, 6])("%i steps in a row that were never run send nothing", async (times) => {
+    const r = rig();
+    await r.fail(times, acpShell, { ...acpFail, notRun: true, notRunFile: "old.txt" });
+    expect(r.steer).not.toHaveBeenCalled();
+    expect(r.rows).toEqual([]);
+  });
+
+  it("among steps that were never run only the real failures count, and those steps do not reset them", async () => {
+    const r = rig();
+    const cut: Done = { ...acpFail, notRun: true };
+    for (let i = 0; i < 4; i++) { await r.call(acpShell, cut); await r.call(acpShell, acpFail); }
+    await r.fail(3, acpShell, cut);
+    expect(r.steer).not.toHaveBeenCalled();
+    await r.call(acpShell, acpFail);
+    expect(r.steer).toHaveBeenCalledTimes(1);
+    expect(r.rows).toEqual([T]);
+    await r.fail(3, acpShell, cut);
+    await r.fail(3, acpShell, acpFail);
+    expect(r.steer).toHaveBeenCalledTimes(1);
   });
 
   it("a success resets that call's streak; a second streak notes again; a third is capped", async () => {

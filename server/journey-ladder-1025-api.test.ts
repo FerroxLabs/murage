@@ -17,7 +17,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
+import { fakeBrowserEngineProgram, fakeBrowserEngineMark, FAKE_ENGINE_CHECK_MS } from "./testing/fake-browser-engine.ts";
 import { BROWSER_UNAVAILABLE_PREFIX, browserUnavailableReason } from "../shared/browser-unavailable.ts";
 import { shouldMountLocalComputer } from "./local-routing.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
@@ -73,25 +73,31 @@ globalThis.__ladderExtensionMode = path.join(dataDir, 'extension-mode');
 fs.writeFileSync(globalThis.__ladderExtensionMode, 'none\\n');
 // C12: while '.persist-hold' exists, the extension service's next state save (its fs.rename) waits, after announcing itself
 // ('.persist-hold-started'), until the test releases it ('.persist-hold-release'); taken once. A release that reads 'fail' fails that save (L10e). Only the service's own node:fs/promises is wrapped.
+// On Windows that save is one synchronous native write instead of a rename, so the hold stands just before it, in the same save step.
+globalThis.__ladderHeldSave = async () => {
+  const hold = globalThis.__ladderExtensionMode + '.persist-hold';
+  if (!fs.existsSync(hold)) return;
+  fs.rmSync(hold); fs.writeFileSync(hold + '-started', '1');
+  while (!fs.existsSync(hold + '-release')) await new Promise(r => setTimeout(r, 25));
+  if (fs.readFileSync(hold + '-release', 'utf8') === 'fail') throw Object.assign(new Error('fixture: the state save failed'), { code: 'EIO' });
+};
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'node:fs/promises' && String(context.parentURL ?? '').endsWith('/browser-extension-service.ts')) return { url: 'file:///ladder-fixture-held-fs.mjs', shortCircuit: true };
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
+    if (process.platform === 'win32' && url.endsWith('/browser-extension-service.ts')) {
+      const source = fs.readFileSync(new URL(url), 'utf8'), save = "if (process.platform === 'win32') writePrivateWindowsJson(";
+      if (source.split(save).length !== 2) throw new Error('fixture anchor changed: the Windows state save');
+      return { format: 'module-typescript', shortCircuit: true, source: source.replace(save, "if (process.platform === 'win32') await globalThis.__ladderHeldSave(), writePrivateWindowsJson(") };
+    }
     if (url !== 'file:///ladder-fixture-held-fs.mjs') return nextLoad(url, context);
-    return { format: 'module', shortCircuit: true, source: "import real from 'node:fs/promises'; import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; const hold = globalThis.__ladderExtensionMode + '.persist-hold'; export default { ...real, async rename(...args) { if (existsSync(hold)) { rmSync(hold); writeFileSync(hold + '-started', '1'); while (!existsSync(hold + '-release')) await new Promise(r => setTimeout(r, 25)); if (readFileSync(hold + '-release', 'utf8') === 'fail') throw Object.assign(new Error('fixture: the state save failed'), { code: 'EIO' }); } return real.rename(...args); } };" };
+    return { format: 'module', shortCircuit: true, source: "import real from 'node:fs/promises'; export default { ...real, async rename(...args) { await globalThis.__ladderHeldSave(); return real.rename(...args); } };" };
   },
 });
 const binary = path.join(dataDir, 'fake-agent-browser');
-fs.writeFileSync(binary, [
-  '#!/bin/sh',
-  'if [ "$1" != "--version" ]; then exit 1; fi',
-  'read current < ' + JSON.stringify(mode),
-  'if [ "$current" = "hang" ]; then exec /bin/sleep 30; fi',
-  'echo "agent-browser ${AGENT_BROWSER_VERSION}"',
-  '',
-].join('\\n'), { mode: 0o755 });
+fs.writeFileSync(binary, ${fakeBrowserEngineProgram("mode")}, { mode: 0o755 });
 process.env.MURAGE_AGENT_BROWSER_PATH = binary;
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 const fixtureConfig = path.join(dataDir, 'config.json');
@@ -250,7 +256,7 @@ registerHooks({ load(url, context, nextLoad) {
     // Each anchor is checked on its own, so a moved anchor fails here instead of a silent 20 s check or a refused launch.
     const anchors = [/AGENT_BROWSER_VERIFY_TIMEOUT_MS = [0-9_]+/, 'export function agentBrowserIntegration('];
     for (const anchor of anchors) if (!(typeof anchor === 'string' ? source.includes(anchor) : anchor.test(source))) throw new Error('Browser engine fixture anchor changed: ' + anchor);
-    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = 750')
+    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = ${FAKE_ENGINE_CHECK_MS}')
       // Container hosts refuse real engine launches; the native relay above is fake, so mount a stub spec instead.
       .replace(anchors[1], 'function unusedRealAgentBrowserIntegration(')
       + String.fromCharCode(10) + 'export function agentBrowserIntegration(input) { return { command: input.binaryPath, args: [], env: { HOME: input.dataDir, AGENT_BROWSER_SESSION: input.session, AGENT_BROWSER_SOCKET_DIR: input.dataDir } }; }';
@@ -277,7 +283,7 @@ const api = async (method: string, path: string, body?: unknown, as: Record<stri
 /** Set the next check's answer and change the binary, so the next turn really runs a fresh check whatever ran before. */
 const setEngine = (mode: "hang" | "ok") => {
   writeFileSync(join(fixture.info.dataDir, "engine-mode"), `${mode}\n`);
-  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), `# ${mode} ${Date.now()}\n`);
+  appendFileSync(join(fixture.info.dataDir, "fake-agent-browser"), fakeBrowserEngineMark(`${mode} ${Date.now()}`));
 };
 const setExtension = (mode: "paired" | "none" | "gated" | "stop-gated" | "edge-only") => writeFileSync(join(fixture.info.dataDir, "extension-mode"), `${mode}\n`);
 const dump = () => {
