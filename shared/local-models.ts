@@ -235,6 +235,7 @@ export type LocalModelsErrorCode =
   | "invalid-kind"
   | "invalid-model"
   | "invalid-request"
+  | "address-changed"
   | "duplicate-server"
   | "server-not-found"
   | "server-limit"
@@ -254,6 +255,7 @@ export const LOCAL_MODELS_ERROR_STATUS: Record<LocalModelsErrorCode, number> = {
   "invalid-kind": 400,
   "invalid-model": 400,
   "invalid-request": 400,
+  "address-changed": 409,
   "duplicate-server": 409,
   "server-not-found": 404,
   "server-limit": 409,
@@ -303,6 +305,12 @@ export function normalizeLocalServerAddress(
   if (path.split("/").some((part) => part === "." || part === "..")) return { ok: false, code: "invalid-address" };
   const root = `${url.origin}${path}`;
   return { ok: true, apiBase: `${root}/v1`, root, origin: url.origin, addressClass };
+}
+
+/** Whether two addresses name the same host, whatever the port and path: a saved key belongs to the host it was given for. */
+export function sameLocalServerHost(a: string, b: string): boolean {
+  const [one, two] = [a, b].map((raw) => { const address = normalizeLocalServerAddress(raw); return address.ok ? new URL(address.apiBase).hostname : null; });
+  return one !== null && one === two;
 }
 
 export const LOCAL_SERVER_NAME_MAX = 60;
@@ -632,6 +640,11 @@ export function localEngineLabel(driver: string): string {
   return LOCAL_ENGINE_LABELS[driver] ?? driver;
 }
 
+export function healthEngineLabel(instance: { driverKind?: string; displayName: string }): string {
+  if (instance.displayName !== instance.driverKind) return instance.displayName;
+  return localEngineLabel(instance.displayName);
+}
+
 export type LocalEngineSupport =
   /** Runs tools on local models (with a matching surface). */
   | "tools"
@@ -698,7 +711,9 @@ export interface UpdateLocalServerRequest {
   name?: string;
   kind?: LocalServerKind;
   address?: string;
-  /** A new key; `null` or "" removes the stored key. */
+  /** When changing address and key together, the address before editing. */
+  expectedAddress?: string;
+  /** Requires address. A new key; `null` or "" removes the stored key. */
   apiKey?: string | null;
 }
 

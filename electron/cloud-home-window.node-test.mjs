@@ -110,7 +110,7 @@ test("nav guard wired through createMainNavigationGuard blocks, redirects and op
 
 // F43 (upstream 8c960af7b): a Cloud window that never loads shows the offline screen, looks again by itself, and Try again
 // is a fresh watched load. On the base the window stayed blank: loadURL's failure was only a warning.
-function windowWorld() {
+function windowWorld(distDir = "/nonexistent") {
   const loads = [], timers = new Map(), warned = [];
   let nextTimer = 0;
   const handlers = {}, contents = {
@@ -129,10 +129,23 @@ function windowWorld() {
   }
   const timerApi = { set: (work, ms) => { const id = ++nextTimer; timers.set(id, { work, ms }); return id; }, clear: (id) => { timers.delete(id); } };
   const fire = (ms) => { for (const [id, t] of [...timers]) if (t.ms === ms) { timers.delete(id); t.work(); } };
-  const session = { fromPartition: () => ({ protocol: { handle() {} }, setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {} } }) };
+  // As Electron: one session per partition for the app's life, and a second handler for a scheme it already serves throws.
+  const sessions = new Map(), served = new Map();
+  const session = { fromPartition: (partition) => {
+    if (!sessions.has(partition)) sessions.set(partition, {
+      protocol: {
+        handle(scheme, handler) {
+          if (served.has(partition + scheme)) throw new Error("Failed to register protocol: " + scheme);
+          served.set(partition + scheme, handler);
+        },
+      },
+      setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {} },
+    });
+    return sessions.get(partition);
+  } };
   const cloud = installCloudHome({ protocol: { registerSchemesAsPrivileged() {} }, session, BrowserWindow, shell: { openExternal: async () => {} }, net: { fetch: async () => null },
-    env: { MURAGE_DESKTOP_CLOUD: "1" }, packaged: false, distDir: "/nonexistent", warn: (m) => warned.push(m), timers: timerApi });
-  return { cloud, loads, timers, fire, handlers, winEvents, contents, warned };
+    env: { MURAGE_DESKTOP_CLOUD: "1" }, packaged: false, distDir, warn: (m) => warned.push(m), timers: timerApi });
+  return { cloud, loads, timers, fire, handlers, winEvents, contents, warned, served };
 }
 const HOME = "11111111-1111-4111-8111-111111111111";
 const tick = () => new Promise((r) => setImmediate(r));
@@ -215,4 +228,22 @@ test("DW8 T19 a failed load's offline screen points the owner to My Cloud", asyn
   assert.doesNotMatch(page, /<script/i);
   assert.equal((page.match(/<a /g) ?? []).length, 1, "the one link is the entry");
   assert.doesNotMatch(page.replace(/<[^>]*>/g, " "), /\b(storage|disk|reset|full|space)\b/i);
+});
+
+test("a closed Cloud window opens again and its page is served", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-reopen-"));
+  try {
+    fs.writeFileSync(path.join(dir, "index.html"), "<title>the home page</title>");
+    const w = windowWorld(dir);
+    w.cloud.open(HOME);
+    w.winEvents.closed();
+    assert.equal(w.cloud.windowOpen(HOME), false);
+    w.cloud.open(HOME);
+    assert.equal(w.cloud.windowOpen(HOME), true);
+    assert.equal(w.loads.length, 2, "the reopened window loads its page");
+    const [handler] = [...w.served.values()];
+    const response = await handler(new Request(w.loads[1].url, { method: "GET" }));
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /the home page/);
+  } finally { safeWipeSync(dir); }
 });

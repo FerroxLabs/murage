@@ -1,0 +1,11 @@
+{
+  "title": "Aprovações deste chat",
+  "scope": "Só neste chat. Novos chats com {bot} começam em {level}.",
+  "ask": "Pergunta antes de cada ação que exige sua aprovação.",
+  "auto": "Pode perguntar antes de pagar, publicar em público ou excluir.",
+  "full": "Pode ler chaves e excluir arquivos sem perguntar.",
+  "unlimited": "Só pausa se houver sinais de apagamento total.",
+  "compare": "Comparar os níveis",
+  "change": "Alterar as aprovações de {bot}?",
+  "payment": "Após a leitura de conteúdo externo, os pagamentos são recusados."
+}

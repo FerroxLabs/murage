@@ -500,12 +500,13 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
           p({ children }: { children?: ReactNode }) {
             return <p dir="auto">{children}</p>;
           },
+          // The gap between blocks is their container's (chat-md below), so a list item or a quotation that holds paragraphs needs one too.
           ul({ children }: { children?: ReactNode }) {
-            return <ul dir="auto" className="list-disc space-y-1 ps-5">{children}</ul>;
+            return <ul dir="auto" className="list-disc space-y-1 ps-5 [&>li>p+*]:mt-2">{children}</ul>;
           },
           ol({ children, start }: { children?: ReactNode; start?: number }) {
             // a list that begins at 3 must count from 3, not 1
-            return <ol dir="auto" start={start} className="list-decimal space-y-1 ps-5">{children}</ol>;
+            return <ol dir="auto" start={start} className="list-decimal space-y-1 ps-5 [&>li>p+*]:mt-2">{children}</ol>;
           },
           h1({ children }: { children?: ReactNode }) {
             return <div dir="auto" className="mt-2 text-[16px] font-semibold">{children}</div>;
@@ -527,7 +528,7 @@ function ChatMarkdownComponent({ text: written, streaming = false, scope, questi
           },
           blockquote({ children }: { children?: ReactNode }) {
             return (
-              <blockquote dir="auto" style={{ borderInlineStartWidth: 2 }} className="border-hairline ps-3 text-ink-secondary">{children}</blockquote>
+              <blockquote dir="auto" style={{ borderInlineStartWidth: 2 }} className="border-hairline ps-3 text-ink-secondary [&>*+*]:mt-2">{children}</blockquote>
             );
           },
           del({ children }: { children?: ReactNode }) {

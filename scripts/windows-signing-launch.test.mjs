@@ -13,6 +13,8 @@ import { WINDOWS_SIGNING_PROVIDER } from "./windows-signing-provider.mjs";
 const roots = [];
 afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) removeTempDirSync(root); });
 function launchFixture() {
+  // Hosted runners can export Azure tooling paths before the credential-free bootstrap.
+  for (const key of Object.keys(process.env)) if (/^AZURE_/i.test(key)) vi.stubEnv(key, undefined);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "signing-launch-")); roots.push(root);
   const tree = path.join(root, "verified"), poison = path.join(root, "poison"); fs.mkdirSync(tree); fs.mkdirSync(poison);
   const marker = path.join(root, "poison-ran"), observed = path.join(root, "observed.json");

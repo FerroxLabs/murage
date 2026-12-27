@@ -10,7 +10,7 @@ import { resetDictationForTests } from '../lib/dictation-session';
 import { createServer, type Server } from 'node:http';
 import { createVoiceBudget, handleTranscribeRoute } from '../../server/voice/transcribe-route';
 import { CLEANUP_NOTICE, CLEANUP_NOTICE_KEY, CLEANUP_PREF_KEY, markCleanupNoticeShown } from '../lib/dictation-cleanup';
-import { setDraftSubject } from "../lib/drafts";
+import { draftKey, isDraftHeld, readComposerDraft, setComposerDraftText, setDraftSubject, settleDraftSend } from "../lib/drafts";
 import { initialState, type Bot } from '../state/store';
 import { Composer } from './Composer';
 import { MIN_CLIP_BYTES } from './PushToTalk';
@@ -270,5 +270,68 @@ describe('recorded dictation consent', () => {
     app = mount(tree());
     expect(notice()).toBeNull();
     expect(shownAtDisplay).toEqual([true]);
+  });
+});
+
+describe('a transcript is never dropped (UI-09)', () => {
+  // The whole stored draft record, including what waits for the next message.
+  const stored = () => Object.keys(localStorage).map(key => localStorage.getItem(key)).join('\n');
+
+  it('keeps the words that arrive while a send is still out', async () => {
+    const id = draftKey(`bot:${current.id}:thread`, 'owner');
+    await act(async () => { setComposerDraftText(id, 'typed first'); });
+    await flush();
+    const recorder = await record();
+    await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click(); });
+    await flush();
+    expect(isDraftHeld(id)).toBe(true);
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await vi.waitFor(() => expect(stored()).toContain(CLEAN));
+  });
+
+  it('keeps the words when storage refuses them while a send is out, and puts them in the draft once it is over', async () => {
+    const id = draftKey(`bot:${current.id}:thread`, 'owner');
+    await act(async () => { setComposerDraftText(id, 'typed first'); });
+    await flush();
+    const recorder = await record();
+    await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!.click(); });
+    await flush();
+    expect(isDraftHeld(id)).toBe(true);
+    const sendId = Object.values({ ...localStorage }).flatMap(value => { try { return [JSON.parse(value as string)?.out?.entry?.sendId]; } catch { return []; } }).find(Boolean) as string;
+    expect(sendId).toBeTruthy();
+    const storage = localStorage;
+    vi.stubGlobal('localStorage', new Proxy(storage, { get: (target, key) => key === 'setItem' ? () => { throw new Error('full'); } : typeof target[key as never] === 'function' ? (target[key as never] as () => void).bind(target) : target[key as never] }));
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(modelCleanup).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain('Transcribing'));
+    await flush();
+    vi.stubGlobal('localStorage', storage);
+    expect(stored()).not.toContain(CLEAN);
+    await act(async () => { await settleDraftSend(id, sendId, undefined, 'acked'); });
+    await flush();
+    expect(isDraftHeld(id)).toBe(false);
+    await vi.waitFor(() => expect(stored()).toContain(CLEAN));
+  });
+
+  it('keeps the words of a recording cut off by leaving the chat', async () => {
+    const recorder = await record();
+    app.unmount();
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await vi.waitFor(() => expect(stored()).toContain(CLEAN));
+  });
+
+  it('adds words that arrive late to what was typed after coming back to the chat, never over it', async () => {
+    const id = draftKey(`bot:${current.id}:thread`, 'owner');
+    const recorder = await record();
+    app.unmount();
+    app = mount(tree());
+    await act(async () => { setComposerDraftText(id, 'typed since'); });
+    await flush();
+    await act(async () => { recorder.deliver(); });
+    await vi.waitFor(() => expect(urls).toHaveLength(1));
+    await vi.waitFor(() => expect(readComposerDraft(id).text).toContain(CLEAN));
+    expect(readComposerDraft(id).text).toBe(`typed since ${CLEAN}`);
   });
 });

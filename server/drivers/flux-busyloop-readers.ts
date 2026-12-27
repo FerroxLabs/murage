@@ -1,6 +1,6 @@
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // Boundary adapters for refusal-contract-A2.1. Read before display sanitization.
-import { classify, decide, dict, extract, hasModelRetiredField, hasPlanLockedField, planLockedRelayText, signalsFromUpstream, type Decision, type Endpoint } from '../../shared/flux-busyloop.ts';
+import { classify, decide, dict, extract, fluxErrorCode, fluxKeyCode, fluxKeyLine, hasPlanLockedField, planLockedRelayText, signalsFromUpstream, type Decision, type Endpoint } from '../../shared/flux-busyloop.ts';
 import { fluxBusyBody, fluxRefusalCode, refusalHttpStatus } from '../flux-refusal.ts';
 import { readFluxJson } from './flux-json-reader.ts';
 import { FLUX_RETRY_AFTER_MAX_MS } from '../flux-memory-capture.ts';
@@ -36,7 +36,8 @@ export function claudeRefusal(text: string, now = Date.now()): Decision | undefi
   let body: unknown;
   const start = text.indexOf('{');
   if (start >= 0) { try { body = registerBusyloopPayloadSite("read", JSON.parse(text.slice(start))); } catch { /* status-only fallback */ } }
-  return fluxResponseDecision(registerBusyloopPayloadSite("classify", {endpoint:'msg', status:Number(match[1]), body}), now);
+  const status = Number(match[1]), said = body === undefined ? fluxKeyLine(status, text) : undefined;
+  return fluxResponseDecision(registerBusyloopPayloadSite("classify", {endpoint:'msg', status, body: said ? {error:{code:said}} : body}), now);
 }
 export function acpRefusal(data: unknown, rpcCode?: unknown, message = '', now = Date.now()): Decision | undefined {
   const d = dict(data), u = dict(d.upstream);
@@ -46,8 +47,9 @@ export function acpRefusal(data: unknown, rpcCode?: unknown, message = '', now =
   // Fuigo 1.0.41 can retain only a slug fragment or defensive legacy data.
   // Only legacy envelopes need the compatibility scan for codes in prose.
   const legacy = typed ? undefined : fluxRefusalCode(data, message);
+  const named = typed || status === undefined ? undefined : fluxErrorCode(status, data) ?? fluxErrorCode(status, jsonIn(text)) ?? fluxKeyCode(status, jsonIn(text));
   const code = !typed && (hasPlanLockedField(data) || (status === 402 && legacyPlanRefusal(text)))
-    ? 'premium_locked' : !typed && status === 410 && (hasModelRetiredField(data) || hasModelRetiredField(jsonIn(text))) ? 'model_retired' : legacy === 'hold' ? 'concurrency' : legacy;
+    ? 'premium_locked' : named ? named : legacy === 'hold' ? 'concurrency' : legacy;
   // MAIN-RULING r183: an untyped 402 keeps Flux's own code in its body (key_budget_reached, with its limit). A 402 always stops, so the
   // body's codes only choose the reason: the key's own limit, never "Flux stopped this request and didn't say why".
   const fromBody = !typed && status === 402 && d.body !== undefined ? extract('chat', status, undefined, d.body, now) : undefined;
@@ -276,6 +278,13 @@ export function cliRefusal(source: unknown, now = Date.now()): { decision: Decis
   status ||= textStatus;
   if (upstream) return {decision:fluxResponseDecision(registerBusyloopPayloadSite("classify", {upstream:upstream.upstream,message:typeof upstream.message === 'string' ? upstream.message : texts.join('\n'),body:upstream.body}), now),status:dict(upstream.upstream).http_status as number,body:upstream};
   bodies.push({error:{message:texts.join('\n')}});
+  // Codex says the reason of a request it is repeating only beside its "Reconnecting…" (additionalDetails), under responseStreamDisconnected.
+  const notice = dict(dict(source).error), repeated = typeof notice.additionalDetails === 'string' ? notice.additionalDetails : undefined;
+  const key = bodies.map(body => fluxKeyCode(status, body)).find(Boolean) ?? [...texts, ...(repeated ? [repeated] : [])].map(text => fluxKeyLine(status, text)).find(Boolean);
+  if (key) {
+    const keyStatus = status || 401, body = {error:{code:key}};
+    return {decision:fluxResponseDecision(registerBusyloopPayloadSite("classify", {endpoint:'resp',status:keyStatus,body}), now),status:keyStatus,body};
+  }
   const observed = bodies.map(body=>({body, decision:fluxResponseDecision(registerBusyloopPayloadSite("classify", {endpoint:'resp',status:0,headers,body}), now)}));
   // Choose the complete body bearing the strongest evidence, then apply the
   // actual status (a 401/402/403 still wins over a transient body signal).

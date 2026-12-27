@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
+import { isCloudHome } from "@/lib/cloud-workspace";
 import { browserOwnerFields } from "@/lib/browser-owner-request";
 /** The address of Chrome's remote-debugging switch (server/browser-open-chrome.ts CHROME_DEBUGGING_PAGE). Copied, never shown. */
 const DEBUGGING_PAGE = "chrome://inspect/#remote-debugging";
@@ -12,7 +13,7 @@ const DEBUGGING_PAGE = "chrome://inspect/#remote-debugging";
  *  Allow is given once it is ready. Where the open fails, the address goes to the clipboard and a paste step comes first, above the
  *  switch step (MAIN-RULING :31735); Murage cannot see the paste, so it ticks with the switch. The last step is the reviewed
  *  "Click Allow in Chrome"; the list numbers the steps. */
-export function ConnectChromeSteps({ botId }: { botId: string }) {
+export function ConnectChromeSteps({ botId, button = "underline" }: { botId: string; button?: string }) {
   const route = `/api/bots/${encodeURIComponent(botId)}/browser-choice/open-chrome`;
   const [started, setStarted] = useState(false), [pending, setPending] = useState(false), [pasted, setPasted] = useState(false);
   const [error, setError] = useState(""), [readiness, setReadiness] = useState(""), [attempt, setAttempt] = useState(0);
@@ -46,6 +47,7 @@ export function ConnectChromeSteps({ botId }: { botId: string }) {
     try { await api(route, { method: "POST", body: "{}" }); setPasted(false); }
     catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
+      if (isCloudHome()) return setPending(false); // its route opens no Chrome, so no step follows
       setPasted(await navigator.clipboard.writeText(DEBUGGING_PAGE).then(() => true, () => false));
     }
     finally { setPending(false); setStarted(true); setAttempt(n => n + 1); }
@@ -53,7 +55,7 @@ export function ConnectChromeSteps({ botId }: { botId: string }) {
   const step = (key: string, done: boolean, text: string) => <li data-step={key} data-done={done ? "true" : "false"} >
     {done && <><Check size={12} aria-hidden="true" /><span className="sr-only">{t("projects.state.done")}</span></>}{text}</li>;
   return <>
-    <button className="underline" disabled={pending} onClick={() => void connect()}>{t("cloudConnect.connect")}</button>
+    <button className={button} disabled={pending} onClick={() => void connect()}>{t("cloudConnect.connect")}</button>
     {started && <ol data-connect-steps className="w-full list-decimal pl-5">
       {pasted && step("paste", switchOn, t("browser.connectSteps.paste"))}
       {step("switch", switchOn, t("browser.connectSteps.switch"))}

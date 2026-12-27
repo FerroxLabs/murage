@@ -5,7 +5,9 @@ import { cn } from "@/lib/cn";
 import { showOwnTranscriptionKey } from "@/lib/own-transcription-key";
 import { TRANSCRIPTION_STATUS_EVENT, announceTranscriptionStatus } from "@/lib/transcription-status";
 import { t } from "@/lib/i18n";
+import { isShutDownModel } from "../../shared/model-shutdowns";
 import { useStore } from "@/state/store";
+import { enterSaves } from "@/lib/composer-enter";
 
 function useTranscriptionKey() {
   const bridge = typeof window === "undefined" ? undefined : window.muragebox?.transcription;
@@ -54,6 +56,7 @@ export function VoiceNotesStatus({ route }: { route?: string | null }) {
     <p role="status" className="text-[12px] leading-relaxed text-ink-secondary">
       {service ? t("settings.l4.voiceNotes.configured", { service }) : route === null ? t("settings.l4.voiceNotes.notConfigured") : t("settings.l4.voiceNotes.unknown")}
     </p>
+    {route === "openai" && isShutDownModel("gpt-4o-mini-transcribe") && <p className="text-[12px] leading-relaxed text-ink-secondary">{t("settings.l4.voiceNotes.openaiSuccessor")}</p>}
     <p className="text-[12px] leading-relaxed text-ink-secondary">{t("settings.l4.voiceNotes.attachments")}</p>
   </section>;
 }
@@ -101,7 +104,7 @@ function OwnTranscriptionKeyField() {
           type="password"
           value={value}
           onChange={(event) => setValue(event.target.value)}
-          onKeyDown={(event) => event.key === "Enter" && void save()}
+          onKeyDown={(event) => enterSaves(event) && void save()}
           placeholder="••••••••  (paste to replace)"
           data-setting-control="voice-key-heading"
           aria-label="Your own transcription key"

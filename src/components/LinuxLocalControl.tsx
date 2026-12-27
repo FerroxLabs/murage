@@ -77,7 +77,7 @@ export function LinuxLocalControl() {
             Local control
           </div>
           <div className="mt-1 text-[12px] leading-relaxed text-ink-secondary">
-            {windows ? "Beta · Windows 10/11 x64 · Cua Driver 0.73.7" : <>Beta · Ubuntu 24.04 GNOME/{wayland ? "Wayland" : "Xorg"} · Cua Driver 0.73.7</>}
+            {windows ? <>Beta · Windows 10/11 x64{local.driverVersion && ` · Cua Driver ${local.driverVersion}`}</> : <>Beta · Ubuntu 24.04 GNOME/{wayland ? "Wayland" : "Xorg"} · Cua Driver 0.84.1</>}
           </div>
         </div>
         <span

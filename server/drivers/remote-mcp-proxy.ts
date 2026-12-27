@@ -515,7 +515,7 @@ export function createProxySession(deps: ProxySessionDeps): { handle(message: Js
       session.handshake = "done";
       if (gone) close(failure);
       else if (failure === null) m.unanswered = 0;
-      else if (session.origin === "auto" && !["server-error", "wrong-address", "session-gone"].includes(relayCode(failure)) && m.unanswered++ === 0) close(failure);
+      else if (session.origin === "auto" && !["server-error", "wrong-address", "refused", "session-gone"].includes(relayCode(failure)) && m.unanswered++ === 0) close(failure);
       wake();
     });
   }

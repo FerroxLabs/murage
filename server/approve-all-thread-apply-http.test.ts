@@ -15,6 +15,13 @@ import { approvalDigest } from "../shared/approval-digest.ts";
 import { makeTestHome, removeTempDir } from "./testing/cleanup.ts";
 import { assertSafeToWipe } from "./testing/safe-wipe.mjs";
 import { freePortBlock } from "./testing/ports.ts";
+import { boundToThread, chatRequestKey, requestIdOfKey, threadPreviewBody } from "../shared/approve-all-thread.ts";
+
+/** The window's own code, loaded at run time: the server's type program does not read src/. */
+const windowModule = (path: string): Promise<any> => import(new URL(`../src/${path}`, import.meta.url).href);
+interface ChatCard { requestId: string; message: { id: string } }
+interface PreviewCard { threadId: string; requestId: string; messageId: string; digest: string; card: Parameters<typeof approvalDigest>[2] }
+type Preview = Parameters<typeof boundToThread<PreviewCard, PreviewCard>>[0];
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const FAKE_CLI = join(SERVER_DIR, "testing", "fake-acp-cli.ts");
@@ -211,6 +218,50 @@ describe("Approve all in the chat (thread scope), real apply", () => {
     expect(audit.filter((r) => r.decision === "user-approved-bulk").map((r) => r.requestId).sort()).toEqual((changed ? requestIds.slice(0, 1) : requestIds).sort());
     expect((await apply({ batchId: shown.body.batchId, requestIds }, desktopHeaders)).body.code).toBe("batch_used");
     await desktopApi("POST", `/api/bots/${bot.id}/stop`, { threadId: bot.threadId });
+  }, 240_000);
+
+  // The chat never receives an engine's own request id, so this row uses the server's answers as they are: no display
+  // adapter (testing/display-fixture.ts) puts one back, and the client's own functions read, ask, check and apply.
+  it("the chat's own bytes: Approve all finds the open cards the chat shows and answers them", async () => {
+    const { applyApproveAll, threadAsPreview } = await windowModule("lib/approve-all.ts");
+    const { pendingApprovals } = await windowModule("lib/pending-approval.ts");
+    const { normalizeAudienceWire } = await windowModule("state/store.tsx");
+    const wire = async (method: string, path: string, body?: string) => {
+      const res = await fetch(`${base}${path}`, { method, headers: { ...desktopHeaders, ...(body ? { "content-type": "application/json" } : {}) }, body });
+      return { status: res.status, body: await res.json() as any };
+    };
+    const { bot } = await askedBot("Chat bytes", "multi");
+    const T = bot.threadId;
+    const read = async () => (normalizeAudienceWire((await wire("GET", `/api/threads/${T}/messages?limit=200`)).body) as { messages: any[] }).messages;
+    const shown = await poll(async () => { const open: ChatCard[] = pendingApprovals(await read()); return open.length === 3 ? open : null; }, 60_000);
+    expect(shown, stderr.slice(-1500)).not.toBeNull();
+    const keys = shown!.map((pending) => chatRequestKey(T, pending));
+    const asked = keys.map((key) => requestIdOfKey(T, key)!);
+    expect(asked).toEqual(shown!.map((pending) => `p.${pending.message.id}`)); // what the chat has: handles, no engine id
+
+    const answer = await wire("POST", "/api/inbox/approve-all/preview", threadPreviewBody(T, asked));
+    expect(answer.status).toBe(200);
+    const preview = answer.body as Preview;
+    expect({ eligible: preview.eligible.length, excluded: preview.excluded.length, closed: preview.closed.length }).toEqual({ eligible: 3, excluded: 0, closed: 0 });
+    const bound = boundToThread(preview, T, keys);
+    expect(bound.at).toBe("cards");
+    if (bound.at !== "cards") return;
+    expect(bound.cards.map((card) => card.messageId)).toEqual(shown!.map((pending) => pending.message.id));
+    // the phone signs only a card whose shown body has the frozen digest
+    for (const card of bound.cards) expect(card.digest).toBe(await approvalDigest(card.threadId, card.requestId, card.card));
+
+    const done = await applyApproveAll(async (body: object) => {
+      const sent = await wire("POST", "/api/inbox/approve-all/apply", JSON.stringify(body));
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+      return sent.body;
+    }, threadAsPreview(preview, false), bound.cards, "");
+    expect(done.approved).toBe(3);
+    const after = await read();
+    expect(shown!.map((pending) => after.find((m) => m.id === pending.message.id)?.card?.answered)).toEqual(["allow", "allow", "allow"]);
+    // the same handles asked again: nothing is open any more, and every one is accounted for
+    const again = (await wire("POST", "/api/inbox/approve-all/preview", threadPreviewBody(T, asked))).body as Preview;
+    expect(boundToThread(again, T, keys)).toEqual({ at: "empty", excluded: 0, closed: 3 });
+    await desktopApi("POST", `/api/bots/${bot.id}/stop`, { threadId: T });
   }, 240_000);
 
 });

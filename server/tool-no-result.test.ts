@@ -11,6 +11,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { prepareThread } from "./branch-store.ts";
 import { Store, type Message } from "./store.ts";
 import { completedToolRow } from "./completed-tool-row.ts";
+import { transcriptPage, wirePage } from "./transcript-page.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
@@ -71,5 +72,17 @@ describe("U6 E15 pass 1: turn end marks only its own open tool rows No result", 
     const failed = completedToolRow({ ...marked, notice: true }, false, undefined, "exit 1");
     expect(failed).toMatchObject({ ok: false, errorDetails: "exit 1", notice: true });
     expect(failed.unrecorded).toBeUndefined();
+  });
+
+  it("a step refused before it ran keeps that fact in its row and in what a window reads; a step that worked never has it", () => {
+    const open = { name: "Bash" };
+    const id = row(threadId, "turn-d", completedToolRow(open, false, undefined, undefined, { denied: true }));
+    const failed = row(threadId, "turn-d", completedToolRow(open, false, undefined, "Permission denied", {}));
+    const worked = row(threadId, "turn-d", completedToolRow(open, true, undefined, undefined, { denied: true }));
+    const page = wirePage(store, threadId, transcriptPage(store, threadId, 50, false), false) as { messages: Array<{ id: string; tool?: unknown }> };
+    const shown = (rowId: string) => page.messages.find((message) => message.id === rowId)!.tool;
+    expect(store.messageById(threadId, id)!.tool).toMatchObject({ ok: false, denied: true });
+    expect(shown(id)).toMatchObject({ ok: false, denied: true });
+    for (const other of [failed, worked]) expect(shown(other)).not.toHaveProperty("denied");
   });
 });

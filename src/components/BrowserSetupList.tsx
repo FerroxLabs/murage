@@ -1,6 +1,7 @@
 import { BrowserDisclosure } from './BrowserDisclosure';
 import type { BrowserCopy } from '../../shared/browser-copy';
 import { t } from '@/lib/i18n';
+import { useDesktopSurface } from '@/lib/use-surface';
 import { useEffect, useRef, useState } from 'react';
 import { api, useStore, type Bot } from '@/state/store';
 import { fromAnswer } from '@/state/answer-tag';
@@ -12,7 +13,10 @@ export function BrowserSetupListView({bots,open,onDismiss,onOpen,onSetup,onMove}
  return <section aria-label={t("browser.BrowserSetupList.1")} className="rounded-lg border border-hairline p-3 text-sm"><p>{t('browser.setupCount',{count:bots.length})}</p>{bots.map(bot=><p key={bot.id}>{bot.name} <button onClick={()=>onSetup(bot.id)}>{t("browser.BrowserSetupList.2")}</button></p>)}<button onClick={onMove}>{t("browser.BrowserSetupList.3")}</button> <button onClick={onDismiss}>{t("browser.BrowserSetupList.4")}</button></section>;
 }
 type Review={bot:Listed;baseRevision:number;disclosure:{lines:string[];copy?:BrowserCopy[];disclosureKey:string}};
-export function BrowserSetupList({botId}:{botId:string}){
+export function BrowserSetupList(props:{botId:string}){
+ return useDesktopSurface()===true?<DesktopBrowserSetupList {...props}/>:null;
+}
+function DesktopBrowserSetupList({botId}:{botId:string}){
  const {dispatch}=useStore(),[bots,setBots]=useState<Listed[]>([]),[open,setOpen]=useState(false),[reviews,setReviews]=useState<Review[]>([]),[error,setError]=useState('');
  const key='murage-browser-setup-dismissed';
  // Cancel, a new review or the page closing ends a quiet retry of the confirmed batch (ASTRA 7dc97fd621 High; OPUS/FABLE 376ce1d2fa Medium).

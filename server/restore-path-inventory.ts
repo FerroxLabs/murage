@@ -1123,9 +1123,9 @@ export const RESTORE_PATH_INVENTORY: Record<string,MoveClass> = {
     "kind": "not-live-db",
     "reason": "Moves a previously set-aside file into a rescue directory outside the live database."
   },
-  "server/memory/open-set-aside.ts::copyOne::copyFileSync::0": {"kind": "not-live-db", "reason": "Makes a rescue copy in the separate rescue directory."},
+  "server/memory/open-set-aside.ts::cloneFile::copyFileSync::0": {"kind": "not-live-db", "reason": "Makes a rescue copy in the separate rescue directory."},
+  "server/memory/open-set-aside.ts::cloneFile::copyFileSync::1": {"kind": "not-live-db", "reason": "Clones the JSON rescue marker into the rescue stage to learn whether the volume clones; removed at once."},
   "server/memory/open-set-aside.ts::putBackAside::renameSync::0": {"kind": "not-live-db", "reason": "Rolls back a partial rescue copy inside the rescue directory. The active database stays in the data directory."},
-  "server/memory/open-set-aside.ts::rescueCopyOnce::copyFileSync::0": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
   "server/memory/open-set-aside.ts::rescueCopyOnce::renameSync::0": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
   "server/memory/open-set-aside.ts::rescueCopyOnce::renameSync::1": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},
   "server/memory/open-set-aside.ts::rescueCopyOnce::renameSync::2": {"kind": "not-live-db", "reason": "Replaces the staged files or journal of the separate rescue directory. The active database is only a source."},

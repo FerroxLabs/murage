@@ -7,6 +7,13 @@ const D = "a".repeat(64);
 const body = (over: Record<string, unknown> = {}) => ({ requestId: "r1", behavior: "allow", approvalId: "ap-1", requestRef: "ref-1", actionHash: "h".repeat(64), outside: { digest: D, surface: "pill" }, ...over });
 
 describe("outsideDisplay and outsideOk", () => {
+  it("shows the phone wait without any notification or tray answer", () => {
+    const held = "You'll get a request on your phone; open Murage there to allow it.";
+    const phone = card({ held, tool: "calendar.change" });
+    expect.soft(outsideDisplay(phone, "Sable")?.willRun).toBe(held);
+    expect.soft(outsideOkMap(phone, { botName: "Sable" })).toEqual(closedOutsideMap());
+    expect(judgeOutsideCard({ card: phone, botName: "Sable", surface: "flyout", special: false, stopHit: false, digestNow: D, digestAsked: D }).ok).toBe(false);
+  });
   it("shows the card's FULL detail, not the summary", () => {
     expect(outsideDisplay(card({ subtitle: "rm a\nrm b", summary: "rm ..." }), "Sable")).toEqual({ botName: "Sable", title: "Run a command", willRun: "rm a\nrm b" });
   });

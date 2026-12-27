@@ -1,0 +1,16 @@
+{
+ "self": "15550001111:7@s.whatsapp.net",
+ "peer": "15550002222@s.whatsapp.net",
+ "group": "120363000000000001@g.us",
+ "deviceIdentity": "Cii/ROPKtlSXqprA0Q4VdyEg8qsm50rwF1y/mvpIAIOLVeRsXdiI5RNOEiA+yj8L3PUFf6rnzkZurBcJ9hm4a+ZqcFEC43xusFLL9hpAqUJ3CnO6OVg+oxvW/rNX2jk+T3gdZe8y+8BiJuWDEtxpSGItT/ZtV94P/z3lPZ4mtu0u7erA/0YpaDYhVUt2niJATP7xJqcW6T8RU1CiJAR+S0jROkQmgS7f7p2c3QD8TKCZBx4td5GdAPj93r7s2N7M8KShROobnl3eSpt25F8YWA==",
+ "second": {
+  "type": "msg",
+  "ciphertext": "MwohBWKh+sNC1PJcVJEmVvs4/JtDtM7KyHPSx7af4pAQt9gxEAAYACIQNCVgphJ+Hj/UCyCbOpE5SmOqZV47nLHh"
+ },
+ "third": {
+  "type": "msg",
+  "ciphertext": "MwohBWKh+sNC1PJcVJEmVvs4/JtDtM7KyHPSx7af4pAQt9gxEAEYACIQ11ZnQVmflHCTJBJt0ev6R3teXYKTQvZt"
+ },
+ "groupSecond": "MwjDzYXjAhACGhCGfdVDVAph3FDSBd8a2RSFy8MnEv2QgydIB5h8cB+6EucZ41mQucsQ+xNVEIDXB99rUKdL+rWPLnqmWfWa/iTgirREB2aWhxKMHw8uY3M0Cw==",
+ "groupThird": "MwjDzYXjAhAEGhAgZmHyDQwX+aXgLdtsRGggF8VGdAB8bV7IESbgk1RiQAYuUEIAt0n0YbD78/1hP/MX69gUOciP4gaDWfXNs0/xnYjCxbxeSiKksIG6io2RBg=="
+}

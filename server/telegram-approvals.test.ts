@@ -4,6 +4,7 @@ import { durableChannelApproval, TelegramApprovals, type TelegramApproval } from
 import { database } from "./database.ts";
 import { updateRecord } from "./decision/records.ts";
 import type { TelegramUpdate } from "./telegram-update.ts";
+import { TelegramTransport } from "./telegram-transport.ts";
 function fixture() {
   let now = 1;
   let pending: TelegramApproval[] = [channelApprovalFixture({ id: "request-card", fingerprint: "exact-action", summary: "Write fixture.txt" })];
@@ -107,6 +108,21 @@ it("offers Allow for this task only on a stop-line card, and passes it through",
   await manager.answer({ updateId: 2, kind: "callback", callbackId: "cb", senderId: "7", chatId: "7", messageId: 19, data: sent.buttons[1].data }, owner, () => true, signal);
   expect(resolve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "stop-card" }), "allow", true);
   expect(answerCallbackQuery.mock.calls.at(-1)![0].text).toBe("Allowed for this task.");
+});
+it("a three-button card reaches Telegram through the real transport, and so does the card behind it", async () => {
+  const sent: any[] = [];
+  const transport = new TelegramTransport({ token: `1234:${"a".repeat(30)}`, fetch: (async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ ok: true, result: { message_id: sent.length, chat: { id: 7 } } });
+  }) as unknown as typeof fetch });
+  const pending: TelegramApproval[] = [
+    channelApprovalFixture({ id: "pay-card", fingerprint: "one", summary: "Pay 20 euro", taskAllow: true }),
+    channelApprovalFixture({ id: "next-card", fingerprint: "two", summary: "Run a command" }),
+  ];
+  const manager = new TelegramApprovals({ pending: () => pending, resolve: async () => true }, transport, () => 1);
+  await manager.publish({ senderId: "7", chatId: "7" }, () => true, new AbortController().signal).catch(() => undefined);
+  expect(sent.map(message => message.reply_markup.inline_keyboard.flat().map((button: { text: string }) => button.text)))
+    .toEqual([["Approve once", "Allow for this task", "Deny"], ["Approve once", "Deny"]]);
 });
 it("refuses a forged task tap on a card that never offered it", async () => {
   const f = fixture(); await f.publish();

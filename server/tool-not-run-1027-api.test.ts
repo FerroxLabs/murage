@@ -74,7 +74,7 @@ beforeAll(async () => {
   fixture = await launchVerificationServer(process.env, undefined, { readyTimeoutMs: 60_000, instrumentationSource: `
     const fs=await import('node:fs'); const path=await import('node:path');
     const file=path.join(process.env.MURAGE_DATA_DIR,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
-    Object.assign(cfg.instances, ${JSON.stringify({ marked: acp(MARKED), fails: acp(FAILS), replay: acp(REPLAY), keyname: acp(KEYNAME) })});
+    Object.assign(cfg.instances, ${JSON.stringify({ marked: acp(MARKED), empty: acp([...FAILS.slice(0, 2), { at: 300, result: { stopReason: "end_turn" } }]), fails: acp(FAILS), replay: acp(REPLAY), keyname: acp(KEYNAME) })});
     fs.writeFileSync(file,JSON.stringify(cfg));
   ` });
   const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
@@ -103,6 +103,14 @@ it("marks only the steps that were not run, with the file's name, in the transcr
   const hits = async (word: string) => ((await api("GET", `/api/search?q=${word}`)).body?.hits ?? []).length;
   expect.soft(await hits("zebranamed")).toBe(1);
   expect.soft(await hits("zebraplain")).toBe(0);
+}, 120_000);
+
+it("an unrun step alone still leaves the empty reply line", async () => {
+  const { threadId } = await turn("Empty", "empty", row => row.tool?.notRun);
+  await expect.poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.filter((bot: any) => bot.busy)).toHaveLength(0);
+  const rows = await rowsOf(threadId);
+  expect(rows.filter(row => row.tool?.notRun)).toHaveLength(1);
+  expect(rows.filter(row => row.tool?.name?.includes("finished without a reply"))).toHaveLength(1);
 }, 120_000);
 
 it("a turn that ends on the marked error shows its reason as an error row", async () => {

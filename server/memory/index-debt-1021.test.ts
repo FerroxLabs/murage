@@ -9,18 +9,20 @@
 // Real path: a real index file whose 20 MiB log was left by a process that exited without closing it, the real open rule and open check with
 // the helper's admission enforced (the native meter caps the copy at its grant), the real ledger (IoBudget) answering the helper's asks.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { BG_MINUTE_BYTES, IoBudget } from "../io-budget.ts";
 import { ownerFirst } from "../owner-first.ts";
+import { removeTempDirSync } from "../testing/cleanup.ts";
 import { ioGrantSnapshot, resetIoMeterForTest, withBgGrant } from "../io-meter.ts";
 import { acceptHelperTicket, configureHelperAdmission, type AdmissionPurpose } from "./helper-admission.ts";
 import { bgFrames, copyCeiling, indexDebtCap, indexDebtPage, indexDebtTestHooks, INDEX_BG_TICKET_BYTES, INDEX_FRAME_BYTES, INDEX_LOG_MAX_FRAMES } from "./index-debt-ceiling.ts";
 import { IndexDamagedError } from "./index-quarantine.ts";
 import { MEMW_C_BYTES, MEMW_TICK_TRUNCATE_BYTES, openIndexWal, quarantineCounts, walTestHooks, type ChargeTransport, type IndexWalWriter } from "./index-wal.ts";
+import { buildNativeMeter } from "./testing/native-meter-build.ts";
 import { DatabaseSync } from "node:sqlite";
 
 const MiB = 1024 * 1024;
@@ -28,8 +30,7 @@ const root = mkdtempSync(join(tmpdir(), "index-debt-"));
 const prior = process.env.MURAGE_ENGINE_EXCLUSION_PATH;
 let serial = 0;
 beforeAll(() => {
-  const binary = join(root, "meter.node");
-  execFileSync("cc", ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "-DNAPI_VERSION=9", "-I", resolve(dirname(process.execPath), "../include/node"), "native/engine-exclusion/exclusion.c", "native/engine-exclusion/meter.c", "-o", binary], { stdio: "pipe" });
+  const binary = buildNativeMeter(root);
   process.env.MURAGE_ENGINE_EXCLUSION_PATH = binary; forgetExclusionAddon(); resetIoMeterForTest();
 });
 const opened: Array<{ wal: IndexWalWriter }> = [];
@@ -38,7 +39,7 @@ afterEach(() => {
   configureHelperAdmission(undefined); delete indexDebtTestHooks.page;
   for (const key of Object.keys(walTestHooks)) delete (walTestHooks as Record<string, unknown>)[key];
 });
-afterAll(() => { if (prior === undefined) delete process.env.MURAGE_ENGINE_EXCLUSION_PATH; else process.env.MURAGE_ENGINE_EXCLUSION_PATH = prior; forgetExclusionAddon(); resetIoMeterForTest(); rmSync(root, { recursive: true, force: true }); });
+afterAll(() => { if (prior === undefined) delete process.env.MURAGE_ENGINE_EXCLUSION_PATH; else process.env.MURAGE_ENGINE_EXCLUSION_PATH = prior; forgetExclusionAddon(); resetIoMeterForTest(); removeTempDirSync(root); });
 
 /** An index file in the open rule's geometry whose writer wrote `mib` MiB and exited without closing (no close checkpoint: the log keeps it). */
 function uncleanIndex(mib: number): string {

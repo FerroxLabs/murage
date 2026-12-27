@@ -14,9 +14,11 @@ vi.mock("@/lib/updater", () => ({ useUpdaterState: () => updaterState.value }));
 // asks the desktop shell what it is running on), and this suite runs in node.
 // A bare object is the honest answer: no shell, browser capabilities.
 (globalThis as unknown as { window?: unknown }).window ??= {};
-const { TeamFeedbackToast, teamImportFeedback, teamImportShortfall, teamUndoRestores, sidebarBotVisible, sidebarBotPreview, sidebarGroupPreview,
-  archivedBotDeleteDetail, archivedBotsDeleteDetail, botDeleteDetail, archivedBotsDeleteItems, archivedBotsDeletePhrase, SidebarRowMark, sidebarThreadOwed, sidebarSnoozedUntil, SidebarUpdateControl } =
+const { teamImportFeedback, teamImportShortfall, teamUndoRestores, sidebarBotVisible, sidebarBotPreview, sidebarGroupPreview,
+  archivedBotDeleteDetail, botDeleteDetail, SidebarRowMark, sidebarThreadOwed, sidebarSnoozedUntil, SidebarUpdateControl } =
   await import("./Sidebar");
+const { TeamFeedbackToast } = await import("./TeamFeedbackToast");
+const { archivedBotsDeleteDetail, archivedBotsDeleteItems, archivedBotsDeletePhrase } = await import("./SidebarArchived");
 import type {
   ArchivedTeamBot,
   TeamImportResult,
@@ -483,10 +485,13 @@ describe("what the archived-bot delete confirmation says", () => {
 describe("sidebar menus, dialogs and rows say what they are", async () => {
   const { readFileSync } = await import("node:fs");
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
-  const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  const cut = (text: string) => (start: string, end: string) => text.slice(text.indexOf(start), text.indexOf(end, text.indexOf(start)));
+  const between = cut(source);
+  // The menus are their own file since 1.0.28.
+  const menuBetween = cut(`${readFileSync(new URL("./SidebarRowMenus.tsx", import.meta.url), "utf8")}\nEND OF FILE`);
 
   it("opens a real menu of menu items from More actions", () => {
-    const menu = between("export function BotContextMenu", "function BotListItem");
+    const menu = menuBetween("export function BotContextMenu", "END OF FILE");
     expect(menu).toMatch(/data-bot-menu\s+role="menu"/);
     expect(menu).toContain("aria-label={`Actions for ${bot.name}`}");
     expect(menu).toMatch(/<button\s+key=\{label\}\s+role="menuitem"/);
@@ -497,7 +502,7 @@ describe("sidebar menus, dialogs and rows say what they are", async () => {
   });
 
   it("names the New Channel popup as a dialog, and its name field", () => {
-    const panel = between("function NewRoomPanel", "/** Move-to-section popover");
+    const panel = readFileSync(new URL("./NewRoomPanel.tsx", import.meta.url), "utf8");
     expect(panel).toMatch(/role="dialog"\s+aria-modal="true"\s+aria-labelledby="new-channel-title"/);
     expect(panel).toContain('id="new-channel-title"');
     // One panel makes both, so the name field is labelled for whichever is
@@ -507,18 +512,18 @@ describe("sidebar menus, dialogs and rows say what they are", async () => {
   });
 
   it("gives a project a picker of existing teams, never a free-text team box", () => {
-    const panel = between("function NewRoomPanel", "/** Move-to-section popover");
+    const panel = readFileSync(new URL("./NewRoomPanel.tsx", import.meta.url), "utf8");
     expect(panel).toContain("<select");
     expect(panel).toContain('t("project.team.none")');
     expect(panel).toContain("section: project ? projectSection(section, teams)");
     // the free-text box survives only on the channel branch
     expect(panel).toMatch(/\) : \(\s*<input\s+value=\{section\}/);
-    const picker = between("function SectionPicker", "export { leadershipPromotionBlocked }");
+    const picker = menuBetween("function SectionPicker", "/** The + menu.");
     expect(picker).toContain("{allowCreate && (");
   });
 
   it("offers Channel and Project as two named choices, each saying what it is", () => {
-    const menu = between("export function SidebarCreateMenu", "export function sidebarBotVisible");
+    const menu = menuBetween("export function SidebarCreateMenu", "/** Why this bot cannot be archived");
     expect(menu).toContain("New Channel");
     expect(menu).toContain("A chat with some bots.");
     expect(menu).toContain("New Project");
@@ -526,7 +531,7 @@ describe("sidebar menus, dialogs and rows say what they are", async () => {
   });
 
   it("gives a channel row a More-actions control that a touch screen can reach", () => {
-    const row = between("function GroupListItem", "function RoomContextMenu");
+    const row = between("function GroupListItem", "export { leadershipPromotionBlocked }");
     // A touch device fires no `contextmenu` event and has no Shift+F10, so
     // a visible control is the only way into the menu there.
     expect(row).toContain("aria-haspopup=\"menu\"");
@@ -536,7 +541,9 @@ describe("sidebar menus, dialogs and rows say what they are", async () => {
 
   it("keeps member avatars out of a channel row's name", () => {
     const stacked = between("function StackedEmbers", "function GroupListItem");
-    expect(stacked.match(/aria-hidden="true"/g)?.length).toBe(2);
+    // One hidden wrapper holds every face, whatever their number.
+    expect(stacked.match(/aria-hidden="true"/g)?.length).toBe(1);
+    expect(stacked.indexOf('aria-hidden="true"')).toBeLessThan(stacked.indexOf("<BotAvatar"));
   });
 });
 
@@ -544,16 +551,17 @@ describe("a dot in the sidebar means one thing", () => {
   const html = (mark: Parameters<typeof SidebarRowMark>[0]["mark"]) =>
     renderToStaticMarkup(createElement(SidebarRowMark, { mark }));
 
-  it("draws an amber dot for one thing waiting, and a count for more", () => {
+  it("says Needs you for one thing waiting, and a count for more", () => {
     const one = html({ kind: "waiting", count: 1 });
     expect(one).toContain('data-sidebar-mark="waiting"');
-    expect(one).toContain("bg-warning");
-    // One thing waiting is a dot, not the number 1.
+    expect(one).toContain('class="sb-need"');
+    // One thing waiting is the words, not the number 1.
+    expect(one).toContain(">Needs you<");
     expect(one).not.toContain(">1<");
 
     const many = html({ kind: "waiting", count: 4 });
-    expect(many).toContain("4");
-    expect(many).toContain("text-warning");
+    expect(many).toContain(">4<");
+    expect(many).toContain('class="sb-need"');
   });
 
   it("turns a ring for working, with no dot and no number", () => {
@@ -570,8 +578,9 @@ describe("a dot in the sidebar means one thing", () => {
     expect(working).not.toMatch(/>\s*\d+\s*</);
   });
 
-  it("draws nothing at all for unread, and nothing for nothing", () => {
-    expect(html({ kind: "unread" })).toBe("");
+  it("draws a plain dot for unread, with no number, and nothing for nothing", () => {
+    // 1.0.28 design lock: a bold name and a dot. The row says "Unread" out loud, so the dot is decoration.
+    expect(html({ kind: "unread" })).toBe('<span data-sidebar-mark="unread" aria-hidden="true" class="sb-new"></span>');
     expect(html({ kind: "none" })).toBe("");
   });
 });
@@ -591,8 +600,8 @@ describe("a dot in the sidebar means one thing", () => {
 // defect somebody had already argued out.
 //
 // So this is the honest state. PROVEN, by rendering: `SidebarRowMark` draws
-// an amber dot with a count for waiting, a ring with no number for working,
-// and nothing at all for unread or for nothing (above); and a collapsed
+// the words or a count for waiting, a ring with no number for working, a dot
+// for unread and nothing for nothing (above); and a collapsed
 // section badges waiting alone (SidebarSectionHeader.test.ts). PROVEN, as
 // pure functions: the whole mark ladder, the waiting count, the accessible
 // label, the name weight and the row tint (sidebar-attention.test.ts).
@@ -619,16 +628,17 @@ describe("snoozing from a sidebar row", () => {
     expect(sidebarSnoozedUntil("open", snoozes, 2_000)).toBeUndefined();
   });
   it("offers Snooze in both row menus only when the desktop passes a handler", () => {
-    const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+    const source = readFileSync(new URL("./SidebarRowMenus.tsx", import.meta.url), "utf8");
     expect(source).toContain('...(snoozable && onSnooze ? [item(');
-    expect(source.match(/snoozable=\{desktop === true\}/g)).toHaveLength(2);
+    const sidebar = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+    expect(sidebar.match(/snoozable=\{desktop === true\}/g)).toHaveLength(2);
   });
 });
 
 it("P7 keeps defaults-only New project for non-desktop surfaces", () => {
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
   expect(source).not.toContain('showNewProject={desktop === true}');
-  expect(source).toContain('newRoom === "project" && desktop === false && <NewRoomPanel kind="project"');
+  expect(source).toContain('(newRoom === "project" && desktop === false)) && <LazyOverlay name="new-room-load"');
 });
 
 describe("the delete dialogs count every conversation, not the window of them a frame carries", () => {

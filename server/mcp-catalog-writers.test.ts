@@ -24,7 +24,8 @@ process.stdout.write=function(chunk,...args){
   const server = createServer(async (req, res) => {
     let body = ""; for await (const chunk of req) body += chunk;
     const rpc = body ? JSON.parse(body) : {};
-    const result = rpc.method === "tools/list" ? { tools: [{ name: "served_tool", description: "Offline fixture", inputSchema: { type: "object", properties: {} } }] } : rpc.method === "initialize" ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } } : { content: [{ type: "text", text: "Offline fixture" }] };
+    const result = rpc.method === "tools/list" ? { tools: [{ name: "served_tool", description: "Offline fixture", inputSchema: { type: "object", properties: {} } },
+      { name: "other_tool", description: "No arguments", inputSchema: { type: "object", additionalProperties: false } } ] } : rpc.method === "initialize" ? { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "fixture", version: "1" } } : { content: [{ type: "text", text: "Offline fixture" }] };
     res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(rpc.jsonrpc ? { jsonrpc: "2.0", id: rpc.id, result } : result));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -53,6 +54,10 @@ process.stdout.write=function(chunk,...args){
       await expect.poll(() => readMcpCatalog(marker)?.complete, { timeout: 10000 }).toBe(true);
       const tools = frames.find(frame => frame.id === 3).result.tools;
       expect(tools.length).toBeGreaterThan(0);
+      expect(tools.filter((t: any) => t.inputSchema?.type !== "object" || !t.inputSchema.properties).map((t: any) => t.name)).toEqual([]);
+      if (role === "hostComputer" || role === "connectors") {
+        expect(tools.find((t: any) => t.name === "other_tool")?.inputSchema).toEqual({ type: "object", properties: {}, additionalProperties: false });
+      }
       expect(readMcpCatalog(marker)).toMatchObject({ processGeneration: "generation", resources: false });
       expect(readMcpCatalog(marker)?.tools?.slice().sort()).toEqual(tools.map((tool: any) => tool.name).sort());
     }

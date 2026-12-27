@@ -157,7 +157,7 @@ for (const { state, venue, cli } of cases) {
         const requests = [...log.matchAll(/fixture dispatch fields=(\{[^\n]+\})/g)].map(match => JSON.parse(match[1]));
         expect(requests).toHaveLength(2);
         // a6e33ddd91: a degraded full admission logs the actual recall result and its reason.
-        const wrote = [...log.matchAll(/turn dispatch recall=(?:(full|pins|held|off)|(?:partial|empty) reason=\S+) thread=/g)];
+        const wrote = [...log.matchAll(/turn dispatch recall=(?:(full|pins|held|off)|(?:partial|empty|words) reason=\S+) thread=/g)];
         expect(wrote.map(match => match[1] ?? "full")).toEqual(requests.map(request => request.recall));
         for (const request of requests) {
           expect(request.system).toBeGreaterThan(0);

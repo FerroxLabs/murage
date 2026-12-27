@@ -23,12 +23,20 @@ export function startServer(home: string, port: number, env: Record<string, stri
     windowsHide: true,
     cwd: join(SERVER_DIR, ".."),
     env: { ...(process.env.PATH ? { PATH: process.env.PATH } : {}), HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1), MURAGE_ALLOW_DEV_DESKTOP_SECRET: "1", ...env },
-    stdio: ["ignore", "pipe", "pipe"],
+    // Windows has no signal a server can catch: the desktop closes it over this channel, and so does signalServer below.
+    stdio: process.platform === "win32" ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
   });
   child.stdout!.on("data", chunk => (output += chunk));
   child.stderr!.on("data", chunk => (output += chunk));
   child.on("exit", c => { code = c; });
   return { child, out: () => output, exited: () => code };
+}
+/** Ask the server for a graceful close (SIGTERM; on Windows the desktop's own close request), or reach a preload's own listener for
+ * another signal (on Windows a message naming it, which only a fixture preload reads). */
+export function signalServer(run: Pick<Run, "child">, signal: "SIGTERM" | "SIGUSR2" | "SIGHUP" | "SIGWINCH"): void {
+  if (process.platform !== "win32") { run.child.kill(signal); return; }
+  if (!run.child.connected) throw new Error(`the fixture server has no channel for ${signal}`);
+  run.child.send(signal === "SIGTERM" ? { type: "murage:close" } : { type: "fixture:signal", signal });
 }
 export async function healthOk(port: number, run: Run, ms = 60_000): Promise<boolean> {
   const deadline = Date.now() + ms;

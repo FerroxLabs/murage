@@ -28,6 +28,9 @@ const PLAIN_FILE = "browser-network.json";
 const SEALED_FILE = "browser-proxy.bin";
 const LOCALE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$/;
 
+/** A login as typed: `%25` is a percent sign, and a percent sign that starts no such code is itself. */
+const plainLogin = (text) => text.replace(/(?:%[0-9a-f]{2})+/gi, (codes) => { try { return decodeURIComponent(codes); } catch { return codes; } });
+
 export function parseSocks5Url(text) {
   let url;
   try { url = new URL(String(text ?? "")); } catch { throw new Error("The proxy must be a socks5:// address"); }
@@ -35,7 +38,7 @@ export function parseSocks5Url(text) {
   const port = Number(url.port);
   if (!url.hostname || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("The proxy needs a host and a port");
   if ((url.pathname && url.pathname !== "/") || url.search || url.hash) throw new Error("The proxy address has extra parts");
-  const username = decodeURIComponent(url.username), password = decodeURIComponent(url.password);
+  const username = plainLogin(url.username), password = plainLogin(url.password);
   if (Buffer.byteLength(username) > 255 || Buffer.byteLength(password) > 255) throw new Error("The proxy login is too long");
   return { host: url.hostname.replace(/^\[|\]$/g, ""), port, username, password };
 }
@@ -87,10 +90,13 @@ export function createBrowserProxyStore({ safeStorage, directory, platform = pro
       if (nextLocale !== null && !LOCALE.test(String(nextLocale))) throw new Error("The locale must look like en-US");
       let sealed = null, proxyOn = current.proxy !== null;
       if (proxyUrl !== undefined && proxyUrl !== null) {
-        parseSocks5Url(proxyUrl);
+        const { username, password } = parseSocks5Url(proxyUrl);
         const refusal = await secretWriteRefusal({ safeStorage, platform, env: {} });
         if (refusal) throw new Error(refusal);
-        sealed = safeStorage.encryptString(JSON.stringify({ url: String(proxyUrl) }));
+        // Saved with every sign written as its code, the one form earlier releases read too.
+        const url = new URL(String(proxyUrl));
+        url.username = encodeURIComponent(username); url.password = encodeURIComponent(password);
+        sealed = safeStorage.encryptString(JSON.stringify({ url: url.href }));
         proxyOn = true;
       } else if (proxyUrl === null) proxyOn = false;
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });

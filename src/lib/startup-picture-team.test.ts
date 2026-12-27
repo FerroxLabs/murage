@@ -64,10 +64,10 @@ describe("ruling 2: the daily start shows real faces for the teammates too", () 
     }
   });
 
-  it("the splash draws the row as images, five then +N, and nothing when there is none", async () => {
+  it("the saved five faces and +N stay off the splash", async () => {
     const withRow = page(await compose(8));
-    expect(withRow.match(/<img src="data:image\/svg\+xml;base64,/g)).toHaveLength(5);
-    expect(withRow).toContain('<span class="more">+3</span>');
+    expect(withRow).not.toContain("data:image/svg+xml;base64,");
+    expect(withRow).not.toContain('<span class="more">+3</span>');
     expect(page(await compose(0))).not.toContain('class="team"');
     expect(page(null)).not.toContain('class="team"');
     expect(withRow).not.toContain("data-who="); // faces are image data, never page markup

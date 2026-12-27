@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/state/store";
 import { ImageRecordRow, isImageRecordLine } from "./ImageRecordRow";
-import { groupActivityRuns } from "@/lib/activity-runs";
+import { groupTranscript } from "@/lib/activity-runs";
 
 const LONG = "A very long image prompt. ".repeat(40).trim();
 const line = (prompt: string): Message => ({ id: "m", role: "bot", kind: "activity", at: 1,
@@ -37,8 +37,8 @@ describe("an image made without asking", () => {
 
   it("is never folded into a run of tool chips, so it stays visible with Tool calls off", () => {
     const chip = (id: string): Message => ({ id, role: "bot", kind: "activity", at: 1, tool: { name: "Read", ok: true } });
-    const items = groupActivityRuns([chip("a"), chip("b"), { ...line("a cube"), id: "r" }, chip("c"), chip("d")]);
-    expect(items.map(item => item.kind)).toEqual(["run", "message", "run"]);
+    const items = groupTranscript([chip("a"), chip("b"), { ...line("a cube"), id: "r" }, chip("c"), chip("d")]);
+    expect(items.map(item => item.kind)).toEqual(["steps", "message", "steps"]);
     expect(items[1]).toMatchObject({ kind: "message", message: { id: "r" } });
   });
 });

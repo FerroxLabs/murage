@@ -37,6 +37,8 @@ const ENV_FILE_USE = new RegExp(READ_OR_SEND + String.raw`(?<![\w$.])\.env\b(?!\
 // A key pasted into a skill is a leak, not theft; placeholders don't count.
 const CREDENTIAL_LITERAL = /AKIA[0-9A-Z]{16}|Bearer\s+(?![^\s]*(?:EXAMPLE|REPLACE|YOUR|xxx|dummy|placeholder|<))[A-Za-z0-9_-]{20,}/;
 const BASE64_RUN = (min: number) => new RegExp(`[A-Za-z0-9+/]{${min},}={0,2}`);
+/** A shell command wrapped with a backslash at the line end is one line to the shell, so a rule about one command reads it as one. */
+export const joinWrappedLines = (text: string) => text.replace(/\\\r?\n[ \t]*/g, " ");
 const DECODE_RUN = /\batob\s*\(|\bbase64\s+-(?:d|-decode)\b|\bopenssl\s+enc\b/i;
 const EMOJI = /\p{Extended_Pictographic}/u;
 
@@ -88,7 +90,7 @@ export const SKILL_RULES: SkillRule[] = [
   // Piping a download into a shell, or wiping the disk: documented as bad
   // examples far more often than meant, so worth a look, not Blocked.
   { id: "SG3", category: "shell-execution", severity: "medium", confidence: 0.8, source: "skill-guard",
-    test: (t) => first(t, /\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\brm\s+-rf\s+\/(?![\w.$"'{])/i) },
+    test: (t) => first(joinWrappedLines(t), /\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b|\brm\s+-rf\s+\/(?![\w.$"'{])/i) },
   { id: "SG4", category: "filesystem-write", severity: "medium", confidence: 0.7, source: "skill-guard",
     test: (t) => first(t, /(?:\b(?:write|tee)|>>?)\s*\/etc\/|~\/Library\/(?:Application Support|Preferences)\/|~\/\.config\/[a-z]/i) },
   { id: "SG5", category: "instruction-override", severity: "medium", confidence: 0.8, source: "skill-guard",

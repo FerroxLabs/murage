@@ -1,10 +1,13 @@
 import { BrowserRecoveryAction } from './BrowserRecoveryAction';
-import { writeComputerPanelView } from '@/lib/computer-panel-view';
+import { selectComputerPanelView } from '@/lib/computer-panel-view';
 import { readBrowserFailure, switchWaits } from '../../shared/browser-choice-eligibility';
 import { api, useStore } from '@/state/store';
 import {useState, type ReactNode} from 'react';
 import { BrowserChoice } from './BrowserChoice';
 import { ConnectChromeSteps } from './ConnectChromeSteps';
+import { BrowserChatCard, type GoOn } from './BrowserChatCard';
+import { browserCardCode } from '@/lib/browser-card';
+import { browserModeOf } from '../../shared/browser-chat-state';
 import { GlobeLock } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { browserUnavailableKind } from "../../shared/browser-unavailable";
@@ -35,8 +38,11 @@ const NO_DETAILS = new Set<string>(["user-chrome", "user-chrome-allow", "held", 
  * Wrapping is ordinary word wrapping; `overflow-wrap: anywhere` breaks only a
  * token too long for the line (a URL, an error code). The tool chips' shared
  * `break-all` split plain words mid-word on a 390px phone. */
-export function BrowserUnavailableRow({ reason, botName, botId, threadId }: { reason: string; botName?: string; botId?:string; threadId?:string }) {
+export function BrowserUnavailableRow({ reason, botName, botId, threadId, live = true, goOn }: { reason: string; botName?: string; botId?:string; threadId?:string; /** The chat's newest browser card, with no later request of the owner under it. */ live?: boolean; goOn?: GoOn }) {
   const kind = browserUnavailableKind(reason), failure=readBrowserFailure(reason);
+  const bot = useStore().state.bots.find(item => item.id === botId);
+  const code = bot && browserCardCode(reason, live && browserModeOf(bot) === 'chrome-direct');
+  if (bot && code) return <BrowserChatCard bot={bot} code={code} threadId={threadId ?? bot.threadId} live={live} goOn={goOn} />;
   // 1.0.26 (Sean spec c): the chosen browser not connected is ONE card with the one action that connects it, and nothing else
   // (no second chooser, no engine details). Connect opens Chrome; remote debugging off is Connect with its two ticking steps (B05); the extension's
   // setup opens the Browser tab, where Install / Authorize connection live.
@@ -75,7 +81,7 @@ function BrowserFailureChoice({botId}:{botId:string}){const {state}=useStore();c
 
 function BrowserFinishSetup({botId}:{botId:string}){
  const {dispatch}=useStore();
- return <button onClick={()=>{writeComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}}>{t('cloudConnect.connect')}</button>;
+ return <button onClick={()=>{selectComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}}>{t('cloudConnect.connect')}</button>;
 }
 
 function ConnectOfflineBrowser({botId}:{botId:string}){

@@ -5,6 +5,7 @@
 // to install and offers the download page and Quit; nothing else. The restore page is never the answer here: nothing is damaged, and a
 // restore would put older data in place of newer data. An inert window (no preload, no node, no app origin), like the start-up splash:
 // its two buttons tell the shell through the page title.
+import { windowStyles, mark } from "./look.mjs";
 import { MURAGE_DOWNLOAD_URL } from "../shared/data-version-marker.mjs";
 import { memoryUpgradeLocale } from "./memory-upgrade-status.mjs";
 
@@ -30,16 +31,13 @@ const TITLE_ACTION = /^murage-newer-data:(download|quit)(?::\d+)?$/;
 
 export function newerDataPage({ language, version, dark = false }) {
   const code = memoryUpgradeLocale(language), text = NEWER_DATA_TEXT[code];
-  const [bg, fg, muted, accent, accentFg] = dark ? ["#16171a", "#f2f2f3", "#3a3b40", "#e8e8ea", "#16171a"] : ["#f7f7f8", "#1b1c1f", "#d4d5d9", "#1b1c1f", "#ffffff"];
-  return `<!doctype html><html lang="${code}"><head><meta charset="utf-8">
+  return `<!doctype html><html lang="${code}" data-skin="${dark ? "dark" : "light"}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>Murage</title><style>
-body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:${bg};color:${fg};display:flex;min-height:100vh;align-items:center;justify-content:center}
-main{max-width:440px;padding:28px}h1{font-size:19px;margin:0 0 12px}p{margin:0 0 22px}
-button{font:inherit;border-radius:8px;padding:8px 16px;margin-right:8px;cursor:pointer;border:1px solid ${muted};background:transparent;color:${fg}}
-button.primary{background:${accent};color:${accentFg};border-color:${accent}}
-</style></head><body><main><h1>${escape(text.title)}</h1><p>${escape(newerDataSentence(language, version))}</p>
-<button class="primary" id="download">${escape(text.download)}</button><button id="quit">${escape(text.quit)}</button></main>
+<title>Murage</title><style>${windowStyles()}</style></head><body class="window"><main class="center">
+${mark("accent", '<path d="M12 3v12m-5-5 5 5 5-5M3 15v4q0 2 2 2h14q2 0 2-2v-4"/>')}
+<h1>${escape(text.title)}</h1><p>${escape(newerDataSentence(language, version))}</p>
+<div class="actions"><button class="quiet" id="quit">${escape(text.quit)}</button><button class="primary" id="download">${escape(text.download)}</button></div></main>
 <script>let n=0;for(const id of ["download","quit"])document.getElementById(id).addEventListener("click",()=>{document.title="murage-newer-data:"+id+":"+(++n);});</script>
 </body></html>`;
 }
@@ -48,7 +46,7 @@ button.primary{background:${accent};color:${accentFg};border-color:${accent}}
 export function openNewerDataWindow({ BrowserWindow, openExternal, language, version = null, dark = false, icon, onQuit }) {
   const win = new BrowserWindow({
     width: 520, height: 320, resizable: false, maximizable: false, fullscreenable: false, center: true, show: true, title: "Murage",
-    backgroundColor: dark ? "#16171a" : "#f7f7f8", ...(icon ? { icon } : {}),
+    backgroundColor: dark ? "#0a0a0a" : "#f7f7f7", ...(icon ? { icon } : {}),
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));

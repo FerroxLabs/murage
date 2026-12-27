@@ -1657,6 +1657,12 @@ describe("messageAdded avatar motion", () => {
     expect(patched({ tool: { name: "Bash", ok: false } }).mascotMotion?.kind).toBe("failure");
   });
 
+  it("does not play the failure motion for a step the engine never ran", () => {
+    const cut = { tool: { name: "write", ok: false, notRun: true as const, notRunFile: "report.md" } };
+    expect(added(cut).mascotMotion).toBeNull();
+    expect(patched(cut).mascotMotion?.kind).not.toBe("failure");
+  });
+
   it("does not play the failure motion for a host-stop notice (a neutral stop, STOP2)", () => {
     // shared/host-stop.ts: ok:false with the "stopped:" name is the StoppedRow,
     // never a red card — the avatar must not flinch at it either.

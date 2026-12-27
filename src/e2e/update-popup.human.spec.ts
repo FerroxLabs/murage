@@ -1,5 +1,6 @@
 // The real UpdateBanner and round button in a browser, on a fake updater bridge: the pop-up comes up by itself, typing is never
 // interrupted, it clears the footer, the Undo toast and the composer, and it closes and comes back by the rule.
+import { checkLook, LOOK_WIDTHS, noCutWords } from "./look-rules";
 import {test,expect} from "./page-error-guard";
 import {build} from 'vite';
 import tailwindcss from "./scoped-tailwind";
@@ -22,12 +23,12 @@ test.beforeAll(async()=>{
  window.fixtureState=(next)=>{state=next;for(const l of listeners)l(next);};window.fixtureUndo=undoHost;
  const q=new URLSearchParams(location.search);
  if(q.get('surface')!=='browser')window.muragebox={updater:{onState:(l)=>{listeners.add(l);l(state);return()=>listeners.delete(l);},download:async()=>{},install:async()=>{},retry:async()=>{},check:async()=>{}}};
- const rail=q.get('rail')==='1';
+ import {UpdateStaleNotice} from '${root}/src/components/UpdateStaleNotice.tsx'; const rail=q.get('rail')==='1';
  // late=1: the terms screen first, so the sidebar (and its footer) mounts only once the terms are accepted.
  function Aside(){const[shown,setShown]=React.useState(q.get('late')!=='1');window.fixtureShowFooter=()=>setShown(true);
   return shown?<aside className={(rail?'w-[64px]':'w-[320px]')+' flex h-full shrink-0 flex-col justify-end max-md:hidden'}><div data-update-popup-anchor="" ref={updatePopupAnchorRef} data-testid="footer" className="px-3 pb-3 pt-2" style={rail?{height:170}:{height:68}}><UpdateIndicator/></div></aside>:null;}
  createRoot(document.getElementById('root')).render(<div className="flex h-full bg-app text-ink">
-  <UpdateBanner/><Aside/>
+  <UpdateBanner/><Aside/>{q.has("stale") && <UpdateStaleNotice/>}
   <main className="flex flex-1 flex-col justify-end p-4"><textarea data-testid="composer" className="h-24 w-full bg-control"/></main><UndoToastHost/></div>);
  `);
  await build({configFile:false,root:scratch,envFile:false,logLevel:'silent',resolve:{alias:{'@':join(root,'src'),react:join(root,'node_modules/react'),'react-dom':join(root,'node_modules/react-dom')}},esbuild:{jsx:'automatic'},build:{outDir:join(scratch,'dist'),emptyOutDir:true},plugins:[tailwindcss()]});
@@ -89,7 +90,7 @@ test('waits behind the Undo toast and settles back',async({page})=>{
 test('on the rail it clears the rail footer and the composer; narrow it hangs at the top, clear of the composer',async({page})=>{
  await page.setViewportSize({width:900,height:800});await go(page,'rail=1');
  await push(page,{status:'downloading',version:'1.0.12',percent:10});const composer=page.getByTestId('composer');
- let popup=await box(page.getByTestId('update-popup'));expect(apart(popup,await box(page.getByTestId('footer')))).toBe(true);expect(apart(popup,await box(composer))).toBe(true);
+ let popup=await box(page.getByTestId('update-popup'));const rail=await box(page.getByTestId('footer'));expect(apart(popup,rail),JSON.stringify({popup,rail})).toBe(true);expect(apart(popup,await box(composer))).toBe(true);
  await page.setViewportSize({width:420,height:700});
  await expect.poll(async()=>(await box(page.getByTestId('update-popup'))).y).toBeLessThan(120);
  popup=await box(page.getByTestId('update-popup'));expect(popup.x).toBeGreaterThanOrEqual(0);expect(popup.x+popup.width).toBeLessThanOrEqual(420);expect(apart(popup,await box(composer))).toBe(true);
@@ -190,4 +191,152 @@ test('with no window open it stays under a menu, as before',async({page})=>{
 test('never shows in the browser or on the phone: no updater bridge',async({page})=>{
  await page.setViewportSize({width:1280,height:800});await go(page,'surface=browser');
  await push(page,{status:'downloading',version:'1.0.12',percent:10});await expect(page.getByTestId('update-popup')).toHaveCount(0);await expect(page.getByTestId('update-indicator')).toHaveCount(0);
+});
+
+
+for (const skin of ["light", "dark"]) test(`update actions stay together with one next step, ${skin}`, async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await go(page);
+  await page.evaluate(value => { document.documentElement.dataset.skin = value; }, skin);
+  const version = "1.0.29";
+  await push(page, { status: "available", version });
+  await page.getByRole("button", { name: "An update is available" }).click();
+  for (const [status, action] of [
+    ["available", "Download"], ["downloading", ""], ["downloaded", "Restart to update"], ["error", "Try again"],
+  ]) {
+    if (status !== "available") await push(page, { status, version, percent: 62, message: "ENOTFOUND" });
+    const card = page.getByTestId(status === "available" ? "update-card" : "update-popup");
+    await expect(card.getByRole("button", { name: "Dismiss" })).toBeVisible();
+    if (action) await expect(card.getByRole("button", { name: action, exact: true })).toBeEnabled();
+    else await expect(card.getByRole("status")).toContainText("62%");
+    if (!action) {
+      expect.soft(await card.locator('[style*="width: 62%"]').evaluate(el => el.parentElement!.offsetHeight)).toBe(8);
+    } else {
+      const next = card.getByRole("button", { name: action, exact: true });
+      const later = card.getByRole("button", { name: "Later" });
+      expect.soft((await box(later)).x).toBeLessThan((await box(next)).x);
+      expect.soft(await next.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(skin === "light" ? "rgb(184, 72, 31)" : "rgb(255, 107, 53)");
+    }
+    for (const width of LOOK_WIDTHS) {
+      await page.setViewportSize({ width, height: 800 });
+      if (width <= 900) await card.screenshot({ path: test.info().outputPath(status + width + ".png"), animations: "disabled" });
+      await checkLook(page, card);
+      await noCutWords(card);
+    }
+  }
+});
+
+test("update keeps the German restart action and handoff choices", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("murage-ui-language", "de"));
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto(origin);
+  const card = page.getByTestId("update-popup");
+  await push(page, { status: "downloaded", version: "1.0.29" });
+  await expect(card.getByRole("button", { name: "Zum Aktualisieren neu starten" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Später" })).toBeVisible();
+  await card.screenshot({ path: test.info().outputPath("restart-de.png"), animations: "disabled" });
+  expect(await card.getByRole("button", { name: "Zum Aktualisieren neu starten" }).evaluate(el => getComputedStyle(el).fontWeight)).toBe("600");
+  await checkLook(page, card);
+  await noCutWords(card);
+  await push(page, { status: "downloaded", version: "1.0.29", installMode: "handoff" });
+  await expect(card.getByRole("button", { name: "Install" })).toBeVisible();
+  await push(page, { status: "handed-off", version: "1.0.29" });
+  await expect(card.getByRole("button", { name: "Done" })).toBeVisible();
+});
+
+test("update keeps installation, pending and verification choices", async ({ page }) => {
+  await go(page);
+  await page.evaluate(() => {
+    const bridge = (window as any).muragebox.updater;
+    for (const action of ["download", "install", "retry"]) bridge[action] = () => new Promise(() => {});
+  });
+  const version = "1.0.29";
+  await push(page, { status: "available", version });
+  await page.getByRole("button", { name: "An update is available" }).click();
+  await page.getByRole("button", { name: "Download", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Starting…" })).toBeDisabled();
+  await push(page, { status: "downloading", version });
+  const popup = page.getByTestId("update-popup");
+  await expect(popup).toBeVisible();
+  for (const [status, installMode, name, pending] of [
+    ["downloaded", "restart", "Restart to update", "Restarting…"],
+    ["downloaded", "handoff", "Install", "Opening…"],
+    ["error", "restart", "Try again", "Trying again…"],
+  ]) {
+    await push(page, { status, version, installMode });
+    await popup.getByRole("button", { name, exact: true }).click();
+    await expect(popup.getByRole("button", { name: pending })).toBeDisabled();
+    await expect(popup.getByRole("button", { name: "Later" })).toBeDisabled();
+    await push(page, { status: "installing", version, installMode });
+    await expect(popup.getByRole("button", { name: "Later" })).toHaveCount(0);
+    await expect(popup.getByRole("button", { name: installMode === "handoff" ? "Opening…" : "Restarting…" })).toBeDisabled();
+  }
+  await push(page, { status: "error", version, action: "download-from-murage" });
+  await expect(popup.getByRole("button", { name: "Download from murage.ai" })).toBeVisible();
+  await expect(popup.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  const downloadUrl = `https://github.com/FerroxLabs/murage-releases/releases/download/v${version}/Murage-${version}-arm64.dmg`;
+  await push(page, { status: "error", version, action: "download-installer", downloadUrl });
+  await expect(popup.getByRole("button", { name: "Download Murage " + version })).toBeVisible();
+  await expect(popup.getByRole("button", { name: "Try again" })).toHaveCount(0);
+});
+
+test("stale check still offers Check now and Dismiss", async ({ page }) => {
+  await go(page, "stale=1");
+  await push(page, { status: "idle", staleCheckSince: "2026-10-01T10:00:00.000Z" });
+  await expect(page.getByRole("button", { name: "Check now" })).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss" }).click();
+  await expect(page.getByRole("button", { name: "Check now" })).toBeHidden();
+});
+
+test("verification popup scrolls inside at 200% text in a 240px sidebar", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 320 });
+  await go(page);
+  await page.addStyleTag({ content: "html { font-size: 200% !important } aside { width: 240px !important }" });
+  expect((await box(page.getByTestId("footer"))).width).toBe(240);
+  await push(page, { status: "downloading", version: "1.0.29" });
+  const popup = page.getByTestId("update-popup");
+  await expect(popup).toBeVisible();
+  await push(page, { status: "error", version: "1.0.29", action: "download-from-murage" });
+  const warning = popup.getByRole("alert");
+  await expect(warning).toContainText("could not be verified");
+  await popup.screenshot({ path: test.info().outputPath("large.png"), animations: "disabled" });
+  await noCutWords(popup);
+  expect((await box(warning)).width).toBeGreaterThan(70);
+  const scrolled = () => popup.evaluate(el => [el, ...el.querySelectorAll("*")].some(node => node.scrollTop > 0));
+  await popup.hover();
+  await page.mouse.wheel(0, 400);
+  await expect.poll(scrolled).toBe(true);
+  const dismiss = popup.getByRole("button", { name: "Dismiss" });
+  await dismiss.focus();
+  for (const name of ["Dismiss", "Later", "Download from murage.ai"]) {
+    if (name !== "Dismiss") await page.keyboard.press("Tab");
+    const action = popup.getByRole("button", { name, exact: true });
+    await expect(action).toBeFocused();
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await action.click({ trial: true });
+  }
+  expect(await scrolled()).toBe(true);
+  await dismiss.click();
+  await expect(popup).toHaveCount(0);
+});
+
+test("the first popup position already clears the rail footer", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 800 });
+  await go(page, "rail=1");
+  const footer = await box(page.getByTestId("footer"));
+  const first = await page.evaluate(() => new Promise<number>(resolve => {
+    const observer = new MutationObserver(changes => {
+      const popup = document.querySelector<HTMLElement>('[data-testid="update-popup"]');
+      if (!popup) return;
+      observer.disconnect();
+      // React may have replaced the initial coordinates by the time the observer runs.
+      const firstStyle = changes.find(change => change.target === popup && change.attributeName === "style");
+      const style = document.createElement("div").style;
+      style.cssText = firstStyle ? firstStyle.oldValue ?? "" : popup.style.cssText;
+      resolve(innerHeight - parseFloat(style.bottom));
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["style"], attributeOldValue: true });
+    (window as any).fixtureState({ status: "downloading", version: "1.0.12", percent: 10 });
+  }));
+  expect(first).toBeLessThanOrEqual(footer.y);
 });

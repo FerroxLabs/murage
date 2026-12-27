@@ -35,6 +35,7 @@ import {
   skipSetupStep,
   useSetupView,
 } from "./FirstRunChrome";
+import { enterSaves } from "@/lib/composer-enter";
 
 const copy = FIRST_RUN_COPY.hello.welcome;
 /** Said when the card was answered but the updates-list signup was refused. The person is in either way. */
@@ -286,7 +287,7 @@ export function FirstRunHelloCard({ settled, bot }: { settled: boolean; bot?: Bo
               // second; somebody who types a name and presses Enter should
               // not have to discover that it does nothing here.
               onKeyDown={(event) => {
-                if (event.key === "Enter") {
+                if (enterSaves(event)) {
                   event.preventDefault();
                   void save();
                 }
@@ -309,7 +310,7 @@ export function FirstRunHelloCard({ settled, bot }: { settled: boolean; bot?: Bo
               onChange={(event) => setEmail(event.target.value)}
               onBlur={() => setEmailChecked(true)}
               onKeyDown={(event) => {
-                if (event.key === "Enter") {
+                if (enterSaves(event)) {
                   event.preventDefault();
                   void save();
                 }

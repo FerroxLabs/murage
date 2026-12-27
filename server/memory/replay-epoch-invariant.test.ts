@@ -25,7 +25,7 @@ const writers: Record<string, readonly string[]> = {
   "server/memory/testing/root-set-fixture.ts": ["test fixture only: isolated test connection"],
   "server/memory/testing/perf-fixture.ts": ["test fixture only: isolated test connection"],
   "server/memory/testing/captured-message.ts": ["test fixture only: isolated test connection"],
-  "server/transcript-backfill.ts": ["seq only; row/json/copyOf/exclusions unchanged"],
+  "server/transcript-backfill.ts": ["dropStepNamesChunk takes the name of a step's file or folder out of tool metadata only; row existence, validity and copyOf unchanged", "seq only; row/json/copyOf/exclusions unchanged"],
   "server/send-attempt-compat.ts": ["exportSendAttemptCompat -> bumpCompatReplayEpochs", "importSendAttemptCompat -> bumpCompatReplayEpochs"],
   "server/send-attempt-state.ts": ["link(fromLine) hands a terminal holder's exclusion row to the new attempt (attempt_id only, row existence and reason unchanged; H201 f9ef63725a4); setEligibility of the new attempt follows in the same transaction", "setEligibility -> send_replay_epochs", "setEligibility -> send_replay_epochs", "retireThread -> send_replay_epochs"],
   "server/decision/records.ts": ["pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "pre-serving migration, no ReplaySession can exist: initializeDecisionRecords", "cancelOpenRecords changes card metadata only"],

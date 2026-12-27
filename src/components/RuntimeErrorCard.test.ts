@@ -17,6 +17,15 @@ const locales = await allLocalePacks();
 
 const droidWindowsResolution = "Droid on Windows needs one of two things: turn on Developer Mode (Settings, System, For developers), or create a Factory API key and save it as a Windows user environment variable named FACTORY_API_KEY, then restart Murage. Droid then signs in with that key instead of your sign-in.";
 
+it("offers Try again with just the picked model line", () => {
+  const message = "Fuigo stopped because it could not use flux-pinned-gpt-5.";
+  const html = render({ message, botName: "Fixture", onRetry: () => {} });
+  expect(html).toContain(">Try again</button>");
+  expect(html.split("<button")[0]).toContain(message);
+  expect(html).not.toContain("<details");
+  expect(render({ message })).not.toContain("<button");
+});
+
 it("Droid W5: a renamed Droid gets its Windows instructions by driver kind", () => {
   const [visible] = render({ message: "Missing symlink privilege", localFailure: "engine-symlink-required", localFailureEngine: "Renamed", localFailureEngineKind: "droidAgent" }).split("<details");
   expect(visible).toContain(droidWindowsResolution);
@@ -430,4 +439,10 @@ it("T14 all three skill failure codes render the locale title, message and resol
     const markup=render({message:"diagnostic",localFailure:code});
     for(const part of ["title","message","resolution"]){const key=`runtimeError.local.${code}.${part}`;expect((en as Record<string,string>)[key]).toBeTruthy();expect(markup).toContain(rendered((en as Record<string,string>)[key]!));for(const pack of Object.values(locales))expect((pack as Record<string,string>)[key]).toBeTruthy();}
   }
+});
+
+it("DAYFIX5 the local timeout names the engine in the app language", async () => {
+  await setLocale("de");
+  const [visible] = render({ message: "Ollama did not answer in time. Try again in a moment." }).split("<details");
+  expect(visible).toContain("Ollama hat nicht rechtzeitig geantwortet.");
 });

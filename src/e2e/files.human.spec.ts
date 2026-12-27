@@ -185,12 +185,13 @@ test("a legacy conversation and a remote one say so instead of listing a folder"
 
   await page.getByRole("combobox", { name: "Bot", exact: true }).selectOption({ label: "Legacy bot" });
   await expect(state).toHaveAttribute("data-state", "no-dedicated-workspace");
-  await expect(state).toContainText("This older conversation has no dedicated workspace");
+  await expect(state).toContainText("This older chat has no folder of its own");
   await expect(page.getByRole("searchbox", { name: "Search this workspace" })).toHaveCount(0);
 
   await page.getByRole("combobox", { name: "Bot", exact: true }).selectOption({ label: "Remote bot" });
   await expect(state).toHaveAttribute("data-state", "remote");
-  await expect(state).toContainText("Stored on a remote computer; not available locally.");
+  await expect(state).toContainText("These files are on another computer");
+  await expect(state).toContainText("can't be read from here");
   await expect(page.getByRole("searchbox", { name: "Search this workspace" })).toHaveCount(0);
   // Neither state may claim there are simply no files.
   await expect(page.locator('[data-testid="files-workspace"]')).not.toContainText("This workspace has no files yet.");

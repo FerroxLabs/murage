@@ -23,7 +23,7 @@ import type { HealthLevel, NeedsYouPageProps } from "@/components/shell/shell-co
 /** The Health chip's dot. A level that is not known is grey, never green. */
 const HEALTH_DOT = { ok: "ok", watch: "warn", act: "bad", unknown: "plain" } as const satisfies Record<HealthLevel, string>;
 
-export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps) {
+export function NeedsYouPageBody({ tab, item, onTabChange, health }: NeedsYouPageProps) {
   const { state, dispatch } = useStore();
   const [error, setError] = useState<string>();
   // One quiet chip in the page's head, which never scrolls, so Health is one click away (Sean 11-01).
@@ -51,6 +51,7 @@ export function NeedsYouPageBody({ tab, onTabChange, health }: NeedsYouPageProps
         headStart={<div className="md:hidden [&>button]:-mx-3 [&>button]:flex [&>button]:size-11 [&>button]:items-center [&>button]:justify-center"><OpenBotListButton /></div>}
         headEnd={healthLink}
         initialView={tab}
+        initialItem={item}
         onViewChange={onTabChange}
         refreshKey={state.routineRuns.length}
         onOpen={(link) => {

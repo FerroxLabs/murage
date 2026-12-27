@@ -3,13 +3,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // A step the engine ended without running it is one quiet line in a direct chat, a room and on the phone, with Tool calls
-// on or off. It never reads as an open problem, also when the same file was written later in the turn. Other failed steps
-// still follow the setting.
+// on or off. It never reads as an open problem, also when the same file was written later in the turn. Any other failed step
+// stands in the turn's one steps line (1.0.28, spec/STEPS.md), never as a line of its own and never by its raw name.
 import { createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, settle } from "../testing/dom-harness";
 import { setLocale } from "@/lib/i18n";
-import { interimSteps } from "@/lib/activity-runs";
+import { groupTranscript } from "@/lib/activity-runs";
 import { sanitizeBotDisplayMessage, storedRowDisplayMetadata } from "../../server/transcript-page";
 import { MessagesList } from "./ChatView";
 import { Transcript } from "./GroupView";
@@ -66,10 +66,14 @@ it.each([
   expect(document.body.textContent).not.toContain("/fixture/private");
 });
 
-it.each([["direct chat", {}], ["room", { room: true }]])("%s: another failed step still follows the setting", async (_name, options) => {
-  expect(await chips([said, plain, done], options)).toEqual([]);
-  cleanup(); document.body.replaceChildren();
-  expect((await chips([said, plain, done], { ...options, show: true })).map(chip => chip.textContent)).toEqual(["plain-step"]);
+it.each([["direct chat", {}], ["room", { room: true }]])("%s: another failed step stands in the steps line, with Tool calls off and on", async (_name, options) => {
+  for (const show of [false, true]) {
+    expect(await chips([said, plain, done], { ...options, show })).toEqual([]);
+    const line = () => [...document.querySelectorAll('[data-testid="steps"]')].map(node => node.textContent).join();
+    await expect.poll(async () => { await settle(); return line(); }, { timeout: 10_000 }).toContain("1 didn't work");
+    expect(line()).not.toContain("plain-step");
+    cleanup(); document.body.replaceChildren();
+  }
 });
 
 it("no file name: the line says a step was cut off", async () => {
@@ -77,7 +81,8 @@ it("no file name: the line says a step was cut off", async () => {
   expect((await chips([said, bare, done])).map(chip => chip.textContent)).toEqual(["A step was cut off and not carried out. It changed nothing."]);
 });
 
-it("the line stands between two texts itself, so no second step row is drawn for it", () => {
-  expect(interimSteps([said, cut, done], false).size).toBe(0);
-  expect(interimSteps([said, plain, done], false).size).toBe(1);
+it("the line stands between two texts itself, so no steps line is drawn for it", () => {
+  const lines = (rows: Message[]) => groupTranscript(rows).filter(item => item.kind === "steps").length;
+  expect(lines([said, cut, done])).toBe(0);
+  expect(lines([said, plain, done])).toBe(1);
 });

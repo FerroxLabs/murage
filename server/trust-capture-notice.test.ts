@@ -6,7 +6,7 @@
 // Real path: booted server, POST /api/bots/:id/messages, the fake Fuigo 1.0.38 ACP CLI sends its v2 folder-trust request and the
 // server answers it (same engine fixture as folder-trust-v2-api.test.ts E5); the lines are read back from the capture file.
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -120,5 +120,27 @@ describe("E2 notice: one capture line per folder-trust chip, trusted only for a 
     expect(notices.map((l) => ({ turnId: l.turnId, trusted: l.trusted, fields: Object.keys(l).sort().join(",") })))
       .toEqual([{ turnId: turnEnd()!.turnId, trusted: row.trusted, fields: "at,kind,threadId,trusted,turnId" }]);
     await request("DELETE", `/api/bots/${bot.id}`);
+  }, 120_000);
+
+  it("a saved Trust is told once, so the second reply writes no notice line either", async () => {
+    const bot = await makeBot("notice saved", "fuigo-1038");
+    const folder = join(home, "notice-saved");
+    mkdirSync(join(folder, ".agents", "skills", "pin"), { recursive: true });
+    writeFileSync(join(folder, ".agents", "skills", "pin", "SKILL.md"), "---\nname: pin\ndescription: fixture\n---\n");
+    writeFileSync(join(folder, "AGENTS.md"), "fixture instructions\n");
+    expect((await request("PATCH", `/api/bots/${bot.id}`, { cwd: folder })).status).toBe(200);
+    expect((await request("POST", "/api/folder-trust", { bot: bot.id, thread: bot.threadId })).status).toBe(200);
+    const ends = () => capture().filter((l) => l.kind === "turn-end" && l.threadId === bot.threadId);
+    for (const [index, text] of ["first", "second"].entries()) {
+      rmSync(join(home, ".fuigo", "trusted_folders.toml"), { force: true }); // the engine asks again
+      const sent = await request("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text });
+      expect(sent.status, JSON.stringify(sent.body)).toBe(202);
+      await expect.poll(() => ends().length, { timeout: 60_000 }).toBe(index + 1);
+    }
+    const answers = trustEvents().filter((e) => e.event === "request" && e.params?.workspace === folder);
+    expect(answers, "the engine asked in both replies").toHaveLength(2);
+    await expect.poll(async () => (await chips(bot.threadId)).filter((name) => name.startsWith("trust chosen:")).length, { timeout: 10_000 }).toBe(1);
+    expect(capture().filter((l) => l.kind === "notice" && l.threadId === bot.threadId).map((l) => [l.turnId, l.trusted]), "one line per chip")
+      .toEqual([[ends()[0]!.turnId, true]]);
   }, 120_000);
 });

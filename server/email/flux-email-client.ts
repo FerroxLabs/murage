@@ -337,7 +337,7 @@ export class FluxEmailClient {
   getThread(ref: CredentialRef, inboxId: string, threadId: string) { return this.request<Record<string, unknown>>(ref, "GET", `/v1/email/inboxes/${encodeURIComponent(inboxId)}/threads/${encodeURIComponent(threadId)}`); }
   // #16 to #18
   listRecipients(ref: CredentialRef, inboxId: string) { return this.request<ListBody<Record<string, unknown>>>(ref, "GET", `/v1/email/inboxes/${encodeURIComponent(inboxId)}/recipients`); }
-  addRecipient(inboxId: string, entry: string, rule: "allow" | "block", expectOwnerRef: string) { return this.request<Record<string, unknown>>({ kind: "owner", expectOwnerRef }, "POST", `/v1/email/inboxes/${encodeURIComponent(inboxId)}/recipients`, { body: { entry, rule } }); }
+  addRecipient(inboxId: string, entry: string, rule: "allow" | "block", expectOwnerRef: string, timeoutMs?: number) { return this.request<Record<string, unknown>>({ kind: "owner", expectOwnerRef }, "POST", `/v1/email/inboxes/${encodeURIComponent(inboxId)}/recipients`, { body: { entry, rule }, timeoutMs }); }
   removeRecipient(inboxId: string, entry: string, expectOwnerRef: string) { return this.request<Record<string, unknown>>({ kind: "owner", expectOwnerRef }, "DELETE", `/v1/email/inboxes/${encodeURIComponent(inboxId)}/recipients/${encodeURIComponent(entry)}`); }
   // #19 to #21, #23, #32
   listApprovals(ref: CredentialRef, query: { state?: string; inbox_id?: string } = { state: "pending" }) { return this.request<ListBody<ApprovalSummary>>(ref, "GET", "/v1/email/approvals", { query }); }

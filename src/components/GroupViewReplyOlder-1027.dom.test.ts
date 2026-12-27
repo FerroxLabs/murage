@@ -151,3 +151,16 @@ it.each([["another message", "m-other", "Lead"], ["no message", undefined, ""]] 
   await enter(); await sent();
   expect(sends()[0].replyToId).toBe(reply);
 });
+
+it.each(["Enter", "the button"])("a send that waits for the quoted message says why after %s, and the line goes when it is read", async (how) => {
+  let found = (_: unknown) => {};
+  read = () => new Promise(resolve => { found = resolve; });
+  await reopen(DRAFT, createElement(GroupView, { group: room }));
+  const why = () => document.querySelector('[data-reply-unread]')?.textContent ?? "";
+  expect(why()).toBe("");
+  if (how === "Enter") await enter(); else { await act(async () => { sendButton().click(); }); await flush(); }
+  expect(why()).toBe("Not sent yet: the message you are replying to has not loaded. Your words are still here. Wait a moment, or cancel the reply and send.");
+  expect(sends()).toEqual([]);
+  await act(async () => { found({ messages: [older] }); }); await flush();
+  expect(why()).toBe("");
+});

@@ -81,6 +81,7 @@ export const FIRST_RUN_SURFACES = {
  */
 export const FIRST_RUN_SURFACE_MODULES: Readonly<Record<string, string>> = {
   "first-run-copy.ts": "surface: FIRST_RUN_COPY",
+  "first-run-first-words.ts": "read out by FIRST_RUN_COPY (pastedKey, settled), so gated with it",
   "first-run-copy-rules.ts": "the rules themselves; the only strings in it are patterns",
   "setup-conversation.ts": "surface: SETUP_CARD_COPY",
   "first-run-surfaces.ts": "the register itself",

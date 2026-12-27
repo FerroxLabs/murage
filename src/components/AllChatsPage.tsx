@@ -297,7 +297,7 @@ export function AllChatsView(props: AllChatsViewProps) {
             </span>
             {/* On a page too small for them beside the title the badges take a line of their own, so no word is cut. */}
             <span className="flex shrink-0 flex-wrap gap-1 empty:hidden">
-            {row.place && <Badge>{row.place.kind === "project" ? "Project" : "Channel"}{placeName && <span title={placeName} className="max-w-60 truncate @max-[720px]/lk-page:max-w-32 @max-[520px]/lk-page:max-w-60">{placeName}</span>}</Badge>}
+            {row.place && <Badge>{row.place.kind === "project" ? "Project" : "Channel"}{placeName && <span title={placeName} className="max-w-60 truncate @max-[720px]/lk-page:max-w-32 @max-[520px]/lk-page:max-w-60 @max-[340px]/lk-page:max-w-36">{placeName}</span>}</Badge>}
             {row.routine && !inFold && <Badge>Routine</Badge>}
             {row.archived && <Badge>Archived</Badge>}
             </span>
@@ -373,7 +373,7 @@ export function AllChatsView(props: AllChatsViewProps) {
           <div className="lk-page-head">
             <span className="empty:hidden [&>button]:min-h-11 [&>button]:min-w-11 [&>button]:px-[13px] md:hidden"><OpenBotListButton /></span>
             <AllChatsBack onClose={onClose} />
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2 @max-[340px]/lk-page:gap-1">
               <h1 id="all-chats-title" className="lk-page-title flex-initial truncate">{scopeName ? `Chats with ${scopeName}` : "All chats"}</h1>
               {loading !== "first" && !failed && <Count value={held.total} />}
             </div>

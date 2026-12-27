@@ -16,6 +16,7 @@ const BUNDLED = [
   { name: "muse-code-sdk", asset: "server/drivers/muse-code.ts", license: "LICENSE", text: /Permission is hereby granted/ },
   { name: "silero-vad", asset: "public/vad/silero_vad.onnx", license: "LICENSE", text: /MIT License/ },
   { name: "instrument-serif", asset: "src/assets/fonts/instrument-serif-latin-400-normal.woff2", license: "OFL.txt", text: /SIL Open Font License/ },
+  { name: "inter", asset: "src/assets/fonts/inter-latin-variable.woff2", license: "OFL.txt", text: /SIL Open Font License/ },
   { name: "xterm", asset: "src/components/EngineLoginTerminal.tsx", license: "LICENSE", text: /Permission is hereby granted/ },
 ];
 

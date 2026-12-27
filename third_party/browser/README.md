@@ -38,7 +38,7 @@ The desktop application ships two separate components:
   `browser-engine-v0.36.0-omb.3` (Windows only), `browser-engine-v0.38.1-omb.2`). Vendor bytes are unsigned; Murage packaging verifies the pinned SHA-256
   and then applies Ferrox Labs' Developer ID signature and notarization on macOS. Pin gate:
   `scripts/build-browser-vendor.mjs` refuses to build unless this notice is present.
-- **Engine 0.45.0-omb.1 (every desktop target and the Cloud home, one revision)** is the same Ferrox Labs vendor build
+- **Engine 0.45.0-omb.1 (the Cloud home; every desktop target up to Murage 1.0.27)** is the same Ferrox Labs vendor build
   moved to upstream v0.45.0 (commit `f0a98351ec920bd826b22c98dacf8414f04b9832`). Every target applies
   `patches/murage-control-token.v0450.patch` (the fix1 control-token patch rebased: it keeps upstream's
   sent/outcome-unknown retry split and the #2134 close ordering, and moves the token gate into `bind_listener`);
@@ -51,6 +51,13 @@ The desktop application ships two separate components:
   Nothing stamps the package version, so every target prints `agent-browser 0.45.0`. The linux-x64 asset builds
   in the glibc 2.28 floor image, where the static upstream dashboard is built with `next build --webpack`
   (Next 16 ships no native swc for that glibc). Assets: tag `browser-engine-v0.45.0-omb.1`.
+- **Engine 0.45.1-omb.3 (every desktop target)** is what the Murage desktop ships. Every target prints `agent-browser 0.45.1`
+  (assets: tag `browser-engine-v0.45.1-omb.3`). The `0.45.1` set in `scripts/build-browser-vendor.mjs` is upstream
+  v0.45.1 (commit `d0f06133e8e30f699c6ac7d435e4dd04c899beea`) with the same three changes rebased:
+  `patches/murage-control-token.v0451.patch`, `patches/murage-windows-no-console.v0451.patch` (Windows) and
+  `patches/murage-no-chrome-advisory.v0451.patch`. Every target then applies
+  `patches/murage-session-file-name.v0451.patch` (`cli/src/native/state.rs`, `cli/src/native/actions.rs`), which keeps
+  the saved session file name. The 0.45.1-omb.1 and 0.45.1-omb.2 files were never published and must not be pinned.
 - **Windows exception: agent-browser 0.36.0-omb.1** is an OpenMausBot vendor
   build, not an official or unmodified Vercel executable. It starts from exact
   v0.36.0 commit `eb05921bad874cd2a1b4fa5d1149f1ed26576cae` and carries only

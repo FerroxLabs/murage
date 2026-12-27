@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { forgottenForEngine } from "../forget-refs.ts";
 import { DATA_DIR } from "../config.ts";
 import { resetDataRootsForTest } from "../data-roots.ts";
 import { closeDatabase, database } from "../database.ts";
@@ -245,6 +246,7 @@ it("FN8 a real older backup restores only notebook lines outside the later Forge
   const config = { engineDiscovery: "explicit", instances: { claude: instance } };
   const firstBicycle = { ...PRESS, id: "fixture-earlier-bicycle" };
   notebooks(); fact(); fact(firstBicycle.id, OTHER); fact(PRESS_OTHER.id, OTHER);
+  const quote = `The note reads: “${OTHER}”`;
   const bot = await onServer(async action => {
     const made = await action({ name: "Fixture gardener", modelSelection, requireAvailableModel: true }, "/api/bots");
     expect(made.status, JSON.stringify(made.body)).toBe(201);
@@ -252,7 +254,7 @@ it("FN8 a real older backup restores only notebook lines outside the later Forge
     expect((await action(firstBicycle)).status).toBe(200);
     return made.body.bot as { id: string; threadId: string };
   }, roster, { config });
-  writeMemoryFile(bot.id, `# Memory\n\n${LINE}\n${OTHER}\n${PARAPHRASE}\n`);
+  writeMemoryFile(bot.id, `# Memory\n\n${LINE}\n${OTHER}\n${quote}\n${PARAPHRASE}\n`);
   await stopWalMaintenance(); closeDatabase();
   const root = mkdtempSync(join(dirname(DATA_DIR), "forget-note-archive-"));
   try {
@@ -278,7 +280,7 @@ it("FN8 a real older backup restores only notebook lines outside the later Forge
       return `${received.systemPrompt}\n${JSON.stringify(received.prompt)}`;
     }, roster, { existing: true });
     expect([next.includes(LINE), next.includes(PARAPHRASE), next.includes(OTHER)]).toEqual([true, true, false]);
-    expect(read(bot.id)).toBe(`# Memory\n\n${LINE}\n${PARAPHRASE}\n`);
+    expect(read(bot.id)).toBe(`# Memory\n\n${LINE}\nThe note reads: “”\n${PARAPHRASE}\n`);
   } finally { removeTempDirSync(root); }
 });
 
@@ -505,3 +507,71 @@ async function forgetByBot(bot: string, id: string) {
   finishNotebookForgetsAtStart(roster);
   await new Promise(resolve => setTimeout(resolve, 5));
 }
+
+it("Restoring a pre-Forget archive preserves independent replies for bot reads", { timeout: 240_000 }, async () => {
+  notebooks(); fact(); fact("fixture-reply", `Reminder: “${LINE}”`);
+  await onServer(async () => {});
+  const root = mkdtempSync(join(dirname(DATA_DIR), "forget-note-copy-"));
+  const check = () => {
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"), { readOnly: true });
+    try {
+      const thread = "finch-direct", id = "m-fixture-reply";
+      expect.soft(db.prepare("SELECT text FROM memory_records WHERE id=? AND version=1").get(PRESS.id)?.text, "selected record").toBe("");
+      expect.soft(String(db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=?").get(`message:${thread}:m-${PRESS.id}`)?.payload), "own source").not.toContain(LINE);
+      expect(db.prepare("SELECT text FROM messages WHERE thread_id=? AND id=?").get(thread, id)?.text).toContain(LINE);
+      expect.soft(forgottenForEngine(db, thread).message(id), "independent chat").toBe(false);
+      expect.soft(String(db.prepare("SELECT payload FROM memory_source_versions WHERE source_id=?").get(`message:${thread}:${id}`)?.payload), "independent payload").toContain(LINE);
+    } finally { db.close(); }
+  };
+  try {
+    const archive = join(root, "backup.zip");
+    const backup = await writeInstallationArchive(DATA_DIR, archive);
+    expect((await onServer(action => action(PRESS), roster, { existing: true })).status).toBe(200);
+    check();
+    await restoreInstallation(DATA_DIR, archive, backup.sha256);
+    resetDataRootsForTest();
+    check();
+  } finally { removeTempDirSync(root); }
+});
+
+it("A carried Forget preserves short mentions and the rest of a longer note", { timeout: 240_000 }, async () => {
+  const keep = "Pick up Anna from school at 3";
+  const mixed = keep + ". " + LINE;
+  writeMemoryFile("finch", `# Memory\nAnna\n${mixed}\n`);
+  fact("fixture-pickup", keep);
+  fact("fixture-name", "Anna");
+  const {id,version} = await onServer(async action => {
+    const preview = await action({action:"import-preview",selections:[{kind:"bot",botId:"finch"}]});
+    expect(preview.status).toBe(200);
+    expect((await action({action:"import-commit",previewId:preview.body.previewId})).status).toBe(200);
+    const saved = await action({action:"remember",actionId:"mixed-pickup",text:mixed});
+    const pin = saved.body.record as {id:string;version:number};
+    expect((await action({action:"pin",id:pin.id,version:pin.version,pinned:true})).status).toBe(200);
+    const chosen = await action({action:"remember",actionId:"picked-lines",text:"Anna\n"+LINE});
+    return chosen.body.record as {id:string;version:number};
+  });
+  const root = mkdtempSync(join(dirname(DATA_DIR), "forget-note-cut-"));
+  const check = (phase: string) => {
+    const db = new DatabaseSync(join(DATA_DIR, "messages.db"), {readOnly:true});
+    try {
+      expect.soft(read("finch"), phase+" notebook").toBe(`# Memory\n${keep}.\n`);
+      const engine = forgottenForEngine(db, "finch-direct");
+      expect.soft(engine.message("m-fixture-pickup"), phase+" mention").toBe(false);
+      expect.soft(engine.message("m-fixture-name"), phase+" equal").toBe(false);
+      const note = (where: string) => String(db.prepare("SELECT group_concat(text) t FROM memory_records WHERE state='active' AND "+where).get()?.t);
+      expect.soft(note("owner_pinned=1"), phase+" pin").toBe(keep+".");
+      const imported = note("id LIKE 'legacy:%'");
+      expect.soft(imported, phase+" imported").toContain(keep);
+      expect.soft(imported, phase+" removed").not.toContain("Juniper");
+    } finally { db.close(); }
+  };
+  try {
+    const archive = join(root, "backup.zip");
+    const backup = await writeInstallationArchive(DATA_DIR, archive);
+    expect((await onServer(action => action({...PRESS,id,revision:version}), roster, {existing:true})).status).toBe(200);
+    check("live");
+    await restoreInstallation(DATA_DIR, archive, backup.sha256);
+    resetDataRootsForTest();
+    check("restored");
+  } finally { removeTempDirSync(root); }
+});

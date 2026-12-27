@@ -658,7 +658,7 @@ it.each(["before", "inside", "after"])("T-RESTORE-RETAIN: a process crash %s rem
     import { prepareInstallationRestore } from ${JSON.stringify(new URL("./installation-restore-preparation.ts", import.meta.url).href)};
     const raw=DatabaseSync.prototype.exec; let preview=false;
     DatabaseSync.prototype.exec=function(sql) {
-      const candidate = String(this.prepare("PRAGMA database_list").get().file).endsWith("/state/messages.db");
+      const candidate = String(this.prepare("PRAGMA database_list").get().file).endsWith(${JSON.stringify(join("/", "state", "messages.db"))});
       if (candidate && ${JSON.stringify(point)}==='before' && sql==='BEGIN IMMEDIATE') process.exit(71);
       if(candidate && sql.includes('CREATE TABLE IF NOT EXISTS chats_gen')) preview=true;
       const value=raw.call(this,sql);

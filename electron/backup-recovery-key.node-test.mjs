@@ -218,7 +218,8 @@ test("the desktop app wires the refusal, the name suggestion and the folder memo
   const main=readFileSync(new URL("./main.mjs",import.meta.url),"utf8");
   assert.match(main,/ipcMain\.handle\("backup-mode:create-recovery-key",[^\n]*settleRecoveryKeyRequest\(\(\)=>backupRecoveryKeys\.create\(\)/);
   assert.match(main,/folderStore:recoveryKeyFolderStore\(path\.join\(app\.getPath\("userData"\),"backup-key-folder\.json"\)\)/);
-  assert.match(main,/chooseKey:[^\n]*backupRecoveryKeys\.rememberKeyFile\(/);
+  assert.doesNotMatch(main,/chooseKey:[^\n]*backupRecoveryKeys\.rememberKeyFile\(/);
+  assert.match(main,/rememberKeyFile:file=>backupRecoveryKeys\.rememberKeyFile\(file\)/);
   assert.match(main,/chooseFile:async suggested=>/);assert.match(main,/defaultPath:suggested/);
   for(const jargon of ["Choose independent age recovery key","authorize a restart","Save references","owning-user"])assert.equal(main.includes(jargon),false,jargon);
 });

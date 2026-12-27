@@ -44,7 +44,9 @@ export interface McpServerListing {
   enabled: boolean;
 }
 
-export const MAX_MCP_SERVERS = 20;
+/** A guard on the size of the settings file, not a choice for the owner. How many tools fit in one turn is each
+ * engine's own affair (openai-chat-tools.ts leaves out a server that does not fit, and says so). */
+export const MAX_MCP_SERVERS = 100;
 const MAX_ARGS = 64;
 const MAX_ENV = 64;
 const MCP_NAME = /^[a-z][a-z0-9_-]{0,31}$/;

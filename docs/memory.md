@@ -44,11 +44,13 @@ Search by audience and status, then **Inspect memory** to see its text, exact ve
 - **Pin** an important constraint. Unpin it before archiving.
 - **Share** by creating an approved copy for the selected audience.
 - **Archive** material you no longer want active. Sources remain available for historical retrieval.
-- **Forget** a source or record to invalidate dependent material and exclude it from future recall.
+- **Forget** a source or record to invalidate dependent material and exclude it from future recall. When you forget a saved record, Murage looks for matching lines in saved records and bot notebooks. A short line such as a name must match the whole line. Murage also removes a quote within a longer line if the quote has at least four words and 20 characters, or 12 characters in a script such as Chinese, Japanese or Thai. Other details on that line stay. A pinned note containing the quote stays pinned. Check the bot's notebook for the same fact in other words. A matching line in an unrelated chat stays available to you and your bots. If a notebook cannot be updated, Murage leaves the line out of prompts and tries again at startup.
 
 Scopes cover bots, conversations, rooms, teams, projects, workspace knowledge and selected preferences. A folder path or matching name is not automatically permission to access another audience. Sharing requires an owner decision; separate installations do not automatically synchronize memory.
 
 **Review as skill** starts the existing `/learn` review workflow for an eligible bot with access to the source. It does not automatically install a skill. This explicit action can use the selected bot's model.
+
+When Murage notices that cleanup could not finish after you delete a chat, it tells you what remains and tries again the next time it starts. It keeps a file if it cannot check whether another chat uses it. Pressing **Try again now** during deletion lets the current deletion finish.
 
 ## Import existing notes
 
@@ -68,6 +70,8 @@ Memory scope controls govern Murage's own disclosure. They do not sandbox an ind
 
 Use Murage's installation backup and reviewed restore flow. Backups retain authoritative memory and deletion history; indexes can be rebuilt. Restoring into an existing installation merges its destination deletion ledger before activation. A fresh installation cannot infer deletions absent from its backup and requires owner review. Restored memory remains paused until reviewed.
 
+When you restore an older backup, Murage updates the extracted copy before installing it. The backup file stays unchanged. If the backup needs a newer version, update Murage first and try again.
+
 Preserve a verified backup before migration or recovery. Do not open a migrated memory database with an older incompatible build or delete recovery markers to bypass review. For a reversible feature change, select Off or Paused in the compatible version.
 
 ### Going back to 0.1.53 after the memory upgrade
@@ -81,8 +85,20 @@ A 0.1.53 build refuses to start on an upgraded `messages.db`. To reinstall 0.1.5
 ELECTRON_RUN_AS_NODE=1 /Applications/Murage.app/Contents/MacOS/Murage \
   /Applications/Murage.app/Contents/Resources/server/installation-recovery.js \
   memory-downgrade --data-dir ~/.murage
-# any platform with Node 22+: node <Resources>/server/installation-recovery.js memory-downgrade --data-dir <data dir>
+# macOS or Linux with Node 22+: node <Resources>/server/installation-recovery.js memory-downgrade --data-dir <data dir>
 ```
+
+On Windows, in PowerShell. The resources folder has to be named, or the step can refuse after you answered a skill change:
+
+```powershell
+$app = "$env:LOCALAPPDATA\Programs\Murage"
+$env:ELECTRON_RUN_AS_NODE = "1"
+$env:MURAGE_RESOURCES_PATH = "$app\resources"
+& "$app\Murage.exe" "$app\resources\server\installation-recovery.js" memory-downgrade --data-dir "$env:USERPROFILE\.murage" | Out-Host
+Remove-Item Env:ELECTRON_RUN_AS_NODE, Env:MURAGE_RESOURCES_PATH
+```
+
+A later version's command always needs a target, for example `--to 16`, right after the data folder.
 
 It prints `{"ok":true,"operation":"memory-downgrade","status":"downgraded","from":10,"to":1}` (or `"already-v1"`). This step keeps your chats and memory rows. It removes the learning history, the bot-learning rows, the extra details on memory rows and the learning policy settings; a later upgrade does not bring those back, apart from which bots have learning paused and what learning uses, and it works out new details for each memory row from the row's kind and state. A later upgrade rebuilds the indexes and other tables Murage derives from your chats and memory. The step also removes records Murage 1.0.1 does not know: handoffs a bot already passed to its engine are recorded as interrupted, and other waiting handoffs go back to `delegations.json`. Some bots may start a fresh session with their engine. The next 0.1.54 start upgrades the memory tables again. Make a backup before this step if you may want the removed information back. Restoring `messages.pre-memory-v2.db` over `messages.db` by hand is the alternative, but it loses everything after the upgrade; if you do that, delete `messages.db-wal`, `messages.db-shm` and `memory-index.db` first so nothing stale is replayed (the index is rebuilt).
 
@@ -90,12 +106,13 @@ It prints `{"ok":true,"operation":"memory-downgrade","status":"downgraded","from
 
 - **Murage opens on an almost full disk.** With less than 128 MB free it opens read-only: you can read and export your chats, and Murage says that the disk is almost full and what to do. Nothing is deleted to make room. Changes, deleting a chat among them, wait until there is room. The desktop app and a Cloud home look for it every 15 seconds and take changes again by themselves; a server you start yourself needs a restart. Work an earlier start left unfinished, a Forget among it, is finished at the next start with room.
 - **An update that has to change the memory tables waits for room.** The app opens without memory until then ("Your disk is almost full, so memory is set aside for now. Nothing was deleted."), also when the disk fills while the tables are being changed; that change is undone whole. Forgetting something and deleting a bot, a room or a chat wait with it: Murage says so and changes nothing. The next start with room makes the update; the desktop app and a Cloud home restart for it by themselves once there is clearly more room and no answer is being written.
+- **When the disk fills just as a bot starts to answer, the chat says so at once.** The message stays, and the chat works again a few seconds after there is room, without a restart.
 - **Background indexing of long chats pauses** while less than 256 MB is free, writes one line about it in the log, and goes on by itself when there is room. A chat something needs now (you open it, or memory or a project summary reads it) is still prepared, until 64 MB is left.
-- **A message to a bot that cannot be saved is not sent.** If Murage had already taken it in when the disk filled, it stays in the chat as "Not sent" with **Send again** and **Dismiss** as soon as there is room to write that, also after a crash or restart, and only **Send again** sends it. If Murage closed while it was already handing the message to the bot, the next start says instead that it may not have reached the bot, and does not send it again by itself. If it could not be taken in at all, there is no such entry in the chat: your words stay in the message box, a line there says that the disk is almost full, and nothing goes out until you press Send again. That sends the message once.
+- **A message to a bot that cannot be saved is not sent.** If Murage had already taken it in when the disk filled, it stays in the chat as "Not sent" with **Send again** and **Dismiss** as soon as there is room to write that, also after a crash or restart, and only **Send again** sends it. If Murage closed while it was already handing the message to the bot, the next start says instead that it may not have reached the bot, and does not send it again by itself. In a room, a waiting message that was being started when the disk filled or Murage closed is shown as "Not sent" at the latest at the next start, and never goes out by itself. If it could not be taken in at all, there is no such entry in the chat: your words stay in the message box, a line there says that the disk is almost full, and nothing goes out until you press Send again. That sends the message once.
 - **To remember a refused message without new disk space**, Murage keeps a 64 KB file beside the data folder (`.<data folder name>-refused-sends`). It holds random ids, never your words. If that file cannot be written either, Murage says that it could not confirm whether the message was sent, and a restart may then send it. If the file cannot be read at a start, messages that never got an answer are shown as "Not sent" instead of being sent.
 - **A message the bot already has** is never shown as "Not sent". Its line is written into the chat when there is room. If Murage closes before that, the next start writes the line and says that it may not have reached the bot.
 - **Send again after a restart, for a message sent from a phone:** Murage no longer knows which phone sent it, so the button cannot send it. It puts your words into the message box instead, and you send them from there. The "Not sent" entry stays until you dismiss it.
-- **Going back to Murage 1.0.26 or older:** those versions do not read this file. Use Settings → About & updates (or the Help menu) to prepare first: it moves the refusals into your chats, so that version shows "Not sent" and does not send them. A "Send again" that was still waiting is held the same way. If Murage cannot read that file or cannot save this, preparing stops before anything is changed: free up some disk space, open this version again, then prepare again. If you install the older version without preparing, it may send such a message when it starts.
+- **Going back to Murage 1.0.26 or older:** those versions do not read this file. Use Settings → About & updates (or the Help menu) to prepare first: it moves the refusals into your chats, so that version shows "Not sent" and does not send them. A "Send again" that was still waiting is held the same way, and so is a room message that Murage was just starting when it closed. If Murage cannot read that file or cannot save this, preparing stops before anything is changed: free up some disk space, open this version again, then prepare again. If you install the older version without preparing, it may send such a message when it starts.
 
 ### Upgrading to 0.1.62 (memory schema v2 to v4)
 

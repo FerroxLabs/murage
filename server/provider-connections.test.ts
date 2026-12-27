@@ -267,3 +267,11 @@ it("checks the trimmed key against its provider at every door, and never takes a
  for(const patch of [{imageGen:{key:google}},{imageGen:{key:"xai-fixture-key-private-000"}},{xai:{key:"sk-proj-fixture-key-private"}},{xai:{key:` ${google}`}}] as Parameters<typeof parseConfigPatch>[0][])expect(()=>parseConfigPatch(patch)).toThrow("does not match the AI service");
  expect(parseConfigPatch({imageGen:{key:"sk-proj-fixture-key-private"},xai:{key:"xai-fixture-key-private-000"}})).toBeTruthy();
 });
+it.each([["key_blocked","forbidden"],["key_expired","unauthorized"]])("a Flux model list refused with %s is %s: only an expired key counts as signed out",async(code,expected)=>{
+ const f=fixture("flux");f.fetcher.mockResolvedValueOnce(new Response("no",{status:401,headers:{"X-Flux-Error":code}}));
+ expect((await f.service.refresh(f.id)).error?.code).toBe(expected);
+});
+it("another provider's X-Flux-Error header is not read",async()=>{
+ const f=fixture("openai");f.fetcher.mockResolvedValueOnce(new Response("no",{status:401,headers:{"X-Flux-Error":"key_blocked"}}));
+ expect((await f.service.refresh(f.id)).error?.code).toBe("unauthorized");
+});

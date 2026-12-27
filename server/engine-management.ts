@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { comparable } from "./data-roots.ts";
 import { claudeNativeTarget, clearDownloads, codexNativeTarget, engineInstallFailure, installClaudeNative, stageCodexNative, versionFrom, type NativeInstallProgress, type NativeRun } from "./engine-native-install.ts";
 import { FUIGO_TARGETS, QUALIFIED_FUIGO_VERSION, fuigoVersionNewer, latestFuigoVersion, managedFuigoReceipt, nativeFuigoTarget, offeredFuigoVersion, probeNativeFuigo, qualifiedFuigoVersion, stageNativeFuigo, supportedFuigoVersion, verifyManagedFuigo, type FuigoProbe } from "./fuigo-native-update.ts";
+import { isAppImageFuigo } from "./env-path.ts";
 import { execCli } from "./procs.ts";
 
 export { versionFrom };
@@ -83,6 +84,11 @@ export async function followManagedFuigoInstances<T extends FollowEntry>(instanc
     const saved = config as Record<string, unknown>;
     if (typeof saved.cli !== "string") continue;
     const hold = typeof saved[FUIGO_ROLLBACK_HOLD_KEY] === "string" ? saved[FUIGO_ROLLBACK_HOLD_KEY] as string : undefined;
+    if (isAppImageFuigo(saved.cli, options.bundledCli)) {
+      const { cli, ...rest } = saved;
+      changed[id] = { ...entry, config: { ...rest, bundledFuigo: true } };
+      continue;
+    }
     const next = await managedFuigoFollow(root, id, saved.cli, { ...options, hold });
     if (!next) continue;
     changed[id] = { ...entry, config: { ...saved, cli: next, [FUIGO_CLI_BACKUP_KEY]: typeof saved[FUIGO_CLI_BACKUP_KEY] === "string" ? saved[FUIGO_CLI_BACKUP_KEY] : saved.cli } };

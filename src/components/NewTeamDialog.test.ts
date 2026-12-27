@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 // The store's import graph reads `window` at module scope; this suite runs in node.
 (globalThis as unknown as { window?: unknown }).window ??= {};
 const { NewTeamDialogBody, newTeamBotDetail } = await import("./NewTeamDialog");
-const { SidebarCreateMenu } = await import("./Sidebar");
+const { SidebarCreateMenu } = await import("./SidebarRowMenus");
 import type { Bot } from "@/state/store";
 
 const bot = (id: string, extra: Partial<Bot> = {}): Bot =>

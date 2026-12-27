@@ -9,6 +9,7 @@
 //     fragment is a miss, and arrival says so rather than landing on a guess.
 //   - Only the four known parameters (bot, account, device, item) survive; anything else is dropped.
 //   - Nothing here writes: every function is a pure read of the index. Opening dispatches only navigation actions.
+import { settingsPath } from "../../shared/setting-ref.ts";
 import { SETTINGS_ADDRESS_PREFIX, parseSettingsAddress, settingsAddressFor, type SettingsAddress } from "./settings-address";
 import { SETTINGS_CARD_ALIASES } from "./settings-card-registry";
 import { SETTINGS_INDEX, type SettingsIndexEntry } from "./settings-index";
@@ -86,7 +87,7 @@ export function settingPathText(id: string, index: readonly SettingsIndexEntry[]
   const entry = resolveSettingId(id, index);
   if (!entry) return null;
   const page = entry.scope === "app" ? settingsPageLabel(entry.section) : entry.section;
-  return ["Settings", page, entry.label()].join(" → ");
+  return settingsPath(page, entry.label());
 }
 
 export { SETTINGS_ADDRESS_PREFIX };

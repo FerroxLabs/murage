@@ -137,7 +137,7 @@ export async function runTurn(renderer, onWait, onThread) {
   await until(15000, "PROFILE_STALE", () => renderer.evaluate(selector =>
     Boolean(document.querySelector(selector)?.getClientRects().length), composer));
   await clearOfPrompts(renderer);
-  await click(renderer, '[data-testid="chat-column"] button[aria-label="New chat"]');
+  await click(renderer, '[data-testid="chat-column"] button[aria-label^="New chat with"]');
   const thread = await until(15000, "NEW_THREAD", async () => {
     const current = await selectedThread();
     return current !== previous && /^[-\w]+$/.test(current ?? "") ? current : null;

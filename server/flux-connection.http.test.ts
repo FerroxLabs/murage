@@ -53,6 +53,10 @@ it("selects conflicting keys explicitly, preserves aliases, tests catalog and di
   expect(selected.status).toBe(200); expect(selected.body.conflict).toBe(false);
   const listed = await api("GET", "/api/provider-connections");
   expect(listed.body.connections.filter((row: any) => row.preset === "flux").map((row: any) => row.id)).toEqual(["legacy-flux"]);
+  // The old ids are no rows of their own any more, but bots still hold them: the server says whose account they are, never a key.
+  const named = (await api("GET", "/api/config")).body.modelConnections;
+  expect(named.filter((row: any) => row.preset === "flux").map(({ id, alias }: any) => [id, alias === true])).toEqual([["legacy-flux", false], ["old-flux", true], ["disabled-flux", true]]);
+  expect(JSON.stringify(named)).not.toContain("FAKE");
   const saved = JSON.parse(readFileSync(join(fixture.info.dataDir, "config.json"), "utf8"));
   expect(saved.flux.apiKey).toBe("sk-flux-FAKE_NAMED"); expect(saved.flux.connectionAliases.map((row: any) => [row.id, row.enabled])).toEqual([["old-flux", true], ["disabled-flux", false]]);
   expect(JSON.stringify(saved.flux.connectionAliases)).not.toContain("FAKE"); expect(JSON.parse(saved.modelProviders.bank).map((row: any) => row.id)).toEqual(["other-provider"]);

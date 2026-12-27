@@ -11,12 +11,15 @@
 // means) and a lock another writer holds. A full disk sets memory aside too since 1.0.27, in its own words and with no copy.
 import { closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statfsSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { basename, dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CLOUD_HOME_FREE_SPACE_STEP, isLockBusy, isLowDisk } from "../db-busy.ts";
 import { isCloudHome } from "../cloud-home/role.ts";
 import { setBootStep } from "../boot-progress.ts";
 import { START_FLOOR_BYTES } from "../read-only-start.ts";
+import { copySource, openHere } from "../io-written.ts";
+import { withHideInherit } from "../../shared/win-hide-child-process.mjs";
 
 /** The connection hold set when memory could not be opened (memory-gate.ts refuses every use of memory under it, capture included). */
 export const MEMORY_OPEN_HOLD = "MEMORY_UNREADABLE_AT_OPEN";
@@ -213,21 +216,45 @@ export const RESCUE_CHUNK_BYTES = 8 * 1024 * 1024;
 /** The step the note names while the rescue copy runs; the byte copy adds `:<percent>` and moves the step's sequence every chunk. */
 export const RESCUE_COPY_STEP = "database.memory-rescue-copy";
 
+const CLONE_ONLY = constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE;
+/** The clone of one file is instant; a child that has not ended by then is stopped and counts as a volume that does not clone. */
+const CLONE_CHILD_MS = 30_000;
+let cloneChildFailed = false;
+/** One copy-on-write clone, or a throw (the caller then copies the bytes). copyFileSync opens and closes the file it reads, and for a
+ * database this process has open that drops the locks on it (io-written.ts keptShm), so off Windows a file this process has open is cloned
+ * by a short child process. Only on a volume that clones: the marker, which nothing has open, is cloned here first. A child that cannot start, fails,
+ * is stopped or leaves a file of another size is a failed clone. */
+function cloneFile(from: string, to: string): void {
+  if (process.platform === "win32" || !openHere(from)) { copyFileSync(from, to, CLONE_ONLY); return; }
+  if (cloneChildFailed) throw new Error("clone child failed");
+  const probe = join(dirname(to), RESCUE_MARKER); // a name no data file is staged under (rescueGroups leaves it out)
+  rmSync(probe, { force: true });
+  try { copyFileSync(join(dirname(from), RESCUE_MARKER), probe, CLONE_ONLY); } finally { rmSync(probe, { force: true }); }
+  setBootStep(RESCUE_COPY_STEP);
+  cloneChildFailed = true; // until it is known to have cloned: it is not asked again for this copy
+  const run = spawnSync(process.execPath, ["-e", `require("node:fs").copyFileSync(process.argv[1],process.argv[2],${CLONE_ONLY})`, from, to],
+    withHideInherit({ env: { ELECTRON_RUN_AS_NODE: "1" }, stdio: "ignore", timeout: CLONE_CHILD_MS, killSignal: "SIGKILL", windowsHide: true }));
+  if (run.error || run.status !== 0 || lstatSync(to).size !== lstatSync(from).size) throw new Error("clone child failed");
+  cloneChildFailed = false;
+}
+
 /** One file of the rescue copy (MAIN-RULING 2026-11-25T18:04Z: never skipped, never held past the start-up limit). First a copy-on-write
  * clone (APFS clonefile, a reflink on btrfs/XFS; Node's COPYFILE_FICLONE_FORCE): instant, whatever the size. Where the volume cannot
  * clone, a byte copy in RESCUE_CHUNK_BYTES chunks, and every chunk moves the start-up note on (the shell's watch counts a moved step as
  * progress), so a large messages.db on a slow disk keeps the start alive however long it takes. Synchronous on purpose: nothing else of
  * the start (no memory repair, no write to the data folder) runs until the copy is complete. */
 function copyOne(from: string, to: string, progress: (bytes: number) => void): "clone" | "bytes" {
-  try { copyFileSync(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE); return "clone"; }
+  try { cloneFile(from, to); return "clone"; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error; rmSync(to, { force: true }); }
-  const input = openSync(from, "r");
+  // a database this process has open is read through the descriptor it has, never opened a second time
+  const input = copySource(from);
   try {
     const output = openSync(to, "wx", 0o600);
     try {
       const buffer = Buffer.allocUnsafe(RESCUE_CHUNK_BYTES);
       for (let position = 0; ;) {
-        const read = readSync(input, buffer, 0, buffer.length, position);
+        const read = readSync(input.fd, buffer, 0, buffer.length, position);
+        input.check();
         if (read === 0) break;
         for (let written = 0; written < read;) written += writeSync(output, buffer, written, read - written, position + written);
         position += read;
@@ -237,7 +264,7 @@ function copyOne(from: string, to: string, progress: (bytes: number) => void): "
         progress(read);
       }
     } finally { closeSync(output); }
-  } finally { closeSync(input); }
+  } finally { input.done(); }
   return "bytes";
 }
 
@@ -295,7 +322,7 @@ export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult 
     writeRescueMarker(dataDir, { path: target, at: now.toISOString(), bytes, attempt, kept: [...kept, ...lost], ...owed, state: "copying" });
     setBootStep(RESCUE_COPY_STEP);
     if (!existsSync(target)) mkdirSync(target, { mode: 0o700 });
-    let done = 0;
+    let done = 0; cloneChildFailed = false;
     const methods = new Set<"clone" | "bytes">(), leftOut: string[] = [];
     for (const group of groups) {
       // a group an earlier start copied stays as it was (its marker names it kept; the chats copied without a log while there was none
@@ -308,7 +335,7 @@ export function rescueCopyOnce(dataDir: string, now = new Date()): RescueResult 
       const part = (name: string) => join(stage, name);
       const cloned: string[] = [];
       try {
-        for (const file of group) { rmSync(part(file.name), { force: true }); copyFileSync(join(dataDir, file.name), part(file.name), constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE_FORCE); cloned.push(file.name); }
+        for (const file of group) { rmSync(part(file.name), { force: true }); cloneFile(join(dataDir, file.name), part(file.name)); cloned.push(file.name); }
         methods.add("clone");
       } catch {
         for (const name of cloned) rmSync(part(name), { force: true });

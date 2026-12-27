@@ -57,7 +57,7 @@ import { createEngineLoginRelay, registerEngineLoginIpc } from "./cloud-home-eng
 import { createNotificationAuthorization } from "./notification-authorization.mjs";
 import { createApprovalNotifications, createWindowsBanners } from "./approval-notification.mjs";
 import { BACKUP_MODE_ARGUMENT, BACKUP_TOOL_STUCK_AFTER, createBackupModeController, createBackupToolCapability, createResticToolCapability, prepareBackupRestart } from "./backup-mode.mjs";
-import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest } from "./backup-schedule-host.mjs";
+import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest, forgetAttemptOfOlderVersion } from "./backup-schedule-host.mjs";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupUnavailableCode, captureFailureSentence, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 import { pathWithin } from "../shared/path-identity.mjs";
 import { cloudNoticeStore, createRecoveryKeyFlow, defaultRecoveryKeyFolder, hostCloudFolder, recoveryKeyAutomaticExclusions, recoveryKeyFolderStore, settleRecoveryKeyRequest } from "./backup-recovery-key.mjs";
@@ -104,7 +104,6 @@ import { attachLoadFailureRecovery } from "./load-failure-recovery.mjs";
 import { recordedPreviousDataRoots } from "./data-root-history.mjs";
 import { applyLoginProfileArguments, createBackgroundLogin, settleLoginProfile } from "./background-login.mjs";
 import { createStartupSplash, splashPage, splashMode, noteVersionStarted, showBootStep as showStartupBootStep } from "./startup-splash.mjs";
-import { readStartupPicture } from "./startup-picture.mjs";
 import { registerStartupIpc } from "./startup-ipc.mjs";
 import { createRequire } from "node:module";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -200,6 +199,7 @@ import { verifiedArtifactNativePath } from "./artifact-action.mjs";
 import { createWorkspaceFileActionHandler, fetchWorkspaceNativeFile } from "./workspace-file-actions.mjs";
 import { configureWaylandColorManager, linuxGpuDecision } from "./linux-gpu.mjs";
 import { pasteMenuItem } from "./paste-menu-item.mjs";
+import { windowStyles, mark as windowMark } from "./look.mjs";
 import { createServerConnections, openServerPrompt } from "./server-connection.mjs";
 import {
   applyComposioCredentialResult, applyComposioCustodyDelta, readComposioCustody,
@@ -639,7 +639,8 @@ async function sendDirectToBot(who,text,sendId){
       if(typeof botId!=="string"||!botId)return {ok:false};
       const list=await fetch(`${origin}/api/bots?messages=0`,{headers,signal:AbortSignal.timeout(5000),redirect:"error"});
       if(!list.ok)return {ok:false};
-      const bot=(await list.json())?.bots?.find(row=>row?.id===botId);
+      const bots=(await list.json())?.bots,bot=Array.isArray(bots)?bots.find(row=>row?.id===botId):null;
+      if(Array.isArray(bots)&&!bot)return {ok:false,reason:"gone"};
       if(typeof bot?.threadId!=="string"||!bot.threadId)return {ok:false};
       if(owner!==desktopDataOwner||proc!==serverProc||secret!==desktopSurfaceSecret||port!==SERVER_PORT||!serverReady||desktopShutdownStarted||desktopRecoveryMode)return {ok:false};
       target={botId,threadId:bot.threadId};
@@ -647,11 +648,17 @@ async function sendDirectToBot(who,text,sendId){
     draftTargets.set(sendId,target);
     const sent=await fetch(`${origin}/api/bots/${encodeURIComponent(target.botId)}/messages`,{method:"POST",headers,body:JSON.stringify({text:text.trim(),threadId:target.threadId,sendId,mode:"chat"}),signal:AbortSignal.timeout(8000),redirect:"error"});
     if(sent.status>=500)return unknown;
-    if(!sent.ok){if(!earlier)draftTargets.delete(sendId);return notSent;}
+    if(!sent.ok&&!earlier)draftTargets.delete(sendId);
+    // The bot or its chat was deleted. An earlier press of this draft may have run there, so it stays with them and goes to nobody else.
+    if(sent.status===404)return {ok:false,reason:"gone"};
+    if(!sent.ok)return notSent;
     const answer=await sent.json();
     if(answer?.receipt?.state==="unknown")return unknown;
-    // It arrived and is over or on hold (failed, stopped, taken back): the chat shows it, and the draft stays for the owner to decide.
-    if(answer?.cancelled||answer?.held||(answer?.existing&&answer.ok===false))return {ok:false,reason:"arrived"};
+    // It was taken back: the chat shows nothing of it any more.
+    if(answer?.cancelled||answer?.receipt?.state==="removed")return {ok:false,reason:"taken-back"};
+    // It arrived and is on hold or over (failed, stopped): the chat shows it, and the draft stays for the owner to decide.
+    if(answer?.held)return {ok:false,reason:"held"};
+    if(answer?.existing&&answer.ok===false)return {ok:false,reason:"arrived"};
     draftTargets.delete(sendId);
     return {ok:true};
   }catch{return draftTargets.has(sendId)?unknown:{ok:false};}
@@ -750,7 +757,7 @@ async function initializeSentinelHost({closed=false}={}){
   }catch{slog("[sentinel] health checks are waiting: the host did not start");}
 }
 let backupRemoteHost=null;
-let backupProgress=null; // the "Backing up your workspace" window while the offline capture runs
+let backupProgress=null; // the progress window while the offline capture runs
 // The one way back from a backup-mode capture (backup-offline-return.mjs). Defined
 // here because the host's relaunch and the run's own ending both use it.
 const returnAuthority=createReturnAuthority();
@@ -762,7 +769,10 @@ returnAuthority.releasePendingInstall=()=>{if(!updateNativeLaunched)updateReques
 let startupDecisionPending=false;
 let updateRecoveryDescriptor=null;
 const takeBackupProgress=()=>{const progress=backupProgress;backupProgress=null;return progress;};
-const normalArgs=()=>withoutBackupBudgetArgument(process.argv.slice(1)).filter(arg=>arg!==BACKUP_MODE_ARGUMENT&&!arg.startsWith(LANDED_ARGUMENT_PREFIX));
+// The old process destroys the window synchronously on relaunch. Only the reopening process can paint a stopped frame.
+const stoppedIndex=process.argv.findIndex(arg=>/^--murage-backup-stopped=[1-3]$/.test(arg));
+const stoppedStep=stoppedIndex<0 ? 0 : Number(process.argv.splice(stoppedIndex,1)[0].at(-1));
+const normalArgs=()=>[...withoutBackupBudgetArgument(process.argv.slice(1)).filter(arg=>arg!==BACKUP_MODE_ARGUMENT&&!arg.startsWith(LANDED_ARGUMENT_PREFIX)), ...(backupProgress?.returnArgs ?? [])];
 function finishUpdateWait(){startupDecisionPending=false;closeStartupSplash();}
 const presentedCleanupFailures=new WeakSet();
 function cleanupFailed(error){
@@ -1010,6 +1020,7 @@ const backupRecoveryKeys=createRecoveryKeyFlow({
   // A key an earlier release left in a folder that syncs (0.1.60 used
   // Documents): the Backups page says so once, and Move takes the backups'
   // own key with it (backup-schedule-host rebindKeyFile).
+  keyForCopy:()=>backupScheduleHost.keyForCopy(),
   boundKeyFile:()=>backupScheduleHost?.boundKeyFile?.()??null,
   rebindKeyFile:file=>backupScheduleHost.rebindKeyFile(file),
   noticeStore:cloudNoticeStore(path.join(app.getPath("userData"),"backup-key-cloud-notice.json")),
@@ -1049,14 +1060,14 @@ ipcMain.handle("backup-schedule:status",(_event,...args)=>{if(args.length)throw 
 /** The status when the backup host could not start: nothing runs, and a
  * first-run step the harness still owes keeps its way out (Settings L5). */
 function hostlessBackupStatus(){return {supported:false,pending:false,enabled:false,revision:0,phase:"idle",schedule:{enabled:false,preUpgrade:false},...(desktopDataDir?{firstRun:firstRunWithoutHost(desktopDataDir)}:{})};}
-ipcMain.handle("backup-schedule:select",(_event,...args)=>{if(args.length||!backupScheduleHost||backupMode.isPreparing())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.selectReferences();});
+ipcMain.handle("backup-schedule:select",(_event,...args)=>{if(args.length||!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.selectReferences();});
 // One act: choose the folder, the key is written here, one confirmation.
 ipcMain.handle("backup-schedule:set-up",(_event,...args)=>{
   if(args.length>1||!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");
   const request=setUpBackupsRequest(args);if(!request)throw new Error("INVALID_BACKUP_REQUEST");
   return settleRecoveryKeyRequest(()=>backupScheduleHost.setUpBackups(request));
 });
-ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0]);});
+ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost)throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0],backupMode.isPreparing()||backupRecoveryKeys.isPending());});
 ipcMain.handle("backup-schedule:clear-review",async(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing())throw new Error("BACKUP_UNAVAILABLE");const cleared=await backupScheduleHost.clearReview(args[0]);void announceLastBackupFailure().catch(()=>{});return cleared;});
 // How the first run's backup step ends: "verified" (re-checked here) or "off".
 // Without a backup host only "off" can be chosen, as a request to the harness.
@@ -2760,7 +2771,7 @@ function showMemoryUpgradeProgress(status, percent) {
 function showRescueCopyStep(step) {
   if (desktopShutdownStarted) return;
   try {
-    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, mode: "update", grace: 0 }));
+    startupSplash = showStartupBootStep(startupSplash, step, () => createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: systemLanguage(), onUserClose: requestOwnerQuit, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, mode: "first", grace: 0 }));
   } catch { /* a screen glitch never blocks the start */ }
 }
 /** The upgrade is over. Keep its splash until the main window paints or
@@ -2777,7 +2788,9 @@ let lastBootStepLine = "";
 function showBootStep(status, { sinceMs } = {}) {
   if (desktopShutdownStarted) return;
   try {
-    const line = bootStepLine(status, { language: systemLanguage(), sinceMs }) ?? "";
+    // The copy owns the same line, even if the following step belongs to the same family.
+    if (status?.step?.startsWith("database.memory-rescue-copy")) { lastBootStepLine = null; return; }
+    const line = bootStepLine(status, { language: systemLanguage(), sinceMs: Math.max(sinceMs ?? 0, (process.uptime?.() ?? 0) * 1000) }) ?? "";
     if (line !== lastBootStepLine && startupSplash?.step(line)) lastBootStepLine = line;
   } catch { /* a screen glitch never blocks startup */ }
 }
@@ -2991,7 +3004,7 @@ async function startServerOn(port) {
         const stage = String(message.stage);
         // the upgrade is over: its window goes on with the start's own milestones, and says the app is opening once the server listens
         if (upgradeScreen && startupSplash?.upgrading) { const view = upgradeScreen.stage(stage); if (view) { lastUpgradeView = JSON.stringify(view); startupSplash.set(view); } }
-        startupSplash?.stage(stage);
+        if (startupSplash?.stage(stage)) lastBootStepLine = "";
         return;
       }
       if (receiveDesktopSurfaceSecret(message)) return;
@@ -3181,6 +3194,10 @@ async function startServerPackaged() {
   for (let attempt = 0; attempt < 2; attempt++) {
     for (const port of [8799, 18799, 28799]) {
       assertDesktopStartupActive();
+      if (attempt || port !== 8799) {
+        startupSplash?.restart();
+        lastBootStepLine = "";
+      }
       const started = await startServerOn(port);
       if (started.proc) {
         serverProc = started.proc;
@@ -3459,12 +3476,13 @@ function desktopViewerErrorPage(message, retryUrl) {
       .replaceAll(">", "&gt;");
   return (
     "data:text/html;charset=utf-8," +
-    encodeURIComponent(`<!doctype html><meta name="color-scheme" content="dark"><title>Desktop unavailable</title>
-      <body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif">
-        <main style="max-width:420px;padding:32px;text-align:center"><h2 style="margin:0 0 10px;font-size:18px">Couldn't open the live desktop</h2>
-        <p style="margin:0 0 20px;color:#a1a1aa;line-height:1.5">${escape(message)}</p>
-        <a href="${escape(retryUrl)}" target="_blank" rel="noreferrer" style="display:inline-block;border-radius:9px;background:#fff;color:#111;padding:9px 14px;text-decoration:none;font-weight:600">Open in browser</a></main>
-      </body>`)
+    encodeURIComponent(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>Desktop unavailable</title><style>${windowStyles()}</style>
+      <body class="window"><main class="center">
+        ${windowMark("warn", '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/>')}
+        <h1>Couldn't open the live desktop</h1><p>${escape(message)}</p>
+        <div class="actions"><a href="${escape(retryUrl)}" target="_blank" rel="noreferrer" class="primary">Open in browser<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6m0-6L10 14m0-9H5q-2 0-2 2v12q0 2 2 2h12q2 0 2-2v-5"/></svg></a></div>
+      </main></body>`)
   );
 }
 
@@ -4022,7 +4040,7 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
       ? "Your disk is full. Free some space, then open Murage again."
       : (startupFailure = "unnamed", startupFailedSentence({ code: descriptor.startupCode ?? serverStartFailureCode ?? reasonCode, logPath: path.join(LOG_DIR, "server.log") }));
   const attempt = {};
-  const recovery = openInstallationRecoveryWindow({
+  const recoveryOptions = () => ({
     BrowserWindow, ipcMain: electronIpcMain, dialog, baseDir: __dirname,
     updatePause:()=>descriptor.updatePause===true,returnRevoked:()=>returnAuthority.userQuitRequested||updateRequester,
     relaunchAfterRestore:()=>returnToWorkspaceAfterBackup({prepare:()=>{backupScheduleHost?.prepareWorkspaceReturn();return {kind:"normal"};}}),
@@ -4042,6 +4060,15 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
     runSeparate: runSeparateDesktopRecovery,
     runEncryptedSeparate: runEncryptedSeparateDesktopRecovery,
     retainedDestination: () => retainedSeparateDirectory,
+    // A backup made here counts: from its start the Backups page can't call the older one the newest good answer. Its own coordinator,
+    // because this page also opens after a start that never got as far as the schedule host. It never stops the backup itself.
+    noteBackup: async () => {
+      if (!desktopDataDir) return;
+      try {
+        const { BackupCoordinator } = await import(pathToFileURL(path.join(process.resourcesPath, "server", "backup-coordinator.js")).href);
+        new BackupCoordinator({ stateDirectory: closedControlDirectory(desktopDataDir) }).voidAttempt();
+      } catch (error) { slog(`backup attempt not noted: ${error?.code ?? "unknown"}`); }
+    },
     run: runDesktopRecovery,
     encryptedAvailable: () => Boolean(desktopDataOwner && desktopBackupTool.currentTool()),
     verifyEncrypted: requireDesktopBackupTool,
@@ -4060,21 +4087,38 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
     openDiagnostics: async () => { const error = await osShell.openPath(LOG_DIR); if (error) throw new Error("DIAGNOSTICS_UNAVAILABLE"); },
     onClosed: () => { if (recoveryAttempt === attempt) { recoveryAttempt = null; recoveryWindow = null; } },
   });
+  function presentRecovery() {
+    deferredStartup.presented();
+    if (recoveryActivateRegistered) return;
+    recoveryActivateRegistered = true;
+    app.on("activate", () => {
+      if (reopenUpdateRecoveryIfNeeded()) return;
+      if (startupSplash?.win && !startupSplash.win.isDestroyed()) return;
+      if (desktopRecoveryMode && !desktopShutdownStarted && !recoveryWindow) showDesktopRecovery(reasonCode);
+    });
+  }
+  if (startupFailure && app.isPackaged && !descriptor.more && startupSplash) {
+    const splash = startupSplash;
+    const more = () => {
+      if (desktopShutdownStarted) return;
+      try { showDesktopRecovery(reasonCode, { ...descriptor, more: true }); }
+      catch (error) { void fallbackDesktopStartup(error, startupSettleDeps).catch(error => terminalDesktopStartup(error, startupSettleDeps)); }
+    };
+    const code = descriptor.startupCode ?? serverStartFailureCode;
+    if (splash.fail(reasonCode, code, () => recoveryOptions().retry(), more)) {
+      presentRecovery();
+      return splash.win;
+    }
+  }
+  const recovery = openInstallationRecoveryWindow(recoveryOptions());
   recoveryAttempt = attempt;
   recoveryWindow = recovery.window;
-  deferredStartup.presented();
+  presentRecovery();
   closeStartupSplash();
   void recovery.loaded.catch(error => {
     if (recoveryAttempt !== attempt || recoveryWindow !== recovery.window) { recordStartupRefusal(error); return; }
     return fallbackDesktopStartup(error, startupSettleDeps);
   }).catch(error => terminalDesktopStartup(error, startupSettleDeps));
-  if (!recoveryActivateRegistered) {
-    recoveryActivateRegistered = true;
-    app.on("activate", () => {
-      if(reopenUpdateRecoveryIfNeeded())return;
-      if (desktopRecoveryMode && !desktopShutdownStarted && !recoveryWindow) showDesktopRecovery(reasonCode);
-    });
-  }
   return recoveryWindow;
 }
 
@@ -4478,11 +4522,11 @@ function createWindow({quiet=false,url=null}={}) {
   win.webContents.on("did-finish-load", () => startupIpc.deliver());
   desktopMark("window.created");
   win.once("ready-to-show", () => { desktopMark("window.ready-to-show"); noteVersionStarted({ userData: () => app.getPath("userData"), appVersion: () => app.getVersion() }); });
-  // The bar reaches 100% when the real window exists; the window appears, and
-  // the splash goes, once the page can paint. Elapsed time alone cannot
-  // prove that a slow load has content to show.
+  // The fourth segment belongs to the first paint. The upgrade view keeps its own timing.
   if (startupSplash) {
-    startupSplash.stage("ready");
+    if (startupSplash.stoppedFrame) win.once("show", startupSplash.stoppedFrame.destroy);
+    if (startupSplash.upgrading) startupSplash.stage("ready");
+    else win.once("ready-to-show", () => { if (mainWindow === win) startupSplash?.stage("ready"); });
     if (quiet) win.once("ready-to-show", closeStartupSplash);
   }
   if (!quiet) {
@@ -5862,6 +5906,7 @@ async function initializeBackupScheduleHost(){
   // Every path into review commits here. Told on the next turn, after any note
   // the same step writes; Backup mode and closed runs are told after they reopen.
   const coordinator=new BackupCoordinator({stateDirectory,restoreWindow:()=>restoreWindowOpenOnDisk(installation),onCommitted:state=>{sentinelHost?.backupCommitted(state);if(backupStopCommitted(state)&&!desktopRecoveryMode)setImmediate(()=>{void announceLastBackupFailure().catch(()=>{});});}});
+  forgetAttemptOfOlderVersion(coordinator,{userData:app.getPath("userData"),appVersion:app.getVersion()});
   closedTrace("coordinator ready");
   const provider=createNativeClosedBackupProvider({home:app.getPath("home")});
   closedBackupController=createClosedBackupController({
@@ -5924,7 +5969,8 @@ async function initializeBackupScheduleHost(){
     defaultDestination:()=>path.join(os.homedir(),"Murage Backups"),
     backupFolderRefusal:folder=>backupFolderRefusal(folder),
     // Start where a key was just created here; the user still picks it.
-    chooseKey:()=>choose(["openFile"],"Choose your recovery key file",backupRecoveryKeys.lastFolder()).then(file=>{if(file)backupRecoveryKeys.rememberKeyFile(file);return file;}),
+    chooseKey:()=>choose(["openFile"],"Choose your recovery key file",backupRecoveryKeys.lastFolder()),
+    rememberKeyFile:file=>backupRecoveryKeys.rememberKeyFile(file),
     // Writes the key without a dialog, outside the installation and outside
     // the folder the backups go to.
     createRecoveryKey:destination=>backupRecoveryKeys.createFor(destination),
@@ -6037,12 +6083,12 @@ const desktopStartup = app.whenReady().then(async () => {
     try { wasOpenedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true; } catch { /* unsupported platform */ }
     if (!wasOpenedAtLogin) {
       const splashUserData = () => app.getPath("userData"), splashVersion = () => app.getVersion();
-      const picture = readStartupPicture({ userData: splashUserData });
-      const mode = splashMode({ userData: splashUserData, appVersion: splashVersion, picture });
+      const picture = null; // No saved faces or tips on the startup page.
+      const mode = splashMode({ userData: splashUserData, appVersion: splashVersion });
       let reducedMotion = false;
       try { reducedMotion = systemPreferences.getAnimationSettings?.().prefersReducedMotion === true; } catch { /* not supported here */ }
-      // created hidden: it is drawn after the grace, and only if the window is not ready by then (splash.shown, splash.fade come from its own clock)
-      startupSplash = createStartupSplash({ BrowserWindow, dark: nativeTheme.shouldUseDarkColors, icon: APP_ICON, language: app.getLocale?.(), onUserClose: requestOwnerQuit, mode, picture, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, version: splashVersion, reducedMotion, sinceLaunchMs: () => process.uptime() * 1000, onWhatsNew: () => startupIpc.requestWhatsNew(), onMark: desktopMark });
+      // created hidden: it is drawn after the grace, and only if the window is not ready by then (splash.shown, splash.line come from its own clock)
+      startupSplash = createStartupSplash({ BrowserWindow, dark: () => (readPersistedSkin() ?? (nativeTheme.shouldUseDarkColors ? "dark" : "light")) === "dark", icon: APP_ICON, language: app.getLocale?.(), onUserClose: requestOwnerQuit, mode, picture, workArea: (w) => screen.getDisplayMatching(w.getBounds()).workArea, version: splashVersion, reducedMotion, sinceLaunchMs: () => process.uptime() * 1000, onWhatsNew: () => startupIpc.requestWhatsNew(), onMark: desktopMark });
       desktopMark("splash.created");
     }
   }
@@ -6085,13 +6131,26 @@ const desktopStartup = app.whenReady().then(async () => {
   if(backupDispatch.blocked){showDesktopRecovery("BACKUP_REQUESTED");return;}
   // A settled wait whose installer offer or landed hops were unreadable pauses for review (BW-B9).
   if(backupDispatch.offerInvalid||backupDispatch.hopsInvalid){ensureDesktopUpdater(false);pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED");return;}
+  const openProgress=failedStep=>openBackupProgressWindow({BrowserWindow,baseDir:__dirname,failedStep,
+    language:desktopStepUpLanguage({system:systemLanguage(),readDesktopConfig:()=>fs.readFileSync(path.join(ownedDesktopDataDir(),"config.json"),"utf8")}),
+    skin:readPersistedSkin()??(nativeTheme.shouldUseDarkColors?"dark":"light"),kind:backupProgressKind(backupScheduleHost.internalStatus())});
+  if(stoppedStep && backupDispatch.route==="workspace" && startupSplash?.win){
+    try{
+      if(!startupSplash.win.isDestroyed() && backupScheduleHost?.internalStatus().phase==="needs-review"){
+        const frame=startupSplash.stoppedFrame=openProgress(stoppedStep);
+        startupSplash.win.once("show",frame.destroy);
+        startupSplash.win.once("resize",frame.destroy);
+        startupSplash.win.once("closed",frame.destroy);
+      }
+    }catch{ /* A stopped frame must never hold up the workspace. */ }
+  }
   if(backupDispatch.route==="offline"){
     // No normal writers or credential migrations start before this private claim.
     desktopRecoveryMode=true;
     // A slow first check of the backup tool (macOS still assessing the app)
     // must not turn this backup into one that needs review: wait for it.
     // The window would otherwise stay blank while the first backup is taken.
-    try{backupProgress=openBackupProgressWindow({BrowserWindow,baseDir:__dirname,skin:readPersistedSkin()??(nativeTheme.shouldUseDarkColors?"dark":"light"),kind:backupProgressKind(backupScheduleHost.internalStatus())});}catch(error){slog(`backup progress window not shown: ${error?.message??error}`);}
+    try{backupProgress=openProgress();}catch(error){slog(`backup progress window not shown: ${error?.message??error}`);}
     // 1.0.7 RC6: every outcome ends with Murage open again. Success, failure,
     // a thrown error or the ceiling destroy the progress window and relaunch
     // normally (the failure notice follows once it is open); only a run that
@@ -6395,7 +6454,7 @@ void androidDevice.reclaimOrphan().catch(() => {});
 });
 // With a main window, its first-paint reveal closes the splash; this is only for paths that never make one.
 function closeSplashWhenNoMainWindow() {
-  if (startupDecisionPending) return;
+  if (startupDecisionPending || startupSplash?.failed) return;
   if (recoveryWindow && !recoveryWindow.isDestroyed()) { closeStartupSplash(); return; }
   if (mainWindow && !mainWindow.isDestroyed()) return; // its reveal owns the splash
   if (desktopStartupFulfilled && deferredStartup.size === 0) closeStartupSplash();

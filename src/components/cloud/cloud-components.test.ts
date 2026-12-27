@@ -311,6 +311,13 @@ describe("Cloud UI", () => {
     const lines: HomeBot[] = [codex("a", "Atlas", true), codex("b", "Bea", false)];
     const gate = (bot: { id: string; name: string }, over: HomeBot[] | null = lines) =>
       renderToStaticMarkup(createElement(ChatSignInGate, { bot, lines: over ?? undefined, onSignIn: noop, children: createElement("div", { id: "composer" }, "COMPOSER") }));
+    it("a turn still running keeps its Stop under the sign-in card, and the composer keeps its own", () => {
+      const over = (bot: { id: string; name: string }) => renderToStaticMarkup(createElement(ChatSignInGate, { bot, lines, onSignIn: noop, stop: createElement("button", { id: "stop" }), children: createElement("div", null, "COMPOSER") }));
+      expect(over({ id: "b", name: "Bea" })).toContain('id="stop"');
+      expect(over({ id: "a", name: "Atlas" })).not.toContain('id="stop"');
+      const view = readFileSync(new URL("../ChatView.tsx", import.meta.url), "utf8");
+      expect(view).toContain("stop={<StopTurn bot={bot} alone />}>\n      <Composer");
+    });
     it("A signed in to Codex, B not: B sees the sign-in prompt and no composer, A chats", () => {
       const b = gate({ id: "b", name: "Bea" });
       expect(b).toContain("Sign Bea in to Codex");

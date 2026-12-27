@@ -44,6 +44,7 @@ describe("the Clean up dictation setting", () => {
     const broken = { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } };
     expect(cleanupEnabled(broken)).toBe(true);
     expect(() => setCleanupEnabled(false, broken)).not.toThrow();
+    setCleanupEnabled(true, memory());
   });
 
   it("is a switch next to the voice settings", () => {
@@ -218,4 +219,26 @@ describe("stopping dictation", () => {
   it("shares its deadline with the dictation session store", () => {
     expect(read("./dictation-session.ts")).toContain("FINISH_DEADLINE_MS");
   });
+});
+
+it.each([
+  ["missing", undefined],
+  ["unreadable", { getItem: (): string => { throw Error("blocked"); }, setItem: () => {} }],
+  ["read only", { getItem: (): string => "on" }],
+  ["full", { getItem: (): string => "on", setItem: () => { throw Error("full"); } }],
+  ["ignored writes", { getItem: (): string => "on", setItem: () => {} }],
+] as const)("Off prevents cleanup requests with %s storage until explicitly re-enabled", async (_, store) => {
+  vi.stubGlobal("localStorage", store);
+  const post = vi.fn(async () => new Response(JSON.stringify({ text: "Edited", cleaned: true })));
+  try {
+    setCleanupEnabled(false);
+    const result = await requestCleanup("raw", {}, post);
+    expect(post).not.toHaveBeenCalled();
+    expect(result).toEqual({ text: "raw", cleaned: false });
+    vi.stubGlobal("localStorage", memory({ [CLEANUP_PREF_KEY]: "on" }));
+    expect(cleanupEnabled()).toBe(false);
+    setCleanupEnabled(true);
+    expect(await requestCleanup("raw", {}, post)).toEqual({ text: "Edited", cleaned: true });
+    expect(post).toHaveBeenCalledTimes(1);
+  } finally { setCleanupEnabled(true); vi.unstubAllGlobals(); }
 });

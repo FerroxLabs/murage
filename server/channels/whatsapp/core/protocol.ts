@@ -54,7 +54,7 @@ export type BridgeOptions = { access?: { allowFrom: readonly string[]; groups: i
 
 /** Host to child. The auth key travels only in `init`, never on the command line or in the environment. */
 export type HostMessage =
-  | { kind: "init"; v: number; connectionId: string; dataDir: string; authKeyHex: string; mode: "self-chat" | "contacts"; appVersion: string; lastGoodWebVersion?: [number, number, number]; lastSeenAtMs?: number; retainedBinding?: boolean; options?: BridgeOptions; dryRun?: boolean }
+  | { kind: "init"; v: number; connectionId: string; dataDir: string; authKeyHex: string; mode: "self-chat" | "contacts"; appVersion: string; lastGoodWebVersion?: [number, number, number]; lastSeenAtMs?: number; bound?: { pn: string; lid?: string }; options?: BridgeOptions; dryRun?: boolean }
   | { kind: "link"; method: "qr" | "code"; phone?: string }
   | { kind: "stop" }
   | { kind: "logout"; reqId?: string }
@@ -129,6 +129,8 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
       if (typeof raw.authKeyHex !== "string" || !/^[0-9a-fA-F]{64}$/.test(raw.authKeyHex)) return null;
       if ((raw.mode !== "self-chat" && raw.mode !== "contacts") || !str(raw.appVersion, 64)) return null;
       const version = version3(raw.lastGoodWebVersion);
+      const bound = raw.bound;
+      if (bound !== undefined && !(isRecord(bound) && str(bound.pn, 200) && bound.pn && (bound.lid === undefined || str(bound.lid, 200)))) return null;
       let options: BridgeOptions | undefined;
       if (raw.options !== undefined) {
         if (!isRecord(raw.options)) return null;
@@ -157,7 +159,7 @@ export function parseHostMessage(raw: unknown): HostMessage | null {
         ...(num(raw.lastSeenAtMs) ? { lastSeenAtMs: raw.lastSeenAtMs } : {}),
         ...(options ? { options } : {}),
         ...(raw.dryRun === true ? { dryRun: true } : {}),
-        ...(raw.retainedBinding === true ? { retainedBinding: true } : {}),
+        ...(bound ? { bound: { pn: bound.pn as string, ...(bound.lid !== undefined ? { lid: bound.lid as string } : {}) } } : {}),
       };
     }
     case "link":

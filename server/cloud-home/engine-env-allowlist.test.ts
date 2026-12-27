@@ -175,6 +175,18 @@ it("gives a routed Fuigo turn the launcher's own scratch home, never the request
   expect(run(request("fuigoAgent", env)).env.FUIGO_HOME).toBe(`${h}/.fuigo`);
 });
 
+it.each([
+  ["ordinary", {}, "", "131072"],
+  ["smaller", {}, "20000", "131072"],
+  ["invalid", {}, "200000x", "131072"],
+  ["overflow", {}, "18446744073709551616", "131072"],
+  ["small routed", { scratch: ["native/provider-turns/fuigoAgent-0123456789ab"] }, "24576", "24576"],
+  ["routed", { scratch: ["native/provider-turns/fuigoAgent-0123456789ab"] }, "262144", "262144"],
+] as const)("MCP output bytes survive the %s Cloud launch", (_, extra, value, expected) => {
+  const env: Record<string, string> = value ? { FUIGO_MAX_MCP_OUTPUT_BYTES: value } : {};
+  expect(run(request("fuigoAgent", env, extra)).env.FUIGO_MAX_MCP_OUTPUT_BYTES).toBe(expected);
+});
+
 // H96 ADDITION: the launcher rebuilds the engine's environment and drops FUIGO_ names off its allowlist, so the desktop
 // default alone never reaches a Cloud engine. The pin goes in after the scrub: a request's own value never wins.
 it.each([["absent", {}], ["the driver's 0", { FUIGO_TURN_SUMMARY: "0" }], ["a request 1", { FUIGO_TURN_SUMMARY: "1" }], ["a request empty", { FUIGO_TURN_SUMMARY: "" }]])(

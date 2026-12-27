@@ -37,6 +37,11 @@ describe("decideClose, every row of design 2.4", () => {
     expect(decideClose(undefined, fresh)).toMatchObject({ action: "retry", reconnect: true });
     expect(decideClose(999, fresh)).toMatchObject({ action: "retry", reconnect: true });
   });
+  it("a connection that failed by itself is never WhatsApp's verdict on the link, whatever number it carries", () => {
+    for (const code of [401, 403, 411, 440, 500, 503, 515, undefined]) {
+      expect(decideClose(code, { ...fresh, connectionFailed: true })).toEqual({ code, action: "retry", state: "retry", reconnect: true, wipeAuth: false, awaitCredsPersisted: false });
+    }
+  });
 });
 
 describe("reconnect policy (OpenClaw reconnect.test)", () => {

@@ -67,6 +67,8 @@ export const COMPANION_TOKEN = "c".repeat(64);
  * call, so it carries this; a request with neither header is a bare loopback
  * caller and gets the unknown-route 404 on every conversation route. */
 export const DOOR_HEADERS = { "x-murage-door-token": COMPANION_TOKEN } as const;
+/** What the owner's own phone also carries: the list of routines and runs is the owner's alone (testing/setup.ts does the same for a bare fetch). */
+const OWNER_PROOF = { "x-murage-paired-profile": COMPANION_TOKEN } as const;
 export const PAIRED_PHONE = { "x-murage-companion": "1", "x-murage-companion-token": COMPANION_TOKEN } as const;
 // State-only setup must not re-probe every installed engine for each bot.
 // Tests of default selection and actual turns retain their own selections.
@@ -173,7 +175,10 @@ export let browserRevokeFailuresRemaining = 0;
 export let browserRegisterDelayMs = 0;
 export const browserNativeEvents: Array<{ operation: string; session: string }> = [];
 export { browserEngineRefusesHost };
-export const browserFixturePrelude = pathToFileURL(join(SERVER_DIR, "testing", "unified-browser-fixture.mjs")).href;
+export const browserFixtureArgs = [
+  "--import", pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href,
+  "--import", pathToFileURL(join(SERVER_DIR, "testing", "unified-browser-fixture.mjs")).href,
+];
 export const browserSession = (botId: string, profile = "") => browserSessionId(botId, profile, "original-installation");
 export const browserRpc = (token: string, base = BASE) => fetch(`${base}/api/internal/unified-browser`, {
   method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ method: "tools/list" }),
@@ -181,7 +186,8 @@ export const browserRpc = (token: string, base = BASE) => fetch(`${base}/api/int
 export const browserMount = async (file = fakeClaudeDump, base = BASE) => {
   const dump = await readJsonFileWhenReady<{ mcpConfig: { mcpServers: Record<string, { args: string[]; env: Record<string, string> }> } }>(file);
   const mounted = dump.mcpConfig.mcpServers.browser!;
-  expect(mounted.args[0]).toMatch(/unified-browser-proxy/);
+  const metered = /(?:^|[\\/])io-proxy-launcher\.(ts|js)$/.test(mounted.args[0] ?? "");
+  expect(mounted.args[metered ? 1 : 0]).toMatch(/(?:^|[\\/])unified-browser-proxy\.(ts|js)$/);
   expect(mounted.env.MURAGE_CONTROL_TOKEN).toMatch(/^[a-f0-9]{48}$/);
   expect(mounted.env).not.toHaveProperty("AGENT_BROWSER_ENCRYPTION_KEY");
   expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN, base)).status).toBe(200);
@@ -253,7 +259,7 @@ export async function desktopTicketed(path: string): Promise<string> {
 export const api = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { ...DOOR_HEADERS, ...(body ? { "content-type": "application/json" } : {}) },
+    headers: { ...DOOR_HEADERS, ...(method === "GET" && path.split("?")[0] === "/api/routines" ? OWNER_PROOF : {}), ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   }).catch((cause: unknown) => {
     throw new Error(`fixture request failed (${method} ${path}; server exit ${child?.exitCode}):\n${stderr.slice(-6000)}`, { cause });
@@ -311,8 +317,9 @@ export const desktopApi = async (method: string, path: string, body?: unknown): 
   // Missing/stale preconditions use raw requests in the dedicated CAS suite.
   if ((method === "PATCH" || method === "PUT") && path === "/api/config" && body && typeof body === "object" && Object.hasOwn(body, "browserProfiles") && !Object.hasOwn(body, "expectedBrowserProfiles")) {
     const current = await fetch(`${BASE}/api/config`, { headers: DESKTOP_HEADERS });
-    const config = await current.json() as { browserProfiles?: Array<{ id: string; name: string }> };
-    body = { ...body, expectedBrowserProfiles: (config.browserProfiles ?? []).map(({ id, name }: { id: string; name: string }) => ({ id, name })) };
+    const config = await current.json() as { browserProfiles?: Array<{ id: string; name: string; partitionId?: string }> };
+    const profiles = config.browserProfiles ?? [];
+    body = { ...body, expectedBrowserProfiles: profiles.map(({ id, name }) => ({ id, name })), expectedBrowserPartitions: profiles.map(p => p.partitionId ?? p.id) };
   }
   const res = await fetch(`${BASE}${path}`, {
     method,
@@ -797,7 +804,7 @@ beforeAll(async () => {
     WEBHOOK_PORT = port + 1;
     WEBHOOK_BASE = `http://127.0.0.1:${WEBHOOK_PORT}`;
     stderr = "";
-    const own = spawn(process.execPath, [...fakeEngineImportArgs(), "--import", pathToFileURL(join(SERVER_DIR, "testing", "mount-evidence-preload.mjs")).href, "--import", browserFixturePrelude, "--import", pathToFileURL(join(SERVER_DIR, "testing", "search-fetch-preload.mjs")).href, "--import", pathToFileURL(join(SERVER_DIR, "testing", "lineage-state-preload.mjs")).href, ...revokeBudgetPreload, ...fixturePreloads.flatMap(url => ["--import", url]), process.env.MURAGE_IDENTITY_CONTROL_ENTRY ?? join(SERVER_DIR, "index.ts")], {
+    const own = spawn(process.execPath, [...fakeEngineImportArgs(), ...browserFixtureArgs, "--import", pathToFileURL(join(SERVER_DIR, "testing", "search-fetch-preload.mjs")).href, "--import", pathToFileURL(join(SERVER_DIR, "testing", "lineage-state-preload.mjs")).href, ...revokeBudgetPreload, ...fixturePreloads.flatMap(url => ["--import", url]), process.env.MURAGE_IDENTITY_CONTROL_ENTRY ?? join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: {

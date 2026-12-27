@@ -27,10 +27,19 @@ export type SidebarPhoneStatusKind =
 
 export interface SidebarPhoneStatus {
   kind: SidebarPhoneStatusKind;
+  /** The short words on the button. */
+  words: string;
+  /** The fuller sentence: tooltip and screen reader. */
   label: string;
   pairedCount: number;
   connectedCount: number;
 }
+
+// A browser signed in on a computer is a paired device, but not a phone. The record holds no kind; its name is what the
+// browser door wrote from the user agent (companion/src/browser.ts browserLabel), and nothing renames a device.
+const COMPUTER_BROWSER = /^(?:(?:(?:Edge|Opera|Firefox|Chrome|Safari) on )?(?:Mac|Windows|Linux)|Edge|Opera|Firefox|Chrome|Safari|Browser)$/;
+
+const pairedWords = (count: number) => (count === 1 ? "Phone paired" : `${count} phones paired`);
 
 /** Current sidecars report authenticated live event streams, so green means a
  * phone is connected now. The timestamp fallback is deliberately neutral and
@@ -40,16 +49,18 @@ export function deriveSidebarPhoneStatus(
   now: number,
 ): SidebarPhoneStatus {
   if (snapshot === undefined) {
-    return { kind: "checking", label: "Checking phone status", pairedCount: 0, connectedCount: 0 };
+    return { kind: "checking", words: "Checking phone status", label: "Checking phone status", pairedCount: 0, connectedCount: 0 };
   }
   if (snapshot === null) {
-    return { kind: "unavailable", label: "Phone status unavailable", pairedCount: 0, connectedCount: 0 };
+    return { kind: "unavailable", words: "Phone status unavailable", label: "Phone status unavailable", pairedCount: 0, connectedCount: 0 };
   }
 
-  const pairedCount = snapshot.devices.length;
+  const phones = snapshot.devices.filter((device) => !COMPUTER_BROWSER.test(device.name));
+  const pairedCount = phones.length;
   if (snapshot.error) {
     return {
       kind: "unavailable",
+      words: "Phone status unavailable",
       label: "Phone status unavailable",
       pairedCount,
       connectedCount: 0,
@@ -58,28 +69,31 @@ export function deriveSidebarPhoneStatus(
   if (!snapshot.enabled) {
     return {
       kind: "unavailable",
+      words: "Phone access off",
       label: "Phone access off",
       pairedCount,
       connectedCount: 0,
     };
   }
   if (!pairedCount) {
-    return { kind: "unpaired", label: "Pair a phone", pairedCount: 0, connectedCount: 0 };
+    return { kind: "unpaired", words: "Add phone", label: "Pair a phone", pairedCount: 0, connectedCount: 0 };
   }
 
   if (Array.isArray(snapshot.connectedDeviceIds)) {
     const live = new Set(snapshot.connectedDeviceIds);
-    const connectedCount = snapshot.devices.filter((device) => live.has(device.id)).length;
+    const connectedCount = phones.filter((device) => live.has(device.id)).length;
     if (connectedCount) {
       const label = pairedCount === 1
         ? "Phone connected"
         : connectedCount === pairedCount
           ? `${pairedCount} phones connected`
           : `${connectedCount} of ${pairedCount} phones connected`;
-      return { kind: "connected", label, pairedCount, connectedCount };
+      const words = connectedCount === 1 ? "Phone open" : `${connectedCount} phones open`;
+      return { kind: "connected", words, label, pairedCount, connectedCount };
     }
     return {
       kind: "disconnected",
+      words: pairedWords(pairedCount),
       label: pairedCount === 1 ? "Phone paired: not connected" : `${pairedCount} phones paired: none connected`,
       pairedCount,
       connectedCount: 0,
@@ -88,7 +102,7 @@ export function deriveSidebarPhoneStatus(
 
   // Compatibility with a sidecar from an older unpackaged development build.
   // Recent activity stays neutral because it is not proof of a live stream.
-  const recentCount = snapshot.devices.filter((device) => {
+  const recentCount = phones.filter((device) => {
     const age = now - device.lastSeenAt;
     return Number.isFinite(device.lastSeenAt) && age >= 0 && age <= SIDEBAR_PHONE_RECENT_MS;
   }).length;
@@ -98,11 +112,12 @@ export function deriveSidebarPhoneStatus(
       : recentCount === pairedCount
         ? `${pairedCount} phones active recently`
         : `${recentCount} of ${pairedCount} phones active recently`;
-    return { kind: "recent", label, pairedCount, connectedCount: 0 };
+    return { kind: "recent", words: pairedWords(pairedCount), label, pairedCount, connectedCount: 0 };
   }
 
   return {
     kind: "stale",
+    words: pairedWords(pairedCount),
     label: pairedCount === 1
       ? "Phone paired: not recently active"
       : `${pairedCount} phones paired: none recently active`,
@@ -169,6 +184,7 @@ export function SidebarPhoneStatusButton({
   onOpen: () => void;
 }) {
   const connected = status.kind === "connected";
+  const rail = density === "icons";
   return (
     <button
       type="button"
@@ -178,12 +194,12 @@ export function SidebarPhoneStatusButton({
       data-phone-status={status.kind}
       data-sidebar-density={density}
       className={cn(
-        "relative flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-raised",
-        density === "icons" && "mx-auto",
-        connected ? "text-success" : "text-ink-secondary hover:text-ink",
+        rail ? "sb-ib" : "sb-phone",
+        connected && "text-success",
       )}
     >
-      <Smartphone size={18} strokeWidth={1.8} />
+      <span className={rail ? "contents" : "relative grid size-8 shrink-0 place-items-center"}>
+      <Smartphone size={16} strokeWidth={1.8} />
       {status.kind === "unpaired" && (
         <span
           aria-hidden="true"
@@ -200,6 +216,8 @@ export function SidebarPhoneStatusButton({
           className="absolute bottom-1.5 right-1.5 size-1.5 rounded-full border border-panel bg-success"
         />
       )}
+      </span>
+      {!rail && <span className="min-w-0 truncate">{status.words}</span>}
     </button>
   );
 }

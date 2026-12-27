@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as decision from './decision/index.ts';
-import { LibraryProposalService, LIBRARY_REFUSALS, libraryRevision, type FaultPoint, type LibraryProposalDeps, type ResolvedLibraryPackage } from './library-proposals.ts';
+import { LibraryProposalService, LIBRARY_REFUSALS, libraryRevision, rollbackCreated, type FaultPoint, type LibraryProposalDeps, type ResolvedLibraryPackage } from './library-proposals.ts';
 import { serviceQueueFixture } from './testing/service-queue-fixture.ts';
 import { removeTempDirSync } from './testing/cleanup.ts';
 
@@ -424,5 +424,30 @@ describe('LIBRARY-PROPOSE-1023 restart and sweep', () => {
     expect(service.outcome(card.requestId)).toMatchObject({ outcome: 'failed', reason: 'not-delivered' });
     expect(stamps.get(card.requestId)).toBe("Not added: your answer couldn't be saved. Nothing was added.");
     expect(bots.size).toBe(0);
+  });
+});
+
+describe('OLDFOLDERSTUCK-1028 the undo of an import when deletions are refused', () => {
+  /** Two bots in one room, each with a routine; `refused`: whose deletion memory refuses whole. */
+  const team = (refused: string[]) => {
+    const bots = new Set(['a', 'b']), rooms = new Set(['room']), routines = new Map([['ra', 'a'], ['rb', 'b']]);
+    const check = (id: string) => { if (refused.includes(id)) throw new Error('held'); };
+    const store: LibraryProposalDeps['store'] = {
+      botExists: id => bots.has(id), botName: id => id, removeBot: async id => { check(id); return bots.delete(id); },
+      routineIdsForBots: ids => [...routines].filter(([, bot]) => ids.includes(bot)).map(([id]) => id), removeRoutine: id => { routines.delete(id); },
+      groupIdsWithin: () => [...rooms], deleteGroup: id => { check(id); rooms.delete(id); }, groupName: id => id, groupMemberIds: id => (rooms.has(id) ? ['a', 'b'] : []),
+      assertBotDeletable: check, assertGroupDeletable: check,
+    };
+    return { store, left: () => ({ bots: [...bots], rooms: [...rooms], routines: [...routines.keys()] }) };
+  };
+  it.each([
+    ['everything', ['a', 'b', 'room'], ['room', 'a', 'b'], { bots: ['a', 'b'], rooms: ['room'], routines: ['ra', 'rb'] }],
+    ['only the room', ['room'], ['room', 'a', 'b'], { bots: ['a', 'b'], rooms: ['room'], routines: ['ra', 'rb'] }],
+    ['only one bot', ['b'], ['b'], { bots: ['b'], rooms: [], routines: ['rb'] }],
+    ['nothing', [], [], { bots: [], rooms: [], routines: [] }],
+  ])('%s is refused: what stays keeps its routines and is named', async (_what, refused, named, left) => {
+    const t = team(refused);
+    expect(await rollbackCreated(t.store, ['a', 'b'], ['room'])).toEqual(named);
+    expect(t.left()).toEqual(left);
   });
 });

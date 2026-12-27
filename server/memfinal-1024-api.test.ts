@@ -186,3 +186,33 @@ it.skipIf(process.platform !== 'linux')('W-SIB-INFLIGHT the same while another r
   // edit the owner's transcript; that replay is not this lane's and is reported to MAIN. Memory must add no second copy of the words.)
   expect(last.split('dunlin3308').length - 1, "memory adds no copy of the forgotten words to the later turn's frame").toBe(1);
 }, 420000);
+
+it('a reaction to an older phone share preserves the Forget and the kept evidence', async () => {
+  const { say, thread } = await bot('Shared notes'), chat = await thread();
+  const gone = 'The red notebook is in the cupboard.', kept = 'The blue notebook is in the drawer.';
+  plan({ saves: [gone, kept] });
+  const saved = await say(`Please remember these notes. ${gone} ${kept}`, chat);
+  expect(saved.saved.map((one: any) => one.result.state)).toEqual(['active', 'active']);
+  const [first, second] = saved.saved.map((one: any) => one.result.candidateId);
+  expect((await api('POST', '/api/memory/action', { action: 'forget', kind: 'record', id: first })).status).toBe(200);
+  await expect.poll(() => store(db => db.prepare("SELECT 1 FROM memory_revoke_jobs WHERE state NOT IN ('done','undone')").get()), { timeout: 120000 }).toBeUndefined();
+
+  // Before the upgrade a phone share was captured with exactly the same identity as a typed line.
+  await fixture.stop();
+  const db = new DatabaseSync(join(fixture.info.dataDir, 'messages.db'));
+  let id: string;
+  try {
+    id = String(db.prepare("UPDATE messages SET json=json_set(json,'$.origin','companion','$.via','share') WHERE thread_id=? AND role='user' RETURNING id").get(chat)!.id);
+  } finally { db.close(); }
+  await fixture.restart();
+  headers['x-murage-surface-secret'] = (await (await fetch(fixture.info.url + '/api/desktop-secret')).json() as { secret: string }).secret;
+  const evidence = () => store(db => db.prepare(`SELECT s.revision, e.source_revision, json_extract(v.payload,'$.text') AS words
+    FROM memory_evidence e JOIN memory_sources s ON s.id=e.source_id JOIN memory_source_versions v ON v.source_id=s.id AND v.revision=s.revision
+    WHERE e.record_id=? AND s.thread_id=? AND s.message_id=?`).get(second, chat, id));
+  const before = evidence();
+  expect(before).toMatchObject({ revision: 1, source_revision: 1, words: expect.stringContaining(kept) });
+  expect(before!.words).not.toContain('cupboard');
+  const reaction = await api('POST', `/api/threads/${chat}/messages/${id}/reactions`, { emoji: '👍' });
+  expect(reaction.body.message).toMatchObject({ via: 'share', reactions: [{ emoji: '👍', by: 'user' }] });
+  expect(evidence()).toEqual(before);
+}, 420000);

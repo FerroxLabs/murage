@@ -61,7 +61,7 @@ entries:
     engines: [all]
     anchors:
       - settings-control:models/plan-sign-in
-      - "file:src/locales/en.json#\"modelPicker.signIn.claude\": \"Claude Code runs Claude models."
+      - "file:src/locales/en-settings/picker.json#\"modelPicker.signIn.claude\": \"Claude Code runs Claude models."
       - file:src/lib/engine-chat-link.ts#PLAN_SIGNIN_ANCHOR
     verified: 1.0.14
     doc: providers#use-a-plan-you-already-have
@@ -200,7 +200,7 @@ entries:
       Codex default takes precedence. Saved choices, including Claude Sonnet 5, GPT-6.1 Sol and GPT-5.6 Sol,
       stay as they are. The picker marks the current catalog recommendation.
     limits: >
-      Desktop Murage bundles Fuigo 1.0.53; install or update Claude Code and Codex separately.
+      Desktop Murage bundles Fuigo 1.0.54; install or update Claude Code and Codex separately.
       Cloud home includes Claude Code and Codex.
       Describe your model from the turn’s engine
       facts, not these recommendations.
@@ -211,7 +211,7 @@ entries:
       - settings-card:models/engines
       - 'file:server/drivers/claude.ts#default: "claude-sonnet-5-5"'
       - 'file:server/drivers/claude.ts#id: "claude-fable-5-2"'
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.53"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.54"'
       - 'file:server/drivers/codex-catalog.ts#default: "gpt-6.2-sol"'
       - file:server/default-engine.ts#export function defaultModel
       - file:server/capabilities-primer.ts#const modelId =
@@ -390,13 +390,13 @@ entries:
       - What version of Fuigo comes with Murage?
       - Which Fuigo is bundled with this Murage?
     answer: >
-      Desktop Murage bundles Fuigo 1.0.53, so it is the version your bots use unless you point Murage at another Fuigo yourself.
+      Desktop Murage bundles Fuigo 1.0.54, so it is the version your bots use unless you point Murage at another Fuigo yourself.
     limits: >
-      Older release notes name the Fuigo that shipped with that release; 1.0.53 is the current one.
+      Older release notes name the Fuigo that shipped with that release; 1.0.54 is the current one.
     platforms: [mac, windows, linux]
     engines: [fuigo]
     anchors:
-      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.53"'
+      - 'file:scripts/prepare-fuigo.mjs#export const FUIGO_VERSION = "1.0.54"'
     verified: 1.0.24
     since: 1.0.24
     doc: providers#built-in-engines

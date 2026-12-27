@@ -285,7 +285,6 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
         writer=new ZipFile();
         const manifestBytes=Buffer.from(JSON.stringify(manifest)+"\n");
         if(manifestBytes.length>32*1024**2)fail("ARCHIVE_LIMIT_EXCEEDED");
-        const archiveBytes=files.reduce((total,file)=>total+file.bytes,manifestBytes.length);
         writer.addBuffer(manifestBytes,"manifest.json",{compress:false,mode:0o100600});
         for(const file of fidelity.sources)writer.addReadStreamLazy(`state/raw/${file.path}`,{size:file.bytes,compress:false,mode:0o100600},callback=>{
           try{const stream=openFidelitySource(file);streams.add(stream);stream.once("close",()=>streams.delete(stream));callback(null,stream);}catch(error){callback(error,Readable.from([]));}
@@ -296,10 +295,13 @@ export async function writeEncryptedInstallationBackup(dataDir:string,destinatio
           try{const stream=stage.openFile(file.path);streams.add(stream);stream.once("close",()=>streams.delete(stream));callback(null,stream);}catch(error){callback(error,Readable.from([]));}
         });
         writer.once("error",error=>(writer!.outputStream as Readable).destroy(error));
-        writer.end();
+        // Count the ZIP bytes entering age, including headers on both sides of the fraction.
+        let archiveBytes:number|undefined, sent=0;
+        writer.end(undefined,(size?:number)=>{archiveBytes=size;});
         step="encrypt";
         report("encrypt",0,archiveBytes);
-        await encryptBackupStream(options.ageExecutable,options.recipient,writer.outputStream as Readable,ciphertext,{maxBytes:limits.maxBytes+64*1024**2,signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs,onBytes:bytes=>report("encrypt",bytes,archiveBytes)});
+        writer.outputStream.pause().on("data",(chunk:Buffer)=>report("encrypt",sent+=chunk.length,archiveBytes));
+        await encryptBackupStream(options.ageExecutable,options.recipient,writer.outputStream as Readable,ciphertext,{maxBytes:limits.maxBytes+64*1024**2,signal:options.signal,timeoutMs:options.timeoutMs,closeTimeoutMs:options.closeTimeoutMs});
         fidelity.assertUnchanged();
         stage.assertSourceUnchanged();
         return manifest;

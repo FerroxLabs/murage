@@ -12,47 +12,26 @@ import { FLUX_SHIPPED_MODELS } from "../../shared/flux-models.ts";
 import { FUIGO_SIGN_IN_SENTENCES, fuigoSignInOf } from "../../shared/fuigo-sign-in.ts";
 import { plainError } from "./plain-error.ts";
 import {
-  CHOOSE_ENGINE_OPTION,
-  ENGINE_DISABLED_SUFFIX,
   PICKER_ZONES,
-  engineFamilies,
   engineFamilyHeader,
-  engineMenuFamilies,
-  engineMenuKey,
-  engineMenuOptions,
   orderedPickerModels,
-  pickerHeadings,
   pickerZone,
-  pickerCountLine,
-  pickerEmptyState,
-  localPickerRows,
-  localRowLabel,
   localRowNote,
   localToolsWarning,
-  showNoLocalServerRow,
 } from "./provider-model-picker-dialog";
-import {
-  CUSTOM_MODELS_GROUP,
-  LOCAL_MODELS_GROUP,
-  NO_LOCAL_SERVER_ROW,
-  NO_MODEL_CHOSEN,
-  pickerTriggerTitle,
-  contextLabel,
-  pickerModels,
-  pickerConnectionsToRefresh,
-  unavailableSelectionLabel,
-  type PickerEngine,
-  type PickerModel,
-} from "./provider-model-picker";
+import { rowNote } from "./model-picker-view";
+import { CUSTOM_MODELS_GROUP, LOCAL_MODELS_GROUP, NO_MODEL_CHOSEN, pickerTriggerTitle, pickerModels, pickerConnectionsToRefresh, unavailableSelectionLabel, type PickerEngine, type PickerModel } from "./provider-model-picker";
+import { contextLabel } from "./provider-model-picker-dialog";
 import type { PublicProviderConnection } from "../../shared/provider-connections";
 import { FLUX_PINNED_MODELS } from "../../shared/flux-models";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { preloadModelMetadata } from "./model-metadata";
 // The snapshot is its own chunk since 1.0.18 (BUNDLE-HEADROOM-1018); these tests read it.
 beforeAll(() => preloadModelMetadata());
-// The chip and its lazy dialog (1.0.19 slice P) are one picker: read both.
-const pickerSource = ["../components/ModelPicker.tsx", "../components/ModelPickerDialog.tsx"].map((file) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8")).join("\n");
+/** The rows of the Local group. */
+const localPickerRows = (rows: readonly PickerModel[]) => rows.filter((row) => row.group === LOCAL_MODELS_GROUP);
+/** The runs of the order, by zone: a name twice means the order ladder and the zone ladder drifted apart. */
+const pickerHeadings = (ordered: readonly PickerModel[], favorites: readonly string[], recent: readonly string[]) =>
+  ordered.map((row) => pickerZone(row, favorites, recent)).filter((zone, index, zones) => zone !== zones[index - 1]);
 
 function fluxConnection(): PublicProviderConnection {
   const ids=["flux-auto","flux-reasoning","flux-standard","flux-fast","flux-pinned-glm-5-3","future-vendor-choice"];
@@ -103,6 +82,9 @@ it("refreshes cold Flux cache on open without retrying failures or refreshing un
   const failed={...cold,id:"failed",catalog:{...cold.catalog,error:{code:"offline" as const,message:"Unavailable"}}};
   const other={...cold,id:"other",preset:"openai" as const};
   expect(pickerConnectionsToRefresh([warm,cold,failed,other,{...cold,id:"disabled",enabled:false}],false)).toEqual([cold]);
+  // a list past its time is read again on opening, whoever it is of; the drawn one stays until the answer
+  const past={...other,id:"past",catalog:{...warm.catalog,stale:true}};
+  expect(pickerConnectionsToRefresh([warm,past,{...past,id:"off",enabled:false}],false)).toEqual([past]);
   expect(pickerConnectionsToRefresh([warm,failed,other],true)).toEqual([warm,failed,other]);
 });
 
@@ -167,10 +149,9 @@ describe("a local row names its machine (spec V3)", () => {
     expect(localPickerRows(pickerModels(engine([{ id: "groq/llama-3.3-70b-versatile", label: "Llama 3.3 70B", custom: true, provider: "groq" }]), []))).toEqual([]);
   });
 
-  it("shows model then server, and does not repeat the server when the label already has it", () => {
+  it("names the server on the line under the model", () => {
     const [llama] = localPickerRows(rows);
-    expect(localRowLabel(llama!)).toBe("qwen3.8-27b · llama.cpp on fixture-server");
-    expect(localRowLabel({ ...llama!, label: "qwen3.8-27b" })).toBe("qwen3.8-27b · llama.cpp on fixture-server");
+    expect(rowNote(llama!)).toEqual({ text: "llama.cpp on fixture-server · Not tested yet", warning: "" });
   });
 
   it("keeps the server on the row so two machines serving one model stay apart", () => {
@@ -243,57 +224,6 @@ describe("a pick that outlived its server", () => {
   });
 });
 
-describe("the rail is a state, not an absence", () => {
-  it("has one row to show when this computer has no local server at all", () => {
-    const cloudOnly = engine([{ id: "gpt-5", label: "GPT-5" }]);
-    const rows = pickerModels(cloudOnly, []);
-    expect(localPickerRows(rows)).toEqual([]);
-    expect(showNoLocalServerRow(cloudOnly, rows)).toBe(true);
-    // The row the picker then renders says both what is true and where to fix it.
-    expect(NO_LOCAL_SERVER_ROW).toContain("No local server detected");
-    expect(NO_LOCAL_SERVER_ROW).toContain("Settings → Models");
-  });
-
-  it("drops the row as soon as a tools engine carries a local row", () => {
-    const withServer = engine([
-      { id: "gpt-5", label: "GPT-5" },
-      { id: "srv_abcdefgh::qwen3.8-27b", label: "qwen3.8-27b", custom: true, localServer: "llama.cpp on fixture-server", localTools: "pass" },
-    ]);
-    expect(showNoLocalServerRow(withServer, pickerModels(withServer, []))).toBe(false);
-  });
-
-  it("never claims 'no local server' on openai-compat or the grok API", () => {
-    // Neither is a local engine: grok never merges the Local models inject,
-    // and openai-compat lists local rows (tools included) only as extras
-    // beside the endpoint the owner named, so the row would be noise in a
-    // cloud picker. Its Engines line says it works with local models.
-    for (const driverKind of ["openai-compat", "grok"]) {
-      const extrasOnly: PickerEngine = {
-        ...engine([{ id: "qwen3.8-27b", label: "qwen3.8-27b", custom: true }]),
-        instanceId: driverKind,
-        driverKind,
-      };
-      const rows = pickerModels(extrasOnly, []);
-      expect(rows.map((row) => row.group)).toEqual([CUSTOM_MODELS_GROUP]);
-      expect(localPickerRows(rows)).toEqual([]);
-      expect(showNoLocalServerRow(extrasOnly, rows)).toBe(false);
-    }
-  });
-
-  it("has no rail at all on an engine that cannot use a local server, or before the engine loads", () => {
-    const gemini: PickerEngine = { ...engine([{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }]), instanceId: "gemini", driverKind: "gemini" };
-    expect(showNoLocalServerRow(gemini, pickerModels(gemini, []))).toBe(false);
-    expect(showNoLocalServerRow(null, [])).toBe(false);
-    expect(showNoLocalServerRow(undefined, [])).toBe(false);
-  });
-});
-
-// ── The first-run picker ────────────────────────────────────────────────────
-// A brand-new profile has no selection at all: server/index.ts defaultSelection
-// deliberately returns {instanceId:"",model:""} rather than pinning a bot to an
-// engine that cannot answer. Every one of these read as a fault report before:
-// "0 compatible chat models", a blank engine box, and a chip that said
-// "Unavailable engine · " with nothing after the separator.
 describe("the picker with nothing configured", () => {
   it("never leaves a dangling separator in the chip tooltip", () => {
     expect(unavailableSelectionLabel("")).toBe(NO_MODEL_CHOSEN);
@@ -310,37 +240,6 @@ describe("the picker with nothing configured", () => {
     expect(pickerTriggerTitle("Claude", "Claude Sonnet 5", undefined)).toBe("Claude · Claude Sonnet 5");
   });
 
-  it("counts models only once there is an engine to count them for", () => {
-    expect(pickerCountLine(false, 0)).toBe("Pick an engine above to see the models it can run");
-    expect(pickerCountLine(false, 0)).not.toMatch(/^0 /);
-    expect(pickerCountLine(true, 0)).toBe("No models to choose here yet");
-    expect(pickerCountLine(true, 1)).toBe("1 compatible chat model");
-    expect(pickerCountLine(true, 7)).toBe("7 compatible chat models");
-  });
-
-  it("offers the engine select a row that says what it wants", () => {
-    expect(CHOOSE_ENGINE_OPTION).toBe("Choose an engine");
-  });
-
-  it("answers the empty list with both next steps, including the local one", () => {
-    const empty = pickerEmptyState(false, false);
-    expect(empty).not.toBeNull();
-    expect(empty!.title).toBe("No engine set up yet");
-    expect(empty!.action).toBeTruthy();
-    // showNoLocalServerRow needs an engine to be truthful, so it goes quiet
-    // here; this is the only thing left that can mention a local model.
-    expect(empty!.localAction).toBeTruthy();
-    expect(showNoLocalServerRow(undefined, [])).toBe(false);
-    // plain words only: no jargon, no config file, no terminal
-    for (const copy of [empty!.title, empty!.body, empty!.action, empty!.localAction]) {
-      expect(copy).not.toMatch(/config\.json|terminal|CLI|npm |install -g|~\//i);
-    }
-  });
-
-  it("stands aside once an engine is chosen, or while the user is searching", () => {
-    expect(pickerEmptyState(true, false)).toBeNull();
-    expect(pickerEmptyState(false, true)).toBeNull();
-  });
 });
 
 // ── The Engine control ────────────────────────────────────────────────────
@@ -352,39 +251,6 @@ describe("the picker with nothing configured", () => {
 function fleetEngine(instanceId: string, driverKind: string, displayName: string, enabled = true): PickerEngine {
   return { instanceId, driverKind, displayName, enabled, snapshot: { state: "available", authenticated: true }, models: { default: "m", options: [] } };
 }
-
-describe("engineMenuFamilies", () => {
-  it("gives a family of one no header, so its name is printed once", () => {
-    const families = engineMenuFamilies([fleetEngine("claude", "claudeAgent", "Claude"), fleetEngine("codex", "codex", "Codex")]);
-    expect(families.map(f => f.header)).toEqual(["", ""]);
-    expect(families.flatMap(f => f.options.map(o => o.label))).toEqual(["Claude", "Codex"]);
-    // The whole drawn text of the list, headers included: each name once.
-    expect(families.flatMap(f => (f.header ? [f.header] : []).concat(f.options.map(o => o.label)))).toEqual(["Claude", "Codex"]);
-  });
-
-  it("keeps the header for a family that groups more than one connection, where it is the only thing telling them apart", () => {
-    const families = engineMenuFamilies([
-      fleetEngine("claude", "claudeAgent", "Claude"),
-      fleetEngine("claude-work", "claudeAgent", "Claude · work account"),
-      fleetEngine("codex", "codex", "Codex"),
-    ]);
-    expect(families[0]!.header).toBe("Claude");
-    expect(families[0]!.options.map(o => o.label)).toEqual(["Claude", "Claude · work account"]);
-    expect(families[1]!.header).toBe("");
-  });
-
-  it("keeps the disabled suffix on the row itself, where the old <option> carried it", () => {
-    const [family] = engineMenuFamilies([fleetEngine("codex", "codex", "Codex", false)]);
-    expect(ENGINE_DISABLED_SUFFIX).toBe(" · Disabled");
-    expect(family!.options[0]!.label).toBe("Codex · Disabled");
-    expect(family!.options[0]!.disabled).toBe(true);
-  });
-
-  it("flattens to the selectable rows only, so arrow keys never land on a header", () => {
-    const instances = [fleetEngine("claude", "claudeAgent", "Claude"), fleetEngine("claude-work", "claudeAgent", "Claude · work"), fleetEngine("codex", "codex", "Codex")];
-    expect(engineMenuOptions(instances).map(o => o.instance.instanceId)).toEqual(["claude", "claude-work", "codex"]);
-  });
-});
 
 describe("engineFamilyHeader", () => {
   // One rule, two surfaces: the model picker's engine list and Settings →
@@ -400,56 +266,10 @@ describe("engineFamilyHeader", () => {
     expect(engineFamilyHeader(claude, [claude, work])).toBe("Claude");
   });
 
-  it("is the rule engineMenuFamilies itself uses, so the two surfaces cannot drift", () => {
-    const work = fleetEngine("claude-work", "claudeAgent", "Claude work"), codex = fleetEngine("codex", "codex", "Codex");
-    for (const family of engineFamilies([claude, work, codex])) {
-      const menu = engineMenuFamilies([claude, work, codex]).find(f => f.key === family.primary.driverKind)!;
-      expect(menu.header).toBe(engineFamilyHeader(family.primary, family.members));
-    }
-  });
 });
 
-describe("engineMenuKey", () => {
-  const shut = { open: false, index: 0, count: 3 }, listing = { open: true, index: 0, count: 3 };
-
-  it("opens on the keys a <select> opened on, landing on the current choice", () => {
-    for (const key of ["ArrowDown", "ArrowUp", "Enter", " "]) expect(engineMenuKey(key, { ...shut, index: 2 })).toEqual({ type: "open", index: 2 });
-    expect(engineMenuKey("Home", shut)).toEqual({ type: "open", index: 0 });
-    expect(engineMenuKey("End", shut)).toEqual({ type: "open", index: 2 });
-  });
-
-  it("wraps on the arrows, the way the model rows below this control wrap", () => {
-    expect(engineMenuKey("ArrowDown", listing)).toEqual({ type: "move", index: 1 });
-    expect(engineMenuKey("ArrowUp", listing)).toEqual({ type: "move", index: 2 });
-    expect(engineMenuKey("ArrowDown", { ...listing, index: 2 })).toEqual({ type: "move", index: 0 });
-    expect(engineMenuKey("Home", { ...listing, index: 2 })).toEqual({ type: "move", index: 0 });
-    expect(engineMenuKey("End", listing)).toEqual({ type: "move", index: 2 });
-  });
-
-  it("chooses on Enter or Space and closes on Escape or Tab", () => {
-    expect(engineMenuKey("Enter", { ...listing, index: 1 })).toEqual({ type: "select", index: 1 });
-    expect(engineMenuKey(" ", { ...listing, index: 1 })).toEqual({ type: "select", index: 1 });
-    expect(engineMenuKey("Escape", listing)).toEqual({ type: "close" });
-    expect(engineMenuKey("Tab", listing)).toEqual({ type: "close" });
-  });
-
-  it("leaves every other key, and a closed control's Escape, to the menu around it", () => {
-    expect(engineMenuKey("a", listing)).toEqual({ type: "none" });
-    expect(engineMenuKey("Escape", shut)).toEqual({ type: "none" });
-    expect(engineMenuKey("ArrowDown", { open: false, index: 0, count: 0 })).toEqual({ type: "none" });
-  });
-});
-
-// ── Zones and ranks, as a pair ────────────────────────────────────────────
-// orderedPickerModels decides the ORDER; pickerZone decides the HEADING over
-// each run. They are two ladders describing one partition, so a rank with no
-// zone of its own does not fail loudly — its rows quietly fall through to
-// row.group, and a later rank carrying that same group prints the heading a
-// SECOND time with another heading in between. That is a name drawn twice,
-// which is the defect this lane exists to fix, arriving from the ordering side.
 const modelRow = (model: string, label: string, group: string, provider = "Fuigo"): PickerModel =>
   ({ key: JSON.stringify(["e", null, model]), selection: { instanceId: "e", model }, label, group, provider } as PickerModel);
-
 describe("pickerZone", () => {
   const rows = { auto: modelRow("flux-auto", "Flux Auto", "Engine models"), star: modelRow("gpt-5", "GPT-5", "Engine models"), plain: modelRow("kimi-k2", "Kimi K2", "Engine models"), pinned: modelRow("flux-pinned-claude-opus-5", "Flux Pinned Claude Opus 5", "Flux Router", "flux") };
 
@@ -612,10 +432,6 @@ describe("the picker's headings never repeat", () => {
     expect(pickerHeadings([first, starred, later], [starred.key], [])).toEqual(["Engine models", "Favorites", "Engine models"]);
     // And a run really is collapsed: two adjacent rows of one zone, one heading.
     expect(pickerHeadings([first, later], [], [])).toEqual(["Engine models"]);
-  });
-
-  it("is the same fold the picker itself runs", () => {
-    expect(pickerSource).toContain("const zone=pickerZone(row,prefs.favorites,prefs.recent);const heading=zone!==previousGroup;previousGroup=zone;");
   });
 });
 

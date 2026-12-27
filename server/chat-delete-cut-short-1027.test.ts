@@ -138,3 +138,28 @@ it("a finished delete whose chat could not leave the list at the start keeps its
   rmSync(place, { recursive: true });
   expect(await nextStart("chat-old")).toEqual({ bots: ["chat-kept"], room: ["room-main", "room-old"], folder: false });
 });
+
+it("a failed proof lookup at startup keeps the listed chat and its journal", { timeout: 120_000 }, async () => {
+  await home(["chat-kept", "chat-old"]);
+  await deleteCutShort("/api/bots/finch/tasks/chat-old", "bots.json", "stop");
+  // Keep the roster save blocked so triage has to check the still-listed chat.
+  const place = join(DATA_DIR, "memory-set-aside.db"); rmSync(place, { force: true }); mkdirSync(place);
+  const hook = join(DATA_DIR, "fixture-read.mjs");
+  writeFileSync(hook, `import { DatabaseSync } from "node:sqlite";
+    const prepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function(query) {
+      if (query.includes("JOIN owner_deleted_threads") && new Error().stack.includes("ConversationDeletions.committed")) throw new Error("proof unavailable");
+      return prepare.call(this, query);
+    };`);
+  await onServer(async (call, run) => {
+    expect(run.out()).toContain("proof unavailable");
+    const bots = (await call("GET", "/api/bots?messages=0")).body.bots;
+    expect(bots[0].tasks.map((task: any) => task.threadId)).toEqual(["chat-kept", "chat-old"]);
+    const file = join(DATA_DIR, "pending-deletions.json");
+    const journal = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : [];
+    expect(journal.some((entry: any) => entry.threadIds.includes("chat-old"))).toBe(true);
+    expect(existsSync(join(desk("chat-old"), "report.md"))).toBe(true);
+  }, { NODE_OPTIONS: `--import=${pathToFileURL(hook).href}` });
+  rmSync(place, { recursive: true });
+  expect(await nextStart("chat-old")).toEqual({ bots: ["chat-kept"], room: ["room-main", "room-old"], folder: false });
+});

@@ -20,18 +20,17 @@ Below No limits, Murage also asks before these actions:
 - Messaging someone new, or someone other than you
 - Posting where other people will see it
 
-Ordinary reading never asks. An email you ask for can go to a new address without a card.
+An email you ask for can go to a new address without a card.
 
-At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused
-after an outside read, from someone else or from a routine.
+At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.
 
 ## Ask first
 
-If you would rather approve each action that changes something, click **Automatic** under the message box to switch that
+To have more control over individual actions, click **Automatic** under the message box to switch that
 conversation to **Ask first**, or open Settings, pick the bot and choose **Ask first** for its new conversations. One click switches
 back to **Automatic** at any time (it asks you to confirm first).
 
-The arrow next to it, and Settings > the bot > **Advanced**, also have Auto (asks about more than Automatic) and No limits (asks about less).
+The arrow next to it, and Bot settings > Permissions > **Level for new chats**, also have Auto (asks about more than Automatic) and No limits (asks about less).
 
 ## Upgrading
 

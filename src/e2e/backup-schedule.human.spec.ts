@@ -83,8 +83,10 @@ async function setup(page:Page,withRemote=false,optional=false){
    w.muragebox.backupSchedule.runNow=async(revision:number,...rest:unknown[])=>{w.calls.push({action:"run-now",revision,rest:rest.length});const codes:Record<string,string>={consent:"BACKUP_SCHEDULE_CONSENT_REQUIRED",active:"BACKUP_WORK_ACTIVE",busy:"BACKUP_BUSY",unknown:"PRIVATE_RUN_CANARY"};if(w.runMode==="active")w.state={...w.state,phase:"skipped"};if(codes[w.runMode])throw Error(codes[w.runMode]);w.state={...w.state,phase:"due"};return structuredClone(w.state);};
   }
  },{withRemote,optional});
- await page.goto(origin+"/__schedule");await page.waitForLoadState("networkidle");await expect(page.getByText("Daily backups are off.",{exact:false})).toBeVisible();
+ await page.goto(origin+"/__schedule");await page.waitForLoadState("networkidle");await expect(page.getByText(/^Daily backups are off\. (?!Nothing new)/)).toBeVisible();await offOnce(page);
 }
+/** One sign says that backups are off: the first card's own heading, once on the page. */
+async function offOnce(page:Page){await expect(page.getByRole("heading",{name:/^(Daily backups are off\. Nothing new is being backed up|Murage is not backing up your work)\.$/})).toHaveCount(1);}
 async function fill(page:Page){
  await page.getByLabel("Time each day",{exact:true}).fill("22:15");await page.getByLabel("Time zone",{exact:true}).fill("Asia/Bangkok");
  await openPanel(page,"Advanced");
@@ -165,7 +167,7 @@ test("explicit setup, keyboard enable/disable and safe reference replacement at 
  // Turning on collapses setup into the Schedule card: the choose button and
  // time input leave the page, and the limits under Advanced lock.
  await enable.focus();await page.keyboard.press("Enter");const disable=page.getByRole("button",{name:"Turn off",exact:true});await expect(disable).toBeEnabled();await expect(choose).toHaveCount(0);await expect(page.getByLabel("Time each day",{exact:true})).toHaveCount(0);await expect(page.getByLabel("Late start allowed (hours)",{exact:true})).toBeDisabled();
- await expect(page.getByRole("region",{name:"Schedule",exact:true})).toContainText("Daily at 22:15 (Asia/Bangkok)");await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Every day at 22:15, on this computer.");await expect(page.getByRole("region",{name:"Backups on",exact:true})).toContainText("To be sure a restore works, try one from Restore.");
+ await expect(page.getByRole("region",{name:"Schedule",exact:true})).toContainText("Daily at 22:15 (Asia/Bangkok)");await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Every day at 22:15, on this computer.");await expect(page.getByRole("region",{name:"Backups on",exact:true})).toContainText("Backups are on. Murage has no checked backup on record.");
  const first=await page.evaluate(()=>(window as any).calls.find((c:any)=>c.action==="configure"));expect(first).toEqual({action:"configure",revision:1,choices:{enabled:true,preUpgrade:false,installationRef:"fixture_install",destinationRef:"fixture_dest",recoveryRef:"fixture_key",time:"22:15",timezone:"Asia/Bangkok",catchupMs:7200000,maxBytes:1073741824,maxDurationMs:600000,selection:{scope:"application-data",credentialPolicy:"preserve-in-encrypted-fidelity"},allowIdleRestart:true}});
  for(const width of [360,390,820,1440])await inspect(page,info,"enabled",width);
  await disable.focus();await page.keyboard.press("Enter");// With a folder and key kept, setup offers to change them, not to choose from scratch.
@@ -213,7 +215,7 @@ test("pending, conflicts, stale state, review and verified receipt remain truthf
  for(const width of [390,820,1440])await inspect(page,info,"review",width);
  await page.getByRole("button",{name:"Turn off",exact:true}).click();await expect(page.getByRole("button",{name:"Choose a different folder",exact:true})).toBeDisabled();await expect(page.getByRole("button",{name:"Turn on daily backups",exact:true})).toBeDisabled();
  // Was: "Last locally verified backup: … 2,048 bytes. This is not a restore-drill result."
- await page.evaluate(()=>{const w=window as any;w.state.phase="returned";w.state.lastVerified={verifiedAt:1700000000000,bytes:2048};});await refresh.click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("checked and complete");await expect(page.getByRole("region",{name:"Restore",exact:true})).toContainText("checked");await expect(page.getByText("restore-drill",{exact:false})).toHaveCount(0);
+ await page.evaluate(()=>{const w=window as any;w.state.phase="returned";w.state.lastVerified={verifiedAt:1700000000000,bytes:2048};});await refresh.click();await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Last checked on");await expect(page.getByRole("region",{name:"Restore",exact:true})).toContainText("checked");await expect(page.getByText("restore-drill",{exact:false})).toHaveCount(0);
  // Pending status changes arrive through polling; unmount ends the timer.
  await page.evaluate(()=>{(window as any).state.pending=true;});await refresh.click();await page.evaluate(()=>{(window as any).state.pending=false;});await expect(page.getByText("Backup work is pending.",{exact:false})).toHaveCount(0);
  await page.evaluate(()=>{(window as any).state.pending=true;});await refresh.click();await page.evaluate(()=>(window as any).unmountFixture());const count=await page.evaluate(()=>(window as any).calls.length);await page.waitForTimeout(2200);expect(await page.evaluate(()=>(window as any).calls.length)).toBe(count);
@@ -284,7 +286,7 @@ test("closed-app checkbox sets up the job, keeps consent, stale status and disab
  await enable.focus();await page.keyboard.press("Enter");await expect(page.getByRole("button",{name:"Turn off",exact:true})).toBeEnabled();
  const call=await page.evaluate(()=>(window as any).calls.find((c:any)=>c.action==="configure"));expect(call.choices).toMatchObject({closedApp:true,allowClosedApp:true,allowIdleRestart:true});
  await page.evaluate(()=>{(window as any).state.lastClosedResult={status:"verified",at:1700000000000,revision:2};});await refreshSchedule(page);await expect(page.getByText("Last closed-app result:",{exact:false})).toContainText("Backup verified");
- await page.getByRole("button",{name:"Disable all scheduled backups and remove job",exact:true}).click();await expect(page.getByText("Daily backups are off.",{exact:false})).toBeVisible();await expect(page.getByText("All scheduled backups are disabled. Job removal is pending; any running backup is not cancelled.")).toBeVisible();await expect(permission).toBeChecked();await expect(enable).toBeDisabled();
+ await page.getByRole("button",{name:"Disable all scheduled backups and remove job",exact:true}).click();await expect(page.getByText(/^Daily backups are off\. (?!Nothing new)/)).toBeVisible();await offOnce(page);await expect(page.getByText("All scheduled backups are disabled. Job removal is pending; any running backup is not cancelled.")).toBeVisible();await expect(permission).toBeChecked();await expect(enable).toBeDisabled();
  await expect(page.getByRole("region",{name:/^Backups (on|off)$/})).toContainText("Removing the background job still needs attention.");
  for(const width of [390,820,1440])await inspect(page,info,"closed-removal-pending",width);
  expect(await page.evaluate(()=>(window as any).calls.filter((c:any)=>c.action.startsWith("closed-")).every((c:any)=>c.args.length===0))).toBe(true);expect(errors).toEqual([]);

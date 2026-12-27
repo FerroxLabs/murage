@@ -6,7 +6,7 @@ import { askerCancelled, handoffRequest, isTerminalRoomRequestState, type RoomRe
 import { awaitWriterGate, database, isDatabaseBusy, onDatabaseClose, transaction } from "./database.ts";
 import { isNoSpaceError } from "./disk-space.ts";
 import { afterCommit } from "./tx-scope.ts";
-import { registerLegacyDelegationParser, importLegacyDelegations, delegationTurnKey, delegationAdmissionHeld, holdForReconcile, ownerRecordMigrationPending } from "./pending-delegations-schema.ts";
+import { registerLegacyDelegationParser, importLegacyDelegations, delegationTurnKey, delegationAdmissionHeld, delegationForgetHeld, holdForReconcile, ownerRecordMigrationPending } from "./pending-delegations-schema.ts";
 import { _forgetInFlight, dispatchHandoff } from "./handoff-dispatch.ts";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { botDeleted, onOwnerDeletion, ownerDeletedThread } from "./owner-deletions.ts";
@@ -49,13 +49,13 @@ import { readDoneWhen } from "./done-when.ts";
 import { DATA_DIR } from "./config.ts";
 import { newId } from "./contracts.ts";
 import type { ApprovalBus } from "./peer-approval.ts";
-import { turnSucceeded } from "./turn-outcome.ts";
+import { turnWorkWhole } from "./turn-outcome.ts";
 import { ROUTINE_PERMISSION_MODES, type RoutinePeerSource } from "./routine-permissions.ts";
 
 import type { BotRecord, Store } from "./store.ts";
 import { owedReplyOf, type OwedReply } from "./handoff-reply.ts";
 import { murageLine } from "./murage-line.ts";
-import { hopAutomationAncestry, turnLevelAt } from "./automation-ancestry.ts";
+import { hopAutomationAncestry, isOwnersWork, readLevel, turnLevelAt } from "./automation-ancestry.ts";
 
 /** Every row a handoff leaves in its source conversation names who handed
  * off when that conversation is a room. Several bots delegate in a room, and
@@ -118,6 +118,8 @@ export interface DelegationItem {
   automationAncestry?: boolean;
   /** Whether the turn that queued this did the owner's own work (automation-ancestry.ts turnLevelAt). Absent: queued by 1.0.26, or held. */
   ownWork?: boolean;
+  /** The level that turn had (turnLevelAt), taken when it queued this. */
+  sourceLevel?: import("./store.ts").CardLevel;
   /** L5H (Fable r2 H1): the host generation of the turn that queued this hand-off, so a recovered start reads the run that
    * owned that exact turn. Host-set at the boundary from the authenticated claim, never from tool input. */
   sourceGeneration?: string;
@@ -695,6 +697,7 @@ export const DELEGATION_STOP_FAILED = "DELEGATION_STOP_FAILED: the handoff could
  * (owner-deletions.ts), so a committed deletion never leaves a runnable row; this removes any a later write added and the receipts. */
 export function forgetDelegationsForThreads(threadIds: readonly string[]): void {
   const gone = new Set(threadIds);
+  let failed: { error: unknown } | undefined;
   if (gone.size) {
     try { transaction(() => {
       const forget = stmts().removeThread;
@@ -706,13 +709,14 @@ export function forgetDelegationsForThreads(threadIds: readonly string[]): void 
         packs.run(threadId, threadId);
       }
     }, { op: "delegation-forget" }); }
-    catch (error) { console.error("delegations: could not forget a deleted conversation's handoffs", error); }
+    catch (error) { failed = { error }; }
   }
   const kept = receipts.filter((receipt) => !gone.has(receipt.sourceThreadId));
   if (kept.length !== receipts.length) {
     receipts = kept;
     saveReceipts();
   }
+  if (failed) throw failed.error;
 }
 
 export function findDelegationReceipt(id: string): DelegationReceipt | null {
@@ -1096,6 +1100,8 @@ export function parsePendingItem(value: unknown): PendingDelegationItem | null {
   // PHONEAUD, fails closed: only an explicit false is an owner chain. A row written before this field (or damaged) counts as automation.
   loaded.automationAncestry = !Object.hasOwn(item, "automationAncestry") || item.automationAncestry !== false;
   if (typeof item.ownWork === "boolean") loaded.ownWork = item.ownWork;
+  const sourceLevel = readLevel(item.sourceLevel);
+  if (sourceLevel) loaded.sourceLevel = sourceLevel;
   if (item.waitingOnBusy === true) {
     loaded.waitingOnBusy = true;
     // A queue written before this field existed restarts its clock.
@@ -1465,7 +1471,7 @@ export function queueDelegation(
   // own record decides, and a source with no record counts as automation. A caller can only add the mark, never clear it. Always written
   // explicitly, so a loaded row can tell an owner chain from one written before this field (parsePendingItem).
   // (an item that states its ancestry was asked for by an earlier turn than the newest: it says whose work it is itself, or does not know)
-  if (item.automationAncestry === undefined) queued.ownWork = turnLevelAt(sourceThreadId) === "own";
+  if (item.automationAncestry === undefined) { queued.sourceLevel = turnLevelAt(sourceThreadId); queued.ownWork = isOwnersWork(queued.sourceLevel); }
   queued.automationAncestry = item.automationAncestry === true || hopAutomationAncestry(sourceThreadId);
   // work the owner allowed or sent again later, and a project's work (published after its turn succeeded), have no turn to wait for
   const waitsForTurn = !held && !resend;
@@ -1533,10 +1539,10 @@ export function queueDelegation(
   return persist(() => bus.prepareDelegation?.(from.id, target.id, sourceThreadId, item.message, id, held) ?? "owner");
 }
 
-/** A source thread's turn ended: what it queued runs only when the turn ran to its end (turnSucceeded). A failed turn, a
+/** A source thread's turn ended: what it queued runs only when the turn ran to its end or lost no more than its closing text (turnWorkWhole). A failed turn, a
  * Stop (the owner's or a host's) and Murage's own Ask stop all drop the turn's queue instead (STOP1), so a hand-off a
  * halted Ask turn queued never runs later. Returns which it did. */
-export function settleQueuedDelegations(bus: CommsBus, approvalBus: ApprovalBus, threadId: string, event: { ok: boolean; stopReason?: string | null; turnId?: string }, fromBotId?: string): "discarded" | "drained" {
+export function settleQueuedDelegations(bus: CommsBus, approvalBus: ApprovalBus, threadId: string, event: { ok: boolean; stopReason?: string | null; turnId?: string; closingTextCut?: true }, fromBotId?: string): "discarded" | "drained" {
   // only the hand-offs of the turn that ended: an ending that comes late leaves those of the turn running now where they are
   const ended = new Set<string>();
   for (const [id, turn] of sendingTurns) {
@@ -1547,7 +1553,7 @@ export function settleQueuedDelegations(bus: CommsBus, approvalBus: ApprovalBus,
     if (own) { ended.add(id); sendingTurns.delete(id); }
   }
   retryOwedRemovals(bus);
-  if (!turnSucceeded(event)) {
+  if (!turnWorkWhole(event)) {
     discardDelegations(bus, threadId, fromBotId, item => ended.has(item.id) || (event.turnId ? item.senderTurnId === event.turnId : !sendingTurns.has(item.id)));
     return "discarded";
   }
@@ -2336,7 +2342,7 @@ export function resendHeldDelegation(bus: CommsBus, id: string, options: HeldAct
   const name = bus.store.bot(row.to_bot_id)?.name ?? row.to_bot_id;
   // FORGET FENCE W2 (Astra fencebuild7 item 2): a held hand-off a word Forget held after it was held (forgetInDelegations) is never sent again: it ends
   // with its cancelled receipt (no words) and goes, as the dispatch closes one that was still waiting
-  if (parsed.forgetHeld === true) {
+  if (delegationForgetHeld(db, id)) {
     // as "already_ran" below: the row and its held line go first, then the receipt, whose own settle ends the chip
     releaseHeld(bus.store, held, closeAndRemove, "request_ended");
     recordDelegationReceipt({ id, sourceThreadId: row.source_thread_id, toBotId: row.to_bot_id, toBotName: name, status: "cancelled", result: status("receipt_cancelled") });

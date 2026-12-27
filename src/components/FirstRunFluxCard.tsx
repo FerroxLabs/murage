@@ -45,12 +45,13 @@ import { ActionButton } from "./ActionButton";
 import {
   FLUX_KEY_NOT_A_KEY,
   FLUX_KEY_REJECTED,
+  FLUX_SIGNIN_KEY_REFUSED,
   fluxBridge,
   readFluxStatus,
   saveAndProveFluxKey,
 } from "@/lib/flux-key-paste";
 import { fluxDesktopSigninEnabled } from "@/lib/feature-flags";
-import { cancelFluxSignin, fluxSigninBridge, openFluxSignin, signInAndProveFlux, unsavedFluxKey, type FluxSigninOutcome } from "@/lib/flux-signin";
+import { cancelFluxSignin, fluxSigninBridge, openFluxSignin, recheckFluxSignin, refusedFluxSignin, signInAndProveFlux, unsavedFluxKey, type FluxSigninOutcome } from "@/lib/flux-signin";
 import { SETUP_FLUX_PROVED_ANSWER, SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { opensPurchasePages } from "@/lib/native-shell";
@@ -72,6 +73,7 @@ import {
   skipSetupStep,
   useSetupView,
 } from "./FirstRunChrome";
+import { enterSaves } from "@/lib/composer-enter";
 
 const copy = FIRST_RUN_COPY.flux.key;
 
@@ -158,7 +160,7 @@ function FirstRunFluxKeyInput({ value, busy, onChange, onSubmit, className = "" 
       disabled={busy}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") {
+        if (enterSaves(event)) {
           event.preventDefault();
           onSubmit();
         }
@@ -271,7 +273,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
   // through useAction so a page that will not open says so.
   const openAccount = useAction(() => openOutside(FLUX_ACCOUNT_URL));
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState(() => (!settled && unsavedFluxKey() ? fluxSigninError(unsavedFluxKey()) : ""));
+  const [failure, setFailure] = useState(() => (settled ? "" : unsavedFluxKey() ? fluxSigninError(unsavedFluxKey()) : refusedFluxSignin() ? FLUX_SIGNIN_KEY_REFUSED : ""));
   // THE SIGN-UP SCREEN. 1.0.12 (UX-FIRSTRUN-SCALE-1012 §1.5) puts the key
   // field on the card itself, for somebody who already has a key, with
   // "I need a key" opening the sign-up page and switching to this screen,
@@ -402,14 +404,30 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
     if (settled && screen === "waiting") void cancelFluxSignin(signinBridge);
   }, [settled, screen]);
 
+  const afterSignin = {
+    request: api,
+    refresh: refreshAfterKey,
+    answer: (proof: "proved" | "unproved") => answerSetupStep("flux", proof === "proved" ? SETUP_FLUX_PROVED_ANSWER : SETUP_FLUX_UNPROVED_ANSWER),
+  };
   const signIn = () => {
     if (busy || !signinBridge || needsInternet()) return;
-    void follow(signInAndProveFlux({
-      bridge: signinBridge,
-      request: api,
-      refresh: refreshAfterKey,
-      answer: (proof) => answerSetupStep("flux", proof === "proved" ? SETUP_FLUX_PROVED_ANSWER : SETUP_FLUX_UNPROVED_ANSWER),
-    }));
+    void follow(signInAndProveFlux({ bridge: signinBridge, ...afterSignin }));
+  };
+
+  /** A key that is saved and not accepted yet is asked about again. A second sign-in would only make a second key. */
+  const tryAgain = async () => {
+    if (!refusedFluxSignin()) return signIn();
+    if (busy || needsInternet()) return;
+    setBusy(true);
+    const outcome = await recheckFluxSignin(afterSignin);
+    if (!shown.current) return;
+    setBusy(false);
+    if (!outcome.ok && outcome.code === "no-key") return signIn();
+    if (!outcome.ok) return setFailure(fluxSigninError(outcome.cause));
+    setFailure("");
+    setActed(true);
+    setProved(outcome.proof === "proved");
+    setScreen(outcome.proof === "proved" ? "connected" : "ready");
   };
 
   /** End the open sign-in, then do `next`, unless it had already finished. */
@@ -551,7 +569,7 @@ export function FirstRunFluxCard({ settled }: { settled: boolean }) {
           <TriangleAlert size={14} aria-hidden="true" className="mt-1 shrink-0" />
           <span className="min-w-0 break-words">{failure}</span>
         </div>
-        <FirstRunFluxMain disabled={busy} onClick={signIn}>{copy.tryAgain}</FirstRunFluxMain>
+        <FirstRunFluxMain disabled={busy} onClick={() => void tryAgain()}>{copy.tryAgain}</FirstRunFluxMain>
         <FirstRunFluxWays disabled={busy} ways={[pasteWay, otherWay, notNowWay]} />
         {offlineLine}
         {declined}

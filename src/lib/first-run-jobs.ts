@@ -24,6 +24,7 @@
 // anybody remembering. This file joins those words to behaviour and holds
 // nothing readable of its own.
 
+import { SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief.ts";
 import { FIRST_RUN_COPY } from "./first-run-copy.ts";
 import { SETUP_JOB_APPS, type SetupJobApp, type SetupView } from "../../shared/setup.ts";
 
@@ -99,6 +100,8 @@ export interface FirstRunJobTag {
  */
 export interface FirstRunJobWorld {
   fluxReady: boolean;
+  /** The saved key was never tried: Flux Router could not be reached when it went in, and the Chief has just said so. */
+  fluxUntried?: boolean;
   /** There is NOTHING ON THIS COMPUTER AT ALL, not even a signed-out engine,
    *  so detection was skipped and the Flux screen carries its framing. The
    *  framing predicate, not the readiness one: see `nothingCanAnswer`. */
@@ -146,12 +149,13 @@ export interface FirstRunJobWorld {
 export type FirstRunCloudRows = Readonly<Record<FirstRunJobId, { title: string; sub: string }>>;
 
 export function firstRunJobWorld(
-  view: Pick<SetupView, "fluxReady" | "nothingToThinkWith" | "nothingCanAnswer" | "connectedJobApps">,
+  view: Pick<SetupView, "fluxReady" | "nothingToThinkWith" | "nothingCanAnswer" | "connectedJobApps"> & { steps?: readonly { id: string; note?: string }[] },
   search: FirstRunSearchRouting,
   cloudRows?: FirstRunCloudRows,
 ): FirstRunJobWorld {
   return {
     fluxReady: view.fluxReady,
+    ...(view.steps?.some((step) => step.id === "flux" && step.note === SETUP_FLUX_UNPROVED_ANSWER) ? { fluxUntried: true } : {}),
     nothingToThinkWith: view.nothingToThinkWith,
     nothingCanAnswer: view.nothingCanAnswer,
     connected: view.connectedJobApps ?? [],
@@ -440,7 +444,8 @@ export function chiefStatusLine(world: FirstRunJobWorld, engineName: string): st
   if (world.cloud) return "";
   const lines = FIRST_RUN_COPY.chat.jobs.status;
   const state = chiefState(world);
-  if (state === "connected") return lines.connected;
+  // A saved key is enough to offer the jobs, not to call it connected.
+  if (state === "connected") return world.fluxUntried ? "" : lines.connected;
   if (state === "no-brain") return lines.noBrain;
   if (state === "signed-out") return lines.signedOut;
   const named = engineName.trim();

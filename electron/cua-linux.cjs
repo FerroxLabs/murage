@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 
-const CERTIFIED_DRIVER_VERSION = "0.73.7";
+const CERTIFIED_DRIVER_VERSION = "0.84.1";
 const CERTIFIED_MANIFEST_SCHEMA = "1";
 const DEFAULT_TIMEOUT_MS = 8_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 512 * 1024;
@@ -551,8 +551,8 @@ function validateManifest(manifest, binaryPath) {
     !invocation ||
     typeof invocation.command !== "string" ||
     !Array.isArray(invocation.args) ||
-    invocation.args.length !== 1 ||
-    invocation.args[0] !== "mcp"
+    // What the pinned release answers for a full tool list. Murage starts its own `mcp --embedded --socket`, which lists every tool.
+    JSON.stringify(invocation.args) !== '["mcp","--legacy-mcp"]'
   ) {
     throw commandFailure("unsupported-manifest", "Cua Driver returned an unsupported MCP contract.");
   }

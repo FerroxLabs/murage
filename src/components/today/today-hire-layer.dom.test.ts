@@ -77,7 +77,7 @@ it('renders the current Chief in the Tell composer and the Your day hint', async
 it('R13-M7: Today Hire a bot opens the hire-bot layer (via hire-bot-today) in the job box and Escape returns to the Hire button', async () => {
   const app = mount(h(TodayView, { needs: { count: 0, stale: false, top: [], rows: [] } as never, health: 'ok' as never, firstRun: false, chiefBotId: null, remote: false }));
   await settle();
-  const hire = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent?.trim() === 'Hire a bot')!;
+  const hire = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find(node => node.textContent?.trim() === 'New bot')!;
   expect(hire).toBeDefined();
   const returned = vi.fn(); hire.addEventListener('focus', returned);
   act(() => { hire.focus(); hire.click(); });

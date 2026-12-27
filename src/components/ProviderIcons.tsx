@@ -269,6 +269,13 @@ export function PresetProviderMark({ preset, size = 16, className }: IconProps &
 }
 
 /** An engine's mark: the provider mark the engine list carries (an OpenAI-compatible server's host), else its driver's. */
+/** The mark of a saved connection's provider, or null when none is drawn for it. */
+export function connectionMark(preset: string | undefined): ProviderIconPreset | null {
+  if (preset === "chatgpt") return "openai";
+  if (preset === "supergrok") return "xai";
+  return preset && ["anthropic", "openai", "xai", "google", "deepseek", "mistral", "openrouter"].includes(preset) ? preset as ProviderIconPreset : null;
+}
+
 export function InstanceProviderMark({ instance, size = 16, className }: IconProps & {
   instance: { driverKind: string; icon?: ProviderIcon };
 }) {

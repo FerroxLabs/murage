@@ -3,11 +3,10 @@
 // Producer owner: recall-scope (view/query hooks). Consumer owner: recall-scope (isolated HTTP acceptance fixture).
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { expect } from 'vitest';
 import { launchVerificationServer } from '../../scripts/control-murage.ts';
 import { countControlSource, sendCountCommand } from './bounded-reads.ts';
-const source=(name:string)=>JSON.stringify(fileURLToPath(new URL(`../${name}`,import.meta.url)));
+const source=(name:string)=>JSON.stringify(new URL(`../${name}`,import.meta.url).href);
 const bot = { id: '00000000-0000-4000-8000-000000000001', threadId: '00000000-0000-4000-8000-000000000002', name: 'Reader' };
 const room = { id: '00000000-0000-4000-8000-000000000003', threadId: '00000000-0000-4000-8000-000000000004' };
 const conversationScope = '00000000-0000-4000-8000-000000000005';
