@@ -305,7 +305,7 @@ test("a single click previews a file and the next click reuses the tab; Keep ope
   await expect(page.getByTestId("workspace-document")).toHaveAttribute("data-mode", "edit");
   await page.getByRole("button", { name: "Open deck.pptx" }).click();
   await expect(tabs(page)).toHaveCount(3);
-  await expect(page.getByText("No preview for this format.")).toBeVisible();
+  await expect(page.getByText("Murage can't show this kind of file here.")).toBeVisible();
   await page.screenshot({ path: test.info().outputPath("pane-tabs-light.png") });
 });
 

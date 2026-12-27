@@ -25,7 +25,7 @@ export function boxFixture(root,gatedHandle){
   if(tail===''&&method==='GET')return json({box:{id:box.id,name:box.name,state:box.state}});
   if(tail===''&&method==='PATCH'){box.name=body.name;return json({box:{id:box.id,name:box.name,state:box.state}});}
   if(tail===''&&method==='DELETE'){boxes.delete(box.id);return json({ok:true});}
-  if(tail==='/desktop'&&method==='POST')return json({desktopUrl:'http://127.0.0.1:1/fixture-desktop'});
+  if(tail==='/desktop'&&method==='POST')return json({desktopUrl:'https://1.1.1.1/fixture-desktop'});
   if(tail==='/commands'&&method==='POST'){
    // Provisioning installs an inert guest image, not the provider bootstrap
    // on this host. This receipt is never accepted as a scenario action.

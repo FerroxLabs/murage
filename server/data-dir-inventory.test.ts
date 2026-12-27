@@ -128,6 +128,7 @@ it("classifies the restore alert marker without changing its existing backup beh
 const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
   "server/memory/open-set-aside.ts": { "<<name>>": "the rescue copy READS each existing top-level name (readdirSync) to copy it into the sibling <data>-rescue-<ts> folder; it writes no new name inside the data folder except memory-rescue.json (classified)" },
   "server/settle-copy.ts": { "<<name>>": "deletes only the fixed SEARCH_FILES family (search.db, search.db-wal, search.db-shm), all explicitly excluded; T-INVENTORY and per-family M16 tests cover each name" },
+  "server/step-detail.ts": { "<<name>>": "removes only the unreleased step-details.db and its -wal and -shm files at startup; details now stay in memory" },
   "server/memory/upgrade-copies.ts": { "<<name>>": "only the fixed UPGRADE_COPY_NAMES (messages.pre-memory-v2/v3/v4.db, all classified) and their -wal/-shm/-journal (q1022-disk)" },
   "server/data-roots.ts": { "<<name>>": "RootName is workspaces or providers, both classified top-level roots" },
   "server/cloud-home/home-volume-spec.ts": {
@@ -148,6 +149,7 @@ const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
   },
   "server/memory/settings.ts": { "<<part>>": "path parts inside DATA_DIR/memory-model, checked by memoryModelPath" },
   "server/project-work-profile.ts": { "removed-work-folders": "nonexistent paths preserve removed work folder slots on old cards, never written" },
+  "server/conversation-deletion.ts": { "<<name>>": "deletes only a deleted chat's messages-<id>.json and messages-<id>.json.imported (both classified)" },
   "server/project-migration.ts": { "<<name>>": "deletes only project-rows-before-prune-*.db.partial and its side files, and side files beside a final copy (all classified), matched by name before removal" },
   "server/installation-app-schema-downgrade.ts": { "<<LEGACY_DELEGATIONS_FILE>>": "delegations.json (classified): the 1.0.1 queue file the downgrade writes back" },
   "server/index.ts": { "<<relative>>": "relative paths inside DATA_DIR/workspaces", "<<BACKUP_RUNS_NAME>>": "Cloud-published backup-runs.json, covered by the application-data backup test above" },

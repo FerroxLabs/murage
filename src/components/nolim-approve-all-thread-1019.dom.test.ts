@@ -312,3 +312,49 @@ describe('C6 the button after a result', () => {
     expect(buttons()[0]!.textContent).toBe('Approve all');
   });
 });
+
+describe('C7 a press answers the requests that were on the list when it was shown', () => {
+  it.each([true, false])('one that arrived after that stays for the next press, and the line says so (reminder off: %s)', async (cautionDismissed) => {
+    world.surface = { show: true, app: 'desktop', cautionDismissed };
+    const press = async () => {
+      await clickFirst();
+      if (cautionDismissed) return;
+      const go = Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Got it')!;
+      await act(async () => { go.click(); }); await flush();
+    };
+    fate(['r1', 'r2', 'r3', 'r4'], 'eligible');
+    const view = mount(queue(['r1', 'r2'])); await flush();
+    view.rerender(queue(['r1', 'r2', 'r3', 'r4'])); await flush();
+    await press();
+    expect(world.previews).toEqual([{ thread: { threadId: 't1', requestIds: ['r1', 'r2'] } }]);
+    expect(world.applies.map((a) => a.requestIds)).toEqual([['r1', 'r2']]);
+    expect(line()).toContain('Approved 2.');
+    expect(line()).toContain('Press Approve all for the rest.');
+    view.rerender(queue(['r3', 'r4'])); await flush();
+    await press();
+    expect(world.applies.map((a) => a.requestIds)).toEqual([['r1', 'r2'], ['r3', 'r4']]);
+  });
+
+  it('when none of the requests it was shown with can go this way, it does not say that nothing is left', async () => {
+    fate(['r3', 'r4'], 'eligible');
+    const view = mount(queue(['r1', 'r2'])); await flush();
+    view.rerender(queue(['r1', 'r2', 'r3', 'r4'])); await flush();
+    await clickFirst();
+    expect(world.applies).toEqual([]);
+    expect(line()).toBe('The list changed. Press Approve all again.');
+    await clickFirst();
+    expect(world.applies.map((a) => a.requestIds)).toEqual([['r3', 'r4']]);
+  });
+
+  it('when every request it was shown with is gone, a press answers none of the new ones and asks for another press', async () => {
+    fate(['r3', 'r4'], 'eligible');
+    const view = mount(queue(['r1', 'r2'])); await flush();
+    view.rerender(queue(['r2', 'r3', 'r4'])); await flush();
+    view.rerender(queue(['r3', 'r4'])); await flush();
+    await clickFirst();
+    expect(world.applies).toEqual([]);
+    expect(line()).toBe('The list changed. Press Approve all again.');
+    await clickFirst();
+    expect(world.applies.map((a) => a.requestIds)).toEqual([['r3', 'r4']]);
+  });
+});

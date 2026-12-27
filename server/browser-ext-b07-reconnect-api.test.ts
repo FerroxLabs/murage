@@ -11,7 +11,7 @@
 // fake Claude CLI, the native-messaging registration (no Chrome install in the container) and the extension's answers behind the
 // native host (a binding map: bind, stop, anything else answers the task as it is).
 // Owners: this witness = q1026-browser-ext; broker = browser-extension-broker.ts owners; rulings = MAIN.
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -20,7 +20,7 @@ import { launchVerificationServer, type VerificationServer } from "../scripts/co
 import { runNativeHost, readHostConfig, FrameDecoder, encodeFrame } from "../electron/browser-extension-host.mjs";
 
 // The broker socket must stay under the 100-byte Unix limit: a short runtime root outside the fixture's data dir.
-const runtimeRoot = mkdtempSync(join(tmpdir(), "b07r-"));
+const runtimeRoot = mkdtempSync(join(process.platform === "win32" ? tmpdir() : realpathSync("/tmp"), "b07r-"));
 const instrumentation = `
 const { registerHooks } = await import('node:module');
 process.env.MURAGE_BROWSER_EXTENSION_RUNTIME_ROOT = ${JSON.stringify(runtimeRoot)};

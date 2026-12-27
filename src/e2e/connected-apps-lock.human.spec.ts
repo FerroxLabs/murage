@@ -99,7 +99,7 @@ for (const [skin, width] of [["dark", 1100], ["light", 1100], ["dark", 390], ["l
   await open(page, { skin, width });
   await expect(lock(page)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Connect your apps", exact: true })).toBeVisible();
-  await expect(page.getByText("Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them, with a daily allowance included.", { exact: true })).toBeVisible();
+  await expect(page.getByText("Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.", { exact: true })).toBeVisible();
   await expect(primary(page)).toBeVisible();
   await expect(page.getByRole("button", { name: /own key/i })).toHaveCount(0);
   // The live panel's controls are not there to be found.

@@ -6,19 +6,23 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { WINDOWS_CURSOR_SHA256, WINDOWS_DRIVER_SHA256 } from "../shared/cua-driver-windows-pins.mjs";
+import { WINDOWS_PREVIOUS, WINDOWS_DRIVER_SHA256 } from "../shared/cua-driver-windows-pins.mjs";
 
 const resources = process.argv[2];
 if (!resources) { console.error("usage: verify-windows-package.mjs <win-unpacked/resources>"); process.exit(2); }
-const dir = path.join(resources, "cua-win32-x64");
-const expected = { "cua-cursor-theme.exe": WINDOWS_CURSOR_SHA256, "cua-driver.exe": WINDOWS_DRIVER_SHA256 };
-const present = fs.readdirSync(dir).sort();
 const problems = [];
-if (JSON.stringify(present) !== JSON.stringify(Object.keys(expected).sort())) problems.push(`staged files are ${present.join(", ")}`);
-for (const [name, sha] of Object.entries(expected)) {
-  const file = path.join(dir, name);
-  const actual = fs.existsSync(file) ? createHash("sha256").update(fs.readFileSync(file)).digest("hex") : "missing";
-  if (actual !== sha) problems.push(`${name} sha256 ${actual} is not the pinned ${sha}`);
+for (const [folder, expected] of [
+  ["cua-win32-x64", { "cua-driver.exe": WINDOWS_DRIVER_SHA256 }],
+  ["cua-previous-win32-x64", { "cua-driver.exe": WINDOWS_PREVIOUS.driver, "cua-cursor-theme.exe": WINDOWS_PREVIOUS.cursor }],
+]) {
+  const dir = path.join(resources, folder);
+  const present = fs.readdirSync(dir).sort();
+  if (JSON.stringify(present) !== JSON.stringify(Object.keys(expected).sort())) problems.push(`staged files are ${present.join(", ")}`);
+  for (const [name, sha] of Object.entries(expected)) {
+    const file = path.join(dir, name);
+    const actual = fs.existsSync(file) ? createHash("sha256").update(fs.readFileSync(file)).digest("hex") : "missing";
+    if (actual !== sha) problems.push(`${name} sha256 ${actual} is not the pinned ${sha}`);
+  }
 }
 if (problems.length) { console.error(`packaged Windows driver check failed:\n  ${problems.join("\n  ")}`); process.exit(1); }
 console.log("packaged Windows driver files match the pins");

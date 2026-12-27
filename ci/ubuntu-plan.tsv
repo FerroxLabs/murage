@@ -7,7 +7,7 @@
 1	companion/test/push-revocations.test.ts	20.3
 1	electron/backup-budget-a.test.mjs	0.0
 1	electron/cloud-home-startup.test.mjs	0.1
-1	electron/cua-linux-runtime-0737.test.mjs	0.0
+1	electron/cua-linux-runtime-0841.test.mjs	0.0
 1	electron/cua-windows-main-wiring.test.mjs	0.0
 1	electron/gh21-backup-cleanup.test.mjs	0.0
 1	scripts/after-pack-memory.test.mjs	0.4
@@ -4850,7 +4850,6 @@
 21	src/components/phone/PhoneSheet.test.ts	0.0
 21	src/components/shell/RailDoors.test.ts	0.0
 21	src/lib/browser-choice.test.ts	0.0
-21	src/lib/call-grant.test.ts	0.0
 21	src/lib/cloud-signin-status.test.ts	0.0
 21	src/lib/engine-login-view.test.ts	0.0
 21	src/lib/flux-key-problem-cloud.test.ts	0.0

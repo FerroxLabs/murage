@@ -76,7 +76,7 @@ it.each(symlinkCorpus.flatMap(row=>[false,true].map(safe=>({...row,safe,label:sa
       if(/^AR11[a-f]-HOLD$/.test(id)){
         // MAIN RULING INT-CONFLICT-DEFAULT b56074275c / 81619a8f43: the reviewed archive-output guard adds a Full access card; preserve frozen action/evidence bytes.
         const frozen=JSON.parse((expected as {bytes:string}).bytes);
-        frozen.verdict={approve:null,source:'always-ask',rule:'protected-path',reason:'protected-path',note:'This points a program Murage does not know as read-only at a folder your computer needs to run. Murage always asks before a command like this, at every access level.'};
+        frozen.verdict={approve:null,source:'always-ask',rule:'protected-path',reason:'protected-path',note:'This points a program Murage does not know as read-only at a folder your computer needs to run. Murage asks before a command like this.'};
         expected={bytes:JSON.stringify(frozen),actionHash:hash(frozen)};
       }
       if(id==='B04-HOLD'||id==='B04-destination-HOLD'){

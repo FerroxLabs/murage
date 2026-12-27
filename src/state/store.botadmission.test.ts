@@ -638,3 +638,11 @@ describe("P13 (client half): the DELETE effect's classes", () => {
   });
 });
 
+
+it("DAYFIX9 a complete own-browser selection clears Guest in answers and frames", () => {
+  for (const deliver of [answer, frame]) {
+    const state = numbered(bot("x", 4, { browserMode: "builtin", browserProfile: "guest" }));
+    expect(held(reducer(state, deliver(bot("x", 5))))?.browserProfile).toBe("guest");
+    expect(held(reducer(state, deliver(bot("x", 5, { browserMode: "builtin" }))))?.browserProfile).toBeUndefined();
+  }
+});

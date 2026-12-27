@@ -8,12 +8,12 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig } from "./config.ts";
 
-/** What still asks in Automatic, in plain words (rulebook 12 edge list). The notice and its help article name these. */
+/** Automatic mode examples from docs/automatic-mode.md. */
 export const AUTOMATIC_ALWAYS_ASKS: readonly string[] = [
-  "Deleting a lot at once, like a whole folder or drive",
-  "Spending money because a web page, email or file told it to",
-  "Messaging someone new, or someone other than you",
-  "Posting where other people will see it",
+  "At every level, Murage asks before a wipe it recognizes, like deleting your home folder, a system folder or a whole disk. Automatic and No limits can delete an ordinary folder without asking.",
+  "Murage refuses payments it recognizes after reading outside content or when someone else asks. In Automatic, it asks about other payments it recognizes.",
+  "Automatic asks before messaging someone new or someone other than you. An email you request can go to a new address without asking.",
+  "Automatic asks before posting where others can see it.",
 ];
 
 /** A fresh install has neither a saved config nor a saved bot. Any one of them means an earlier version ran here: that is an

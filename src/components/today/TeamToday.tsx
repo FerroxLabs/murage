@@ -51,7 +51,7 @@ export function TeamToday({ bots, routines, runs, now, onOpen, onHire, children 
       <div data-today="team-today">
         <Rows>
           {shown.map((line) => (
-            <Row key={line.botId} wrap onOpen={() => onOpen(line.botId)} title={line.name} lead={<span aria-hidden="true"><BotAvatar bot={byId.get(line.botId)!} size={28} /></span>}
+            <Row key={line.botId} wrap onOpen={() => onOpen(line.botId)} title={line.name} lead={<span aria-hidden="true"><BotAvatar bot={byId.get(line.botId)!} size={28} state="happy" animated={false} trackPointer={false} /></span>}
               meta={`${lastWords(line, now)} · ${line.next !== null ? t("ux.l2a.today.bot.next", { when: whenLabel(line.next, now) }) : t("ux.l2a.today.bot.noNext")}`}
               trail={<span data-bot-state={line.state}><Badge tone={TONE[line.state]}>{t(STATE_KEY[line.state])}</Badge></span>} />
           ))}

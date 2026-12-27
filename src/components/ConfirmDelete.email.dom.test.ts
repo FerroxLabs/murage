@@ -6,7 +6,7 @@ import { act, createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
 import { ConfirmDelete, useDeletionPreview } from './ConfirmDelete';
-import { ArchivedBotsPanel } from './Sidebar';
+import { ArchivedBotsPanel } from './SidebarArchived';
 import { initialState, type Bot } from '../state/store';
 
 const fixture = vi.hoisted(() => ({ dispatch: vi.fn(), api: vi.fn(), state: {} as unknown }));

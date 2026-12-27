@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "memory-notice-reader",
+    "account": "Independent read-only review of the memory notice in eight languages and this registry entry"
+  },
+  "author": "memory-notice",
+  "date": "2026-12-27",
+  "base": "8003f500ca2d0470b04564a8ffa52d4628a4dbe1",
+  "scope": "Four memory settings messages in eight languages",
+  "strings": {
+    "en:memoryReview.error.notebookNotCleaned": {
+      "text": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "en:memoryReview.error.notFound": {
+      "text": "This saved entry was not found.",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "en:memoryReview.forgetNote": {
+      "text": "Forget looks for the same words. The same fact in other words can stay.",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "en:memoryReview.forgotten": {
+      "text": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "de:memoryReview.error.notebookNotCleaned": {
+      "text": "Bots erhalten diesen gespeicherten Eintrag nicht mehr. Die Bereinigung des Notizbuchs ist noch nicht abgeschlossen.",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "de:memoryReview.error.notFound": {
+      "text": "Dieser gespeicherte Eintrag wurde nicht gefunden.",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "de:memoryReview.forgetNote": {
+      "text": "Vergessen sucht nach denselben Wörtern. Anders formuliert kann dieselbe Information erhalten bleiben.",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "de:memoryReview.forgotten": {
+      "text": "Überall vergessen, wo dieselben Wörter gefunden wurden. Prüfe das Notizbuch des Bots auf andere Formulierungen.",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "es:memoryReview.error.notebookNotCleaned": {
+      "text": "Los bots ya no reciben esta entrada guardada. La limpieza del cuaderno aún no ha terminado.",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "es:memoryReview.error.notFound": {
+      "text": "No se encontró esta entrada guardada.",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "es:memoryReview.forgetNote": {
+      "text": "Olvidar busca las mismas palabras. El mismo dato puede quedar si se expresa de otra manera.",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "es:memoryReview.forgotten": {
+      "text": "Se ha olvidado el dato donde se encontraron las mismas palabras. Revisa si aparece de otra forma en el cuaderno del bot.",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "fr:memoryReview.error.notebookNotCleaned": {
+      "text": "Les bots ne reçoivent plus cette entrée enregistrée. Le nettoyage du carnet n’est pas encore terminé.",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "fr:memoryReview.error.notFound": {
+      "text": "Cette entrée enregistrée est introuvable.",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "fr:memoryReview.forgetNote": {
+      "text": "Oublier recherche les mêmes mots. La même information peut rester si elle est formulée autrement.",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "fr:memoryReview.forgotten": {
+      "text": "L’information a été oubliée partout où les mêmes mots ont été trouvés. Vérifie si elle figure sous une autre forme dans le carnet du bot.",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "hi:memoryReview.error.notebookNotCleaned": {
+      "text": "बॉट को अब यह सहेजी हुई प्रविष्टि नहीं मिलती। नोटबुक की सफ़ाई अभी पूरी नहीं हुई है।",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "hi:memoryReview.error.notFound": {
+      "text": "यह सहेजी हुई प्रविष्टि नहीं मिली।",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "hi:memoryReview.forgetNote": {
+      "text": "भूलने पर वही शब्द खोजे जाते हैं। दूसरे शब्दों में लिखी वही बात रह सकती है।",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "hi:memoryReview.forgotten": {
+      "text": "जहाँ भी वही शब्द मिले, वहाँ यह बात भुला दी गई है। बॉट की नोटबुक में देखें कि कहीं यही बात दूसरे शब्दों में तो नहीं लिखी है।",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "ja:memoryReview.error.notebookNotCleaned": {
+      "text": "この保存済みの項目はもうボットに渡されません。ノートからの削除はまだ完了していません。",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "ja:memoryReview.error.notFound": {
+      "text": "この保存済みの項目が見つかりませんでした。",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "ja:memoryReview.forgetNote": {
+      "text": "「メモリを消去」では同じ言葉を探します。別の言い方で書かれた同じ内容は残ることがあります。",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "ja:memoryReview.forgotten": {
+      "text": "同じ言葉が見つかった箇所ではすべて忘れました。ボットのノートに別の言い方で残っていないか確認してください。",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryReview.error.notebookNotCleaned": {
+      "text": "Os bots não recebem mais esta entrada salva. A limpeza do caderno ainda não terminou.",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryReview.error.notFound": {
+      "text": "Esta entrada salva não foi encontrada.",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryReview.forgetNote": {
+      "text": "Esquecer procura as mesmas palavras. A mesma informação pode ficar se estiver escrita de outra forma.",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "pt-br:memoryReview.forgotten": {
+      "text": "A informação foi esquecida em todos os trechos com as mesmas palavras. Confira se ela aparece de outra forma no caderno do bot.",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    },
+    "zh:memoryReview.error.notebookNotCleaned": {
+      "text": "机器人不再收到这条已保存的记录。笔记本还没有清理完毕。",
+      "en": "Bots no longer get this saved entry. Cleaning the notebook isn't finished yet.",
+      "verdict": "pass"
+    },
+    "zh:memoryReview.error.notFound": {
+      "text": "未找到这条已保存的记录。",
+      "en": "This saved entry was not found.",
+      "verdict": "pass"
+    },
+    "zh:memoryReview.forgetNote": {
+      "text": "“忘记”会查找相同的词语。同一件事如果换了说法，仍可能保留。",
+      "en": "Forget looks for the same words. The same fact in other words can stay.",
+      "verdict": "pass"
+    },
+    "zh:memoryReview.forgotten": {
+      "text": "凡是找到相同词语的地方，都已忘记这条信息。请检查机器人的笔记本里是否还有其他说法。",
+      "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

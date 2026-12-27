@@ -22,6 +22,16 @@ export interface PhoneRegistration {
   updatedAt: number;
 }
 
+/** The first phone apps that run an offer marked `permission: "run"`. Apps before them drop the whole answer, so they get a card. */
+const RUNS_FROM = { ios: [1, 0, 2], android: [1, 0, 13] } as const;
+export function runsWithoutCard(reg: Pick<PhoneRegistration, "platform" | "appVersion"> | null): boolean {
+  const v = reg && /^(\d+)\.(\d+)\.(\d+)$/.exec(reg.appVersion)?.slice(1).map(Number);
+  if (!v) return false;
+  const from = RUNS_FROM[reg.platform];
+  const i = v.findIndex((n, at) => n !== from[at]);
+  return i < 0 || v[i]! > from[i]!;
+}
+
 export type RevocationReason = "removed" | "switch-off";
 
 export type PutResult =

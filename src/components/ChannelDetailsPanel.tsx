@@ -21,6 +21,7 @@ import { fromAnswer } from "@/state/answer-tag";
 import { groupNumbers } from "@/lib/record-numbers";
 import { t } from "@/lib/i18n";
 import { rescueNotice } from "@/lib/memory-notes";
+import { errorSentence } from "@/lib/memory-review";
 import type { MemoryRecord } from "../../shared/memory";
 import type { WorkspaceListResponse } from "../../shared/workspace-files";
 import { BotAvatar } from "./Avatar";
@@ -162,7 +163,7 @@ export function ChannelDetailsPanel({
  * and whichever About is open hears the answer. The room's pinned line saves through the same function, so About and the pinned line
  * never have two saves of one channel in flight. */
 export type InstructionsAnswer = { text: string; kept?: string; keptName?: string; refused?: { cause: unknown } };
-type InstructionsSave = { hear?: (answer: InstructionsAnswer) => void };
+type InstructionsSave = { /** Started in Project settings, whose typed text its answer may clear. */ settings?: true; hear?: (answer: InstructionsAnswer) => void; kept?: () => void };
 const instructionSaves = new Map<string, InstructionsSave>();
 const saveWatchers = new Set<() => void>();
 const watchSaves = (watcher: () => void) => { saveWatchers.add(watcher); return () => { saveWatchers.delete(watcher); }; };
@@ -199,6 +200,7 @@ export function saveChannelInstructions(dispatch: (action: Action) => void, grou
         return;
       }
       if (group) dispatch({ type: "groupPatched", origin: fromAnswer(group), group: { id: groupId, bulletin: group.bulletin, ...(name === undefined ? {} : { name: group.name }), ...groupNumbers(group) } });
+      save.kept?.();
       answered({ text, kept: typeof group?.bulletin === "string" ? group.bulletin : undefined, keptName: name === undefined ? undefined : group?.name });
     },
     (cause: unknown) => answered({ text, refused: { cause } }),
@@ -838,7 +840,7 @@ export function MemorySection({ group }: { group: Group }) {
       return listed.records ?? [];
     } catch (cause) {
       if (!alive.current) return null;
-      setRecords([]);
+      setRecords(null);
       setError(cause instanceof Error ? cause.message : String(cause));
       return null;
     }
@@ -864,6 +866,12 @@ export function MemorySection({ group }: { group: Group }) {
       // memories again and says so once that read shows the memory moved on (SE33). A failed read leaves its own line.
       // Only a refusal the server answered (400 settings.ts:502, 409 MEMORY_CHANGED) can mean "changed elsewhere"; a lost reply never does.
       const status = (cause as { status?: number } | null)?.status;
+      // The memory is gone and only a notebook is left to clean: the list as it is now, and the Memory page's sentence, not the code.
+      if (/MEMORY_NOTEBOOK_NOT_CLEANED/.test(reasonOf(cause))) {
+        await load();
+        if (alive.current) setError(readError => [errorSentence(cause), readError].filter(Boolean).join(" "));
+        return;
+      }
       const refused = typeof body.id === "string" && (status === 400 || status === 409);
       const fresh = refused ? await load() : [];
       if (!alive.current || fresh === null) return;
@@ -880,7 +888,7 @@ export function MemorySection({ group }: { group: Group }) {
     <MemoryDropZone group={group} className={CARD} after={load}>
       <span className={FIELD_LABEL}>What this {channelNoun(group)} remembers</span>
       <p className={FIELD_NOTE}>
-        {records === null ? "Reading…" : roomMemorySentence(group.name, records.length)} Only the bots in here can see it.
+        {records === null ? !error && "Reading…" : roomMemorySentence(group.name, records.length)} Only the bots in here can see it.
       </p>
       {records !== null && records.length === 0 && !scopeId && (
         <p className={FIELD_NOTE}>Nothing has been kept from this chat yet. Anything worth keeping will show up here.</p>
@@ -941,7 +949,7 @@ export function MemorySection({ group }: { group: Group }) {
                     onClick={() =>
                       void act(
                         { action: "forget", kind: "record", id: record.id, revision: record.version },
-                        "Forgotten. It is gone from here.",
+                        t("memoryReview.forgotten"),
                       )
                     }
                     className={BUTTON}

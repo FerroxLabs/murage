@@ -1,0 +1,150 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-picker-copyrev2",
+    "account": "claude opus 5.6 subagent, second fresh read-only copy seat for cl-1028-picker: only texts reworded after the first seat's fails; wrote, proposed and reviewed none of them before"
+  },
+  "author": "cl-1028-picker",
+  "date": "2026-12-25",
+  "base": "7270cb657a4392c81232db5ad91f98081513b15d",
+  "scope": "Model picker version 4, reworded after the first seat",
+  "strings": {
+    "en:picker.about.flux": {
+      "text": "Our own. It runs on Fuigo, the engine we built.",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "de:picker.about.flux": {
+      "text": "Unser eigener Dienst. Er läuft auf Fuigo, unserer eigenen Engine.",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "de:picker.tier.fast.text": {
+      "text": "Schnelle Antworten",
+      "en": "Quick answers",
+      "verdict": "pass"
+    },
+    "es:picker.about.flux": {
+      "text": "Es nuestro. Funciona con Fuigo, el motor que creamos.",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "fr:picker.about.flux": {
+      "text": "C’est le nôtre. Il tourne sur Fuigo, le moteur que nous avons créé.",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "fr:picker.runs.textOther": {
+      "text": "Plusieurs programmes peuvent exécuter ces modèles. Celui qui paie reste le même.",
+      "en": "More than one program can run these models. Who pays stays the same.",
+      "verdict": "pass"
+    },
+    "fr:picker.used.same": {
+      "text": "{bot} peut attendre, ou continuer maintenant avec le même modèle en utilisant du crédit Flux.",
+      "en": "{bot} can wait, or carry on now with the same model on Flux credit.",
+      "verdict": "pass"
+    },
+    "fr:picker.used.other": {
+      "text": "{bot} peut attendre, ou continuer maintenant avec du crédit Flux.",
+      "en": "{bot} can wait, or carry on now on Flux credit.",
+      "verdict": "pass"
+    },
+    "hi:picker.status.subscription": {
+      "text": "आपका सब्सक्रिप्शन",
+      "en": "Your subscription",
+      "verdict": "pass"
+    },
+    "hi:picker.about.flux": {
+      "text": "यह हमारा अपना है। यह Fuigo पर चलता है, जो इंजन हमने बनाया है।",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "hi:picker.about.subscription": {
+      "text": "साइन इन है। भुगतान आपके {name} सब्सक्रिप्शन से।",
+      "en": "Signed in. Paid by your {name} subscription.",
+      "verdict": "pass"
+    },
+    "hi:picker.pays.subscription": {
+      "text": "आपका सब्सक्रिप्शन",
+      "en": "your subscription",
+      "verdict": "pass"
+    },
+    "hi:picker.next.subscription": {
+      "text": "आपका {name} सब्सक्रिप्शन",
+      "en": "your {name} subscription",
+      "verdict": "pass"
+    },
+    "hi:picker.effort": {
+      "text": "प्रयास",
+      "en": "Effort",
+      "verdict": "pass"
+    },
+    "hi:picker.busy": {
+      "text": "{bot} काम कर रहा है। उसे रोकें या जवाब का इंतज़ार करें, फिर मॉडल या प्रयास बदलें।",
+      "en": "{bot} is working. Stop it or wait for the answer, then change the model or effort.",
+      "verdict": "pass"
+    },
+    "ja:picker.status.usedUntil": {
+      "text": "使い切りました（{time}まで）",
+      "en": "Used up until {time}",
+      "verdict": "pass"
+    },
+    "ja:picker.about.flux": {
+      "text": "私たちのサービスです。私たちが作ったエンジンFuigoで動きます。",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "ja:picker.used.same": {
+      "text": "{bot}は待つことも、同じモデルのままFluxクレジットで今すぐ続けることもできます。",
+      "en": "{bot} can wait, or carry on now with the same model on Flux credit.",
+      "verdict": "pass"
+    },
+    "ja:picker.used.other": {
+      "text": "{bot}は待つことも、Fluxクレジットで今すぐ続けることもできます。",
+      "en": "{bot} can wait, or carry on now on Flux credit.",
+      "verdict": "pass"
+    },
+    "ja:picker.used.wait": {
+      "text": "{bot}は待つことも、別のアカウントを使うこともできます。",
+      "en": "{bot} can wait, or use another account.",
+      "verdict": "pass"
+    },
+    "ja:picker.effort": {
+      "text": "推論レベル",
+      "en": "Effort",
+      "verdict": "pass"
+    },
+    "ja:picker.busy": {
+      "text": "{bot}は作業中です。停止するか回答を待ってから、モデルや推論レベルを変更してください。",
+      "en": "{bot} is working. Stop it or wait for the answer, then change the model or effort.",
+      "verdict": "pass"
+    },
+    "pt-br:picker.about.flux": {
+      "text": "É nosso. Roda no Fuigo, o mecanismo que criamos.",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "zh:picker.about.flux": {
+      "text": "这是我们自己的服务。它运行在我们打造的引擎 Fuigo 上。",
+      "en": "Our own. It runs on Fuigo, the engine we built.",
+      "verdict": "pass"
+    },
+    "zh:picker.costRange": {
+      "text": "费用 1 至 3 级，共 3 级",
+      "en": "cost 1 to 3 of 3",
+      "verdict": "pass"
+    },
+    "zh:picker.effort": {
+      "text": "思考强度",
+      "en": "Effort",
+      "verdict": "pass"
+    },
+    "zh:picker.busy": {
+      "text": "{bot} 正在工作。请停止它或等待回答，然后再更改模型或思考强度。",
+      "en": "{bot} is working. Stop it or wait for the answer, then change the model or effort.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

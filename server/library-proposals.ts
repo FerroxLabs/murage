@@ -37,8 +37,11 @@ export type FaultPoint = 'before-claim' | 'journal-write' | 'outcome-write' | 'a
 export async function rollbackCreated(store: LibraryProposalDeps['store'], botIds: readonly string[], groupIds: readonly string[]): Promise<string[]> {
   const kept: string[] = [];
   const keptMembers = new Set<string>();
+  // Asked before anything goes: a bot or room whose deletion is refused whole (memory set aside at this start) keeps its routines too.
+  for (const id of groupIds) try { store.assertGroupDeletable?.(id); } catch { for (const member of store.groupMemberIds(id)) keptMembers.add(member); }
   for (const id of botIds) {
-    try { for (const routineId of store.routineIdsForBots([id])) store.removeRoutine(routineId); }
+    if (keptMembers.has(id)) continue;
+    try { store.assertBotDeletable?.(id); for (const routineId of store.routineIdsForBots([id])) store.removeRoutine(routineId); }
     catch { keptMembers.add(id); }
   }
   for (const id of groupIds) {
@@ -71,6 +74,8 @@ export interface LibraryProposalDeps<Token extends ProposalToken = ProposalToken
     groupIdsWithin(ids: readonly string[]): string[]; deleteGroup(id: string): void;
     /** A room the cleanup could not delete is named on the card and its members are kept with it. */
     groupName(id: string): string; groupMemberIds(id: string): string[];
+    /** Throws when the deletion would be refused whole; changes nothing. */
+    assertBotDeletable?(id: string): void; assertGroupDeletable?(id: string): void;
   };
   ownerAudience(token: Token): boolean;
   noLimits(token: Token): boolean;

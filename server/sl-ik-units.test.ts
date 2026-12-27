@@ -66,6 +66,17 @@ describe("K2: one resolver for every turn", () => {
     }
     expect(task.modelSelection).toEqual(PIN);
   });
+  it("a pick whose model has ended never moves to the bot's connection, which another account may pay for", () => {
+    const out = resolveTurnSelection({ modelSelection: PIN }, bot, { routine: false }, NOW, deps({ refuse: { [PIN.model]: { ok: false, code: "ended" } } }));
+    expect(out.selection).toEqual(PIN);
+    expect(out.line).toBeUndefined();
+  });
+  it("does not heal onto a bot whose engine is known signed out: the owner reads what is wrong with the chat's own model", () => {
+    const out = (signedOut?: boolean) => resolveTurnSelection({ modelSelection: PIN }, bot, { routine: false }, NOW,
+      deps({ refuse: { [PIN.model]: { ok: false, code: "disabled" } }, signedOut: (selection) => signedOut === true && selection.instanceId === BOT.instanceId }));
+    expect(out(true)).toEqual({ selection: PIN });
+    expect(out(false)).toEqual({ selection: BOT, line: healedLine("Ember") });
+  });
   it("a pick refused for its limit, or both refused, does not heal: today's refusal words stay", () => {
     expect(resolveTurnSelection({ modelSelection: PIN }, bot, { routine: false }, NOW, deps({ refuse: { [PIN.model]: { ok: false, code: "plan-limit" } } })).selection).toEqual(PIN);
     const both = deps({ refuse: { [PIN.model]: { ok: false, code: "disabled" }, [BOT.model]: { ok: false, code: "disabled" } } });

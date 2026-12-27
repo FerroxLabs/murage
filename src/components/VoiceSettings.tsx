@@ -21,6 +21,7 @@ import { FLUX_ELEVEN_NOTE, needsAdding, voicesUrl, isVoicePreview, previewMessag
 import { useBotSettingsDraft } from "./bot-settings-drafts";
 import { systemVoiceOffer } from "../../shared/system-voices";
 import { opensPurchasePages } from "@/lib/native-shell";
+import { enterSaves } from "@/lib/composer-enter";
 
 const SAMPLE = "Morning. Overnight the tests went green, and I left two notes for you in the thread.";
 
@@ -289,7 +290,7 @@ export function VoiceSettings({
             type="password"
             value={key}
             onChange={(e) => setKey(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && key.trim() && void saveKey()}
+            onKeyDown={(e) => enterSaves(e) && key.trim() && void saveKey()}
             placeholder={configured ? "••••••••  (paste to replace)" : "Paste your ElevenLabs API key"}
             aria-label="ElevenLabs key"
             autoComplete="off"

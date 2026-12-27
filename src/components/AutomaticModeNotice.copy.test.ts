@@ -19,3 +19,7 @@ it("the Learn more article names the bot's Approvals card where Auto and No limi
   const line = AUTOMATIC_HELP_ARTICLE.find((text) => text.includes("No limits (asks about less)"));
   expect(line).toContain(`${card?.label()} under the bot's Permissions`);
 });
+
+it("limits the server wipe example to recognized wipes", () => {
+  expect(SERVER_ALWAYS_ASKS[0]).toBe("At every level, Murage asks before a wipe it recognizes, like deleting your home folder, a system folder or a whole disk. Automatic and No limits can delete an ordinary folder without asking.");
+});

@@ -1,5 +1,5 @@
 import { REFUSAL_REASONS, type Reason } from "../../shared/flux-busyloop";
-import { fluxRefusalLine } from "../../shared/flux-refusal-copy";
+import { fluxRefusalLine, namedSuccessorLine, namesNoKey, STEPS_ALREADY_RAN } from "../../shared/flux-refusal-copy";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
@@ -32,7 +32,7 @@ export function gatewayBusyResetTime(at: number): string {
   return new Date(at).toLocaleTimeString(localeCode(), { hour: "numeric", minute: "2-digit" });
 }
 
-export function GatewayBusyCard({ engine, reason, resetsAt, waitSeconds, shortReason, onRetry, onChooseAI, onGetHelp }: { engine: string; reason: GatewayBusyReason; resetsAt?: number; waitSeconds?: number; shortReason?: string; onRetry?: () => void; onChooseAI?: () => void; onGetHelp?: () => void }) {
+export function GatewayBusyCard({ engine, reason, resetsAt, waitSeconds, shortReason, line, stepsRan, onRetry, onChooseAI, onGetHelp }: { engine: string; reason: GatewayBusyReason; resetsAt?: number; waitSeconds?: number; shortReason?: string; /** The refusal row's own text. */ line?: string; /** steps of this turn already ran: the card says to ask only for the rest */ stepsRan?: boolean; onRetry?: () => void; onChooseAI?: () => void; onGetHelp?: () => void }) {
   const titleId = useId();
   const name = engine.trim().slice(0, 80) || "Fuigo";
   const plan = ["freeCap", "planCap", "requestCap"].includes(reason) && opensPurchasePages();
@@ -40,16 +40,16 @@ export function GatewayBusyCard({ engine, reason, resetsAt, waitSeconds, shortRe
   // H116: the store apps offer no Flux page, mail or support link at all.
   const store = !opensPurchasePages();
   // H95: on a Cloud home a refusal with no reason offers no Flux page; Send again is the next step.
-  const accountAction = store || (cloudHome && reason === "keyRefused") ? undefined : ["freeCredit", "planAllowance", "spendCap"].includes(reason)
+  const accountAction = store || (cloudHome && namesNoKey(reason)) ? undefined : ["freeCredit", "planAllowance", "spendCap"].includes(reason)
     ? { href: FLUX_BILLING_PAGE, label: "Open Flux billing" }
-    : ["keyBudget", "keyTokens", "botBudget", "keyLifetime", "keyRevoked"].includes(reason)
+    : ["keyBudget", "keyTokens", "botBudget", "keyLifetime", "keyRevoked", "keyExpired", "keyNotAccepted"].includes(reason)
       ? { href: FLUX_KEYS_PAGE, label: "Open Flux keys" }
-      : ["accountCeiling", "creditHold", "keyAccess", "keyNotFound", "accessUnknown"].includes(reason)
+      : ["accountCeiling", "creditHold", "keyBlocked", "keyAccess", "keyNotFound", "accessUnknown"].includes(reason)
         ? { href: "mailto:support@fluxrouter.ai", label: "Contact Flux support" }
         : reason === "fluxStop" || reason === "keyRefused" ? { href: fluxSignInUrl("/home"), label: "Open Flux account" } : undefined;
   // H116: the provider's own short reason can carry purchase advice; the store apps drop such a line.
   const plainReason = storeSafeText(shortReason, undefined);
-  const fixed = reason !== "repeated" ? fluxRefusalLine(reason, cloudHome, store) : undefined;
+  const fixed = reason !== "repeated" ? namedSuccessorLine(reason, stepsRan ? line?.replace(STEPS_ALREADY_RAN, "").trimEnd() : line) ?? fluxRefusalLine(reason, cloudHome, store) : undefined;
   const credit = gatewayBusyOffersCredit(reason, opensPurchasePages());
   // Only the hourly gate names a time, and only one the server sent (never a guessed hour).
   const until = reason === "hourly" && typeof resetsAt === "number" && Number.isFinite(resetsAt) ? gatewayBusyResetTime(resetsAt) : null;
@@ -59,6 +59,7 @@ export function GatewayBusyCard({ engine, reason, resetsAt, waitSeconds, shortRe
         <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning" aria-hidden="true"><Hourglass size={19} /></span>
         <p id={titleId} className="min-w-0 flex-1 break-words text-[15px] font-semibold leading-snug">{until ? t("gatewayBusy.hourly.until", { time: until }) : fixed ?? t(`gatewayBusy.${(store && reason === "hold" ? "busy" : reason) as "busy" | "credit" | "unresolved" | "hold" | "freeCap" | "hourly" | "repeated"}.title`, { engine: name })}</p>
       </div>
+      {stepsRan && <p className="mt-2 text-[13px] text-ink-secondary" data-gateway-steps-ran>{STEPS_ALREADY_RAN}</p>}
       {(reason === "busy" || reason === "hold") && typeof waitSeconds === "number" && Number.isFinite(waitSeconds) && <p className="mt-2 text-[13px] text-ink-secondary">Try again in about {waitSeconds} seconds.</p>}
       {["keyBudget", "keyTokens", "botBudget", "planAllowance"].includes(reason) && typeof resetsAt === "number" && Number.isFinite(resetsAt) && <p className="mt-2 text-[13px] text-ink-secondary">Requests resume on {new Date(resetsAt).toLocaleDateString(localeCode(), { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" })} (UTC).</p>}
       {reason === "repeated" && plainReason && <p className="mt-2 break-words text-[13px] text-ink-secondary">{plainReason}</p>}

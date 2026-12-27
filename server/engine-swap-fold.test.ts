@@ -1,4 +1,5 @@
 import { appendFixtureMessage } from './testing/approval-card.ts';
+import { StepRows } from "./step-rows.ts";
 import { BotOutsideWrites } from "./bot-outside-writes.ts";
 import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 import { productionAdmittedInstance } from "./testing/admission-fence.ts";
@@ -70,6 +71,7 @@ import { createReplySpeakerTurns } from "./reply-speaker-guard.ts";
 import type { RuntimeEvent, SourceContext } from "./contracts.ts";
 import { ShellSessionRegistry } from "./shell-session-state.ts";
 import { TurnUsageRoutines } from "./turn-usage-routine.ts";
+import { StepDetailStore } from "./step-detail.ts";
 
 type FixtureRun = { id: string; threadId: string; status: string };
 function fixtureRoutines(listRuns: () => FixtureRun[] = () => []) {
@@ -179,7 +181,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     engineSignInResume: new EngineSignInResume(),
     stopTurnKey: (threadId: string, turnId: string | undefined) => turnId ? `${threadId}\n${turnId}` : undefined,
     releaseLocalVmThread: noop, retiredProviderTurns: new Set(), removeGroupGoalCoordinatorTurn: noop,
-    turnUsage: new Map(), lateMemoryRedispatches: new Map(), lateRebuildWatches: new Map(), turnRefusalNotes: new Map(),
+    turnUsage: new Map(), lateMemoryRedispatches: new Map(), lateRebuildWatches: new Map(), turnRefusalNotes: new Map(), closeNotices: new Map(),
     takeReleasedStoppedTurn: () => false, consumeReleasedStoppedTurn: noop, settleDirectAttempts: noop,
     // TURNKEEP W17 (index.ts keptStoppedTurnEnded): a stopped kept turn's terminal event ends its parked passes; no kept turn is parked here
     keptStoppedTurnEnded: noop,
@@ -229,6 +231,8 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     toolStartedTurns: new Set(), TOOL_STARTED_TURNS_MAX: 4096,
     // the engines that last said they need signing in (index.ts module declaration, engine-signin-owed.ts): the real one, none marked
     engineSignInOwed: new EngineSignInOwed(),
+    // what single steps were asked and answered (index.ts module declaration, step-detail.ts): the real store, no call in it
+    stepDetails: new StepDetailStore(),
     // which tools are shell commands (auto-approve.ts), the real one, as in production
     isCommandTool,
     fluxMemoryCapture: { begin() {}, observe() {}, release() {} },
@@ -242,7 +246,7 @@ function foldFixture(policy?: ConstructorParameters<typeof EventBus>[1]) {
     groupSpeakers: new Map(), turnEngineByThread: stamps, memoryDispatches: new Map(),
     // the model Flux reported serving each thread's turn (usage-tags: stored on the reply), empty: these fixtures are no Flux turn
     turnServedModelByThread: new Map(),
-    toolMessageByItem: new Map(), toolRowByItem: new Map(), narrateTool: () => "Sending", screenTouchingTool: () => false,
+    stepRows: new StepRows(), toolMessageByItem: new Map(), toolRowByItem: new Map(), narrateTool: () => "Sending", screenTouchingTool: () => false,
     turnOutputRoots: new Map(), freshReplayConfirmations: new WeakMap(), isMemoryProvenanceEcho: () => false, lastReply: new Map(), sessionAudienceByThread: new Map(), registry: { get: () => instance },
     isUnattended: () => false, exactAllowKeyFor: noop, routineRunLevel: () => null,
     routinePeerSources: new Map(), routinePeerApprover: (value: unknown) => value,

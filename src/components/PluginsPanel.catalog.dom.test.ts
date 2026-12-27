@@ -44,6 +44,19 @@ const click = async (text: RegExp) => {
   act(() => button!.click()); await settle();
 };
 
+it.each(["gmail", "googlecalendar", "slack", "buffer"])("shows on-use sign-in checks for %s", async slug => {
+  const app = { ...card(slug), label: slug };
+  respond([app]);
+  stub.inventory.mockResolvedValue({
+    services: { [slug]: { connected: true, accounts: [{ id: "work", status: "ACTIVE" }] } },
+    apps: { [slug]: app }, authoritative: true,
+  });
+  mount(h<{ embedded?: boolean }>(PluginsPanel, { embedded: true }));
+  await settle();
+  expect(renderedSlugs()).toEqual([slug]);
+  expect(document.body.textContent).toContain("Murage checks this app when it is used.");
+});
+
 describe("rendered marketplace duplicate cards", () => {
   it.each([{ connected: ["market_twin"] }, { connected: ["market_twin", "market_twin_us"] }])("inventory arriving after featured cards restores $connected, including search and All apps", async ({ connected }) => {
     let release!: (value: unknown) => void;

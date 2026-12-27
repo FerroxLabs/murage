@@ -30,6 +30,9 @@
   .lk-btn-face { display: inline-flex; align-items: center; gap: 6px; }
   .lk-btn-size { height: 0; padding-inline-start: calc(var(--lk-i-m) + 6px); overflow: hidden; visibility: hidden; }
   .lk-btn-size::after { content: attr(data-word); }
+  .lk-btn-size[data-own] { padding-inline-start: 0; }
+  .lk-btn-size[data-own][data-icon] { padding-inline-start: calc(var(--lk-i-m) + 6px); }
+  .lk-btn-size[data-own][data-after] { padding-inline-end: calc(var(--lk-i-m) + 6px); }
   /* The line under a row or a button that says what went wrong. Its height is there from the press. */
   .lk-line { font: var(--lk-t-meta); color: var(--color-ink-secondary); }
   .lk-line[data-held] { min-height: 16px; margin-top: var(--lk-1); }

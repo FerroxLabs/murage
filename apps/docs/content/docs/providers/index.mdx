@@ -61,7 +61,13 @@ If Murage still cannot find one, open **Settings → Models & engines** and use 
 
 ## Model selection
 
-The model picker groups models by the AI service they come from and marks the defaults. Engines that support it can refresh their list of models from the app. A new model choice applies to the next replies; earlier messages stay as they were.
+The model picker lists your accounts on the left and their models beside them. A model can appear under two accounts. When Murage knows who pays, it shows Flux credit, your subscription, or your own key. Search looks through every account at once. Looking and searching change nothing. A new model choice applies to the next replies; earlier messages stay as they were.
+
+Opening the picker checks for updates. To read all the lists again, point to the search box and choose **Refresh**.
+
+Flux models run on Fuigo, Murage's own engine. If another engine on your computer can run them too, **Runs on** above the list lets you pick it. You still pay with Flux credit.
+
+When the app behind a plan has said how much of the plan is left, the account shows it with the time it starts again. When it has not said, or said it too long ago, nothing is shown.
 
 Models in a Flux account show by name, under the account's name, for example "GPT-6.2 Sol" rather than a long identifier. The name comes from the account when it sends a real one (not just the identifier). Otherwise Murage uses its own name for known models, and for any other it makes a readable name from the identifier. Flux Auto, Flux Reasoning, Flux Standard and Flux Fast keep their names.
 
@@ -76,3 +82,7 @@ Models in a Flux account show by name, under the account's name, for example "GP
 For a new choice, Claude Code recommends Claude Sonnet 5.5. Codex's offline fallback recommends GPT-6.2 Sol, supported from the Codex 0.169.1 catalog, and offers GPT-6.3 Astra from Codex 0.177.3; a live Codex catalog or a configured Codex default takes precedence. Update an older engine if it does not offer the model.
 
 Saved model choices stay as they are, including Claude Sonnet 5 and GPT-5.6 Sol. Changing a recommendation does not migrate bots or conversations. Desktop Murage bundles Fuigo; Claude Code and Codex are installed separately. Cloud home includes Claude Code and Codex. A model's availability still depends on your engine and account.
+
+## If your model is unavailable
+
+If Fuigo switches away from a model you chose, Murage stops the reply and names the model you picked. Choose **Try again** to send the message again. The first request may already have incurred a charge.

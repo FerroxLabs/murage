@@ -38,8 +38,10 @@ describe("pairing again", () => {
     expect(assign).toHaveBeenCalledWith("/enter");
   });
 
-  it("is shown over everything once the store says signed out", () => {
-    const app = readFileSync(fileURLToPath(new URL("../App.tsx", import.meta.url)), "utf8");
-    expect(app).toContain("{state.signedOut && <SignedOutCard />}");
+  it("is shown instead of the whole app once the store says signed out", () => {
+    const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
+    expect(read("./TermsGate.tsx")).toContain("if (state.signedOut) return <SignedOutCard />;");
+    // the behaviour itself: src/state/signed-out-page-1028.dom.test.ts
+    expect(read("../App.tsx")).toMatch(/<TermsGate>\s*<Shell \/>\s*<\/TermsGate>/);
   });
 });

@@ -17,7 +17,7 @@ import { ROUTINE_PAY_NOT_REMEMBERED } from "./approval-grant-request.ts";
 const DASH = /—|\s[–−]\s/u;
 const BANNED = /(?<![\p{L}])(safe|safely|safety|unsafe)(?![\p{L}])/iu;
 const WHY_KEYS = [
-  "messageNew", "messageNewAsk", "messageSeveral", "messagePublic", "deleteOutside", "deleteOn", "pay", "payRoutine", "askOwner", "askRoutine",
+  "messageNew", "messageNewAsk", "messageSeveral", "messagePublic", "deleteOutside", "deleteOn", "pay", "payRoutine", "askOwner", "askRoutine", "askRoutineChat", "askTurn", "unnamedCall",
   "webhook", "channel", "channelUnnamed", "unattended", "alwaysAsk", "sensitiveGuard", "unreadCall", "destructiveGuard", "promptGuard",
 ];
 

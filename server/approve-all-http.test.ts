@@ -284,16 +284,17 @@ describe("Approve all in Inbox > Approvals", () => {
     expect([403, 404], JSON.stringify(bare.body)).toContain(bare.status);
     expect(bare.body?.batchId).toBeUndefined();
     expect((await preview(companion)).status).toBe(403);
-    // the keyed app without its paired-profile proof reads outside the desktop's sender context (transcript-page.ts
-    // senderWithheld): the desktop's two cards are listed as excluded, with no words, and never enter its batch
-    const unsigned = await previewWith([one.requestId, two.requestId], appWithKey);
-    const mine = (rows: any[]) => (rows ?? []).filter((c) => c.requestId === one.requestId || c.requestId === two.requestId);
-    expect({ eligible: mine(unsigned.body.eligible), excluded: mine(unsigned.body.excluded).map((c) => [c.requestId, c.reasonKey, c.summary]).sort() }, JSON.stringify(unsigned.body))
-      .toEqual({ eligible: [], excluded: [[one.requestId, "needs-look", ""], [two.requestId, "needs-look", ""]].sort() }); // TARGET:W-UNSIGNED
     // the owner's phone app: the same key with its paired-profile proof reads in the owner's own sender context
     const ownerApp = { ...appWithKey, "x-murage-paired-profile": COMPANION_TOKEN };
     const shown = await previewWith([one.requestId, two.requestId], ownerApp);
     expect(shown.status).toBe(200);
+    // the keyed app without its paired-profile proof reads outside the desktop's sender context (transcript-page.ts
+    // senderWithheld): the Inbox lists it no card (inbox-access.ts), so the desktop's two never enter its batch
+    const unsigned = await preview(appWithKey);
+    expect(unsigned.status, JSON.stringify(unsigned.body)).toBe(200);
+    const mine = (rows: any[]) => (rows ?? []).filter((c) => c.requestId === one.requestId || c.requestId === two.requestId);
+    expect({ eligible: mine(unsigned.body.eligible), excluded: mine(unsigned.body.excluded).map((c) => [c.requestId, c.reasonKey, c.summary]).sort() }, JSON.stringify(unsigned.body))
+      .toEqual({ eligible: [], excluded: [] }); // TARGET:W-UNSIGNED
     const ticked = (shown.body.eligible as any[]).filter((c) => c.requestId === one.requestId || c.requestId === two.requestId);
     expect(ticked).toHaveLength(2);
     const requestIds = ticked.map((c) => c.requestId);

@@ -593,11 +593,11 @@ it("T-RESEND: a full tombstone window makes no write and preserves the old reply
   expect(ledger.resend(f.input.deliveryId)).toBe("resent"); expect(mark.commits(at)).toBe(1);
 });
 
-it.each([false, true])("T-NOTICE-ONCE: opt-in persists before reserve; WhatsApp keeps retrying (enabled=%s)", async enabled => {
+it.each([false, true])("T-NOTICE-ONCE: a notice whose answer is lost is never sent again (opt-in=%s)", async enabled => {
   for (const failure of ["reserve", "send", "crash"] as const) {
     const f = fixture(); f.result.mockReturnValue({ status: "running", notice: "Wait" });
     const reserve = vi.fn(async () => {
-      expect(stored(f.options.file).records[0].noticeSent === true).toBe(enabled);
+      expect(stored(f.options.file).records[0].noticeSent).toBe(true);
       if (failure === "reserve") throw new Error("failed");
       return ["notice"];
     });
@@ -606,9 +606,17 @@ it.each([false, true])("T-NOTICE-ONCE: opt-in persists before reserve; WhatsApp 
     const ledger = new DurableDelivery(options); ledger.accept(f.input); await ledger.drain();
     const restarted = new DurableDelivery({ ...options, isCurrent: () => true });
     await restarted.drain(); await restarted.drain();
-    expect(reserve).toHaveBeenCalledTimes(enabled ? 1 : 3);
-    expect(f.send).toHaveBeenCalledTimes(failure === "reserve" ? 0 : enabled ? 1 : 3);
+    expect(reserve).toHaveBeenCalledTimes(1);
+    expect(f.send).toHaveBeenCalledTimes(failure === "reserve" ? 0 : 1);
   }
+});
+
+it.each([false, true])("T-NOTICE-ONCE: a notice that surely did not go is tried again, unless opted out (opt-in=%s)", async enabled => {
+  const f = fixture(); f.result.mockReturnValue({ status: "running", notice: "Wait" });
+  f.send.mockRejectedValueOnce(new ChannelSendError("offline", false));
+  const ledger = new DurableDelivery({ ...f.options, noticeAtMostOnce: enabled }); ledger.accept(f.input);
+  await ledger.drain(); await ledger.drain(); await ledger.drain();
+  expect(f.send).toHaveBeenCalledTimes(enabled ? 1 : 2);
 });
 
 it("T-HOOK-ID: identical replies, notice and restart retry have distinct stable attempt identities", async () => {

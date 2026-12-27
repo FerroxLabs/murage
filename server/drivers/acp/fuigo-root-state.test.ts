@@ -212,6 +212,8 @@ it.each(["end_turn", "cancelled", "max_tokens", "reject"])("T26o/p core waits fo
     promptMetaOf: () => ({}), pscope: { on: false },
     // q1024 row 4 (core.ts: `if (compactionCarried !== undefined) recoveryCarried = compactionCarried`): this turn carries no compaction line
     compactionCarried: undefined, recoveryCarried: undefined,
+    // core.ts: `if (leftStep) leftSteps.delete(...)`: no step was left running by an engine that closed
+    leftStep: false,
   });
   expect(delivered).not.toHaveBeenCalled();
   if (reason === "reject") { reject(new Error("child exited or rejected")); await expect(pending).rejects.toThrow("child exited"); }

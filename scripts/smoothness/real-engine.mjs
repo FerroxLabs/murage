@@ -119,7 +119,7 @@ export async function probeEngine({ makeBot, setLevel, turn, openCards, respond,
     if (!(await wait(async () => !await busy(bot))).ok) throw Error('bot still busy after the queued message');
     // Its own reply, alone in the last row, right after the running turn's last words.
     const rows = await answeredOnce(), [done, ack] = rows.filter(row => row.role === 'bot').slice(-2);
-    if (rows.at(-1) !== ack || ack?.text.trim() !== 'QUEUE_ACK' || !/\bDONE\.?$/.test(done.text.trim())) throw Error('queued message answered before the running turn ended');
+    if (rows.at(-1) !== ack || ack?.text.trim() !== 'QUEUE_ACK' || !/(?:\bDONE|\*\*DONE\*\*)\.?$/.test(done?.text.trim() ?? '')) throw Error('queued message answered before the running turn ended');
     ({ active, running } = await command()); cards++;
   }
   // Stop is timed to the stopped turn's own terminal receipt. The words added to that turn then run as their own turn (by design,

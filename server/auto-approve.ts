@@ -20,7 +20,7 @@ import { opendir as asyncOpendir, realpath as asyncRealpath } from "node:fs/prom
 // sandbox and the bot's own computer, not a regex.
 
 import { CONNECTED_APPS_SERVER, sameToolGrant } from "../shared/connected-app-names.ts";
-import { actionGrantKey, actionGrantRead, actionGrantSet, commandArgument, placeArgumentScan, resolveCall, STAMP_SPELLING_WHY, type GrantCall, type ResolvedCall } from "../shared/app-action-grant.ts";
+import { actionGrantKey, actionGrantRead, actionGrantSet, commandArgument, isUnnamedCallWhy, placeArgumentScan, resolveCall, STAMP_SPELLING_WHY, type GrantCall, type ResolvedCall } from "../shared/app-action-grant.ts";
 import { isStopLineKey, stopFindings, stopLineKey, stopLineKeyCovers, type StopHit } from "./stop-line.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { decodeAnsiC, plainWipe, readOnlyShape, type OutsideMark, type ReadOnlyHooks } from "./outside-scan.ts";
@@ -639,6 +639,11 @@ const NO_PINS: ReadonlyMap<string, string> = new Map();
 /** U19 (Rule 68f case 1) in plain words; pinOverride's reason follows. */
 const U19_WORDS = "This command changes a setting Murage fixes so engines never ask for input";
 
+/** The rule of a call that names no provable tool; resolveCall's reason follows. */
+const UNPROVEN_WORDS = "the tool this runs cannot be proven: ";
+/** releases #9: the engine named no tool for this call, so nothing here can tell what it runs and no answer can be kept for it. */
+export const unnamedCallRule = (rule: string | undefined): boolean => rule?.startsWith(UNPROVEN_WORDS) === true && isUnnamedCallWhy(rule.slice(UNPROVEN_WORDS.length));
+
 /** Presentation only. A held card names the actual guard, never changes it. */
 export function approvalHoldNote(verdict: AutoVerdict | null | undefined): string | undefined {
   if (!verdict || verdict.approve) return undefined;
@@ -647,7 +652,8 @@ export function approvalHoldNote(verdict: AutoVerdict | null | undefined): strin
     case "stop-line": return verdict.note ?? "This action deletes, pays or messages someone new. Review it before allowing it.";
     case "destructive-guard": return "This action may be destructive. Review it before allowing it.";
     case "sensitive-guard": return "This action may access sensitive data. Review it before allowing it.";
-    case "unread-call": return verdict.rule?.startsWith(U20_WORDS) || verdict.rule?.startsWith(U19_WORDS) ? `${verdict.rule}. Review it before allowing it.` : "Murage could not read this action whole. Review it before allowing it.";
+    case "unread-call": return verdict.rule?.startsWith(U20_WORDS) || verdict.rule?.startsWith(U19_WORDS) ? `${verdict.rule}. Review it before allowing it.`
+      : unnamedCallRule(verdict.rule) ? "The engine did not say which tool this is, so Murage asks first. Review it before allowing it." : "Murage could not read this action whole. Review it before allowing it.";
     case "prompt-guard": return verdict.note ?? "This command can ask for input that nobody would see. Review it before allowing it.";
     case "outside-turn": return verdict.note ?? outsideTurnNote(undefined);
     case "unattended-block": return "This task started outside the desktop. Your approval is required before this action can continue.";
@@ -996,7 +1002,7 @@ function askReasonClass(verdict: AutoVerdict): string {
     if (rule === "the call was cut before it could be checked") return "unread-call:truncated";
     if (rule === "the call's arguments run past what the key guard reads") return "unread-call:scan";
     if (rule.endsWith(STAMP_SPELLING_WHY)) return "unread-call:stamp-spelling";
-    if (rule.startsWith("the tool this runs cannot be proven:")) return "unread-call:identity";
+    if (rule.startsWith(UNPROVEN_WORDS)) return "unread-call:identity";
     if (rule.startsWith("the call does not carry what this tool needs")) return "unread-call:contract";
     return "unread-call:actions";
   }
@@ -1746,7 +1752,7 @@ function verdictWithGrants(bot: AutoApprover, tool: string, summary: string, con
     // cut call (approvalKey, actionGrantRead). Every other cut call, any command, and `scan.cut` keep the hold.
     : context?.call?.truncated && !(fullAccessCovers(bot, origin) && cutCallReadable(tool, context, resolved)) ? "the call was cut before it could be checked"
     : scan.cut ? "the call's arguments run past what the key guard reads"
-    : resolved.kind === "unproven" ? `the tool this runs cannot be proven: ${resolved.why}`
+    : resolved.kind === "unproven" ? `${UNPROVEN_WORDS}${resolved.why}`
     : grantRead?.unread ? `Murage could not read every action in this call: ${grantRead.unread}`
     : contract.ok ? null
     : `the call does not carry what this tool needs (${contract.field})`;

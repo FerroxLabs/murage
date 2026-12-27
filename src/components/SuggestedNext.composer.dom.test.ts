@@ -211,3 +211,92 @@ it("a tap holds the draft and offers no second send until the first is acknowled
   await flush();
   expect([pending, textarea().readOnly, sends().length]).toEqual([[true, STEPS[0], 0, 1], false, 1]);
 });
+
+it.each(["notes.txt", "archive.dat"])("DAYFIX6 paste treats %s like the file button", async name => {
+  await start();
+  const file = new File(["a line"], name, { type: "application/octet-stream" });
+  if (name === "notes.txt") vi.stubGlobal("muragebox", { getPathForFile: (picked: File) => picked === file ? "/work/notes.txt" : "" });
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { files: [file], items: [], types: ["Files"], getData: () => "" } });
+  await act(async () => { textarea().dispatchEvent(paste); });
+  await flush();
+  expect([paste.defaultPrevented, document.body.textContent?.includes(name), document.body.textContent?.includes("no path on disk"), textarea().value, sends()])
+    .toEqual([true, true, name === "archive.dat", "", []]);
+});
+
+const transport = globalThis.fetch;
+it.each([
+  ["offline removal", "Nova", "Fern"],
+  ["shared prefix", "Scout: Research", "Scout"],
+  ["literal at sign", "Scout: Research", "@Scout"],
+])("room Continue targets only the card member after %s", async (scenario, name, peer) => {
+  const { launchVerificationServer } = await import("../../scripts/control-murage.ts");
+  const { Transcript } = await import("./GroupView");
+  const { browserUnavailableActivityName } = await import("../../shared/browser-unavailable");
+  const { codedBrowserReason } = await import("../../shared/browser-choice-eligibility");
+  const phone = await import("@/lib/phone-client");
+  const device = vi.spyOn(phone, "isPhoneClient").mockReturnValue(true);
+  const server = await launchVerificationServer(process.env);
+  try {
+    const { secret } = await (await transport(server.info.url + "/api/desktop-secret")).json();
+    const headers = { "content-type": "application/json", "x-murage-surface": "desktop", "x-murage-surface-secret": secret };
+    const request = async (path: string, method = "GET", body?: unknown) => {
+      const response = await transport(server.info.url + path, { method, headers, body: JSON.stringify(body) });
+      expect(response.ok, path).toBe(true);
+      return response.json();
+    };
+    const other: Bot = (await request("/api/bots", "POST", { name: peer })).bot;
+    const member: Bot = { ...(await request("/api/bots", "POST", { name })).bot, browserMode: "chrome-extension", browserExtensionProfileId: "first", useMyChrome: true };
+    const members = [other, member];
+    const group: Group = (await request("/api/groups", "POST", { name: "Team", memberIds: members.map(b => b.id),
+      setup: { bulletin: "", defaultResponder: { kind: "member", botId: other.id } } })).group;
+    const path = `/api/groups/${group.id}`;
+    const messages: Group["messages"] = [{ id: crypto.randomUUID(), role: "bot", kind: "activity", at: 1,
+      from: { botId: member.id, name, color: member.color }, tool: { name: browserUnavailableActivityName(codedBrowserReason("host_offline", "offline", 0)), ok: true } }];
+    const original = fetch, removed = scenario === "offline removal";
+    const attempts: Array<{ text: string; responderId?: string; sendId: string }> = [];
+    let status: number | undefined, retried = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/bots?view=sidebar")) return json({ bots: members, groups: [group] });
+      if (url.endsWith("/browser-extension")) return json({ profiles: [{ profileId: "first" }], bindings: [] });
+      if (url.endsWith("/api/forget-stamp")) return transport(server.info.url + url, { headers });
+      if (init?.method !== "POST" || !url.startsWith(path + "/messages")) return original(input, init);
+      attempts.push(JSON.parse(String(init.body)));
+      if (removed && attempts.length === 1) {
+        // The phone loses this POST before admission. Desktop changes the idle room while it is away.
+        await request(path, "PATCH", { memberIds: [other.id] });
+        throw new TypeError("Failed to fetch");
+      }
+      retried = url.includes("?autoRetry=");
+      const response = await transport(server.info.url + url, { ...init, headers });
+      status = response.status;
+      return response;
+    });
+    mount(h(StoreProvider, null, h(Transcript, { group, members, messages, transcript: messages, onReply: vi.fn(),
+      scrollRef: { current: null }, followRef: { current: false }, follow: false }), h(Composer, { group, members })));
+    await flush();
+    // The phone has synced this home before losing connectivity.
+    const { readForgetStamp } = await import("../state/store");
+    expect((await readForgetStamp()).kind).toBe("stamp");
+    const button = document.querySelector<HTMLButtonElement>("[data-browser-act]");
+    expect(button?.textContent).toBe("Continue");
+    await act(async () => { button!.click(); });
+    await flush();
+    if (attempts.length) await act(async () => { await expect.poll(() => status, { timeout: 15_000 }).toBeDefined(); });
+    const rows = async () => (await request(`/api/threads/${group.threadId}/messages?limit=100`)).messages as Group["messages"];
+    if (status === 202) {
+      await expect.poll(async () => (await rows()).some(m => m.role === "bot" && m.kind === "text"), { timeout: 20_000 }).toBe(true);
+      await expect.poll(async () => {
+        const room = (await request("/api/bots?messages=0")).groups.find((g: Group) => g.id === group.id);
+        return !room.working && !room.busyBotId;
+      }, { timeout: 20_000 }).toBe(true);
+    }
+    const saved = await rows();
+    const replies = saved.filter(m => m.role === "bot" && m.kind === "text").map(m => m.from?.botId);
+    expect({ status, replies, owner: saved.filter(m => m.role === "user").map(m => m.text), retried, attempts }).toEqual({
+      status: removed ? 409 : 202, replies: removed ? [] : [member.id], owner: removed ? [] : ["Continue"], retried: removed,
+      attempts: Array(removed ? 2 : 1).fill({ text: "Continue", responderId: member.id, mode: "chat", threadId: group.threadId, sendId: attempts[0]?.sendId }),
+    });
+  } finally { cleanup(); device.mockRestore(); await server.close(); }
+}, 90_000);

@@ -75,7 +75,7 @@ registerHooks({load(url, context, next) {
   if (file.endsWith('/memory/embeddings.ts')) {
     let s = fs.readFileSync(new URL(url), 'utf8');
     s = swap(s, '  async load() {', '  async load() { return;', 'model load');
-    s = swap(s, '  async embed(texts: string[]): Promise<number[][]> {', '  async embed(texts: string[]): Promise<number[][]> { return globalThis.__memremoveEmbed(texts, this.manifest.dimensions);', 'embed');
+    s = swap(s, '  async embed(texts: string[], aside?: () => Promise<void>): Promise<number[][]> {', '  async embed(texts: string[]): Promise<number[][]> { return globalThis.__memremoveEmbed(texts, this.manifest.dimensions);', 'embed');
     return {format: 'module-typescript', shortCircuit: true, source: s};
   }
   if (file.endsWith('/memory/eligibility.ts')) {

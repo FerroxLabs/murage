@@ -28,6 +28,7 @@ import { routeConnectionFor, useModelsKeyConnections } from "./use-models-key";
 import { creditFromHealth } from "@/lib/flux-credit";
 import { useEngineHealthAnswer } from "@/components/today/use-engine-health";
 import { DeletionRetry } from "./health/HealthIssues";
+import { enterSaves } from "@/lib/composer-enter";
 
 /** What a Cloud home's engine card says when Claude's sign-in is due (the desktop app's Cloud home page signs it in again).
  * Starts with server/cloud-home/copy.ts cloudClaudeSigninRenew (EngineLoginTerminal's CLAUDE_CLOUD_RENEW_COPY; a test compares). */
@@ -164,7 +165,7 @@ function CustomPicker({ instance, cliDefault, onClose, onSaved }: {
         value={manual}
         onChange={(e) => setManual(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key !== "Enter") return;
+          if (!enterSaves(e)) return;
           e.preventDefault();
           if (!value || !dirty) return; // nothing to save — same hint the disabled button gives
           save();

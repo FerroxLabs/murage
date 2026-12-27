@@ -18,3 +18,6 @@ export interface SearchHit {
   matchLength: number;
   onActivePath?: boolean;
 }
+
+/** The shortest word the message search looks for. */
+export const MIN_QUERY = 3;

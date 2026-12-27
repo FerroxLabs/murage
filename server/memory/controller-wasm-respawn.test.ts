@@ -27,7 +27,7 @@ class Helper extends EventEmitter {
     this.sent.push(message);
     if (message.type === "init") setTimeout(() => this.emit("message", { type: "initialised", wasm: this.wasm }), 0);
     if (message.type === "warm") setTimeout(() => this.emit("message", { type: "model-ready" }), 0);
-    if (message.type === "query") setTimeout(() => this.emit("message", { type: "query-result", requestId: message.requestId, result: { hits: [], vectorRows: 0, unvectored: [] } }), 0);
+    if (message.type === "query") setTimeout(() => this.emit("message", { type: "query-result", requestId: message.requestId, result: { hits: [], vectorRows: 0, unvectored: [], sentAtMs: replyStamp } }), 0);
     if (message.type === "idle-exit" || message.type === "reset-exit") setTimeout(() => this.leaveFinal(), this.exitAfterMs);
     return true;
   });
@@ -42,12 +42,14 @@ class Helper extends EventEmitter {
   disconnect() { this.emit("exit", 0); }
 }
 let helpers: Helper[];
+let replyStamp: number | undefined;
 let controller: MemoryWorkerController;
 beforeEach(() => {
   closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true });
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-10-17T00:00:00Z"));
   setMemoryMode("capture");
   helpers = [];
+  replyStamp = undefined;
   vi.mocked(fork).mockImplementation(() => { const helper = new Helper(); helpers.push(helper); setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
   controller = new MemoryWorkerController();
 });
@@ -81,6 +83,16 @@ it("a search that arrives while the helper is leaving waits for the next helper 
   await expect(late).resolves.toMatchObject({ vectorRows: 0 });
   expect(old.sent.filter(m => m.type === "query")).toHaveLength(1);   // the first search only
   expect(helpers[1].sent.filter(m => m.type === "query")).toHaveLength(1);
+});
+
+it("an answer dated while the request was still queued uses receipt time", async () => {
+  await leaving();
+  const waiting = search();
+  await settle(10);
+  const queued = Number(process.hrtime.bigint() / 1000n) / 1000;
+  replyStamp = queued;
+  await settle(200);
+  expect((await waiting).sentAtMs).toBeGreaterThan(queued);
 });
 
 it("a record that arrives while the helper is leaving is worked by the next helper, not after the 30 s sweep", async () => {
@@ -163,6 +175,7 @@ it("the owner's first key or window focus warms a live helper whose model is not
   expect(controller.modelWarm).toBe(true);
   await controller.stop();
   helpers = [];
+  replyStamp = undefined;
   vi.mocked(fork).mockImplementation(() => { const helper = new Helper(); helper.wasm = false; helpers.push(helper); setTimeout(() => helper.emit("message", { type: "ready" }), 0); return helper as unknown as ReturnType<typeof fork>; });
   controller = new MemoryWorkerController();
   controller.start();

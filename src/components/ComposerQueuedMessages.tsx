@@ -10,8 +10,8 @@
 // 1.0.15 COMPOSER-QUEUE-COMPACT: a queued line takes one line, not half the
 // screen. Two or more waiting lines fold behind one count row; opened, each
 // is one line with an ellipsis and its attachments as a small chip; a tap on
-// a line shows all of it. The whole stack stays inside a
-// quarter of the view with its own scroll, in the column's normal flow, so it
+// a line shows all of it. It lies in the composer's one scrolling area
+// (Composer.tsx), in normal flow, so it
 // never lays over the transcript or the approval panel. A refused line never
 // folds: it is waiting for the person, not for a turn.
 import { useEffect, useState } from "react";
@@ -33,7 +33,7 @@ export interface QueuedComposerItem {
   text: string;
   sending?: boolean;
   /** The bot or room could not start this message: the words wait for "Send again" or "Dismiss". */
-  refused?: { notice: SendNoticeCode };
+  refused?: { notice: SendNoticeCode; stopGen?: string };
   /** Accepted and waiting, with a word from the server about it (the server is restarting: saved, runs when it is back). */
   saved?: { notice: SendNoticeCode };
 }
@@ -66,7 +66,7 @@ export function QueuedComposerMessages({
   const saved = waiting.find((item) => item.saved)?.saved;
   return (
     <div
-      className="mb-2 flex max-h-[25dvh] w-full flex-col gap-1.5 overflow-y-auto overscroll-contain px-1"
+      className="mb-2 flex w-full flex-col gap-1.5 px-1"
       aria-label="Queued messages"
       data-queued-stack
     >
@@ -90,6 +90,8 @@ function refusedQueuedRow(
   onCancel: (queueId: string) => void,
   onResend?: (item: QueuedComposerItem) => void,
 ) {
+  const notice = item.refused?.notice === "notConfirmed" && item.refused.stopGen
+    ? t("sendNotice.stopped") : item.refused && sendNoticeText(item.refused.notice);
   // item.text is the composed prompt (attachment tags, pasted-text
   // wrappers). Show it the way the transcript bubble does: words as
   // words, images and files as chips, never a composed tag or its path.
@@ -107,8 +109,8 @@ function refusedQueuedRow(
       {item.refused && (
         <div className="mt-1 flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px] text-ink-secondary/75" data-testid="refused-send">
           <TriangleAlert size={11} aria-hidden="true" />
-          <span role="status" title={sendNoticeText(item.refused.notice)}>{t("sendNotice.refusedLabel")}</span>
-          <span className="max-w-[28rem]">{sendNoticeText(item.refused.notice)}</span>
+          <span role="status" title={notice}>{t("sendNotice.refusedLabel")}</span>
+          <span className="max-w-[28rem]">{notice}</span>
           {/* a chip a Forget holds is never sent again (DESIGN-FENCEPOST-1216 C): its only action is Dismiss */}
           {onResend && item.refused.notice !== "forgotten" && (
             <button type="button" onClick={() => onResend(item)} className="rounded px-1.5 py-0.5 text-accent-text hover:bg-raised">

@@ -32,6 +32,10 @@ export interface PhoneRpcDeps {
   registry: PhoneRegistry;
   jobs: PhoneJobs;
   markThread(threadId: string): void;
+  /** The chat is the owner's own private chat with this bot, read now (index.ts ownerPhoneThread). An error or an unknown is false. */
+  privateChat(botId: string, threadId: string): boolean;
+  /** Posts one visible line to the owner in that chat: nobody answered on the phone in time. */
+  ownerLine(threadId: string, text: string): void;
   /** q1026-askphone: the phone whose message started this generation's turn; undefined for a turn started at the desktop. */
   askingDevice?(generation: string): string | null | undefined;
   copy: PhoneRpcCopy;
@@ -75,6 +79,8 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     // 1. the authority is live for this very generation, on this thread and this bot
     const authority = deps.authorities.live(claim.generation);
     if (authority === null || authority.generation !== claim.generation || authority.threadId !== claim.threadId || authority.botId !== claim.botId) return no("refused");
+    const privateNow = (): boolean => { try { return deps.privateChat(claim.botId, claim.threadId) === true; } catch { return false; } };
+    if (!privateNow()) return no("refused");
     // 2. Lower levels require a direct owner dispatch; No limits uses the authenticated live turn policy.
     const noLimits = serviceNoLimits(claim.generation, claim.threadId, claim.botId);
     const facts = deps.dispatchFacts(claim.generation);
@@ -103,15 +109,24 @@ export async function phoneRpc(claim: InternalCapability, call: { tool: PhoneToo
     // 5. the thread is marked before the job, so even a job that fails marks it (design 4.6, whatever the job's outcome)
     deps.markThread(claim.threadId);
     // authority is re-read once more right at the request: nothing between step 1 and here awaits, but this keeps the check next to the act
-    if (deps.authorities.live(claim.generation) === null) return no("refused");
+    if (deps.authorities.live(claim.generation) === null || !privateNow()) return no("refused");
     const { outcome } = deps.jobs.request({
       authority, deviceId: phone.deviceId, capability: action.capability, action: action.action, args: parsed.data, say: (PHONE_COPY.say as Record<string, string>)[action.action] ?? PHONE_COPY.sayFallback,
       provider: identity.provider, phoneName: phone.name, botName: identity.botName, workspace: identity.workspace,
     });
     const done = await outcome;
+    // What the phone sent goes to this very turn, in a chat that is still private, or to nobody: the bot then hears it may have run.
+    if (done.kind === "done" && (deps.authorities.live(claim.generation) !== authority || !privateNow())) return { ok: false, code: "timeout", text: PHONE_COPY.mayHaveRun };
+    if ((done.kind === "did_not_run" || done.kind === "may_have_run") && done.reason === "timeout" && privateNow()) {
+      try { deps.ownerLine(claim.threadId, done.kind === "did_not_run" ? PHONE_COPY.ownerNoAnswer : PHONE_COPY.ownerNoReport); } catch { /* the line is a courtesy; the bot still hears the outcome */ }
+    }
     switch (done.kind) {
       // the phone name is appended last (plan 4.4)
-      case "done": return { ok: true, text: JSON.stringify({ result: done.result, phone: done.phoneName }) };
+      case "done": {
+        const clock = phone.platform === "android" && (action.action === "alarms.timer" || action.action === "alarms.set")
+          && (done.result as { outcome?: string } | null)?.outcome === "clock_app_opened";
+        return { ok: true, text: JSON.stringify({ result: done.result, ...(clock ? { note: PHONE_COPY.clockOpened } : {}), phone: done.phoneName }) };
+      }
       case "declined": return { ok: false, code: "declined", text: done.line };
       case "did_not_run": return { ok: false, code: "denied", text: done.line };
       case "may_have_run": return { ok: false, code: "timeout", text: done.line };

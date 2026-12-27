@@ -21,7 +21,7 @@
 // (a stat, not a 2 MiB re-read) and handed to the session, which reloads a
 // clean document and raises a conflict for a dirty one. Nothing here writes
 // a file except an explicit Save or Save a copy.
-import { Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Suspense, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowLeft, ChevronDown, ChevronRight, FileText, Folder, Maximize2, Minimize2, Pencil, Pin, RefreshCw, X } from "lucide-react";
 import { useStore, type Bot } from "@/state/store";
 import { t } from "@/lib/i18n";
@@ -31,7 +31,7 @@ import { cn } from "@/lib/cn";
 import { useNarrowViewport } from "@/lib/media-query";
 import { usePageVisible } from "@/lib/page-visible";
 import {
-  canSaveEntry, entryNotice, formatFileSize, rootStateNotice, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
+  canSaveEntry, endingColumns, entryKindKey, entryNotice, formatFileSize, formatFileWhen, splitFileName, rootStateNotice, saveWorkspaceVersion, workspaceCrumbs, workspaceNativeAction, workspaceUrl,
   type ApiCall, type WorkspaceNativeAction,
 } from "@/lib/files-view";
 import {
@@ -523,19 +523,35 @@ function TreeRow({ entry, showPath, onFolder, onOpen }: {
   const openable = canSaveEntry(entry);
   const note = entryNotice(entry);
   const markdown = openable && documentKindForPath(entry.relativePath) === "markdown";
+  // Two lines: the name, then what it is. A row that cannot be read says why instead of what it is.
+  const slash = entry.relativePath.lastIndexOf("/");
+  const directory = showPath && slash >= 0 ? entry.relativePath.slice(0, slash + 1) : "";
+  const [start, end] = splitFileName(entry.name);
+  const about = note ? t(note) : [t(entryKindKey(entry)), entry.kind === "file" && entry.bytes !== undefined ? formatFileSize(entry.bytes) : "", entry.modifiedAt ? formatFileWhen(entry.modifiedAt) : ""].filter(Boolean).join(" · ");
+  const aboutId = useId(), folderId = useId();
+  const describedBy = directory ? `${folderId} ${aboutId}` : aboutId;
+  // The two parts are inline boxes, not flex items, so selecting the name copies it as one.
+  const words = (
+    <span className="min-w-0 flex-1">
+      <span data-testid="workspace-row-name" className={cn("block truncate", folder && "font-medium")}>
+        {end ? <><span data-part="start" className="inline-block truncate align-bottom" style={{ maxWidth: `calc(100% - ${endingColumns(end) + 2}ch)` }}>{start}</span><span data-part="end" className="whitespace-pre">{end}</span></> : start}{folder && "/"}
+      </span>
+      {directory && <span id={folderId} className="block truncate text-[11.5px] text-ink-secondary">{directory}</span>}
+      <span id={aboutId} className={cn("block text-[11.5px] text-ink-secondary", note ? "break-words" : "truncate")}>{about}</span>
+    </span>
+  );
   return (
     <li data-workspace-path={entry.relativePath} data-kind={entry.kind} className="flex items-center gap-1 px-1.5 py-1">
       {folder ? (
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[12.5px] hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" aria-label={t("workspacePane.openFolder", { name: entry.name })} onClick={onFolder}>
-          <Folder size={14} className="shrink-0 text-ink-secondary" /><span className="truncate font-medium">{entry.name}/</span>
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[12.5px] hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" aria-label={t("workspacePane.openFolder", { name: entry.name })} aria-describedby={describedBy} title={entry.relativePath} onClick={onFolder}>
+          <Folder size={14} className="shrink-0 text-ink-secondary" />{words}
         </button>
       ) : openable ? (
-        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[12.5px] hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" aria-label={t("workspacePane.openPreview", { name: entry.name })} title={`${entry.relativePath} · ${formatFileSize(entry.bytes ?? 0)}`} onClick={() => onOpen("preview")}>
-          <FileText size={14} className="shrink-0 text-ink-secondary" />
-          <span className="min-w-0 truncate">{showPath ? entry.relativePath : entry.name}</span>
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[12.5px] hover:bg-raised focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus" aria-label={t("workspacePane.openPreview", { name: entry.name })} aria-describedby={describedBy} title={`${entry.relativePath} · ${formatFileSize(entry.bytes ?? 0)}`} onClick={() => onOpen("preview")}>
+          <FileText size={14} className="shrink-0 text-ink-secondary" />{words}
         </button>
       ) : (
-        <span className="min-w-0 flex-1 truncate px-1 text-[12.5px] text-ink-secondary" title={note ? t(note) : undefined}>{showPath ? entry.relativePath : entry.name}{note && <span className="ml-1 text-[11px]">· {t(note)}</span>}</span>
+        <span className="flex min-w-0 flex-1 px-1 text-[12.5px] text-ink-secondary" title={entry.relativePath}>{words}</span>
       )}
       {openable && (
         <>
@@ -834,7 +850,7 @@ function WorkspaceDocument({ tab, api, dispatch, editorFor, editors, nativeActio
       {read && read.bytes > 0 && <p className="text-[11.5px] text-ink-secondary">{t("workspacePane.workingFile", { size: formatFileSize(read.bytes), modified: read.modifiedAt ? new Date(read.modifiedAt).toLocaleString() : "unknown" })} · {t("workspacePane.workingFileNote")}</p>}
       {notice && <p role="status" data-testid="workspace-document-notice" className="text-[12.5px] text-ink-secondary">{notice}</p>}
       {error && <p role="alert" className="text-[12.5px] text-danger">{error}</p>}
-      {missing && <p role="alert" data-testid="workspace-document-missing" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12.5px]">{t("workspacePane.missingOnDisk")}</p>}
+      {missing && <p role="alert" data-testid="workspace-document-missing" className="rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-[12.5px]">{t(dirty ? "workspacePane.missingOnDiskDraft" : "workspacePane.missingOnDisk")}</p>}
 
       {load.status === "loading" && <p role="status" className="text-[12.5px] text-ink-secondary">{t("workspacePane.opening", { name })}</p>}
       {load.status === "error" && <p role="alert" data-testid="workspace-document-error" data-code={load.code ?? undefined} className="text-[13px] text-danger">{load.message}</p>}

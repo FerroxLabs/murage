@@ -90,6 +90,8 @@ export const FLUX_KEY_NOT_A_KEY = "That does not look like a Flux Router key. Ch
 /** Flux Router itself refused the key. Said on the card that took the paste,
  *  with the key nowhere in it. */
 export const FLUX_KEY_REJECTED = "Flux Router did not accept that key. Check it and paste it again.";
+/** The same after a browser sign-in: nobody pasted anything, and the key is kept. */
+export const FLUX_SIGNIN_KEY_REFUSED = "Murage saved your new Flux Router key, but Flux Router does not accept it yet. Wait a moment, then try again.";
 
 /**
  * THE THREE THINGS THAT CAN BE TRUE OF A KEY, AND WHY THERE ARE THREE.

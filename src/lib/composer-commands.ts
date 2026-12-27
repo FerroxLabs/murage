@@ -6,7 +6,7 @@
 // equivalent in a test rather than by reading JSX.
 import { offersSkillCommand } from "../../shared/skill-command";
 
-export type ComposerSlashCommandId = "goal" | "learn" | "setup" | "teach" | "delete";
+export type ComposerSlashCommandId = "goal" | "learn" | "setup" | "teach" | "new" | "delete";
 
 export interface ComposerSlashCommand {
   id: ComposerSlashCommandId;
@@ -31,7 +31,13 @@ export function skillSlashRows(skills: readonly SlashSkill[], engineCommandNames
 /** Whether a skill row matches what was typed after the slash. */
 export function slashSkillMatches(skill: SlashSkill, query: string): boolean {
   const needle = query.toLowerCase();
-  return !needle || skill.name.startsWith(needle) || skill.description.toLowerCase().includes(needle);
+  return !needle || skill.name.includes(needle) || skill.description.toLowerCase().includes(needle);
+}
+
+/** The skill rows for what was typed: names that start with it first, else in the order given. */
+export function matchingSkillRows(rows: readonly SlashSkill[], query: string): SlashSkill[] {
+  const starts = (skill: SlashSkill) => Number(skill.name.startsWith(query.toLowerCase()));
+  return rows.filter((skill) => slashSkillMatches(skill, query)).sort((a, b) => starts(b) - starts(a));
 }
 
 export interface ComposerSlashTrigger {
@@ -66,6 +72,11 @@ export type BotSlashCommand = "delete";
 
 export function botCommandFromComposer(text: string): BotSlashCommand | null {
   return /^\/delete\s*$/i.test(text) ? "delete" : null;
+}
+
+/** `/new` starts a new chat with this bot or in this room, as New chat does. Only the bare word: "/new ideas" is a message. */
+export function newChatFromComposer(text: string): boolean {
+  return /^\/new\s*$/i.test(text);
 }
 
 /** Replace the active slash token and return the caret position immediately

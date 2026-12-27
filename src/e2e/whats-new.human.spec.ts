@@ -108,6 +108,7 @@ const DISPATCHED: Partial<Record<WhatsNewAction, unknown[]>> = {
   engines: [{ type: "toggleAppSettings", open: true, section: "engines" }],
   gemini: [{ type: "toggleAppSettings", open: true, section: "models" }],
   backups: [{ type: "toggleAppSettings", open: true, section: "backups" }],
+  storage: [{ type: "toggleAppSettings", open: true, section: "storage" }],
   needsYou: [{ type: "showNeedsYou" }],
   health: [{ type: "showHealth" }],
 };

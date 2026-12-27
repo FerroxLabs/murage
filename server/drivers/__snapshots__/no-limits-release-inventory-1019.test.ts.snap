@@ -28,6 +28,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "sendInSettlement :: answer.behavior==='allow'",
     "sendInSettlement :: prior.behavior==='allow'",
     "sendInSettlement :: prior.behavior==='allow'",
+    "sendInSettlement :: prior.behavior==='allow'",
     "sendInSettlement :: answer.behavior==='allow'",
     "retryable :: behavior!=='allow'",
     "retryWork :: send(records.readRecord(database(),id)!, e, stored, undefined, {rearm})",
@@ -70,10 +71,13 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
   ],
   "../index.ts": [
     "answerRegisteredApproval :: receipt.answer.behavior==='allow'",
+    "answerRegisteredApproval :: answer.behavior === 'allow'",
     "answerRegisteredApproval :: legacyLabel === 'allow'",
     "answerRegisteredApproval :: receipt.answer.behavior === 'allow'",
     "deliverAnswer>rememberDeliveredTaskAllowance :: behavior !== 'allow'",
     "deliverAnswer :: behavior === 'allow'",
+    "deliverAnswer :: behavior === 'allow'",
+    "deliverAnswer :: behavior !== "allow"",
     "deliverAnswer :: behavior === "allow"",
     "deliverAnswer :: behavior === "allow"",
   ],
@@ -285,7 +289,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
   "claude-bash-hook.ts": [
     "relayClaudeBash>recover :: finish('allow')",
     "relayClaudeBash>recover :: wipe?'deny':'allow'",
-    "relayClaudeBash :: socket.write(JSON.stringify({ t: 'ask', id, tool: 'Bash', input }) + '\\n')",
+    "relayClaudeBash :: socket.write(JSON.stringify({ t: 'ask', id, tool: 'Bash', input, ...(itemId ? { itemId } : {}) }) + '\\n')",
     "relayClaudeBash :: answer.behavior!=='allow'",
     "relayClaudeBash :: answer.behavior === 'allow'",
     "relayClaudeBash :: answer.behavior === 'allow' ? 'allow' : 'deny'",
@@ -585,6 +589,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
     "withRequestDelivery :: transport.onReopen(t, r)",
     "withRequestDelivery>respond :: original(t, r, decision)",
     "withRequestDelivery>respond :: original(t, r, decision)",
+    "withRequestDelivery>respond :: decision.behavior === 'allow'",
   ],
   "request-transport.ts": [
     "guardRelease :: check()",

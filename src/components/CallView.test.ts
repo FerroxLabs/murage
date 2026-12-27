@@ -374,7 +374,7 @@ describe("a prompt landing during a host turn", () => {
 
   it("is asked when the host turn fails over to the engine, and after a stop", () => {
     const hostReply = slice("const hostReply = useCallback(", "const joinTurn = useCallback(");
-    expect(hostReply).toMatch(/sendFromCall\(said, said\);(?:\s*\/\/[^\n]*\n)+\s*if \(owed\.current\.length \|\| \(hostOn\.current && duplex\(\)\)\) listenOrCatchUp\(\);\s*return;/);
+    expect(hostReply).toMatch(/sendFromCall\(said, said, workId\);(?:\s*\/\/[^\n]*\n)+\s*if \(owed\.current\.length \|\| \(hostOn\.current && duplex\(\)\)\) listenOrCatchUp\(\);\s*return;/);
     const onLine = slice("const handleLine = (line: MicLine) => {", "offEnd = mic.onEnd(");
     expect(onLine.match(/listenAskingOwed\(\);/g)).toHaveLength(3);
     expect(onLine).not.toMatch(/"\(stopped talking\)" \}\);\s*listen\(\);/);
@@ -800,8 +800,7 @@ describe("the voice host setting is read per render, not once at mount (final-re
   });
 
 describe("a spoken yes goes through fresh authentication (SEC-006 Decision 7)", () => {
-  const spoken = slice("const answer = approvalAnswer(said);", "// Not a decision: never guess consent from it.");
-  const grant = slice("// allowed for the rest of this call: answered without asking again", "// held: asked (owed) now, heard when the call is back");
+  const spoken = slice("const answer = approvalAnswer(said, bot.name);", "// Not a decision: the card stays open.");
 
   it("the spoken decision gives the store the card on screen and the bot's name", () => {
     expect(spoken).toMatch(/type: "decideRequest"/);
@@ -823,43 +822,9 @@ describe("a spoken yes goes through fresh authentication (SEC-006 Decision 7)", 
     expect(spoken).not.toMatch(/showError|toast/i);
   });
 
-  it("a failed yes for the rest of the call drops the grant for any failure, after the request guard", () => {
-    const failure = spoken.slice(spoken.indexOf("onError:"));
-    const guard = failure.indexOf("!pending.submitted");
-    const drop = failure.indexOf("if (forCall) allowedForCall.current = false;");
-    expect(guard).toBeGreaterThan(-1);
-    expect(drop).toBeGreaterThan(guard);
-    expect(failure.indexOf("if (code)")).toBeGreaterThan(drop);
-    expect(spoken.match(/allowedForCall\.current = true/g)?.length).toBe(1);
-  });
-
-  it("the rest-of-the-call sentence and flag wait for the decision to succeed, never before the prompt", () => {
-    const before = spoken.slice(0, spoken.indexOf("dispatch({"));
-    expect(before).not.toContain("FOR_CALL_SPOKEN");
-    expect(before).not.toMatch(/allowedForCall\.current = true/);
-    const success = spoken.slice(spoken.indexOf("onSuccess:"), spoken.indexOf("onError:"));
-    expect(success).toMatch(/!forCall/);
-    expect(success).toMatch(/allowedForCall\.current = true/);
-    expect(success).toContain("sayThenListen(FOR_CALL_SPOKEN)");
-    expect(success).toMatch(/!alive\.current/);
-    expect(spoken.match(/FOR_CALL_SPOKEN/g)?.length).toBe(1);
-  });
-
-  it("on the grant re-ask a cancel adds no line of its own", () => {
-    expect(grant).toMatch(/code && code !== "cancelled"/);
-  });
-
-  it("the call-long grant passes the card and the name, and speaks the same refusals", () => {
-    expect(grant).toMatch(/behavior: "allow"/);
-    expect(grant).not.toMatch(/allowForTask/);
-    expect(grant).toMatch(/card: approval\.message\.card/);
-    expect(grant).toMatch(/botName: bot\.name/);
-    expect(grant).toMatch(/freshAuthSpoken\(code\)/);
-  });
-
   it("CallView never posts an approval itself: every Allow goes through the store's decideRequest", () => {
     expect(source).not.toMatch(/(?:api|fetch)\([^)]*\/respond/);
-    expect(source.match(/type: "decideRequest"/g)?.length).toBe(2);
+    expect(source.match(/type: "decideRequest"/g)?.length).toBe(1);
   });
 });
 
@@ -871,7 +836,7 @@ describe("lane 5: plain-words gate and no-mic prompts (source pins)", () => {
       expect(text).toMatch(/if \(holdForPlainWords\(approval\?\.requestId, askedApproval\.current\?\.requestId, approvalWordsSettled\)\) return;/);
     }
     // the gate sits before the approval is asked in CallView
-    expect(source.indexOf("holdForPlainWords(approval?.requestId")).toBeLessThan(source.indexOf("allowedForCall.current &&\n      coveredForCall(approval)"));
+    expect(source.indexOf("holdForPlainWords(approval?.requestId")).toBeLessThan(source.indexOf("// held: asked (owed) now, heard when the call is back"));
   });
 
   it("5.3: with no microphone, a prompt the call itself cut is owed again", () => {

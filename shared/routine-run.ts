@@ -22,6 +22,9 @@ export interface RoutineRunCardData {
   goalStatus?: "completed" | "needs-input" | "blocked" | "limit-reached" | "paused" | "stopped" | "failed";
   executionThreadId?: string;
   summary?: string;
+  /** The row of the run's own conversation (`executionThreadId`) that `summary` was cut from. Server side only: it is never sent to a
+   * client. The owner's own read of the card shows that row's words (transcript-page.ts ownerReportOf). */
+  summaryFrom?: string;
   error?: string;
   /** ROUTINE-DELIVER-1010: a run that did not finish says what to do next, in one plain line. */
   nextStep?: string;

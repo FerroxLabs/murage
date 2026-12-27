@@ -6,7 +6,7 @@ import {
   WORKSPACE_FILES_ROUTES,
   type WorkspaceEntry, type WorkspaceRootState, type WorkspaceSaveVersionResponse, type WorkspaceScopeRef,
 } from "../../shared/workspace-files";
-import { t } from "@/lib/i18n";
+import { localeCode, t } from "@/lib/i18n";
 import { findTask } from "@/lib/task-window";
 import { runNativeAction } from "@/lib/native-action-error";
 import type { LocaleKey } from "@/locales";
@@ -35,6 +35,45 @@ export function formatFileSize(bytes: number): string {
   let value = bytes / 1024, unit = 0;
   while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
   return `${value >= 10 ? Math.round(value) : Math.round(value * 10) / 10} ${units[unit]}`;
+}
+
+// Kind words for a file row. A known ending gets a plain word; anything else is a file, never a guess.
+const ENTRY_KINDS: ReadonlyArray<readonly [string, string]> = [
+  ["document", "md markdown doc docx odt rtf pages"], ["pdf", "pdf"], ["webPage", "html htm"], ["picture", "png jpg jpeg gif webp bmp tif tiff svg"],
+  ["spreadsheet", "csv tsv xls xlsx ods numbers"], ["presentation", "ppt pptx odp"], ["sound", "mp3 wav ogg m4a flac aac"], ["video", "mp4 webm mov mkv avi"],
+  ["archive", "zip gz tgz tar bz2 xz 7z rar"], ["text", "txt log"], ["code", "js mjs cjs ts tsx jsx py rb go rs java c h cpp cs php swift kt sh ps1 sql css json yaml yml toml xml"],
+];
+export function entryKindKey(entry: WorkspaceEntry): LocaleKey {
+  if (entry.kind === "directory") return "filesWorkspace.folder";
+  const ending = /\.([^.]+)$/.exec(entry.name)?.[1]?.toLowerCase() ?? "";
+  const kind = ENTRY_KINDS.find(([, endings]) => endings.split(" ").includes(ending))?.[0] ?? "file";
+  return `workspacePane.kind.${kind}` as LocaleKey;
+}
+
+/** A name in two parts, so a narrow row can cut the middle and keep the start and the ending. The parts always join back to
+ * the name, and a cut never falls inside a character. Only a name that fits the narrowest row in any script is one part: how
+ * wide a longer one draws is the row's to find out. */
+export function splitFileName(name: string): [start: string, end: string] {
+  const characters = [...new Intl.Segmenter().segment(name)].map(part => part.segment);
+  if (characters.length <= 12) return [name, ""];
+  const ending = /\.[^.\s]{1,10}$/.exec(name)?.[0];
+  const keep = ending ? [...new Intl.Segmenter().segment(ending)].length + 5 : 8;
+  return [characters.slice(0, -keep).join(""), characters.slice(-keep).join("")];
+}
+
+/** About how many "0" widths the ending takes, so the start knows what to leave free: CJK, full-width, emoji and the widest
+ * Latin capitals take two. */
+export function endingColumns(end: string): number {
+  return [...end].reduce((width, character) => width + (/[MW@%\u1100-\u115f\u2e80-\u9fff\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60]|\p{Extended_Pictographic}/u.test(character) ? 2 : 1), 0);
+}
+
+/** The time for a file changed today, otherwise the day, with the year when it is not this one. */
+export function formatFileWhen(at: number, now = Date.now()): string {
+  const date = new Date(at), today = new Date(now);
+  const options: Intl.DateTimeFormatOptions = date.toDateString() === today.toDateString()
+    ? { hour: "numeric", minute: "2-digit" }
+    : { day: "numeric", month: "short", ...(date.getFullYear() === today.getFullYear() ? {} : { year: "numeric" }) };
+  return date.toLocaleString(localeCode(), options);
 }
 
 export const isHtmlPath = (relativePath: string) => /\.html?$/i.test(relativePath);

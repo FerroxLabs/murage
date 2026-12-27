@@ -22,7 +22,7 @@ import { noteHandoffPackLent } from "./delegations.ts";
 import { buildPrompt, promptPart, noneRef } from "./memory/prompt-parts.ts";
 import { messageOnlyPrompt, handoffFramePart, assertHandoffRecoveryCarriesTask } from "./memory/fence-recovery.ts";
 import { EngineInputRevoked, assertEngineInput, fencedTurnInput } from "./drivers/engine-input.ts";
-import { turnSucceeded } from "./turn-outcome.ts";
+import { turnSucceeded, turnWorkWhole } from "./turn-outcome.ts";
 import { TurnSubmissionBoundary } from "./turn-dispatch-guard.ts";
 import { IndependentThreadRuns } from "./independent-thread-runs.ts";
 import { RecallViewLost } from "./memory/recall-recovery.ts";
@@ -417,7 +417,7 @@ it.each([["claude", false, false], ["claude", true, false], ["codex", false, fal
   expect(() => r.boundary.assertNotRefused()).toThrow("MEMORY_CONTEXT_REVOKED"); expect(r.bytes).toEqual([]);
   const release = nodes(n => ts.isVariableDeclaration(n) && n.name.getText(ast) === "releaseDirect")[0] as ts.VariableDeclaration;
   const releaseDirect = evaluate(`return (${release.initializer!.getText(ast)});`, { replacementOwnsThread: false, decideOwedNone: () => {},
-    turnSucceeded, successfulDecisionGenerations: new Set(), finishDirectAttemptEffects: vi.fn(),
+    turnSucceeded, turnWorkWhole, successfulDecisionGenerations: new Set(), finishDirectAttemptEffects: vi.fn(),
     directRun: held, directRuns: runs, lateRedispatch: tickets.get("provider"), toolStartedThisTurn: toolStarted,
     replySpeakerTurns: { ended: () => {} }, event: { threadId: "destination", ok: false, stopReason: "submission_refused" }, releasedStop: false, bot,
     store: { taskByThread: () => ({ activity: "working" }), setTaskActivity: () => {} }, retryDelegationsWaitingOn: () => {}, drainQueuedSends: () => {},

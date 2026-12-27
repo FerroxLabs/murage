@@ -23,6 +23,7 @@ import { fluxCallHeaders } from "../flux-memory-headers.ts";
 import { voiceRefusalCode, isBudgetReached, notPermitted, VoiceUnavailable, type VoiceEndpoint } from "../voice/voice-routes.ts";
 import { XAI_VOICES } from "./xai-speech.ts";
 import { authorizeFluxDispatch } from "../flux-start-gate.ts";
+import { isShutDownModel } from "../../shared/model-shutdowns.ts";
 import { SpendGateRefusal } from "../spend-gate.ts";
 
 /** The provider answered, but speech is not switched on for this account
@@ -232,6 +233,9 @@ export async function synthesizeClip(text: string, voice: string, endpoint: Voic
   policy.signal?.throwIfAborted();
   call = speechFetch(call, policy);
   if (!endpoint) throw new Error("Add a Flux key, or an OpenAI key, in Settings on the computer to turn on voice.");
+  // OpenAI ends its speech models without one that answers this request (shared/model-shutdowns.ts). From that day nothing is sent, and the
+  // caller's next source speaks: the computer's own voice where there is one. The saved voice stays, for a Flux key added later.
+  if (endpoint.via === "openai" && isShutDownModel(endpoint.model)) throw new SpeechUnavailable("OpenAI has ended the voices this key used. Add a Flux key in Settings, or pick another voice.");
   if (policy.attempts === 1 && isBudgetReached(endpoint)) throw new SpeechBudgetReached();
   const provider = endpoint.via === "flux" ? "Flux" : "OpenAI";
   // An agent that still carries a voice from another engine gets Flux's

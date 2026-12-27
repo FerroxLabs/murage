@@ -161,6 +161,16 @@ type SkillRecordingPayload = {
     /** What the last verified backup left out of the data folder, listed
      * after it (0.1.60 audit A-01). */
     lastSkipped?:import("../../shared/backup-skipped.mjs").BackupSkipped;
+    /** Are the folder, the key file and Murage's data folder still the ones of set-up, checked now. Absent before set-up. */
+    binding?:"current"|"changed"|"folder-missing"|"key-missing"|"unknown";
+    /** How the newest attempt of any kind ended, from its one record. "succeeded" is the last checked backup itself. The others:
+     * one that began and didn't end well, one that never began, one while Murage was closed that never began, no record of the
+     * last attempt (a backup from an older version), or a record that can't be read or written. */
+    lastAttempt?:"succeeded"|"failed"|"refused"|"closed"|"none"|"unknown";
+    /** The last checked backup's file, looked for in the chosen folder now. */
+    file?:"there"|"gone"|"changed"|"unknown";
+    /** The next daily time after the last checked backup, with the time to catch up. */
+    dueBy?:number;
     /** Scheduled backups are on but wait while a restore is finishing; they run by themselves afterwards. */
     restoreDeferred?:boolean;
   }

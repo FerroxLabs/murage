@@ -15,6 +15,7 @@ if (!process.argv.includes("stdio")) {
   process.exit(0);
 }
 note("engines", process.pid);
+note("budgets", process.env.FUIGO_MAX_MCP_OUTPUT_BYTES);
 const sessionId = "fixture-session";
 const mounts = new Map();
 

@@ -6,17 +6,16 @@ export interface OfferFacts {
   features: Record<string, unknown> | undefined;
   cloudRole: string | undefined;
   launchProof: boolean;
-  sharedWorkspace: boolean;
 }
 
-/** On only with the flag set to exactly true, on a desktop host (not a Cloud home), with the desktop's launch proof, in an unshared workspace. */
+/** On only with the flag set to exactly true, on a desktop host (not a Cloud home), with the desktop's launch proof. */
 export function phonesOffered(f: OfferFacts): boolean {
-  return f.features?.phoneTools === true && f.cloudRole !== "home" && f.launchProof && !f.sharedWorkspace;
+  return f.features?.phoneTools === true && f.cloudRole !== "home" && f.launchProof;
 }
 
-/** On only with its own flag set to exactly true (independent of `phoneTools`), on a desktop host, with the launch proof, in an unshared workspace. */
+/** On only with its own flag set to exactly true (independent of `phoneTools`), on a desktop host, with the launch proof. */
 export function shareAskOffered(f: OfferFacts): boolean {
-  return f.features?.phoneShareAsk === true && f.cloudRole !== "home" && f.launchProof && !f.sharedWorkspace;
+  return f.features?.phoneShareAsk === true && f.cloudRole !== "home" && f.launchProof;
 }
 
 export type PhoneFamily = "jobs" | "ask" | "bootstrap" | "admin";
@@ -42,11 +41,10 @@ export function familyOffered(family: PhoneFamily, f: OfferFacts): boolean {
   return phonesOffered(f);
 }
 
-/** Why a host does not offer either preview even with its flag on: a Cloud home, a shared workspace, or no desktop launch proof (in that order). Null when nothing stands in the way. */
-export type OfferBlock = "cloud-home" | "shared-workspace" | "launch-proof";
+/** Why a host does not offer either preview even with its flag on: a Cloud home, or no desktop launch proof (in that order). Null when nothing stands in the way. */
+export type OfferBlock = "cloud-home" | "launch-proof";
 export function offerBlock(f: OfferFacts): OfferBlock | null {
   if (f.cloudRole === "home") return "cloud-home";
-  if (f.sharedWorkspace) return "shared-workspace";
   if (!f.launchProof) return "launch-proof";
   return null;
 }

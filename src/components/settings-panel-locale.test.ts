@@ -15,9 +15,11 @@ import { setLocale } from "@/lib/i18n";
 import { effortLabel } from "@/lib/effort-label";
 import { botRoleTitle } from "@/lib/bot-role";
 import { PEER_CONTACT_LABEL, peerContactHint } from "@/lib/permission-mode";
-import { usageDetail } from "@/lib/usage";
+import { usageDetail } from "@/lib/usage-report";
 import { settingsRoleLabel } from "./bot-settings-sections";
 import { SettingsPanel } from "./SettingsPanel";
+// The usage page's words are in the lazy pack; the app loads it on both ways into the panel.
+import "@/lib/settings-copy";
 
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
 
@@ -57,7 +59,7 @@ vi.mock("./SettingsPrimitives", async (orig) => {
 vi.mock("./ModelPicker", async (orig) => ({ ...(await orig<object>()), ModelPicker: ({ label }: { label?: unknown }) => label ?? null }));
 const { none } = vi.hoisted(() => ({ none: () => null }));
 vi.mock("./CloudBackendPicker", async (orig) => ({ ...(await orig<object>()), CloudBackendPicker: none }));
-vi.mock("./ThreadFollowControls", async (orig) => ({ ...(await orig<object>()), BotFollowModelRow: none, LimitBackupRow: none }));
+vi.mock("./BotModelRows", async (orig) => ({ ...(await orig<object>()), BotFollowModelRow: none, LimitBackupRow: none }));
 vi.mock("./BotProfileAvatarCard", async (orig) => ({ ...(await orig<object>()), BotProfileAvatarCard: none }));
 vi.mock("./BotRoleControl", async (orig) => ({ ...(await orig<object>()), BotRoleControl: none }));
 vi.mock("./CanTalkToControl", async (orig) => ({ ...(await orig<object>()), CanTalkToControl: none }));

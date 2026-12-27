@@ -7,6 +7,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { DATA_DIR } from "./config.ts";
 import { botDeleted, ownerDeletedThread } from "./owner-deletions.ts";
 import type { BlockingHeartbeat } from "./memory/blocking-heartbeat.ts";
+import { deletedChatRepliesKeptFrom } from "./memory/deleted-chat-reply.ts";
 import { syncDirectory as syncDirectoryBarrier } from "./atomic.ts";
 
 /** Handoffs a bot queued for a peer that have not finished yet (server/delegations.ts), one row each.
@@ -387,9 +388,12 @@ export function forgetInDelegations(db: DatabaseSync, line: (text: string) => st
   return { held };
 }
 
-/** Whether the hand-off `id` is under a Forget hold (forgetInDelegations), read from its row now (one point read). */
+/** Whether the words of the hand-off `id` may not be handed over (one point read of its row): a word Forget holds it (forgetInDelegations), or the
+ * line it was made from is kept from bots because it was made with a chat the owner deleted (memory/deleted-chat-reply.ts). */
 export function delegationForgetHeld(db: DatabaseSync, id: string): boolean {
-  const row = db.prepare("SELECT item FROM pending_delegations WHERE id=?").get(id) as { item: string | null } | undefined;
+  const row = db.prepare("SELECT source_thread_id,item FROM pending_delegations WHERE id=?").get(id) as { source_thread_id: string; item: string | null } | undefined;
   if (!row?.item) return false;
-  try { return (JSON.parse(row.item) as { forgetHeld?: unknown }).forgetHeld === true; } catch { return false; }
+  let item: { forgetHeld?: unknown; sourceMessageId?: unknown } | null;
+  try { item = JSON.parse(row.item); } catch { return false; }
+  return item?.forgetHeld === true || (typeof item?.sourceMessageId === "string" && deletedChatRepliesKeptFrom(db, null, row.source_thread_id, [item.sourceMessageId]).size > 0);
 }

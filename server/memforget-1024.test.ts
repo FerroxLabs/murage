@@ -15,6 +15,7 @@ import { closeDatabase, database } from "./database.ts";
 import { FluxMemoryCapture } from "./flux-memory-capture.ts";
 import { setFluxMemorySettings } from "./flux-memory-headers.ts";
 import { FluxMemoryForget } from "./flux-memory-forget.ts";
+import { stopWalMaintenance } from "./wal-maintenance.ts";
 import { inspectInstallationDatabase } from "./installation-database-snapshot.ts";
 import { initializeImageLibrary } from "./image-operations-schema.ts";
 import { recordPromptBlockSave } from "./image-library-shown.ts";
@@ -241,6 +242,8 @@ it("W15-WORDS preserves the phrase list and pending cleanup together", async () 
   noteForgottenPhrases(db, "finch", ["door code"]);
   putOwed(db, "finch", "d", 1);
   closeDatabase();
+  // closeDatabase() lets the log checkpointer leave on its own, and as the last connection it may still fold the log into the file.
+  expect(await stopWalMaintenance()).toBe(true);
   const file = join(DATA_DIR, "messages.db");
   const before = readFileSync(file);
   const error = await installationRecoveryCommand(["memory-downgrade", "--data-dir", DATA_DIR, "--to", "13"])

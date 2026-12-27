@@ -15,13 +15,13 @@ Object.assign(globalThis, {
   document: { getElementById: () => null },
 });
 const { WhatsNewCard } = await import("./WhatsNewDialog");
-const { whatsNewCards, whatsNewContent } = await import("./whats-new-pages");
+const { WHATS_NEW_PAGES, whatsNewCards, whatsNewContent } = await import("./whats-new-pages");
 const { runWhatsNewAction } = await import("./WhatsNewHost");
 const { whatsNewPage } = await import("@/lib/whats-new");
 const { suggestsNextSteps } = await import("../../shared/suggested-next");
 
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
-const draw = (index: number) => renderToStaticMarkup(createElement(WhatsNewCard, { index, version: "1.0.26", releaseNotesUrl: whatsNewPage("1.0.26")?.releaseNotesUrl ?? "", onNext: () => {}, onClose: () => {}, onAction: () => {} }));
+const draw = (index: number, version = "1.0.26") => renderToStaticMarkup(createElement(WhatsNewCard, { index, version, releaseNotesUrl: whatsNewPage(version)?.releaseNotesUrl ?? "", onNext: () => {}, onClose: () => {}, onAction: () => {} }));
 /** What shows before anything is unfolded: the markup with every closed <details> body taken out. */
 const visible = (html: string) => html.replace(/<details(?![^>]*\sopen)[^>]*>[\s\S]*?<\/details>/g, (block) => block.match(/<summary[\s\S]*?<\/summary>/)?.[0] ?? "");
 const bullets = (html: string) => [...visible(html).matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)].map((match) => text(match[1]!));
@@ -62,6 +62,13 @@ describe("q1026-wnlayout: 1.0.26's What's new in the house layout", () => {
     // the whole list since 1.0.19 is still on the page, closed until asked for
     expect(more).toMatch(/<details\b(?![^>]*\sopen)[^>]*data-whats-new-all/);
     expect(text(more)).toContain("1.0.20: Reconnect connected apps from one line that lists each app that needs you to sign in again.");
+  });
+
+  it.each(Object.keys(WHATS_NEW_PAGES))("%s: the list card shows a few lines, and every change is folded under them (ASK-12-22-4)", (version) => {
+    const page = whatsNewContent(version)!, card = draw(whatsNewCards(page).indexOf("more"), version);
+    expect(bullets(card).length).toBeLessThanOrEqual(page.moreShort?.length ?? 6);
+    expect([...card.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)].map((match) => text(match[1]!))).toEqual(expect.arrayContaining(page.more.map((line) => text(line))));
+    if (page.more.length > 6) expect(card).toMatch(/<details\b(?![^>]*\sopen)[^>]*data-whats-new-all/);
   });
 
   it("does not lead with suggested next steps, which are off until the owner turns them on", () => {

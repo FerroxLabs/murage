@@ -23,6 +23,9 @@ function useRotatingLabel(label: string): string {
   return phraseAt(phrases, ticks);
 }
 
+/** The line's own height (its 36 px mascot), left empty between turns. Without it the rows above drop by one line when the turn ends. */
+export const TurnRoom = () => <div data-turn-room="" aria-hidden="true" className="h-9" />;
+
 export function TurnPresence({
   avatar,
   visible,
@@ -30,6 +33,7 @@ export function TurnPresence({
   answering = false,
   since = null,
   name,
+  keepRoom = false,
   children,
 }: {
   avatar: ReactNode;
@@ -41,6 +45,8 @@ export function TurnPresence({
   /** Rooms: who is working. A room has several possible speakers, so the
    * mascot alone does not say whose turn this is. */
   name?: string;
+  /** Leave TurnRoom behind while there is no line (a chat with messages). */
+  keepRoom?: boolean;
   children?: ReactNode;
 }) {
   const [mounted, setMounted] = useState(visible);
@@ -67,7 +73,7 @@ export function TurnPresence({
     return () => clearTimeout(timer);
   }, [visible, answering, mounted]);
 
-  if (!mounted) return null;
+  if (!mounted) return keepRoom ? <TurnRoom /> : null;
   const showAnswer = phase === "answer" && children;
   // An empty label means the live thinking row is saying it: the mascot
   // stays, the words and the timer are the row's.

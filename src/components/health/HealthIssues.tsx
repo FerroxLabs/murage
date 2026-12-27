@@ -26,7 +26,7 @@ import { FIT } from "./HealthNeedCard";
 
 /** On a card whose rows say what to do: no sentence is cut, however long the language or narrow the page. Where the
  * buttons drop under the text, the arrow stays beside the text. */
-export const NO_CUT = "@max-[519px]/lk-page:[&_.lk-row-acts]:order-1 [&_.lk-row-title>*]:line-clamp-none [&_.lk-row-meta]:line-clamp-none [&_.lk-row-acts]:max-w-full";
+export const NO_CUT = "[&_.lk-card-head]:flex-wrap @max-[519px]/lk-page:[&_.lk-row-acts]:order-1 [&_.lk-row-title>*]:line-clamp-none [&_.lk-row-meta]:line-clamp-none [&_.lk-row-acts]:max-w-full";
 
 /** One state's issues, every page, newest-highest first. Health that moves between pages starts again from the top. */
 export async function readHealthIssues(state: "open" | "resolved", signal?: AbortSignal, read: typeof api = api): Promise<HealthIssue[]> {
@@ -121,7 +121,7 @@ export function deletionMattersKey(note: { lines?: OwedLine[] } | null | undefin
 }
 
 /** Try again now for the engine copies of deleted conversations, and its answer (which tells a copy that stays). On the Health screen and
- * in Settings > Engines: packaged macOS pauses Sentinel, so the Health issue may never be raised there (H282). The answer stays shown
+ * on the Engines page in Settings: packaged macOS pauses Sentinel, so the Health issue may never be raised there (H282). The answer stays shown
  * after the owed lines clear, so this renders even with nothing owed. */
 export function DeletionRetry({ onChanged }: { onChanged?: () => void }) {
   const { state, dispatch } = useStore();

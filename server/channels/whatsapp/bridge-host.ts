@@ -58,7 +58,7 @@ export interface BridgeHostOptions {
   /** Resolves the 64-character hex auth key. Called on every spawn, so a respawn never relies on a stale copy. */
   getAuthKey: () => Promise<string> | string;
   /** Per-spawn extras for `init`: the last good web version and the last time the socket was seen connected. */
-  initExtras?: () => { lastGoodWebVersion?: [number, number, number]; lastSeenAtMs?: number; retainedBinding?: boolean };
+  initExtras?: () => { lastGoodWebVersion?: [number, number, number]; lastSeenAtMs?: number; bound?: { pn: string; lid?: string } };
   options?: BridgeOptions;
   dryRun?: boolean;
   /** Child entry: the .ts source in dev, the compiled .js once packaged. */
@@ -251,7 +251,7 @@ export class BridgeHost {
       ...(extras.lastGoodWebVersion ? { lastGoodWebVersion: extras.lastGoodWebVersion } : {}),
       ...(extras.lastSeenAtMs !== undefined ? { lastSeenAtMs: extras.lastSeenAtMs } : {}),
       ...(this.opts.options ? { options: this.opts.options } : {}),
-      ...(extras.retainedBinding ? { retainedBinding: true } : {}),
+      ...(extras.bound ? { bound: extras.bound } : {}),
       ...(this.opts.dryRun ? { dryRun: true } : {}),
     };
     this.post(init);

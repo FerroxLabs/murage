@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { hostStoppedActivityName } from "../../shared/host-stop";
-import { stateForBot } from "./mascot";
+import { activityFailed, stateForBot } from "./mascot";
 
 // A host stop (shared/host-stop.ts) is one activity with ok:false and a
 // "stopped:" name. It is a neutral stop — the transcript shows a StoppedRow,
@@ -15,6 +15,12 @@ describe("stateForBot and a host-stop notice", () => {
   it("alerts on a failed tool run", () => {
     expect(stateForBot(bot({ kind: "activity", tool: { name: "Bash", ok: false } }))).toBe("alerting");
     expect(stateForBot(bot({ kind: "activity", tool: { name: "error: claude exited null before result", ok: false } }))).toBe("alerting");
+  });
+
+  it("does not flinch at a step the engine never ran", () => {
+    const cut = { kind: "activity", tool: { name: "write", ok: false, notRun: true as const } };
+    expect(activityFailed(cut)).toBe(false);
+    expect(activityFailed({ kind: "activity", tool: { name: "write", ok: false } })).toBe(true);
   });
 
   it("reads a host-stop notice as a neutral stop, not an alert", () => {

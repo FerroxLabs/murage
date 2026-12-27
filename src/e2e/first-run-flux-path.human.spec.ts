@@ -243,7 +243,18 @@ async function screams(what: () => Promise<unknown>, why: string): Promise<void>
 // The isolated launcher owns the server and removes its temporary data on teardown.
 test.use({
   app: async ({ page }, use) => {
-    const fixture = await launchVerificationServer();
+    // Both setup and the window's connection check must see the same external catalogue.
+    const fixture = await launchVerificationServer(process.env, undefined, { instrumentationSource: `
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname !== "api.fluxrouter.ai") return originalFetch(input, init);
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        if (headers.get("authorization") !== "Bearer " + ${JSON.stringify(FAKE_FLUX_KEY)}) return new Response(null, { status: 401 });
+        if (url.pathname === "/key/info") return Response.json({ info: { blocked: false } });
+        if (url.pathname === "/v1/models") return Response.json({ data: [{ id: "flux-auto" }] });
+        return new Response(null, { status: 404 });
+      };` });
     let vite: ViteDevServer | undefined;
     try {
       harnessUrl = fixture.info.url;
@@ -259,6 +270,8 @@ test.use({
       if (!address || typeof address === "string") throw new Error("fixture UI did not bind");
       await page.exposeFunction("fixtureMutateFluxConnection", (body: unknown) => harness("POST", "/api/flux-connection/mutate", body));
       await page.addInitScript(() => {
+        // The catalogue is reachable even in an offline test container.
+        Object.defineProperty(navigator, "onLine", { get: () => true });
         localStorage.setItem("murage-email-gate", "skipped");
         localStorage.setItem("help.seen.chat.level-chip", "1");
         (window as any).muragebox = {
@@ -266,8 +279,6 @@ test.use({
           openExternal: async () => undefined,
         };
       });
-      // External catalogue boundary only: no real key, network proof or paid model call.
-      await page.route("**/api/flux-connection/test", route => route.fulfill({ json: { modelCount: 1 } }));
       await page.goto(`http://127.0.0.1:${address.port}`);
       // Every child is fresh: await the real welcome, including a late first setup read.
       await dismissFirstRunWelcome(page);

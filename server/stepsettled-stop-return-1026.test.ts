@@ -5,6 +5,7 @@
 // W-A: a delivered turn alone leaves no HELD row: the step to 13 goes through and leaves no send receipt table for the shipped 1.0.18 check to refuse.
 // W-P: the stopped line's not_submitted mark is the only record keeping it from a bot, so 11 to 13 refuse send-unsent before any write (10 as today).
 // W-D: once the owner deleted the conversation holding the stopped line, the mark guards nothing and the step to 13 goes through.
+import { selfKillExit } from "./testing/self-kill.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -179,7 +180,7 @@ it.each([
       const crash = spawnSync(process.execPath, ["--import", preload, cli, "memory-downgrade", "--data-dir", dir, "--to", String(target)],
         { encoding: "utf8", timeout: 45_000 });
       expect(crash.stdout, crash.stderr).toContain("STEPPED_CRASH after schema drop");
-      expect(crash.signal).toBe("SIGKILL");
+      expect({ code: crash.status, signal: crash.signal }).toEqual(selfKillExit);
       using interrupted = new DatabaseSync(file, { readOnly: true });
       expect(interrupted.prepare("SELECT name FROM sqlite_schema WHERE name='send_attempts'").get(), "W-K the send drop was committed before the crash").toBeUndefined();
     }

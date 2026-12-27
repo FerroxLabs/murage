@@ -1130,7 +1130,9 @@ it('W17 Stop: an owner Stop the engine acknowledges before it ends releases a ke
   try {
     await expect.poll(() => existsSync(file('stop-ready')), { timeout: 30000 }).toBe(true);
     expect(JSON.parse(readFileSync(file('stop-ready'), 'utf8')), 'setup: the Forget went through and the owner turn still answers').toEqual({ forgot: 200, answering: true });
-    expect((await api('POST', `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status, 'the owner presses Stop').toBe(200);
+    const stop = await api('POST', `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId });
+    expect(stop.status, 'the owner presses Stop').toBe(200);
+    expect.soft(stop.body).toMatchObject({ unconfirmed: true });
     expect(existsSync(file('terminal-gate.asked')), 'setup: the Stop reached the engine, its terminal event is still held').toBe(true);
     writeFileSync(file('stopped'), '');
     await expect.poll(() => existsSync(file('stop-native')), { timeout: 30000 }).toBe(true);

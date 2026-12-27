@@ -231,7 +231,7 @@ describe("W3 Memory shows the project partition and Forget removes a memory", ()
     await click(button("Forget", row));
     expect(fixture.calls.some((call) => call.body?.action === "forget" && call.body.kind === "record" && call.body.id === "m2" && call.body.revision === 2)).toBe(true);
     expect(list()!.textContent).not.toContain("Canon fixes");
-    expect(dialog()!.textContent).toContain("Forgotten. Your bots stop using it at once.");
+    expect(dialog()!.textContent).toContain("Memory forgotten. Recalled information that depends on it has been cleared.");
   });
 });
 

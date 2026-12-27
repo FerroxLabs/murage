@@ -19,8 +19,9 @@ export function rescueText(copies: RescueCopy[]): string {
   return copies.map(({ place, date }) => date ? t("memoryNotes.rescueFolder", { date, place }) : t("memoryNotes.rescueFile", { place })).join("\n");
 }
 export function rescueNotice(answer: unknown): string | undefined {
-  const copies = (answer as { rescueCopies?: RescueCopy[] } | null)?.rescueCopies;
-  return copies ? [t("memorySettings.forgetHeld.title"), rescueText(copies)].join("\n") : undefined;
+  const result = answer as { rescueCopies?: RescueCopy[]; derivedCleanup?: string } | null;
+  if (result?.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(result.rescueCopies)].join("\n");
+  if (result?.derivedCleanup === "pending") return t("memorySettings.forgetHeld.title");
 }
 export interface ForgetAnswer { rescueCopies?: RescueCopy[]; notes: number; entries: number; stored: boolean; done: boolean; pending: string[]; also?: AlsoLine[] }
 export interface HeldResult { heldId: string; noteId?: string; declined?: true; error?: string }

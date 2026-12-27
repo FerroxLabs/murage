@@ -38,6 +38,7 @@ export async function fakeEngine(probe, variant = 'healthy') {
     return;
   }
   if (['P-CU2', 'P-G1', 'P-F1', 'P-F2', 'P-F3'].includes(probe)) {
+    if (variant === 'record-limit') writeFileSync(file('limit'), process.env.FUIGO_MAX_MCP_OUTPUT_BYTES ?? '');
     let promptId;
     for await (const line of createInterface({ input: process.stdin })) {
       const msg = JSON.parse(line);

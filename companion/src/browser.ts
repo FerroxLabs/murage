@@ -2039,7 +2039,7 @@ export function createBrowserHandler(options: BrowserDoorOptions) {
     if (isPushSessionRoute(method, path)) {
       if (!device) return sendJson(res, 401, { error: "sign in", signIn: "/enter" });
       readLimited(req, 4096).then(
-        (body) => handlePushSession({ method, path, deviceId: device.id, body }, pushDoor),
+        (body) => handlePushSession({ method, path, deviceId: device.id, demo: device.demo, body }, pushDoor),
         tooLarge(res),
       ).then((answer) => sendJson(res, answer.status, answer.body), () => sendJson(res, 500, { error: "Could not set up notifications. Try again." }));
       return;

@@ -66,8 +66,6 @@ test("the settings Auto switch on a bot with no chosen computer asks before the 
   await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Bot settings: Consent proof bot", exact: true }); await expect(dialog).toBeVisible();
   await dialog.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
-  // F33 (board :8586) moved the Auto level under Advanced.
-  await dialog.locator("[data-level-advanced] summary").click();
   const auto = dialog.getByRole("radio", { name: "Auto", exact: true });
   await expect(auto).toBeVisible();
   await expect(auto).not.toBeChecked();
@@ -128,8 +126,6 @@ test.describe("a browser whose UA names another platform (FOLLOW5)", () => {
     await page.getByRole("button", { name: "Open bot settings", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Bot settings: Consent proof bot", exact: true }); await expect(dialog).toBeVisible();
     await dialog.getByRole("searchbox", { name: "Search settings" }).fill("permissions");
-    // F33 (board :8586) moved the Auto level under Advanced.
-    await dialog.locator("[data-level-advanced] summary").click();
     const auto = dialog.getByRole("radio", { name: "Auto", exact: true });
     await expect(auto).toBeVisible();
     await expect(auto).not.toBeChecked();

@@ -122,6 +122,8 @@ export class TurnWatchdog {
   private opts: TurnWatchdogOptions;
   /** The sleep already shifted into the stamps. */
   private sleptShifted = 0;
+  /** The clock at the last read. */
+  private lastRead: number | undefined;
 
   // a plain field assignment, not a parameter property — the server runs
   // under Node's type-stripping, which cannot transform the latter
@@ -133,7 +135,11 @@ export class TurnWatchdog {
    * counted since was shifted into the stamps already set. */
   private now(): number {
     this.shiftForSleep();
-    return this.opts.now?.() ?? Date.now();
+    const at = this.opts.now?.() ?? Date.now();
+    // A clock set back would leave the stamps in the future, and the silence until then uncounted: they go back with it.
+    if (this.lastRead !== undefined && at < this.lastRead) this.shiftStamps(at - this.lastRead);
+    this.lastRead = at;
+    return at;
   }
 
   /** Move every watched turn's stamps later by the sleep counted since the
@@ -143,6 +149,10 @@ export class TurnWatchdog {
     const delta = slept - this.sleptShifted;
     if (!(delta > 0)) return;
     this.sleptShifted = slept;
+    this.shiftStamps(delta);
+  }
+
+  private shiftStamps(delta: number): void {
     for (const turn of this.turns.values()) {
       turn.lastEventAt += delta;
       turn.lastWorkAt += delta;

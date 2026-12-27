@@ -5,6 +5,8 @@ import { act, createElement as h, StrictMode, useRef } from 'react';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, press, settle } from '../testing/dom-harness';
 import { activeTrapCount, openLayers } from '../lib/focus-trap';
+import { setLocale } from '../lib/i18n';
+import { chooseSendKey, SEND_KEY_STORAGE } from '../lib/send-key';
 import { KeyboardShortcutsDialog } from './KeyboardShortcutsDialog';
 import { WhatsNewDialog } from './WhatsNewDialog';
 import { EngineSignInDialog } from './EngineSignInDialog';
@@ -209,4 +211,30 @@ it('R3b native passive show returns past the browser loading-wrapper target', as
     act(() => node.dispatchEvent(new Event('cancel', { cancelable: true }))); await settle();
     expect(document.activeElement).toBe(b); expect(returned).toHaveBeenCalledOnce();
   } finally { cleanup(); await settle(); restoreBrowser(); }
+});
+
+it.each([
+  ["en", "enter", "win32", ["Ctrl", "Enter"], ["Enter"], true],
+  ["ja", undefined, "win32", ["Ctrl", "Enter"], ["Enter"], false],
+  ["ja", "enter", "win32", ["Enter"], ["Shift", "Enter"], false],
+  ["en", "shift-enter", "win32", ["Shift", "Enter"], ["Enter"], false],
+  ["en", "mod-enter", "darwin", ["⌘", "Return"], ["Return"], false],
+] as const)("shortcut help follows %s and the saved send key %s", async (locale, choice, platform, send, newline, touch) => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: touch && query === "(pointer: coarse)" }));
+  const prior = window.muragebox;
+  window.muragebox = { platform } as typeof window.muragebox;
+  localStorage.removeItem(SEND_KEY_STORAGE);
+  try {
+    await setLocale(locale);
+    if (choice) chooseSendKey(choice);
+    mount(h(KeyboardShortcutsDialog, { open: true, onClose: vi.fn() }));
+    const keys = [...document.querySelectorAll('section[aria-label="Composer"] dd')].map(row =>
+      [...row.querySelectorAll("kbd")].map(key => key.textContent));
+    expect(keys.slice(0, 2)).toEqual([send, newline]);
+  } finally {
+    vi.unstubAllGlobals();
+    window.muragebox = prior;
+    localStorage.removeItem(SEND_KEY_STORAGE);
+    await setLocale("en");
+  }
 });

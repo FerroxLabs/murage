@@ -5,6 +5,7 @@
 // one line and at most one fix. One function, so Settings, the picker, Needs you, first run and the chat cards all say
 // the same thing. `selectable` and `tone` are independent: a warning never blocks a route that still runs.
 // First match wins, in the table's order. The words live in the Settings lazy pack (settings.route.*) and are read with sw().
+import { localPickerModel } from "../../shared/local-models";
 import { sw } from "./settings-words";
 import { homeSetUpLine } from "./cloud-signin-status";
 import { opensPurchasePages } from "./native-shell";
@@ -76,9 +77,6 @@ export function routeState(
 ): RouteState {
   const engine = instance.displayName;
   const snap = instance.snapshot;
-  // The selection names the route being read. Today a route's state depends on its engine, its connection and its credit alone,
-  // so the selection is carried for callers (the picker, a bot's Model card) and for a later per-model reading.
-  void selection;
 
   if (instance.enabled === false) {
     return { state: "off", selectable: false, tone: "muted", line: sw("settings.route.off", { engine }), fix: fixFor("turnOn", engine) };
@@ -93,6 +91,10 @@ export function routeState(
   }
   if (snap.setupAction === "repair") {
     return { state: "repair", selectable: false, tone: "blocked", line: sw("settings.route.repair", { engine }), fix: fixFor("repair", engine) };
+  }
+  // Fuigo's login and credit belong to Flux. A model served on this computer uses neither.
+  if (instance.driverKind === "fuigoAgent" && selection?.instanceId === instance.instanceId && !selection.connectionId && localPickerModel(selection.model)) {
+    return { state: "ready", selectable: true, tone: "ready", line: sw("settings.route.ready.plain"), fix: null };
   }
   if (snap.renewSignIn === true) {
     return { state: "renew", selectable: true, tone: "warning", line: sw("settings.route.renew", { engine }), fix: fixFor("renew", engine) };

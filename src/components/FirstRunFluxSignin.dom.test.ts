@@ -26,6 +26,7 @@ vi.mock("@/lib/trusted-html", () => ({ trustedPreviewDocument: () => "", useSani
 
 const { FirstRunCard } = await import("./FirstRunCard");
 const { forgetSetupView, readSetupView } = await import("./FirstRunChrome");
+const { recheckFluxSignin } = await import("@/lib/flux-signin");
 const { setupCardKey } = await import("../../shared/setup-card");
 
 type Result = { ok: true; status: { configured: boolean; revision: string } } | { ok: false; code: string; message: string };
@@ -33,9 +34,13 @@ const DONE: Result = { ok: true, status: { configured: true, revision: "rev-2" }
 const CANCELLED: Result = { ok: false, code: "cancelled", message: "Sign-in was cancelled. Nothing was changed." };
 const REFUSED = { ok: false, code: "rejected", message: "Sign-in did not finish. Try again, or paste your key instead." } as const satisfies Result;
 
+const KEY_REFUSED = "Murage saved your new Flux Router key, but Flux Router does not accept it yet. Wait a moment, then try again.";
+
 const ENGINE = [{ id: "claude", name: "Claude Code", installed: true }];
 let view: Record<string, unknown>;
 let proof: Record<string, unknown>;
+/** Whether a Flux key is saved here: from the desktop's "done" on, until the owner removes it. */
+let saved = false;
 /** The open sign-in: what the desktop answers, and when. */
 let settle: (result: Result) => void, refuse: (cause: Error) => void;
 let host: HTMLDivElement, root: Root;
@@ -76,10 +81,11 @@ beforeEach(() => {
   mocks.features = undefined;
   view = { steps: [], agents: [], signedOutAgents: [], ownerName: "Alex", nothingToThinkWith: true };
   proof = { modelCount: 3 };
+  saved = false;
   for (const mock of [mocks.api, mocks.dispatch, mocks.refresh, start, cancel]) mock.mockReset();
   mocks.api.mockImplementation(async (path: string) =>
-    path === "/api/setup" ? view : path === "/api/flux-connection" ? { configured: false, revision: "rev-1" } : path === "/api/flux-connection/test" ? proof : {});
-  start.mockImplementation(() => new Promise<Result>((resolve, reject) => { settle = resolve; refuse = reject; }));
+    path === "/api/setup" ? view : path === "/api/flux-connection" ? { configured: saved, revision: "rev-1" } : path === "/api/flux-connection/test" ? proof : {});
+  start.mockImplementation(() => new Promise<Result>((resolve, reject) => { settle = (result) => { if (result.ok) saved = true; resolve(result); }; refuse = reject; }));
   // The desktop ends an open flow as "cancelled"; with none open it does nothing.
   cancel.mockImplementation(async () => { if (start.mock.calls.length) settle(CANCELLED); });
   (window as { muragebox?: unknown }).muragebox = { fluxSignin: { start, cancel } };
@@ -89,6 +95,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (start.mock.calls.length) await act(async () => settle(CANCELLED));
   await close();
+  // The refused key is remembered for the window, not for one card: the next row starts without it.
+  await recheckFluxSignin({ request: async () => ({ configured: true, modelCount: 1 }), refresh: async () => {}, answer: async () => {} });
   document.body.replaceChildren();
   delete (window as { muragebox?: unknown }).muragebox;
   vi.restoreAllMocks();
@@ -150,7 +158,58 @@ describe("the first run signs in to Flux Router in the browser", () => {
     await press("Sign in with Flux Router");
     await act(async () => settle(DONE));
     expect(calls("/api/setup/answer")).toHaveLength(0);
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe(REFUSED.message);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+  });
+
+  it("Try again after Flux Router refused the new key asks about the saved key, and signs in no second time", async () => {
+    proof = { code: "unauthorized" };
+    await open();
+    await press("Sign in with Flux Router");
+    await act(async () => settle(DONE));
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(calls("/api/flux-connection/test")).toHaveLength(2);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+    // No answer this time: Flux's refusal stands, and the step is not called done.
+    proof = { code: "offline" };
+    await press("Try again");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+    expect(calls("/api/setup/answer")).toHaveLength(0);
+    // The card was closed and opened in between: the key is still the saved one.
+    await close();
+    await open();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(KEY_REFUSED);
+    proof = { modelCount: 3 };
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(bodies("/api/setup/answer")).toEqual([{ step: "flux", answer: "key proved" }]);
+    expect(text()).toContain("Signed in. Flux Router is connected.");
+  });
+
+  it("the refused key was removed meanwhile: Try again signs in, and nothing is called saved", async () => {
+    proof = { code: "unauthorized" };
+    await open();
+    await press("Sign in with Flux Router");
+    await act(async () => settle(DONE));
+    saved = false;
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(text()).toContain("Finish in your browser");
+    expect(calls("/api/setup/answer")).toHaveLength(0);
+  });
+
+  it("after a refused key, a new sign-in is still there under Paste a key instead", async () => {
+    proof = { code: "forbidden" };
+    await open();
+    await press("Sign in with Flux Router");
+    await act(async () => settle(DONE));
+    await press("Paste a key instead");
+    await press("Sign in instead");
+    await press("Sign in with Flux Router");
+    expect(start).toHaveBeenCalledTimes(2);
+    await act(async () => settle(CANCELLED));
+    await press("Try again");
+    expect(start).toHaveBeenCalledTimes(3);
   });
 
   it("cancelled: says nothing changed and offers another try", async () => {

@@ -81,7 +81,7 @@ describe.skipIf(process.platform === "win32")("kept owner shims across real ACP 
     setWarmS2rSource(() => ({ warmS2r: true }));
     vi.stubEnv("MURAGE_ACP_POOL", "1");
     instance = await Driver.create({ instanceId: "kept-fixture", displayName: "Kept relay fixture", enabled: true,
-      environment: { FIXTURE_SCRATCH: root }, config: { cli, fullAuto: false } });
+      environment: { FIXTURE_SCRATCH: root, FUIGO_HOME: root }, config: { cli, fullAuto: false } });
     const adapter = instance.adapter;
     const events = recordEvents(adapter);
     let generation = 0;
@@ -115,6 +115,18 @@ describe.skipIf(process.platform === "win32")("kept owner shims across real ACP 
     const engineChild = () => spawned.find(child => child.spawnargs?.includes("stdio"));
     return { send, mode, calls, rows, agents, engineChild, engines: () => rows<number>("engines"), shims: () => rows<Shim>("shims"), prompts: () => rows<Prompt>("prompts") };
   }
+
+  it("MCP budget changes retire a warm engine before the next prompt", async () => {
+    const test = await start();
+    const config = join(scratch!, "config.toml");
+    for (const window of [262144, 262144, 32768]) {
+      writeFileSync(config, `[models]\ndefault = "fixture"\n[model.fixture]\ncontext_window = ${window}\n`);
+      expect((await test.send()).ok).toBe(true);
+    }
+    expect(test.rows("budgets")).toEqual(["131072", "24576"]);
+    const [first, second] = test.engines();
+    expect(test.prompts().map(prompt => prompt.pid)).toEqual([first, first, second]);
+  });
 
   it("W2 the reused engine's tool reaches the harness with the current generation", async () => {
     const test = await start();
