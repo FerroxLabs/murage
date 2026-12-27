@@ -8,7 +8,7 @@
 // desktop's sign-in watcher confirms it through POST /api/engine-signin-probe {signedIn:true}. The stopped message then runs once, says
 // so, and never a second time (a repeated confirmation, a message the owner already sent again, an engine still signed out).
 // Real server, real dispatch (POST /api/bots/:id/messages), the in-process fixture driver (FAKE_LATE_SIGNED_OUT).
-import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -58,6 +58,13 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
       const dir=process.env.MURAGE_DATA_DIR; const file=path.join(dir,'config.json');const cfg=JSON.parse(fs.readFileSync(file,'utf8'));
       for (const asker of ['r7','r10']) cfg.instances[asker]={driver:'fakeLateTerminal',displayName:'Fixture asker '+asker,environment:{FAKE_LATE_SESSION_GATE:path.join(dir,asker+'-gate'),FAKE_LATE_AGENTS_ENV:path.join(dir,asker+'-agents.json')}};
       for (const name of ['r1','r2','r3','r4','r5','r6','r8','r9','r11']) cfg.instances[name]={driver:'fakeLateTerminal',displayName:'Fixture engine '+name,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),...(name==='r5'?{FAKE_LATE_SIGNED_OUT_EARLY:'1'}:{}),...(name==='r6'||name==='r8'||name==='r9'||name==='r11'?{FAKE_LATE_SIGNED_OUT:path.join(dir,'never-signed-out'),FAKE_LATE_ALWAYS_STOP:'1'}:{})}};
+      for (const after of ['tool','text','delta','notice','finished','warned','usage','thinking']) for (const early of ['','1']) cfg.instances['w-'+after+early]={driver:'fakeLateTerminal',displayName:'Fixture worked '+after+early,environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_SIGNED_OUT_AFTER:after,...(early?{FAKE_LATE_SIGNED_OUT_EARLY:'1'}:{})}};
+      cfg.instances.m1={driver:'fakeLateTerminal',displayName:'Fixture first engine',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
+      cfg.instances.m4={driver:'fakeLateTerminal',displayName:'Fixture pay per use',environment:{FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_DUMP:path.join(dir,'signin-dump'),FAKE_LATE_BILLING:'metered'}};
+      cfg.instances.m2={driver:'fakeLateTerminal',displayName:'Fixture second engine',environment:{FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
+      // (every start writes these settings again; the file m3-account makes the next start's m3 another account)
+      // a gated engine: a room turn on it keeps the bot busy, so a send of its own chat waits
+      cfg.instances.m3={driver:'fakeLateTerminal',displayName:'Fixture gated engine',environment:{FAKE_LATE_HANDBACK:'1',FAKE_LATE_SIGNED_OUT:path.join(dir,'signedout-flag'),FAKE_LATE_SESSION_GATE:path.join(dir,'m3-gate'),...(fs.existsSync(path.join(dir,'m3-account'))?{FIXTURE_ACCOUNT:'another'}:{}),FAKE_LATE_DUMP:path.join(dir,'signin-dump')}};
       fs.writeFileSync(file,JSON.stringify(cfg));
     ` });
     const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
@@ -228,4 +235,166 @@ describe.skipIf(process.platform === "win32")("1.0.25 U1: a message stopped by a
     expect([copies(await messages(bot.threadId)), copies(other), replies(other).length]).toEqual([1, 0, 0]);
     expect((await messages(bot.threadId)).filter(m => m.role === "user" && m.text === text).map(m => m.id)).toEqual(line);
   }, 90000);
+
+  /** Signed out and stopped, then signed in: how often the engines were handed this chat's line, and what the chat shows. */
+  const handed = (threadId: string) => readFileSync(dumpFile(), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)).filter(row => row.threadId === threadId && !row.prompt).length;
+  const ownerLines = (all: any[]) => all.filter(m => m.role === "user").map(m => m.text);
+  const signInCard = (all: any[]) => all.filter(m => toolName(m).startsWith("error:")).length;
+
+  /** The card's own Send again (ChatView.tsx regenerate): the stored line is run again from where it is. */
+  const sendAgain = async (bot: { id: string; threadId: string }, text: string) => {
+    const line = (await messages(bot.threadId)).filter(m => m.role === "user" && m.text === text).at(-1);
+    await api("POST", `/api/bots/${bot.id}/messages/${line.id}/edit`, { threadId: bot.threadId, text });
+  };
+
+  for (const early of ["", "1"]) for (const after of ["tool", "text", "delta", "finished", "warned", "usage", "thinking"]) {
+    it(`R12: a turn that began work (${after}${early && ", before its id"}) is left to the owner after the sign-in; Send again runs it once`, async () => {
+      const text = `one step then sign out (${after}${early})`, cards = after === "warned" ? 2 : 1;
+      writeFileSync(flag(), "");
+      const bot = await newBot(`w-${after}${early}`);
+      await send(bot, text);
+      await expect.poll(async () => signInCard(await messages(bot.threadId)), { timeout: 20000 }).toBe(cards);
+      await settle(500);
+      rmSync(flag());
+      await probe(`w-${after}${early}`);
+      await settle(3000);
+      const all = await messages(bot.threadId);
+      expect(handed(bot.threadId)).toBe(1);
+      expect(all.filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+      // nothing is lost: the line and the card that offers it again stay, and sending it by hand works
+      expect(ownerLines(all)).toEqual([text]);
+      expect(signInCard(all)).toBe(cards);
+      await sendAgain(bot, text);
+      await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+      expect(handed(bot.threadId)).toBe(2);
+    }, 90000);
+  }
+
+  for (const early of ["", "1"]) it(`R13: Murage's own working chip is no work: the line still runs once by itself${early && " (before its id)"}`, async () => {
+    writeFileSync(flag(), "");
+    const bot = await newBot(`w-notice${early}`);
+    await send(bot, "only a chip");
+    await expect.poll(async () => signInCard(await messages(bot.threadId)), { timeout: 20000 }).toBe(1);
+    await settle(500);
+    rmSync(flag());
+    await probe(`w-notice${early}`);
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    expect(handed(bot.threadId)).toBe(2);
+  }, 90000);
+
+  const movedFolder = () => { const dir = join(fixture.info.dataDir, "other-folder"); mkdirSync(dir, { recursive: true }); return dir; };
+  it.each([
+    { what: "engine", patch: () => ({ modelSelection: { instanceId: "m2", model: "late-1" } }) },
+    { what: "model", patch: () => ({ modelSelection: { instanceId: "m1", model: "late-2" } }) },
+    { what: "folder", patch: () => ({ cwd: movedFolder() }) },
+  ])("R14: a chat whose $what the owner changed meanwhile keeps the line for the owner", async ({ what, patch }) => {
+    const text = `say hello after a change of ${what}`;
+    const bot = await stoppedBot("m1", text);
+    await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, patch());
+    rmSync(flag());
+    await probe("m1");
+    await settle(3000);
+    const all = await messages(bot.threadId);
+    expect(handed(bot.threadId)).toBe(1);
+    expect(all.filter(m => toolName(m) === RESUMED_LINE)).toEqual([]);
+    expect(ownerLines(all)).toEqual([text]);
+    expect(signInCard(all)).toBe(1);
+    await sendAgain(bot, text);
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    expect(handed(bot.threadId)).toBe(2);
+  }, 90000);
+
+  it("R14b: a sign-in with an API key that pays per use leaves the line for the owner", async () => {
+    const bot = await stoppedBot("m4", "say hello on a paid key");
+    rmSync(flag());
+    await probe("m4");
+    await settle(3000);
+    const all = await messages(bot.threadId);
+    expect(handed(bot.threadId)).toBe(1);
+    expect(ownerLines(all)).toEqual(["say hello on a paid key"]);
+    expect(signInCard(all)).toBe(1);
+  }, 90000);
+
+  it("R16: an ordinary sign-in in the middle of a chat: the stopped line runs by itself, once, and the chat goes on", async () => {
+    rmSync(flag(), { force: true });
+    const bot = await newBot("m1");
+    await send(bot, "first line");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    await settle(500);
+    writeFileSync(flag(), "");
+    await send(bot, "second line");
+    await expect.poll(async () => signInCard(await messages(bot.threadId)), { timeout: 20000 }).toBe(1);
+    await settle(500);
+    rmSync(flag());
+    await probe("m1");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(2);
+    await probe("m1");
+    await settle(1500);
+    await send(bot, "third line");
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(3);
+    const all = await messages(bot.threadId);
+    expect(ownerLines(all)).toEqual(["first line", "second line", "third line"]);
+    expect(all.filter(m => toolName(m) === RESUMED_LINE)).toHaveLength(1);
+    expect(handed(bot.threadId)).toBe(4);
+  }, 90000);
+
+  type Busy = { what: string; restart: boolean; edited?: true; runs?: true; patch?: () => unknown; account?: true };
+  const busyRows: Busy[] = [
+    { what: "nothing", restart: false, runs: true },
+    { what: "nothing", restart: true, runs: true },
+    { what: "engine", restart: false, patch: () => ({ modelSelection: { instanceId: "m2", model: "late-1" } }) },
+    { what: "engine", restart: true, patch: () => ({ modelSelection: { instanceId: "m2", model: "late-1" } }) },
+    { what: "model", restart: true, patch: () => ({ modelSelection: { instanceId: "m3", model: "late-2" } }) },
+    { what: "folder", restart: true, patch: () => ({ cwd: movedFolder() }) },
+    { what: "account", restart: true, account: true },
+    { what: "nothing", restart: true, edited: true, runs: true },
+    { what: "engine", restart: true, edited: true, patch: () => ({ modelSelection: { instanceId: "m2", model: "late-1" } }) },
+  ];
+  it.each(busyRows)("R15: $what changed while the line waits for a busy bot (restart $restart, edited $edited, runs by itself $runs)", async ({ what, restart, edited, runs, patch, account }) => {
+    const first = `say hello while the bot is busy (${what} ${restart} ${edited})`, text = edited ? `${first} again` : first, gate = join(fixture.info.dataDir, "m3-gate");
+    rmSync(`${gate}.waiting`, { force: true });
+    writeFileSync(gate, "");
+    const bot = await stoppedBot("m3", first), other = await newBot("m2");
+    if (edited) {
+      const line = (await messages(bot.threadId)).filter(m => m.role === "user").at(-1);
+      await api("POST", `/api/bots/${bot.id}/messages/${line.id}/edit`, { threadId: bot.threadId, text });
+      await expect.poll(async () => { const all = await messages(bot.threadId); return [ownerLines(all).at(-1), toolName(all.at(-1)).startsWith("error:")]; }, { timeout: 20000 }).toEqual([text, true]);
+      await settle(500);
+    }
+    const shown = await messages(bot.threadId), before = handed(bot.threadId), cards = signInCard(shown), lines = ownerLines(shown);
+    const room = (await api("POST", "/api/groups", { name: "Occupied room", memberIds: [bot.id, other.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } })).group;
+    rmSync(gate); rmSync(flag());
+    await api("POST", `/api/groups/${room.id}/messages`, { text: "keep the bot busy" });
+    await expect.poll(() => existsSync(`${gate}.waiting`), { timeout: 20000 }).toBe(true);
+    await probe("m3");
+    await expect.poll(async () => (await messages(bot.threadId)).filter(m => toolName(m) === RESUMED_LINE).length, { timeout: 20000 }).toBe(1);
+    if (patch) await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, patch());
+    if (restart) {
+      const child = fixture.child, exited = new Promise(resolve => child.once("exit", resolve));
+      child.kill("SIGKILL");
+      await exited;
+      if (account) writeFileSync(join(fixture.info.dataDir, "m3-account"), "");
+      await fixture.restart();
+      const proof = await (await fetch(`${fixture.info.url}/api/desktop-secret`)).json() as { secret: string };
+      headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": proof.secret };
+    }
+    writeFileSync(gate, "");
+    if (runs) {
+      await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+      expect(handed(bot.threadId)).toBe(before + 1);
+      expect(ownerLines(await messages(bot.threadId))).toEqual(lines);
+      return;
+    }
+    // wait for the line's own card, but let the hand-off assertion below judge
+    await expect.poll(async () => signInCard(await messages(bot.threadId)), { timeout: 15000 }).toBe(cards + 1).catch(() => undefined);
+    await settle();
+    const all = await messages(bot.threadId);
+    expect(handed(bot.threadId)).toBe(before);
+    expect(signInCard(all)).toBe(cards + 1);
+    expect(replies(all)).toEqual([]);
+    expect(ownerLines(all)).toEqual(lines);
+    await sendAgain(bot, text);
+    await expect.poll(async () => replies(await messages(bot.threadId)).length, { timeout: 20000 }).toBe(1);
+    expect(handed(bot.threadId)).toBe(before + 1);
+  }, 120000);
 });

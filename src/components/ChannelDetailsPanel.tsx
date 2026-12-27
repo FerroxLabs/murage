@@ -177,10 +177,11 @@ export function useInstructionsSave(groupId: string): InstructionsSave | undefin
 /** Saves a channel's instructions, not optimistic: the room shows the text once the server has answered, and then the answer's text
  * with its record numbers, so a newer frame already held is kept (an open project answers with its brief's rules). A refusal leaves the
  * stored text; its reason goes to the About that hears it, or to the banner. Callers start one only while useInstructionsSave is empty
- * (About's Save waits, the pinned line is disabled), so a channel never has two in flight. */
-export function saveChannelInstructions(dispatch: (action: Action) => void, groupId: string, text: string, name?: string): InstructionsSave | undefined {
+ * (About's Save waits, the pinned line is disabled), so a channel never has two in flight. A `bulletin` or `name` left out is not changed;
+ * `was` is what the instructions said when the edit began, and the server refuses to write over anything newer. */
+export function saveChannelInstructions(dispatch: (action: Action) => void, groupId: string, bulletin: string | undefined, name?: string, was?: string): InstructionsSave | undefined {
   if (instructionSaves.has(groupId)) return;
-  const save: InstructionsSave = {};
+  const save: InstructionsSave = {}, text = bulletin ?? "";
   instructionSaves.set(groupId, save);
   savesChanged();
   const answered = (answer: InstructionsAnswer) => {
@@ -190,10 +191,10 @@ export function saveChannelInstructions(dispatch: (action: Action) => void, grou
     // no About open to show it in: the reason is not lost, it is raised as the banner
     else if (answer.refused) raiseTransientError(dispatch, reasonOf(answer.refused.cause));
   };
-  api(`/api/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ bulletin: text, name }) }).then(
+  api(`/api/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ bulletin, name, expectedBulletin: was }) }).then(
     (result: { group?: Group }) => {
       const group = result?.group;
-      if (name !== undefined && (typeof group?.name !== "string" || typeof group.bulletin !== "string")) {
+      if ((name !== undefined || was !== undefined) && (typeof group?.name !== "string" || typeof group.bulletin !== "string")) {
         answered({ text, refused: { cause: new Error(t("projects.settings.saveFailed")) } });
         return;
       }

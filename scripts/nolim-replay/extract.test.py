@@ -15,7 +15,7 @@ class ExtractTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="nolim-fake-")
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name).resolve()
         self.src = self.root / "raw-diag"
         self.src.mkdir(mode=0o700)
         self.policy = json.loads(Path(__file__).with_name("export-policy-v1.json").read_text())

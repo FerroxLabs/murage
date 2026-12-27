@@ -6,7 +6,7 @@
 // vendor id lives in the call table and the owner's dashboard link; the transcript lives in owner-only call storage.
 import { randomBytes } from "node:crypto";
 import { PhoneCallError, type PhoneAdapter, type PhoneNumberInfo, type ProjectedCall } from "./vapi-adapter.ts";
-import { phoneCallsSupported, phoneKeyPresent } from "./phone-secrets.ts";
+import { phoneAccountMark, phoneCallsSupported, phoneKeyPresent } from "./phone-secrets.ts";
 import { resolveCallLanguage, resolveLanguage, type PhoneCallSettings, type RevisionStore } from "./settings.ts";
 import { PHONE_TOOLS } from "../drivers/phone-tool-schemas.ts";
 import { forgetAllPhoneTurns, forgetPhoneIntent, phoneAskContext } from "./phone-turns.ts";
@@ -32,7 +32,10 @@ const LIVE = new Set<CallRow["status"]>(["scheduled", "ringing", "in_progress"])
 const STARTED = new Set<CallRow["status"]>(["ringing", "in_progress", "ended"]);
 const RELEASE_BUDGET = 4;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The vendor files a call under its creation time: within this long after ours (reconcile.ts reads the same window). */
+const CREATE_WINDOW_MS = 15 * 60_000;
 const REASONS = new Set(["closed", "fully_booked", "needs_owner", "refused", "other", "phone_menu"]);
+const DASHBOARD = "https://dashboard.vapi.ai/calls";
 const OWNER_REFRESH_DEADLINE_MS = 2000;
 /** CallRow.keeping before Keep's replacement row exists. */
 const KEEP_PENDING = "pending";
@@ -148,6 +151,13 @@ export class PhoneCallService {
     const earlier = this.sameRequestRow(ctx, identity);
     if (earlier) return this.repeatResult(earlier);
     await this.reconcileAbandoned();
+    // An earlier cancellation call that was stopped may have run first: the vendor is asked before a second one is paid for.
+    const earlierCancel = booking?.cancel ? this.rows.get(booking.cancel.by) : undefined;
+    if (earlierCancel?.status === "abandoned" && earlierCancel.vendorId) {
+      const found = await this.lookup(earlierCancel);
+      if (!found) return { ok: false, error: "not_confirmed" };
+      if (found !== "gone") this.keepRun(this.rows.get(earlierCancel.id) ?? earlierCancel, found);
+    }
     // Never send another create while an earlier outcome is unknown, including after restart.
     const uncertain = this.rows.firstUncertain();
     if (uncertain) {
@@ -185,6 +195,7 @@ export class PhoneCallService {
         if (!current) return { ok: false, error: "no_such_booking" };
         this.rows.update({ ...current, cancel: { by: id, state: "pending" } });
       }
+      intent.account = phoneAccountMark();
       this.rows.insert(intent); // synchronous durable commit before any provider request
       ctx.onIntent?.(id);
       try {
@@ -192,7 +203,7 @@ export class PhoneCallService {
       } catch (err) {
         // A definitive validation/authentication rejection created no call. A 5xx, timeout,
         // malformed response or lost response remains uncertain and retains its assistant.
-        if (err instanceof PhoneCallError && [400, 401, 403, 404, 422].includes(err.httpStatus ?? 0)) {
+        if (err instanceof PhoneCallError && (err.unsent || [400, 401, 403, 404, 422].includes(err.httpStatus ?? 0))) {
           const fresh = this.rows.get(id) ?? intent;
           if (fresh.status === "uncertain") this.writeOutcome({ ...fresh, status: "ended", structured: { outcome: "failed" } });
         }
@@ -228,10 +239,19 @@ export class PhoneCallService {
     return fresh?.vendorId ? { ok: true, value: engineResult(fresh) } : read;
   }
 
-  /** I3: the booking a cancel names, only when this bot may cancel it now. One primary-key read; never awaits. */
+  /** One stored call. A booking an earlier version left pending after its cancel call's confirmed stop is settled first. */
+  private settledRow(id: string): CallRow | undefined {
+    const row = this.rows.get(id);
+    const by = row?.cancel?.state === "pending" ? this.rows.get(row.cancel.by) : undefined;
+    if (by?.status !== "abandoned" || !settlement(by)) return row;
+    this.writeOutcome(by);
+    return this.rows.get(id);
+  }
+
+  /** I3: the booking a cancel names, only when this bot may cancel it now. Primary-key reads only; never awaits. */
   private cancellable(args: Record<string, unknown>, botId: string | undefined): CallRow | undefined {
     if (typeof args.booking !== "string" || !BOOKING_ID.test(args.booking)) return undefined;
-    const row = this.rows.get(args.booking);
+    const row = this.settledRow(args.booking);
     if (!row || row.purpose !== "book" || row.status !== "ended" || row.structured?.outcome !== "done" || !row.reference) return undefined;
     if (!row.botId || row.botId !== botId) return undefined;
     if (args.to !== undefined && (typeof args.to !== "string" || args.to.trim() !== row.to)) return undefined;
@@ -296,13 +316,13 @@ export class PhoneCallService {
   /** Owner Delete (X3). A live, unresolved or still-cancelling call is refused. Deleting revokes the phone-turn records of the row's
    * owner message, so a repeat of that message can never place the call again (I5). Settlement and retention are group B / F2. */
   deleteCall(id: string): PhoneDeleteOutcome {
-    const row = this.rows.get(id);
+    const row = this.settledRow(id);
     if (!row) return { ok: false, error: "not_found" };
     if (row.status === "uncertain") return { ok: false, error: "checking" };
     if (row.status === "scheduled" || row.status === "ringing" || row.status === "in_progress") return { ok: false, error: "live" };
     if (row.status === "abandoned" && row.abandonCancel !== "confirmed" && row.abandonCancel !== "not_found") return { ok: false, error: "checking" };
     if (row.cancel?.state === "pending" && this.rows.get(row.cancel.by)) return { ok: false, error: "cancel_pending" };
-    if (row.purpose === "cancel" && row.booking && this.rows.get(row.booking)?.cancel?.state === "pending") return { ok: false, error: "cancel_pending" };
+    if (row.purpose === "cancel" && row.booking && this.settledRow(row.booking)?.cancel?.state === "pending") return { ok: false, error: "cancel_pending" };
     if (!this.rows.delete(id)) return { ok: false, error: "not_found" };
     if (row.intent) forgetPhoneIntent(row.intent);
     return { ok: true };
@@ -346,6 +366,63 @@ export class PhoneCallService {
     return [...live, ...abandoned];
   }
 
+  /** Delete: the bot's calls are stopped as for Archive. A call is over only on the vendor's word: ended, cancelled, or a 404 for its
+   * id on the account that made it. No list and no age counts. `held` are the calls that keep the bot, `cancelled` how many were stopped. */
+  async stopForDeletion(botId: string): Promise<{ held: CallRow[]; cancelled: number }> {
+    const held: CallRow[] = [];
+    let cancelled = 0;
+    for (const { call, status } of await this.cancelForBot(botId)) {
+      let row = this.rows.get(call);
+      if (!row) continue;
+      if (status === "confirmed" || (!row.vendorId && await this.findAndStop(row))) {
+        if (this.rows.get(call)?.status !== "ended") cancelled++;
+        continue;
+      }
+      row = this.rows.get(call) ?? row;
+      if (!row.vendorId || await this.lookup(row) !== "gone") { held.push(row); continue; }
+      // Removed at the vendor. Whether a cancellation call had run is not known, so its booking stays taken.
+      const gone = this.rows.get(call) ?? row;
+      this.writeOutcome(gone.purpose === "cancel" ? { ...gone, status: "ended", structured: { outcome: "unclear" } } : { ...gone, status: "cancelled" });
+    }
+    return { held, cancelled };
+  }
+
+  /** Looks for a call without an answer in everything the vendor filed around its creation, and stops it. One that is not found is
+   * left abandoned, so it is stopped if it turns up later, never adopted. */
+  private async findAndStop(row: CallRow): Promise<boolean> {
+    const ranges: [number, number][] = [[row.createdAt - 300_000, row.createdAt + CREATE_WINDOW_MS]];
+    for (let range = ranges.pop(); range; range = ranges.pop()) {
+      const page = await this.adapter.reconcilePage?.(row.id, range).catch(() => undefined);
+      if (!page) break;
+      if (page.kind === "found") { this.mergeLatest(row, page.call, true); break; }
+      const middle = Math.floor((range[0] + range[1]) / 2);
+      if (page.kind === "full" && range[0] < range[1]) ranges.push([middle + 1, range[1]], [range[0], middle]);
+    }
+    return this.stopReplacement(row.id);
+  }
+
+  /** What the vendor holds for a call: its state, `gone` for a 404 on the account that made it, or undefined when that is not known. */
+  private async lookup(row: CallRow): Promise<ProjectedCall | "gone" | undefined> {
+    const account = phoneAccountMark();
+    try { return await this.adapter.result(row.vendorId); } catch (error) {
+      if (!(error instanceof PhoneCallError) || error.httpStatus !== 404) return undefined;
+      const same = (row.account !== undefined && row.account === account) || await this.adapter.hasAssistant?.(row.assistantId).catch(() => false);
+      return same && account === phoneAccountMark() ? "gone" : undefined;
+    }
+  }
+
+  /** A cancellation call that ran before it was stopped is kept as the call it was: its result settles the booking, so the booking is
+   * never cancelled by a second paid call. False for any other call. */
+  private keepRun(row: CallRow, projected: ProjectedCall): boolean {
+    if (row.purpose !== "cancel" || mapStatus(projected.status, projected.endedReason) !== "ended") return false;
+    const booking = row.booking ? this.rows.get(row.booking) : undefined;
+    if (booking?.cancel?.by === row.id && booking.cancel.state === "free") this.rows.update({ ...booking, cancel: { by: row.id, state: "pending" } });
+    const ran: CallRow = { ...row, status: "in_progress", abandonCancel: undefined };
+    this.absorb(ran, projected);
+    this.writeOutcome(ran);
+    return true;
+  }
+
   /** Abandoned calls still lacking a confirmed stop, after one discovery and DELETE pass. */
   private async unstoppedAbandoned(scope: CallScope): Promise<CallRow[]> {
     await this.reconcileAbandoned(undefined, this.rows.abandoned(scope)).catch(() => {});
@@ -360,10 +437,11 @@ export class PhoneCallService {
     if (row.abandonCancel === "confirmed" || row.abandonCancel === "not_found") return true;
     if (!row.vendorId) return false;
     const before = row.abandonCancel;
-    let reads: CallRow["status"];
-    try { const projected = await this.adapter.result(row.vendorId); reads = mapStatus(projected.status, projected.endedReason); } catch { return false; }
+    let projected: ProjectedCall, reads: CallRow["status"];
+    try { projected = await this.adapter.result(row.vendorId); reads = mapStatus(projected.status, projected.endedReason); } catch { return false; }
     const fresh = this.rows.get(id);
     if (!fresh || fresh.abandonCancel !== before) return fresh?.abandonCancel === "confirmed" || fresh?.abandonCancel === "not_found";
+    if (this.keepRun(fresh, projected)) return true;
     if (reads === "ended" || reads === "cancelled") { this.writeOutcome({ ...fresh, abandonCancel: "confirmed" }); return true; }
     this.rows.put({ ...fresh, abandonCancel: "attempted" });
     try { await this.adapter.cancel(fresh.vendorId); } catch {
@@ -608,11 +686,11 @@ export class PhoneCallService {
 
   /** Owner card data: everything above plus the transcript, the reference and the dashboard link. */
   ownerCard(id: string): PhoneOwnerCard | null {
-    const row = this.rows.get(id);
+    const row = this.settledRow(id);
     if (!row) return null;
     const line = resultLine(row);
     const bookingState = bookingStateOf(row);
-    return { ...engineResult(row), ...(line ? { line } : {}), ...(bookingState ? { bookingState } : {}), ...(row.held ? { held: row.held } : {}), to: row.to, goal: row.goal, details: row.details, limits: row.limits, when: row.when, transcript: row.transcript, reference: row.reference, dashboard: `https://dashboard.vapi.ai/calls/${encodeURIComponent(row.vendorId)}` };
+    return { ...engineResult(row), ...(line ? { line } : {}), ...(bookingState ? { bookingState } : {}), ...(row.held ? { held: row.held } : {}), to: row.to, goal: row.goal, details: row.details, limits: row.limits, when: row.when, transcript: row.transcript, reference: row.reference, dashboard: `${DASHBOARD}/${encodeURIComponent(row.vendorId)}` };
   }
 
   /** "Share transcript with bot": an owner-shared attachment, marked as callee data only. */
@@ -623,7 +701,7 @@ export class PhoneCallService {
   }
 
   async reconcileAbandoned(signal?: AbortSignal, candidates?: Iterable<CallRow>): Promise<void> {
-    await reconcileAbandonedLegacy({ rows: this.rows, adapter: this.adapter }, signal, candidates);
+    await reconcileAbandonedLegacy({ rows: this.rows, adapter: this.adapter, write: row => this.writeOutcome(row) }, signal, candidates);
   }
 
   /** The single terminal write (D5 I4, D6a 3.2). Every refreshed or terminal row is written here: an ended row without analysis
@@ -681,6 +759,19 @@ export class PhoneCallService {
 
   /** Test and owner-UI seam: the call table row (never handed to engines). */
   _row(id: string): CallRow | undefined { return this.rows.get(id); }
+}
+
+/** The owner's line for a refused Delete: which call keeps the bot, when it is due, and where it can be ended. */
+export function heldCallLine([row, ...more]: CallRow[]): string {
+  const due = Date.parse(row!.when ?? "");
+  const at = new Date(Number.isNaN(due) ? row!.createdAt : due).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" });
+  const call = `the phone call to ${row!.to}, ${Number.isNaN(due) ? "placed" : "due"} ${at}`;
+  return [
+    row!.vendorId ? `Nothing was deleted: Murage couldn't confirm that ${call}, is over. End it at ${DASHBOARD}/${encodeURIComponent(row!.vendorId)} in the Vapi account that placed it.`
+      : `Nothing was deleted: Vapi never answered when Murage placed ${call}, so it may still go out. Look for ${row!.id} at ${DASHBOARD} in the Vapi account that placed it, and end it there.`,
+    ...(more.length ? [`${more.length} more of this bot's calls also need this.`] : []),
+    "Make sure that account's key is saved in Settings, Calls, Phone calls, then delete the bot again.",
+  ].join(" ");
 }
 
 /** Section 4: the only thing the engine gets. Any value outside its type or list is dropped. No free text from the call. */

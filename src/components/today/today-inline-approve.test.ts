@@ -104,7 +104,7 @@ describe("one answer path, after first paint", () => {
       expect(read(file), file).not.toMatch(/from ["']\.\/TodayQuickAnswer["']/);
     }
   });
-  it("TodayView wires the slot and takes an answered row away", () => {
+  it("TodayView wires the slot and takes an answered row out of the live list", () => {
     const view = read("./TodayView.tsx");
     expect(view).toContain("quickAnswer={todayQuickAnswer}");
     expect(view).toMatch(/onAnswered=\{\(line\) => setAnswered\(/);

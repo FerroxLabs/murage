@@ -175,6 +175,17 @@ if (inChild && late) {
   };
   syncBuiltinESMExports();
 }
+// MURAGE_TEST_HEADER_FAULT=<file>: the backup process's first open of that file through fs fails once with EIO (a one-time read error); the
+// failure is noted in MURAGE_TEST_HEADER_FAULT_LOG, so every later open, also in the next run's process, works.
+const fault = process.env.MURAGE_TEST_HEADER_FAULT ? resolve(process.env.MURAGE_TEST_HEADER_FAULT) : "";
+if (inChild && fault) {
+  const { openSync } = fs, log = process.env.MURAGE_TEST_HEADER_FAULT_LOG;
+  fs.openSync = function (p, ...rest) {
+    if (typeof p === "string" && resolve(p) === fault && !fs.existsSync(log)) { fs.writeFileSync(log, "EIO\n"); throw Object.assign(new Error("EIO: i/o error, open"), { code: "EIO" }); }
+    return openSync.call(this, p, ...rest);
+  };
+  syncBuiltinESMExports();
+}
 const { DatabaseSync, StatementSync } = inChild ? await import("node:sqlite") : {};
 // MURAGE_TEST_BROKEN_SNAPSHOT=1: every database copy but the first (messages.db) comes out of VACUUM INTO without its database header.
 if (inChild && process.env.MURAGE_TEST_BROKEN_SNAPSHOT === "1") {

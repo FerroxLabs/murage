@@ -178,7 +178,7 @@ dispatch `Nightly` on the release commit, and re-run the release.
 
 The gate does not check the full Mac run. CI runs only the Mac-specific tests on
 macOS, so before releasing dispatch `mac-full` once on the final release candidate
-and confirm by hand that all 55 shards and the own-config job ran and are green.
+and confirm by hand that all 73 shards and the own-config job ran and are green.
 GitHub offers a manual run only for a workflow file that is on the default branch,
 so `mac-full.yml` has to be there before the first dispatch.
 

@@ -114,6 +114,14 @@ describe("the handed env and the engine's answers", () => {
     expect(text).not.toMatch(/—/);
     expect(fuigoPolicyErrorText("panic: something else")).toBeUndefined();
   });
+
+  it("a policy code Murage does not know is never quoted, from stderr or from a session error", () => {
+    const fixed = "Fuigo did not start this turn (Fuigo did not accept your approval settings). Nothing ran. Try again, or update Fuigo from Settings.";
+    for (const code of ["partvalueword", "part value", "constructor", ""]) {
+      expect(fuigoPolicyErrorText(`${JSON.stringify({ policy_error: code })}\n`)).toBe(fixed);
+      expect(fuigoPolicyFailure({ code: -32602, message: "Invalid params", data: { policy_error: code } })?.message).toBe(fixed);
+    }
+  });
 });
 
 async function launch(options: { fullAuto?: boolean; enforced?: ReturnType<typeof turnPermissionEnforcement>; env?: Record<string, string>; resumeCursor?: string }, inspectHome?: (home: string) => void) {
@@ -146,6 +154,12 @@ const LEVELS = [
 ] as const;
 
 describe("every Fuigo turn runs under the policy", () => {
+  it("the Fuigo driver shows fixed words for a policy code it does not know", async () => {
+    const run = await launch({ env: { FAKE_ACP_MODE: "exit-on-prompt", FAKE_ACP_EXIT_STDERR: `${JSON.stringify({ policy_error: "partvalueword" })}\n` } });
+    expect(run.events.filter(event => event.type === "runtime.error").map(event => (event as { message: string }).message)).toEqual([
+      "Fuigo did not start this turn (Fuigo did not accept your approval settings). Nothing ran. Try again, or update Fuigo from Settings.",
+    ]);
+  }, 30000);
   it("N5 No limits resumes Fuigo's existing native session and retains skills without native denies", async () => {
     const home = temp("native-state"), native = join(home, ".fuigo");
     for (const name of ["sessions", "skills", "agents"]) mkdirSync(join(native, name), { recursive: true });

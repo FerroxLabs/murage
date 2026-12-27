@@ -180,7 +180,7 @@ describe.skipIf(process.platform === "win32")("a room member's failed row never 
     expect(source.match(/turnAutomation\), roomContinuationTurn, roomSender, roomSourceId\);/g)).toHaveLength(1);
     expect(source.match(/queueMember\(/g)).toHaveLength(2);
     expect(source).toContain("const roomContinuationTurn = hop === 0 && Boolean(continuationPrompt || heldContinuation);");
-    expect(source.match(/claimRoomTurnRequest\(group, threadId, bot\.id, hop, roomClaim, roomContinuationTurn\);/g)).toHaveLength(1);
-    expect(source.match(/claimRoomTurnRequest\(group, threadId, bot\.id, hop, roomClaim, roomContinuationTurn, roomCardId\);/g)).toHaveLength(1);
+    expect(source.match(/claimRoomTurnRequest\(group, threadId, bot\.id, hop, roomClaim, roomContinuationTurn, undefined, inheritedNotOwner, answered\);/g)).toHaveLength(1);
+    expect(source.match(/claimRoomTurnRequest\(group, threadId, bot\.id, hop, roomClaim, roomContinuationTurn, roomCardId, inheritedNotOwner, answered\);/g)).toHaveLength(1);
   });
 });

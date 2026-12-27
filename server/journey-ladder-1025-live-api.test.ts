@@ -11,7 +11,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
-import { AGENT_BROWSER_VERSION } from "./browser-engine-release.ts";
+import { fakeBrowserEngineProgram, FAKE_ENGINE_CHECK_MS } from "./testing/fake-browser-engine.ts";
 import { USER_CHROME_ALLOW_REASON } from "../shared/browser-unavailable.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
@@ -47,14 +47,7 @@ fs.writeFileSync(mode, 'ok\\n');
 globalThis.__ladderExtensionMode = path.join(dataDir, 'extension-mode');
 fs.writeFileSync(globalThis.__ladderExtensionMode, 'none\\n');
 const binary = path.join(dataDir, 'fake-agent-browser');
-fs.writeFileSync(binary, [
-  '#!/bin/sh',
-  'if [ "$1" != "--version" ]; then exit 1; fi',
-  'read current < ' + JSON.stringify(mode),
-  'if [ "$current" = "hang" ]; then exec /bin/sleep 30; fi',
-  'echo "agent-browser ${AGENT_BROWSER_VERSION}"',
-  '',
-].join('\\n'), { mode: 0o755 });
+fs.writeFileSync(binary, ${fakeBrowserEngineProgram("mode")}, { mode: 0o755 });
 process.env.MURAGE_AGENT_BROWSER_PATH = binary;
 process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
 // One named gate for the in-flight rows: the point named in the gate file announces itself and waits for the test's release;
@@ -146,7 +139,7 @@ registerHooks({ load(url, context, nextLoad) {
     // Each anchor is checked on its own, so a moved anchor fails here instead of a silent 20 s check or a refused launch.
     const anchors = [/AGENT_BROWSER_VERIFY_TIMEOUT_MS = [0-9_]+/, 'export function agentBrowserIntegration('];
     for (const anchor of anchors) if (!(typeof anchor === 'string' ? source.includes(anchor) : anchor.test(source))) throw new Error('Browser engine fixture anchor changed: ' + anchor);
-    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = 750')
+    const patched = source.replace(anchors[0], 'AGENT_BROWSER_VERIFY_TIMEOUT_MS = ${FAKE_ENGINE_CHECK_MS}')
       // Container hosts refuse real engine launches; the native relay above is fake, so mount a stub spec instead (it keeps the one
       // field that marks the owner's Chrome, the DevTools address, as the real spec does).
       .replace(anchors[1], 'function unusedRealAgentBrowserIntegration(')

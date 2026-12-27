@@ -259,6 +259,50 @@ export function newestMessageAt(threadId: string): number | null {
   return at;
 }
 
+/** Per thread, the newest row up to which no line is another person's. */
+let ownerOnlyUpTo: { generation: number; at: Map<string, { rowid: number; id: string }> } | null = null;
+
+/** Did anyone but the owner write a line in this thread? SQLite looks (no row is decoded here), newest first, and a "no" is kept: the next look
+ * reads only what was written since. While the row it was kept for is still there every later row has a higher rowid; once that row is gone, or
+ * the file is another one, all of them are read again. */
+export function anotherPersonWrote(threadId: string): boolean {
+  const handle = db(), { at, after } = ownerOnlySoFar(threadId);
+  const newest = handle.prepare("SELECT rowid, id FROM messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1").get(threadId) as { rowid: number; id: string } | undefined;
+  if (!newest) return false;
+  if (personLineBetween(threadId, after, newest.rowid)) return true;
+  // a read inside a transaction may see rows that roll back: answer, keep nothing
+  if (!handle.isTransaction) at.set(threadId, newest);
+  return false;
+}
+
+function ownerOnlySoFar(threadId: string): { at: Map<string, { rowid: number; id: string }>; after: number } {
+  if (ownerOnlyUpTo?.generation !== databaseGeneration()) ownerOnlyUpTo = { generation: databaseGeneration(), at: new Map() };
+  const held = ownerOnlyUpTo.at.get(threadId);
+  return { at: ownerOnlyUpTo.at, after: held && messageRowid(threadId, held.id) === held.rowid ? held.rowid : 0 };
+}
+
+function personLineBetween(threadId: string, after: number, upTo: number): boolean {
+  return db().prepare(`SELECT 1 FROM messages WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND role = 'user'
+    AND CASE WHEN json_valid(json) THEN json_extract(json, '$.origin') = 'unproven' OR json_extract(json, '$.senderSubject') = '' END
+    ORDER BY rowid DESC LIMIT 1`).get(threadId, after, upTo) !== undefined;
+}
+
+const PERSON_PAGE_ROWS = 1_000;
+/** anotherPersonWrote for a thread of any length: what it has not read yet is read a page at a time, oldest first, and the app has its turn
+ * between pages. Each page's "no" is kept, so the last word is anotherPersonWrote's own, over less than a page. */
+export async function anotherPersonWroteInPieces(threadId: string): Promise<boolean> {
+  while (!db().isTransaction) {
+    const { at, after } = ownerOnlySoFar(threadId);
+    const end = db().prepare("SELECT rowid, id FROM messages WHERE thread_id = ? AND rowid > ? ORDER BY rowid LIMIT 1 OFFSET ?")
+      .get(threadId, after, PERSON_PAGE_ROWS - 1) as { rowid: number; id: string } | undefined;
+    if (!end) break;
+    if (personLineBetween(threadId, after, end.rowid)) return true;
+    at.set(threadId, end);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  return anotherPersonWrote(threadId);
+}
+
 /** The stored branch head, or the newest row's id when none is stored —
  * the same default Store applies after a full load. */
 export function readActiveLeafOrNewest(threadId: string): string | null {
@@ -1009,8 +1053,9 @@ export function keyedCardRows(threadId: string, family: KeyedFamily, key?: strin
   if (TEXT_ROW_FAMILIES.has(family)) requirePrepared(threadId, "keyedCardRows");
   const longWay = keyedLongWay(threadId, family, key);
   if (longWay) return longWay;
+  // For a family read, SQLite can walk the entire thread to supply rowid order unless the card index is the outer loop.
   const rows = (key === undefined
-    ? db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? ORDER BY position").all(threadId, family)
+    ? db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k CROSS JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? ORDER BY position").all(threadId, family)
     : db().prepare("SELECT DISTINCT m.seq AS seq, m.json AS json, m.rowid AS position FROM keyed_card k JOIN messages m ON m.thread_id = k.thread_id AND m.id = k.id WHERE k.thread_id = ? AND k.family = ? AND k.key = ? ORDER BY position").all(threadId, family, key)) as Array<{ json: string }>;
   return rows.map(rowToMessage);
 }
@@ -2019,14 +2064,14 @@ export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly 
         }
       }
     }
-    // a tool row whose words hold them (its name, summary, spoken line, steps, error details or done-when; an engine reader such as the
+    // a tool row whose words hold them (its name, summary, spoken line, steps, error details, done-when or the file of a step not carried out; an engine reader such as the
     // feedback classifier reads them as the turn's actions, feedback.ts turnFromMessage, and memory capture keeps a failed tool's error
     // details, memory/capture.ts): recorded by id, never rewritten
     const recordedTools: RecordedTool[] = [];
     for (const row of candidates) {
       if (row.tool === null) continue;
       const tool = JSON.parse(row.tool) as Record<string, unknown>;
-      const said = [tool.name, tool.summary, tool.spoken, tool.errorDetails, tool.doneWhen, ...(Array.isArray(tool.steps) ? tool.steps : [])].filter((text): text is string => typeof text === "string");
+      const said = [tool.name, tool.summary, tool.spoken, tool.errorDetails, tool.doneWhen, tool.notRunFile, ...(Array.isArray(tool.steps) ? tool.steps : [])].filter((text): text is string => typeof text === "string");
       if (!said.some(text => line(text) !== text)) continue;
       refs.push({ kind: "message", threadId: row.thread_id, id: row.id });
       if (typeof row.turn === "string" && row.turn) recordedTools.push({ threadId: row.thread_id, turnId: row.turn });

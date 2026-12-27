@@ -1014,6 +1014,8 @@ export function QuickComposer({ lifecycle,
   // belong. The four choices people reach for are here.
   const [recurrence, setRecurrence] = useState<CalendarRecurrenceChoice>(seed.recurrence ?? "none");
   const [working, setWorking] = useState(false);
+  // Enter reaches save() without the Save button, so the button's disabled state does not hold it back.
+  const saveOut = useRef(false);
   const [error, setError] = useState("");
   const [runNowOffer, setRunNowOffer] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -1047,7 +1049,8 @@ export function QuickComposer({ lifecycle,
   }, [kind, seed.anchor]);
 
   const save = async (runNow = false) => {
-    if (!ownerSettled) return;
+    if (!ownerSettled || saveOut.current) return;
+    saveOut.current = true;
     setWorking(true);
     setError("");
     setRunNowOffer(null);
@@ -1089,8 +1092,16 @@ export function QuickComposer({ lifecycle,
       if (reply.offer) setRunNowOffer(reply.offer);
       else setError(reply.refusal ?? (cause instanceof Error ? cause.message : String(cause)));
     } finally {
+      saveOut.current = false;
       setWorking(false);
     }
+  };
+
+  // Not while a save is out: the full form would save the same event a second time.
+  const more = () => {
+    if (saveOut.current) return;
+    layer?.release();
+    onMore({ ...seed, kind, botIds, name, description, recurrence });
   };
 
   const instructionsLimit = kind === "call" ? null : routineInstructionsLimit(description);
@@ -1106,7 +1117,7 @@ export function QuickComposer({ lifecycle,
         <button onClick={onClose} className="rounded-full p-1.5 text-ink-secondary hover:bg-inset hover:text-ink" aria-label="Close"><X size={16} /></button>
       </BoxHead>
       <BoxBody className="space-y-3 p-4">
-        <input value={name} onChange={(event) => setName(event.target.value)} aria-label={t("routines.editor.titleLabel")} placeholder="Add title" onKeyDown={(event) => { if (event.key === "Enter" && valid && !imeComposing({ isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })) void save(); }} className="keep-font-size w-full border-b border-hairline/60 bg-transparent pb-2 text-[18px] font-medium text-ink outline-none placeholder:text-ink-secondary/55 focus:border-accent" />
+        <input value={name} onChange={(event) => setName(event.target.value)} aria-label={t("routines.editor.titleLabel")} placeholder="Add title" onKeyDown={(event) => { if (event.key === "Enter" && valid && !imeComposing({ isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }) && !event.repeat) void save(); }} className="keep-font-size w-full border-b border-hairline/60 bg-transparent pb-2 text-[18px] font-medium text-ink outline-none placeholder:text-ink-secondary/55 focus:border-accent" />
         <div className="flex items-center gap-1 border-b border-hairline/35 pb-2">
           <button type="button" onClick={() => { setKind("routine"); setBotIds((ids) => ids.slice(0, 1)); }} className={cn("rounded-lg px-3 py-1.5 text-[12px] font-medium", kind === "routine" ? "bg-accent/15 text-accent" : "text-ink-secondary hover:bg-raised hover:text-ink")}>Routine</button>
           <button type="button" onClick={() => setKind("call")} className={cn("rounded-lg px-3 py-1.5 text-[12px] font-medium", kind === "call" ? "bg-accent/15 text-accent" : "text-ink-secondary hover:bg-raised hover:text-ink")}>Call</button>
@@ -1147,11 +1158,11 @@ export function QuickComposer({ lifecycle,
             {instructionsLimit && <p id="quick-routine-instructions-limit" role={instructionsLimit.over ? "alert" : undefined} className={cn("mt-1 text-[11.5px]", instructionsLimit.over ? "text-danger" : "text-ink-secondary")}>{instructionsLimit.line}</p>}
           </div>
         </div>
-        {runNowOffer && <RunNowOffer message={runNowOffer} working={working} onRunNow={() => void save(true)} onPick={() => { layer?.release(); onMore({ ...seed, kind, botIds, name, description, recurrence }); }} />}
+        {runNowOffer && <RunNowOffer message={runNowOffer} working={working} onRunNow={() => void save(true)} onPick={more} />}
         {error && <div className="rounded-lg bg-danger/10 px-3 py-2 text-[11.5px] text-danger">{error}</div>}
       </BoxBody>
       <BoxFoot className="border-t border-hairline/40 px-4 py-3">
-        <button onClick={() => { layer?.release(); onMore({ ...seed, kind, botIds, name, description, recurrence }); }} className="rounded-lg px-3 py-2 text-[12px] font-medium text-accent hover:bg-accent/10">More options</button>
+        <button onClick={more} disabled={working} className="rounded-lg px-3 py-2 text-[12px] font-medium text-accent hover:bg-accent/10 disabled:opacity-40">More options</button>
         <button onClick={() => void save()} disabled={!valid || working || !ownerSettled} className="flex items-center gap-1.5 rounded-lg bg-accent px-4 py-2 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{working && <Loader2 size={13} className="animate-spin" />}Save</button>
       </BoxFoot>
     </div>

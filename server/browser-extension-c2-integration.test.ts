@@ -138,3 +138,40 @@ describe("H26 a waiting card holds the task clocks, through the real integration
     } finally { vi.useRealTimers(); }
   });
 });
+
+// SCREENWEB-1027: the owner's Stop is kept in the task record, so it closes browser windows to the screen after a restart too (index.ts ownerStoppedBrowserWork).
+describe("the owner's Stop in the task record", () => {
+  it.each([["the app or the phone", (w: Awaited<ReturnType<typeof world>>) => w.integration.ownerAction(w.binding.bindingId, "stop", { surface: "phone" })],
+    ["the side panel", async (w: Awaited<ReturnType<typeof world>>) => { w.wire({ type: "event", bindingId: w.binding.bindingId, generation: w.binding.generation + 1, event: "stopped", data: {} }); }],
+  ] as const)("a Stop pressed in %s is kept across a restart and ends with Start again", async (_where, press) => {
+    const before = Date.now(), w = await world();
+    expect(w.integration.ownerStoppedAt("thread")).toBeUndefined();
+    await press(w);
+    await expect.poll(() => w.integration.ownerStoppedAt("thread")).toBeGreaterThanOrEqual(before);
+    expect(w.integration.ownerStoppedAt("another thread")).toBeUndefined();
+    const restarted = new BrowserExtensionIntegration({ ...(w.integration as any).options });
+    await expect.poll(() => restarted.ownerStoppedAt("thread")).toBe(w.integration.ownerStoppedAt("thread"));
+    await w.integration.ownerAction(w.binding.bindingId, "start", { surface: "desktop" });
+    expect(w.integration.ownerStoppedAt("thread")).toBeUndefined();
+    await expect.poll(() => restarted.ownerStoppedAt("thread")).toBeUndefined();
+  });
+  it("a Stop outlives the task it was pressed on: Off, a newer task that is not Start again, a restart", async () => {
+    const w = await world();
+    await w.integration.ownerAction(w.binding.bindingId, "stop", { surface: "desktop" });
+    const at = w.integration.ownerStoppedAt("thread");
+    expect(at).toBeGreaterThan(0);
+    await w.integration.off(w.binding.bindingId);
+    expect(w.integration.status().bindings).toEqual([]);
+    expect(w.integration.ownerStoppedAt("thread")).toBe(at);
+    expect(new BrowserExtensionIntegration({ ...(w.integration as any).options }).ownerStoppedAt("thread"), "the saved file").toBe(at);
+    await w.integration.bind({ ...(w.integration as any).options.bot("bot") }, "thread");
+    expect(w.integration.status().bindings).toHaveLength(1);
+    expect(w.integration.ownerStoppedAt("thread")).toBe(at);
+  });
+  it("a stop that Murage makes itself (a fault, a switch of browser) is not the owner's Stop", async () => {
+    const w = await world();
+    await w.integration.ownerAction(w.binding.bindingId, "stop");
+    expect(w.state().state).toBe("stopped");
+    expect(w.integration.ownerStoppedAt("thread")).toBeUndefined();
+  });
+});

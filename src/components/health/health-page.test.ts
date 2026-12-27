@@ -42,12 +42,15 @@ const answer = (over: Partial<EngineHealthAnswer> = {}): EngineHealthAnswer => {
   return { engines, primary: engines[0] ?? null, defaultId: "claude", flux: "ok", fluxInfo: { spendPct: 10, expires: null }, checkedAt: NOW, ...over };
 };
 const page = () => renderToStaticMarkup(createElement(HealthPageBody, { onLeave: () => {}, onOpenNeedsYou: () => {} }));
-const headline = (html: string) => html.match(/<p role="status"[^>]*>([^<]*)<\/p>/)?.[1] ?? "";
+const headline = (html: string) => html.match(/<h2 class="lk-answer-title">([^<]*)<\/h2>/)?.[1] ?? "";
 // Before the page's own reads answer (a static render runs no effect) there is no snapshot, so no all-clear (ALLCLEAR-V3):
 // the engine level's "Everything is working." waits for the read and says "Checking." until then.
 // SH07: the literal the owner reads (a copy of HEALTH_COPY.unavailable would follow any wording back to a dead end)
-const UNAVAILABLE = "Murage could not read its health checks. Your bots keep working. Close Health and open it again to try once more.";
+// 1.0.27 look: the third sentence ("Press Try again ...") is now the Try again button beside it, asserted with it below.
+const UNAVAILABLE = "Murage could not read its health checks.";
 const BEFORE_READS = "Checking.";
+const WORKS = "Your engines and key are working.";
+const OFF = "Not checked on this computer: writing files, engine activity and memory learning.";
 
 beforeEach(() => { fixture.answer = answer(); });
 
@@ -72,15 +75,16 @@ describe("the headline reads the default and the engines bots use (HEALTH-HEADLI
     const html = page();
     expect(headline(html)).toBe(BEFORE_READS);
     expect(html).not.toContain("Gemini is not");
-    expect(html).not.toContain("bg-danger");
-    expect(html).not.toContain("1 thing to fix");
+    expect(html).not.toContain('data-tone="bad"'); // the shared parts draw red by tone
+    expect(html).toContain('data-health-level="unknown"');
   });
 
   it("the same engine once a bot uses it is the thing to fix", () => {
     fixture.answer = answer({ defaultId: null, engines: [gemini(1), ready()] });
     const html = page();
-    expect(headline(html)).toContain("1 thing to fix");
-    expect(html).toContain("bg-danger");
+    expect(headline(html)).toBe("Gemini is not on this computer"); // the one thing to fix is the headline itself
+    expect(html).toContain('data-health-level="act"');
+    expect(html).toContain('data-tone="bad"');
   });
 });
 
@@ -95,13 +99,14 @@ describe("background checks in the mounted Health page", () => {
   const retired = { backgroundChecksRetired: true } as const;
 
   it.each([
-    ["saved partial summary", { ...partial, ...retired }, "Background health checks have been retired.", "en", null],
-    ["unavailable history", { status: "waiting", view: null, ...retired }, "Background health checks have been retired.", "en", UNAVAILABLE],
+    ["saved partial summary", { ...partial, ...retired }, WORKS, OFF, "en", null],
+    // 1.0.27: checks that are off have no history to read, so the refused issues read is not an alarm (it was a red line on every packaged Mac)
+    ["unavailable history", { status: "waiting", view: null, ...retired }, WORKS, OFF, "en", null],
     // SH07: the Health route answers unavailable (foreign or unreadable checker files): the page says what and what to do, not "just now"
-    ["unavailable summary and history", { status: "unavailable", view: null }, UNAVAILABLE, "en", UNAVAILABLE],
-    ["German", { ...partial, ...retired }, "Die Zustandsprüfungen im Hintergrund wurden eingestellt.", "de", null],
-    ["active checks with partial results", partial, "Some health checks are waiting for fresh information.", "en", null],
-  ])("shows the right headline for %s", async (_name, summary, line, language, historyAlert) => {
+    ["unavailable summary and history", { status: "unavailable", view: null }, UNAVAILABLE, "Your bots keep working.", "en", UNAVAILABLE],
+    ["German", { ...partial, ...retired }, "Deine Engines und dein Schlüssel funktionieren.", "Auf diesem Computer nicht geprüft: Schreiben von Dateien, Engine-Aktivität und Lernen fürs Gedächtnis.", "de", null],
+    ["active checks with partial results", partial, WORKS, "Some health checks are waiting for fresh information. Last complete check just now.", "en", null],
+  ])("shows the right headline for %s", async (_name, summary, line, text, language, historyAlert) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     await setLocale(language);
     read.mockImplementation(async (path: string) => {
@@ -109,7 +114,7 @@ describe("background checks in the mounted Health page", () => {
       if (path === "/api/engine-health") return fixture.answer;
       if (path === "/api/sentinel/summary") return summary;
       if (path.startsWith("/api/sentinel/issues?")) {
-        if (historyAlert) throw Object.assign(new Error("unavailable"), { status: 503 });
+        if (summary.view === null) throw Object.assign(new Error("unavailable"), { status: 503 });
         return { ok: true, items: [], next: null, storeRevision: 1 };
       }
       throw new Error(`Unexpected request: ${path}`);
@@ -118,14 +123,17 @@ describe("background checks in the mounted Health page", () => {
     const root = createRoot(container);
     try {
       await act(async () => root.render(createElement(HealthPageBody, { onLeave: () => {}, onOpenNeedsYou: () => {} })));
-      expect(container.querySelector('[role="status"]')?.textContent).toBe(line);
+      // The answer says what is known to work, and under it what was not checked or what is waited for.
+      expect(container.querySelector("h2")?.textContent).toBe(line);
+      expect(container.querySelector(".lk-answer-text")?.textContent).toBe(text);
       expect(container.textContent?.includes("Last complete check")).toBe(summary === partial);
-      expect(container.querySelector('[role="alert"]')?.textContent ?? null).toBe(historyAlert);
+      expect(container.querySelector('[data-health-level="unread"] h2')?.textContent ?? null).toBe(historyAlert);
+      expect(Array.from(container.querySelectorAll("button"), (button) => button.textContent).filter((word) => word === "Try again")).toHaveLength(historyAlert ? 1 : 0);
       if (historyAlert) {
         const closed = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Recently closed");
         expect(closed).toBeDefined();
         await act(async () => closed!.click());
-        expect(Array.from(container.querySelectorAll('[role="alert"]'), (alert) => alert.textContent)).toEqual([historyAlert, historyAlert]);
+        expect(Array.from(container.querySelectorAll(".lk-answer-title, .lk-notice-title"), (alert) => alert.textContent)).toEqual([historyAlert, historyAlert]);
         expect(container.textContent).not.toContain("Nothing has closed recently.");
       }
     } finally {

@@ -27,8 +27,9 @@ import { z } from "zod";
 import { DATA_DIR } from "../config.ts";
 import { diskSpaceError, freeDiskBytes } from "../disk-space.ts";
 import { FLOOR_BYTES } from "../read-only-start.ts";
-import { forgetNotebookLines } from "../workspace.ts";
+import { forgetNotebookLines, workspacesDiskEmpty } from "../workspace.ts";
 import { forgottenLineKey } from "./line-keys.ts";
+import { botLinesCleaned, holdsHeldLine, owedBotLines } from "./restore.ts";
 import { memcoreEpochsReload, memcoreOn, MEMCORE_OWNER_ACTIONS, memcoreOwnerDoor, memcoreOwnerPhraseForget, memcoreOwnerPhraseStep0, memcoreRemember, openMemcore, type ChatPhraseForget } from "../memcore/door.ts";
 import { holdUnkeyedLegacyNotes } from "../memcore/legacy-v14.ts";
 import { reportForget, removeCopyForForget, forgetHeldState, forgetIdsWithNotebook, forgetPhraseStopped, forgetWritesSettled, retryOwedForgets } from "./forget-one.ts";
@@ -550,12 +551,27 @@ const WAITING_MOVERS=new Set(["review-keep","review-keep-all","review-later","re
  *  replace), so below the server's write floor (read-only-start.ts) the Forget is refused before anything is written, with the existing disk refusal. */
 function notebookRoom(){const free=freeDiskBytes(DATA_DIR);if(free===null||free<FLOOR_BYTES)throw diskSpaceError(free===null?"disk-unknown":"disk-full");}
 /** Committing the Forget writes the pending digests. A failed or interrupted sweep leaves them for the next press. */
-function forgetInNotebooks(db:ReturnType<typeof database>,roster:MemoryRoster){
+function forgetInNotebooks(db:ReturnType<typeof database>,roster:Pick<MemoryRoster,"bots">){
   const keys=new Set(db.prepare("SELECT content_hash AS h FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending'").all().map(row=>String(row.h)));
   if(!keys.size)return;
   const pass=forgetNotebookLines(roster.bots.map(bot=>bot.id),[],{match:line=>keys.has(forgottenLineKey(line)??"")});
-  if(pass.failed!==undefined||!pass.complete)throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
+  if(pass.failed!==undefined||!pass.complete||workspacesDiskEmpty())throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
   db.exec("UPDATE memory_tombstones SET reason='notebook-complete' WHERE target_type='import' AND reason='notebook-pending'");
+}
+/** FORGETNOTEKILL (MAIN-RULING r356 (1)) and FORGETTOOLKILL (a bot's own memory_forget, that bot's notebook only): a Forget cut off after its commit left its mark with the notebooks uncleaned. The start, before any turn, runs
+ *  that same pass once; no mark: one read. A pass that fails keeps the mark for the next Forget or start (index.ts warns and starts). */
+export function finishNotebookForgetsAtStart(roster:Pick<MemoryRoster,"bots">):void{
+  const db=database(),owed=owedBotLines(db);
+  const pending=db.prepare("SELECT 1 FROM memory_tombstones WHERE target_type='import' AND reason='notebook-pending' LIMIT 1").get();
+  if(!pending&&!owed.size)return;
+  notebookRoom();
+  let failed:string|undefined;
+  for(const [bot,keys] of owed){
+    const pass=forgetNotebookLines([bot],[],{match:holdsHeldLine(keys)});
+    if(pass.complete&&!workspacesDiskEmpty())transaction(tx=>botLinesCleaned(tx,bot,keys));else failed??=pass.failed??"workspaces disk empty";
+  }
+  if(pending)forgetInNotebooks(db,roster);
+  if(failed!==undefined)throw Object.assign(new Error("MEMORY_NOTEBOOK_NOT_CLEANED"),{status:503});
 }
 export async function memoryOwnerRoute(path:string,body:unknown,ticket:object,roster:MemoryRoster,options:MemoryOwnerOptions={}){
   const action=body&&typeof body==="object"?(body as {action?:unknown}).action:undefined;

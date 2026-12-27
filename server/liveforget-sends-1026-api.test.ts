@@ -14,13 +14,15 @@
 // fingerprint that no longer names the words), the line then waits for the owner as a chip showing exactly what Send again will send, and
 // it is never sent on its own after a rewrite. Nothing is sent or dropped silently.
 //   SENDS-1 (liveforget-held-1026-api.test.ts) a steer, Stop (close unconfirmed), restart: held chip; Forget; Send again once, twice, after a second restart
-//   SENDS-2 a line waiting behind a live turn at the Forget (the Forget's own stop marks it), then a restart
-//   SENDS-3 a line the engine took mid-turn (a steer the stopped turn never answered) at the Forget
+//   SENDS-2 a line waiting behind a live turn at the Forget (the turn goes on and ends after it), then a restart
+//   SENDS-3 a line the engine took mid-turn (a steer) at the Forget: it is delivered, so nothing waits. The owner's
+//     chat keeps its line (MAIN-RULING 2026-12-17T17:42:42Z: a Forget does not rewrite the owner's chat); memory and the bot have no words
 //   SENDS-4 (liveforget-held-1026-api.test.ts) a Forget while Send again of a held chip is in flight (its turn is live)
 //   SENDS-5 (MAIN ruling b) three lines waiting, the middle one holds the words: it is held, the other two run in order
 // Each row logs LIVEFORGET-SENDS-<n> with every reading, then expects MAIN's pick. Made-up words only.
 import { createHash } from "node:crypto";
-import { dirname } from "node:path";
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { liveforgetFixture, type Bot } from "./testing/liveforget-fixture.ts";
@@ -29,6 +31,12 @@ const posixOnly = describe.skipIf(process.platform === "win32");
 const lf = liveforgetFixture(dirname(fileURLToPath(import.meta.url)));
 const MARK = "[forgotten]";
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+/** A Forget does not stop the owner's running turn (DESIGN-FORGET-FENCE-1216): the held turn ends as an engine ends it, and so does each turn that drains after it. */
+async function freeTurns(bot: Bot) {
+  const until = Date.now() + 40_000;
+  while (Date.now() < until && await lf.busy(bot.id)) { const id = lf.liveTurnId(); if (id) writeFileSync(join(lf.askDir(), "release"), id); await sleep(300); }
+  expect(await lf.busy(bot.id), "the held turn ended").toBe(false);
+}
 
 beforeAll(async () => { await lf.start(); }, 120_000);
 afterAll(async () => { await lf.close(); });
@@ -55,7 +63,7 @@ const chipOf = async (bot: Bot, phrase: string) => (await lf.pendingSends(bot.th
 posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesses, step 1)", () => {
   // SENDS-1 and SENDS-4 need a held chip, which the fake ask engine cannot make: they run on typedstop's close-hold harness in
   // liveforget-held-1026-api.test.ts.
-  it("SENDS-2 a line waiting at the Forget (the Forget stops the turn first): it is rewritten, held for the owner and not sent on its own, also after a restart", async () => {
+  it("SENDS-2 a line waiting at the Forget (the running turn ends after it): it is rewritten, held for the owner and not sent on its own, also after a restart", async () => {
     const word = "Quorrelbyne", phrase = "for Friday", line = `Please book ${word} ${phrase}`;
     const bot = await lf.newBot("Liveforget waiting");
     await lf.holdTurn(bot, "Start on the sign", "liveforget-sends-2-start");
@@ -68,7 +76,7 @@ posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesse
     const after = stored(bot, word, line);
     const chipsAfter = await chipOf(bot, phrase);
     await sleep(5_000);
-    await expect.poll(() => lf.busy(bot.id), { timeout: 20_000 }).toBe(false);
+    await freeTurns(bot);
     const sentInSession = sent(bot, from, phrase);
     await lf.fixture.stop();
     await lf.restart();
@@ -86,7 +94,7 @@ posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesse
     }).toEqual({ wordStored: [], endStored: [], chipAfter: [`Please book ${MARK} ${phrase}`], chipRestart: [["refused", `Please book ${MARK} ${phrase}`]], sentOnItsOwn: 0, wordToBot: false });
   }, 300_000);
 
-  it("SENDS-3 a line the engine took mid-turn and never answered, at the Forget: it is rewritten and held, never sent again on its own with the words", async () => {
+  it("SENDS-3 a line the engine took mid-turn, at the Forget: it is delivered, so no chip waits, its send row keeps no words and it is never sent again", async () => {
     const word = "Ochrevane", phrase = "before noon", line = `Ask ${word} ${phrase}`;
     const bot = await lf.newBot("Liveforget steer", "steers");
     await lf.holdTurn(bot, "Start on the sign", "liveforget-sends-3-start");
@@ -96,7 +104,7 @@ posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesse
     const forgot = await lf.forgetWords([word], bot);
     const after = stored(bot, word, line);
     await sleep(5_000);
-    await expect.poll(() => lf.busy(bot.id), { timeout: 20_000 }).toBe(false);
+    await freeTurns(bot);
     const sentAgain = sent(bot, from, phrase);
     const chips = await chipOf(bot, phrase);
     await lf.fixture.stop();
@@ -108,7 +116,7 @@ posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesse
     console.info("LIVEFORGET-SENDS-3", JSON.stringify({ steer: steer.body, before, forgot, after, sentAgain, chips, chipsRestart, end, where }));
     expect({ steered: steer.body?.steered === true, forgot: forgot.status }, "setup: the engine took the line mid-turn").toEqual({ steered: true, forgot: 200 });
     expect({ wordStored: after.wordIn, endStored: end.wordIn, sentOnItsOwn: sentAgain.length, wordToBot: where.bot, chips: chips.map(chip => chip.text), chipsRestart: chipsRestart.map(chip => chip.text) })
-      .toEqual({ wordStored: [], endStored: [], sentOnItsOwn: 0, wordToBot: false, chips: [`Ask ${MARK} ${phrase}`], chipsRestart: [`Ask ${MARK} ${phrase}`] });
+      .toEqual({ wordStored: [], endStored: [], sentOnItsOwn: 0, wordToBot: false, chips: [], chipsRestart: [] });
   }, 300_000);
   it("SENDS-5 (ruling b) three lines waiting, the middle one holds the words: it is held with the rewritten words, the other two keep their order and are sent as today", async () => {
     const word = "Brindlemoor", lines = ["First line north side", `Second ${word} south side`, "Third line east side"];
@@ -120,7 +128,7 @@ posixOnly("M15 owner_sends: the live word Forget and a line that waits (witnesse
     await expect.poll(async () => (await lf.pendingSends(bot.threadId)).length, { timeout: 15_000 }).toBe(3);
     const forgot = await lf.forgetWords([word], bot);
     await expect.poll(() => sent(bot, from, "east side").length, { timeout: 30_000 }).toBeGreaterThan(0).catch(() => undefined);
-    await expect.poll(() => lf.busy(bot.id), { timeout: 20_000 }).toBe(false);
+    await freeTurns(bot);
     await sleep(3_000);
     const got = lf.dump(bot.threadId).slice(from).map(row => row.text).join("\n");
     const chips = await lf.pendingSends(bot.threadId);

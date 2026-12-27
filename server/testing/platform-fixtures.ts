@@ -42,8 +42,24 @@ export function denyFixtureRead(path: string, platform: NodeJS.Platform = proces
 export async function stopFixtureServer(child: ChildProcess | undefined, platform: NodeJS.Platform = process.platform): Promise<void> {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   if (platform === "win32") {
-    if (!child.connected) throw new Error("Windows fixture server needs an IPC channel for graceful shutdown");
-    child.send({ type: "murage:close" });
+    // A server that was just killed loses its channel a moment before its exit is reported. One that is still there without a channel is the failure.
+    const exited = async () => {
+      for (const until = Date.now() + 2_000; child.exitCode === null && child.signalCode === null && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 10));
+      return child.exitCode !== null || child.signalCode !== null;
+    };
+    if (!child.connected) {
+      if (await exited()) return;
+      throw new Error("Windows fixture server needs an IPC channel for graceful shutdown");
+    }
+    // A server that was just killed can still read as connected: the message then meets a closed pipe (EPIPE), which without a callback is an
+    // error nobody caught. A server that is still there and did not get the message is a real failure and is thrown.
+    let unsent: Error | null = null;
+    child.send({ type: "murage:close" }, error => { unsent = error; });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (unsent) {
+      if (await exited()) return;
+      throw unsent;
+    }
     await waitForExit(child, { graceMs: 8_000 });
   } else {
     await waitForExit(child, { signal: "SIGTERM", graceMs: 8_000 });

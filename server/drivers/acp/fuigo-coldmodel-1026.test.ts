@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NOT_ON_PLAN_LINE } from "../../../shared/flux-refusal-copy.ts";
 import { ensureDirs } from "../../config.ts";
 import type { RuntimeEvent } from "../../contracts.ts";
+import { FLUX_OPENAI_BASE } from "../../flux-routing.ts";
 import { recordEvents } from "../../testing/events.ts";
 import type { ProviderTurnRoute } from "../../provider-routing.ts";
 import { useOutsideStoreFixture } from "../../testing/outside-store-fixture.ts";
@@ -54,8 +55,13 @@ beforeAll(async () => {
     let body = "";
     req.on("data", (d) => { body += d; });
     req.on("end", () => {
-      const url = req.url ?? "";
+      const url = new URL(req.url ?? "/", FLUX_OPENAI_BASE).pathname;
       hits.push(`${req.method} ${url}`);
+      if (req.method === "GET" && url === "/outage/v1/models") {
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "stand-in: catalog unavailable" } }));
+        return;
+      }
       if (req.method === "GET" && /^\/broken\//.test(url)) {
         // a catalog service that never answers with a list: the engine never announces a catalog
         res.writeHead(500, { "content-type": "application/json" });
@@ -458,6 +464,19 @@ describe.skipIf(process.platform !== "linux" || !binary)("H99 Fuigo cold home, p
     expect(r.waits, r.seen).toHaveLength(0);
     expect(r.completed.ok, r.errors).toBe(true);
     expect([...new Set(r.turnNow)], r.seen).toEqual(["flux-auto"]);
+  }, 150_000);
+
+  it("FLUXLISTDOWN: the first Flux Auto answer uses flux-auto when the router catalog is unavailable", async () => {
+    // The stand-in is also an HTTP proxy so Fuigo sees the Flux host while the runner stays offline.
+    const endpoint = `http://${new URL(FLUX_OPENAI_BASE).host}/outage/v1`;
+    const [r] = await turnsOn(signedInHome("first-auto-outage"), ["flux-auto"], "first-auto-outage", endpoint, false, 0, true, "", {
+      env: { FUIGO_API_BASE_URL: endpoint, HTTP_PROXY: base, NO_PROXY: "localhost,127.0.0.1", FUIGO_TURN_SUMMARY: "0" },
+    });
+    expect(r.completed.ok, r.errors || r.seen).toBe(true);
+    expect(r.seen).toContain("GET /outage/v1/models");
+    expect(r.setModelsSent).toBe(0);
+    expect(r.turnNow).toEqual(["flux-auto"]);
+    expect(r.text).toBe("COLDMODEL_OK");
   }, 150_000);
 
   // ASTRA r9 (fuigo.ts:817): a chat saved on flux-fast, the owner switches to flux-auto, the next turn is a fresh process on a cold

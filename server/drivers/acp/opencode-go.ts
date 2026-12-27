@@ -668,17 +668,35 @@ export function openCodeTurnPermission(noLimits = false): Record<string, unknown
   };
 }
 
+/** True when every entry of the turn's own set (page fetching aside) is there, for OpenCode's agents too, and nothing in it is
+ *  allowed beyond that set: only then did Murage write it. */
+function holdsTurnPermission(config: Record<string, any>): boolean {
+  const own = openCodeTurnPermission();
+  return config.default_agent === "build" && [config, ...OPENCODE_AGENTS.map((name) => config.agent?.[name])].every((holder) => {
+    const held = holder?.permission;
+    return held && typeof held === "object" && Object.keys(own).every((key) => key === "webfetch" || JSON.stringify(held[key]) === JSON.stringify(own[key]))
+      && Object.keys(held).every((key) => key in own || held[key] !== "allow");
+  });
+}
+
 /** Write the turn's permission set into the inline config, which OpenCode
  *  merges over every config file; the owner's own `permission` there is
  *  replaced, never merged. */
 export function applyOpenCodeTurnPermission(env: Record<string, string | undefined>, noLimits = false): void {
-  let base: Record<string, unknown> = {};
+  let base: Record<string, any> = {};
   const raw = env.OPENCODE_CONFIG_CONTENT?.trim();
   if (raw) {
     try {
       const parsed = registerBusyloopPayloadSite("read", JSON.parse(raw)) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
     } catch { /* an unparseable overlay is replaced, as opencodeConfigOverlay does */ }
+  }
+  // Every start reads the level again, also after the tool list was shortened to fit the model. Page fetching is the one answer
+  // No limits changes, so on a config that already holds this set the rest, and its order, stays as it is.
+  if (noLimits && holdsTurnPermission(base)) {
+    for (const holder of [base, ...OPENCODE_AGENTS.map((name) => base.agent[name])]) holder.permission.webfetch = "ask";
+    env.OPENCODE_CONFIG_CONTENT = JSON.stringify(base);
+    return;
   }
   const permission = openCodeTurnPermission(noLimits);
   // An agent's own `permission` outranks the top-level one (an owner's

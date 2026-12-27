@@ -6,7 +6,10 @@
 // lists and writes down what the route answered. Owners: this witness, server/memcore/door.ts and the hook in routes.ts = q1025-memcore.
 // No command text is executed.
 import { ownedByRow, sqlitePagePlaces } from './testing/sqlite-page-places.ts';
+import { ensureIntegrityPassTable } from './memory/integrity-state.ts';
+import { saveNote } from './memcore/note-store.ts';
 import { deleteOwed, FORGET_OWED, FORGET_OWED_KEY, FORGET_VACUUM, FORGOTTEN_PHRASE_KEY, forgetRows, putOwed } from './memory/forgotten-phrases.ts';
+import { writeWhole } from "./testing/whole-file.ts";
 // H100 (q1026-stepback25): the Forget list and call rows are rows of transcript_index_state; a raw connection reads them through the same
 // plain sub-select as the server (forgetRows), and a fault is planted on main.transcript_index_state, which the server writes.
 const OWED_LOG = `${FORGET_OWED_KEY}["",`; // a log row: bot_id ''
@@ -16,8 +19,10 @@ const DROP_VACUUM_MARK = `DELETE FROM transcript_index_state WHERE name='${FORGE
 const isPhrase = (row: 'NEW' | 'OLD') => `substr(${row}.name,1,${FORGOTTEN_PHRASE_KEY.length})='${FORGOTTEN_PHRASE_KEY}'`;
 import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { userInfo } from 'node:os';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, test, vi, type TestContext } from 'vitest';
 import { launchVerificationServer, type VerificationServer } from '../scripts/control-murage.ts';
 import { raiseLevel } from './testing/raise-level.ts';
@@ -72,7 +77,8 @@ for (const [slot, group] of (['Tools', 'Threads', 'Turns', 'Forget', 'Switch', '
     try { await fixture.restart(); } finally { bootReceipts.push(fixture.info.logPath); }
   };
   const restartLog = (error: unknown) => {
-    expect(String(error).endsWith('see ' + fixture.info.logPath), 'the restart error names this fixture boot').toBe(true);
+    // The first line names the log; the fixture adds the log's last lines below it.
+    expect(String(error).split('\n')[0]!.endsWith('see ' + fixture.info.logPath), 'the restart error names this fixture boot').toBe(true);
     return readFileSync(fixture.info.logPath, 'utf8');
   };
 
@@ -138,6 +144,27 @@ launch = async () => {
     emit({type:'turn.completed',ok:true,threadId:turn.threadId,turnId});
   })().catch(error => { saveFs.appendFileSync(savePath.join(process.env.MURAGE_DATA_DIR, 'memcore-door-results.jsonl'),JSON.stringify({calls:[],sendId:globalThis.doorProbeIds.get(turn.ownerMessageId),error:String(error)}) + '\\n'); }); return;`;
   fixture = await launchVerificationServer(process.env, undefined, { portRange: { from: 19_600 + slot * 256, span: 200 }, instrumentationSource: `
+    // (registered first: the fixtures below already load these modules)
+    // C3-WAIT: while the data folder holds integrity-hold, the start's own check of earlier memory makes no step (it stays unfinished, as on a
+    // long history), and each time the timer asks for the owed rewrite is one more line of owed-asks. With quit-begun there, Quit begins at that ask.
+    // While it holds backup-held, a started backup waits as for a full log; while it holds close-held, the writers' close stays at its first step.
+    { const fs = await import('node:fs'), path = await import('node:path');
+    (await import('node:module')).registerHooks({load(url, context, next) {
+      const result = next(url, context), swap = (anchor, add) => {
+        if (String(result.source).split(anchor).length !== 2) throw Error('C3-WAIT fixture anchor changed');
+        return {...result, source: String(result.source).replace(anchor, anchor + add)};
+      };
+      if (url.endsWith('/memory/integrity-pass.ts')) return swap('let row = readIntegrityPass(db), slices = 0;', " if (globalThis.doorHas('integrity-hold')) return { more: true, row, slices };");
+      if (url.endsWith('/memory/forget-one.ts')) return swap('function runOwedRewrite(): void {', " globalThis.doorOwedAsk();");
+      if (url.endsWith('/server/backup-run.ts')) return swap('const tryLaunch = () => {', " if (!run.ended && globalThis.doorHas('backup-held')) { setTimeout(tryLaunch, 200).unref(); return; }");
+      if (url.endsWith('/server/index.ts')) return swap('await joinKeepAllRepair(keepAllRepair);', " globalThis.doorCloseBegun(); while (globalThis.doorHas('close-held')) await new Promise(resolve => setTimeout(resolve, 50));");
+      if (url.endsWith('/server/quit-latch.ts')) return swap('let quitting = false;', " globalThis.doorBeginQuit = () => beginServerQuit();");
+      return result;
+    }});
+    process.env.MURAGE_BACKUP_CONTROL_DIR = process.env.MURAGE_DATA_DIR + '-backup-control'; process.env.MURAGE_BACKUP_AGE = process.execPath;
+    globalThis.doorCloseBegun = () => fs.writeFileSync(path.join(process.env.MURAGE_DATA_DIR, 'close-begun'), '1');
+    globalThis.doorHas = name => fs.existsSync(path.join(process.env.MURAGE_DATA_DIR, name));
+    globalThis.doorOwedAsk = () => { fs.appendFileSync(path.join(process.env.MURAGE_DATA_DIR, 'owed-asks'), '1\\n'); if (globalThis.doorHas('quit-begun')) globalThis.doorBeginQuit(); }; }
     // the cutover switch, set in the server process before it serves (the launcher hands a fixed environment to its child)
     // (r23: off at a start after a row writes memcore-switch-off in the data folder, W5-LATE-CRASH-OFF)
     process.env.MURAGE_MEMCORE = (await import('node:fs')).existsSync((await import('node:path')).join(process.env.MURAGE_DATA_DIR, 'memcore-switch-off')) ? '' : '1'; ${LOCK_AFTER_COMMIT_SOURCE} ${FENCE_WATCH_FIXTURE} ${MAIL_FIXTURE} ${FLUX_FIXTURE} ${LOSS_FIXTURE} ${START_FIXTURE}
@@ -146,7 +173,8 @@ launch = async () => {
     { const stat = fs.statfsSync, floor = path.join(process.env.MURAGE_DATA_DIR, 'disk-floor');
       fs.default.statfsSync = (dir, ...args) => {
         const space = stat(dir, ...args);
-        return dir === process.env.MURAGE_DATA_DIR && fs.existsSync(floor) ? { ...space, bavail: 0 } : space;
+        const same = process.platform === 'win32' ? String(dir).toLowerCase() === String(process.env.MURAGE_DATA_DIR).toLowerCase() : dir === process.env.MURAGE_DATA_DIR; // the server holds this folder in lower case on Windows
+        return same && fs.existsSync(floor) ? { ...space, bavail: 0 } : space;
       };
       (await import('node:module')).syncBuiltinESMExports(); }
     // r45 (QUESTION :15037): while the data folder holds clock-ahead, the server's clock runs that many ms ahead; removing it sets the clock
@@ -1657,6 +1685,8 @@ async function toolTurn(bot: Bot, plan: unknown[], post: () => Promise<number>):
   if (sent === 202) { await expect.poll(() => fluxSent().length, { timeout: 60000 }).toBeGreaterThan(before); for (const until = Date.now() + 60000; await busy() && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 100)); unsettled += await busy() ? 1 : 0; }
   return { sent, requests: fluxSent().slice(before) as FluxRequest[] };
 }
+// the same place on disk: Windows names have no letter case, and the server holds its data folder in lower case there
+const placeOf = (path: string) => process.platform === 'win32' ? path.toLowerCase() : path;
 const ownerLine = (bot: Bot) => async () => (await api('POST', `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text: `Door turn ${++turn}.` })).status;
 const fluxSave = async (bot: Bot, words: string, key: string) => (await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [save(`The fixture keeps ${words}.`, key)]))[0]?.calls[0];
 const fluxFind = async (bot: Bot, words: string) => texts((await fluxTurn(bot, bot.threadId, `Door turn ${++turn}.`, [find(words)]))[0]?.calls[0]);
@@ -2054,7 +2084,7 @@ it("GUARD-TOOL-FORGET-AUDIENCE a line with typed input that is not proven to be 
   const typed = handed((await run(bot, MOUNT))[0]);
   const before = results().length;
   writeFileSync(join(fixture.info.dataDir, 'memcore-door-plan.json'), JSON.stringify(MOUNT)); rmSync(`${start}.error`, { force: true });
-  writeFileSync(start, JSON.stringify({ botId: bot.id, text: `Door turn ${++turn}.`, opts: { threadId: bot.threadId, origin: 'unproven' } }));
+  writeWhole(start, JSON.stringify({ botId: bot.id, text: `Door turn ${++turn}.`, opts: { threadId: bot.threadId, origin: 'unproven' } }));
   await expect.poll(() => results().length > before || existsSync(`${start}.error`), { timeout: 60000 }).toBe(true);
   const unproven = handed(results()[before]?.calls[0]), failed = existsSync(`${start}.error`) ? readFileSync(`${start}.error`, 'utf8') : null;
   const busy = async () => (await api('GET', '/api/bots?messages=0')).body.bots.find((entry: any) => entry.id === bot.id)?.busy === true;
@@ -3167,6 +3197,11 @@ it('C3-THROW a Forget whose messages.db record is committed before the epoch fai
 
 // R1-settings: R1's safety-copy folder and marker, asked through Settings (memory/routes.ts reportForget on the action's answer); R1 itself
 // asks through the tool route, whose owner result is read from /api/memory/status (MAIN q1026-portmem r4)
+/** The data folder can be used but not listed (R6): the mode bit on Mac and Linux, a denied "list folder" right of this user on Windows. */
+const listable = (folder: string, mode: number, may: boolean) => {
+  if (process.platform !== 'win32') return chmodSync(folder, may ? mode : 0o311);
+  execFileSync('icacls', may ? [folder, '/remove:d', userInfo().username] : [folder, '/deny', `${userInfo().username}:(RD)`], { windowsHide: true });
+};
 for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phrase', 'tool-id', 'settings-id', 'settings-phrase', 'lines'] as const) {
   it(`H130-${row} reports every remaining safety copy and leaves the cleanup owed until manual removal`, async () => {
   // Sean (1.0.25 revokekeep, 12-09): “a Forget never stops the owner's own direct turn; the forgotten words stay out of what is stored.”
@@ -3225,21 +3260,21 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
         const status = await api('GET', '/api/memory/status');
         return { status: status.status, result: status.body.forget };
       };
-      if (row === 'R6') chmodSync(data, 0o311); // searchable and writable, but not listable
+      if (row === 'R6') listable(data, mode, false); // searchable and writable, but not listable
       const first = await send();
-      if (row === 'R6') chmodSync(data, mode);
+      if (row === 'R6') listable(data, mode, true);
       const reported = (answer: Call) => ({
         status: answer.status, pending: (answer.result?.pending ?? answer.result?.left ?? []).includes('rescue-copy'),
-        places: (answer.result?.rescueCopies ?? []).map((copy: { place: string }) => copy.place).sort(),
+        places: (answer.result?.rescueCopies ?? []).map((copy: { place: string }) => placeOf(copy.place)).sort(),
         owed: rescueOwed(), kept: digest(),
       });
-      const expected = { status: 200, pending: true, places: [...copies].sort(), owed: true, kept: before };
+      const expected = { status: 200, pending: true, places: copies.map(placeOf).sort(), owed: true, kept: before };
       const live = reported(first);
       if (row === 'R5') {
         fixture.child.kill('SIGKILL');
         await startWithSwitch(true);
         const restarted = { kept: digest(), owed: rescueOwed(),
-          places: ((await api('GET', '/api/memory/status')).body.forget.rescueCopies ?? []).map((copy: { place: string }) => copy.place).sort() };
+          places: ((await api('GET', '/api/memory/status')).body.forget.rescueCopies ?? []).map((copy: { place: string }) => placeOf(copy.place)).sort() };
         const reply = await api('POST', '/api/memory/action', { action: 'notes-forget', ...phrase });
         const again = reported({ status: reply.status, result: reply.body });
         expect({ live, restarted, again }, 'H130-R5').toEqual({ live: expected, restarted: { kept: before, owed: true, places: expected.places }, again: expected });
@@ -3252,7 +3287,7 @@ for (const row of ['R1', 'R1-settings', 'R2', 'R4', 'R3', 'R5', 'R6', 'tool-phra
         expect(live, `H130-${row}`).toEqual(expected);
       }
     } finally {
-      if (row === 'R6') chmodSync(data, mode);
+      if (row === 'R6') listable(data, mode, true);
       for (const path of copies) rmSync(path, { recursive: true, force: true });
       if (copies.some(path => path.startsWith(`${data}-rescue-`))) rmSync(marker, { force: true });
       await retryForget();
@@ -3436,6 +3471,219 @@ it('C3-DISK an upgrade short of space keeps its log until retry, then skips the 
       .toEqual({ status: 200, pending: false, owed: 0, marker: completed });
   } finally { rmSync(floor, { force: true }); }
 }, 120000);
+
+// An upgraded folder's one rewrite is refused while the start's own check of earlier memory is unfinished. Each row has the words in bytes no
+// row owns, the Forget answers that it is still owed, and then nobody does anything more: no start, no other Forget, no Try again. Once the
+// check has ended the rewrite must come by itself (after the start that found it owed, after the Forget itself, and not under a live turn).
+// C3-WAIT-WORDS is a bot's Forget by words. C3-WAIT-QUIT: once Quit has begun nothing is asked or rewritten any more; the next start does it.
+// The same when the disk had no room; what else refuses it is FORGET-REWRITE-RULES (memory-reclaim-disk-honesty.test.ts).
+// C3-WAIT-BACKUP, -PREPARED, -RESTORE: it is not rewritten while a backup runs, while a restart is prepared (a desktop restore), or from the
+// first step of a restore's close of the writers; after the first two it is asked for again. C3-WAIT-OTHER: another Forget did the rewrite
+// first, and Settings no longer says the log is owed.
+for (const row of [{ name: 'C3-WAIT-START', words: 'russet anvils', restart: true, turn: false }, { name: 'C3-WAIT-LIVE', words: 'maroon anvils', restart: false, turn: false }, { name: 'C3-WAIT-TURN', words: 'copper anvils', restart: false, turn: true }, { name: 'C3-WAIT-DISK', words: 'bronze anvils', restart: false, turn: false, disk: true }, { name: 'C3-WAIT-WORDS', words: 'indigo anvils', restart: false, turn: false, tool: true }, { name: 'C3-WAIT-QUIT', words: 'violet anvils', restart: false, turn: false, quit: true },
+  { name: 'C3-WAIT-BACKUP', words: 'crimson anvils', restart: false, turn: false, disk: true, held: 'backup' }, { name: 'C3-WAIT-PREPARED', words: 'saffron anvils', restart: false, turn: false, disk: true, held: 'prepared' },
+  { name: 'C3-WAIT-RESTORE', words: 'olive anvils', restart: false, turn: false, disk: true, held: 'restore' }, { name: 'C3-WAIT-OTHER', words: 'teal anvils', restart: false, turn: true, disk: true, other: true }]) {
+  it(`${row.name} an owed Forget refused while ${row.disk ? 'the disk is short' : 'earlier memory is still being checked'} is finished by itself once ${row.disk ? 'there is room' : 'the check ends'}`, async () => {
+    await upgradeFolder();
+    const at = (name: string) => join(fixture.info.dataDir, name), hold = row.disk ? 'disk-floor' : 'integrity-hold', gate = `door-hold-${Date.now()}`;
+    const asks = () => existsSync(at('owed-asks')) ? readFileSync(at('owed-asks'), 'utf8').split('\n').length - 1 : 0;
+    const read = (sql: string, ...values: string[]) => { const db = new DatabaseSync(at('messages.db'), { readOnly: true, timeout: 15000 }); try { return db.prepare(sql).get(...values); } finally { db.close(); } };
+    const rewritten = () => !!read('SELECT 1 AS x FROM transcript_index_state WHERE name=?', FORGET_VACUUM);
+    const checking = () => !!read('SELECT 1 AS x FROM upgrade_integrity_pass WHERE finished_at IS NULL');
+    const kill = async () => { const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone; };
+    const bot = await make(`Door fixture ${row.name}`), other = await make(`Door fixture ${row.name} other`);
+    await run(bot, [], undefined, `Door turn ${++turn}. ${`The ${row.words} stand here and `.repeat(1500)}that is all.`);
+    await kill();
+    oldWriterPatch(row.words, true);
+    if (!row.disk) { const db = new DatabaseSync(at('messages.db')); try { ensureIntegrityPassTable(db as never); db.exec("INSERT INTO upgrade_integrity_pass(id,phase,cursor,done,total,started_at) VALUES(1,'output-index',NULL,0,1000,1) ON CONFLICT(id) DO UPDATE SET phase='output-index',cursor=NULL,done=0,finished_at=NULL,result=NULL"); } finally { db.close(); } }
+    // (the disk is short only once the server runs: a short disk at the start is a read-only start)
+    if (!row.disk) writeFileSync(at(hold), '1');
+    await startWithSwitch(true);
+    writeFileSync(at(hold), '1');
+    try {
+      let forgot: { status?: number; body: { pending?: string[] } };
+      if (row.tool) {
+        // (a bot made after the start: C3-TOOL; its own direct turn is kept, so the engine reads the tool's answer: H130-tool-phrase)
+        const asker = await make(`Door fixture ${row.name} asker`, 'no-limits', 'memcoreseen');
+        await run(asker, [], undefined, 'Nothing to keep here.');
+        const [answer] = await run(asker, [{ route: FORGET, body: { words: [row.words] } }]);
+        await forgetEnded(asker);
+        forgot = { status: answer?.status, body: { pending: answer?.result?.left } }; // (a Forget by words names what is unfinished in `left`)
+      } else forgot = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: row.words, idempotencyKey: `${Date.now()}-door-wait` });
+      expect({ status: forgot.status, pending: forgot.body.pending?.includes('disk-log'), owed: c3Owed() > 0, rewritten: rewritten(), checking: row.disk ? true : checking() }).toEqual({ status: 200, pending: true, owed: true, rewritten: false, checking: true });
+      if (row.restart) {
+        await kill(); rmSync(at('owed-asks'), { force: true });
+        await startWithSwitch(true);
+        // the start has asked once and was refused: the words are still there
+        await expect.poll(asks, { timeout: 60000 }).toBeGreaterThan(0);
+      }
+      expect({ owed: c3Owed() > 0, rewritten: rewritten(), words: deadCopies(row.words).length > 0 }).toEqual({ owed: true, rewritten: false, words: true });
+      const pid = fixture.child.pid;
+      if (row.turn) {
+        writeFileSync(at('memcore-door-plan.json'), JSON.stringify([{ say: 'Held while the rewrite is owed.' }, { hold: gate }]));
+        expect((await api('POST', `/api/bots/${other.id}/messages`, { threadId: other.threadId, text: `Door turn ${++turn}.` })).status).toBe(202);
+        await expect.poll(() => chatRowsHolding('Held while the rewrite is owed.'), { timeout: 60000 }).toBeGreaterThan(0);
+      }
+      if (row.quit) { const before = asks(); writeFileSync(at('quit-begun'), '1'); await expect.poll(asks, { timeout: 30000 }).toBeGreaterThan(before); }
+      let end = async () => {};
+      if (row.held === 'backup') {
+        writeFileSync(at('backup-held'), '1');
+        const control = `${fixture.info.dataDir}-backup-control`; mkdirSync(control, { recursive: true });
+        writeFileSync(join(control, 'backup-status.json'), JSON.stringify({ setup: { on: true, folder: `${fixture.info.dataDir}-backups`, recipient: 'age1fixture', keyFile: `${fixture.info.dataDir}-backup-key` } }));
+        expect((await api('POST', '/api/backup/run', { reason: 'manual' })).status).toBe(202);
+        expect((await api('GET', '/api/backup/status')).body.running).toBeTruthy();
+        end = async () => { expect((await api('POST', '/api/backup/stop')).body.stopped).toBe(true); };
+      }
+      if (row.held === 'prepared') {
+        const token = randomUUID();
+        await expect.poll(async () => (await api('POST', '/api/backup-restart', { action: 'prepare', token })).status, { timeout: 60000 }).toBe(200);
+        end = async () => { expect((await api('POST', '/api/backup-restart', { action: 'cancel', token })).body.released).toBe(true); };
+      }
+      if (row.held === 'restore') {
+        const archive = join(fixture.info.dataDir, 'restore-archives', 'arc1'); mkdirSync(archive, { recursive: true });
+        const db = new DatabaseSync(at('messages.db')); try { db.exec(`VACUUM INTO '${join(archive, 'messages.db').replaceAll("'", "''")}'`); } finally { db.close(); }
+        writeFileSync(at('close-held'), '1');
+        const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)), restoring = api('POST', '/api/restore-job/start', { archiveId: 'arc1' });
+        await expect.poll(() => existsSync(at('close-begun')), { timeout: 30000 }).toBe(true);
+        end = async () => { rmSync(at('close-held')); const answer = await restoring; expect({ status: answer.status, body: answer.body }).toEqual({ status: 200, body: { ok: true, restarting: true } }); await gone; };
+      }
+      rmSync(at(hold), { force: true });
+      if (row.held) {
+        const before = asks();
+        await expect.poll(() => rewritten() || asks() > before + 2, { timeout: 30000, message: 'the owed rewrite is asked for again' }).toBe(true);
+        expect(rewritten(), `the rewrite ran beside ${row.held}`).toBe(false);
+        await end();
+        if (row.held === 'restore') return; // (the server has ended to open the restored folder; what that folder owes is its next start's)
+      }
+      if (row.other) {
+        // (the owner's own direct turn is kept by a Settings Forget and holds the timer back, so this Forget is the one that rewrites)
+        const answer = await api('POST', '/api/memory/action', { action: 'notes-forget', phrase: 'nothing kept under this', idempotencyKey: `${Date.now()}-door-wait-other` });
+        expect({ status: answer.status, pending: answer.body.pending?.includes('disk-log') ?? false, rewritten: rewritten(), owed: c3Owed() > 0 }).toEqual({ status: 200, pending: false, rewritten: true, owed: true });
+      }
+      if (row.quit) {
+        await expect.poll(checking, { timeout: 60000 }).toBe(false);
+        // (a timer set before Quit may still ask once and is answered no; the timer asks every second)
+        const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+        await wait(2500);
+        const asked = asks();
+        await wait(3500);
+        expect({ asked: asks() - asked, rewritten: rewritten() }, 'nothing is asked or rewritten once Quit has begun').toEqual({ asked: 0, rewritten: false });
+        rmSync(at('quit-begun')); await kill(); await startWithSwitch(true);
+      }
+      if (row.turn && row.other) {
+        // a reader keeps the log busy past the timer's first try: the log alone is asked for again until the reader lets go
+        const reader = new DatabaseSync(at('messages.db'), { readOnly: true });
+        try {
+          reader.exec('BEGIN'); reader.prepare('SELECT count(*) AS n FROM messages').get();
+          writeFileSync(at(gate), '');
+          await expect.poll(async () => (await api('GET', '/api/bots?messages=0')).body.bots.find((entry: any) => entry.id === other.id)?.busy === true, { timeout: 60000 }).toBe(false);
+          const before = asks();
+          await expect.poll(() => asks() > before + 2, { timeout: 60000, message: 'the log is asked for again while a reader holds it' }).toBe(true);
+          expect(c3Owed()).toBeGreaterThan(0);
+        } finally { reader.exec('ROLLBACK'); reader.close(); }
+      }
+      else if (row.turn) {
+        await expect.poll(checking, { timeout: 60000 }).toBe(false);
+        const before = asks();
+        await expect.poll(() => rewritten() || asks() > before + 2, { timeout: 30000, message: 'the owed rewrite is asked for again' }).toBe(true);
+        expect(rewritten(), 'the rewrite ran under a live turn').toBe(false);
+        writeFileSync(at(gate), '');
+      }
+      await expect.poll(c3Owed, { timeout: 90000, interval: 500, message: 'the owed Forget is finished with no other start' }).toBe(0);
+      expect({ rewritten: rewritten(), words: deadCopies(row.words), samePid: fixture.child.pid === pid }).toEqual({ rewritten: true, words: [], samePid: !row.quit });
+      expect((await api('GET', '/api/memory/status')).body.forget?.pending ?? [], 'Settings no longer says the log is owed').not.toContain('disk-log');
+    } finally { for (const name of ['quit-begun', 'backup-held', 'close-held']) rmSync(at(name), { force: true }); writeFileSync(at(gate), ''); rmSync(at(hold), { force: true }); }
+  }, 300000);
+}
+
+// The timer's rewrite is only the rewrite: a bot's Forget of a phrase whose notebook could not be replaced keeps its call rows for the next
+// start, and that start's pass (which knows no reach and no cut) is not run in the middle of a session. The matching note of a guest, which the
+// Forget never reached, and a matching note saved after it are both still there once the rewrite is done.
+it('C3-WAIT-REACH the rewrite asked for again deletes nothing: a matching guest note and a newer matching note stay, and the unfinished notebook stays owed', async () => {
+  await upgradeFolder();
+  const at = (name: string) => join(fixture.info.dataDir, name), words = 'pewter anvils', gate = `door-reach-${Date.now()}`;
+  const read = (sql: string, ...values: string[]) => { const db = new DatabaseSync(at('messages.db'), { readOnly: true, timeout: 15000 }); try { return db.prepare(sql).get(...values); } finally { db.close(); } };
+  const phraseRows = () => { const db = new DatabaseSync(at('messages.db'), { readOnly: true, timeout: 15000 }); try { return Number((db.prepare(`SELECT count(*) AS n FROM ${forgetRows(db, FORGET_OWED)} WHERE digest LIKE 'phrase:%'`).get() as { n: number }).n); } finally { db.close(); } };
+  const bot = await make('Door fixture C3-WAIT-REACH', 'no-limits', 'memcoreseen'), home = at(join('workspaces', bot.id));
+  const texts = () => { const db = new DatabaseSync(at('memcore.db'), { readOnly: true, timeout: 15000 }); try { return db.prepare('SELECT place, text FROM notes WHERE bot=? ORDER BY seq').all(bot.id).map(note => `${String(note.place).split(':')[0]}: ${note.text}`); } finally { db.close(); } };
+  const [saved] = await run(bot, [save(`The fixture keeps ${words}.`, 'door-reach-own')]);
+  expect(saved?.status).toBe(200);
+  writeFileSync(join(home, 'MEMORY.md'), `# Notes\n\n- The notebook keeps ${words}.\n`);
+  { const core = new DatabaseSync(at('memcore.db'), { timeout: 15000 }); try { saveNote(core as never, { bot: bot.id, place: `guest:${bot.id}:fixture-guest`, text: `A guest said ${words}.`, at: Date.now(), pinned: false }); } finally { core.close(); } }
+  { const db = new DatabaseSync(at('messages.db')); try { db.exec(`PRAGMA busy_timeout=5000; ${DROP_VACUUM_MARK}`); } finally { db.close(); } }
+  writeFileSync(at('disk-floor'), '1'); writeFileSync(at(gate), '1');
+  // (the folder is writable again before the turn ends, so its own sweep at the end does not hold the bot)
+  const before = results().length, end = `${gate}-end`;
+  const mode = statSync(home).mode;
+  try {
+    const asked = run(bot, [{ beforeTools: gate }, { route: FORGET, body: { phrase: words, idempotencyKey: `${Date.now()}-door-reach` } }, { hold: end }] as never);
+    await expect.poll(() => existsSync(at(`${gate}.waiting`)), { timeout: 60000 }).toBe(true);
+    chmodSync(home, 0o500); rmSync(at(gate));
+    await expect.poll(() => results().length, { timeout: 60000 }).toBeGreaterThan(before);
+    const answer = results()[before]?.calls[0], notebook = readFileSync(join(home, 'MEMORY.md'), 'utf8').includes(words);
+    chmodSync(home, mode); writeFileSync(at(end), ''); await asked;
+    expect({ status: answer?.status, pending: ['notebook', 'disk-log'].map(part => answer?.result?.pending?.includes(part) ?? false), notes: texts(), owed: phraseRows(), notebook })
+      .toEqual({ status: 200, pending: [true, true], notes: [`guest: A guest said ${words}.`], owed: 1, notebook: true });
+    const [again] = await run(bot, [save(`The fixture has new ${words}.`, 'door-reach-new')]);
+    const kept = [`guest: A guest said ${words}.`, `direct: The fixture has new ${words}.`];
+    expect({ status: again?.status, notes: texts() }).toEqual({ status: 200, notes: kept });
+    rmSync(at('disk-floor'));
+    await expect.poll(() => !!read('SELECT 1 AS x FROM transcript_index_state WHERE name=?', FORGET_VACUUM), { timeout: 90000, message: 'the owed rewrite is done' }).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 4000)); // (what follows the rewrite has run: the timer asks every second)
+    expect({ notes: texts(), owed: phraseRows() }, 'after the rewrite').toEqual({ notes: kept, owed: 1 });
+    await startWithSwitch(true);
+    expect({ owed: c3Owed(), notebook: readFileSync(join(home, 'MEMORY.md'), 'utf8').includes(words) }, 'the next start finishes the notebook').toEqual({ owed: 0, notebook: false });
+  } finally { rmSync(at('disk-floor'), { force: true }); rmSync(at(gate), { force: true }); writeFileSync(at(end), ''); chmodSync(home, mode); }
+}, 300000);
+
+// A Forget by id has no Stop, so nothing says it runs. One that arrives while the timer's rewrite runs deletes after that rewrite: the timer asks
+// for the log once more before it lets the row go.
+it('C3-WAIT-BYID a Forget by id sent during the rewrite is followed by one more look at the log before the row goes', async () => {
+  await upgradeFolder();
+  const at = (name: string) => join(fixture.info.dataDir, name), act = (body: unknown) => api('POST', '/api/memory/action', body);
+  const kept = await act({ action: 'remember', actionId: 'door-wait-byid', text: 'Keep cherry anvils.' });
+  { const db = new DatabaseSync(at('messages.db')); try { db.exec(`PRAGMA busy_timeout=5000; ${DROP_VACUUM_MARK}`); } finally { db.close(); } }
+  const rewritten = () => { const db = new DatabaseSync(at('messages.db'), { readOnly: true, timeout: 15000 }); try { return !!db.prepare('SELECT 1 AS x FROM transcript_index_state WHERE name=?').get(FORGET_VACUUM); } finally { db.close(); } };
+  const asks = () => readFileSync(at('owed-asks'), 'utf8').split('\n').length - 1;
+  writeFileSync(at('disk-floor'), '1');
+  try {
+    expect((await act({ action: 'notes-forget', phrase: 'nothing kept under this', idempotencyKey: `${Date.now()}-door-wait-byid` })).body.pending).toContain('disk-log');
+    await expect.poll(() => existsSync(at('owed-asks')), { timeout: 30000 }).toBe(true);
+    const before = asks();
+    await expect.poll(asks, { timeout: 30000, interval: 5 }).toBeGreaterThan(before); // (just asked and refused: the next ask is a second away)
+    rmSync(at('disk-floor'));
+    const refused = asks();
+    await expect.poll(asks, { timeout: 30000, interval: 5 }).toBe(refused + 1); // this ask starts the rewrite
+    const during = !rewritten(), byId = await act({ action: 'notes-forget', noteIds: [kept.body.note?.noteId] });
+    expect({ during, status: byId.status, notes: byId.body.notes }).toEqual({ during: true, status: 200, notes: 1 });
+    await expect.poll(c3Owed, { timeout: 60000 }).toBe(0);
+    expect(asks(), 'the log was asked for once more after the Forget by id').toBeGreaterThan(refused + 1);
+  } finally { rmSync(at('disk-floor'), { force: true }); }
+}, 300000);
+
+// A Forget by id whose door threw may have committed part of its work: its log row is the start's to finish, never the timer's to take.
+it('C3-WAIT-THROW the rewrite asked for again leaves the log row of a Forget that threw for the next start', async () => {
+  await upgradeFolder();
+  const at = (name: string) => join(fixture.info.dataDir, name), act = (body: unknown) => api('POST', '/api/memory/action', body);
+  const kept = await act({ action: 'remember', actionId: 'door-wait-throw', text: 'Keep ivory anvils.' });
+  { const db = new DatabaseSync(at('messages.db')); try { db.exec(`PRAGMA busy_timeout=5000; ${DROP_VACUUM_MARK}`); } finally { db.close(); } }
+  const rewritten = () => { const db = new DatabaseSync(at('messages.db'), { readOnly: true, timeout: 15000 }); try { return !!db.prepare('SELECT 1 AS x FROM transcript_index_state WHERE name=?').get(FORGET_VACUUM); } finally { db.close(); } };
+  writeFileSync(at('disk-floor'), '1');
+  try {
+    const first = await act({ action: 'notes-forget', phrase: 'nothing kept under this', idempotencyKey: `${Date.now()}-door-wait-throw` });
+    expect({ status: first.status, pending: first.body.pending?.includes('disk-log') }).toEqual({ status: 200, pending: true });
+    coreExec("CREATE TRIGGER deny_note BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT,'delete unavailable'); END;");
+    const threw = await act({ action: 'notes-forget', noteIds: [kept.body.note?.noteId] });
+    coreExec('DROP TRIGGER deny_note');
+    expect({ threw: threw.body.error, owed: c3Owed() }).toEqual({ threw: 'delete unavailable', owed: 1 });
+    rmSync(at('disk-floor'));
+    await expect.poll(rewritten, { timeout: 90000, message: 'the owed rewrite is done' }).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    expect(c3Owed(), 'the log row stays for the start').toBe(1);
+    await startWithSwitch(true);
+    expect(c3Owed()).toBe(0);
+  } finally { rmSync(at('disk-floor'), { force: true }); coreExec('DROP TRIGGER IF EXISTS deny_note'); }
+}, 300000);
 
 // ASTRA f83e9cc276 High: the same forget by id sent again (same key) while the disk is still short finds its note gone, so it has no notebook
 // line to clean; it still answers that the log is owed, never the core's stored answer while the freed pages keep the words.
@@ -3821,7 +4069,7 @@ it('H117-FREE-PAGE after a words forget of a long line has answered, no page of 
   // memory_source_versions.payload still held the words) is done by the next start before it serves
   await startWithSwitch(true);
   const copies = (file: string): string[] => {
-    const name = file.split('/').pop()!, main = existsSync(file) ? readFileSync(file) : Buffer.alloc(0), log = existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`) : Buffer.alloc(0);
+    const name = basename(file), main = existsSync(file) ? readFileSync(file) : Buffer.alloc(0), log = existsSync(`${file}-wal`) ? readFileSync(`${file}-wal`) : Buffer.alloc(0);
     // each copy is placed by a walk from sqlite_schema (server/testing/sqlite-page-places.ts): the table that owns the page is named
     const places = sqlitePagePlaces(main), found = places.find(words).map(copy => `${name} ${copy}`);
     for (let at = log.indexOf(words); at >= 0; at = log.indexOf(words, at + 1)) found.push(`${name}-wal frame ${Math.floor((at - 32) / (24 + places.size))}`);
@@ -4703,8 +4951,8 @@ for (const shape of ['no-bring-over', 'damaged'] as const) it(`W-OFF4 (${shape})
     const live = offLive(words), first = await offStepBack();
     if (shape === 'damaged') {
       const copies = damagedCores().filter(name => !priorCopies.includes(name)).map(name => join(offDir(), name));
-      expect({ first, owed: rescueOwed(), count: copies.length, named: status.rescueCopies }, 'H130 rebuilt core after a killed Forget')
-        .toEqual({ first: 'refused: MEMORY_FORGET_UNFINISHED', owed: true, count: 1, named: copies.map(place => ({ place })) });
+      expect({ first, owed: rescueOwed(), count: copies.length, named: (status.rescueCopies ?? []).map((copy: { place: string }) => ({ ...copy, place: placeOf(copy.place) })) }, 'H130 rebuilt core after a killed Forget')
+        .toEqual({ first: 'refused: MEMORY_FORGET_UNFINISHED', owed: true, count: 1, named: copies.map(place => ({ place: placeOf(place) })) });
       for (const file of copies) rmSync(file); // the owner removes the safety copy before trying again
     }
     let second: string | null = null;

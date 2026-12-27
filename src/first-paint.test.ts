@@ -173,6 +173,15 @@ describe("the first paint", () => {
     expect(importsOf("src/components/today/TodayView.tsx").filter((edge) => edge.path === "src/components/today/FirstRunTodayCard.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
   });
 
+  it("loads Today's board and cards right after the first paint, with their styles (one look, 1.0.27)", () => {
+    const reached = staticallyReached(graph);
+    for (const path of ["src/components/today/board-parts.tsx", "src/components/today/TodayBoard.tsx", "src/components/today/NeedsBlock.tsx", "src/components/today/today-cards.css"]) {
+      expect(reached, path).not.toContain(path);
+      expect(graph.inputs[path], path).toBeDefined();
+    }
+    expect(importsOf("src/components/today/TodayView.tsx").filter((edge) => edge.path === "src/components/today/board-parts.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
   it("opens a group or project chat's room view and details panel on first open, not with Today (1.0.17)", () => {
     const reached = staticallyReached(graph);
     for (const path of ["src/components/GroupView.tsx", "src/components/ChannelDetailsPanel.tsx"]) {
@@ -353,6 +362,33 @@ describe("the first paint", () => {
       expect(reached, file).not.toContain(file);
       expect(graph.inputs[file], file).toBeDefined();
     }
+  });
+
+  it("leaves the WhatsApp and picture settings' words to the Settings chunk that draws them (1.0.27)", () => {
+    // Out of the boot catalogue; imageSettings.refresh stays, the connected apps panel reads it without Settings.
+    const boot = JSON.parse(readFileSync(join(root, "src/locales/en.json"), "utf8")) as Record<string, string>;
+    const lazy = JSON.parse(readFileSync(join(root, "src/locales/en-settings/settings.json"), "utf8")) as Record<string, string>;
+    const moved = (key: string) => /^(?:whatsapp|imageSettings|imageLibrary)\./.test(key) && key !== "imageSettings.refresh";
+    expect(Object.keys(boot).filter(moved)).toEqual([]);
+    // Every file that reads one of them reads it from the pack, and each word it asks for is there.
+    const readers = Object.keys(graph.inputs).filter((file) => /\.tsx?$/.test(file)
+      && [...readFileSync(join(root, file), "utf8").matchAll(/["'`]((?:whatsapp|imageSettings|imageLibrary)\.[A-Za-z.]+)["'`]/g)].some((match) => moved(match[1]!))).sort();
+    expect(readers).toEqual(["ImageLibrary", "ImageSettings", "ToolsSettings", "WhatsAppSettings"].map((name) => `src/components/${name}.tsx`));
+    for (const file of readers) {
+      const source = readFileSync(join(root, file), "utf8");
+      expect([...source.matchAll(/(?<![\w.])t\(\s*["'`]([\w.]+)/g)].map((match) => match[1]!).filter(moved), file).toEqual([]);
+      const asked = [...source.matchAll(/["'`]((?:whatsapp|imageSettings|imageLibrary)\.[A-Za-z.]+)["'`]/g)].map((match) => match[1]!);
+      expect(asked.filter((key) => !Object.hasOwn(lazy, key) && !Object.hasOwn(boot, key)), file).toEqual([]);
+    }
+    // No way into those files, static or on a press, that does not bring the pack: walk every import from the
+    // start, but stop at each module that loads the pack before it draws.
+    const pack = "src/lib/settings-copy.ts";
+    const brings = new Set(Object.keys(graph.inputs).filter((file) => staticallyReached(graph, file).has(pack)));
+    expect(brings).toContain("src/components/SettingsModal.tsx");
+    const without = new Set(["src/main.tsx"]);
+    for (const file of without) for (const edge of graph.inputs[file]?.imports ?? []) if (!edge.external && !brings.has(edge.path)) without.add(edge.path);
+    expect(without).toContain("src/components/PluginsPanel.tsx");
+    expect(readers.filter((file) => without.has(file))).toEqual([]);
   });
 
   it("leaves both Markdown editors and Tiptap to the first edit", () => {

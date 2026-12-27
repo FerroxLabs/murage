@@ -8,6 +8,7 @@
 // appended to RESCUE_CUT_LOG (when set), so a witness can see how many steps a start took.
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 
 const [kind, at] = String(process.env.RESCUE_CUT ?? "").split(":");
 const target = Number(at);
@@ -46,6 +47,12 @@ const eio = process.env.RESCUE_FSYNC_EIO ?? "";
 const real0 = path => { try { return fs.readFileSync(path, "utf8"); } catch { return ""; } };
 const dataDir = process.env.MURAGE_DATA_DIR ?? "";
 let markerJustMoved = ""; // only the data folder flush right after a marker publish fails (other writers' flushes are left alone)
+// RESCUE_BUSY=<name>: that file of the data folder cannot be read (EBUSY), as Windows answers while another program has it locked
+const busy = process.env.RESCUE_BUSY && dataDir ? join(dataDir, process.env.RESCUE_BUSY) : "";
+const refuseBusy = (path, syscall) => { if (busy && String(path) === busy) throw Object.assign(new Error(`EBUSY: resource busy or locked, ${syscall}`), { code: "EBUSY", errno: -16, syscall }); };
+const openNoted = fs.openSync, realCopy = fs.copyFileSync;
+fs.openSync = function (...args) { refuseBusy(args[0], "open"); return openNoted.apply(this, args); };
+fs.copyFileSync = function (...args) { refuseBusy(args[0], "copyfile"); return realCopy.apply(this, args); };
 // folders made for a rescue copy, and every folder flush by its full path (a witness checks the parent's flush order)
 const realMkdir = fs.mkdirSync;
 fs.mkdirSync = function (...args) { const path = String(args[0]); if (path.includes("-rescue-")) note(`mkdir ${path.slice(path.lastIndexOf("-rescue-"))}\n`); return realMkdir.apply(this, args); };

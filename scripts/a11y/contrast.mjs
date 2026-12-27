@@ -37,6 +37,8 @@ export const PAIRS = [
   ["--color-accent", "--color-card", 3, "landing ring on a card"],
   ["--color-accent-soft", "--color-ink", 4.5, "Undo on the toast (ink ground)"],
   ["--color-app", "--color-ink", 4.5, "toast message (app colour on ink)"],
+  ["--color-ink", "--lk-btn", 4.5, "label on a secondary button"],
+  ["--lk-line", "--color-card", 1.2, "card edge (half hairline) seen against the card"],
 ];
 
 function declarations(body) {
@@ -70,6 +72,20 @@ function luminance(rgb) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+/** The opaque hex a token paints: a hex as it is, `var(--x)` followed, and `color-mix(in srgb, A n%, transparent)`
+ * laid over `ground`. Anything else is null, so the pair counts as a failure. */
+export function painted(tokens, value, ground) {
+  const text = value?.trim() ?? "";
+  if (parseHex(text)) return text;
+  const alias = /^var\((--[\w-]+)\)$/.exec(text);
+  if (alias) return painted(tokens, tokens[alias[1]], ground);
+  const mix = /^color-mix\(in srgb, (.+) (\d+)%, transparent\)$/.exec(text);
+  const over = mix && parseHex(painted(tokens, mix[1], ground) ?? ""), under = ground && parseHex(ground);
+  if (!over || !under) return null;
+  const share = Number(mix[2]) / 100;
+  return `#${over.map((v, i) => Math.round(v * share + under[i] * (1 - share)).toString(16).padStart(2, "0")).join("")}`;
+}
+
 /** WCAG contrast of two opaque hex colours, or null when either is not one. */
 export function contrast(fgHex, bgHex) {
   const fg = parseHex(fgHex), bg = parseHex(bgHex);
@@ -84,7 +100,8 @@ export function measure(css) {
   const rows = [];
   for (const [palette, tokens] of parsePalettes(css)) {
     for (const [fg, bg, min, why] of PAIRS) {
-      const ratio = tokens[fg] && tokens[bg] ? contrast(tokens[fg], tokens[bg]) : null;
+      const ground = painted(tokens, tokens[bg]), front = ground && painted(tokens, tokens[fg], ground);
+      const ratio = front ? contrast(front, ground) : null;
       rows.push({ palette, fg, bg, min, why, ratio, pass: ratio !== null && ratio >= min });
     }
   }

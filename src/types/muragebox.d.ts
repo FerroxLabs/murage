@@ -157,7 +157,7 @@ type SkillRecordingPayload = {
     reviewReason?:string;
     /** The step it stopped on and the refusal that stopped it, both from
      * closed sets, and the item inside the data folder it was about. */
-    captureFailure?:{stage:string;code:string;path?:string};
+    captureFailure?:import("../../shared/backup-capture-failure.mjs").BackupCaptureFailure;
     /** What the last verified backup left out of the data folder, listed
      * after it (0.1.60 audit A-01). */
     lastSkipped?:import("../../shared/backup-skipped.mjs").BackupSkipped;

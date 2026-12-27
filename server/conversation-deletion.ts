@@ -49,6 +49,7 @@ import { runningAppVersion } from "./memory/app-version.ts";
 import { OPEN_PASS_ENGINES } from "./engine-history-run.ts";
 import { closeThreadLog, threadLogNames, threadSessionLines, threadTempFiles, type SessionReadOptions } from "./harness/event-log.ts";
 import { observeDeletionAttempt, observeDeletionCompleted, observeDeletionEvent, observeDeletionJournal } from "./health/deletion-observer.ts";
+import { deletedForCertain } from "./owner-deletions.ts";
 import { readPersistedRecords } from "./persisted-state.ts";
 
 const ID = /^[\w-]+$/;
@@ -617,6 +618,19 @@ export class ConversationDeletions {
     return this.bootPreparation ??= this.options.bootSettled?.();
   }
 
+  /** The conversations' rows are gone for good, though the roster may still list them. Never said of a whole bot: its record comes first. */
+  private committed(entry: PendingConversationDeletion): boolean {
+    if (entry.botIds?.length || !entry.threadIds.length) return false;
+    try { return deletedForCertain(this.options.database(), entry.threadIds).length === new Set(entry.threadIds).size; }
+    catch (error) { console.error("conversation deletion: could not check whether the deletion committed", error); return false; }
+  }
+
+  /** The deletion threw. A committed one (the roster could not be saved after it) keeps its record, and the next start finishes it. */
+  threw(entry: PendingConversationDeletion): void {
+    if (this.committed(entry)) this.active.delete(entry.id);
+    else this.abandon(entry);
+  }
+
   /** The deletion was refused or failed before it committed. */
   abandon(entry: PendingConversationDeletion): void {
     this.active.delete(entry.id);
@@ -1073,6 +1087,8 @@ export class ConversationDeletions {
     for (const entry of this.pending()) {
       // the start pass over the engine indexes is not a deletion the owner is waiting on: it runs at starts only
       if (entry.indexPass) continue;
+      // still listed: nothing of a conversation the owner can open goes (triage kept the record for the next start)
+      if (entry.threadIds.some((id) => this.bootIsLive?.(id))) continue;
       started++;
       const owing = new Set((normalizeOwed(entry.owed)?.items ?? []).map((item) => item.engine));
       let ended = false;
@@ -1597,7 +1613,7 @@ export class ConversationDeletions {
   }
 
   /** Before the port opens: reads the journal and does nothing that grows with history. Each record whose thread is live again never
-   * committed and is dropped; the owner can delete again. The others wait for `prepare` and stay hidden until then (isDeleting,
+   * committed and is dropped; the owner can delete again (one that did commit, but could not leave the list yet, waits for the next start). The others wait for `prepare` and stay hidden until then (isDeleting,
    * attachmentPending). Their saved-file rows go here, as they did before the port opened: Files reads no conversation, so nothing else
    * would keep those files out of it, and the rows are a few indexed deletes. If that write fails, each attempt repeats it. The crash journals are repaired by the same job as ever,
    * now unawaited, and turns on the engines they name wait for it. Returns the ids of the records still to finish. */
@@ -1610,7 +1626,7 @@ export class ConversationDeletions {
     const ids: string[] = [];
     for (const entry of entries) {
       if (entry.threadIds.some(isLive)) {
-        try { this.abandon(entry); } catch (error) { console.error("conversation deletion: could not drop a deletion that never committed", error); }
+        if (!this.committed(entry)) try { this.abandon(entry); } catch (error) { console.error("conversation deletion: could not drop a deletion that never committed", error); }
         continue;
       }
       this.unprepared.set(entry.id, entry);
@@ -1924,7 +1940,7 @@ export async function runConversationDeletion<T>(deletions: ConversationDeletion
   try {
     result = commit();
   } catch (error) {
-    deletions.abandon(entry);
+    deletions.threw(entry);
     throw error;
   }
   if (!result) {

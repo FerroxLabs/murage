@@ -5,14 +5,25 @@ to ask you first.
 
 ## What always asks
 
-A few things always ask, at every level, because they are hard to undo or reach other people:
+At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk.
+An ordinary folder can be deleted without asking at Automatic and No limits.
 
-- Deleting a lot at once, like a whole folder or drive
-- Spending money because a web page, email or file told it to
+At every level Murage refuses a payment it can recognize after the bot reads outside content, such as a web page, an email or a
+downloaded file, or when someone else requests it.
+
+In Murage's browser, your bot hands you a final pay button it recognizes, so you press it yourself. The exception is your own
+No limits turn when nothing outside was read.
+
+Below No limits, Murage also asks before these actions:
+
+- Any other payment it can recognize
 - Messaging someone new, or someone other than you
 - Posting where other people will see it
 
-Reading never asks, at any level.
+Ordinary reading never asks. An email you ask for can go to a new address without a card.
+
+At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused
+after an outside read, from someone else or from a routine.
 
 ## Ask first
 

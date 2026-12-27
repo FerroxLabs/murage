@@ -14,6 +14,7 @@ import { redactSecretsForSink } from "./redact.ts";
 import { DATA_DIR } from "./config.ts";
 import { environmentProbeProgram } from "./env-path.ts";
 import { execCliSync } from "./procs.ts";
+import { windowsWhoamiPath } from "./windows-token-elevation.ts";
 import { ENGINE_REPLY_PROMPT } from "./drivers/cli-memory-learning.ts";
 import { CLAUDE_MANAGED_MCP_CONFLICT } from "./drivers/claude-guards.ts";
 
@@ -89,12 +90,13 @@ export interface EngineCheckWindowsUser { name: string; sid: string }
 /** What this process asks the operating system. An object so a test can replace one answer (vi.spyOn) without mocking a module. */
 export const engineCheckHost = {
   uid: (): number | null => (typeof process.getuid === "function" ? process.getuid() : null),
+  // whoami by its full path: with Git for Windows' own folder first on PATH, plain "whoami" is a Unix one that knows no /user
   windowsUser: ((): (() => EngineCheckWindowsUser | null) => {
     let known: EngineCheckWindowsUser | null | undefined;
     return () => {
       if (known !== undefined) return known;
       try {
-        const out = execFileSync("whoami", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }).trim();
+        const out = execFileSync(windowsWhoamiPath(), ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true, timeout: 10_000 }).trim();
         const match = /^"([^"]+)","(S-1-[0-9-]+)"$/.exec(out.split(/\r?\n/)[0] ?? "");
         known = match ? { name: match[1], sid: match[2] } : null;
       } catch { known = null; }

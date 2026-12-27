@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createInstallationRecoveryController } from "./installation-recovery-controller.mjs";
 
@@ -171,4 +172,15 @@ test("an update pause never offers set-aside-foreign", async () => {
   const f = fixture({ updatePause: () => true, canSetAsideForeign: () => true, setAsideForeign: async () => { setAside++; } });
   assert.equal((await f.controller.handle(f.event, { action: "set-aside-foreign" })).error, "BACKUP_UPGRADE_ACTION_UNAVAILABLE");
   assert.equal(setAside, 0);
+});
+test("a refused backup carries the database object it was about to the recovery page, only as a kind and a plain name", async () => {
+  const object = { type: "table", name: "fixture_extra" };
+  for (const [given, shown] of [[object, object], [{ ...object, sql: "private fixture value" }, object], [{ type: "table", name: "a\nb" }, null], [undefined, null]]) {
+    const f = fixture({ run: async () => { throw Object.assign(new Error("refused"), { code: "DATABASE_SCHEMA_UNSUPPORTED", object: given }); } });
+    const state = await f.controller.handle(f.event, { action: "backup" });
+    assert.equal(state.error, "DATABASE_SCHEMA_UNSUPPORTED");
+    assert.deepEqual(state.errorObject, shown);
+  }
+  // the page hands it to the sentence
+  assert.match(readFileSync(new URL("./recovery/renderer.js", import.meta.url), "utf8"), /object: state\.errorObject/);
 });

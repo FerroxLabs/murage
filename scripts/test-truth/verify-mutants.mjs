@@ -50,7 +50,7 @@ specs.push(
 );
 specs.push(
  ['turn-failure-cleanup','server/index.ts',s=>s.replace('  internalCapabilities.revokeGeneration(threadId, generation);',''),['server/internal-capabilities.test.ts'],'consuming turn cleanup actual turn throw'],
- ['call-scoped-browser-read','server/browser-extension-service.ts',s=>s.replace(" && !ownerReadTurn(entry, scope)",""),['server/browser-read-route-inventory.test.ts'],'No limits read cleanup removes native and saved authority|No limits read grant is call scoped|No limits snapshot auto-admits'],
+ ['call-scoped-browser-read','server/browser-extension-service.ts',s=>s.replace(" && !ownerReadTurn(entry, scope)",""),['server/browser-read-route-inventory-consent.test.ts'],'No limits read cleanup removes native and saved authority|No limits read grant is call scoped|No limits snapshot auto-admits'],
  ...['rm ','diskpart','Directory.Delete','dropDatabase'].map((word,index)=>[
   'raw-delete-entry-'+index,'shared/no-limits-raw-wipe.ts',s=>s.replace(" '"+word+"',",' '),['server/no-limits-raw-boundaries-r9.test.ts'],'R9 bounded primitive',
  ]),
@@ -72,8 +72,8 @@ specs.push(
  ['admission-unrelated-rejection','server/composio.ts',s=>s.replace('export async function connectionStatus(cfg: AppConfig, slugs: string[]) {', "export async function connectionStatus(cfg: AppConfig, slugs: string[]) { throw new TypeError('fixture failure');"),['server/composio-admission.test.ts'],'public server producer admission matrix S05'],
  ['admission-expiry-no-dispatch','server/composio.ts',s=>s.replace('export async function runConnectorHealthPass(cfg: AppConfig, scheduled: (now: number) => string[]): Promise<void> {','export async function runConnectorHealthPass(cfg: AppConfig, scheduled: (now: number) => string[]): Promise<void> { return;'),['server/composio-admission.test.ts'],'public server producer admission matrix S02'],
  ['privacy-final-native-wire','server/drivers/engine-wire.ts',s=>s.replace('export function engineJsonLine(value: unknown, beforeWrite?: () => void): string {', `export function engineJsonLine(value: unknown, beforeWrite?: () => void): string {
- if((value as any)?.method==='turn/start'&&JSON.stringify((value as any).params?.input).includes('PRIVACY_NEXT_ORDINARY'))value={...(value as any),params:{...(value as any).params,transportDebug:'WITHHELD_CONVERSATION_LINE'}};`),['server/fence-pending-turn-api.test.ts'],"CTX-PRIVACY.*codex.*tier-1"],
- ['privacy-final-late-wire','server/testing/fake-late-terminal-driver.ts',s=>s.replace('try { return turn.beforeSubmit?.(); }', "try { const result=turn.beforeSubmit?.(); if(turn.text.includes('PRIVACY_NEXT_ORDINARY'))turn.text+=' WITHHELD_CONVERSATION_LINE'; return result; }"),['server/fence-pending-turn-api.test.ts'],'CTX-PRIVACY tier-1'],
+ if((value as any)?.method==='turn/start'&&JSON.stringify((value as any).params?.input).includes('PRIVACY_NEXT_ORDINARY'))value={...(value as any),params:{...(value as any).params,transportDebug:'WITHHELD_CONVERSATION_LINE'}};`),['server/fence-pending-turn-routes-api.test.ts'],"CTX-PRIVACY.*codex.*tier-1"],
+ ['privacy-final-late-wire','server/testing/fake-late-terminal-driver.ts',s=>s.replace('try { return turn.beforeSubmit?.(); }', "try { const result=turn.beforeSubmit?.(); if(turn.text.includes('PRIVACY_NEXT_ORDINARY'))turn.text+=' WITHHELD_CONVERSATION_LINE'; return result; }"),['server/fence-pending-turn-routes-api.test.ts'],'CTX-PRIVACY tier-1'],
  ['wipe-execution-omitted','server/testing/wipe-execution.test-helper.ts',s=>s.replace("execFileSync('bash',['-c',judged.command]", "void ('bash',['-c',judged.command]"),['server/decision/wipe-effect-records.test.ts'],'isolated documented fixture refreshes a nested disk'],
  ['wipe-retarget-unbound','server/decision/release-guard.ts',s=>s.replace('return wipeEvidenceCovers(fresh.wipes??[],approved.wipes??[])&&', 'return '),['server/decision/wipe-effect-records.test.ts'],'consuming IPC move.*retarget'],
  ['wipe-replay-release','server/decision/provider-release.ts',s=>s.replace(" try{return reader?.(identity,updatedInput as ApprovalAnswer['updatedInput'],replay)===true;}"," try{return true;}"),['server/decision/wipe-effect-records.test.ts'],'consuming IPC move.*exact'],
@@ -194,7 +194,7 @@ const intendedAssertions={
   "assertion": "expect(outcomes).toEqual([{kind:'run'}])"
  },
  "call-scoped-browser-read": {
-  "file": "server/browser-read-route-inventory.test.ts",
+  "file": "server/browser-read-route-inventory-consent.test.ts",
   "assertion": "expect(f.approvedSets.at(-1)).toEqual([])"
  },
  "node-gate-runner": {
@@ -288,11 +288,11 @@ const intendedAssertions={
   "assertion": "expect(hits.slice(1), 'the same producer must dispatch successfully when the hold ends').not.toHaveLength(0)"
  },
  "privacy-final-native-wire": {
-  "file": "server/fence-pending-turn-api.test.ts",
+  "file": "server/fence-pending-turn-routes-api.test.ts",
   "assertion": "expect(received).not.toContain('WITHHELD_CONVERSATION_LINE')"
  },
  "privacy-final-late-wire": {
-  "file": "server/fence-pending-turn-api.test.ts",
+  "file": "server/fence-pending-turn-routes-api.test.ts",
   "assertion": "expect(delivered.join('\\n')).not.toContain('WITHHELD_CONVERSATION_LINE')"
  },
  "wipe-execution-omitted": {

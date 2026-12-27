@@ -37,7 +37,7 @@ it("S-remote real owner Stop wiring revokes completed playback subscriptions bef
     const cancel = vi.fn();
     const cancelBusyResend = vi.fn();
     const stop = extract("stopDirectThreadForOwner", {
-      cancelBusyResend, replyState: state, callSpeech, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
+      noteStopPressed: vi.fn(), cancelBusyResend, replyState: state, callSpeech, interruptDirectThread: interrupt, dropAskerWakes: () => {}, recordStopForThread: () => {}, database: () => db,
       markSendsStopped: () => {}, botCalls: { cancel }, stopHeldVenuePosts: () => [], settleVenuePostCard: () => {},
       routines: { activeBotRunForThread: () => undefined },
     });
@@ -59,7 +59,7 @@ it("S-late real generation-specific interrupt checks replacement before durable 
     let generation = "current";
     const release = vi.fn(async () => { expect(state.generation("thread", "provider")?.state).toBe("invalid"); generation = "new"; });
     const stop = extract("interruptDirectThread", {
-      replyState: state, callSpeech: { invalidate: vi.fn() }, directRuns: { get: () => ({ generation }) }, internalTurnOwners: new Map(),
+      noteStopPressed: vi.fn(), replyState: state, callSpeech: { invalidate: vi.fn() }, directRuns: { get: () => ({ generation }) }, internalTurnOwners: new Map(),
       botForDirectThread: () => ({ modelSelection: { instanceId: "fixture" } }), cancelDirectTurnDispatch: () => ({ phase: "dispatching" }),
       ownerLimitContinuations: { cancel: vi.fn() }, limitApplications: { cancel: vi.fn() },
       sealDirectAttempts: vi.fn(), randomUUID: () => "fixture-stop", ownWriteHolds: { stop: vi.fn() }, bus: { captureTurnCancellation: () => vi.fn() },

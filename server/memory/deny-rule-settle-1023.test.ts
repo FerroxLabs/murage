@@ -16,12 +16,13 @@
 // 1-3: 'done', no window) and still walks nothing (the queued rows stay, read by nothing). RED on 6d307b368d at the first unfinished-count
 // assertion after the reopen: that build left every job unfinished and every window open.
 import { mkdirSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database, transaction } from "../database.ts";
 import * as messages from "../message-db.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { memoryLookup } from "./deny-read.ts";
+import { denyLookup, memoryLookup } from "./deny-read.ts";
 import { FIRST_LSN, memoryRefKey, type LineageReader, type MemoryRef } from "./lineage-types.ts";
 import { INLINE_REVOCATION, stopMemoryRevocation } from "./memory-revocation.ts";
 import { ensureScope, reconcileMemoryRoster } from "./policy.ts";
@@ -165,5 +166,93 @@ describe("W-D2 a 1.0.22 store with unfinished revoke jobs: the open migrates it 
     expect(version()).toBe(16);
     expect(count(RESERVED)).toBe(0);
     expect(count(UNFINISHED)).toBe(0);
+  });
+});
+
+// SETTLECOPIES-1027 (owner q1026-macproof): the settle hides the mirrored copies of every line an owed revoke hid (revoke-commit.ts settleIn,
+// "0 copies"). A chat's copies are read ONCE for all its hidden lines; before, each hidden line read every copy after it again (lines times copies).
+// The marks are the same: the second test names the copies each kind of span takes, and it is green on the build before too.
+type Copy = { id: string; of: string[]; carry?: Array<[number, number]> };
+/** Chat T: "before" and "root" by the owner (lsn 1 and 3), replies r0.. of each turn after them; chat P: one mirrored copy per entry, with one
+ * carry per original unless `carry` says otherwise. A 1.0.25 file (format 15) with one content revoke left 'active' by that build. */
+function copiesFile(turns: string[][], copies: (at: (id: string) => number) => Copy[], hidden: (at: (id: string) => number, put: { point: (lsn: number) => void; range: (from: number, until: number, reason: string) => void }) => void): number {
+  reconcileMemoryRoster({ bots: [{ id: "bot", threadId: "T", section: "team-a" }], groups: [] });
+  setMemoryMode("active");
+  downgradeMemorySchema(database(), 15);
+  const db = database(), at = new Map<string, number>(), R = 1 + count("SELECT coalesce(max(revoke_id),0) AS n FROM memory_revoke_jobs");
+  db.exec("BEGIN IMMEDIATE");
+  let lsn = count("SELECT next AS n FROM memory_lsn WHERE id=1");
+  const message = db.prepare("INSERT INTO messages(thread_id,id,at,role,kind,text,json) VALUES(?,?,1,?,'text','',?)");
+  const lineage = db.prepare("INSERT INTO memory_line_lineage(thread_no,lsn,message_id,turn_lsn,mem_lsn,footprint) VALUES(?,?,?,?,NULL,NULL)");
+  const carry = db.prepare("INSERT INTO memory_lineage_carry(parent_thread_no,to_lsn,from_lsn,child_kind,child_ref,child_thread_no) VALUES(?,?,?,0,?,?)");
+  const write = (thread: string, id: string, turn: number | null, extra: object = {}) => {
+    const role = turn === null ? "user" : "bot";
+    message.run(thread, id, role, JSON.stringify({ id, role, kind: "text", text: "words", at: 1, ...extra }));
+    lineage.run(testThreadNo(db, thread), lsn, id, turn);
+    at.set(id, lsn);
+    return lsn++;
+  };
+  const lsnOf = (id: string) => at.get(id)!;
+  for (const [ask, ...replies] of turns) { const turn = write("T", ask!, null); for (const id of replies) write("T", id, turn); }
+  const turn = write("P", "p-ask", null);
+  for (const copy of copies(lsnOf)) {
+    const line = write("P", copy.id, turn, { copyOf: { threadId: "T", messageIds: copy.of } });
+    for (const [from, to] of copy.carry ?? copy.of.map((id): [number, number] => [lsnOf(id), lsnOf(id)])) carry.run(testThreadNo(db, "T"), to, from, String(line), testThreadNo(db, "P"));
+  }
+  db.prepare("UPDATE memory_lsn SET next=? WHERE id=1").run(lsn);
+  db.prepare("INSERT INTO memory_revoke_jobs(revoke_id,kind,root,root_lsn,started_lsn,phase,cursor,state) VALUES(?,'line',?,1,?,'flow','','active')").run(R, JSON.stringify({ kind: "line", threadId: "T", messageIds: [turns[0]![0]], cause: "forget" }), lsn);
+  const point = db.prepare("INSERT INTO memory_deny_point(thread_id,lsn,revoke_id,mark_lsn,reason) VALUES('T',?,?,?,'forget')");
+  const range = db.prepare("INSERT INTO memory_deny_range(thread_id,from_lsn,until_turn_lsn,revoke_id,reason) VALUES('T',?,?,?,?)");
+  hidden(lsnOf, { point: l => { point.run(l, R, lsn); }, range: (from, until, reason) => { range.run(from, until, R, reason); } });
+  db.exec("COMMIT");
+  expect(version()).toBe(15);
+  return R;
+}
+const markedCopies = () => database().prepare("SELECT DISTINCT l.message_id AS id FROM memory_deny_point p JOIN memory_line_lineage l ON l.lsn=p.lsn AND l.thread_no=(SELECT no FROM memory_thread_no WHERE thread_id='P') WHERE p.thread_id='P' ORDER BY l.lsn").all().map(row => String(row.id));
+/** The owner turn's verdict of each copy, asked a page at a time (one lookup has a read limit, past which a line reads "checking"). */
+const copyStates = (ids: string[]): string[] => ids.length > 50 ? [...copyStates(ids.slice(0, 50)), ...copyStates(ids.slice(50))]
+  : [...denyLookup(database(), { threadId: "P", lines: ids.map(id => ({ messageId: id, author: "generated" as const })) }, OWNER_TURN_READER).values()].map(got => got.state);
+/** The next open's settle, with the copy rows its carry reads return. */
+function openCountingCopyReads(): number {
+  let rows = 0;
+  closeDatabase();
+  const real = DatabaseSync.prototype.prepare;
+  const spy = vi.spyOn(DatabaseSync.prototype, "prepare").mockImplementation(function (this: DatabaseSync, sql: string, ...rest: []) {
+    const statement = real.call(this, sql, ...rest);
+    if (/FROM memory_lineage_carry\b/.test(sql) && /JOIN messages\b/.test(sql)) {
+      const all = statement.all.bind(statement) as (...args: never[]) => ReturnType<typeof statement.all>;
+      statement.all = ((...args: never[]) => { const got = all(...args); rows += got.length; return got; }) as typeof statement.all;
+    }
+    return statement;
+  });
+  try { database(); } finally { spy.mockRestore(); }
+  return rows;
+}
+describe("W-SETTLE-COPIES the first open after 1.0.25 hides the copies of every line an owed revoke hid", () => {
+  for (const n of [10, 1000]) it(`${n} hidden replies with a copy each: every copy is read once, and every copy is withheld`, { timeout: 240_000 }, () => {
+    const replies = Array.from({ length: n }, (_, i) => `r${i}`), copied = replies.map(id => `c-${id}`);
+    copiesFile([["before", "early"], ["root", ...replies]], () => [{ id: "c-early", of: ["early"] }, ...replies.map(id => ({ id: `c-${id}`, of: [id] }))],
+      (at, put) => { put.point(at("root")); for (const id of replies) put.point(at(id)); });
+    const rows = openCountingCopyReads();
+    expect(count(UNFINISHED)).toBe(0);
+    expect(rows).toBeGreaterThan(0);
+    expect(rows, "copy rows the settle read").toBeLessThanOrEqual(n + 1);
+    expect(markedCopies()).toEqual(copied);
+    expect(new Set(copyStates(copied))).toEqual(new Set(["withheld"]));
+    expect(copyStates(["c-early"])).toEqual(["shown"]);
+  });
+  it("the copies each span takes: a single line, a bounded range with a later reply of its turn, a copy of two lines apart, and no other", () => {
+    copiesFile([["a0", "a1", "a2"], ["b0", "b1", "b2", "b3"], ["c0", "c1"]], at => [
+      { id: "of-a1", of: ["a1"] }, { id: "of-a2", of: ["a2"] }, { id: "of-b1", of: ["b1"] }, { id: "of-b3", of: ["b3"] }, { id: "of-c1", of: ["c1"] },
+      { id: "apart", of: ["a2", "c1"] }, // two carries, one original hidden
+      { id: "clean-apart", of: ["a1", "c1"] },
+      { id: "carry-before", of: ["b1"], carry: [[at("a1"), at("a1")]] }, // its only carry ends before the span
+      { id: "carry-after", of: ["b1"], carry: [[at("c1"), at("c1")]] }, // its only carry begins after the last line the span hides
+      { id: "of-gone", of: ["no-such-line"], carry: [[at("b1"), at("b1")]] },
+    ], (at, put) => { put.range(at("b1"), at("b0") + 1, "forget:until"); put.point(at("c0")); put.point(at("a2")); });
+    openCountingCopyReads();
+    // the range from b1 is bounded by its turn (until = b0 + 1): b1, b2 and b3 began their turn before it; the point on c0 (an owner line, whose
+    // turn's reply c1 began after it) takes no copy; the point on a2 is read after the later range and still takes its own
+    expect(markedCopies()).toEqual(["of-a2", "of-b1", "of-b3", "apart"]);
   });
 });

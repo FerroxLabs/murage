@@ -12,6 +12,7 @@ import { writeFileAtomic } from "./atomic.ts";
 import type { BackupChildJob, BackupChildMessage, BackupPruneJob, BackupPruneMessage } from "./backup-run-child.ts";
 import { partialName } from "./backup-run-child.ts";
 import { SPAWNED_PROXIES } from "./proxy-paths.ts";
+import { RECOVERED_ROWS_NOTICE } from "../shared/backup-skipped.mjs";
 
 export type BackupReason = "daily" | "manual" | "before-update" | "master";
 export type BackupOutcome = "proven" | "not-proven" | "failed" | "yielded" | "slow-destination" | "stuck" | "stopped-by-owner" | "died";
@@ -20,11 +21,11 @@ export interface BackupRunRecord { id: string; reason: BackupReason; outcome: Ba
   /** S2: the run only proved the day's NOT PROVEN file again (the key file was back). */ proof?: boolean }
 export interface BackupStatus {
   setup?: BackupSetup;
-  lastProven?: { at: number; file: string; bytes: number };
+  lastProven?: { at: number; file: string; bytes: number; leftOut?: string[] };
   running?: { id: string; reason: BackupReason; step: string; at: number; pid?: number; folder?: string; claim?: string; claimId?: string; progress?: BackupProgress; /** S2: the NOT PROVEN file this run only proves. */ proof?: string };
   lastRun?: BackupRunRecord;
   /** S7b: the last proven master backup, for its one sub-line (never the daily line, never the LATE rule). */
-  lastMaster?: { at: number; file: string; bytes: number; folder: string };
+  lastMaster?: { at: number; file: string; bytes: number; folder: string; leftOut?: string[] };
   /** S1b: the one Inbox row a run says (the slow drive that stopped it, or a copy that needs over an hour); shown as `backupFailed`. */
   notice?: { sentence: string; at: number; code: "DRIVE_SLOW" | "DRIVE_LONG" | "LATE" | "UPGRADE_LOST"; run: string };
   /** S9: backups were on in 1.0.25 but the handoff was not a full setup (recorded once, at that start): the OFF line says so. */
@@ -90,7 +91,7 @@ const clock = () => { const f = process.env.NODE_ENV === "test" && process.env.M
 export type BackupState = "OFF" | "RUNNING" | "LATE" | "NOT PROVEN" | "TRYING" | "GOOD, drive away" | "GOOD" | "FIRST";
 /** S4: what one page view saw: the folder could not be reached (proves nothing either way), or the recorded proven backup when it is
  *  still there at its size, else none. */
-export type BackupFolderLook = { reachable: false } | { reachable: true; proven: { at: number; file: string; bytes: number } | null; checked: { at: number; file: string } };
+export type BackupFolderLook = { reachable: false } | { reachable: true; proven: NonNullable<BackupStatus["lastProven"]> | null; checked: { at: number; file: string } };
 const STEP_WORDS: Record<string, string> = { check: "checking the backup folder", listing: "listing the files", "package-import": "waiting for a package import", space: "checking the free space", snapshot: "copying the databases",
   "snapshot-rest": "copying the databases", cleaning: "cleaning the copy", archive: "packing the backup", copying: "copying to the backup drive",
   proof: "opening the backup with your key", naming: "naming the backup" };
@@ -120,12 +121,16 @@ export function backupReason(r: BackupRunRecord, setup?: BackupSetup): string {
   if (space) return `it needs ${spaceWords(Number(space[2]), true)} free on ${space[1] === "DRIVE" ? `the drive ${drive}` : "this computer's disk"} and has ${spaceWords(Number(space[3]), false)}`;
   if (r.code === "ENOSPC") return `there is not enough space on ${DRIVE_STEPS.has(r.step) ? `the drive ${drive}` : "this computer"}`;
   if (r.code === "AGE_TOOL_MISSING" || r.code === "SPAWN_FAILED") return "the encryption tool did not start";
+  if (r.code?.startsWith("DATABASE_UNREADABLE:")) return `Murage could not finish the backup while ${stepWords(r.step)}: a database could not be read`;
   if (r.code === "UPDATE_WAIT") return "the update waited 30 minutes for this backup";
   return `Murage could not finish the backup while ${stepWords(r.step)} (code ${r.code ?? "UNKNOWN"})`;
 }
 /** S9 (O9): said in front of the OFF line and as one Inbox row when an upgrade could not carry backups that were on. */
 const UPGRADE_LOST = "Backups were on before this update, but Murage could not read where they were saved.";
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+/** GitHub #50: a backup without the rows SQLite recovered says so wherever its result is told. */
+const fragments = (r?: { leftOut?: string[] } | null) => (r?.leftOut?.includes(RECOVERED_ROWS_NOTICE) ? { leftOut: [RECOVERED_ROWS_NOTICE] } : {});
+const fragmentsLine = (r?: { leftOut?: string[] } | null) => (fragments(r).leftOut ? ` ${RECOVERED_ROWS_NOTICE}` : "");
 /** S4: exactly one line for every status (the table is total; FIRST is every case no row above takes). */
 export function backupHeadline(s: BackupStatus, look: BackupFolderLook, now: number): { state: BackupState; line: string } {
   const setup = s.setup;
@@ -145,13 +150,13 @@ export function backupHeadline(s: BackupStatus, look: BackupFolderLook, now: num
   }
   const provenWords = proven ? `${whenWords(proven.at, now)}, ${sizeWords(proven.bytes)}` : "";
   if (failed?.outcome === "not-proven") {
-    return { state: "NOT PROVEN", line: `Backup saved ${whenWords(failed.at, now)}${failed.bytes ? `, ${sizeWords(failed.bytes)}` : ""}, but not proven: ${backupReason(failed, setup)}. Last proven backup: ${proven ? provenWords : "none"}.` };
+    return { state: "NOT PROVEN", line: `Backup saved ${whenWords(failed.at, now)}${failed.bytes ? `, ${sizeWords(failed.bytes)}` : ""}, but not proven: ${backupReason(failed, setup)}. Last proven backup: ${proven ? provenWords : "none"}.${fragmentsLine(failed)}` };
   }
   if (proven && (failed || today - dayNumber(localDay(proven.at)) > 1)) {
-    return { state: "TRYING", line: `Last backup: ${provenWords}, proven. Today's did not finish: ${failed ? backupReason(failed, setup) : "it has not started yet"}. Murage will try again when it is quiet.` };
+    return { state: "TRYING", line: `Last backup: ${provenWords}, proven. Today's did not finish: ${failed ? backupReason(failed, setup) : "it has not started yet"}. Murage will try again when it is quiet.${fragmentsLine(proven)}` };
   }
-  if (proven && !look.reachable) return { state: "GOOD, drive away", line: `Last backup: ${provenWords}, proven. The backup drive ${basename(setup.folder)} is not connected now.` };
-  if (proven) return { state: "GOOD", line: `Last backup: ${provenWords}. Proven: it opens with your key.` };
+  if (proven && !look.reachable) return { state: "GOOD, drive away", line: `Last backup: ${provenWords}, proven. The backup drive ${basename(setup.folder)} is not connected now.${fragmentsLine(proven)}` };
+  if (proven) return { state: "GOOD", line: `Last backup: ${provenWords}. Proven: it opens with your key.${fragmentsLine(proven)}` };
   return { state: "FIRST", line: `No backup yet. ${reason ? `${reason}.` : "The first one starts when Murage is quiet."}` };
 }
 /** S4: one page view's look at the daily folder: one `lstat` of the recorded proven file (a file this server proved itself); when it is
@@ -174,7 +179,7 @@ async function lookMaster(m: NonNullable<BackupStatus["lastMaster"]>): Promise<"
   return await stat(m.folder).then(d => d.isDirectory(), () => false) ? "gone" : "away";
 }
 const masterLine = (m: NonNullable<BackupStatus["lastMaster"]>, away: boolean) =>
-  `Master backup: ${dateWords(m.at)} ${new Date(m.at).getFullYear()}, ${m.folder}, ${sizeWords(m.bytes)}, proven${away ? " (that drive is not connected now)" : ""}.`;
+  `Master backup: ${dateWords(m.at)} ${new Date(m.at).getFullYear()}, ${m.folder}, ${sizeWords(m.bytes)}, proven${away ? " (that drive is not connected now)" : ""}.${fragmentsLine(m)}`;
 
 export function backupControlDirectory(dataDir: string): string {
   return process.env.MURAGE_BACKUP_CONTROL_DIR || join(homedir(), ".murage-backup-control", createHash("sha256").update(resolve(dataDir)).digest("hex").slice(0, 16));
@@ -214,7 +219,7 @@ export function createBackupRunner(o: BackupRunnerOptions) {
     const s = read();
     if (s.running?.id !== id) return;
     // A proof-only run's record names its file whatever its end, so the tick can try that proof again (S2).
-    const rec: BackupRunRecord = { id, reason, at: now(), ...record, ...(s.running.proof ? { proof: true, file: record.file ?? s.running.proof } : {}) }, claim = s.running.claim, claimId = s.running.claimId, began = s.running.at;
+    const rec: BackupRunRecord = { id, reason, at: now(), ...record, ...(s.running.proof ? { proof: true, file: record.file ?? s.running.proof, ...fragments(s.lastRun) } : {}) }, claim = s.running.claim, claimId = s.running.claimId, began = s.running.at;
     delete s.running; s.lastRun = rec;
     // S3 + S2: an owner Stop, or a daily file written with the key file away, ends that day's automatic tries (a later Back up now
     // does not reopen it).
@@ -223,8 +228,8 @@ export function createBackupRunner(o: BackupRunnerOptions) {
     // day's count goes back to the one file written).
     else if (rec.proof && rec.outcome === "not-proven" && s.triesToday?.day === localDay(rec.at)) s.triesToday.n = 1;
     // A file proven again counts for the day its proof started (the tick starts it only on the file's own day), never the next one.
-    if (rec.outcome === "proven" && rec.file && reason === "master") s.lastMaster = { at: rec.at, file: rec.file, bytes: rec.bytes ?? 0, folder: resolve(folder) };
-    if (rec.outcome === "proven" && rec.file && reason !== "master") { s.lastProven = { at: rec.proof ? began : rec.at, file: rec.file, bytes: rec.bytes ?? 0 }; delete s.noticeSentFor; }
+    if (rec.outcome === "proven" && rec.file && reason === "master") s.lastMaster = { at: rec.at, file: rec.file, bytes: rec.bytes ?? 0, folder: resolve(folder), ...fragments(rec) };
+    if (rec.outcome === "proven" && rec.file && reason !== "master") { s.lastProven = { at: rec.proof ? began : rec.at, file: rec.file, bytes: rec.bytes ?? 0, ...fragments(rec) }; delete s.noticeSentFor; }
     // The slow drive is said at once, in the Inbox; the next proven backup clears it, and the missed-day row (after a master's, the tick
     // puts that row back unsaid). A run's "needs over an hour" row ends with it.
     const said = s.notice;

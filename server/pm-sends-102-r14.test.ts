@@ -73,7 +73,7 @@ describe("(1) the backfill of a heavy history is an upgrade step with progress, 
     const source = readFileSync(new URL("./database.ts", import.meta.url), "utf8");
     const backfill = source.indexOf("upgradeRoomRequestOwed(db, (done, total) => upgrade.indexing({ done, total })");
     expect(backfill).toBeGreaterThan(-1);
-    expect(source.indexOf("upgrade.done();", backfill)).toBeGreaterThan(backfill);
+    expect(source.indexOf("noteDone();", backfill)).toBeGreaterThan(backfill);
     expect(backfill).toBeLessThan(source.indexOf("initializeProjectTables(db);"));
   });
   it("a fresh installation (no room_requests yet) is left to the normal initializers", () => {

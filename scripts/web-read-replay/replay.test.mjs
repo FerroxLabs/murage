@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -39,6 +39,12 @@ it.skipIf(process.platform === 'win32')('T4-permissions survives umask 077 for e
       env: { ...process.env, WEBREAD_REVISION: 'permissions-fixture', WEBREAD_ENGINES: 'verification' }, encoding: 'utf8', timeout: 180000,
     });
     writeEvidence(join(root, 'permissions-replay.log'), (run.stdout ?? '') + (run.stderr ?? ''));
+    if (process.platform !== 'linux') { // the replay itself says it belongs on Linux only, and stops before it writes anything
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain('Linux fixture only; never run on the Mac');
+      expect(existsSync(out)).toBe(false);
+      return;
+    }
     const report = JSON.parse(readFileSync(join(out, 'verdict.json'), 'utf8'));
     expect(report.verdict).toBe('UNVERIFIED');
     expect(run.status).toBe(1);
@@ -55,6 +61,16 @@ it.skipIf(process.platform === 'win32')('T4-helper repairs existing private evid
   const oldMask = process.umask(0o077);
   try { evidenceDir(root); writeEvidence(join(root, 'nested', 'deeper', 'log.txt'), 'fixture'); modes(root); } finally { process.umask(oldMask); removeTempDirSync(root); }
 });
+
+// In a process of its own: a folder walk that never ends can only be stopped from outside.
+it('T4-new-folders evidence is written into folders that are not there yet, and the call returns', () => {
+  const root = mkdtempSync(join(tmpdir(), 'webread-new-folders-')), file = join(root, 'nested', 'deeper', 'log.txt');
+  try {
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `import{writeEvidence}from${JSON.stringify(new URL('./evidence-fs.mjs', import.meta.url).href)};writeEvidence(${JSON.stringify(file)},'fixture')`], { encoding: 'utf8', timeout: 20000 });
+    expect({ status: run.status, signal: run.signal, stderr: run.stderr }).toEqual({ status: 0, signal: null, stderr: '' });
+    expect(readFileSync(file, 'utf8')).toBe('fixture');
+  } finally { removeTempDirSync(root); }
+}, 30000);
 
 it.each([
   undefined, { status: 'OPEN' }, { status: 'UNVERIFIED' },

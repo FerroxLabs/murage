@@ -97,11 +97,17 @@ export function opensWorkspaces(folder: string): boolean {
     return at.some(a => base.some(b => workspacePathWithin(a, b) || workspacePathWithin(b, a)));
   } catch { return true; }
 }
-/** Conversations whose current turn works in the conversation's own folder, whatever folder the owner chose for it (chooseTurnFolder). */
-const ownFolderTurns = new Set<string>();
+/** Conversations whose current turn works in the conversation's own folder, whatever folder the owner chose for it (chooseTurnFolder, chooseRoomTurnFolder). */
+const ownFolderTurns = new Map<string, symbol>();
+/** The turn just ended in this conversation: the answer gives the conversation its chosen folder back, once what the turn made is saved. A decision made
+ * for a newer turn in between stays. */
+export function ownFolderTurnEnded(threadId: string): () => void {
+  const ended = [...ownFolderTurns].filter(([key]) => key.endsWith(`\n${threadId}`));
+  return () => { for (const [key, turn] of ended) if (ownFolderTurns.get(key) === turn) ownFolderTurns.delete(key); };
+}
 /** Decides one direct turn's folder: true = this conversation's own. A turn not proven the owner's never works in a chosen folder that opens the
- * bot's notes or other conversations. The stored choice is not touched, so the owner's next turn has it again; until the next
- * decision selectFileWorkspace answers with the same folder, so files, deliveries and the engine's session follow the turn. */
+ * bot's notes or other conversations. The stored choice is not touched, so the owner's next turn has it again; until this
+ * turn's files are saved (ownFolderTurnEnded) selectFileWorkspace answers with the same folder, so files, deliveries and the engine's session follow the turn. */
 export function chooseTurnFolder(store: Pick<Store, "bot" | "taskByThread">, botId: string, threadId: string, ownerProven: boolean): boolean {
   const bot = store.bot(botId), task = store.taskByThread(botId, threadId), key = `${botId}\n${threadId}`;
   ownFolderTurns.delete(key);
@@ -109,10 +115,18 @@ export function chooseTurnFolder(store: Pick<Store, "bot" | "taskByThread">, bot
   if (ownerProven || !bot || !task || task.channelProjectDesk || task.sharedWork) return false;
   // as store.pinTaskCwd will pin it; a conversation pinned to nothing works in the home folder
   const chosen = task.cwd === undefined && Object.keys(task.resumeCursors).length === 0 ? bot.cwd : task.cwd ?? homedir();
+  return takeOwnFolder(botId, threadId, chosen);
+}
+/** The same decision for one bot's turn in a room, whose folder (the room's or the project's) the owner may have pointed at the bot's notes. */
+export function chooseRoomTurnFolder(botId: string, threadId: string, chosen: string | null, ownerProven: boolean): boolean {
+  ownFolderTurns.delete(`${botId}\n${threadId}`);
+  return !ownerProven && takeOwnFolder(botId, threadId, chosen ?? undefined);
+}
+function takeOwnFolder(botId: string, threadId: string, chosen: string | undefined): boolean {
   if (!chosen || !opensWorkspaces(chosen)) return false;
   const own = [taskWorkspacePath(DATA_DIR, botId, threadId), join(botWorkspacePath(DATA_DIR, botId), "threads", threadId)];
   try { if (own.some(dir => workspacePathWithin(artifactWorkspaceIdentity(chosen), artifactWorkspaceIdentity(dir)))) return false; } catch { /* not known to be its own */ }
-  ownFolderTurns.add(key);
+  ownFolderTurns.set(`${botId}\n${threadId}`, Symbol());
   return true;
 }
 
@@ -129,7 +143,7 @@ export function selectFileWorkspace(dataDir: string, store: Pick<Store, "bots" |
   const indexed = store as Partial<Store>;
   const task = bot.tasks && indexed.taskByThread ? indexed.taskByThread(botId, threadId) : tasks.find(item => item.threadId === threadId);
   if (task?.channelProjectDesk) return selection(admitLocal || existsSync(managedRoot) ? managedRoot : taskWorkspacePath(dataDir, botId, threadId, true));
-  if (task && ownFolderTurns.has(`${botId}\n${threadId}`)) return { root: managedRoot, managed: true };
+  if (ownFolderTurns.has(`${botId}\n${threadId}`)) return { root: managedRoot, managed: true };
   if (bot.partitionedAt !== undefined && !isHomePartition(partition)) {
     const room = store.groups.find(item => item.memberIds.includes(botId) && (item.threadId === threadId || item.tasks?.some(t => t.threadId === threadId)));
     const pinned = task ? task.cwd : room?.tasks?.find(t => t.threadId === threadId)?.pinnedCwd ?? room?.pinnedCwd ?? room?.cwd;
@@ -156,13 +170,15 @@ export function selectFileWorkspace(dataDir: string, store: Pick<Store, "bots" |
 /** MEMORY.md under the load budget: first MEMORY_MAX_LINES lines or
  * MEMORY_MAX_BYTES bytes, whichever cuts first. Returns null when the file
  * is missing or effectively empty (seed-only counts as empty). */
-export function loadMemory(botId: string, partition: Partition = { kind: "home" }): { text: string; truncated: boolean; shown?: { lines: number; bytes: number }; total?: { lines: number; bytes: number } } | null {
+export function loadMemory(botId: string, partition: Partition = { kind: "home" }, withheld?: (line: string) => boolean): { text: string; truncated: boolean; shown?: { lines: number; bytes: number }; total?: { lines: number; bytes: number } } | null {
   let raw: string;
   try {
     raw = readNotebookText(botId, partition, partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
   } catch {
     return null;
   }
+  // a line a Forget still owes this file is never shown (memory/kept-passes.ts owedNotebookLine); the heading stays, as in rewriteNotebookLines
+  if (withheld) raw = raw.split("\n").filter((line, index) => index === 0 && line.trimEnd() === MEMORY_HEADING || !withheld(line)).join("\n");
   if (!raw.trim() || raw === MEMORY_SEED) return null;
   let truncated = false;
   let text = raw;
@@ -402,10 +418,10 @@ export function writeMemoryFile(botId: string, text: string, partition: Partitio
 }
 
 /** A line as compared for Forget: no list marker, checkbox, emphasis, case, repeated spaces or closing punctuation. */
-const forgetForm = (line: string): string => line.toLowerCase().replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\]\s*)?/, "")
+export const forgetForm = (line: string): string => line.toLowerCase().replace(/^\s*(?:[-*+]|\d+[.)])?\s*(?:\[[ x]\]\s*)?/, "")
   .replace(/[*_`]/g, "").replace(/\s+/g, " ").replace(/[\s.!;,:]+$/, "").trim();
 
-/** GAPCHECK row 5: the owner forgot a memory, so its words leave each bot's own notebook (MEMORY.md, GENERAL.md and their memory/<topic>.md notes), which rides into
+/** GAPCHECK row 5: the owner forgot a memory, so its words leave each bot's own notebooks (MEMORY.md at home and in every team, project and room, GENERAL.md, and their memory/<topic>.md notes), which rides into
  * every owner prompt. A line goes when it is one of the forgotten lines, or holds the whole forgotten sentence; lines under 8
  * characters are never matched, and only a sentence of 4+ words and 20+ characters is matched inside a longer line. Each file is saved only at the revision read (a bot write meanwhile is read again, once). */
 export function forgetNotebookLines(botIds: readonly string[], texts: readonly string[], options: { contains?: boolean; minChars?: number; match?: (line: string, file: string) => boolean; dataDir?: string } = {}): { removed: number; complete: boolean; lines: string[]; failed?: string } {
@@ -424,6 +440,29 @@ export function forgetNotebookLines(botIds: readonly string[], texts: readonly s
   // a whole sentence (4+ words, 20+ characters) also takes a longer line holding it; a shorter forgotten line only an equal line
   const goes = (line: string): boolean => { const form = forgetForm(line); return form.length >= 8 && needles.some((n) => form === n || (n.length >= 20 && n.split(" ").length >= 4 && form.includes(n))); };
   return rewriteNotebookLines(botIds, goes);
+}
+/** A linked workspaces folder with nothing at all in it is what a disk that is not mounted leaves behind (its mount point): a Forget that waits for
+ * the notebooks is not done by looking there. */
+export function workspacesDiskEmpty(dataDir = DATA_DIR): boolean {
+  const root = join(dataDir, "workspaces");
+  try { return lstatSync(root).isSymbolicLink() && readdirSync(root).length === 0; } catch { return false; } // a link that cannot be read fails the pass itself
+}
+/** A folder's name in workspaces/ as the bot it belongs to (execution-audience.ts partitionRoots), or undefined: no notebook of a bot. */
+export function notebookFolderBot(name: string): string | undefined {
+  const id = name.replace(/\.(?:general|teams|projects|rooms)$/, "");
+  return /^[\w-]+$/.test(id) ? id : undefined;
+}
+/** Every notebook a bot has on disk: its home, its general notes, and one per team, project and room it works in. A folder that is there but
+ *  cannot be listed goes to `unseen`: that is never "no notebooks". */
+function notebookPartitions(botId: string, roots: ReturnType<typeof dataRoots>, dataDir: string, unseen: (error: unknown) => void): Partition[] {
+  const keyed = (suffix: string, of: (key: string) => Partition): Partition[] => {
+    try {
+      return readdirSync(roots.ownedPath(join(dataDir, "workspaces", `${botId}.${suffix}`)).canonical, { withFileTypes: true })
+        .filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && /^[\w-]+$/.test(entry.name)).map(entry => of(entry.name));
+    } catch (error) { unseen(error); return []; }
+  };
+  return [{ kind: "home" }, { kind: "general" }, ...keyed("teams", teamId => ({ kind: "team", teamId })),
+    ...keyed("projects", groupId => ({ kind: "project", groupId })), ...keyed("rooms", groupId => ({ kind: "room", groupId }))];
 }
 /** `lines`: every removed line, as it was (the words door reports them, masked, in alsoSaid). `failed`: why a file could not be
  *  cleaned (the forget doors say it plainly; MAIN-RULING 2026-12-01T07:03:42Z: never an undo, never hidden). */
@@ -452,7 +491,7 @@ function rewriteNotebookLines(botIds: readonly string[], goes: (line: string, fi
     fail("changed while it was being cleaned");
   };
   for (const botId of new Set(botIds)) {
-    for (const partition of [{ kind: "home" }, { kind: "general" }] as Partition[]) {
+    for (const partition of notebookPartitions(botId, roots, dataDir, unseen)) {
       const root = notebookRoot(botId, partition, dataDir);
       clean(root, partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
       // MAIN-RULING 2026-12-01T08:08:01Z (1): the notebook's topic notes (memory/<topic>.md, MEMORY_SEED tells the bot to keep longer notes
@@ -528,9 +567,9 @@ const savedMemoryForget = () => process.env.MURAGE_MEMCORE === "1" ? SAVED_MEMOR
  * it has written anything. Content from other bots or imported files must
  * never be recorded as fact — memory is a prompt-injection persistence
  * vector the moment a bot copies untrusted text into it. */
-export function memorySystemPrompt(botId: string, opts: { fileTools?: boolean } = {}, partition: Partition = { kind: "home" }): string {
+export function memorySystemPrompt(botId: string, opts: { fileTools?: boolean; withheld?: (line: string) => boolean } = {}, partition: Partition = { kind: "home" }): string {
   if (partition.kind === "isolated") return "";
-  const memory = loadMemory(botId, partition);
+  const memory = loadMemory(botId, partition, opts.withheld);
   const memoryFile = join(notebookRoot(botId, partition), partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
   const topicDir = join(notebookRoot(botId, partition), "memory");
   // An engine without local file tools still reads its notebook, but must

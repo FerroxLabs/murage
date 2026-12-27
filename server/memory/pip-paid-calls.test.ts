@@ -186,7 +186,7 @@ it("an unconfirmed Flux schema retry keeps run 2 owned until a confirmed reap", 
   const roots: string[] = [], attempts: number[] = [];
   let reaped = false;
   r.deps.reaper = {
-    observe: async () => reaped ? { state: "absent" } : { state: "unknown" },
+    platform: "linux", observe: async () => reaped ? { state: "absent" } : { state: "unknown" },
     signal: () => { if (reaped) throw Object.assign(new Error("gone"), { code: "ESRCH" }); },
     sweep: async () => reaped ? [] : null, wait: async () => {},
   };
@@ -287,7 +287,7 @@ it.each([false,true])("20, 28: an unconfirmed probe keeps its transport (probe=%
     // Reset this isolated fixture between verdicts so no prior cooldown or uncertain child can hide the guard.
     closeDatabase();removeTempDirSync(DATA_DIR);mkdirSync(DATA_DIR,{recursive:true});reconcileMemoryRoster(roster);setMemoryMode("active");
     const r=await rig(undefined,{probe}),original=r.deps.resolveRoute;let calls=0,reaped=false;
-    r.deps.reaper={observe:async()=>reaped?{state:"absent"}:{state:"unknown"},signal:()=>{},sweep:async()=>reaped?[]:null,wait:async()=>{}};
+    r.deps.reaper={platform:"linux",observe:async()=>reaped?{state:"absent"}:{state:"unknown"},signal:()=>{},sweep:async()=>reaped?[]:null,wait:async()=>{}};
     r.deps.resolveRoute=async(...args)=>({...await original(...args),kind:"cli",textOnlyTurn:async input=>{
       calls++;
       const root=join(r.deps.tmpBase,"owned");mkdirSync(root,{recursive:true});
@@ -344,7 +344,7 @@ it("30: repeated reap failure keeps the run beyond cooldown and Try again until 
   const {mutateReflect,retryReflection,settleRun}=await import("./pip-reflect.ts");
   const {refusalLine}=await import("../../src/lib/continuity.ts");
   const r=await rig(),original=r.deps.resolveRoute;let gone=false;
-  r.deps.reaper={observe:async()=>gone?{state:"absent"}:{state:"unknown"},signal:()=>{},sweep:async()=>gone?[]:null,wait:async()=>{}};
+  r.deps.reaper={platform:"linux",observe:async()=>gone?{state:"absent"}:{state:"unknown"},signal:()=>{},sweep:async()=>gone?[]:null,wait:async()=>{}};
   r.deps.resolveRoute=async(...args)=>({...await original(...args),kind:"cli",textOnlyTurn:async input=>{
     const root=join(r.deps.tmpBase,"owned");mkdirSync(root,{recursive:true});await input.transport!.hooks!.onIntent!({runId:input.context.runId,family:input.context.family,attempt:input.context.attempt,tempRoot:root,binaryIdentity:null,bootEpoch:r.deps.bootEpoch,intentAt:T0,deadlineAt:T0+1e9});input.transport!.gate!.send(()=>{});
     return {text:"",verdict:{state:"uncertain-transport",reason:"fixture"},isolation:{exited:false,initLine:true,tools:[],mcpServers:[],homeNewFiles:[],cwdNewFiles:[]}};

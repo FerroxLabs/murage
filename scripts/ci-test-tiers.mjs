@@ -22,7 +22,7 @@
 //       check refuses an owned gate file unless a blocking ci.yml step lists that config.
 //       --scope per-change (ci.yml, MAIN-RULING r202): on --os mac only the Mac-specific gate files of ci/mac-tests.txt;
 //       every other OS keeps its full list. --plan mac-full (mac-full.yml, the full Mac Vitest gate on the release candidate):
-//       --shard i/55 takes shard i of ci/mac-full-plan.tsv, the measured duration-balanced plan; a gate file the plan does
+//       --shard i/73 takes shard i of ci/mac-full-plan.tsv, the measured duration-balanced plan; a gate file the plan does
 //       not know yet is dealt to a shard by the hash order, so no file is left out. --plan windows (ci.yml) does the same with
 //       ci/windows-plan.tsv, measured on GitHub-hosted windows-latest, and --plan ubuntu with ci/ubuntu-plan.tsv.
 //   node scripts/ci-test-tiers.mjs skipped --os linux|mac|windows [--error] --report <vitest JSON report>...
@@ -289,9 +289,9 @@ export function check(root = ROOT) {
  * wanted "desktop" under the "first-run" config). The configs that run a file: its isolated config (else playwright.config.ts)
  * and any config whose testMatch names it (a testIgnore entry does not run it). */
 export function deadHumanSpecs(root = ROOT) {
-  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file, readFileSync(join(root, file), "utf8")]);
+  const configs = globSync(["playwright*.config.ts", "src/e2e/*.config.ts"], { cwd: root }).map(file => [file.replaceAll("\\", "/"), readFileSync(join(root, file), "utf8")]);
   const problems = [];
-  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).sort()) {
+  for (const spec of globSync("src/e2e/*.human.spec.ts", { cwd: root }).map(file => file.replaceAll("\\", "/")).sort()) {
     const base = spec.slice("src/e2e/".length);
     const source = readFileSync(join(root, spec), "utf8");
     if (/^\s*test\.(?:(?:skip|fixme)\(\s*(?:true\b|\))|describe\.(?:skip|fixme)\()/m.test(source)) {
@@ -371,6 +371,20 @@ function planShardOf(files, index, count, root, path) {
   return [...files.filter(file => plan.get(file) === index), ...extra].sort();
 }
 
+/** Shard i of the per-change Mac set: longest file first, each to the shard with the least time so far, by the times of the full Mac plan. Dealt by
+ * hash, one more file moved every file after it to another shard and could put the two longest together. */
+function timedMacShardOf(files, index, count, root) {
+  const seconds = new Map(readFileSync(join(root, PLANS["mac-full"].path), "utf8").split("\n").filter(line => line.trim() && !line.startsWith("#"))
+    .map(line => line.split("\t")).map(([, file, time]) => [file, Number(time)]));
+  const time = file => seconds.get(file) ?? 1.42; // a file the plan does not know yet: the median file
+  const shards = Array.from({ length: count }, () => ({ time: 0, files: [] }));
+  for (const file of [...files].sort((a, b) => time(b) - time(a) || (a < b ? -1 : 1))) {
+    const lightest = shards.reduce((a, b) => b.time < a.time ? b : a);
+    lightest.time += time(file); lightest.files.push(file);
+  }
+  return shards[index - 1].files.sort();
+}
+
 /** Stable, directory-spreading order: sort by a hash of the path, then deal round-robin. */
 function shardOf(files, index, count, linuxTrain) {
   const keyed = files.map(file => [createHash("sha1").update(file).digest("hex"), file]).sort(([a], [b]) => a.localeCompare(b));
@@ -419,7 +433,7 @@ export function select({ tier, os, shard, skip = [], config, scope, plan }, root
   if (shard) {
     const [index, count] = shard.split("/").map(Number);
     if (!(count >= 1 && index >= 1 && index <= count)) fail(`bad --shard ${shard}`);
-    files = plan ? planShardOf(files, index, count, root, PLANS[plan].path) : shardOf(files, index, count, tier === "gate" && os === "linux" && !config && count === 30);
+    files = plan ? planShardOf(files, index, count, root, PLANS[plan].path) : scope && os === "mac" ? timedMacShardOf(files, index, count, root) : shardOf(files, index, count, tier === "gate" && os === "linux" && !config && count === 30);
   }
   const chosen = new Set(files);
   const lowered = files.map(file => file.toLowerCase());

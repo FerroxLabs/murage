@@ -140,7 +140,7 @@ describe.skipIf(process.platform === "win32")("io-budget: a real drain on a real
   // charge alone holds admission, so the next slice still fits this minute. The io watchdog still counts those bytes.
   it("M-exhaust: a commit's OS bytes are never charged to admission; the rows x C charge alone decides, on every OS", () => {
     revokeBudget.REVOKE_PACE.bytesPerMinute = Number.POSITIVE_INFINITY; // admission alone
-    const fx = storm(2000);
+    const fx = storm(6000); // more than the 40 measured slices below finish, so work is left for the two that are judged
     try {
       let now = 1_000_000;
       setRevokeBudgetClock(() => now); resetRevokeWriteBudget();

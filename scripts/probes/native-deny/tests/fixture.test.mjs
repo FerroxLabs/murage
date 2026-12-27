@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync, writeFileSync, symlinkSync, rmSync, renameSync, rmdirSync } from 'node:fs';
+import { realpathSync, mkdtempSync, existsSync, readFileSync, writeFileSync, symlinkSync, rmSync, renameSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFixture, withFixture, writeFixture, fixtureEnv, cleanupFixture } from '../fixture.mjs';
@@ -73,7 +73,7 @@ test('environment drops credentials, preload hooks and all user configuration po
   } finally { cleanupFixture(fixture); }
 });
 test('withFixture leaves the caller temp parent and its other files intact', async () => {
-  const parent = mkdtempSync(join(tmpdir(), 'probe-parent-test-'));
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), 'probe-parent-test-')));
   try {
     const sentinel = join(parent, 'keep'); writeFileSync(sentinel, 'keep');
     await withFixture(async fixture => assert.ok(fixture.root.startsWith(parent)), parent);

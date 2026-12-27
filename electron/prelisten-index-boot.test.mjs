@@ -5,7 +5,7 @@
 // the start-up note. The shell's own probe and watcher on a real note file, on a fake clock: past 30 minutes, with the heartbeat lost, and at the 6-hour limit.
 // The page each ending leads to is in data-owner-integration.node-test.mjs, which runs startServerOn itself.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
@@ -115,7 +115,7 @@ test("a beat that stops past 6 hours ends about a minute later, as the one-time 
   assert.equal(upgradeTimeoutCode(end.finalNote), MEMORY_INDEX_STOPPED);
 });
 
-test("the wait window names the step, its time moves, and its quit note says the step starts over", () => {
+test("the wait window names the step, the reducer sees its time move, and its quit note says the step starts over", () => {
   const dir = mkdtempSync(join(tmpdir(), "boot-index-"));
   try {
     const at = (clock) => { writeFileSync(join(dir, MEMORY_UPGRADE_STATUS_FILE), JSON.stringify({ v: 1, state: "upgrading", phase: "indexing", step: "backfill", pid: PID, startedAt: 0, updatedAt: clock,
@@ -124,12 +124,14 @@ test("the wait window names the step, its time moves, and its quit note says the
     const screen = createUpgradeScreen({ language: "en", now: () => clock });
     const first = screen.update(at(1_000), null, {});
     clock = 7_000;
+    const before = screen.context().step.awakeElapsedMs;
     const later = screen.update(at(7_000), null, {});
     assert.ok(first, "the one-time step has a visible wait screen");
     assert.equal(first.mode, "blocking");
     assert.equal(first.line, "Finishing a one-time step");
-    assert.equal(first.controls.quitNote, "You can close Murage. This step starts over the next time you open it.");
-    assert.ok(later.elapsedMs > first.elapsedMs, `${first.elapsedMs} then ${later.elapsedMs}`);
+    assert.equal(first.controls.quitNote, "Nothing is removed. If you quit, this step starts over next time.");
+    assert.ok(screen.context().step.awakeElapsedMs > before, `${before} then ${screen.context().step.awakeElapsedMs}`);
+    assert.equal(later.controls.quitNote, first.controls.quitNote);
     // a known launch whose earlier note (a check, seq 4) was shown first: the beat's note, with a later seq from the same allocator, still takes over the screen
     const launch = "a".repeat(64);
     const known = (seq, phase) => { writeFileSync(join(dir, MEMORY_UPGRADE_STATUS_FILE), JSON.stringify({ v: 1, state: "upgrading", phase: "checking", pid: PID, startedAt: 0, updatedAt: clock,
@@ -146,4 +148,55 @@ test("a note that cannot be written leaves the ordinary 5-minute stop, with no n
   assert.equal(end.outcome, "timeout");
   assert.ok(end.at >= LIMIT_MS && end.at <= LIMIT_MS + MIN, `ended at ${end.at}`);
   assert.equal(end.finalNote, null);
+});
+
+// The wait window on a real format 4 file: the server's own open writes the notes and the shell's own reader and screen take in every one of them.
+test("a real upgrade from format 4: the number is the share of the wait before Murage opens, it never goes back, and no step is named twice", async () => {
+  const [{ DATA_DIR }, { closeDatabase, database, setUpgradeReporterForTest }, { memoryUpgradeReporter }, { downgradeMemorySchema, MEMORY_SCHEMA_VERSION }] = await Promise.all([
+    import("../server/config.ts"), import("../server/database.ts"), import("../server/memory/upgrade-status.ts"), import("../server/memory/schema.ts")]);
+  const { DatabaseSync } = await import("node:sqlite");
+  const screen = createUpgradeScreen({ language: "en" }), views = [];
+  const look = () => { const note = readMemoryUpgradeStatus(DATA_DIR, { pid: process.pid }); if (note) views.push(screen.update(note, null, {})); };
+  closeDatabase(); rmSync(DATA_DIR, { recursive: true, force: true }); mkdirSync(DATA_DIR, { recursive: true });
+  try {
+    database(); closeDatabase();
+    const raw = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    downgradeMemorySchema(raw, 4); raw.close();
+    setUpgradeReporterForTest((dir, partial) => Object.fromEntries(Object.entries(memoryUpgradeReporter(dir, partial)).map(([name, fn]) => [name, name === "done" ? fn : (...args) => {
+      const given = fn(...args); look(); return given;
+    }])));
+    assert.equal(database().prepare("SELECT schema_version AS v FROM memory_meta").get().v, MEMORY_SCHEMA_VERSION);
+    assert.equal(existsSync(join(DATA_DIR, MEMORY_UPGRADE_STATUS_FILE)), false);
+  } finally { setUpgradeReporterForTest(null); closeDatabase(); }
+  const shown = views.map((view) => view.percent).filter((percent) => percent !== null);
+  assert.deepEqual(shown, [...shown].sort((a, b) => a - b), "never backwards");
+  assert.ok(shown[0] <= 10, `it starts near nothing: ${shown}`);
+  assert.ok(shown.at(-1) >= 60, `most of the wait is behind when the upgrade is over: ${shown}`);
+  const lines = views.map((view) => view.line).filter((line, at, all) => line !== all[at - 1]);
+  assert.equal(new Set(lines).size, lines.length, `a step that is over does not come back: ${lines.join(" > ")}`);
+  // what is left is the rest of the start, by the server's own milestones
+  const rest = ["database.open", "store.ready", "skillSweep.done", "listen", "ready"].map((stage) => screen.stage(stage).percent);
+  assert.ok(rest[0] >= shown.at(-1) && rest[3] >= 95 && rest[3] < 100, `close to the end when it opens: ${rest}`);
+  assert.deepEqual(rest, [...rest].sort((a, b) => a - b));
+  assert.equal(rest[4], 100);
+}, 60_000);
+
+test("the copy of an old folder moves the number as its file grows, and a figure that is only of the whole upgrade is never shown", () => {
+  const dir = mkdtempSync(join(tmpdir(), "boot-share-"));
+  try {
+    const launch = "a".repeat(64), name = "messages.pre-memory-v3.db.partial";
+    const phases = [{ id: "checking", weight: 1, state: "done", done: 1, total: 1 }, { id: "copying", weight: 4, state: "running", done: 0, total: 1 }, { id: "migrating", weight: 3, state: "pending", done: 0, total: 0 }, { id: "settling", weight: 4, state: "pending", done: 0, total: 0 }];
+    let seq = 0;
+    const screen = createUpgradeScreen({ language: "en" });
+    const at = (bytes, progress = { phases }) => {
+      writeFileSync(join(dir, name), Buffer.alloc(bytes));
+      writeFileSync(join(dir, MEMORY_UPGRADE_STATUS_FILE), JSON.stringify({ v: 1, state: "upgrading", phase: "copying", pid: PID, startedAt: 0, updatedAt: 1, copyBytes: 1000, partialName: name, ...(progress ? { progress } : {}),
+        upgrade: { ...unknownUpgradeState({ launch, seq: ++seq, source: "note", stage: "starting", complete: false, keepOpen: true, heartbeatAt: 1, phase: "copying" }), overall: 0.02 } }));
+      return readMemoryUpgradeStatus(dir, { pid: PID });
+    };
+    assert.equal(createUpgradeScreen({ language: "en" }).update(at(0, null), null, {}).percent, null, "2 percent of everything, the work after opening too, is no share of this wait");
+    const shown = [0, 500, 1000].map((bytes) => screen.update(at(bytes), null, {}).percent);
+    assert.ok(shown[0] < shown[1] && shown[1] < shown[2], `the number follows the copy: ${shown}`);
+    assert.ok(shown[2] < 100 * 5 / 12, "a copied file is still put in order before the step is over");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

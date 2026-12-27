@@ -13,6 +13,7 @@ import { checkSession } from "../lib/session-check";
 import { nativeHello, resetNativeShellForTest } from "../lib/native-shell";
 import { RemoteSignOutCard } from "../components/RemoteSignOut";
 import { cleanup, installDOMHarness, mount } from "../testing/dom-harness";
+import { en } from "../locales";
 import { StoreProvider, useStore, type Action, type Bot, type Group } from "./store";
 
 const OUTBOX = "murage-send-outbox-1026";
@@ -685,6 +686,35 @@ it("a failed typed send returns to its box, an accepted send makes no line, and 
     accepted: { visible: 0, outbox: 0 },
     spoken: ["spoken"],
   });
+});
+
+it.each([
+  { name: "the earlier press did not arrive", lookup: false, box: "Typed in the composer." },
+  { name: "the earlier press did arrive", lookup: true, box: "" },
+])("an answer that the send could not be confirmed is shown at once, posted once, and checked under its own id: $name", async ({ lookup, box }) => {
+  const typed = "Typed in the composer.";
+  currentSubject = crypto.randomUUID();
+  await start();
+  const base = globalThis.fetch, looked: string[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const sendId = posts[0]?.body.sendId as string | undefined;
+    if (sendId && (init?.method ?? "GET") === "GET" && String(input).includes(sendId)) { looked.push(String(input)); return Response.json({ status: lookup ? "started" : "failed" }); }
+    return base(input, init);
+  });
+  await act(async () => { setComposerDraftText(draftId, typed); });
+  await flush();
+  post = async () => Response.json({ code: "send_unconfirmed", error: "Raw server words" }, { status: 503 });
+  await click("Send");
+  await flush(100);
+  expect({ said: state.error, posted: posts.length }).toEqual({ said: en["send.checkFailed"], posted: 1 });
+  await flush(30_000);
+  expect({ posted: posts.length, looked: looked.length > 0, box: view.container.querySelector("textarea")?.value }).toEqual({ posted: 1, looked: true, box });
+  if (lookup) return;
+  // Send again keeps the first press's id: the server can never run the words twice
+  post = async () => Response.json({ ok: true });
+  await click("Send");
+  expect(posts.map(request => request.body.sendId)).toEqual([posts[0]!.body.sendId, posts[0]!.body.sendId]);
+  expect(view.container.querySelector("textarea")?.value).toBe("");
 });
 
 it("explains sign-out only with kept words and removes the last line before the device leaves", async () => {

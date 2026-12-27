@@ -34,7 +34,7 @@ function LimitBar({ label, used, limit }: { label: string; used: number; limit: 
         <span>{label}</span>
         <span className="tabular-nums">{percent}%</span>
       </div>
-      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="h-2 overflow-hidden rounded bg-control">
+      <div role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} className="meter-track h-2 overflow-hidden rounded">
         <div className="h-full bg-accent" style={{ width: `${percent}%` }} />
       </div>
     </div>

@@ -14,7 +14,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { OWNER_FIRST_MAX_DEFER_MS } from "./owner-first.ts";
@@ -140,7 +140,7 @@ posixOnly("unattended turns keep asking", () => {
       }),
     );
     const port = (await bootOnOwnPorts((port) => {
-      child = spawn(process.execPath, ["--import", join(SERVER_DIR, "testing", "idle-load-preload.mjs"), "--import", "data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;", join(SERVER_DIR, "index.ts")], {
+      child = spawn(process.execPath, ["--import", pathToFileURL(join(SERVER_DIR, "testing", "idle-load-preload.mjs")).href, "--import", "data:text/javascript,globalThis[Symbol.for('murage.hostPower.testUnwrapped')]=true;", join(SERVER_DIR, "index.ts")], {
         windowsHide: true,
         cwd: join(SERVER_DIR, ".."),
         // S4 power: this disposable child runs only fake engines, using the existing test-process seam.

@@ -3,7 +3,11 @@ import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 vi.mock("@/state/store", () => ({ api: vi.fn() }));
 import { en } from "@/locales";
+import "@/lib/settings-copy";
 import { normalizeWhatsAppNumber, whatsappMessage, whatsappStatusFrom } from "./WhatsAppSettings";
+
+// The English pack with Settings' own words joined, as the Settings chunk has it.
+const words: Record<string, string> = en;
 
 const base = {
   state: "idle", linked: false, enabled: false, busy: false, error: null, blockedReason: null, nextRetryAt: null,
@@ -51,13 +55,13 @@ it("stores allowlist numbers as digits with a country code", () => {
 });
 
 it("carries the risk card and obeys the copy rules", () => {
-  expect(en["whatsapp.risk.unofficial"]).toContain("may restrict or remove a number");
-  expect(en["whatsapp.risk.unofficial"]).toContain("spare number");
-  expect(en["whatsapp.risk.local"]).toContain("Replies go only to chats that message first");
-  const keys = Object.keys(en).filter(key => key.startsWith("whatsapp."));
+  expect(words["whatsapp.risk.unofficial"]).toContain("may restrict or remove a number");
+  expect(words["whatsapp.risk.unofficial"]).toContain("spare number");
+  expect(words["whatsapp.risk.local"]).toContain("Replies go only to chats that message first");
+  const keys = Object.keys(words).filter(key => key.startsWith("whatsapp."));
   expect(keys.length).toBeGreaterThan(60);
   for (const key of keys) {
-    const text = en[key as keyof typeof en];
+    const text = words[key];
     expect(text, key).not.toMatch(/—|\s[–−]\s/);
     expect(text, key).not.toMatch(/\b(safe|safely|safety|unsafe)\b/i);
     expect(text, key).not.toMatch(/composio|always-on|always on|\$|price|plan/i);
@@ -67,8 +71,8 @@ it("carries the risk card and obeys the copy rules", () => {
 });
 
 it("describes the exact group activation rule and complete linking help", async () => {
-  expect(en["whatsapp.groups.help"]).toContain("replies to a message the bot sent");
-  expect(en["whatsapp.groups.help"]).toContain("digits without mentioning anyone else");
+  expect(words["whatsapp.groups.help"]).toContain("replies to a message the bot sent");
+  expect(words["whatsapp.groups.help"]).toContain("digits without mentioning anyone else");
   const source = readFileSync(new URL("../../shared/help-index.ts", import.meta.url), "utf8");
   const entry = source.slice(source.indexOf('"id": "features/messaging-apps#whatsapp-set-up"')).split('\n  },')[0];
   expect(entry).toContain("QR or phone code"); expect(entry).toContain("Chosen contacts"); expect(entry).toContain("Groups start disabled");

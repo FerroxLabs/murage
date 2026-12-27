@@ -15,6 +15,8 @@
 //                    reply-pieces.json written by the test: a JSON array of texts; the next turn to reply says each as its own text item, the last
 //                                      one closing the turn (once; it is removed).
 //                    limit             written by the test: the next turn to START refuses at its usage limit before doing anything (once; it is removed).
+//                    sign-in-stop      written by the test: the next turn to START says it needs signing in and ends there (once; it is removed). From
+//                                      then on the engine's snapshot says it is signed in, so a sign-in confirmation is accepted.
 //                    refuse-steer      written by the test: the next steer is rejected and the held turn stays live (once; it is removed).
 //                    refuse-steer-idle written by the test: the next steer ends the held turn (as `release` does), waits for it to settle, then is rejected,
 //                                      so the server meets an idle bot on the way back from the refused steer (once; it is removed).
@@ -80,6 +82,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         if (full.type === "turn.completed" && full.turnId) sources.delete(full.turnId);
       };
       const active = new Map<string, { turnId: string; interrupted: boolean }>();
+      let signedIn = false;
       const asked = new Map<string, string>();
       // the engine's own receipt for an answer to its question (a real engine confirms at its native write)
       const answerTransport = new RequestTransport();
@@ -100,6 +103,14 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
             emit({ type: "session.started", threadId: turn.threadId, turnId, sessionId: typeof resumeCursor === "string" ? resumeCursor : `session-${turnId}` });
           }
           emit({ type: "turn.started", threadId: turn.threadId, turnId });
+          if (dir && existsSync(join(dir, "sign-in-stop"))) {
+            rmSync(join(dir, "sign-in-stop"), { force: true });
+            signedIn = true;
+            active.delete(turn.threadId);
+            emit({ type: "runtime.error", message: "The fixture engine needs you to sign in. Open engine setup to continue.", setup: true, authRequired: true, threadId: turn.threadId, turnId });
+            emit({ type: "turn.completed", ok: false, stopReason: "auth_required", threadId: turn.threadId, turnId });
+            return { turnId };
+          }
           if (dir && existsSync(join(dir, "limit"))) {
             // A provider limit is one attempted turn; ordinary turns are recorded only at prompt ingress below.
             note({ turnId, threadId: turn.threadId, text: turn.text, system: turn.system ?? "", ...(turn.integrations?.phoneJobs ? { phoneJobs: { tools: turn.integrations.phoneJobs.env.MURAGE_PHONE_TOOLS ?? "", hasToken: Boolean(turn.integrations.phoneJobs.env.MURAGE_CONTROL_TOKEN) } } : {}) });
@@ -232,7 +243,7 @@ export function makeAskDriver(kind: string = ASK_DRIVER_KIND): AnyProviderDriver
         displayName: input.displayName,
         enabled: input.enabled,
         models: { default: "ask-1", options: [{ id: "ask-1", label: "Ask one" }] },
-        snapshot: async () => ({ state: "available", version: "0.0.0-ask" }),
+        snapshot: async () => ({ state: "available", version: "0.0.0-ask", ...(signedIn ? { authenticated: true } : {}) }),
         adapter,
         dispose: async () => { listeners.clear(); active.clear(); sources.clear(); },
       }, answerTransport);

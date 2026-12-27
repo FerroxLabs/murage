@@ -1,10 +1,15 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import childProcess, { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { mock, test } from 'node:test';
 import { parse } from 'yaml';
-import { budgets, checkPeak, effectiveCap, heapCap, root } from './typecheck-budget.mjs';
+import { safeWipeSync } from '../server/testing/safe-wipe.mjs';
+import { assertChecked, budgets, checkPeak, effectiveCap, heapCap, root, runProgram } from './typecheck-budget.mjs';
 import { inventory, programsIn, validateAllocation } from './typecheck-inventory.mjs';
 
 test('all measured compiler peaks and workflow allocations have headroom', () => {
@@ -97,4 +102,66 @@ test('release inventory requires every native wipe matrix member', async () => {
       assert.equal(judgeRun([...jobs, ...members.filter(job => job !== member), { ...member, conclusion }]).proof, 'incomplete');
     }
   }
+});
+
+test('1.0.27: every part of server-build stays at or below 2,600 MiB', () => {
+  const entry = budgets.programs['server-build'];
+  assert.ok(entry.recordedPeakMiB <= 2600, `recorded ${entry.recordedPeakMiB} MiB`);
+  assert.equal(entry.capMiB, 4300);
+  assert.equal(budgets.maxFraction, 0.7);
+});
+
+test('1.0.27: the parts of one program check every file once and report every type error', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'murage-parts-'));
+  try {
+    const names = Array.from({ length: 12 }, (_, index) => `m${index}.ts`);
+    names.forEach((name, index) => writeFileSync(join(dir, name), `export const v${index}: string = ${index};\n`));
+    writeFileSync(join(dir, 'main.ts'), names.map((_, index) => `export * from './m${index}.js';`).join('\n') + '\nexport const main: string = 1;\n');
+    const config = join(dir, 'tsconfig.json');
+    writeFileSync(config, JSON.stringify({ compilerOptions: { strict: true, module: 'NodeNext', moduleResolution: 'NodeNext', target: 'ES2023', types: [] }, files: ['main.ts'] }));
+    const typescript = createRequire(import.meta.url).resolve('typescript');
+    const run = part => spawnSync(process.execPath, [join(root, 'scripts/typecheck-part.mjs'), typescript, config, dir, String(part), '3'], { cwd: dir, encoding: 'utf8' });
+    const checked = [];
+    const errors = [];
+    for (const part of [0, 1, 2]) {
+      const result = run(part);
+      const files = result.stdout.split('\n').filter(line => /\.ts$/.test(line));
+      const own = files.filter(file => !file.endsWith('.d.ts')).map(file => basename(file)).sort();
+      const red = [...result.stdout.matchAll(/^(\S+\.ts)\(\d+,\d+\): error TS2322/gm)].map(match => basename(match[1])).sort();
+      assert.ok(own.length > 0, `part ${part} has files`);
+      assert.deepEqual(red, own);
+      assert.equal(result.status, 2);
+      checked.push(...files);
+      errors.push(...red);
+    }
+    assert.equal(new Set(checked).size, checked.length);
+    assert.deepEqual(errors.sort(), [...names, 'main.ts'].sort());
+    // An error tsc reports before type checking is reported by every part.
+    writeFileSync(join(dir, 'm0.ts'), 'export const = 1;\n');
+    for (const part of [0, 1, 2]) {
+      const result = run(part);
+      assert.equal(result.status, 2);
+      assert.match(result.stdout, /m0\.ts\(1,14\): error TS1/);
+    }
+  } finally { safeWipeSync(dir); }
+});
+
+test('1.0.27: a file that no part checked fails the build', () => {
+  assertChecked('p', new Set(['/a.ts', '/b.ts']), new Set(['/a.ts', '/b.ts', '/c.ts']));
+  assert.throws(() => assertChecked('p', new Set(['/a.ts', '/b.ts']), new Set(['/a.ts'])), /1 files were not type-checked, first \/b\.ts/);
+});
+
+// The real runProgram over the real server-build entry; only the compiler processes are stood in for.
+test('1.0.27: server-build itself is red when its parts leave a file unchecked', async t => {
+  const graph = ['/graph/a.ts', '/graph/b.ts'];
+  let skipped;
+  mock.method(childProcess, 'spawnSync', (_node, args) => ({
+    status: 0, signal: null, stderr: '',
+    stdout: [...(args.includes('--listFilesOnly') ? graph : graph.filter(file => file !== skipped)), 'TYPECHECK_RESOURCE ' + JSON.stringify({ peakMiB: 1, finalHeapMiB: 1 })].join('\n'),
+  }));
+  syncBuiltinESMExports();
+  t.after(() => { mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.deepEqual([...await runProgram('server-build', { noEmit: true })], graph);
+  skipped = '/graph/b.ts';
+  await assert.rejects(runProgram('server-build', { noEmit: true }), /server-build: 1 files were not type-checked, first \/graph\/b\.ts/);
 });

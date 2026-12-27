@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { childEnv } from "./testing/murage-env.mjs";
@@ -18,6 +18,7 @@ import { freePortBlock } from "./testing/ports.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const SLOW_CLOSE = pathToFileURL(join(SERVER_DIR, "testing", "slow-checkpointer-close-preload.mjs")).href;
 const STEPS = ["app-close-begun", "graceful-started", "cleanup-done", "sealed"];
 const sealed = (home: string) => {
   const file = join(home, ".murage", "outside-state.jsonl");
@@ -33,18 +34,19 @@ describe("a real server asked to close", () => {
     home = "";
   });
 
-  async function close(ask: (running: ChildProcess) => void): Promise<{ code: number | null; steps: string[]; stderr: string; sealedBefore: boolean; sealedAfter: boolean }> {
+  async function close(ask: (running: ChildProcess) => void, slowCheckpointer = false): Promise<{ code: number | null; steps: string[]; stdout: string; stderr: string; sealedBefore: boolean; sealedAfter: boolean }> {
     const port = await freePortBlock([0, 1], 19_699, 200);
     home = mkdtempSync(join(tmpdir(), "murage-close-order-"));
     const data = join(home, ".murage");
     mkdirSync(data, { recursive: true });
     writeFileSync(join(data, "config.json"), JSON.stringify({ instances: {} }));
     let stdout = "", stderr = "";
-    const running = child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+    const running = child = spawn(process.execPath, [...(slowCheckpointer ? ["--import", SLOW_CLOSE] : []), join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: join(SERVER_DIR, ".."),
       env: childEnv({ HOME: home, USERPROFILE: home, MURAGE_PORT: String(port), MURAGE_WEBHOOK_PORT: String(port + 1) }),
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
+      // (an IPC channel keeps the server alive by itself: a Cloud home and a plain `node server` have none)
+      stdio: slowCheckpointer ? ["ignore", "pipe", "pipe"] : ["ignore", "pipe", "pipe", "ipc"],
     });
     running.stdout!.on("data", chunk => (stdout += chunk));
     running.stderr!.on("data", chunk => (stderr += chunk));
@@ -52,12 +54,16 @@ describe("a real server asked to close", () => {
     const deadline = Date.now() + 45_000;
     while (!stdout.includes("murage server on") && Date.now() < deadline && running.exitCode === null) await sleep(10);
     expect(stdout, stderr).toContain("murage server on");
+    if (slowCheckpointer) {
+      while (!stdout.includes("CLOSE-PROBE quiet") && Date.now() < deadline && running.exitCode === null) await sleep(50);
+      expect(stdout, stderr).toContain("CLOSE-PROBE quiet");
+    }
     const sealedBefore = sealed(home);
     ask(running);
     const code = await Promise.race([ended, sleep(30_000).then(() => "timeout" as const)]);
     expect(code, stderr).not.toBe("timeout");
     const steps = [...stderr.matchAll(/^event=server-shutdown step=(\S+)$/gm)].map(match => match[1]!);
-    return { code: code as number | null, steps, stderr, sealedBefore, sealedAfter: sealed(home) };
+    return { code: code as number | null, steps, stdout, stderr, sealedBefore, sealedAfter: sealed(home) };
   }
 
   const inOrder = (result: Awaited<ReturnType<typeof close>>, via: string) => {
@@ -72,6 +78,12 @@ describe("a real server asked to close", () => {
 
   it.skipIf(process.platform === "win32")("SIGTERM runs beginAppClose, then gracefulShutdown, and finalCleanup seals last", { timeout: 90_000 }, async () => {
     inOrder(await close(running => running.kill("SIGTERM")), "SIGTERM");
+  });
+
+  it.skipIf(process.platform === "win32")("a server past its start, with no channel to a parent, still finishes every step while the log checkpointer is slow to end", { timeout: 90_000 }, async () => {
+    const result = await close(running => running.kill("SIGTERM"), true);
+    expect(result.stdout, result.stderr).toContain("CLOSE-PROBE checkpointer-asked");
+    inOrder(result, "SIGTERM");
   });
 
   it("the app-close message runs the same steps in the same order (any platform)", { timeout: 90_000 }, async () => {

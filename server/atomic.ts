@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "./counted-fs.ts";
 import { chmodSync, closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { dirname } from "node:path";
-import { loadExclusionAddon } from "./engine-exclusion.ts";
+import { loadExclusionAddon, type ExclusionAddon } from "./engine-exclusion.ts";
 import { registerTestHandle } from "./test-handle-registry.ts";
 import { assertFileWriteAdmission, startWriteFailed } from "./read-only-start.ts";
 
@@ -92,14 +92,25 @@ export function syncDirectory(path: string, platform: NodeJS.Platform = process.
 /** Like `syncParentDirectory`, but says what happened: "synced" when the directory really was fsynced, "unsupported" on Windows or a
  * filesystem that refuses a directory sync (nothing was made durable). An I/O error is thrown. The OUTSIDE-COMPACT barrier needs the
  * difference: a rename is only published on a "synced" directory. `syncParentDirectory` and its callers are unchanged. */
-export function syncParentDirectoryStatus(path: string, platform: NodeJS.Platform = process.platform): "synced" | "unsupported" {
-  if (platform === "win32") return "unsupported";
+export function syncParentDirectoryStatus(path: string, platform: NodeJS.Platform = process.platform, windowsFlush?: (folder: string) => boolean): "synced" | "unsupported" {
+  if (platform === "win32") return windowsFlush?.(dirname(path)) ? "synced" : "unsupported";
   let fd: number;
   try { fd = openSync(dirname(path), "r"); }
   catch (error) { if (DIRECTORY_SYNC_UNSUPPORTED.has(String((error as { code?: unknown } | null)?.code))) return "unsupported"; throw error; }
   try { fsyncSync(fd); return "synced"; }
   catch (error) { if (!DIRECTORY_SYNC_UNSUPPORTED.has(String((error as { code?: unknown } | null)?.code))) throw error; return "unsupported"; }
   finally { closeSync(fd); }
+}
+
+/** Opt-in for `syncParentDirectoryStatus` on Windows: flushes the folder itself through the native addon (a directory handle opened for
+ * writing, FlushFileBuffers). True only when Windows reported the flush done; false without the addon or while the folder is held by
+ * another program. An I/O error is thrown, as a refused fsync is elsewhere. */
+export function flushWindowsFolder(folder: string, addon: Pick<ExclusionAddon, "openFile" | "handleSync" | "handleClose"> | null = loadExclusionAddon()): boolean {
+  if (!addon?.openFile || !addon.handleSync || !addon.handleClose) return false;
+  const handle = addon.openFile(folder, 4);
+  if (handle === null) return false;
+  try { addon.handleSync(handle); return true; }
+  finally { addon.handleClose(handle); }
 }
 
 /** What a published name guarantees: "synced" the rename reached the disk (POSIX directory fsync, or the Windows write-through move);

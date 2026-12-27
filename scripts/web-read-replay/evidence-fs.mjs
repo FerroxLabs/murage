@@ -1,4 +1,4 @@
-import { mkdirSync, chmodSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, chmodSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 function safe(path) {
   const full = resolve(path);
@@ -7,15 +7,17 @@ function safe(path) {
 }
 export function evidenceDir(path) {
   const full = safe(path);
-  const first = mkdirSync(full, { recursive: true, mode: 0o755 });
   // Only directories made by this call, plus its explicit destination.
-  // Existing ancestors may be private fixture homes and must stay private.
-  let current = full;
-  for (;;) {
-    chmodSync(current, 0o755);
-    if (!first || current === first) break;
-    current = dirname(current);
+  // Existing ancestors may be private fixture homes and must stay private,
+  // also one that another process makes meanwhile: each is made on its own.
+  const missing = [];
+  for (let at = full; !existsSync(at) && dirname(at) !== at; at = dirname(at)) missing.unshift(at);
+  for (const directory of missing) {
+    try { mkdirSync(directory, { mode: 0o755 }); } catch (error) { if (error.code === 'EEXIST') continue; throw error; }
+    chmodSync(directory, 0o755);
   }
+  mkdirSync(full, { recursive: true });
+  chmodSync(full, 0o755);
   return full;
 }
 export function writeEvidence(path, data) {

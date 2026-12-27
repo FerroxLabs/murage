@@ -18,6 +18,7 @@ import { FIXTURE_ENGINES, sha256 } from "./receipts-fixture.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REAL_ENGINE = join(HERE, "../smoothness/real-engine.mjs");
 const CANARY = join(HERE, "real-engine-canary.mjs");
+const LEARN = join(HERE, "learn-run.mjs");
 const CHECKER = join(HERE, "real-engine-receipts.mjs");
 const SHA = "c".repeat(40);
 const PACKAGE = "Murage-1.2.3-x86_64.AppImage";
@@ -34,8 +35,9 @@ writeFileSync(join(process.env.SMOOTH_OUT, "results-" + process.env.SMOOTH_LABEL
   realEngine: { engine: process.env.SMOOTH_REAL_ENGINE, cards: 1, steers: 1, stopped: 1, stopMs: 50, completed: 1 } } }));
 `;
 
-/** A working dir with the fixture driver, five signed-in fixture engines, the staged package and a separate local app. */
-function rig() {
+/** A working dir with the fixture driver, five signed-in fixture engines, the staged package and a separate local app.
+ * `builtFrom`: package it as release.yml does, no murageSourceSha, only the UI build's record of its commit. */
+function rig({ builtFrom } = {}) {
   const root = mkdtempSync(join(tmpdir(), "re-canary-"));
   temps.push(root);
   const put = (path, text, mode) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); if (mode) chmodSync(join(root, path), mode); };
@@ -43,7 +45,9 @@ function rig() {
   for (const engine of FIXTURE_ENGINES) put(`bin/${engine}`, `#!/bin/sh\necho "${engine} 9.9.9"\n`, 0o755);
   put("home/.codex/auth.json", "{}"); put("home/.local/share/opencode/auth.json", "{}");
   const app = marker => JSON.stringify({ murageSourceSha: SHA, marker });
-  put(`staged/${PACKAGE}`, `#!/bin/sh\n[ "$1" = --appimage-extract ] || exit 1\nmkdir -p squashfs-root/resources/app\nprintf '%s' '${app("signed")}' > squashfs-root/resources/app/package.json\n`, 0o755);
+  const signed = builtFrom ? JSON.stringify({ marker: "signed" }) : app("signed");
+  const record = builtFrom ? `printf '%s' '${JSON.stringify({ commit: builtFrom })}' > squashfs-root/resources/ui/build-commit.json\n` : "";
+  put(`staged/${PACKAGE}`, `#!/bin/sh\n[ "$1" = --appimage-extract ] || exit 1\nmkdir -p squashfs-root/resources/app squashfs-root/resources/ui\nprintf '%s' '${signed}' > squashfs-root/resources/app/package.json\n${record}`, 0o755);
   put("local/resources/app/package.json", app("local"));
   const env = { ...process.env, PATH: `${join(root, "bin")}${delimiter}${process.env.PATH}`, HOME: join(root, "home"), CLAUDE_CODE_OAUTH_TOKEN: "fixture",
     GEMINI_API_KEY: "fixture", FUIGO_API_KEY: "fixture", TREE_SHA: SHA, SMOOTH_APP_DIR: join(root, "local") };
@@ -77,6 +81,39 @@ test.runIf(linux)("one command runs all five engines on the staged package and i
   const check = spawnSync(process.execPath, [CHECKER, receipts, join(root, "SHA256SUMS")], { env: { ...process.env, SHA }, encoding: "utf8" });
   expect(check.stdout).toContain("REAL-ENGINE RECEIPTS: all five real engines passed");
   expect(check.status).toBe(0);
+});
+
+test.runIf(linux)("a signed release package, which records its commit only in ui/build-commit.json, gets five passing receipts", () => {
+  const { root, env, ran, packageFile } = rig({ builtFrom: SHA });
+  const run = spawnSync(process.execPath, [CANARY, packageFile, join(root, "receipts")], { cwd: root, env: { ...env, SHA }, encoding: "utf8" });
+  expect(ran()).toEqual(FIXTURE_ENGINES.map(engine => ({ engine, marker: "signed" })));
+  expect(run.stdout).toContain(`REAL-ENGINE CANARY: 5/5 engines passed on ${PACKAGE}`);
+  expect(run.status).toBe(0);
+});
+
+test.runIf(linux)("a signed release package built from another commit runs no engine and passes none", () => {
+  const { root, env, ran, packageFile } = rig({ builtFrom: "d".repeat(40) });
+  const run = spawnSync(process.execPath, [CANARY, packageFile, join(root, "receipts")], { cwd: root, env: { ...env, SHA }, encoding: "utf8" });
+  expect(ran()).toEqual([]);
+  expect(run.stdout).toContain(`REAL-ENGINE CANARY: 0/5 engines passed on ${PACKAGE}`);
+  expect(run.status).toBe(1);
+});
+
+test.runIf(linux)("the learn runner boots a signed release package of the RC and refuses one built from another commit", () => {
+  const { root, env } = rig();
+  const app = join(root, "signed-app"), boots = join(root, "boots");
+  mkdirSync(join(app, "resources/ui"), { recursive: true });
+  writeFileSync(join(app, "version"), "38.0.0\n");
+  writeFileSync(join(app, "resources/package.json"), JSON.stringify({ name: "murage", version: "1.2.3" }));
+  writeFileSync(join(app, "murage"), `#!/bin/sh\necho boot >> "${boots}"\nexit 1\n`, { mode: 0o755 });
+  const learn = commit => {
+    writeFileSync(join(app, "resources/ui/build-commit.json"), JSON.stringify({ commit }));
+    return spawnSync(process.execPath, [LEARN, "codex"], { cwd: root, env: { ...env, LEARN_APP_DIR: app, LEARN_OUT: join(root, "learn") }, encoding: "utf8" });
+  };
+  expect(learn("d".repeat(40)).stdout).toMatch(/^LEARN-SCENARIO FAIL packaged .* does not match TREE_SHA$/m);
+  expect(existsSync(boots)).toBe(false);
+  learn(SHA);
+  expect(existsSync(boots)).toBe(true);
 });
 
 test.runIf(linux)("the canary refuses another OS's package or a short sha before running anything", () => {

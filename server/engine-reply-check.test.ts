@@ -16,6 +16,9 @@ afterAll(() => { vi.restoreAllMocks(); removeTempDirSync(checkRoot); });
 import { engineFailure, ENGINE_REPLY_PROMPT, hiddenTurnRunner, withCliMemoryLearning } from "./drivers/cli-memory-learning.ts";
 import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 
+// Windows keeps the check folder under ProgramData, one per user SID; Mac and Linux one per uid beside /tmp.
+const CHECK_FOLDER = process.platform === "win32" ? /\\Murage\\engine-check\\S-1-[\d-]+\\run$/ : /murage-engine-check-[^/\\]+[/\\]run$/;
+
 const engine = (fail?: unknown, text = "ready") => ({ instanceId: `e-${Math.random()}`, displayName: "Claude Code",
   checkReply: vi.fn(async (_signal: AbortSignal) => { if (fail) throw fail; return text; }) });
 
@@ -59,7 +62,7 @@ describe("one real reply decides", () => {
   it("uses the engine's one-shot where it has no hidden session, and stops waiting at the limit", async () => {
     const generateText = vi.fn(async () => "ready");
     expect(await checkEngineReply({ instanceId: "text", generateText })).toEqual({ result: "ready" });
-    expect(generateText).toHaveBeenCalledWith(ENGINE_REPLY_PROMPT, undefined, expect.stringMatching(/murage-engine-check-[^/\\]+[/\\]run$/));
+    expect(generateText).toHaveBeenCalledWith(ENGINE_REPLY_PROMPT, undefined, expect.stringMatching(CHECK_FOLDER));
     expect((await checkEngineReply({ instanceId: "stuck", displayName: "Pi", generateText: () => new Promise<string>(() => {}) }, 20))).toEqual({ result: "refused", line: "Pi did not answer in time. Try again." });
     expect((await checkEngineReply({ instanceId: "none", displayName: "Box" })).result).toBe("refused");
   });

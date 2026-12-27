@@ -20,6 +20,16 @@ export function engineClosedLine(engine: string, code: number | null | undefined
   return `${engine} closed${how ? ` (${how})` : ""} before it finished its reply${lastWords ? `: ${lastWords}` : ""}`;
 }
 
+/** A turn the engine ended itself for a reason other than finishing: why, then
+ * the one next step that fits that reason (upstream d1502c648, 0bbd9d4c5). */
+export function acpStopReasonMessage(engine: string, reason: string | null | undefined): string {
+  const [why, next] = reason === "max_tokens" ? ["reached its reply length limit", "Ask it to continue, or ask for a shorter answer."]
+    : reason === "max_turn_requests" ? ["reached its limit of steps for one turn", "Ask it to carry on from where it stopped, or split the task."]
+    : reason === "refusal" ? ["declined to continue", "Reword the request, or switch this bot to another AI."]
+    : ["stopped before it finished", "Send the message again."];
+  return `${engine} ${why}, so this turn ended early. ${next}`;
+}
+
 /** A mounted turn ends before its prompt when a required connected app never connected: the relay fails closed, and the owner
  * reads why and what to do, not an exit code. Nothing was sent to the engine. */
 export function mountNeverConnectedLine(engine: string): string {

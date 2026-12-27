@@ -299,3 +299,91 @@ describe('CHROME-RESUME W8-W14, W17-W20 (server, real runtime behind the broker 
     expect((await h.ext()).state).toBe('paused'); expect(h.server().state).toBe('paused');
   });
 });
+
+describe('a paused task does not hold the bot forever', () => {
+  const state = (h: H) => h.service.status().bindings.find(item => item.bindingId === h.id)?.state;
+  const saved = async (h: H, pausedReason?: string) => { await h.restart(record => { record.state = 'paused'; if (pausedReason) record.pausedReason = pausedReason; }); };
+  const hello = async (h: H) => { h.service.onHello('profile_1'); await h.settle(); };
+  it('after a Murage restart, the first connection of Chrome closes a saved pause whose tab is gone', async () => {
+    const h = await paused(); await h.f.runtime.removed(1); await h.settle(); await saved(h);
+    expect(state(h)).toBe('paused');
+    await hello(h);
+    expect(state(h)).toBe('stopped');
+    expect((await h.ext()).state).toBe('stopped');
+  });
+  it('a saved pause whose tab is still open stays, and so does one that waits for the owner to check a page', async () => {
+    const open = await paused(); await saved(open); await hello(open); expect(state(open)).toBe('paused');
+    const unsure = await paused(); await unsure.f.runtime.removed(1); await unsure.settle(); await saved(unsure, 'uncertain'); await hello(unsure); expect(state(unsure)).toBe('paused');
+  });
+  it('a pause of this session stays when Chrome only reconnects', async () => {
+    const h = await paused(); await h.f.runtime.removed(1); await h.settle(); await hello(h); expect(state(h)).toBe('paused');
+  });
+  it('leaving the extension finishes for a task found after a restart whose tab Chrome still has', async () => {
+    const h = await paused(); await saved(h);
+    await expect(h.integration.releaseBot('bot')).resolves.toBeUndefined();
+    expect((await h.ext()).state).toBe('stopped');
+  });
+  it('leaving the extension finishes for a task Chrome no longer knows', async () => {
+    const h = await paused(); await saved(h);
+    h.refuse.set('stop', 'unknown_binding'); h.refuse.set('status', 'unknown_binding');
+    await expect(h.integration.releaseBot('bot')).resolves.toBeUndefined();
+  });
+  it('a stop Chrome refused for another reason is still not counted as done', async () => {
+    const h = await paused(); h.refuse.set('stop', 'persistence_failed');
+    await expect(h.integration.releaseBot('bot')).rejects.toThrow('Chrome has not acknowledged');
+  });
+  it('an authorized chat gets one new task after a stopped one; without Chrome the stopped one is forgotten; no other chat is touched', async () => {
+    const h = await paused(), all = () => h.service.status().bindings, chat = all()[0]!.threadId;
+    const started = () => h.integration.startChat('bot', chat).then(() => all().filter(item => item.threadId === chat).map(item => item.state));
+    (h.integration as unknown as { options: { bot: unknown } }).options.bot = () => ({ id: 'bot', name: 'Dax', browserExtensionProfileId: 'profile_1' });
+    expect(await started(), 'a paused task is not replaced').toEqual(['paused']);
+    await h.service.stop(h.id);
+    await h.integration.startChat('bot', 'another-chat'); expect(all()).toHaveLength(1);
+    h.refuse.set('bind', 'persistence_failed');
+    expect(await started(), 'a refused start leaves nothing behind').toEqual([]);
+    h.refuse.delete('bind');
+    const next = await h.service.ensureBinding({ botId: 'bot', threadId: chat, profileId: 'profile_1' });
+    expect(all().filter(item => item.threadId === chat).map(item => [item.bindingId, item.state])).toEqual([[next.bindingId, 'active']]);
+    expect((await h.f.command('status', {}, 1, next.bindingId)).result, 'Chrome made it').toMatchObject({ state: 'active' });
+  });
+  it('a start Chrome refused leaves no task, and the next press on the stopped one makes a real task', async () => {
+    const h = await paused(); await h.service.stop(h.id); await h.settle();
+    const ids = () => h.service.status().bindings.map(item => item.bindingId), press = () => h.integration.ownerAction(h.id, 'start', { surface: 'desktop' }) as Promise<{ bindingId: string }>;
+    h.refuse.set('bind', 'persistence_failed');
+    await expect(press()).rejects.toThrow('persistence_failed'); expect(ids()).toEqual([h.id]);
+    await expect(h.service.ensureBinding({ botId: 'bot', threadId: 'another-chat', profileId: 'profile_1' })).rejects.toThrow('persistence_failed'); expect(ids()).toEqual([h.id]);
+    h.refuse.delete('bind');
+    const next = await press();
+    expect((await h.f.command('status', {}, 1, next.bindingId)).result, 'Chrome made it').toMatchObject({ state: 'active' });
+  });
+  it('a start whose answer was lost leaves no task in Murage, and the one Chrome made is stopped', async () => {
+    const h = await paused(); await h.service.stop(h.id); await h.settle();
+    const send = h.broker.request; let made = '';
+    h.broker.request = async (profile, command) => { const reply = await send(profile, command); if (command.operation !== 'bind') return reply; made = command.bindingId; throw Error('deadline_exceeded_uncertain'); };
+    await expect(h.service.startNewTask(h.id)).rejects.toThrow('deadline_exceeded_uncertain'); await h.settle();
+    expect(h.service.status().bindings.map(item => item.bindingId)).toEqual([h.id]);
+    expect((await h.f.command('status', {}, 1, made)).result).toMatchObject({ state: 'stopped' });
+  });
+  it('a Resume asks whether a waiting choice can apply; a Continue does not, its reply goes on in this browser', async () => {
+    const h = await paused(), settled: string[] = [];
+    (h.integration as unknown as { options: { stopSettled: unknown } }).options.stopSettled = (id: string) => settled.push(id);
+    const resumed = async () => { h.integration.handleBrokerMessage('profile_1', { version: 1, type: 'event', bindingId: h.id, generation: h.server().generation, event: 'resumed', data: {} }); await h.settle(); };
+    await resumed(); expect(settled).toEqual(['bot']);
+    await h.restart(record => { record.state = 'paused'; record.pausedReason = 'handoff'; record.handoffText = 'Please do this step.'; }); expect(h.server().pausedReason).toBe('handoff');
+    await resumed(); expect(settled).toEqual(['bot']);
+  });
+  it('a step that may not have finished is named in its chat also when its record was not loaded yet', async () => {
+    const h = await paused(); await saved(h, 'uncertain');
+    const loaded = h.service, inner = h.integration as unknown as { service: unknown; start: unknown; savedBindingFor: unknown; ownerLine: unknown }, lines: string[] = [];
+    inner.service = undefined; inner.savedBindingFor = () => true; inner.start = async () => (inner.service = loaded); inner.ownerLine = (_context: unknown, text: string) => lines.push(text);
+    await h.integration.endPaused('bot', () => false);
+    expect(state(h)).toBe('stopped'); expect(lines).toHaveLength(1);
+  });
+  it('while a chosen browser waits, the turn hears why, never that Chrome is not connected', async () => {
+    const h = await paused(), bot = { id: 'bot', name: 'Dax', browserMode: 'chrome-extension', pendingBrowserChoice: { mode: 'chrome-extension', profile: 'profile_1' } };
+    const refused = async () => h.integration.bind(bot as never, 'another-chat').then(() => ({}), (error: Error & { code?: string }) => ({ code: error.code, text: error.message }));
+    expect(await refused()).toEqual({ code: 'switch_paused', text: 'Dax has a paused step in Chrome. Resume or Stop it there, then the switch happens.' });
+    await h.service.stop(h.id);
+    expect(await refused()).toEqual({ code: 'switch_running', text: 'Dax switches when this turn ends.' });
+  });
+});

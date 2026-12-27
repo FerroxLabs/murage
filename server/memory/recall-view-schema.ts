@@ -182,6 +182,12 @@ export function recallPurgeOwed(db: DatabaseSync): boolean {
     ? db.prepare('SELECT done FROM transcript_index_state WHERE name=?').get(RECALL_UPGRADE_MARK) as {done?:number}|undefined : undefined;
   return Number(mark?.done)!==1 || leftoverRecallViews(db);
 }
+/** Whether words of a leftover view may stand in the raw file: a view table holds a row, or the erased pages wait for their checked fold (mark
+ *  done=0). A file that only lacks the mark had nothing to erase. Unreadable: they may. */
+export function recallErasureUnfinished(db: DatabaseSync): boolean {
+  try { return leftoverRecallViews(db) || !!db.prepare('SELECT 1 FROM transcript_index_state WHERE name=? AND done=0').get(RECALL_UPGRADE_MARK); }
+  catch { return true; }
+}
 /** The checked fold of the progress rule: checkedTruncate (wal-maintenance.ts), tried again once a second for at most RECALL_COPY_WAIT_MS
  *  (each try also waits in the connection's busy handler); `beat` keeps the upgrade screen moving. A try that passes ends
  *  the wait. None passed: WAL_CHECKPOINT_INCOMPLETE, and a full disk or damage one of them met is the one thrown, never hidden behind a later
@@ -314,8 +320,9 @@ export function dropLeftoverRecallViews(db: DatabaseSync): number|undefined {
  *  a walk is owed; a 1.0.22 file with a stuck revoke queue never dropped them). PRIVACY: while a forget's walk is owed its words cannot be
  *  told apart from live ones, so EVERY term row is deleted with secure_delete ON (freed pages zeroed) before the tables drop; the other
  *  derived tables hold ids only. The tables come back empty, the storage meter reads 0 and the upgrade mark is written with skipped=1
- *  (warm-active-only: a view is built only for a reader that asks). A crash before the commit leaves the file at 13 with its views. */
-export function dropRecallViewsAtSchema14(db: DatabaseSync): { terms: number; views: number } {
+ *  (warm-active-only: a view is built only for a reader that asks). The migration passes done=0: its zeroed pages are only in the log at its
+ *  commit, so the open still owes the checked fold (finishRecallPurge) before anything copies the raw file. A crash before the commit leaves the file at 13 with its views. */
+export function dropRecallViewsAtSchema14(db: DatabaseSync, done: 0 | 1 = 1): { terms: number; views: number } {
   if(!db.isTransaction)throw new Error('MEMORY_RECALL_DROP_NO_TRANSACTION');
   if(!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_recall_views'").get())return { terms: 0, views: 0 };
   const secure=Number((db.prepare('PRAGMA secure_delete').get() as {secure_delete?:number}|undefined)?.secure_delete??0);
@@ -330,7 +337,7 @@ export function dropRecallViewsAtSchema14(db: DatabaseSync): { terms: number; vi
   db.exec('UPDATE memory_recall_storage SET bytes=0 WHERE id=1');
   db.exec("CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID");
   db.prepare('DELETE FROM transcript_index_state WHERE name>=? AND name<?').run(BUILT,BUILT.slice(0,-1)+';');
-  db.prepare('INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,?,1)').run(RECALL_UPGRADE_MARK,Math.max(0,free()-before));
+  db.prepare('INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,?,?,1)').run(RECALL_UPGRADE_MARK,done,Math.max(0,free()-before));
   return { terms, views };
 }
 /** `purge: false` (DESIGN-M300-FIRSTOPEN-WAL-1026 D-A1, both calls inside migrateMemorySchema): the schema, the guard and the excluded rows

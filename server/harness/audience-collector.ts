@@ -297,7 +297,7 @@ function extract(event: ExecutionEvent, envelope: HostEnvelope, stream: string, 
       const itemType = value(event, 'itemType'); shape.itemType = itemType;
       if (itemType === 'assistant_text') text(event, 'text', shape, 'text', 'snapshot');
       if (itemType === 'assistant_image') text(event, 'alt', shape);
-      if (itemType === 'tool') { text(event, 'detail', shape); bool(event, 'ok', shape); preview('result'); } break;
+      if (itemType === 'tool') { text(event, 'detail', shape); text(event, 'notRunFile', shape); bool(event, 'ok', shape); preview('result'); } break;
     }
     case 'content.delta': shape.streamKind = value(event, 'streamKind'); text(event, 'delta', shape, 'delta', 'delta'); break;
     case 'content.reset': shape.streamKind = value(event, 'streamKind'); break;

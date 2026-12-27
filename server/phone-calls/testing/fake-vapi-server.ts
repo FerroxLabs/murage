@@ -12,7 +12,8 @@ interface FakeVapiOptions {
   now?: () => number;
   numbers?: readonly unknown[];
   orderCalls?: (calls: FakeCall[]) => FakeCall[];
-  beforeBody?: (request: FakeRequest) => number | void | Promise<number | void>;
+  /** `gone` settles when the caller's connection has ended, as this vendor sees it. */
+  beforeBody?: (request: FakeRequest, gone: Promise<void>) => number | void | Promise<number | void>;
   beforeReply?: (request: FakeRequest) => void | Promise<void>;
 }
 
@@ -30,7 +31,8 @@ export async function startFakeVapi(options: FakeVapiOptions = {}) {
       await options.beforeReply?.(entry);
       if (!res.destroyed) res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     };
-    const failure = await options.beforeBody?.(entry);
+    const gone = new Promise<void>(resolve => res.once("close", resolve));
+    const failure = await options.beforeBody?.(entry, gone);
     if (failure !== undefined) {
       requests.push(entry);
       return reply(failure, {});
@@ -54,6 +56,7 @@ export async function startFakeVapi(options: FakeVapiOptions = {}) {
       return reply(201, { id });
     }
     const assistant = entry.path.match(/^\/assistant\/([\w-]+)$/);
+    if (assistant && entry.method === "GET" && assistants.has(assistant[1]!)) return reply(200, { ...assistants.get(assistant[1]!), id: assistant[1] });
     if (assistant && entry.method === "DELETE") return reply(assistants.delete(assistant[1]!) ? 200 : 404, {});
     if (entry.path === "/call" && entry.method === "POST" && body) {
       const id = `fixture-call-${++creates}`;

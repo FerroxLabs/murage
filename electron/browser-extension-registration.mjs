@@ -14,7 +14,7 @@ const fail = (code, message = 'Browser helper setup needs repair. No existing re
 /** Match only the constructors that Murage owns, using the target platform's path rules. */
 export function ownedRegistrationDirectoryParts(options, directory, platform = process.platform) {
   if (typeof options.dataDir !== 'string' || typeof directory !== 'string') return null;
-  const paths = platform === 'win32' ? path.win32 : path;
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   const candidates = [['browser-extension', 'native-host'], ...(platform === 'win32' ? [['bx-run']] : [])];
   return candidates.find(parts => lexicalKey(paths.join(options.dataDir, ...parts), platform) === lexicalKey(directory, platform)) ?? null;
 }

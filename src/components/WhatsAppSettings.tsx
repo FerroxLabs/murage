@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import { t } from "@/lib/i18n";
+import { sw } from "@/lib/settings-words";
 import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { WHATSAPP_CLOUD_COPY } from "@/lib/channel-credentials";
 import { api } from "@/state/store";
@@ -78,25 +78,25 @@ export function whatsappStatusFrom(value: unknown): WhatsAppStatus {
 }
 
 export function whatsappMessage(status: WhatsAppStatus | null): string {
-  if (!status) return t("whatsapp.health.checking");
+  if (!status) return sw("whatsapp.health.checking");
   switch (status.state) {
-    case "idle": return t("whatsapp.health.idle");
-    case "verifying": return t("whatsapp.health.checking");
-    case "linking": return status.pairingCode ? t("whatsapp.state.linkingCode") : t("whatsapp.state.linking");
-    case "restarting": return t("whatsapp.state.restarting");
-    case "connected": return status.number ? t("whatsapp.state.connected", { number: status.number, device: t("whatsapp.device") }) : t("whatsapp.state.connectedNoNumber", { device: t("whatsapp.device") });
-    case "retry": return t("whatsapp.state.retry");
-    case "logged-out": return t("whatsapp.state.loggedOut");
-    case "conflict": return t("whatsapp.state.conflict");
+    case "idle": return sw("whatsapp.health.idle");
+    case "verifying": return sw("whatsapp.health.checking");
+    case "linking": return status.pairingCode ? sw("whatsapp.state.linkingCode") : sw("whatsapp.state.linking");
+    case "restarting": return sw("whatsapp.state.restarting");
+    case "connected": return status.number ? sw("whatsapp.state.connected", { number: status.number, device: sw("whatsapp.device") }) : sw("whatsapp.state.connectedNoNumber", { device: sw("whatsapp.device") });
+    case "retry": return sw("whatsapp.state.retry");
+    case "logged-out": return sw("whatsapp.state.loggedOut");
+    case "conflict": return sw("whatsapp.state.conflict");
     case "blocked":
-      if (status.error === "cloud-api-not-available") return t("whatsapp.state.blocked.cloud");
+      if (status.error === "cloud-api-not-available") return sw("whatsapp.state.blocked.cloud");
       switch (status.blockedReason) {
-        case "forbidden": return t("whatsapp.state.blocked.forbidden");
-        case "multidevice-mismatch": return t("whatsapp.state.blocked.update");
-        case "retry-limit": return t("whatsapp.state.blocked.retryLimit");
-        case "credential-store": return t("whatsapp.state.blocked.credentialStore");
-        case "key-missing": case "auth-unreadable": case "auth-dir": return whatsappCloud(status) ? WHATSAPP_CLOUD_COPY.unreadable : t("whatsapp.state.blocked.unreadable");
-        default: return t("whatsapp.state.blocked.other");
+        case "forbidden": return sw("whatsapp.state.blocked.forbidden");
+        case "multidevice-mismatch": return sw("whatsapp.state.blocked.update");
+        case "retry-limit": return sw("whatsapp.state.blocked.retryLimit");
+        case "credential-store": return sw("whatsapp.state.blocked.credentialStore");
+        case "key-missing": case "auth-unreadable": case "auth-dir": return whatsappCloud(status) ? WHATSAPP_CLOUD_COPY.unreadable : sw("whatsapp.state.blocked.unreadable");
+        default: return sw("whatsapp.state.blocked.other");
       }
   }
 }
@@ -127,15 +127,15 @@ export function whatsappCopy(status: Pick<WhatsAppStatus, "cloud"> | null, cloud
   const cloud = { how: WHATSAPP_CLOUD_COPY.how, unlinkConfirm: WHATSAPP_CLOUD_COPY.unlinkConfirm };
   if (status?.cloud === true) return { ...cloud, local: WHATSAPP_CLOUD_COPY.local, phoneCleanup: WHATSAPP_CLOUD_COPY.phoneCleanup };
   if (cloudWindow) return { ...cloud, local: WHATSAPP_CLOUD_COPY.localGeneric, phoneCleanup: null };
-  return { how: t("whatsapp.risk.how"), local: t("whatsapp.risk.local"), phoneCleanup: null, unlinkConfirm: t("whatsapp.unlinkConfirm") };
+  return { how: sw("whatsapp.risk.how"), local: sw("whatsapp.risk.local"), phoneCleanup: null, unlinkConfirm: sw("whatsapp.unlinkConfirm") };
 }
 /** SIMPLE-COPY 1: the sentences Simple moves off the card, word for word, in this order. */
 export function WhatsAppHowThisWorks({ copy = whatsappCopy(null, false) }: { copy?: WhatsAppCopy } = {}) {
   return <>
-    <p>{t("whatsapp.intro")}</p>
-    <p className="font-medium text-ink">{t("whatsapp.risk.title")}</p>
-    <p>{copy.how}</p><p>{t("whatsapp.risk.unofficial")}</p>{copy.local && <p>{copy.local}</p>}{copy.phoneCleanup && <p>{copy.phoneCleanup}</p>}<p>{t("whatsapp.risk.official")}</p>
-    <p>{t("whatsapp.mode.help")}</p>
+    <p>{sw("whatsapp.intro")}</p>
+    <p className="font-medium text-ink">{sw("whatsapp.risk.title")}</p>
+    <p>{copy.how}</p><p>{sw("whatsapp.risk.unofficial")}</p>{copy.local && <p>{copy.local}</p>}{copy.phoneCleanup && <p>{copy.phoneCleanup}</p>}<p>{sw("whatsapp.risk.official")}</p>
+    <p>{sw("whatsapp.mode.help")}</p>
   </>;
 }
 export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; arrivalAnchor?: string | null } = {}) {
@@ -159,7 +159,7 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
     try { await work(expected); }
     catch {
       if (mounted.current && expected === version.current) {
-        setError(t(`whatsapp.error.${action}` as never) || t("whatsapp.error.status"));
+        setError(sw(`whatsapp.error.${action}`) || sw("whatsapp.error.status"));
         if (action !== "status") try { await refresh(expected); } catch { setRefreshError(true); }
       }
     } finally { gate.current = false; if (mounted.current) setBusy(null); }
@@ -198,10 +198,10 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
   const settings = status?.settings;
   const saveSettings = (patch: Partial<WhatsAppSettingsValue>) => run("save", async expected => {
     await api("/api/config", { method: "PATCH", body: JSON.stringify({ whatsapp: patch }) });
-    await refresh(expected); if (mounted.current) setNotice(t("whatsapp.saved"));
+    await refresh(expected); if (mounted.current) setNotice(sw("whatsapp.saved"));
   });
   const link = (via: "qr" | "code") => run("link", async expected => {
-    if (via === "code" && !phone.replace(/\D/g, "").match(/^\d{8,15}$/)) { setError(t("whatsapp.error.phone")); return; }
+    if (via === "code" && !phone.replace(/\D/g, "").match(/^\d{8,15}$/)) { setError(sw("whatsapp.error.phone")); return; }
     apply(await api("/api/whatsapp/link", { method: "POST", body: JSON.stringify(via === "code" ? { method: "code", phone: phone.replace(/\D/g, "") } : { method: "qr" }) }), expected);
   });
   const addAllow = () => {
@@ -220,147 +220,147 @@ export function WhatsAppSettings({ mode, arrivalAnchor }: { mode?: SettingsMode;
   const setActivation = (jid: string, activation: "mention" | "always") => groupsFor && setGroups_({ allow: groupsFor.allow.map(x => x.jid === jid ? { ...x, activation } : x) });
   const shownGroups: Array<{ jid: string; name: string; entry?: WhatsAppGroupEntry }> = [];
   for (const g of groups ?? []) shownGroups.push({ ...g, entry: groupsFor?.allow.find(x => x.jid === g.jid) });
-  for (const e of groupsFor?.allow ?? []) if (!shownGroups.some(g => g.jid === e.jid)) shownGroups.push({ jid: e.jid, name: e.name ?? t("whatsapp.groups.saved"), entry: e });
+  for (const e of groupsFor?.allow ?? []) if (!shownGroups.some(g => g.jid === e.jid)) shownGroups.push({ jid: e.jid, name: e.name ?? sw("whatsapp.groups.saved"), entry: e });
   const off = Boolean(busy) || !status || status.busy;
   const copy = whatsappCopy(status);
 
   return <section aria-labelledby="whatsapp-settings-name" className="min-w-0 rounded-xl border border-hairline/40 bg-card p-4">
-    <h3 id="whatsapp-settings-name"className="text-[15px] font-semibold text-ink">{t("whatsapp.title")}</h3>
-    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? t("whatsapp.simple.sentence") : t("whatsapp.intro")}</p>
+    <h3 id="whatsapp-settings-name"className="text-[15px] font-semibold text-ink">{sw("whatsapp.title")}</h3>
+    <p className="mt-1 text-[12px] leading-relaxed text-ink-secondary">{piped ? sw("whatsapp.simple.sentence") : sw("whatsapp.intro")}</p>
     {!piped && <div className="mt-3 rounded-lg bg-inset p-3 text-[12px] leading-relaxed text-ink-secondary">
-      <h4 className="text-[13px] font-medium text-ink">{t("whatsapp.risk.title")}</h4>
-      <p className="mt-1">{copy.how}</p><p className="mt-2">{t("whatsapp.risk.unofficial")}</p>{copy.local && <p className="mt-2">{copy.local}</p>}
+      <h4 className="text-[13px] font-medium text-ink">{sw("whatsapp.risk.title")}</h4>
+      <p className="mt-1">{copy.how}</p><p className="mt-2">{sw("whatsapp.risk.unofficial")}</p>{copy.local && <p className="mt-2">{copy.local}</p>}
       {copy.phoneCleanup && <p className="mt-2">{copy.phoneCleanup}</p>}
-      <p className="mt-2">{t("whatsapp.risk.official")}</p>
+      <p className="mt-2">{sw("whatsapp.risk.official")}</p>
     </div>}
     <p role="status" className="mt-3 text-[12px] font-medium text-ink">{whatsappMessage(status)}</p>
-    {status?.state === "connected" && <p className="mt-1 text-[12px] text-ink-secondary">{t("whatsapp.status.chief")}</p>}
-    <SetupArea id="whatsapp-setup-area" mode={mode ?? "advanced"} label={status?.linked || status?.canUnlink ? t("whatsapp.simple.manage") : t("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
-    {piped && <p className="mt-3 text-[12px] text-ink-secondary">{t("whatsapp.risk.short")}</p>}
+    {status?.state === "connected" && <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.status.chief")}</p>}
+    <SetupArea id="whatsapp-setup-area" mode={mode ?? "advanced"} label={status?.linked || status?.canUnlink ? sw("whatsapp.simple.manage") : sw("whatsapp.simple.setUp")} forceOpen={linkState === "linking" || confirmUnlink} controlAnchor="whatsapp-settings-title" arrivalAnchor={arrivalAnchor} focusFirst={false}>
+    {piped && <p className="mt-3 text-[12px] text-ink-secondary">{sw("whatsapp.risk.short")}</p>}
     {canLink && <div className="mt-3">
-      {method === "code" && <label className="block text-[12px] text-ink-secondary">{t("whatsapp.link.phone")}
+      {method === "code" && <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.link.phone")}
         <input name="whatsapp-phone" type="tel" inputMode="numeric" autoComplete="off" maxLength={24} value={phone} disabled={off} onChange={e => setPhone(e.target.value)} className={inputClass} />
-        <span className="mt-1 block">{t("whatsapp.link.phoneHelp")}</span></label>}
+        <span className="mt-1 block">{sw("whatsapp.link.phoneHelp")}</span></label>}
       <div className="mt-2 flex flex-wrap gap-2">
-        <button type="button" data-setting-control="whatsapp-settings-title" className={primaryClass} disabled={off} onClick={() => void link(method)}>{busy === "link" ? t("whatsapp.link.starting") : linkState === "idle" ? t("whatsapp.link.qr") : t("whatsapp.link.relink")}</button>
-        <button type="button" className={buttonClass} disabled={off} onClick={() => setMethod(method === "qr" ? "code" : "qr")}>{method === "qr" ? t("whatsapp.link.code") : t("whatsapp.link.qrInstead")}</button>
+        <button type="button" data-setting-control="whatsapp-settings-title" className={primaryClass} disabled={off} onClick={() => void link(method)}>{busy === "link" ? sw("whatsapp.link.starting") : linkState === "idle" ? sw("whatsapp.link.qr") : sw("whatsapp.link.relink")}</button>
+        <button type="button" className={buttonClass} disabled={off} onClick={() => setMethod(method === "qr" ? "code" : "qr")}>{method === "qr" ? sw("whatsapp.link.code") : sw("whatsapp.link.qrInstead")}</button>
       </div>
     </div>}
     {linkState === "linking" && <div className="mt-3 rounded-lg bg-inset p-3 text-[12px] text-ink">
       {status?.pairingCode ? <>
-        <p className="text-ink-secondary">{t("whatsapp.link.codeSteps")}</p>
-        <code className="mt-2 block text-[22px] tracking-[0.3em] select-all" aria-label={t("whatsapp.pairing.code")}>{status.pairingCode.code}</code>
-        {status.pairingCode.phone && <p className="mt-1 text-ink-secondary">{t("whatsapp.link.codeFor", { number: `+${status.pairingCode.phone}` })}</p>}
+        <p className="text-ink-secondary">{sw("whatsapp.link.codeSteps")}</p>
+        <code className="mt-2 block text-[22px] tracking-[0.3em] select-all" aria-label={sw("whatsapp.pairing.code")}>{status.pairingCode.code}</code>
+        {status.pairingCode.phone && <p className="mt-1 text-ink-secondary">{sw("whatsapp.link.codeFor", { number: `+${status.pairingCode.phone}` })}</p>}
       </> : status?.qr ? <>
-        <p className="text-ink-secondary">{t("whatsapp.link.steps")}</p>
-        <div className="mt-2 inline-block rounded-lg bg-white p-3" role="img" aria-label={t("whatsapp.link.qrAlt")}><QRCodeSVG value={status.qr.text} size={256} /></div>
-        <p className="mt-2 text-ink-secondary">{t("whatsapp.link.sameDevice")}</p>
-        <button type="button" className={`${buttonClass} mt-2`} disabled={off} onClick={() => setMethod("code")}>{t("whatsapp.link.code")}</button>
-      </> : <p className="text-ink-secondary">{t("whatsapp.link.waiting")}</p>}
+        <p className="text-ink-secondary">{sw("whatsapp.link.steps")}</p>
+        <div className="mt-2 inline-block rounded-lg bg-white p-3" role="img" aria-label={sw("whatsapp.link.qrAlt")}><QRCodeSVG value={status.qr.text} size={256} /></div>
+        <p className="mt-2 text-ink-secondary">{sw("whatsapp.link.sameDevice")}</p>
+        <button type="button" className={`${buttonClass} mt-2`} disabled={off} onClick={() => setMethod("code")}>{sw("whatsapp.link.code")}</button>
+      </> : <p className="text-ink-secondary">{sw("whatsapp.link.waiting")}</p>}
     </div>}
     {linkState === "linking" && method === "code" && !status?.pairingCode && <div className="mt-2">
-      <label className="block text-[12px] text-ink-secondary">{t("whatsapp.link.phone")}
+      <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.link.phone")}
         <input name="whatsapp-phone" type="tel" inputMode="numeric" autoComplete="off" maxLength={24} value={phone} disabled={off} onChange={e => setPhone(e.target.value)} className={inputClass} /></label>
-      <button type="button" className={`${primaryClass} mt-2`} disabled={off} onClick={() => void link("code")}>{t("whatsapp.link.code")}</button>
+      <button type="button" className={`${primaryClass} mt-2`} disabled={off} onClick={() => void link("code")}>{sw("whatsapp.link.code")}</button>
     </div>}
 
     <div className="mt-3 flex flex-wrap gap-2">
-      {canResume && <button type="button" className={buttonClass} disabled={off} onClick={() => void run("resume", async expected => { await api("/api/whatsapp/resume", { method: "POST", body: "{}" }); await refresh(expected); })}>{busy === "resume" ? t("whatsapp.resuming") : t("whatsapp.resume")}</button>}
-      <button type="button" className={buttonClass} disabled={Boolean(busy)} onClick={() => void run("status", refresh)}>{t("whatsapp.refresh")}</button>
-      {canUnlink && !confirmUnlink && <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => setConfirmUnlink(true)}>{t("whatsapp.unlink")}</button>}
+      {canResume && <button type="button" className={buttonClass} disabled={off} onClick={() => void run("resume", async expected => { await api("/api/whatsapp/resume", { method: "POST", body: "{}" }); await refresh(expected); })}>{busy === "resume" ? sw("whatsapp.resuming") : sw("whatsapp.resume")}</button>}
+      <button type="button" className={buttonClass} disabled={Boolean(busy)} onClick={() => void run("status", refresh)}>{sw("whatsapp.refresh")}</button>
+      {canUnlink && !confirmUnlink && <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => setConfirmUnlink(true)}>{sw("whatsapp.unlink")}</button>}
     </div>
-    {confirmUnlink && <div role="alertdialog" data-box-exempt="inline confirm inside a section" aria-label={t("whatsapp.unlink")} className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
+    {confirmUnlink && <div role="alertdialog" data-box-exempt="inline confirm inside a section" aria-label={sw("whatsapp.unlink")} className="mt-2 rounded-lg bg-inset p-3 text-[12px] text-ink">
       <p>{copy.unlinkConfirm}</p>
       <div className="mt-2 flex gap-2">
-        <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => void run("unlink", async expected => { await api("/api/whatsapp/unlink", { method: "POST", body: "{}" }); setConfirmUnlink(false); await refresh(expected); })}>{busy === "unlink" ? t("whatsapp.unlinking") : t("whatsapp.unlinkYes")}</button>
-        <button type="button" className={buttonClass} onClick={() => setConfirmUnlink(false)}>{t("whatsapp.cancel")}</button>
+        <button type="button" className={`${buttonClass} text-danger`} disabled={off} onClick={() => void run("unlink", async expected => { await api("/api/whatsapp/unlink", { method: "POST", body: "{}" }); setConfirmUnlink(false); await refresh(expected); })}>{busy === "unlink" ? sw("whatsapp.unlinking") : sw("whatsapp.unlinkYes")}</button>
+        <button type="button" className={buttonClass} onClick={() => setConfirmUnlink(false)}>{sw("whatsapp.cancel")}</button>
       </div>
     </div>}
 
     {status?.linked && settings && <>
-      <h4 className="mt-5 text-[13px] font-medium text-ink">{t("whatsapp.mode.title")}</h4>
-      <div role="radiogroup" aria-label={t("whatsapp.mode.title")}>
+      <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.mode.title")}</h4>
+      <div role="radiogroup" aria-label={sw("whatsapp.mode.title")}>
         {(["self-chat", "contacts"] as const).map(m => <label key={m} className={checkClass}>
-          <input type="radio" name="whatsapp-mode" checked={settings.mode === m} disabled={off} onChange={() => void saveSettings({ mode: m })} />{m === "self-chat" ? t("whatsapp.mode.self") : t("whatsapp.mode.contacts")}</label>)}
+          <input type="radio" name="whatsapp-mode" checked={settings.mode === m} disabled={off} onChange={() => void saveSettings({ mode: m })} />{m === "self-chat" ? sw("whatsapp.mode.self") : sw("whatsapp.mode.contacts")}</label>)}
       </div>
-      {!piped && <p className="text-[12px] text-ink-secondary">{t("whatsapp.mode.help")}</p>}
+      {!piped && <p className="text-[12px] text-ink-secondary">{sw("whatsapp.mode.help")}</p>}
 
       {settings.mode === "contacts" && <>
         <InAdvanced slot="allow-lists"><div className="rounded-xl bg-card p-4">
-        <h4 className="mt-5 text-[13px] font-medium text-ink">{t("whatsapp.allow.title")}</h4>
-        {settings.allowFrom.length === 0 ? <p className="mt-1 text-[12px] text-ink-secondary">{t("whatsapp.allow.empty")}</p> :
+        <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.allow.title")}</h4>
+        {settings.allowFrom.length === 0 ? <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.allow.empty")}</p> :
           <ul className="mt-1 space-y-1">{settings.allowFrom.map(n => <li key={n} className="flex items-center justify-between gap-2 text-[12px] text-ink">
-            <span>+{n}</span><button type="button" className={buttonClass} disabled={off} aria-label={t("whatsapp.allow.remove", { number: `+${n}` })}
+            <span>+{n}</span><button type="button" className={buttonClass} disabled={off} aria-label={sw("whatsapp.allow.remove", { number: `+${n}` })}
               onClick={() => void saveSettings({ allowFrom: settings.allowFrom.filter(x => x !== n) })}>×</button></li>)}</ul>}
-        <label className="mt-2 block text-[12px] text-ink-secondary">{t("whatsapp.allow.label")}
+        <label className="mt-2 block text-[12px] text-ink-secondary">{sw("whatsapp.allow.label")}
           <input name="whatsapp-allow" data-setting-control="whatsapp-allow-heading" type="tel" inputMode="numeric" autoComplete="off" maxLength={24} value={allowInput} disabled={off} onChange={e => setAllowInput(e.target.value)} className={inputClass} /></label>
-        {allowError && <p role="alert" className="mt-1 text-[12px] text-warning">{t("whatsapp.allow.invalid")}</p>}
-        <button type="button" className={`${buttonClass} mt-2`} disabled={off || !allowInput.trim() || settings.allowFrom.length >= 200} onClick={addAllow}>{t("whatsapp.allow.add")}</button>
-        {settings.allowFrom.length >= 200 && <p className="mt-1 text-[12px] text-warning">{t("whatsapp.allow.full")}</p>}
+        {allowError && <p role="alert" className="mt-1 text-[12px] text-warning">{sw("whatsapp.allow.invalid")}</p>}
+        <button type="button" className={`${buttonClass} mt-2`} disabled={off || !allowInput.trim() || settings.allowFrom.length >= 200} onClick={addAllow}>{sw("whatsapp.allow.add")}</button>
+        {settings.allowFrom.length >= 200 && <p className="mt-1 text-[12px] text-warning">{sw("whatsapp.allow.full")}</p>}
         </div></InAdvanced>
 
-        <h4 className="mt-5 text-[13px] font-medium text-ink">{t("whatsapp.pairing.title")}</h4>
-        {status.pairing.length === 0 ? <p className="mt-1 text-[12px] text-ink-secondary">{t("whatsapp.pairing.none")}</p> : <>
-          <p className="mt-1 text-[12px] text-ink-secondary">{t("whatsapp.pairing.help")}</p>
+        <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.pairing.title")}</h4>
+        {status.pairing.length === 0 ? <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.pairing.none")}</p> : <>
+          <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.pairing.help")}</p>
           <ul className="mt-2 space-y-3">{status.pairing.map(p => <li key={p.id} className="rounded-lg bg-inset p-3 text-[12px] text-ink">
-            <p>{p.name ? t("whatsapp.pairing.from", { who: p.name, number: p.number }) : t("whatsapp.pairing.fromNoName", { number: p.number })}</p>
-            <label className="mt-2 block text-ink-secondary">{t("whatsapp.pairing.codeLabel")}
+            <p>{p.name ? sw("whatsapp.pairing.from", { who: p.name, number: p.number }) : sw("whatsapp.pairing.fromNoName", { number: p.number })}</p>
+            <label className="mt-2 block text-ink-secondary">{sw("whatsapp.pairing.codeLabel")}
               <input name={`whatsapp-code-${p.id}`} autoComplete="off" spellCheck={false} maxLength={12} value={codes[p.id] ?? ""} disabled={off} className={inputClass}
                 onChange={e => setCodes(c => ({ ...c, [p.id]: e.target.value.trim().toUpperCase() }))} /></label>
-            <label className="mt-2 block text-ink-secondary">{t("whatsapp.pairing.approveAs")}
+            <label className="mt-2 block text-ink-secondary">{sw("whatsapp.pairing.approveAs")}
               <select name={`whatsapp-person-${p.id}`} value={personFor[p.id] ?? ""} disabled={off} className={inputClass} onChange={e => setPersonFor(c => ({ ...c, [p.id]: e.target.value }))}>
-                <option value="">{t("whatsapp.pairing.newPerson")}</option>{people.map(x => <option key={x.personId} value={x.personId}>{x.label}</option>)}</select></label>
+                <option value="">{sw("whatsapp.pairing.newPerson")}</option>{people.map(x => <option key={x.personId} value={x.personId}>{x.label}</option>)}</select></label>
             <div className="mt-2 flex gap-2">
               <button type="button" className={primaryClass} disabled={off || !codes[p.id]} onClick={() => void run("approve", async expected => {
                 await api("/api/whatsapp/approve", { method: "POST", body: JSON.stringify({ code: codes[p.id], ...(personFor[p.id] ? { personId: personFor[p.id] } : {}) }) });
-                setCodes(c => ({ ...c, [p.id]: "" })); await refresh(expected); if (mounted.current) setNotice(t("whatsapp.pairing.approved"));
-              })}>{t("whatsapp.pairing.confirm")}</button>
+                setCodes(c => ({ ...c, [p.id]: "" })); await refresh(expected); if (mounted.current) setNotice(sw("whatsapp.pairing.approved"));
+              })}>{sw("whatsapp.pairing.confirm")}</button>
               <button type="button" className={buttonClass} disabled={off || !codes[p.id]} onClick={() => void run("dismiss", async expected => {
                 await api("/api/whatsapp/dismiss", { method: "POST", body: JSON.stringify({ code: codes[p.id] }) });
-                setCodes(c => ({ ...c, [p.id]: "" })); await refresh(expected); if (mounted.current) setNotice(t("whatsapp.pairing.dismissed"));
-              })}>{t("whatsapp.pairing.dismiss")}</button>
+                setCodes(c => ({ ...c, [p.id]: "" })); await refresh(expected); if (mounted.current) setNotice(sw("whatsapp.pairing.dismissed"));
+              })}>{sw("whatsapp.pairing.dismiss")}</button>
             </div></li>)}</ul></>}
       </>}
 
       <InAdvanced slot="whatsapp-groups"><div className="rounded-xl bg-card p-4">
-      <h4 className="mt-5 text-[13px] font-medium text-ink">{t("whatsapp.groups.title")}</h4>
-      <p className="mt-1 text-[12px] text-ink-secondary">{t("whatsapp.groups.help")}</p>
+      <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.groups.title")}</h4>
+      <p className="mt-1 text-[12px] text-ink-secondary">{sw("whatsapp.groups.help")}</p>
       <label className={checkClass}><input type="checkbox" data-setting-control="whatsapp-groups-heading" checked={settings.groups.policy === "allowlist"} disabled={off}
-        onChange={e => void setGroups_({ policy: e.target.checked ? "allowlist" : "disabled" })} />{t("whatsapp.groups.enable")}</label>
+        onChange={e => void setGroups_({ policy: e.target.checked ? "allowlist" : "disabled" })} />{sw("whatsapp.groups.enable")}</label>
       {settings.groups.policy === "allowlist" && <>
-        <label className="block text-[12px] text-ink-secondary">{t("whatsapp.groups.senders")}
+        <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.groups.senders")}
           <select name="whatsapp-senders" value={settings.groups.senders} disabled={off} className={inputClass} onChange={e => void setGroups_({ senders: e.target.value as "members" | "allowlist" })}>
-            <option value="members">{t("whatsapp.groups.sendersMembers")}</option><option value="allowlist">{t("whatsapp.groups.sendersAllowlist")}</option></select></label>
+            <option value="members">{sw("whatsapp.groups.sendersMembers")}</option><option value="allowlist">{sw("whatsapp.groups.sendersAllowlist")}</option></select></label>
         <button type="button" className={`${buttonClass} mt-2`} disabled={off} onClick={() => void run("groups", async () => {
           const res = await api("/api/whatsapp/groups") as { groups?: Array<{ jid?: unknown; name?: unknown }> };
           setGroups((res.groups ?? []).filter(g => typeof g.jid === "string").map(g => ({ jid: String(g.jid), name: typeof g.name === "string" && g.name ? g.name : String(g.jid) })));
-        })}>{busy === "groups" ? t("whatsapp.groups.loading") : t("whatsapp.groups.load")}</button>
-        {groups && groups.length === 0 && shownGroups.length === 0 && <p className="mt-2 text-[12px] text-ink-secondary">{t("whatsapp.groups.none")}</p>}
+        })}>{busy === "groups" ? sw("whatsapp.groups.loading") : sw("whatsapp.groups.load")}</button>
+        {groups && groups.length === 0 && shownGroups.length === 0 && <p className="mt-2 text-[12px] text-ink-secondary">{sw("whatsapp.groups.none")}</p>}
         <ul className="mt-2 space-y-2">{shownGroups.map(g => <li key={g.jid} className="rounded-lg bg-inset p-3 text-[12px] text-ink">
-          <label className={checkClass}><input type="checkbox" checked={Boolean(g.entry)} disabled={off || (!g.entry && settings.groups.allow.length >= 50)} onChange={e => toggleGroup(g, e.target.checked)} />{t("whatsapp.groups.use", { name: g.name })}</label>
-          {g.entry && <label className="block text-ink-secondary">{t("whatsapp.groups.activation", { name: g.name })}
+          <label className={checkClass}><input type="checkbox" checked={Boolean(g.entry)} disabled={off || (!g.entry && settings.groups.allow.length >= 50)} onChange={e => toggleGroup(g, e.target.checked)} />{sw("whatsapp.groups.use", { name: g.name })}</label>
+          {g.entry && <label className="block text-ink-secondary">{sw("whatsapp.groups.activation", { name: g.name })}
             <select value={g.entry.activation} disabled={off} className={inputClass} onChange={e => void setActivation(g.jid, e.target.value as "mention" | "always")}>
-              <option value="mention">{t("whatsapp.groups.mention")}</option><option value="always">{t("whatsapp.groups.always")}</option></select></label>}
+              <option value="mention">{sw("whatsapp.groups.mention")}</option><option value="always">{sw("whatsapp.groups.always")}</option></select></label>}
         </li>)}</ul>
-        {settings.groups.allow.length >= 50 && <p className="mt-1 text-[12px] text-warning">{t("whatsapp.groups.full")}</p>}
+        {settings.groups.allow.length >= 50 && <p className="mt-1 text-[12px] text-warning">{sw("whatsapp.groups.full")}</p>}
       </>}
       </div></InAdvanced>
 
-      <h4 className="mt-5 text-[13px] font-medium text-ink">{t("whatsapp.options.title")}</h4>
-      <label className={checkClass}><input type="checkbox" checked={settings.readReceipts} disabled={off} onChange={e => void saveSettings({ readReceipts: e.target.checked })} />{t("whatsapp.options.receipts")}</label>
-      <label className="block text-[12px] text-ink-secondary">{t("whatsapp.options.quote")}
+      <h4 className="mt-5 text-[13px] font-medium text-ink">{sw("whatsapp.options.title")}</h4>
+      <label className={checkClass}><input type="checkbox" checked={settings.readReceipts} disabled={off} onChange={e => void saveSettings({ readReceipts: e.target.checked })} />{sw("whatsapp.options.receipts")}</label>
+      <label className="block text-[12px] text-ink-secondary">{sw("whatsapp.options.quote")}
         <select name="whatsapp-quote" value={settings.quoteReplies} disabled={off} className={inputClass} onChange={e => void saveSettings({ quoteReplies: e.target.value as "off" | "groups" | "all" })}>
-          <option value="off">{t("whatsapp.options.quoteOff")}</option><option value="groups">{t("whatsapp.options.quoteGroups")}</option><option value="all">{t("whatsapp.options.quoteAll")}</option></select></label>
+          <option value="off">{sw("whatsapp.options.quoteOff")}</option><option value="groups">{sw("whatsapp.options.quoteGroups")}</option><option value="all">{sw("whatsapp.options.quoteAll")}</option></select></label>
     </>}
 
     </SetupArea>
-    {(status?.pending ?? 0) > 0 && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{t("whatsapp.status.pending")}</p>}
-    {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{t("whatsapp.status.uncertain")}</p>}
-    {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{t("whatsapp.status.rejected")}</p>}
-    {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{t("whatsapp.status.needsReview")}</p>}
-    {status?.ingressWriteFailed && <p role="alert" className="mt-2 text-[12px] text-warning">{t("whatsapp.status.ingress")}</p>}
-    {status?.catchUpTruncated && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{t("whatsapp.status.catchUp")}</p>}
-    {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">{t("whatsapp.error.refreshFailed")}</p>}
+    {(status?.pending ?? 0) > 0 && <p role="status" className="mt-3 text-[12px] text-ink-secondary">{sw("whatsapp.status.pending")}</p>}
+    {(status?.uncertain ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.uncertain")}</p>}
+    {(status?.rejected ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.rejected")}</p>}
+    {(status?.needsReview ?? 0) > 0 && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.needsReview")}</p>}
+    {status?.ingressWriteFailed && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.status.ingress")}</p>}
+    {status?.catchUpTruncated && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{sw("whatsapp.status.catchUp")}</p>}
+    {refreshError && <p role="alert" className="mt-2 text-[12px] text-warning">{sw("whatsapp.error.refreshFailed")}</p>}
     {error && <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p>}
     {notice && <p role="status" className="mt-2 text-[12px] text-ink-secondary">{notice}</p>}
     {piped && <HowThisWorks id="whatsapp-how-this-works" mode={mode}><WhatsAppHowThisWorks copy={copy} /></HowThisWorks>}

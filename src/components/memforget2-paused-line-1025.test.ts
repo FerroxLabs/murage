@@ -42,7 +42,9 @@ it("M2 Settings line: paused memory says plainly that it is paused for new messa
   expect(on).toContain("Capture and recall are on.");
   expect(on).not.toContain("paused for new messages");
   const paused = page("paused");
-  expect(paused).toContain("Memory is paused for new messages. Your chats work as usual, and new things are still noted.");
+  expect(paused).toContain("Memory is paused for new messages. Your chats work as usual.");
+  // paused memory notes nothing new, so the line must not say it does
+  expect(paused).not.toMatch(/still noted/i);
   expect(paused).toContain("Memory is paused for new messages. What is saved stays saved.");
   const older = page("paused", false);
   expect(older).toContain("Memory is paused for new messages. Your chats work as usual.");

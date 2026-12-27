@@ -13,6 +13,7 @@
 // - through a phone or the browser door: setup finishes on the computer.
 // Its one button selects the Chief's chat, where every card lives. Never a
 // trip to Settings.
+import { Button } from "@/components/ui/Button";
 import { useSetupView } from "@/components/FirstRunChrome";
 import type { FirstRunTodayCardProps } from "@/components/shell/shell-contract";
 import { t } from "@/lib/i18n";
@@ -55,16 +56,13 @@ export function FirstRunTodayCard({ remote, onContinueSetup }: FirstRunTodayCard
   const words = firstRunTodayWords(view, remote);
   return (
     <section aria-labelledby="first-run-today-title" data-first-run-today={words.variant}
-      className="flex flex-wrap items-center gap-3 rounded-xl border border-hairline/50 bg-panel p-4">
-      <div className="min-w-0 flex-1">
-        <h2 id="first-run-today-title" className="text-[15px] font-semibold text-ink">{words.title}</h2>
-        <p className="mt-0.5 text-[13px] text-ink-secondary">{words.sub}</p>
+      className="lk-answer flex-wrap">
+      <div className="lk-answer-main">
+        <h2 id="first-run-today-title" className="lk-answer-title">{words.title}</h2>
+        <p className="lk-answer-text">{words.sub}</p>
       </div>
       {words.button && (
-        <button type="button" onClick={onContinueSetup}
-          className="min-h-11 rounded-lg bg-accent px-4 text-[14px] font-medium text-accent-ink hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
-          {words.button}
-        </button>
+        <Button kind="primary" onClick={onContinueSetup}>{words.button}</Button>
       )}
     </section>
   );

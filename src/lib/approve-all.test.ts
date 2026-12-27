@@ -307,7 +307,9 @@ describe("Opus r2 High: Got it approves exactly the rows seen at the click (desi
     expect(component).toMatch(/\(body\) => \{\s*\/\/[^\n]*\n\s*if \(!stillPressed\(press, live\.current\)\)/);
     // "The list changed" is never a dead end: the note step keeps an enabled Approve all
     // T12: the desktop review's per-card result (`done`) keeps the button too
-    expect(component).toMatch(/\(step\.at === "idle" \|\| step.at === "note" \|\| step\.at === "result" \|\| step\.at === "done"\) && counts.visible && <button/);
+    expect(component).toMatch(/\(step\.at === "idle" \|\| step.at === "note" \|\| step\.at === "result" \|\| step\.at === "done"\) && counts\.visible;/);
+    // ONE LOOK (1.0.27): the same condition draws the button in the page's head or, in the dialog and a chat, above its panel
+    expect(component.match(/offered \? <(Button|button)\b[^>]*data-approve-all/g)).toHaveLength(2);
   });
 });
 

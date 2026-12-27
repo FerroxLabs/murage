@@ -14,7 +14,7 @@ type Options = {
   status: ()=>BrowserSetupStatus;
   /** enableTools: only Set up turns the bot browser toggle on; Continue never does. */
   optIn: (botId:string,profileId?:string,browser?:"chrome"|"edge"|"brave",enableTools?:boolean,revision?:number)=>void|Promise<void>;
-  applyChoice?: (botId:string,choice:NonNullable<BrowserSetupCardData['browserChoice']>)=>Promise<{queued?:true;applied?:true}>;
+  applyChoice?: (botId:string,choice:NonNullable<BrowserSetupCardData['browserChoice']>,threadId:string)=>Promise<{queued?:true;applied?:true}>;
   enableTools?: (botId:string,revision:number)=>Promise<void>;
   continueTask: (setup:BrowserSetupCardData)=>Promise<void>;
   /** The owner pressed Continue on the setup card while the task they stopped is still the newest: start a new task (a new binding, no grants). */
@@ -74,7 +74,7 @@ export class BrowserExtensionSetup {
         if(setup.browserChoice&&browser&&browser!==(setup.browserChoice.browser??'chrome'))refusal(browserCopy("browser.server.browser-extension-setup.16"));
         if(this.options.applyChoice){
           if(!setup.browserChoice)refusal(browserCopy("browser.server.browser-extension-setup.17"));
-          const result=await this.options.applyChoice(setup.botId,setup.browserChoice!);
+          const result=await this.options.applyChoice(setup.botId,setup.browserChoice!,threadId);
           this.patch(threadId,messageId,{decision:'accepted',selectedMode:setup.browserChoice!.mode,selectionRevision:result.queued?setup.browserChoice!.baseRevision+1:this.options.owner(setup.botId,threadId)?.selectionRevision,queuedAcceptance:!!result.queued,continueRequested:false,error:undefined});
           if(result.applied)await this.options.enableTools?.(setup.botId,this.options.owner(setup.botId,threadId)?.selectionRevision??0);
           if(result.queued||setup.browserChoice!.mode!=='chrome-extension')return this.card(threadId,messageId).setup;

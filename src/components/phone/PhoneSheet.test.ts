@@ -58,7 +58,7 @@ describe("Needs you row on a phone", () => {
     setPhone(false);
     const html = row();
     expect(html).not.toContain('role="dialog"');
-    expect(html).toMatch(/<div id="needs-row-body-r1" class="border-t/);
+    expect(html).toMatch(/<div id="needs-row-body-r1" class="lk-row-under/); // ONE LOOK (1.0.27): the shared row's place for what it opens
     expect(html).toContain("Allow once");
   });
 
@@ -78,7 +78,10 @@ describe("Needs you row on a phone", () => {
   });
 
   it("Today's tags and the Needs you chips stay on one line and scroll sideways on a phone", () => {
-    expect(read("../today/StatusLine.tsx")).toContain("max-md:flex-nowrap max-md:overflow-x-auto");
-    expect(read("../Inbox.tsx")).toMatch(/data-needs-chips className="[^"]*max-md:flex-nowrap max-md:overflow-x-auto/);
+    // since 1.0.27 the tags are the kit's chips: the same strip, its rule in the kit's stylesheet
+    expect(read("../today/StatusLine.tsx")).toContain('className="lk-chips no-scrollbar-phone"');
+    expect(read("../ui/page-area.css")).toMatch(/\.lk-chips \{[^}]*flex-wrap: nowrap; overflow-x: auto/);
+    // ONE LOOK (1.0.27): the lists are the shared chip strip, whose phone rule is in ui/page-area.css; the bots are one filter
+    expect(read("../Inbox.tsx")).toContain('<nav aria-label="Inbox views" className="lk-chips');
   });
 });

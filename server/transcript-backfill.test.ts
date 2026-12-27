@@ -6,8 +6,12 @@ import { openFixtureApproval } from './testing/approval-card.ts';
 import { DatabaseSync } from "node:sqlite";
 import v8 from "node:v8";
 import vm from "node:vm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
+import { __setFreeDiskProbeForTests } from "./disk-space.ts";
 import { SWEEP_SLICE_MS } from "./slice-budget.ts";
 import { initializeMessageTables } from "./message-tables.ts";
 import { branchOracle, threadKey } from "./branch-index.ts";
@@ -442,5 +446,52 @@ describe("1.0.3: a thread queued at the front ends the backfill's wait on the up
     expect(transcriptBackfillWaitingOn(current)).toBe(false);
     open = false;
     void run;
+  });
+});
+
+describe("1.0.27: the background pass stops before the disk is full", () => {
+  const dir = mkdtempSync(join(tmpdir(), "backfill-disk-"));
+  afterEach(() => { __setFreeDiskProbeForTests(undefined); vi.restoreAllMocks(); });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const onDisk = (name: string) => {
+    const db = new DatabaseSync(join(dir, name));
+    initializeMessageTables(db);
+    for (let i = 0; i < 30; i++) put(db, "t", `m${i}`, i ? `m${i - 1}` : null, { turnId: "t1" });
+    for (let i = 0; i < 5; i++) put(db, "u", `u${i}`, i ? `u${i - 1}` : null, { turnId: "t2" });
+    upgraded(db);
+    initializeMessageTables(db);
+    return db;
+  };
+  const changes = (db: DatabaseSync) => Number((db.prepare("SELECT total_changes() AS n").get() as { n: number }).n);
+
+  it("writes nothing while free space is low, says so once, and runs to the end when there is room", async () => {
+    const db = onDisk("low.db"), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let free = 200 * 1024 * 1024, looks = 0;
+    __setFreeDiskProbeForTests(() => free);
+    const before = changes(db);
+    const sleep = async () => { expect(changes(db)).toBe(before); if (++looks === 4) free = 10 * 1024 ** 3; await new Promise(resolve => setImmediate(resolve)); };
+    await runTranscriptBackfill(db, () => true, { gate: always, ready: null, sleep });
+    expect(looks).toBe(4);
+    expect(warn.mock.calls.filter(([line]) => /disk is almost full/.test(String(line)))).toHaveLength(1);
+    expect([threadKey(db, "t")?.state, threadKey(db, "u")?.state]).toEqual([2, 2]);
+    db.close();
+  });
+
+  it("still prepares the chat a request waits for, until the floor every other write stops at", async () => {
+    const { queueFrontFill } = await import("./branch-fill.ts");
+    const db = onDisk("front.db");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let free = 60 * 1024 * 1024, looks = 0, open = true;
+    __setFreeDiskProbeForTests(() => free);
+    queueFrontFill(db, "u");
+    const sleep = async () => {
+      looks++;
+      if (looks === 2) { expect(threadKey(db, "u")?.state).not.toBe(2); free = 200 * 1024 * 1024; }
+      if (looks === 4) open = false;
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    await runTranscriptBackfill(db, () => open, { gate: always, ready: null, sleep });
+    expect([threadKey(db, "u")?.state === 2, threadKey(db, "t")?.state === 2]).toEqual([true, false]);
+    db.close();
   });
 });

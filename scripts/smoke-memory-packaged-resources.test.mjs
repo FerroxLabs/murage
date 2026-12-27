@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterEach, expect, it } from "vitest";
 import { probeEnvironment } from "./smoke-memory-packaged.mjs";
-import { ADDON_VERSION } from "../server/engine-exclusion.ts";
+import { ADDON_VERSION, HANDLE_FUNCTIONS, WINDOWS_NATIVE_FUNCTIONS } from "../server/engine-exclusion.ts";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 
 const checkout = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -37,7 +37,9 @@ it("the loader in a copied server folder finds the Resources addon only with the
   // loadExclusionAddon() run unchanged and the path they chose is what this reports.
   const preload = path.join(root, "stand-in.cjs");
   fs.writeFileSync(preload, `const Module = require("node:module"); const v = Number(process.env.STAND_IN_VERSION);
-Module._extensions[".node"] = (module) => { module.exports = { lock() {}, processes() { return []; }, renameNoReplace() {}, version: () => v, writers() { return []; }, fullSync() {} }; };\n`);
+Module._extensions[".node"] = (module) => { module.exports = { lock() {}, processes() { return []; }, renameNoReplace() {}, version: () => v, writers() { return []; }, fullSync() {} };
+  // The Windows build also has these; the loader refuses one that lacks any.
+  if (process.platform === "win32") for (const name of ${JSON.stringify([...HANDLE_FUNCTIONS, ...WINDOWS_NATIVE_FUNCTIONS])}) module.exports[name] = () => {}; };\n`);
   const runner = path.join(root, "run.mjs");
   fs.writeFileSync(runner, `const m = await import(${JSON.stringify(new URL(`file://${bundle}`).href)}); console.log(JSON.stringify({ path: m.exclusionAddonPath() ?? null }));\n`);
   const run = (env) => {

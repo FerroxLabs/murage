@@ -1,5 +1,5 @@
 import { skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
-const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised"]);
+const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special", "too-deep", "linked-folder", "path-too-long", "unrecognised", "recovered-rows"]);
 /** A backup's list of left-out items, cleaned for display: odd names are
  * shown safely, unknown entries dropped, and only a broken count makes it
  * null. It never makes a good result invalid (Kimi audit #1). */
@@ -52,8 +52,9 @@ export function recoveryDesktopSummary(result) {
   // alone: none of the 1.0.24 fields, and a format 1.0.25 reads (15 or older), or no messages.db at all. The runner says which ask it answers.
   if (result.operation === "memory-step-back" && result.exported === undefined) {
     const format = result.memoryFormat, version = value => Number.isSafeInteger(value) && value >= 1 && value <= 64;
+    // --to 16 (1.0.27 to 1.0.26, stepBackTo1026) answers the same way, with the format as it was: 16, which 1.0.26 reads, or older
     if (!format || typeof format !== "object" || ["purged", "removed", "excluded"].some(key => result[key] !== undefined)
-      || !(format.from === null && format.to === null || version(format.from) && version(format.to) && format.to <= 15 && (format.from === format.to || format.from === 16 && format.to === 15))) invalid();
+      || !(format.from === null && format.to === null || version(format.from) && version(format.to) && format.to <= 16 && (format.from === format.to || format.from === 16 && format.to === 15))) invalid();
     return { ok: true, operation: "memory-step-back", memoryFormat: { from: format.from, to: format.to } };
   }
   if (result.operation === "memory-step-back") {

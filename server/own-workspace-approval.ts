@@ -207,7 +207,7 @@ export interface OwnWorkspaceRequest extends OwnWorkspaceScope {
  * folder is the owner's: MEMORY.md, memory/ and every other conversation. A
  * root that is a link, or sits below one, is dropped, because it would move
  * "this conversation's folder" onto another. */
-function conversationRoots(scope: OwnWorkspaceScope): string[] {
+export function conversationRoots(scope: OwnWorkspaceScope): string[] {
   try {
     const roots = [taskWorkspacePath(scope.dataDir, scope.botId, scope.threadId), taskWorkspacePath(scope.dataDir, scope.botId, scope.threadId, true)];
     return [...new Set(roots)].filter(root => !managedRootIsLinked(scope.dataDir, root));

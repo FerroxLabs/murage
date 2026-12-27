@@ -484,7 +484,7 @@ it.each(["Stop all", "bot Stop"])("%s wiring drains live and backoff cards witho
   });
   const deps = { projectCardExecutor: f.executor, workAdmission: f.admission, markSendsStopped: vi.fn(),
     store: { bot: () => ({ modelSelection: { instanceId: "fake" } }), groupByThread: () => undefined },
-    directRuns: { forBot: () => [{ threadId: "h-a" }] }, routines: { activeBotRunForThread: () => undefined },
+    noteStopPressed: vi.fn(), directRuns: { forBot: () => [{ threadId: "h-a" }] }, routines: { activeBotRunForThread: () => undefined },
     interruptDirectThread: interrupt, groupSpeakers: new Map(), groupTurnOperations: new Map(),
     database: () => f.db, listRoomRequests, cancelRoomRequest, roomCompletionHooks: f.hooks,
     dropDelegationsOf: vi.fn(), projectContextFor: () => ({}), projectPartFlags: () => ({}), roomRequestsChanged: vi.fn(),
@@ -530,7 +530,7 @@ it("bot Stop does not create lead work from either stopped card", async () => {
   f.executor.retryStart(backoff.requestId, new Error("429"), false);
   const deps = { projectCardExecutor: f.executor, workAdmission: f.admission, markSendsStopped: vi.fn(),
     store: { bot: () => ({ modelSelection: { instanceId: "fake" } }), groupByThread: () => undefined },
-    directRuns: { forBot: () => [{ threadId: "g-a" }] }, routines: { activeBotRunForThread: () => undefined },
+    noteStopPressed: vi.fn(), directRuns: { forBot: () => [{ threadId: "g-a" }] }, routines: { activeBotRunForThread: () => undefined },
     interruptDirectThread: async () => { f.executor.requestStop(live.requestId); f.executor.finish(live.requestId, { ok: false }); }, groupSpeakers: new Map() };
   await serverStop("stopBotEverywhere", deps)("a");
   expect(f.db.prepare("SELECT id FROM room_requests WHERE verb='wake'").all()).toEqual([]);
@@ -613,7 +613,7 @@ it.each(["desk Stop", "bot Stop"])("%s parks an asked card continuation and surv
   if (action === "desk Stop") await interrupt();
   else await serverStop("stopBotEverywhere", { projectCardExecutor: f.executor, workAdmission: f.admission, markSendsStopped: vi.fn(),
     store: { bot: () => ({ modelSelection: { instanceId: "fake" } }), groupByThread: () => undefined },
-    directRuns: { forBot: () => [{ threadId: "g-a" }] }, routines: { activeBotRunForThread: () => undefined },
+    noteStopPressed: vi.fn(), directRuns: { forBot: () => [{ threadId: "g-a" }] }, routines: { activeBotRunForThread: () => undefined },
     interruptDirectThread: interrupt, groupSpeakers: new Map() })("a");
   expect(roomRequest(f.db, card.requestId)).toMatchObject({ state: "failed", outcomeNote: "Stopped by you" });
   expect(roomRequest(f.db, wake.id)).toMatchObject({ state: "failed", outcomeNote: "Stopped by you" });
@@ -705,7 +705,7 @@ it.each([
   if (action === "desk Stop") await interrupt();
   else await serverStop("stopBotEverywhere", { projectCardExecutor: f.executor, workAdmission: f.admission, markSendsStopped: vi.fn(),
     store: { bot: () => ({ modelSelection: { instanceId: "fake" } }), groupByThread: () => undefined },
-    directRuns: { forBot: () => [{ threadId: "g-reviewer" }] }, routines: { activeBotRunForThread: () => undefined },
+    noteStopPressed: vi.fn(), directRuns: { forBot: () => [{ threadId: "g-reviewer" }] }, routines: { activeBotRunForThread: () => undefined },
     interruptDirectThread: interrupt, groupSpeakers: new Map() })("reviewer");
   // lane review: a stopped review gives no verdict (not "changes")
   const expected = verdict ?? null;

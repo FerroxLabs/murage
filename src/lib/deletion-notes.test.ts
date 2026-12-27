@@ -58,6 +58,8 @@ describe("deletion notes", () => {
     const raw = (status: number | undefined, message: string) => Object.assign(new Error(message), status === undefined ? {} : { status });
     expect(deletionErrorSentence(raw(400, "a bot keeps at least one task"))).toBe("That conversation could not be deleted. Try again in a moment.");
     expect(deletionErrorSentence(raw(409, "this task is running: stop it first"))).toBe("This conversation is still working. Stop it first, then delete it.");
+    const full = "Your disk is almost full, so Murage could not open its memory and cannot delete anything yet. Nothing was changed. Free some space, then restart Murage.";
+    expect(deletionErrorSentence(Object.assign(new Error(full), { status: 409, body: { error: full, code: "deletion_held" } }))).toBe(full);
     expect(deletionErrorSentence(raw(404, "no such channel task"))).toBe("That conversation is already gone.");
     expect(deletionErrorSentence(raw(undefined, "Failed to fetch"))).toBe("That conversation could not be deleted. Try again in a moment.");
     expect(deletionErrorSentence("boom")).toBe("That conversation could not be deleted. Try again in a moment.");

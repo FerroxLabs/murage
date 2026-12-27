@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { raiseLevel } from "./testing/raise-level.ts";
+import { writeWhole } from "./testing/whole-file.ts";
 
 const FAKE_CODEX = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-codex-app-server.ts");
 // The server is a child process, so the lineage wall-clock budget (TURN_LINEAGE_MS) is live there: on a loaded host a cold first
@@ -74,7 +75,7 @@ beforeAll(async () => {
       // forgetting words needs the memory core: on for this request only, so the other cases keep their fixture as it was
       process.env.MURAGE_MEMCORE='1';
       let reply;try{const body=await forgetOne(words,reach);reply={status:200,messages:body.messages};}catch(error){reply={status:error.status??500,message:String(error.message)};}finally{delete process.env.MURAGE_MEMCORE;}
-      fs.writeFileSync(forgetResult,JSON.stringify(reply));
+      fs.writeFileSync(forgetResult+'.part',JSON.stringify(reply));fs.renameSync(forgetResult+'.part',forgetResult);
     },20).unref();
   ` });
   await proof();
@@ -359,7 +360,7 @@ it("FAILOVER-BEFORE a line a word Forget recorded before the owner picked the ba
   await idle(b.id);
   const at = (name: string) => join(fixture.info.dataDir, name);
   rmSync(at("forget-result.json"), { force: true });
-  writeFileSync(at("forget-request.json"), JSON.stringify({ words: [words], reach: { botId: b.id, threadId: b.threadId } }));
+  writeWhole(at("forget-request.json"), JSON.stringify({ words: [words], reach: { botId: b.id, threadId: b.threadId } }));
   await expect.poll(() => existsSync(at("forget-result.json")), { timeout: 60000 }).toBe(true);
   const forgot = JSON.parse(readFileSync(at("forget-result.json"), "utf8"));
   expect(forgot.status, JSON.stringify(forgot)).toBe(200);

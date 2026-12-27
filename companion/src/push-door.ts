@@ -6,6 +6,7 @@
 import { createReadStream } from "node:fs";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { bearerToken, PUSH_BINDING, PUSH_TOKEN } from "./devices.ts";
+import { ownerProofToken } from "./routes.ts";
 
 const DETAIL_PATH = /^\/api\/mobile\/push\/(?:[a-f0-9]{64}|pending)$/;
 const GRANT = /^murage_pg_[A-Za-z0-9_-]{43}$/;
@@ -61,7 +62,10 @@ export async function handlePushBearer(
   if (!scope || !auth) return { status: 401, body: { error: "sign in" } };
   const headers = proven(o, auth.deviceId);
   if (!headers) return UNAVAILABLE;
-  if (scope === "detail" && !auth.demo) headers["x-murage-paired-profile"] = o.companionToken!;
+  const ownerProof = ownerProofToken(auth, o.companionToken);
+  // answering a card is the owner's (ownerProofToken); what the phone was sent stays readable to it
+  if (scope === "respond" && !ownerProof) return { status: 403, body: { code: "step_up", error: "Open Murage to answer this." } };
+  if (scope === "detail" && ownerProof) headers["x-murage-paired-profile"] = ownerProof;
   headers["x-murage-push-binding"] = auth.bindingId;
   headers["x-murage-push-scope"] = scope;
   if (req.body) headers["content-type"] = "application/json";

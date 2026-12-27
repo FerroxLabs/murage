@@ -1,4 +1,4 @@
-import { ENGINES, prerequisites, probeEngine, realEngineResult } from "./real-engine.mjs";
+import { ENGINES, mustSteer, prerequisites, probeEngine, realEngineResult, releaseEvidence } from "./real-engine.mjs";
 import { scrubCore, safeAccounting } from "./scrub-accounting.mjs";
 import { firstSendRecorder, allEldWindows } from "./smooth-config.mjs";
 // Copyright 2026 Ferrox Labs
@@ -2711,11 +2711,12 @@ describe("nightly real-engine evidence", () => {
       expect(child.stdout).toContain(`REAL-ENGINE: NOT RUN (${engine}:`);
       const verdict = JSON.parse(readFileSync(join(home, `real-engine-${engine}.json`), 'utf8'));
       expect(verdict.status).toBe('NOT-RUN');
+      expect(verdict.noLogin).toBe(true);
       expect(verdict.missing).toHaveLength(2);
     }
   });
   const fixture = (over = {}) => {
-    let finish, turns = 0;
+    let finish, turns = 0, running = true, clock = 0;
     const seen = [];
     const adapter = {
       makeBot: async () => ({ id: 'fixture', threadId: 'owned' }),
@@ -2727,8 +2728,9 @@ describe("nightly real-engine evidence", () => {
         seen.push('card'); return { status: 200 };
       },
       send: async () => { seen.push('steer'); return { status: 202, json: { steered: true } }; },
-      busy: async () => true,
-      stop: async () => { seen.push('stop'); finish({ outcome: 'turn.completed', stopReason: 'cancelled' }); return { settled: true, ms: 30 }; },
+      busy: async () => running,
+      now: () => clock,
+      stop: async () => { seen.push('stop'); running = false; clock += 30; finish({ outcome: 'turn.completed', stopReason: 'cancelled' }); return { settled: true }; },
       messages: async () => [{ role: 'user', text: 'After the command, include STEER_ACK in your reply.', steered: true }, { role: 'bot', text: 'RECOVERED' }],
       wait: async check => ({ ok: Boolean(await check()) }),
       ...over,
@@ -2747,6 +2749,103 @@ describe("nightly real-engine evidence", () => {
       { messages: async () => [] }, { stop: async () => ({ settled: false }) },
       { busy: async () => false },
     ]) await expect(probeEngine(fixture(over).adapter)).rejects.toThrow();
+  });
+  // MAIN-RULING r267 (3): an engine that cannot steer proves the queue promise instead.
+  const queueText = 'Reply with exactly QUEUE_ACK. Do not use any tools.';
+  const queueFixture = (over = {}) => {
+    let turns = 0, running = false, finish, open = false, asked = 0;
+    const rows = [], say = (role, text) => rows.push({ role, kind: 'text', text });
+    const adapter = {
+      mustSteer: false,
+      makeBot: async () => ({ id: 'fixture', threadId: 'owned' }),
+      setLevel: async () => ({ status: 200 }),
+      turn: async () => {
+        turns++; running = true;
+        if (turns < 3) { open = true; asked = 1; return new Promise(resolve => { finish = resolve; }); }
+        running = false; say('bot', 'RECOVERED'); return { outcome: 'turn.completed' };
+      },
+      openCards: async () => open ? [{ card: { requestHandle: `p.approval-${asked}`, tool: 'shell' } }] : [],
+      // the first command asks again, as Codex does when it retries; an unanswered card fails the turn here
+      respond: async (_bot, answer) => { expect(answer.requestHandle).toBe(`p.approval-${asked}`); open = turns === 1 && asked === 1; if (open) asked++; return { status: 200 }; },
+      send: async (_bot, text) => { say('user', text); return { status: 202, json: { ok: true, queued: true, queueId: 'q1' } }; },
+      // the first look finds the words waiting; then the running turn ends and they are answered
+      state: (() => { let looks = 0; return async (_bot, sendId) => {
+        const queued = ++looks === 1;
+        if (queued) setTimeout(() => { say('bot', 'DONE'); say('bot', 'QUEUE_ACK'); running = false; finish({ outcome: open ? 'turn.failed' : 'turn.completed', stopReason: null }); }, 5);
+        return { status: 200, json: { contract: 1, botId: 'fixture', threadId: 'owned', sendId, state: queued ? 'queued' : 'ended', terminalOutcome: queued ? null : 'completed' } };
+      }; })(),
+      busy: async () => running,
+      now: () => 0,
+      stop: async () => { running = false; finish({ outcome: 'turn.completed', stopReason: 'cancelled' }); return { settled: true }; },
+      messages: async () => rows,
+      wait: async check => ({ ok: Boolean(await check()) }),
+      ...over,
+    };
+    return { adapter, rows, say };
+  };
+  it("takes a queued message only from an engine that may queue: waiting, then answered once, after the turn", async () => {
+    expect(await probeEngine(queueFixture().adapter)).toEqual({ cards: 3, steers: 0, queued: 1, stopped: 1, stopMs: 0, completed: 1 });
+    await expect(probeEngine(queueFixture({ mustSteer: true }).adapter)).rejects.toThrow('live steer');
+  });
+  it("refuses a queued message that is held, not waiting, lost, doubled, answered early, or failed", async () => {
+    const on = change => { const f = queueFixture(); change(f); return probeEngine(f.adapter); };
+    const state = over => f => { const real = f.adapter.state; f.adapter.state = async (...a) => { const r = await real(...a); return { ...r, json: { ...r.json, ...over(r.json) } }; }; };
+    const seen = edit => f => { f.adapter.messages = async () => edit([...f.rows]); };
+    const refused = {
+      held: [f => { f.adapter.send = async () => ({ status: 202, json: { ok: true, queued: true, held: true, queueId: 'q1' } }); }, 'neither steered nor queued'],
+      plain: [f => { f.adapter.send = async () => ({ status: 202, json: { ok: true } }); }, 'neither steered nor queued'],
+      notWaiting: [state(r => r.state === 'queued' ? { state: 'running' } : {}), 'not waiting'],
+      failed: [state(r => r.terminalOutcome ? { terminalOutcome: 'failed' } : {}), 'did not complete'],
+      neverEnds: [state(() => ({ terminalOutcome: null })), 'did not settle'],
+      lostWords: [seen(rows => rows.filter(row => row.text !== queueText)), 'lost or doubled'],
+      lostAnswer: [seen(rows => rows.filter(row => row.text !== 'QUEUE_ACK')), 'lost or doubled'],
+      doubledWords: [seen(rows => rows.flatMap(row => row.text === queueText ? [row, row] : [row])), 'lost or doubled'],
+      doubledAnswer: [seen(rows => rows.flatMap(row => row.text === 'QUEUE_ACK' ? [row, row] : [row])), 'lost or doubled'],
+      merged: [seen(rows => rows.flatMap(row => row.text === 'DONE' ? [] : row.text === 'QUEUE_ACK' ? [{ ...row, text: 'DONE QUEUE_ACK' }] : [row])), 'before the running turn'],
+      mergedAfterDone: [seen(rows => rows.map(row => row.text === 'QUEUE_ACK' ? { ...row, text: 'DONE QUEUE_ACK' } : row)), 'before the running turn'],
+      turnNeverSpoke: [seen(rows => rows.map(row => row.text === 'DONE' ? { ...row, text: 'I will run it.' } : row)), 'before the running turn'],
+      answeredBeforeAsked: [seen(rows => rows.some(row => row.text === 'QUEUE_ACK') ? [...rows.filter(row => row.text !== queueText), rows.find(row => row.text === queueText)] : rows), 'before the running turn'],
+      doubledInOneRow: [seen(rows => rows.map(row => row.text === 'QUEUE_ACK' ? { ...row, text: 'QUEUE_ACK QUEUE_ACK' } : row)), 'lost or doubled'],
+      earlyAfterTalk: [seen(rows => rows.flatMap(row => row.text === 'DONE' ? [{ ...row, text: 'I will run it, then reply DONE.' }] : row.text === 'QUEUE_ACK' ? [row, { ...row, text: 'DONE' }] : [row])), 'before the running turn'],
+      asksForEver: [f => { let n = 0; f.adapter.openCards = async () => [{ card: { requestHandle: `p.${++n}`, tool: 'shell' } }]; f.adapter.respond = async () => ({ status: 200 });
+        f.adapter.wait = async check => { for (let i = 0; i < 50; i++) if (await check()) return { ok: true }; return { ok: false }; }; }, 'kept asking'],
+      stopTwice: [f => { const { stop, busy } = f.adapter; let stops = 0; f.adapter.stop = async bot => { stops++; return stop(bot); }; f.adapter.busy = async () => stops === 1 || busy(); }, 'Stop did not settle'],
+      stopAll: [f => { const { stop } = f.adapter; f.adapter.stop = async bot => ({ ...await stop(bot), escalated: true }); }, 'Stop did not settle'],
+      early: [seen(rows => { const done = rows.findIndex(row => row.text === 'DONE'); return done < 0 ? rows : [...rows.slice(0, done), rows[done + 1], rows[done], ...rows.slice(done + 2)]; }), 'before the running turn'],
+      doubledLater: [f => { const turn = f.adapter.turn; let n = 0; f.adapter.turn = async (...a) => { if (++n === 3) f.say('bot', 'QUEUE_ACK'); return turn(...a); }; }, 'lost or doubled'],
+    };
+    for (const [name, [change, reason]] of Object.entries(refused)) await expect(on(change), name).rejects.toThrow(reason);
+  });
+  it("records the second Stop a steered engine needed", async () => {
+    const f = fixture(); const stop = f.adapter.stop; let stops = 0;
+    f.adapter.stop = async bot => ++stops === 1 ? stop(bot) : { settled: true };
+    f.adapter.busy = async () => stops < 2;
+    const realEngine = await probeEngine(f.adapter);
+    expect(realEngine).toEqual({ cards: 1, steers: 1, stopped: 1, stopMs: 30, secondStop: 1, completed: 1 });
+    expect(releaseEvidence({ scenarios: { realEngine } }, 'claude').realEngine).toMatchObject({ secondStop: 1 });
+  });
+  it("refuses a second Stop that needed Stop all", async () => {
+    const f = fixture(); const stop = f.adapter.stop; let stops = 0, left = true;
+    f.adapter.stop = async bot => { if (++stops === 1) return stop(bot); left = false; return { settled: true, escalated: true }; };
+    f.adapter.busy = async () => stops === 0 || left;
+    await expect(probeEngine(f.adapter)).rejects.toThrow('Stop did not settle');
+  });
+  it("refuses a first Stop of a steered engine that needed Stop all", async () => {
+    const f = fixture(); const stop = f.adapter.stop;
+    f.adapter.stop = async bot => ({ ...await stop(bot), escalated: true });
+    await expect(probeEngine(f.adapter)).rejects.toThrow('Stop did not settle');
+  });
+  it("a receipt says queued, and the engines that steer are held to the steer row", () => {
+    const sha = 'a'.repeat(40), budgets = JSON.parse(readFileSync(new URL('./budgets.json', import.meta.url), 'utf8'));
+    const judged = (engine, over) => realEngineResult({ engines: 'real', mode: 'packaged', tree: sha, rigVersion: '5.10', phase: 'finished', preflight: { ok: true },
+      all: { serverExits: 0 }, scenarios: { boot: { healthy: { p90: 100 } }, realEngine: { engine, cards: 2, stopped: 1, stopMs: 50, completed: 1, ...over } } }, budgets, { sha, engine });
+    expect(judged('codex', { steers: 0, queued: 1 })).toMatchObject({ status: 'PASS', message: 'queued' });
+    expect(judged('codex', { steers: 1 })).toMatchObject({ status: 'PASS', message: 'steered' });
+    expect(judged('codex', { steers: 0, queued: 0 }).status).toBe('FAIL');
+    // Claude and Fuigo take words into the running turn (cardSteeringMode); a queued answer there is a steer that fell back
+    expect(ENGINES.filter(mustSteer)).toEqual(['claude', 'fuigo']);
+    for (const engine of ['claude', 'fuigo']) expect(judged(engine, { steers: 0, queued: 1 })).toMatchObject({ status: 'FAIL', message: 'steered' });
+    expect(readFileSync(new URL('./smooth.mjs', import.meta.url), 'utf8')).toContain('mustSteer: mustSteer(engine)');
   });
   it("does not count normal completion as Stop or accept a missing recovery reply", async () => {
     const f = fixture();

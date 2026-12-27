@@ -66,7 +66,7 @@ function scriptBodyScan(scan:WipeScan,text:string,ctx:WipeContext,home:string):W
  }
  return scan;
 }
-function readAs(text:string,ctx:WipeContext):WipeScan {
+function readAs(text:string,ctx:WipeContext,guessed=false):WipeScan {
  let state:import('./wipe/types.ts').ShellState|undefined;
  try{
   // MAIN RULING 23:15Z(c): retain the existing fork-bomb card.
@@ -82,7 +82,7 @@ function readAs(text:string,ctx:WipeContext):WipeScan {
   // Product retention asks the classifier itself (static roots, registered projects, lexical homes; no IO).
   let lexical:RootClassifier|undefined;const protect=(path:string)=>{try{return !!(lexical??=new RootClassifier(ctx,ctx.registry??registeredWipeProjects,true)).classifyLexical(path);}catch{return true;}};
   const dialect:Dialect=ctx.dialect??(ctx.shell==='pwsh'||ctx.lang==='pwsh'?'pwsh':/^\s*(?:[&.]\s+)?(?:Remove-Item|Move-Item|ri|mi|Set-Location|Push-Location|Pop-Location|sl|Get-ChildItem|gci|Format-Volume|Clear-Disk|Initialize-Disk|Rename-Item|Get-Item)\b/i.test(text)?'pwsh':/^\s*(?:rd|rmdir|del|erase|move|robocopy|format)\s+\//i.test(text)?'cmd':'sh');
-  state={env,home,platform:ctx.platform,proc:{},exported:new Set(env.keys()),exportedFns:new Set(),noEnv:ctx.env===undefined,vars:new Map(),arrays:new Map(),functions:new Map(),links:new Map(),dirStack:[],drive:/^([a-z]:)/i.exec(cwd??'')?.[1],startCwd:cwd,lexicalProtected:protect,cwd:!ctx.cwdOpaque&&cwd?known(cwd):opaque('cwd'),dialect,depth:0};
+  state={env,home,platform:ctx.platform,proc:{},exported:new Set(env.keys()),exportedFns:new Set(),noEnv:ctx.env===undefined,vars:new Map(),arrays:new Map(),functions:new Map(),links:new Map(),dirStack:[],drive:/^([a-z]:)/i.exec(cwd??'')?.[1],startCwd:cwd,lexicalProtected:protect,cwd:!ctx.cwdOpaque&&cwd?known(cwd):opaque('cwd'),dialect,depth:0,guessed};
   if(ctx.lang==='py'||ctx.lang==='js'){const scan=interpreterEffects(text,env.get('HOME')??env.get('USERPROFILE')??home),nested=[...scan.shells.flatMap(body=>peel([known('sh'),known('-c'),known(body)],state!)),...scan.argv.flatMap(argv=>peel(argv,state!))];const origin:Invocation={program:ctx.lang,argv:[],rawArgv:[],redirects:[],...state};const snapshot=invocationSnapshot(origin);return evaluate([...scan.effects.map(effect=>effectRecord(effect,snapshot)),...nested.flatMap(effectRecordsOf)],ctx);}
   const invocations=walk(parse(cleanText(text),dialect),{...state,env:new Map(state.env)});
   const scan=evaluate(invocations.flatMap(effectRecordsOf),ctx);
@@ -107,7 +107,7 @@ export function inspectWipe(text:string,ctx:WipeContext={}):WipeScan {
  if(first.hit||ctx.dialect||ctx.shell||ctx.lang||text.length>65536)return first;
  for(const dialect of [pwshMarker.test(text)&&!cmdSwitch.test(text)?'pwsh':undefined,cmdMarker.test(text)||hostEscapedQuote.test(text)?'cmd':undefined] as (Dialect|undefined)[]){
   if(!dialect)continue;
-  const other=readAs(text,{...ctx,dialect});if(other.hit)return other;
+  const other=readAs(text,{...ctx,dialect},true);if(other.hit)return other;
  }
  return first;
 }

@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "./config.ts";
+import { PROJECT_PRUNE_PARTIAL_NAME } from "./data-dir-inventory.ts";
 import { removeCopy, SettleCopySpaceError, settledCopyKept, settleFtsCopy } from "./settle-copy.ts";
 import { noteWrittenFile } from "./io-written.ts";
 import { sqliteFilePath } from "./sqlite-open.ts";
@@ -158,7 +159,6 @@ export function snapshotProjectRows(db: DatabaseSync, now: number, dir: string =
  * (settle-copy.ts) and its side files, and side files of a final copy whose `.db` is gone (removeCopy unlinks the main file first, so a
  * kill inside it leaves them with no main file; nothing can open that family again). A side file beside an existing final `.db` is never
  * removed here: it may hold frames the owner's own tool committed. Earlier starts' final copies are left as they are (the shipped rule). */
-const PRE_PRUNE_PRIVATE = /^project-rows-before-prune-\w+\.db\.partial(?:-settle)?(?:-journal|-wal|-shm)?$/;
 const PRE_PRUNE_FINAL_SIDECAR = /^(project-rows-before-prune-\w+\.db)(?:-journal|-wal|-shm)$/;
 export function sweepPrePruneLeftovers(dir: string = DATA_DIR): string[] {
   const removed: string[] = [];
@@ -167,7 +167,7 @@ export function sweepPrePruneLeftovers(dir: string = DATA_DIR): string[] {
   const present = new Set(names);
   for (const name of names) {
     const main = PRE_PRUNE_FINAL_SIDECAR.exec(name)?.[1];
-    if (!PRE_PRUNE_PRIVATE.test(name) && (main === undefined || present.has(main))) continue;
+    if (!PROJECT_PRUNE_PARTIAL_NAME.test(name) && (main === undefined || present.has(main))) continue;
     try { rmSync(join(dir, name), { force: true }); removed.push(name); } catch { /* the next boot tries again */ }
   }
   return removed;

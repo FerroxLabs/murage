@@ -33,6 +33,7 @@ it('Stop cancels the dispatched generation while preserving separately reviewed 
     directRuns: { get: () => run, cancel }, internalTurnOwners: new Map([['thread', run]]),
     turnRequestByGeneration: new Map(), workAdmission: { liveTurns: () => [] },
     directTurnDispatchClaims: new Map(), revokeInternalGeneration, revokeInternalThread,
+    noteStopPressed: vi.fn(), // the turn handed nothing on
   });
   cancelDirectTurnDispatch('bot', 'thread');
   expect(revokeInternalGeneration).toHaveBeenCalledExactlyOnceWith('thread', 'native-generation');

@@ -3,7 +3,6 @@
 // it away. Got it (POST /api/inbox/state {id:"connection:restore",cleared:true} -> updateInboxState) must take it out of the
 // badge too, until a newer failing run. The badge is evaluated through the real pushBadge source in server/index.ts (as
 // server/inbox-routine-lifecycle.test.ts does) over the maintained aggregate, never a snapshot.
-// OPEN (NEXT.md): the phone badge still counts a switched-off or deleted routine; the desktop Inbox row and its count do not.
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

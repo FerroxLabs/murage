@@ -5,7 +5,9 @@
 // low-disk failure it caught turns the start read-only and names the step instead of passing as a log line. server/index.ts calls these inside `bootStep`.
 import type { DatabaseSync } from "node:sqlite";
 import { withBusyBudget } from "./database.ts";
+import { BACKGROUND_BUSY_MS } from "./db-busy.ts";
 import { bootCaught } from "./read-only-start.ts";
+import { clearRefusedSend, refusedSends, renewRefusedSends } from "./refused-sends.ts";
 import { scrubOwnerSendsOfGoneThreads } from "./room-requests.ts";
 import { sendStore, type RecoveryIo } from "./send-store.ts";
 import { recoverAndSettleVenuePosts, type VenuePostHeldRow } from "./venue-post-held.ts";
@@ -27,13 +29,23 @@ export function recoverOwnerSends(deps: OwnerSendsRecovery): void {
     for (const threadId of gone) deps.broadcastSends(threadId);
   } catch (error) { bootCaught("sends.purge", error); console.error("orphan send purge failed", error); }
   try {
-    const { unresolved } = withBusyBudget(1000, "boot-sends", () => sendStore.recover());
+    const refused = refusedSends();
+    const { unresolved } = withBusyBudget(1000, "boot-sends", () => sendStore.recover(refused.ids, !refused.complete));
+    for (const queueId of refused.ids) clearRefusedSend(queueId);
+    renewRefusedSends();
     sendStore.completeUnresolved(unresolved, deps.io);
     if (deps.io.markUnboundSteer) sendStore.recoverUnboundSteers(deps.io.markUnboundSteer);
     void sendStore.pruneResolved().catch((error) => console.error("send ledger prune failed", error));
   } catch (error) {
     bootCaught("sends.recover", error);
     console.error("send recovery failed", error);
+    // tried again for each chat before it starts anything; until then the chat is held. The refused ids stay noted for the next start.
+    sendStore.recoverLater(threadId => {
+      const refused = refusedSends();
+      const { unresolved } = withBusyBudget(BACKGROUND_BUSY_MS, "sends-recover", () => sendStore.recover(refused.ids, !refused.complete, threadId));
+      sendStore.completeUnresolved(unresolved, deps.io);
+      deps.broadcastSends(threadId);
+    });
   }
 }
 

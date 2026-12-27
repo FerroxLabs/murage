@@ -4,13 +4,15 @@
 // The server's Sentinel wiring (GAP-SENTINEL-109 sections 3.3, 6.4 and 8): the health root is initialized at the data
 // owner's boundary and never while a capture runs; setup failure costs coverage only; the minute delivery pass takes
 // page intents, shows generic pages to an owner stream, and makes the digest; the Inbox block is bounded.
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HealthPageNotification } from "../../shared/notification-preferences.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { localSlot } from "./delivery.ts";
+import { handleSentinelRead } from "./owner-api.ts";
+import { defaultOutputRoot, ensureOutputRoot, sourcePaths, writeDescriptor } from "./paths.ts";
 import { publishView, viewFromStore } from "./publication.ts";
 import { INST, T0, cleanupFixtures, issueRecord, makeInstall } from "./scan-fixtures.ts";
 import { captureActiveFromControl, inboxHealth, startServerSentinel, type ServerSentinelOptions } from "./server-host.ts";
@@ -62,6 +64,31 @@ describe("startup at the data owner's boundary", () => {
     expect(captureActiveFromControl(control)).toBe(false);
     writeFileSync(join(control, "backup-coordinator.json"), "{not json", { mode: 0o600 });
     expect(captureActiveFromControl(control)).toBe(true);
+  });
+});
+
+describe("the cached place of the checker's files", () => {
+  // Linux only: the state folder is moved by its environment there, so no real one is touched.
+  it.runIf(process.platform === "linux")("setup that finishes just after a read is not called lost: a missing descriptor is not remembered", async () => {
+    const base = temp(), data = join(base, "data");
+    mkdirSync(data, { mode: 0o700 });
+    vi.stubEnv("XDG_STATE_HOME", join(base, "state"));
+    const host = startServerSentinel(options(data, { now: () => T0 }));
+    try {
+      const status = () => (handleSentinelRead("GET", "/api/sentinel/summary", new URLSearchParams(), { owner: true, locate: host.locate })!.body as { status: string }).status;
+      expect(status()).toBe("waiting");
+      const installationId = host.installationId!, outputRoot = defaultOutputRoot(installationId)!;
+      mkdirSync(dirname(dirname(outputRoot)), { recursive: true, mode: 0o700 });
+      expect(ensureOutputRoot(outputRoot).ok).toBe(true);
+      mkdirSync(join(base, "bin"), { mode: 0o700 });
+      expect(writeDescriptor({ version: 1, installationId, installationRoot: data, inputRoot: join(data, "health"), outputRoot, sources: sourcePaths(join(data, "health")),
+        executable: { path: process.execPath, entry: join(base, "bin", "cli.js"), sha256: null }, scheduleRevision: 1 }).ok).toBe(true);
+      const opened = SentinelStore.open(outputRoot, { installationId });
+      if (opened.status !== "ok") throw new Error(opened.status);
+      publishView(outputRoot, viewFromStore(opened.store, T0, "running", "complete", T0, T0));
+      opened.store.close();
+      expect(status(), "same minute, the descriptor is there now").toBe("ready");
+    } finally { await host.stop(); vi.unstubAllEnvs(); }
   });
 });
 

@@ -285,12 +285,14 @@ it("a retry clears the old percentage before the next progress event", async () 
   });
   await handlers.get("update:download")();
   expect(handlers.get("update:get-state")()).toMatchObject({ status: "error", percent: 87 });
-  let resolve;
-  updater.downloadUpdate.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  let resolve, begin;
+  const begun = new Promise((done) => { begin = done; });
+  updater.downloadUpdate.mockImplementationOnce(() => new Promise((done) => { resolve = done; begin(); }));
   const retry = handlers.get("update:retry")();
   expect(handlers.get("update:get-state")()).toMatchObject({ status: "downloading" });
   expect(handlers.get("update:get-state")().percent).toBeUndefined();
   expect(handlers.get("update:get-state")().message).toBeUndefined();
+  await begun; // Windows first reads whether an earlier installer is still running, then downloads
   emit("update-downloaded", { version: "2.0.0" });
   resolve(["/unused-staged-update.zip"]);
   await retry;
@@ -419,6 +421,11 @@ it("the registered launch pause takes the timed jobs down before quitAndInstall"
   fakeDownload();
   await handlers.get("update:download")();
   updater.quitAndInstall = vi.fn(() => { order.push("quitAndInstall"); });
-  await handlers.get("update:install")();
-  expect(order).toEqual(["pause", "quitAndInstall"]);
+  // Windows checks the cached installer's publisher once more before anything is paused; what electron-updater holds for it:
+  const windows = { downloadedUpdateHelper: { file: "/unused-staged-update.zip" }, configOnDisk: { value: Promise.resolve({ publisherName: ["Fixture Publisher"] }) },
+    verifyUpdateCodeSignature: async () => { order.push("publisher"); return null; } };
+  if (process.platform === "win32") Object.assign(updater, windows);
+  try { await handlers.get("update:install")(); }
+  finally { if (process.platform === "win32") for (const key of Object.keys(windows)) delete updater[key]; }
+  expect(order).toEqual([...(process.platform === "win32" ? ["publisher"] : []), "pause", "quitAndInstall"]);
 });

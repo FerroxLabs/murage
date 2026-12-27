@@ -1,7 +1,7 @@
 // Reviewed vendor build of the bundled bot-browser engine (agent-browser) for every target, so the
 // control-token protection (PKT0 Part 2) is in the bytes on every platform. One invocation builds ONE
 // (set, target) on a matching runner:
-//   node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1|0.45.0 --target <target> --output ABSOLUTE_NEW_DIRECTORY
+//   node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1|0.45.0|0.45.1 --target <target> --output ABSOLUTE_NEW_DIRECTORY
 // Never run on a developer machine; the workflow .github/workflows/build-browser-vendor.yml is the only caller.
 // (omb.3: the Windows target alone carries the no-console patch and revision; see VENDOR_SETS.revisions.)
 // Replaces scripts/build-windows-browser-vendor.mjs for omb.2 (that script stays for the omb.1 record).
@@ -36,6 +36,10 @@ const PATCHES = {
   token0450: { file: "patches/murage-control-token.v0450.patch", sha256: "7c46dd0cebb43edeb03089f7741b516cf24cb0025e00959dac05a34a263f31ef", scope: "Murage control token fix1 rebased onto v0.45.0 (keeps upstream's NotSent/OutcomeUnknown split and the #2134 close ordering; the gate moves into bind_listener)" },
   noconsole0450: { file: "patches/murage-windows-no-console.v0450.patch", sha256: "87920f6054dd75b51a7f54f8e8ca46d727e401b24ed09bfe7008ad836d68af30", scope: "Windows no-console patch rebased onto v0.45.0 (applied after token0450)" },
   noadvisory0450: { file: "patches/murage-no-chrome-advisory.v0450.patch", sha256: "f319668471040e3dde176602672f2ae986c15060f95ff335df093553855a139b", scope: "0.45.0 fetches a Google Chrome-release feed on every browser launch (browser_security.rs); off unless AGENT_BROWSER_CHROME_ADVISORY=1" },
+  token0451: { file: "patches/murage-control-token.v0451.patch", sha256: "aa6cc5adf7b5be8e4c2615c7ec526df02372518c7d649f7f9fcb5488aef712d7", scope: "Murage control token rebased onto v0.45.1 (upstream's reply budget now also reads the session's settings, so reply_budget takes the session)" },
+  noconsole0451: { file: "patches/murage-windows-no-console.v0451.patch", sha256: "594c1e812dd62345b5f8447047bde4b48bdd40a8bb5b5ad2a85ecf165c6c8714", scope: "Windows no-console patch rebased onto v0.45.1 (applied after token0451)" },
+  noadvisory0451: { file: "patches/murage-no-chrome-advisory.v0451.patch", sha256: "7b47b305ebd22ab2ae69a5ff8760138266445b3caac659bb74836caad7cf0c50", scope: "0.45.1 fetches the same Google feed in the background; still off unless AGENT_BROWSER_CHROME_ADVISORY=1" },
+  statename0451: { file: "patches/murage-session-file-name.v0451.patch", sha256: "fe73326666455e5d3c3c73efa05cffe83457bc7b07b0a5ed0130fbec4f196b58", scope: "Keeps the saved session file name" },
   token0381: { file: "patches/murage-control-token.v0381.patch", sha256: "33fb532f001c879d9146b008173fe6429578c2c5e16f7e487256fcf2df978640", scope: "Murage control token fix1 ported to v0.38.1 (reply_budget keeps the mousemove duration rule)" },
 };
 
@@ -81,6 +85,19 @@ export const VENDOR_SETS = {
     patches: (target) => (target === "win32-x64" ? ["token0450", "noconsole0450", "noadvisory0450"] : ["token0450", "noadvisory0450"]),
     targets: ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-musl-arm64", "linux-musl-x64", "linux-x64", "win32-x64"],
   },
+  // Prepared, not pinned yet: the app still ships 0.45.0-omb.1 (server/browser-engine-release.ts).
+  // omb.1 and omb.2 were built but never published; never pin them.
+  "0.45.1": {
+    version: "0.45.1-omb.3", tag: "browser-engine-v0.45.1-omb.3",
+    source: {
+      commit: "d0f06133e8e30f699c6ac7d435e4dd04c899beea",
+      asset: "agent-browser-d0f06133e8e30f699c6ac7d435e4dd04c899beea.tar.gz",
+      url: "https://codeload.github.com/vercel-labs/agent-browser/tar.gz/d0f06133e8e30f699c6ac7d435e4dd04c899beea",
+      bytes: 5807881, sha256: "1cfdb9a44c3a7767690df3760f43ea6244ef30a0f5abb861a0c98b31224a0cc4",
+    },
+    patches: (target) => (target === "win32-x64" ? ["token0451", "noconsole0451", "noadvisory0451", "statename0451"] : ["token0451", "noadvisory0451", "statename0451"]),
+    targets: ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-musl-arm64", "linux-musl-x64", "linux-x64", "win32-x64"],
+  },
 };
 
 export const VENDOR_TARGETS = {
@@ -121,7 +138,7 @@ export function stampPackageVersion(text, from, to) {
 }
 
 export function parseVendorBuildArgs(args) {
-  const usage = "Usage: node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1|0.45.0 --target TARGET --output ABSOLUTE_NEW_DIRECTORY";
+  const usage = "Usage: node scripts/build-browser-vendor.mjs --set 0.36.0|0.38.1|0.45.0|0.45.1 --target TARGET --output ABSOLUTE_NEW_DIRECTORY";
   const values = new Map();
   for (let i = 0; i < args.length; i += 2) {
     if (!["--set", "--target", "--output"].includes(args[i]) || args[i + 1] === undefined || values.has(args[i])) throw new Error(usage);

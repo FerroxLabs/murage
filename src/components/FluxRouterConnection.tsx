@@ -64,6 +64,10 @@ export function fluxActionError(kind: "save" | "test" | "disconnect" | "select",
   if (kind === "select") return "The connection could not be selected. Refresh connections and try again.";
   return "The connection could not be changed. Refresh connections and try again.";
 }
+/** The same for a browser sign-in: the desktop's own sentence, or that it did not finish. */
+export function fluxSigninError(cause: unknown): string {
+  return keyringRefusal(cause) ? FLUX_KEYRING_NOTICE : serverSentence(cause) || "Sign-in did not finish. Try again, or paste your key instead.";
+}
 export interface FluxRouterConnectionProps {
   configured: boolean | null;
   conflict?: boolean;
@@ -123,7 +127,7 @@ export function FluxRouterConnection({ configured, conflict = false, choices = [
       await onSignin();
       setEditing(false); setNotice("Signed in. Flux Router is connected. Test the connection to check its model catalog.");
     } catch (cause) {
-      setError(keyringRefusal(cause) ? FLUX_KEYRING_NOTICE : serverSentence(cause) || "Sign-in did not finish. Try again, or paste your key instead.");
+      setError(fluxSigninError(cause));
     } finally { running.current = false; setBusy(null); }
   };
   const cancelEdit = () => { if (input.current) input.current.value = ""; setEditing(false); setError(""); setInvalid(false); };

@@ -1,8 +1,9 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { CloudOff, RefreshCw } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { localeVersion, subscribeLocale, t } from "@/lib/i18n";
-import { AttentionCard, refusalMessage } from "./AttentionCard";
+import { AttentionCard, deliveryMessage, refusalMessage } from "./AttentionCard";
 import { cleanAttentionText, type AttentionResult } from "./bridge";
 import { useAttentionItems } from "./useAttentionItems";
 import { usePanelClickGuard } from "./usePanelClickGuard";
@@ -14,7 +15,8 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
   useSyncExternalStore(subscribeLocale, localeVersion, localeVersion);
   const { data, refreshing, failed, stalled, drafts, refresh, setDraft, clearDraft } = useAttentionItems("panel");
   const [error, setError] = useState("");
-  const [text, setText] = useState(""), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
+  const [{ text, sendId }, setChief] = useState({ text: "", sendId: "" }), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
+  const setText = (text: string) => setChief({ text, sendId: crypto.randomUUID() });
   const sending = useRef(false), needsSection = useRef<HTMLElement>(null);
   // MAIN-RULING r197 item 12: the global shortcut opens this panel with focus. When the window gains focus with nothing inside it
   // focused, the first request takes it (its section, never its Allow button).
@@ -36,13 +38,13 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
     sending.current = true; setBusy(true); setError(""); setStatus("");
     try {
       const result = await effect();
-      if (result.ok) done(); else setError(refusalMessage(result.reason));
+      if (result.ok) done(); else setError(deliveryMessage(result.reason) ?? refusalMessage(result.reason));
     } catch { setError(refusalMessage()); } finally { sending.current = false; setBusy(false); }
   };
   const guard = usePanelClickGuard(data?.items[0]?.cardId ?? "panel");
   const chiefText = cleanAttentionText(text);
-  // Notify v2 item 4: a read main could not make (data.problem) or a read that failed shows one problem line with
-  // Open Murage (when main minted its token) and Try again; empty sections are not drawn; nothing waiting is one
+  // Notify v2 item 4: a read main could not make (data.problem) or a read that failed shows one problem line in
+  // the middle with Open Murage (when main minted its token) and Try again, the step that fixes it; empty sections are not drawn; nothing waiting is one
   // "Nothing needs you" heading (the Today page's words for the same state; the mock's "All clear" needs new copy).
   const problem = failed || data?.problem === true, ready = Boolean(data) || failed;
   const waiting = Boolean(data?.items[0] || data?.needsYou?.count);
@@ -70,7 +72,7 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
     if (scroll.current) observer.observe(scroll.current);
     return () => observer.disconnect();
   }, [ready, problem]);
-  const openMurage = <button type="button" className={problem ? "attention-primary" : undefined} disabled={refreshing || busy || !data?.openToken} onClick={() => {
+  const openMurage = <button type="button" disabled={refreshing || busy || !data?.openToken} onClick={() => {
     const bridge = window.attentionWindow;
     if (bridge && data) void run(() => bridge.open(data.openToken), () => void refresh());
   }}>{t("trayPanel.openMurage")}</button>;
@@ -78,10 +80,11 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
   // panel however long a request card is.
   return <main className="attention-panel" onClickCapture={guard} aria-label={t("trayPanel.title")}><div className="attention-panel-body attention-panel-split" ref={body}>
     {!ready ? <p>{t("trayPanel.loading")}</p> : problem ? <section className="attention-problem">
+      <span className="attention-mark" aria-hidden="true"><CloudOff /></span>
       <p role="alert">{t("trayPanel.loadError")}</p>
       <div className="attention-actions">
         {openMurage}
-        <button type="button" disabled={refreshing || busy} onClick={() => { setError(""); void refresh(); }}>{t("gatewayBusy.tryAgain")}</button>
+        <button type="button" className="attention-primary" disabled={refreshing || busy} onClick={() => { setError(""); void refresh(); }}><RefreshCw aria-hidden="true" />{t("gatewayBusy.tryAgain")}</button>
       </div>
     </section> : <>
       <div className="attention-panel-scroll" ref={scroll}><div ref={sections}>
@@ -112,7 +115,7 @@ export function AttentionPanel({ trayControls = true }: { trayControls?: boolean
       {trayControls && data!.chief && <form onSubmit={event => {
         event.preventDefault(); const bridge = window.attentionWindow;
         if (bridge && data?.chief && chiefText.length >= 1 && chiefText.length <= 4000)
-          void run(() => bridge.sendToChief(chiefText), () => { setText(""); setStatus(t("trayPanel.sent")); });
+          void run(() => bridge.sendToChief(chiefText, sendId), () => { setText(""); setStatus(t("trayPanel.sent")); });
       }}>
         <label htmlFor={chiefId}>{t("trayPanel.talkChief")}</label>
         <input id={chiefId} type="text" value={text} maxLength={4000} disabled={refreshing || busy} onChange={event => setText(event.target.value)} />
