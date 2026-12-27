@@ -6,9 +6,10 @@
 // Context. It replaces the strip, the Details modal, the Board / Overview /
 // Activity tabs and the gear page; everything they held now lives in the
 // panel or in the project settings dialog (ProjectSettingsDialog.tsx).
+import { useOlderTasks } from "@/lib/use-ensure-task";
 import { selectProjectMainTask } from "../../shared/project";
 import { t } from "@/lib/i18n";
-import { allHeldTasks } from "@/lib/task-window";
+import { allHeldTasks, findTask, taskCount } from "@/lib/task-window";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Plus } from "lucide-react";
 import { newSendId } from "@/lib/send-id";
@@ -24,6 +25,7 @@ import { roomThreadWorking } from "@/lib/room-thread-work";
 import { FilesSection, MemoryDropZone, SourcesSection } from "./ChannelDetailsPanel";
 import { BotAvatar } from "./Avatar";
 import { Folder, PanelRight, Search, Settings2 } from "lucide-react";
+import { escapeCancels } from "@/lib/composer-enter";
 
 export type ProjectPanelTab = "threads" | "context";
 export type ProjectSettingsTab = "general" | "members" | "memory" | "usage" | "advanced";
@@ -127,8 +129,8 @@ export function ProjectHeader({ group, project, members, panelOpen, onSettings, 
 function ProjectCrumb({ group, lead, onSettings }: { group: Group; lead: Bot | null; onSettings: (tab: ProjectSettingsTab) => void }) {
   const { dispatch } = useStore();
   const main = mainThread(group);
-  const task = (group.tasks ?? []).find((row) => row.threadId === group.threadId) ?? null;
-  const others = Math.max(0, (group.tasks ?? []).length - 1);
+  const task = findTask(group, group.threadId) ?? null;
+  const others = Math.max(0, taskCount(group) - 1);
   // "Moved to <project>" (prototype moveT toast), on this line for as long as an error banner shows
   const [moved, setMoved] = useState<string | null>(null);
   useEffect(() => {
@@ -171,7 +173,7 @@ function ProjectSearch({ group, onMemory, onFile }: { group: Group; onMemory: ()
   const open = (threadId: string) => () => dispatch({ type: "switchGroupTask", groupId: group.id, threadId });
   return <div className="relative flex h-8 min-w-[150px] shrink basis-60 items-center transition-[flex-basis] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] focus-within:basis-80 @min-[641px]/pb:@max-[860px]/pb:basis-[180px] @max-[640px]/pb:min-w-[120px] @max-[640px]/pb:flex-[1_1_140px] motion-reduce:transition-none">
     <Search size={14} aria-hidden="true" className="pointer-events-none absolute left-[11px] text-ink-secondary" />
-    <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setQuery(""); }}
+    <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (escapeCancels(event)) setQuery(""); }}
       aria-label={t("projects.page.search")} aria-expanded={hits !== null} aria-controls={`project-search-${group.id}`} placeholder={t("projects.page.search")} autoComplete="off"
       className="size-full rounded-full border border-hairline/55 bg-[var(--ui-field,color-mix(in_srgb,var(--color-raised)_55%,transparent))] pl-8 pr-3 text-[13px] text-ink outline-none placeholder:text-ink-secondary focus:border-accent-border focus:shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_22%,transparent)]" />
     {hits && <div id={`project-search-${group.id}`} role="listbox" aria-label={t("projects.page.searchResults")} className="absolute right-0 top-full z-30 mt-1 max-h-80 w-80 overflow-y-auto rounded-xl border border-hairline bg-app p-1 shadow-lg">
@@ -194,7 +196,7 @@ function ThreadMenu({ group, onSettings, onMoved }: { group: Group; onSettings: 
   const [name, setName] = useState<string | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
-  const task = (group.tasks ?? []).find((row) => row.threadId === group.threadId) ?? null;
+  const task = findTask(group, group.threadId) ?? null;
   const main = mainThread(group);
   const onMain = !task || task === main;
   // the projects the sidebar lists (Sidebar.tsx: a room with a purpose), this one left out; offered on a thread only, Main never moves
@@ -227,7 +229,7 @@ function ThreadMenu({ group, onSettings, onMoved }: { group: Group; onSettings: 
     close();
   };
   const item = (label: string, run: () => void) => <button type="button" role="menuitem" className="block w-full rounded-lg px-2.5 py-1.5 text-left text-[13px] text-ink hover:bg-raised" onClick={run}>{label}</button>;
-  return <div ref={box} className="relative shrink-0" onKeyDown={(event) => { if (event.key === "Escape") close(); }}>
+  return <div ref={box} className="relative shrink-0" onKeyDown={(event) => { if (escapeCancels(event)) close(); }}>
     <button type="button" className={ICON} aria-label={t("projects.page.threadMenu")} title={t("projects.page.threadMenu")} aria-haspopup="menu" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>⋯</button>
     {open && <div role="menu" aria-label={t("projects.page.threadMenu")} className="absolute right-0 top-full z-30 mt-1 w-56 rounded-xl border border-hairline bg-app p-1 shadow-lg">
       {onMain ? <>
@@ -346,6 +348,8 @@ function ThreadsList({ group, members, project }: { group: Group; members: Bot[]
   const lead = leadOf(group, project, members);
   const others = allHeldTasks(group).filter((task) => task.threadId !== main?.threadId);
   const waiting = useWaitingHandoffs(group.id);
+  // After a restart only the newest threads are held: the rest are fetched here (UI-14).
+  const older = useOlderTasks("group", group.id);
   const handoff = (request: RoomRequest) => {
     // a hand-off can go to a bot outside the project (the owner's ask to any bot): its name comes from every bot, not the members only
     const to = state.bots.find((bot) => bot.id === request.toBotId);
@@ -378,6 +382,7 @@ function ThreadsList({ group, members, project }: { group: Group; members: Bot[]
         {handoffs.map(handoff)}
       </section>;
     })}
+    {older.hasMore && <button type="button" className={`mt-2.5 h-9 w-full rounded-lg text-[13px] text-accent-text ${ROW_HOVER} ${FOCUS}`} disabled={older.loading} onClick={older.loadMore}>{t("projects.common.showOlder")}</button>}
   </>;
 }
 

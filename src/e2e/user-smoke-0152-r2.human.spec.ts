@@ -554,10 +554,10 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await expect.poll(() => cliHolds("__fixture_hold_authority__"), { timeout: 30_000, message: "the fake must accept the held turn before the narrow Stop check" }).toBe(true);
   await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(true);
   await page.setViewportSize({ width: 390, height: 844 });
-  const header = page.locator("[data-chat-header]");
-  await expect(header.getByRole("button", { name: "Stop this turn" })).toBeVisible();
+  const box390 = page.locator("[data-composer-pill]");
+  await expect(box390.getByRole("button", { name: "Stop this turn" })).toBeVisible();
   await expect(pane(page)).toBeHidden();
-  const stop = header.getByRole("button", { name: "Stop this turn" });
+  const stop = box390.getByRole("button", { name: "Stop this turn" });
   const box = await stop.boundingBox();
   expect(box && box.x >= 0 && box.x + box.width <= 390).toBe(true);
   // Visible is not enough: nothing may sit on top of it.
@@ -566,7 +566,7 @@ test("07 regression sweep: create bot, fake turn, Claude question card, pane Mar
   await expect.poll(() => stop.evaluate((el) => { const r = el.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return Boolean(hit && (hit === el || el.contains(hit))); }), { message: "Stop is covered at 390px", timeout: 5_000 }).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await shot(page, "07g-sweep-narrow-header-stop");
-  await header.getByRole("button", { name: "Stop this turn" }).click();
+  await box390.getByRole("button", { name: "Stop this turn" }).click();
   await expect.poll(() => busy(bot), { timeout: 30_000 }).toBe(false);
 });
 

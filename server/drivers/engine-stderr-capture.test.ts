@@ -336,3 +336,56 @@ describe("every engine and VPS stderr capture uses the one shape", () => {
     }
   });
 });
+
+describe("last words of an engine that stopped", () => {
+  // Assembled at run time: nothing key-shaped is written in this file.
+  const front = ["sk", "-"].join("") + "A1b2C3d4".repeat(2), back = "Z9y8X7w6".repeat(2);
+  it.each([["a zero-width space", "\u200b"], ["a control byte", "\u0001"], ["a colour code", "\u001b[31m"]])(
+    "a value split by %s is masked in the exit line too, not only in the other sinks", (_name, control) => {
+      for (const text of [`failed with ${front}${control}${back}\n`, `api_key=${front}${control}${back}\n`]) {
+        const capture = new EngineStderrCapture();
+        capture.push(text);
+        expect(capture.lastWords() ?? "").not.toContain(back);
+        capture.reset();
+        capture.push("earlier line\n");
+        capture.mark();
+        capture.push(text);
+        expect(capture.lastWords() ?? "").not.toContain(back);
+      }
+    });
+
+  it.each([
+    ["a link", "https://host.example/cb?token=sample&file=private"],
+    ["a link with a longer value", "https://host.example/cb?token=sample-value-1234&file=private"],
+    ["a link with two labels", "https://host.example/cb?api_key=sample&password=sample&file=private#private"],
+    ["a link split by a colour code", "https://host.example/cb?token=sam\u001b[31mple&file=private"],
+    ["a host without a scheme", "api.host.example/cb?token=sample&file=private"],
+    ["an address with a port", "localhost:11434/cb?token=sample&file=private"],
+    ["a socket link", "wss://host.example/cb?access_token=sample&file=private"],
+  ])("%s is taken out whole, also after a masked value in it", (_name, link) => {
+    const capture = new EngineStderrCapture();
+    capture.push(`could not open ${link}\n`);
+    expect(capture.lastWords()).toMatch(/^could not open \S*\[link removed\]$/);
+    capture.reset();
+    capture.push("earlier line\n");
+    capture.mark();
+    capture.push(`could not open ${link}\n`);
+    expect(capture.lastWords()).toMatch(/^could not open \S*\[link removed\]$/);
+  });
+
+  it("a capture cut at its cap gives a card no text from next to the cut", () => {
+    const capture = new EngineStderrCapture(64);
+    capture.push(`value printed before its label\n${"x".repeat(100)}\n`);
+    expect(capture.truncated).toBe(true);
+    expect(capture.cardEnd(1000)).toBe("");
+    const whole = new EngineStderrCapture(64);
+    whole.push("pi could not load its settings\n");
+    expect(whole.cardEnd(1000)).toBe("pi could not load its settings");
+  });
+
+  it("every card built from a capture's end takes the cap rule", () => {
+    for (const file of ["./claude.ts", "./antigravity.ts", "../vps-computer.ts"]) {
+      expect(readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8")).not.toContain("redactedEnd(");
+    }
+  });
+});

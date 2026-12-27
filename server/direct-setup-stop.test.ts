@@ -60,7 +60,7 @@ function fixture() {
     generatedImagesByTurn: new Map(), refusedLeases: new Map(), chiefProposals: { ignores: () => false },
     isPipReflectThread: () => false, isMemoryLearningThread: () => false,
     murageLine: (line: unknown) => line, lateMemoryRedispatches: new Map(), turnRefusalNotes: new Map(),
-    endOutsideTurn: noop, turnSucceeded: () => false,
+    endOutsideTurn: noop, turnSucceeded: () => false, turnWorkWhole: () => false,
     // The ledger-lease lookup is its own contract; this fixture pins the run and quarantine routing around it.
     terminalDispatchFor: () => ({ identity: { dispatchGeneration: run.generation } }),
 

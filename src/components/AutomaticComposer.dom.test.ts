@@ -193,3 +193,10 @@ it("a bot that never acknowledged Full access gets the confirm card from the Ask
   expect(await confirmCard(), "the first Full access acknowledgement is the confirm card").not.toBeNull();
   expect(levelUpdates(), "going up to Automatic is never saved without it").toEqual([]);
 });
+
+it("DAYFIX11 the Automatic chip also names Full access when it holds", () => {
+  start(FULL, {});
+  expect(chip()!.parentElement!.textContent).toContain("Full access");
+  expect(chip()!.getAttribute("aria-label")).toContain("Full access");
+  expect(levelUpdates()).toEqual([]);
+});

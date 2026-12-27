@@ -183,7 +183,7 @@ export function tomlTopLevelNames(text: string): string[] {
   return [...readToml(text, () => {}, true).keys()];
 }
 
-export function readTomlFuigoModel(text: string, pick: string): { model?: string; overridden: boolean; baseUrl?: string | null } {
+export function readTomlFuigoModel(text: string, pick: string): { model?: string; overridden: boolean; baseUrl?: string | null; endpoints: boolean } {
   const config = readToml(text, () => {}, true);
   const models = config.get("model");
   const entry = models instanceof Table ? models.get(pick) : undefined;
@@ -191,7 +191,24 @@ export function readTomlFuigoModel(text: string, pick: string): { model?: string
   if (model !== undefined && typeof model !== "string") return refuse();
   const endpoints = config.get("endpoints");
   const baseUrl = endpoints instanceof Table ? endpoints.get("fuigo_api_base_url") : endpoints;
-  return { model, overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null };
+  return { model, overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null, endpoints: endpoints !== undefined };
+}
+
+/** What the owner's own Fuigo settings say a model runs on: "own" (their own address), the sign-in an auth provider of theirs names, or
+ *  undefined when no entry of theirs decides it (Fuigo's own rows, or an entry that only renames one). */
+export function readTomlFuigoModelAccount(text: string, pick: string): "own" | { subscription: string } | undefined {
+  const config = readToml(text, () => {}, true);
+  const table = (value: Value | undefined, name: string) => {
+    const found = value instanceof Table ? value.get(name) : undefined;
+    return found instanceof Table ? found : undefined;
+  };
+  const entry = table(config.get("model"), pick);
+  if (!entry) return undefined;
+  const provider = entry.get("model_provider"), auth = entry.get("auth_provider")
+    ?? (typeof provider === "string" ? table(config.get("model_providers"), provider)?.get("auth_provider") : undefined);
+  const subscription = typeof auth === "string" ? table(config.get("auth_provider"), auth)?.get("subscription") : undefined;
+  if (typeof subscription === "string") return { subscription };
+  return typeof provider === "string" || typeof entry.get("base_url") === "string" ? "own" : undefined;
 }
 
 export function readTomlServers(text: string, check: () => void): Map<string, Record<string, unknown> | null> {

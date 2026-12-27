@@ -211,3 +211,15 @@ it("a tap holds the draft and offers no second send until the first is acknowled
   await flush();
   expect([pending, textarea().readOnly, sends().length]).toEqual([[true, STEPS[0], 0, 1], false, 1]);
 });
+
+it.each(["notes.txt", "archive.dat"])("DAYFIX6 paste treats %s like the file button", async name => {
+  await start();
+  const file = new File(["a line"], name, { type: "application/octet-stream" });
+  if (name === "notes.txt") vi.stubGlobal("muragebox", { getPathForFile: (picked: File) => picked === file ? "/work/notes.txt" : "" });
+  const paste = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, "clipboardData", { value: { files: [file], items: [], types: ["Files"], getData: () => "" } });
+  await act(async () => { textarea().dispatchEvent(paste); });
+  await flush();
+  expect([paste.defaultPrevented, document.body.textContent?.includes(name), document.body.textContent?.includes("no path on disk"), textarea().value, sends()])
+    .toEqual([true, true, name === "archive.dat", "", []]);
+});

@@ -24,7 +24,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
-import { isPlainObject, readNativeJsonConfig } from "../native-config-file.ts";
+import { isPlainObject, keepNativeConfigPrivate, readNativeJsonConfig, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import type { SendTurnInput } from "../../contracts.ts";
 import { pathExists, readText } from "../isolation-cache.ts";
@@ -95,12 +95,8 @@ export function ensureDroidInjectModel(
   const dir = join(factoryHome(env), ".factory");
   mkdirSync(dir, { recursive: true });
   const path = join(dir, "settings.json");
-  let settings: FactorySettings & Record<string, unknown> = {};
-  try {
-    settings = registerBusyloopPayloadSite("read", JSON.parse(readFileSync(path, "utf8"))) as FactorySettings & Record<string, unknown>;
-  } catch (error) {
-    if (existsSync(path)) throw error;
-  }
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const settings: FactorySettings & Record<string, unknown> = readNativeJsonConfig(path, home)?.value ?? {};
   const custom = Array.isArray(settings.customModels) ? [...settings.customModels] : [];
   const match = custom.find(
     (row) =>
@@ -110,7 +106,9 @@ export function ensureDroidInjectModel(
     if (!match.id) {
       match.id = id;
       settings.customModels = custom;
-      writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+      writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
+    } else {
+      keepNativeConfigPrivate(path);
     }
     return match.id;
   }
@@ -123,7 +121,7 @@ export function ensureDroidInjectModel(
     provider: "generic-chat-completion-api",
   });
   settings.customModels = custom;
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+  writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
   return id;
 }
 
@@ -141,7 +139,7 @@ export function removeDroidLocalHost(
     (row) => !(isPlainObject(row) && row.baseUrl === host.baseUrl && row.provider === "generic-chat-completion-api"),
   );
   if (kept.length === rows.length) return "absent";
-  writeFileSync(path, `${JSON.stringify({ ...existing.value, customModels: kept }, null, 2)}\n`);
+  writeNativeConfigPrivate(path, `${JSON.stringify({ ...existing.value, customModels: kept }, null, 2)}\n`, env.HOME || env.USERPROFILE || homedir());
   return "removed";
 }
 
@@ -231,7 +229,7 @@ const MODE_FULL_AUTO = "auto-high";
 // Exact IDs: https://docs.factory.com/models (read again 2026-12-26); each one is also in the built-in
 // catalog of droid 1.42.0. The models that page marks Deprecated are not added.
 const MODELS = {
-  default: "claude-opus-5",
+  default: "claude-opus-5-6",
   options: [
     { id: "auto", label: "Auto (Factory picks)" },
     { id: "claude-fable-5.2", label: "Claude Fable 5.2" },

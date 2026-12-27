@@ -20,7 +20,7 @@ describe("composer approval-level menu", () => {
     const noLimits = item(render(true, "Antigravity"), "No limits");
     expect(noLimits).not.toContain("works without commands");
     expect(noLimits).toContain("At No limits, Murage adds no permission cards except for a likely wipe or catastrophe in requests it receives.");
-    expect(noLimits).toContain("Only a likely wipe or catastrophe asks first.");
+    expect(noLimits).toContain("The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
     for (const label of [">Ask<", ">Auto<", "Full access"])
       expect(item(render(true, "Antigravity"), label)).toContain("works without commands");
   });
@@ -38,11 +38,11 @@ describe("composer approval-level menu", () => {
   it("says what Full access still stops before", () => {
     const full = item(render(true), "Full access");
     // UX-TRUST-MOMENTS-1012 section 8 row 17
-    expect(full).toContain("Still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords.");
+    expect(full).toContain("May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.");
   });
 
   it("offers No limits with its plain description, on the desktop only", () => {
-    expect(item(render(true), "No limits")).toContain("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask unless you explicitly set that bot's level. A setting carried over from 1.0.18 does not count.".replace(/'/g, "&#x27;"));
+    expect(item(render(true), "No limits")).toContain("Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.".replace(/'/g, "&#x27;"));
     // 3.4: greyed on the phone, with where it is set
     const remote = item(render(false), "No limits");
     expect(remote).toContain(' aria-disabled="true"');

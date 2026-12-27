@@ -4,7 +4,9 @@ const skipReasons = new Set(["rebuildable", "file-limit", "unreadable", "special
  * shown safely, unknown entries dropped, and only a broken count makes it
  * null. It never makes a good result invalid (Kimi audit #1). */
 export function backupSkippedSummary(value) {
-  if (!value || typeof value !== "object" || !Number.isSafeInteger(value.count) || value.count < 1) return null;
+  if (!value || typeof value !== "object" || !Number.isSafeInteger(value.count) || value.count < 0) return null;
+  // Nothing left out is an answer of its own, and only when the whole answer says so.
+  if (value.count === 0) return Array.isArray(value.items) && !value.items.length && value.bots && typeof value.bots === "object" ? { count: 0, items: [], bots: {} } : null;
   const items = [];
   for (const item of Array.isArray(value.items) ? value.items.slice(0, 50) : []) {
     const path = skippedDisplayPath(item?.path);

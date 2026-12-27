@@ -161,6 +161,8 @@ export type RuntimeEvent = RuntimeEventBase &
         /** Execution-only proof bound to this turn's one failed Fuigo prompt. */
         fuigoBusy?: { errorEventId: string; status: 503; dueAtMs: number; monotonicDueMs: number };
         denials?: string[];
+        /** Only the closing text of this turn was cut off (limit, filter): it asked for no further step, and every step before it ran whole. */
+        closingTextCut?: true;
         /** THIS turn's token total, as the provider reports it at the end.
          * The one figure the harness accumulates — thread.token-usage.updated
          * is a live indicator whose meaning differs per driver (a per-call
@@ -192,12 +194,20 @@ export type RuntimeEvent = RuntimeEventBase &
         /** NOLIMITS 1.0.19 A3 (server-side): the call's key (Claude tool + sorted input, Codex item id), matched by its ask */
         callKey?: string; lateFrame?: boolean;
         /** askcardpay3 (server-side): the engine's own id of the call (Claude tool_use id, Codex item id, ACP toolCallId) */
-        callId?: string }
+        callId?: string;
+        /** What kind of look at files the call was, where only the driver can read it (server-side, step-facts.ts). */
+        stepKind?: import("./step-facts.ts").StepKind }
     | { type: "item.started"; itemType: "reasoning"; title?: string; summary?: string; input?: unknown; toolKind?: string; toolIdentity?: { namespace?: string; name?: string; kind?: string } }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
     /** `detail` is why the tool failed, as the engine reported it. It reaches
      * the person, not only the model's context. */
-    | ({ type: "item.completed"; itemType: "tool"; ok: boolean; result?: unknown; detail?: string } & NotRunStep)
+    | ({ type: "item.completed"; itemType: "tool"; ok: boolean; result?: unknown; detail?: string;
+        /** As on item.started, for an engine that says it only after the start (server-side). */
+        stepKind?: import("./step-facts.ts").StepKind;
+        /** `murage` when our gate stopped this call, `unknown` when a refusal is possible but unconfirmed (server-side). */
+        refused?: "murage" | "unknown";
+        /** The call was refused before it ran, as the driver itself knows it. Never read from the words of a result. */
+        denied?: true } & NotRunStep)
     /** `beforeItemId` names a tool item already shown that this text came
      * before (Fuigo hosted tools): the text is saved ahead of that row. */
     | { type: "item.completed"; itemType: "assistant_text"; origin: ItemOrigin; text: string; beforeItemId?: string }
@@ -741,6 +751,8 @@ export interface SendTurnInput {
   /** A group chat member's turn (server/index.ts runGroupMemberTurnDispatch). Murage keeps the room's history, so an engine
    *  that lists its own sessions (Codex) opens this turn's thread ephemeral: the owner's own history stays free of room chats. */
   roomMember?: true;
+  /** After an interrupted lead action, the chat runtime may only finish the goal report. */
+  finishGoalText?: boolean;
   /** The same fenced room prompt with already-restored transcript lines removed. Use only after opening the exact retained session. */
   roomResumeText?: string;
   /** The bot is draft-only (server/draft-only.ts): it writes drafts for the owner and has no route that sends. Only a
@@ -812,8 +824,9 @@ export interface IdleHold { release: () => void; confirmed: boolean }
  * the SAME answerId was accepted; a different answerId is failed and never sent.
  * A pending duplicate joins the original promise and cannot claim acceptance.
  * A failed attempt can re-send once with the same answerId (A10a).
+ * `refused`: the engine took the answer, but it was an Allow the driver had to turn into a rejection.
  */
-export interface RequestDelivery { state: "accepted" | "already" | "failed" | "not-run" | "unconfirmed"; message?: string; code?: string; authorization?: "owner" | "automatic" }
+export interface RequestDelivery { state: "accepted" | "already" | "failed" | "not-run" | "unconfirmed"; refused?: true; message?: string; code?: string; authorization?: "owner" | "automatic" }
 export interface RequestAnswerOptions { answerId: string }
 export type GateTapEvent =
   | { type: "posture"; threadId: string; generation: string; state: "requested" | "accepted" | "failed" | "interrupted"; level: "ask" | "auto" | "full" | "unlimited" }

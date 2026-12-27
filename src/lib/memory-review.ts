@@ -13,7 +13,7 @@ export interface ReviewSubject { kind: SubjectKind; id: string; name: string }
 export type AskReason =
   | "identity" | "correction" | "replaces-pinned" | "edited" | "shared-space"
   | "sensitive-money" | "sensitive-health" | "sensitive-secret" | "sensitive-person" | "source-gone";
-export type Origin = "owner-said" | "bot-worked-out" | "tool-result" | "imported";
+export type Origin = "owner-said" | "other-said" | "bot-worked-out" | "tool-result" | "imported";
 export interface ReviewItem {
   id: string; version: number; text: string; group: "everyday" | "one-by-one"; rank: number; reasons: AskReason[];
   origin: Origin; at: number; later: boolean; scopeLabel: string;
@@ -93,6 +93,7 @@ export function reasonSentence(item: Pick<ReviewItem, "reasons" | "origin" | "at
   if (reasons.includes("shared-space")) return w("reason.shared");
   const day = dayLabel(item.at, now);
   if (item.origin === "owner-said") return w("reason.ownerSaid", { day });
+  if (item.origin === "other-said") return w("reason.otherSaid", { day });
   if (item.origin === "tool-result") return w("reason.toolResult", { day });
   if (item.origin === "imported") return w("reason.imported");
   return w("reason.workedOut", { name, day });
@@ -105,6 +106,7 @@ export function errorSentence(error: unknown): string {
   if (error instanceof TypeError || /failed to fetch|network|load failed/i.test(text)) return w("error.reconnect");
   if (/MEMORY_IMPORT_INDEX_BUILDING/.test(text)) return indexBuildingSentence();
   if (/MEMORY_VERSION_CONFLICT|MEMORY_NOT_FOUND/.test(text)) return w("error.conflict");
+  if (/MEMORY_NOTEBOOK_NOT_CLEANED/.test(text)) return w("error.notebookNotCleaned");
   if (/MEMORY_ACTION_REUSED/.test(text)) return w("error.reused");
   if (/MEMORY_LATER_FULL/.test(text)) return w("error.laterFull");
   if (/MEMORY_UNDO_UNAVAILABLE/.test(text)) return w("error.undoUnavailable");

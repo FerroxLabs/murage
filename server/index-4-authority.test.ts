@@ -530,7 +530,10 @@ describe("internal capability authority", () => {
       const response = await request();
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(await response.json()).toMatchObject({ tools: [expect.objectContaining({ name: "agent_browser_snapshot" })] });
+      expect(await response.json()).toMatchObject({ tools: [
+        expect.objectContaining({ name: "agent_browser_snapshot" }),
+        expect.objectContaining({ name: "agent_browser_upload", title: "Attach files" }),
+      ] });
       expect((await request(endpoint, turn.env.MURAGE_COMMS_TOKEN)).status).toBe(403);
       for (const key of ["botId", "threadId"]) {
         const mismatch = new URL(endpoint); mismatch.searchParams.set(key, "different-owner");

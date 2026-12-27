@@ -531,6 +531,14 @@
   },
   {
    "file": "server/drivers/murage-exec.ts",
+   "fn": "installWipeGuardShim",
+   "anchor": "writeFileSync(path,text)",
+   "kind": "fs-write",
+   "reason": "not-learning",
+   "note": "Writes the packaged wipe shim's own text with its first line named for this Mac into the same private directory; no conversation, prompt or retained learning bytes."
+  },
+  {
+   "file": "server/drivers/murage-exec.ts",
    "fn": "writeOnce",
    "anchor": "writeFileSync(temp,text,{mode})",
    "kind": "fs-write",
@@ -841,25 +849,12 @@
    "reason": "not-learning"
   },
   {
-   "file": "server/drivers/acp/kimi.ts",
-   "fn": "removeKimiLocalHost",
-   "anchor": "writeFileSync(path,next)",
+   "file": "server/drivers/native-config-file.ts",
+   "fn": "writeNativeConfigPrivate",
+   "anchor": "writeFileSync(path,text,{mode:0o600})",
    "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/kimi.ts",
-   "fn": "ensureKimiInjectAlias",
-   "anchor": "writeFileSync(path,contents)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/kimi.ts",
-   "fn": "ensureKimiInjectAlias",
-   "anchor": "writeFileSync(path,text)",
-   "kind": "fs-write",
-   "reason": "not-learning"
+   "reason": "not-learning",
+   "review": "Writes an engine's own settings file for its owner only. The text is what that file already held, with the entry of a local model server added, changed or removed: address, key, model name and size. Every caller is pinned; no turn text or gate payload."
   },
   {
    "file": "server/drivers/headless-text-only.ts",
@@ -900,20 +895,6 @@
    "file": "server/drivers/headless-text-only.ts",
    "fn": "claudeTextOnlyTurn",
    "anchor": "writeFileSync(join(temp.home,CLAUDE_GLOBAL_CONFIG),CREDMAN_SEED,{flag:\"wx\",mode:0o600})",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/grok.ts",
-   "fn": "ensureGrokInjectSlug",
-   "anchor": "writeFileSync(path,next)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/grok.ts",
-   "fn": "removeGrokLocalHost",
-   "anchor": "writeFileSync(path,next)",
    "kind": "fs-write",
    "reason": "not-learning"
   },
@@ -2935,7 +2916,7 @@
   {
    "file": "server/drivers/claude-bash-hook.ts",
    "fn": "relayClaudeBash",
-   "anchor": "socket.write(JSON.stringify({t:'ask',id,tool:'Bash',input})+'\\n')",
+   "anchor": "socket.write(JSON.stringify({t:'ask',id,tool:'Bash',input,...(itemId?{itemId}:{})})+'\\n')",
    "kind": "stream-write",
    "reason": "not-learning",
    "note": "Local permission-broker socket carries a Bash tool request for the wipe check; it is a policy request, not learning model dispatch. Prompt submission stays on the existing learning fence."
@@ -3437,20 +3418,6 @@
   },
   {
    "file": "server/drivers/acp/hermes.ts",
-   "fn": "removeHermesLocalHost",
-   "anchor": "writeFileSync(path,[...lines.slice(0,start),...lines.slice(end)].join(\"\\n\"))",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/hermes.ts",
-   "fn": "ensureHermesInjectProvider",
-   "anchor": "writeFileSync(path,next,{mode:0o600})",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/hermes.ts",
    "fn": "fetchHermesAcpModels",
    "anchor": "spawnCli(cli,[\"-p\",profile,\"acp\"],{cwd:probeFolder(),stdio:[\"pipe\",\"pipe\",\"ignore\"],env:envasNodeJS.ProcessEnv})",
    "kind": "spawn",
@@ -3747,28 +3714,6 @@
   },
   {
    "file": "server/drivers/acp/droid.ts",
-   "fn": "ensureDroidInjectModel",
-   "anchor": "writeFileSync(path,`${JSON.stringify(settings,null,2)}\\n`)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/droid.ts",
-   "fn": "ensureDroidInjectModel",
-   "anchor": "writeFileSync(path,`${JSON.stringify(settings,null,2)}\\n`)",
-   "kind": "fs-write",
-   "reason": "not-learning",
-   "n": 1
-  },
-  {
-   "file": "server/drivers/acp/droid.ts",
-   "fn": "removeDroidLocalHost",
-   "anchor": "writeFileSync(path,`${JSON.stringify({...existing.value,customModels:kept},null,2)}\\n`)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/droid.ts",
    "fn": "applyDroidHostComputerGrant",
    "anchor": "writeFileSync(tmp,`${JSON.stringify(doc,null,2)}\\n`)",
    "kind": "fs-write",
@@ -3793,20 +3738,6 @@
    "fn": "runGit",
    "anchor": "execFile(\"git\",[\"-C\",folder,...args],withHideInherit({cwd:folder,env,timeout:10_000,windowsHide:true}),(error)=>(error?rejectGit(error):resolveGit()))",
    "kind": "spawn",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/qwen.ts",
-   "fn": "ensureQwenInjectModel",
-   "anchor": "writeFileSync(path,`${JSON.stringify(settings,null,2)}\\n`,{mode:0o600})",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/acp/qwen.ts",
-   "fn": "removeQwenLocalHost",
-   "anchor": "writeFileSync(path,`${JSON.stringify(settings,null,2)}\\n`,{mode:0o600})",
-   "kind": "fs-write",
    "reason": "not-learning"
   },
   {
@@ -3895,20 +3826,6 @@
    "fn": "applyPiLocalCatalog",
    "anchor": "fetch",
    "kind": "fetch",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/pi.ts",
-   "fn": "ensurePiInjectModel",
-   "anchor": "writeFileSync(path,`${JSON.stringify(root,null,2)}\\n`,{mode:0o600})",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/drivers/pi.ts",
-   "fn": "removePiLocalHost",
-   "anchor": "writeFileSync(path,`${JSON.stringify({...existing.value,providers:next},null,2)}\\n`,{mode:0o600})",
-   "kind": "fs-write",
    "reason": "not-learning"
   },
   {
@@ -4127,6 +4044,14 @@
    "anchor": "fetch",
    "kind": "fetch",
    "reason": "not-learning"
+  },
+  {
+   "file": "server/publish/netlify.ts",
+   "fn": "siteIsGone",
+   "anchor": "fetch",
+   "kind": "fetch",
+   "reason": "not-learning",
+   "review": "Asks the web address of a published site whether it still answers, after the owner took it down or agreed to that. A GET with no body and no Netlify token; the address comes from Netlify or the saved site list and is already public. No turn text or gate payload."
   },
   {
    "file": "server/publish/netlify.ts",
@@ -4779,25 +4704,12 @@
    "reason": "not-learning"
   },
   {
-   "file": "server/channels/whatsapp/bridge.ts",
-   "fn": "writeLine",
-   "anchor": "writeSync(this.fd,line)",
+   "file": "server/channels/whatsapp/aside.ts",
+   "fn": "writeWhole",
+   "anchor": "writeSync(fd,bytes,at,bytes.length-at)",
    "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/channels/whatsapp/bridge.ts",
-   "fn": "compact",
-   "anchor": "writeSync(fd,line)",
-   "kind": "fs-write",
-   "reason": "not-learning"
-  },
-  {
-   "file": "server/channels/whatsapp/bridge.ts",
-   "fn": "save",
-   "anchor": "writeSync(fd,chunk)",
-   "kind": "fs-write",
-   "reason": "not-learning"
+   "reason": "not-learning",
+   "review": "Shared by WhatsApp's message journal, set-aside messages and received media; it repeats until every byte is on disk. What it may carry is decided at its callers, each of which is pinned."
   },
   {
    "file": "server/cloud-home/agy-signin-start.ts",
@@ -6100,6 +6012,38 @@
  ],
  "callers": [
   {
+   "file": "server/channels/whatsapp/bridge.ts",
+   "fn": "writeLine",
+   "anchor": "writeWhole(this.fd,journalLine(row))",
+   "callee": "writeWhole",
+   "reason": "not-learning",
+   "review": "Appends a received WhatsApp message, or its done mark, to the private journal of that connection; it comes from the phone, before any bot reads it."
+  },
+  {
+   "file": "server/channels/whatsapp/bridge.ts",
+   "fn": "compact",
+   "anchor": "writeWhole(fd,journalLine(row))",
+   "callee": "writeWhole",
+   "reason": "not-learning",
+   "review": "Rewrites the same journal without old finished rows, through a private temporary file; no row is added."
+  },
+  {
+   "file": "server/channels/whatsapp/bridge.ts",
+   "fn": "save",
+   "anchor": "writeWhole(fd,chunk)",
+   "callee": "writeWhole",
+   "reason": "not-learning",
+   "review": "Stores a file that arrived with a WhatsApp message, within its size limit, in the private media folder of that connection."
+  },
+  {
+   "file": "server/channels/whatsapp/aside.ts",
+   "fn": "keepAside",
+   "anchor": "writeWhole(fd,text)",
+   "callee": "writeWhole",
+   "reason": "not-learning",
+   "review": "Moves received messages without proof of the linked number out of the journal into a private file no bot runs from; Unlink deletes it with the rest."
+  },
+  {
    "file": "server/drivers/acp/core.ts",
    "fn": "writeTo",
    "anchor": "writeAcpResponse(proc.child.stdin,obj,(error,accepted)=>{if(!error){if(out&&out.id!==undefined&&out.method===undefined&&(out.result!==undefined||out.error!==und",
@@ -6527,7 +6471,7 @@
   {
    "file": "server/drivers/codex.ts",
    "fn": "launchAttempt",
-   "anchor": "request(\"thread/resume\",{threadId:cursor,...resumePolicy,...threadConfig,...(selection.model?{model:selection.model}:{}),...(selection.modelProvider?{modelProvi",
+   "anchor": "request(\"thread/resume\",{threadId:cursor,excludeTurns:true,...resumePolicy,...threadConfig,...(selection.model?{model:selection.model}:{}),...(selection.modelPr",
    "callee": "request",
    "reason": "not-learning",
    "review": "Codex native protocol initialization, cancellation or tool approval; no learning prompt payload."
@@ -6595,6 +6539,119 @@
    "callee": "send",
    "reason": "not-learning",
    "review": "Answers a cut Codex server request with its typed fixed refusal (idleRefusal) by id, wrapped in NotModelRequest; no turn/start or prompt."
+  },
+  {
+   "file": "server/drivers/acp/kimi.ts",
+   "fn": "removeKimiLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,next,env.HOME||env.USERPROFILE||homedir())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+  },
+  {
+   "file": "server/drivers/acp/kimi.ts",
+   "fn": "ensureKimiInjectAlias",
+   "anchor": "writeNativeConfigPrivate(path,contents,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/kimi.ts",
+   "fn": "ensureKimiInjectAlias",
+   "anchor": "writeNativeConfigPrivate(path,text,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/grok.ts",
+   "fn": "ensureGrokInjectSlug",
+   "anchor": "writeNativeConfigPrivate(path,next,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/grok.ts",
+   "fn": "removeGrokLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,next,env.HOME||env.USERPROFILE||homedir())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+  },
+  {
+   "file": "server/drivers/pi.ts",
+   "fn": "ensurePiInjectModel",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(root,null,2)}\\n`,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/pi.ts",
+   "fn": "removePiLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify({...existing.value,providers:next},null,2)}\\n`,env.HOME||env.USERPROFILE||homedir())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+  },
+  {
+   "file": "server/drivers/acp/hermes.ts",
+   "fn": "removeHermesLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,[...lines.slice(0,start),...lines.slice(end)].join(\"\\n\"),probeFolder())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+  },
+  {
+   "file": "server/drivers/acp/hermes.ts",
+   "fn": "ensureHermesInjectProvider",
+   "anchor": "writeNativeConfigPrivate(path,next,probeFolder())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/droid.ts",
+   "fn": "ensureDroidInjectModel",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(settings,null,2)}\\n`,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/droid.ts",
+   "fn": "ensureDroidInjectModel",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(settings,null,2)}\\n`,home)",
+   "callee": "writeNativeConfigPrivate",
+   "n": 1,
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/droid.ts",
+   "fn": "removeDroidLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify({...existing.value,customModels:kept},null,2)}\\n`,env.HOME||env.USERPROFILE||homedir())",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
+  },
+  {
+   "file": "server/drivers/acp/qwen.ts",
+   "fn": "ensureQwenInjectModel",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(settings,null,2)}\\n`,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Adds or updates the entry of the bot's local model server (address, key, model name and size) in the engine's own settings file; the rest stays as read."
+  },
+  {
+   "file": "server/drivers/acp/qwen.ts",
+   "fn": "removeQwenLocalHost",
+   "anchor": "writeNativeConfigPrivate(path,`${JSON.stringify(settings,null,2)}\\n`,home)",
+   "callee": "writeNativeConfigPrivate",
+   "reason": "not-learning",
+   "review": "Takes the entry of a removed local model server out of the engine's own settings file; the rest of the file stays as read."
   }
  ],
  "chains": [
@@ -6824,6 +6881,10 @@
  ],
  "pinnedCallers": [
   {
+   "file": "server/channels/whatsapp/aside.ts",
+   "name": "writeWhole"
+  },
+  {
    "file": "server/drivers/acp/core.ts",
    "name": "send"
   },
@@ -6850,6 +6911,10 @@
   {
    "file": "server/drivers/codex.ts",
    "name": "request"
+  },
+  {
+   "file": "server/drivers/native-config-file.ts",
+   "name": "writeNativeConfigPrivate"
   }
  ],
  "validators": [

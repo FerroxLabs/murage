@@ -76,3 +76,32 @@ it.each([[true, free, "legacy-flux"], [true, none, "legacy-flux"], [false, paid,
     if (!cloud) expect(document.querySelector('section[aria-label="Continuity"]')).not.toBeNull();
   },
 );
+
+it("keeps unsaved notebook text when the fold is closed and opened again, and reads again after a refused save (UI-15)", async () => {
+  await openMemory(false, none);
+  let stored = "stored notes", refuse = false, offline = false;
+  request.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path !== "/api/bots/fixture-bot/memory") return {};
+    if (init?.method === "PUT" && refuse) throw Object.assign(new Error("written elsewhere"), { status: 409 });
+    if (offline) throw new Error("offline");
+    return { text: stored, truncated: false, revision: "r1", topics: [] };
+  });
+  const fold = async () => { await act(async () => { document.querySelector<HTMLButtonElement>("#bot-setting-notebook > button")!.click(); }); };
+  const box = () => document.querySelector<HTMLTextAreaElement>("#bot-setting-notebook textarea")!;
+  await fold();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box(), "typed, not saved");
+    box().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await fold(); await fold();
+  expect(box().value).toBe("typed, not saved");
+  refuse = true; stored = "newer notes";
+  await act(async () => { [...document.querySelectorAll<HTMLButtonElement>("#bot-setting-notebook button")].find(button => button.textContent === "Save")!.click(); });
+  // Reopened without a connection: the next opening reads again, so Save is not off for good.
+  offline = true;
+  await fold(); await fold();
+  expect(box().value).toBe("typed, not saved");
+  offline = false;
+  await fold(); await fold();
+  expect(box().value).toBe("newer notes");
+});

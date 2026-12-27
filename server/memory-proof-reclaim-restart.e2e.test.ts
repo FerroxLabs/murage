@@ -25,7 +25,7 @@ const children: ChildProcess[] = [];
 const homes: string[] = [];
 
 function fixture() {
-  const home = mkdtempSync(join(tmpdir(), "murage-proof-reclaim-"));
+  const home = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "murage-proof-reclaim-"));
   homes.push(home);
   const data = join(home, "data");
   mkdirSync(data);

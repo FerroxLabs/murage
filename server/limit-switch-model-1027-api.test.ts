@@ -4,7 +4,7 @@
 // The limit switch through the real server: Claude meets its usage limit and Murage moves the message to Fuigo by itself. Fuigo's own list
 // (`fuigo models`) speaks for the owner's Fuigo home; a session answers for the home it starts in. The stand-in below keeps the two apart
 // the way Fuigo 1.0.53 does: a `chatgpt/` model is in a session's list only where that home holds the plan sign-in, or its config has a table for it.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { FUIGO_SIGN_IN_SENTENCES } from "../shared/fuigo-sign-in.ts";
@@ -13,6 +13,7 @@ import { boot, call, posixOnly, SERVER_DIR, until, type World } from "./testing/
 
 const PLAN = "chatgpt/gpt-6.2-astra";
 const CLAUDE = "claude-sonnet-5-5";
+const CLAUDE_SAYS = "answer from the other engine";
 const KEYED = "openai-key/gpt-6.2";
 const OWN_KEY_MODEL = "vendor/chat-one";
 const FAKE_CODEX = join(SERVER_DIR, "testing", "fake-codex-app-server.ts");
@@ -60,7 +61,32 @@ function ownerFuigo(home: string): Record<string, string> {
 }
 let world: World | undefined, before: Record<string, string>;
 /** What else the owner set up: no Flux key, a Codex signed in or not, or a key for another AI service with its model list. */
-interface Setup { fluxKey?: boolean; codex?: "signed-in" | "signed-out"; connection?: boolean }
+interface Setup { fluxKey?: boolean; codex?: "signed-in" | "signed-out" | "own-key" | "unread"; connection?: boolean;
+  /** Codex's config names another provider, so its default model is billed there whatever its own sign-in says. */
+  codexProvider?: boolean;
+  /** Codex meets its limit and Claude is the other engine, signed in this way (`authMethod`; "omit": it does not say). */
+  claude?: "claude.ai" | "api_key" | "omit" | "oauth_token";
+  /** A second Codex account, on a plan too. The first one's app-server cannot start once `codex.broken` is there. */
+  codexSecond?: boolean;
+  /** Claude meets its limit only once `claude.gate` is there, and a second Claude account keeps its turn open until `holder.gate`. */
+  holder?: boolean }
+const CODEX_MODE = { "signed-in": "happy", "signed-out": "logged-out", "own-key": "api-key-configured", unread: "status-fails" } as const;
+/** Codex, except that its app-server ends at once while `codex.broken` is there, and a sign-in check waits while `codex.hold` is there. */
+function breakableCodex(home: string): string {
+  const file = join(home, "codex-one.mjs");
+  writeFileSync(file, `#!/usr/bin/env node
+import { existsSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+if (process.argv[2] === 'login') while (existsSync(${JSON.stringify(join(home, "codex.hold"))})) { writeFileSync(${JSON.stringify(join(home, "codex.held"))}, ''); await new Promise(resolve => setTimeout(resolve, 20)); }
+if (process.argv.includes('app-server') && existsSync(${JSON.stringify(join(home, "codex.broken"))})) process.exit(3);
+process.argv[1] = ${JSON.stringify(FAKE_CODEX)};
+await import(pathToFileURL(process.argv[1]).href);
+`);
+  chmodSync(file, 0o755);
+  return file;
+}
+/** The Codex sign-in, changed while Murage runs. */
+const codexSignIn = (home: string, state: keyof typeof CODEX_MODE) => writeFileSync(join(home, "codex.mode"), CODEX_MODE[state]);
 async function start(state: Home, refuses: { fuigo?: Refusal; second?: boolean } = {}, second = false, setup: Setup = {}): Promise<World> {
   const model = state === "keyed" ? KEYED : PLAN;
   world = await boot(setup.fluxKey !== false, null, { configure: (config, home) => {
@@ -68,11 +94,22 @@ async function start(state: Home, refuses: { fuigo?: Refusal; second?: boolean }
     writeFileSync(join(fuigo, "config.toml"), `[models]\ndefault = "${model}"\n${state === "keyed" ? `\n[model."${KEYED}"]\nmodel = "${KEYED}"\n` : ""}`);
     if (state === "signed-in") { mkdirSync(join(fuigo, "subscriptions")); writeFileSync(join(fuigo, "subscriptions", "chatgpt.json"), "{}"); }
     config.instances = {
-      claude: { driver: "claudeAgent", config: { cli: join(SERVER_DIR, "testing", "fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify([[["limit429", String(Math.floor(Date.now() / 1000) + 7200)]]]) } },
+      claude: { driver: "claudeAgent", config: { cli: join(SERVER_DIR, "testing", "fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify([[...(setup.holder ? [["gate", join(home, "claude.gate")]] : []), ["limit429", String(Math.floor(Date.now() / 1000) + 7200)]]]) } },
+      ...(setup.holder ? { holder: { driver: "claudeAgent", displayName: "Holder", config: { cli: join(SERVER_DIR, "testing", "fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_SCRIPT: JSON.stringify([[["gate", join(home, "holder.gate")], ["text", "the holder is done"]]]) } } } : {}),
       fuigo: { driver: "fuigoAgent", displayName: "Fuigo", config: { cli: standIn(home, "fuigo", model, refuses.fuigo), fullAuto: false } },
       ...(second ? { second: { driver: "fuigoAgent", displayName: "Second engine", config: { cli: standIn(home, "second", model, refuses.second), fullAuto: false } } } : {}),
-      ...(setup.codex ? { codex: { driver: "codex", displayName: "Codex", config: { cli: FAKE_CODEX }, environment: { FAKE_CODEX_MODE: setup.codex === "signed-in" ? "happy" : "logged-out" } } } : {}),
+      ...(setup.codex ? { codex: { driver: "codex", displayName: "Codex", config: { cli: setup.codexSecond || setup.holder ? breakableCodex(home) : FAKE_CODEX }, environment: { FAKE_CODEX_MODE_FILE: join(home, "codex.mode") } } } : {}),
+      ...(setup.codexSecond ? { codexTwo: { driver: "codex", displayName: "Codex two", config: { cli: FAKE_CODEX }, environment: { FAKE_CODEX_MODE_FILE: join(home, "codex.mode") } } } : {}),
+      ...(setup.claude ? {
+        codex: { driver: "codex", displayName: "Codex", config: { cli: FAKE_CODEX }, environment: { FAKE_CODEX_MODE: "limit-text", FAKE_CODEX_LIMIT_TEXT: "You've hit your usage limit. Try again in 2 hours." } },
+        claude: { driver: "claudeAgent", config: { cli: join(SERVER_DIR, "testing", "fake-claude-cli.ts") }, environment: { FAKE_CLAUDE_AUTH_METHOD: setup.claude, FAKE_CLAUDE_REPLIES: JSON.stringify([CLAUDE_SAYS]) } },
+      } : {}),
     };
+    if (setup.codex) codexSignIn(home, setup.codex);
+    if (setup.codexProvider) {
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      writeFileSync(join(home, ".codex", "config.toml"), 'model_provider = "vendor"\nmodel = "vendor-chat"\n\n[model_providers.vendor]\nname = "Vendor"\nbase_url = "http://127.0.0.1:9/v1"\n');
+    }
     if (setup.connection) {
       config.modelProviders = { bank: JSON.stringify([{ id: "own-key", preset: "openrouter", label: "My key", enabled: true, key: ["sk", "or", "v1", "fixture0000000000"].join("-"), revision: "r1" }]) };
       mkdirSync(join(home, ".murage", "provider-catalogs"), { recursive: true });
@@ -107,6 +144,7 @@ const messages = async (w: World, threadId: string) => (await call(w, "GET", `/a
 const lines = (all: any[]) => all.map(m => m.tool?.name ?? m.card?.title ?? m.text ?? "");
 const offers = (all: any[]) => all.filter(m => m.card?.tool === "murage_limit_offer" || String(m.card?.requestId ?? "").startsWith("limit-"));
 const answers = (all: any[]) => all.filter(m => m.role === "bot" && String(m.text ?? "").includes("hello from fake acp"));
+const claudeAnswers = (all: any[]) => all.filter(m => m.role === "bot" && m.kind === "text" && String(m.text ?? "").includes(CLAUDE_SAYS));
 const codexAnswers = (all: any[]) => all.filter(m => m.role === "bot" && m.kind === "text" && String(m.text ?? "").includes("done from fake codex"));
 const onNow = async (w: World, id: string, threadId: string) => { const found = (await call(w, "GET", "/api/bots")).body.bots.find((b: any) => b.id === id); return found.tasks?.find((t: any) => t.threadId === threadId)?.modelSelection ?? found.modelSelection; };
 const failed = (all: any[]) => all.filter(m => /could not switch to the model/.test(JSON.stringify(m)));
@@ -130,16 +168,38 @@ async function settled(w: World, to: { id: string; threadId: string }, check: (a
   return messages(w, to.threadId);
 }
 
+/** The owner raises the bot to No limits in its settings and applies it to the open chats: an open limit card there is taken up again. */
+async function raiseOpen(w: World, chat: { id: string; threadId: string }) {
+  const route = `/api/bots/${chat.id}/permissions/refresh`;
+  const seen = await call(w, "POST", route, { scope: "open", targetLevel: "no-limits" });
+  expect(seen.body.eligible?.map((row: any) => row.threadId), JSON.stringify(seen.body)).toEqual([chat.threadId]);
+  const saved = await call(w, "PATCH", `/api/bots/${chat.id}`, { settingsScope: "defaults", previewId: seen.body.previewId, ifRev: seen.body.botRev,
+    fullAccess: true, acknowledgeFullAccess: true, noLimits: true, acknowledgeNoLimits: true });
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  const applied = await call(w, "POST", route, { scope: "open", rosterId: seen.body.rosterId, targetLevel: "no-limits", afterRev: saved.body.bot.permissionRev });
+  expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+}
+/** An engine that costs money per answer waits for the owner: the card is there and nothing was sent. The owner picks it. */
+async function pickPaid(w: World, chat: { id: string; threadId: string }, words: string, instanceId = "fuigo") {
+  const all = await settled(w, chat, rows => offers(rows).length === 1 || answers(rows).length > 0, "the limit card");
+  expect(offers(all), JSON.stringify(lines(all))).toHaveLength(1);
+  expect(answers(all)).toEqual([]);
+  expect(prompts(w, words)).toEqual([]);
+  const chosen = await choose(w, chat.threadId, offers(all)[0], instanceId);
+  expect(chosen.status, JSON.stringify(chosen.body)).toBeLessThan(300);
+}
+
 posixOnly("the engine a limit switch picks can really run its model", () => {
-  it("a default no session offers: Murage picks Flux Auto, the message is answered once, and no card is posted at No limits", async () => {
+  it("a default no session offers: the card offers Flux Auto, and the message is answered once after the owner picks it", async () => {
     const w = await start("unlisted");
     expect((await rowOf(w)).models.default).toBe("flux-auto");
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words one");
+    await pickPaid(w, chat, "switch words one");
     const all = await settled(w, chat, rows => answers(rows).length > 0 || failed(rows).length > 0, "the switched answer");
     expect(failed(all), JSON.stringify(lines(all))).toEqual([]);
     expect(answers(all)).toHaveLength(1);
-    expect(offers(all)).toEqual([]);
+    expect(offers(all)).toHaveLength(1);
     expect(all.filter(m => m.role === "user")).toHaveLength(1);
     expect(prompts(w, "switch words one")).toHaveLength(1);
     expect(setTo(w)).not.toContain(PLAN);
@@ -149,15 +209,16 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     expect(ownerFuigo(w.home)).toEqual(before);
   }, 120_000);
 
-  it("a real plan sign-in keeps its model as the default; a No limits chat, whose private home has no sign-in, goes on with Flux Auto", async () => {
+  it("a real plan sign-in keeps its model as the default; a No limits chat, whose private home has no sign-in, goes on with Flux Auto once the owner picks it", async () => {
     const w = await start("signed-in");
     expect((await rowOf(w)).models.default).toBe(PLAN);
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words two");
+    await pickPaid(w, chat, "switch words two");
     const all = await settled(w, chat, rows => answers(rows).length > 0 || failed(rows).length > 0, "the switched answer");
     expect(failed(all), JSON.stringify(lines(all))).toEqual([]);
     expect(answers(all)).toHaveLength(1);
-    expect(offers(all)).toEqual([]);
+    expect(offers(all)).toHaveLength(1);
     expect(prompts(w, "switch words two")).toHaveLength(1);
     expect(ownerFuigo(w.home)).toEqual(before);
   }, 120_000);
@@ -181,6 +242,7 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     expect((await rowOf(w)).models.default).toBe(KEYED);
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words four");
+    await pickPaid(w, chat, "switch words four");
     const all = await settled(w, chat, rows => answers(rows).length > 0 || failed(rows).length > 0, "the switched answer");
     expect(answers(all), JSON.stringify(lines(all))).toHaveLength(1);
     expect(setTo(w)).toEqual([KEYED]);
@@ -198,14 +260,19 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     expect(now.modelSelection).toMatchObject({ instanceId: "fuigo", model: PLAN });
   }, 120_000);
 
-  it("the engine it switched to refuses before anything was sent: the next allowed engine answers the same message once", async () => {
+  it("the engine picked at No limits refuses before anything was sent: a new card offers the next one, which answers the same message once", async () => {
     const w = await start("unlisted", { fuigo: true }, true);
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words five");
+    await pickPaid(w, chat, "switch words five");
+    const next = offers(await settled(w, chat, rows => offers(rows).length === 2 || failed(rows).length > 0, "the second card"))[1];
+    expect(offered(next)).toEqual(["second"]);
+    expect(prompts(w, "switch words five", "second")).toEqual([]);
+    expect((await choose(w, chat.threadId, next, "second")).status).toBeLessThan(300);
     const all = await settled(w, chat, rows => answers(rows).length > 0 || failed(rows).length > 0, "the next engine's answer");
     expect(failed(all), JSON.stringify(lines(all))).toEqual([]);
     expect(answers(all)).toHaveLength(1);
-    expect(offers(all)).toEqual([]);
+    expect(offers(all)).toHaveLength(2);
     expect(all.filter(m => m.role === "user")).toHaveLength(1);
     expect(lines(all)).toContain("Fuigo could not start, so it did not take over. Your message was not sent to it.");
     expect(prompts(w, "switch words five")).toEqual([]);
@@ -237,11 +304,12 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     const w = await start("unlisted", { fuigo: true });
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words seven");
-    const all = await settled(w, chat, rows => offers(rows).length > 0 || failed(rows).length > 0, "the card with what is left");
+    await pickPaid(w, chat, "switch words seven");
+    const all = await settled(w, chat, rows => offers(rows).length > 1 || failed(rows).length > 0, "the card with what is left");
     expect(failed(all), JSON.stringify(lines(all))).toEqual([]);
-    expect(offers(all)).toHaveLength(1);
-    expect(offered(offers(all)[0])).toEqual([]);
-    expect(offers(all)[0].card.subtitle).toContain("Your message is kept");
+    expect(offers(all)).toHaveLength(2);
+    expect(offered(offers(all)[1])).toEqual([]);
+    expect(offers(all)[1].card.subtitle).toContain("Your message is kept");
     expect(all.filter(m => m.role === "user" && m.text === "switch words seven")).toHaveLength(1);
     expect(prompts(w, "switch words seven")).toEqual([]);
   }, 120_000);
@@ -258,20 +326,49 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     expect(prompts(w, "switch words eight")).toEqual([]);
   }, 120_000);
 
-  it("the same with a Flux key: the message goes to Fuigo first", async () => {
+  it("the same with a Flux key: the plan goes first, and no Flux credit is spent", async () => {
     const w = await start("unlisted", {}, false, { codex: "signed-in" });
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words nine");
     const all = await settled(w, chat, rows => answers(rows).length > 0 || codexAnswers(rows).length > 0, "the switched answer");
-    expect(answers(all), JSON.stringify(lines(all))).toHaveLength(1);
-    expect(codexAnswers(all)).toEqual([]);
-    expect(prompts(w, "switch words nine")).toHaveLength(1);
+    expect(codexAnswers(all), JSON.stringify(lines(all))).toHaveLength(1);
+    expect(answers(all)).toEqual([]);
+    expect(offers(all)).toEqual([]);
+    expect(prompts(w, "switch words nine")).toEqual([]);
   }, 120_000);
 
-  it("no Flux key, but a key for another AI service: Fuigo goes first and runs that service's model", async () => {
-    const w = await start("unlisted", {}, false, { fluxKey: false, codex: "signed-in", connection: true });
+  it("raising a chat with an open limit card to No limits spends no Flux credit: the card stays until the owner picks", async () => {
+    const w = await start("unlisted");
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+    await send(w, chat, "switch words fourteen");
+    await settled(w, chat, rows => offers(rows).length === 1, "the limit card");
+    await raiseOpen(w, chat);
+    // long enough for a switch by itself to have been sent
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: "claude" });
+    await pickPaid(w, chat, "switch words fourteen");
+    const all = await settled(w, chat, rows => answers(rows).length > 0 || failed(rows).length > 0, "the switched answer");
+    expect(answers(all), JSON.stringify(lines(all))).toHaveLength(1);
+    expect(prompts(w, "switch words fourteen")).toHaveLength(1);
+  }, 120_000);
+
+  it("raising a chat with an open limit card to No limits goes on by itself on another plan", async () => {
+    const w = await start("unlisted", {}, false, { codex: "signed-in" });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+    await send(w, chat, "switch words fifteen");
+    const card = offers(await settled(w, chat, rows => offers(rows).length === 1, "the limit card"))[0];
+    expect(offered(card).sort()).toEqual(["codex", "fuigo"]);
+    await raiseOpen(w, chat);
+    const all = await settled(w, chat, rows => codexAnswers(rows).length > 0 || answers(rows).length > 0, "the switched answer");
+    expect(codexAnswers(all), JSON.stringify(lines(all))).toHaveLength(1);
+    expect(prompts(w, "switch words fifteen")).toEqual([]);
+  }, 120_000);
+
+  it("no Flux key, but a key for another AI service: Fuigo runs that service's model once the owner picks it", async () => {
+    const w = await start("unlisted", {}, false, { fluxKey: false, codex: "signed-out", connection: true });
     const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
     await send(w, chat, "switch words ten");
+    await pickPaid(w, chat, "switch words ten");
     const all = await settled(w, chat, rows => answers(rows).length > 0 || codexAnswers(rows).length > 0 || rows.some(m => /needs an AI provider/.test(JSON.stringify(m))), "the switched answer");
     expect(answers(all), JSON.stringify(lines(all))).toHaveLength(1);
     expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: "fuigo", connectionId: "own-key", model: OWN_KEY_MODEL });
@@ -314,5 +411,160 @@ posixOnly("the engine a limit switch picks can really run its model", () => {
     expect(offers(all)).toEqual([]);
     expect(prompts(w, "switch words thirteen")).toEqual([]);
     expect(prompts(w, "switch words thirteen", "second")).toEqual([]);
+  }, 120_000);
+
+  /** The card is there, the chat is still on `from`, and neither engine that costs money answered. */
+  async function waits(w: World, chat: { id: string; threadId: string }, from: string) {
+    const answered = (rows: any[]) => [...codexAnswers(rows), ...claudeAnswers(rows), ...answers(rows)];
+    const all = await settled(w, chat, rows => offers(rows).length > 0 || answered(rows).length > 0, "the limit card");
+    expect(answered(all), JSON.stringify(lines(all))).toEqual([]);
+    expect(offers(all)).toHaveLength(1);
+    expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: from });
+    return offers(all)[0];
+  }
+  const labelOf = (card: any, instanceId: string) => card.card.limitOffer.choices.find((choice: any) => choice.selection.instanceId === instanceId)?.label;
+
+  it.each([["own-key", "(your key)"], ["unread", "(billing unknown)"]] as const)("a Codex whose own sign-in does not prove a plan (%s) waits for the owner, who can still pick it", async (codex, label) => {
+    const w = await start("unlisted", {}, false, { codex });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
+    await send(w, chat, "switch words sixteen");
+    const card = await waits(w, chat, "claude");
+    expect(labelOf(card, "codex")).toContain(label);
+    expect((await choose(w, chat.threadId, card, "codex")).status).toBeLessThan(300);
+    const all = await settled(w, chat, rows => codexAnswers(rows).length > 0, "the picked answer");
+    expect(codexAnswers(all)).toHaveLength(1);
+  }, 120_000);
+
+  it("a Codex signed in to a plan whose default model runs on another provider waits for the owner", async () => {
+    const w = await start("unlisted", {}, false, { codex: "signed-in", codexProvider: true });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
+    await send(w, chat, "switch words seventeen");
+    expect((await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex")).toMatchObject({ models: { default: expect.stringContaining("vendor-chat") }, snapshot: { billing: "subscription" } });
+    expect(labelOf(await waits(w, chat, "claude"), "codex")).toContain("(billing unknown)");
+  }, 120_000);
+
+  it.each(["own-key", "unread", "signed-out"] as const)("an open card raised to No limits reads the sign-in again: a Codex that is %s by then waits", async later => {
+    const w = await start("unlisted", {}, false, { codex: "signed-in" });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+    await send(w, chat, "switch words eighteen");
+    const card = offers(await settled(w, chat, rows => offers(rows).length === 1, "the limit card"))[0];
+    expect(labelOf(card, "codex")).toContain("(your plan)");
+    codexSignIn(w.home, later);
+    await raiseOpen(w, chat);
+    // long enough for a switch by itself to have been sent
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    await waits(w, chat, "claude");
+  }, 120_000);
+
+  it.each(["api_key", "omit"] as const)("a Claude whose own sign-in does not prove a plan (%s) waits for the owner, also once the chat is raised", async claude => {
+    const w = await start("unlisted", {}, false, { claude });
+    const chat = await bot(w, { instanceId: "codex", model: (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex").models.default }, true);
+    await send(w, chat, "switch words nineteen");
+    await waits(w, chat, "codex");
+    const lower = await bot(w, { instanceId: "codex", model: (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex").models.default }, false);
+    await send(w, lower, "switch words twenty");
+    await settled(w, lower, rows => offers(rows).length === 1, "the limit card");
+    await raiseOpen(w, lower);
+    await new Promise(resolve => setTimeout(resolve, 5000));
+    await waits(w, lower, "codex");
+  }, 120_000);
+
+  it("a Claude signed in to a plan takes over by itself", async () => {
+    const w = await start("unlisted", {}, false, { claude: "claude.ai" });
+    const chat = await bot(w, { instanceId: "codex", model: (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex").models.default }, true);
+    await send(w, chat, "switch words twenty-one");
+    const all = await settled(w, chat, rows => claudeAnswers(rows).length > 0 || offers(rows).length > 0, "the switched answer");
+    expect(claudeAnswers(all), JSON.stringify(lines(all))).toHaveLength(1);
+    expect(offers(all)).toEqual([]);
+  }, 120_000);
+
+  it.each(["the owner's own settings", "the settings of the chat's folder"])("a Claude that %s send to another provider waits for the owner", async where => {
+    const w = await start("unlisted", {}, false, { claude: "oauth_token" });
+    const own = where.startsWith("the owner's"), folder = own ? w.home : join(w.home, "work");
+    mkdirSync(join(folder, ".claude"), { recursive: true });
+    writeFileSync(join(folder, ".claude", "settings.json"), JSON.stringify({ env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_AUTH_TOKEN: "fixture" } }));
+    const chat = await bot(w, { instanceId: "codex", model: (await call(w, "GET", "/api/instances")).body.instances.find((row: any) => row.instanceId === "codex").models.default }, true);
+    if (!own) expect((await call(w, "PATCH", `/api/bots/${chat.id}/tasks/${chat.threadId}`, { cwd: folder })).status).toBe(200);
+    await send(w, chat, "switch words twenty-two");
+    expect(labelOf(await waits(w, chat, "codex"), "claude")).toContain("(billing unknown)");
+  }, 120_000);
+
+  /** A chat whose switch to Codex waits for the folder that another chat of the same bot holds, until `holder.gate`. */
+  async function waitingSwitch(words: string) {
+    const w = await start("unlisted", {}, false, { codex: "signed-in", holder: true });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
+    const other = (await call(w, "POST", `/api/bots/${chat.id}/tasks`, { title: "Same folder" })).body.task.threadId as string;
+    const folder = join(w.home, "shared");
+    mkdirSync(folder);
+    expect((await call(w, "PATCH", `/api/bots/${chat.id}/tasks/${chat.threadId}`, { cwd: folder })).status).toBe(200);
+    expect((await call(w, "PATCH", `/api/bots/${chat.id}/tasks/${other}`, { cwd: folder, modelSelection: { instanceId: "holder", model: CLAUDE } })).status).toBe(200);
+    const waitsFor = async (threadId: string) => (await call(w, "GET", "/api/bots?messages=0")).body.bots.find((b: any) => b.id === chat.id).tasks.find((t: any) => t.threadId === threadId).waitingFor?.resource;
+    await send(w, chat, words);
+    await until(async () => (await busy(w, chat.id)) === true, "the first turn");
+    await send(w, { id: chat.id, threadId: other }, "hold the folder");
+    await until(async () => (await waitsFor(other)) === "working-folder", "the holder waits its turn", 45_000);
+    writeFileSync(join(w.home, "claude.gate"), "");
+    await until(async () => (await waitsFor(chat.threadId)) === "working-folder", "the switched message waits for the folder", 45_000);
+    expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: "codex" });
+    return { w, chat };
+  }
+
+  it("a switch that waited for a shared folder reads the sign-in again before it is sent: on a key by then, the owner gets the card", async () => {
+    const { w, chat } = await waitingSwitch("switch words twenty-three");
+    codexSignIn(w.home, "own-key");
+    writeFileSync(join(w.home, "holder.gate"), "");
+    const card = await waits(w, chat, "claude");
+    expect(lines(await messages(w, chat.threadId))).toContain("Murage could not confirm your plan, so it did not send your message to Codex.");
+    expect(labelOf(card, "codex")).toContain("(your key)");
+    expect((await choose(w, chat.threadId, card, "codex")).status).toBeLessThan(300);
+    const all = await settled(w, chat, rows => codexAnswers(rows).length > 0, "the picked answer");
+    expect(codexAnswers(all)).toHaveLength(1);
+    expect(all.filter(m => m.role === "user")).toHaveLength(1);
+  }, 120_000);
+
+  it("Stop while the sign-in is read again: nothing is sent or offered, and the chat takes the next message", async () => {
+    const { w, chat } = await waitingSwitch("switch words twenty-six");
+    writeFileSync(join(w.home, "codex.hold"), "");
+    writeFileSync(join(w.home, "holder.gate"), "");
+    await until(() => existsSync(join(w.home, "codex.held")), "the sign-in is being read", 45_000);
+    expect((await call(w, "POST", `/api/bots/${chat.id}/interrupt`, { threadId: chat.threadId })).status).toBeLessThan(300);
+    rmSync(join(w.home, "codex.hold"));
+    const stopped = await settled(w, chat, () => true, "the stopped chat is free again");
+    expect(codexAnswers(stopped), JSON.stringify(lines(stopped))).toEqual([]);
+    expect(offers(stopped)).toEqual([]);
+    await send(w, chat, "the next message");
+    const all = await settled(w, chat, rows => codexAnswers(rows).length > 0 || offers(rows).length > 0, "the next message is taken");
+    expect(all.filter(m => m.role === "user")).toHaveLength(2);
+  }, 120_000);
+
+  it.each(["own-key", "unread"] as const)("an open card that showed a Codex as %s reads the sign-in again when it is shown, and goes on by itself on the plan once the chat is raised", async codex => {
+    const w = await start("unlisted", {}, false, { codex });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, false);
+    await send(w, chat, "switch words twenty-four");
+    const card = offers(await settled(w, chat, rows => offers(rows).length === 1, "the limit card"))[0];
+    expect(labelOf(card, "codex")).not.toContain("(your plan)");
+    codexSignIn(w.home, "signed-in");
+    if (codex === "own-key") {
+      await until(async () => String(labelOf(offers(await messages(w, chat.threadId))[0], "codex")).includes("(your plan)"), "the card says who pays now", 20_000);
+      expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: "claude" });
+    }
+    await raiseOpen(w, chat);
+    const all = await settled(w, chat, rows => codexAnswers(rows).length > 0, "the switched answer");
+    expect(codexAnswers(all), JSON.stringify(lines(all))).toHaveLength(1);
+    expect(offers(all)).toHaveLength(1);
+    expect(offers(all)[0].card.answered).toContain("(your plan)");
+  }, 120_000);
+
+  it("the plan it switched to refuses before anything was sent: the next plan answers the same message once, with no card", async () => {
+    const w = await start("unlisted", {}, false, { codex: "signed-in", codexSecond: true });
+    const chat = await bot(w, { instanceId: "claude", model: CLAUDE }, true);
+    writeFileSync(join(w.home, "codex.broken"), "");
+    await send(w, chat, "switch words twenty-five");
+    const all = await settled(w, chat, rows => codexAnswers(rows).length > 0 || offers(rows).length > 0, "the next plan's answer");
+    expect(codexAnswers(all), JSON.stringify(lines(all))).toHaveLength(1);
+    expect(offers(all)).toEqual([]);
+    expect(all.filter(m => m.role === "user")).toHaveLength(1);
+    expect(lines(all).filter(line => line.endsWith("could not start, so it did not take over. Your message was not sent to it."))).toHaveLength(1);
+    expect(await onNow(w, chat.id, chat.threadId)).toMatchObject({ instanceId: "codexTwo" });
   }, 120_000);
 });

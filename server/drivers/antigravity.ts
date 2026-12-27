@@ -94,6 +94,7 @@ export function setAntigravityBrokerDirForTests(dir: string | undefined): void {
 import { AGY_SIGNIN_STOP_REASON, agyAuthFromResult, agyAuthFromStderr, agySigninProviderError } from "./antigravity-auth.ts";
 import type { HookAnswer, HookDelivery } from "./codex-hook.ts";
 import { wakeAwareTimeout } from "../sleep-clock.ts";
+import { stepCalled } from "../step-detail.ts";
 import { engineNotClosedSentence } from "../direct-late-close.ts";
 
 /** What the owner reads when agy ends a turn with a status other than SUCCESS: agy's own words when it gave any, else
@@ -897,7 +898,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             requestId,
             requestType: "permission",
             tool: ask.tool,
-            summary: ask.summary.slice(0, 300),
+            summary: ask.summary, // whole: Approve all and the card show exactly what runs
             toolCall: (turn.permissionNow?.()??turn).noLimits===true?{...ask.toolCall,input:operationInput}:ask.toolCall,
             ...(toolInput ? { toolInput } : {}),
             ...(ask.toolIdentity ? { toolIdentity: ask.toolIdentity } : {}),
@@ -1184,6 +1185,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               const itemId = `${conversationId ?? o.conversation_id ?? "conv"}:${payload.step_index}`;
               if (payload.state === "ACTIVE") {
                 // Parameters are execution evidence; keep them whole, separate from the display title.
+                stepCalled({ threadId, turnId, itemId }, { tool: payload.tool_name, input: payload.tool_info?.parameters });
                 emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", origin: "engine", itemId, title: payload.tool_name,
                   ...(payload.tool_info?.parameters !== undefined ? { input: payload.tool_info.parameters } : {}) });
               } else if (payload.state === "DONE") {
@@ -1196,8 +1198,12 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                   haltForAskStop();
                 }
               } else if (payload.state === "ERROR") {
-                if (askStop() && /denied by pre-tool hook/i.test(String(payload.tool_info?.error?.message ?? ""))) askStopRefused = true;
-                emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false });
+                const hookSaidNo = /denied by pre-tool hook/i.test(String(payload.tool_info?.error?.message ?? ""));
+                if (askStop() && hookSaidNo) askStopRefused = true;
+                // Only the relay can confirm that this call was stopped.
+                const uncertain = hookSaidNo || (!relay && askStop() && !(ANTIGRAVITY_ASK_READS as readonly string[]).includes(payload.tool_name));
+                emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false,
+                  ...(relay?.decision(key) === "deny" ? { refused: "murage" as const, denied: true as const } : uncertain ? { refused: "unknown" as const } : {}) });
               } else {
                 working(stepFingerprint(payload));
               }
@@ -1574,7 +1580,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           if (error) reject(error);
           else if (resultError) reject(resultError);
           else if (response !== null) resolve(response);
-          else reject(new Error(stderr.redactedEnd(8_192) || "Antigravity exited before returning a result"));
+          else reject(new Error(stderr.cardEnd(8_192) || "Antigravity exited before returning a result"));
         };
 
         child.stdout.setEncoding("utf8");
@@ -1606,7 +1612,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           textScope?.dispose();
           if (code === 0) finish();
           else if (hostPowerRefused(child)) finish(new Error(hostPowerMessage()));
-          else finish(new Error(stderr.redactedEnd(8_192) || `Antigravity exited ${code}`));
+          else finish(new Error(stderr.cardEnd(8_192) || `Antigravity exited ${code}`));
         });
 
         try {

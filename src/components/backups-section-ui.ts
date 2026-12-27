@@ -3,10 +3,10 @@
 import type { BackupRemoteStatus } from "../../server/backup-remote-host";
 import { CLOSED_VOLUME_SENTENCES, closedVolumeSentence } from "../../shared/closed-volume-sentences.mjs";
 import { DEFAULT_BACKUP_TIME, enabledSchedule, scheduleDraft, scheduleError, scheduleNeedsReview, schedulePhase } from "./backup-schedule-ui";
-import { BACKUP_UNAVAILABLE_SENTENCES, backupWaitSentence, captureFailureSentence, type BackupTranslate } from "../../shared/backup-capture-failure.mjs";
+import { BACKUP_UNAVAILABLE_SENTENCES, backupSizeWords, backupWaitSentence, captureFailureSentence, type BackupTranslate } from "../../shared/backup-capture-failure.mjs";
 import { t } from "@/lib/i18n";
-import { backupSkippedLines } from "../../shared/backup-skipped.mjs";
-import { backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
+import { backupLeftOut, backupListRead, backupSkippedLines } from "../../shared/backup-skipped.mjs";
+import { backupWaitingNames, backupWaitingSentence, type BackupWaitingBot } from "../../shared/backup-waiting";
 
 /** Display-only size: decimal units, one decimal below ten ("1.2 GB"). */
 export function formatBackupSize(bytes: number): string {
@@ -191,12 +191,12 @@ export function backupSummary(input: BackupSummaryInput, formatTime: (ms: number
   // with no backup behind it is the state that makes someone think they are
   // protected when they are not, so it is named here as something to act on.
   if (s?.restoreDeferred) attention.push("Scheduled backups are paused while a restore finishes. They start again by themselves afterwards.");
-  if (s?.enabled && !s.lastVerified && !s.pending && !scheduleNeedsReview(s.phase)) attention.push("Daily backups are on, but no backup has been taken yet. Use Back up now to take the first one.");
+  if (s?.enabled && !s.lastVerified && !s.pending && !scheduleNeedsReview(s.phase)) attention.push("Daily backups are on, but Murage has no checked backup on record. Use Back up now to make one.");
   if (s?.schedule.preUpgrade && s.preUpgradeSupported !== true) attention.push("Pre-upgrade backups are unavailable in this app.");
-  if (s?.lastClosedResult?.status === "needs-review") attention.push("The last backup taken while Murage was closed needs review.");
+  if (s?.lastAttempt === "closed" && s.lastClosedResult?.status === "needs-review") attention.push("The last backup taken while Murage was closed needs review.");
   // Linux runs the closed-app backup in your desktop session; with nobody
   // signed in there is no display for it, and it waits instead of crashing.
-  else if (s?.lastClosedResult?.status === "unavailable" && s.lastClosedResult.reason === "capability-unavailable" && !(s.lastVerified && s.lastVerified.verifiedAt >= s.lastClosedResult.at)) attention.push("A backup was due while Murage was closed, but it couldn't start because you weren't signed in to your desktop. It runs the next time you are, or when you open Murage.");
+  else if (s?.lastAttempt === "closed" && s.lastClosedResult?.status === "unavailable" && s.lastClosedResult.reason === "capability-unavailable") attention.push("A backup was due while Murage was closed, but it couldn't start because you weren't signed in to your desktop. It runs the next time you are, or when you open Murage.");
   if (input.closedStale) attention.push("Background job status couldn't be refreshed.");
   if (input.closed?.state === "disabled-removal-pending") attention.push("Removing the background job still needs attention.");
   else if (s?.schedule.closedApp === true && closedVolumeSentence(input.closed?.blocked)) attention.push(closedVolumeSentence(input.closed?.blocked)!);
@@ -529,33 +529,201 @@ export async function ensureFirstRunBackup(
   return "unverified";
 }
 
-/** A checked backup older than this is not "all good" any more, even with
- * daily backups on: the computer has missed at least one day. */
-export const BACKUP_STALE_MS = 2 * 24 * 60 * 60_000;
+/** "today at 02:03", "yesterday at 02:03", "Thursday at 02:03", or "on 4 November 2026 at 02:03": the backup's own time, by
+ * this computer's calendar and clock. */
+export function backupWhen(ms: number, now: number = Date.now()): string {
+  if (!Number.isFinite(ms)) return "at a time Murage can't read";
+  const at = new Date(ms), time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const midnight = (value: number) => { const day = new Date(value); return Date.UTC(day.getFullYear(), day.getMonth(), day.getDate()); };
+  const days = Math.round((midnight(now) - midnight(ms)) / 86_400_000);
+  const day = days === 0 ? "today" : days === 1 ? "yesterday" : days > 1 && days < 7 ? at.toLocaleDateString("en-GB", { weekday: "long" })
+    : `on ${at.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`;
+  return `${day} at ${time}`;
+}
+const things = (count: number, one: string, many = `${one}s`) => `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
 
-/** The sentence under "Backups on" / "Backups off" on the Backups page.
+/** A checked backup older than this is not "all good" any more, whatever the schedule or the time to catch up says. */
+export const BACKUP_STALE_MS = 2 * 24 * 60 * 60_000;
+/** The last checked backup is older than two days, or the next daily time after it has passed and so has the time to catch up.
+ * Not known counts as passed. */
+export const backupOverdue = (status: Pick<BackupScheduleStatus, "dueBy" | "lastVerified">, now: number): boolean => !(status.lastVerified && now - status.lastVerified.verifiedAt <= BACKUP_STALE_MS && typeof status.dueBy === "number" && now <= status.dueBy);
+export type BackupDoubt = "page" | "off" | "receipt" | "installation" | "folder" | "key" | "binding" | "file" | "after" | "time" | "list";
+/** THE rule of the green sign: the first question without a positive answer, or null when every one has it.
  *
- * `tone` paints the dot: "ok" (green) only while daily backups are on AND the
- * last checked backup is at most two days old. Off, or older than that, is a
- * warning, whatever the last receipt says (1.0.20 owner walk: "Backups off"
- * beside a green dot and a fifteen-day-old backup). While backups are off the
- * one next step is the Set up card's "Turn on daily backups" button, directly
- * below this card; the headline does not draw a second one. */
-export function backupHeadline(status: BackupScheduleStatus | null, now: number = Date.now(), formatTime: (ms: number) => string = (ms) => new Date(ms).toLocaleString()): { title: string; lines: string[]; verified: boolean; tone: "ok" | "warning" | "neutral" } {
-  if (!status) return { title: "Checking backups", lines: [], verified: false, tone: "neutral" };
-  if (!status.supported) return { title: "Backups need the desktop app", lines: [], verified: false, tone: "neutral" };
-  const title = status.enabled ? "Backups on" : "Backups off";
-  const lines: string[] = [];
-  const last = status.lastVerified;
-  const stale = Boolean(last && now - last.verifiedAt > BACKUP_STALE_MS);
-  if (!status.enabled) lines.push("Daily backups are off, so nothing new is being backed up.");
-  else if (stale) lines.push("The last backup is more than 2 days old. Check that this computer is on at the backup time, or use Back up now.");
-  if (last) {
-    const minutes = Math.max(0, Math.round((now - last.verifiedAt) / 60_000));
-    const ago = minutes < 1 ? "just now" : minutes < 60 ? `${minutes} minute${minutes === 1 ? "" : "s"} ago` : minutes < 24 * 60 ? `${Math.round(minutes / 60)} hour${Math.round(minutes / 60) === 1 ? "" : "s"} ago` : formatTime(last.verifiedAt);
-    lines.push(`Last backup ${ago}, checked and complete.`);
-  } else if (status.enabled) lines.push("Waiting for the first backup to finish and be checked.");
-  if (status.enabled) lines.push(`Every day at ${status.schedule.time ?? "?"}, on this computer.`);
-  const ok = Boolean(status.enabled && last && !stale);
-  return { title, lines, verified: ok, tone: ok ? "ok" : !status.enabled || stale ? "warning" : "neutral" };
+ * Can Murage back up here, and is the page's status fresh; are backups on; is there a checked backup; does it belong to
+ * this installation, this folder and this key as set now, and are those three still what they were; is its file there now;
+ * is it the newest attempt of any kind, with nothing open; is it not from the future, and no daily one overdue since; was
+ * the left-out list really read, and is it empty or harmless. An answer that is missing, unreadable or new to this page is
+ * not a yes. Health asks this same function. */
+export function backupDoubt(status: BackupScheduleStatus | null, now: number = Date.now(), page: { stale?: boolean; unavailable?: boolean } = {}): BackupDoubt | null {
+  if (!status || page.stale || page.unavailable || status.supported !== true || status.relaunchBlocked) return "page";
+  if (status.enabled !== true) return "off";
+  const last = status.lastVerified, refs = status.refs, schedule = status.schedule;
+  const same = (one: string | undefined, other: string | undefined) => typeof one === "string" && one !== "" && one === other;
+  if (!last) return "receipt";
+  if (!same(refs?.installationRef, last.installationRef) || !same(refs?.installationRef, schedule?.installationRef)) return "installation";
+  if (!same(refs?.destinationRef, last.destinationRef) || !same(refs?.destinationRef, schedule?.destinationRef)) return "folder";
+  // The receipt holds no key: the desktop app drops it when another key is chosen, so the schedule's key is the backup's.
+  if (!same(refs?.recoveryRef, schedule?.recoveryRef)) return "key";
+  if (status.binding !== "current") return "binding";
+  if (status.file !== "there") return "file";
+  const settled = ["idle", "returned", "local-verified", "upgrade-complete", "upgrade-cancelled"].includes(status.phase);
+  if (status.lastAttempt !== "succeeded" || !settled || status.error || status.captureFailure || status.waiting || status.heldBy || status.restoreDeferred) return "after";
+  if (!Number.isFinite(last.verifiedAt) || last.verifiedAt > now || backupOverdue(status, now)) return "time";
+  if (!backupListRead(status.lastSkipped) || backupLeftOut(status.lastSkipped)?.calm === false) return "list";
+  return null;
+}
+
+export interface BackupHead {
+  title: string; lines: string[];
+  /** What the person can do, when the sentence itself does not say it. */
+  todo?: string;
+  /** The green sign: backupDoubt has none. */
+  verified: boolean;
+  tone: "ok" | "warning" | "need" | "neutral";
+}
+/** The first block of the Backups page: one sentence with the backup's own time, or what stops backups.
+ *
+ * Green ("ok") only when backupDoubt has no doubt; otherwise the block says which question is open. "Checked" is what
+ * happened when the backup was made: nothing reads the file again, so an older one is only "last checked". */
+export function backupHeadline(status: BackupScheduleStatus | null, now: number = Date.now(), page: { stale?: boolean; unavailable?: boolean; simple?: boolean } = {}): BackupHead {
+  const doubt = backupDoubt(status, now, page);
+  const say = (tone: BackupHead["tone"], title: string, lines: (string | false | null | undefined)[] = [], todo?: string): BackupHead => ({ title, lines: lines.filter((line): line is string => Boolean(line)), tone, verified: tone === "ok", ...(todo ? { todo } : {}) });
+  if (page.unavailable) return say("neutral", "Backups need the Murage desktop app.");
+  // A receipt whose time can't be read has no "when" to say.
+  const last = status?.lastVerified, when = last && Number.isFinite(last.verifiedAt) ? backupWhen(last.verifiedAt, now) : "";
+  const gone = status?.file === "gone", checked = when && `Last checked ${when}.${gone ? " Its file is not in the backup folder any more." : ""}`, past = when && !gone ? `${checked} Murage can't tell whether that copy is still there.` : checked;
+  if (page.stale) return say("warning", "Murage couldn't refresh the backup status.", [status && "This is the last state it confirmed.", checked]);
+  if (!status) return say("neutral", "Checking backups.");
+  if (!status.supported) return status.unavailable ? say("need", "Backups can't run right now.") : status.checking ? say("neutral", "Checking backups.", ["Murage is still checking its backup tool."]) : say("neutral", "Backups need the Murage desktop app.");
+  if (status.relaunchBlocked) return say("need", "Backups can't run on this computer as Murage is now.", [past]);
+  const review = scheduleNeedsReview(status.phase);
+  if (status.pending && review) return say("neutral", "Backing up now.", [checked]);
+  const why = status.captureFailure?.code ?? status.error ?? "";
+  const changed = () => say("need", "Backups stopped: the folder, the key or Murage's data is not what it was at set-up.", ["Murage can't tell which of these changed.", past],
+    `${review ? "Choose Clear and try again, turn" : "Turn"} daily backups off, then choose Use a key I already have. Pick the same folder and key.`);
+  if (why.includes("BACKUP_REFERENCE_CHANGED")) return changed();
+  if (status.captureFailure?.code === "DATABASE_INTEGRITY_FAILED") return say("need", "The last backup was not made: Murage's chat data failed its own check.", ["Murage does not copy data it can't trust into a backup.", past], "Save a diagnostics file in Settings, About & help, and send it to support.");
+  if (review) return say("need", status.enabled ? "The last backup didn't finish, so daily backups are paused." : "The last backup didn't finish.", ["Clearing does not start a backup.", past]);
+  if (!status.enabled) return !last && !status.refs
+    ? say("need", "Murage is not backing up your work.", [`Murage doesn't know whether there is a backup from before${page.simple ? "" : ", for example from another computer"}.`])
+    : say("need", "Daily backups are off. Nothing new is being backed up.", [past]);
+  if (status.binding === "changed") return changed();
+  const folder = status.refs?.destinationLabel, putBack = `${folder ? `If the folder "${folder}"` : "If the folder"} is on a drive, connect it. If it was moved or renamed, put it back.`;
+  if (status.binding === "key-missing") return say("need", "Murage can't find the recovery key file.", ["Backups can't run without it.", past], "Put the key file back where it was.");
+  const names = backupWaitingNames(status.heldBy?.bots ?? []), bots = names.length > 2 ? `${names.length} bots` : names.join(" and "), are = names.length > 1 ? "are" : "is";
+  const skipped = status.phase === "skipped";
+  if (bots && status.heldBy?.occasion === "manual") return say("warning", `The backup did not start: ${bots} ${are} waiting for your answer.`, ["It does not start by itself.", checked]);
+  if (bots && !skipped) return say("warning", `Today's backup is waiting: ${bots} ${are} waiting for your answer.`, [checked]);
+  if (status.restoreDeferred) return say("warning", "Scheduled backups are paused while a restore finishes.", ["They start again by themselves afterwards.", checked]);
+  if (status.phase === "waiting") {
+    const wait = status.waiting, size = backupSizeWords(wait?.neededBytes ?? 0);
+    const whose = wait && backupWhen(wait.since, now).startsWith("today ") ? "Today's backup" : "A backup";
+    // Only what is on the disk is known, not whether it is a drive of its own.
+    const place = wait?.drive === "data" ? " on this computer's disk" : wait?.drive === "backup" ? " on the disk with your backup folder" : "";
+    const next = wait && wait.nextAt > now ? `, next at ${new Date(wait.nextAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.` : ".";
+    if (wait?.cause === "drive") return say("warning", `${whose} is waiting: Murage can't find the backup folder.`, [past, `It looks for the folder again by itself${next}`], `${putBack} The backup then starts by itself.`);
+    if (wait?.cause === "space") return say("warning", `${whose} is waiting: not enough room${place}.`, [size && `It needs about ${size} more there.`, `Murage checks again by itself${next}`, checked]);
+    return say("warning", wait?.cause === "busy" ? `${whose} is waiting: a file Murage needs was in use.` : wait?.cause === "interrupted" ? `${whose} is waiting: the last try was interrupted.` : `${whose} is waiting.`, [`Murage tries again by itself${next}`, checked]);
+  }
+  if (status.binding === "folder-missing") return say("need", "Murage can't find the backup folder.", [past], putBack);
+  if (skipped) return say("warning", bots ? `The last daily backup was skipped: ${bots} ${are} waiting for your answer.` : "The last backup was skipped.", [checked, status.schedule.time && `The next one is daily at ${status.schedule.time}.`]);
+  if (/BACKUP_(WORK_ACTIVE|HANDOFF_DEFERRED|BUSY)/.test(why)) return say("warning", "The last backup did not start: Murage was busy.", [checked]);
+  const unsure = () => say("warning", "Murage can't tell whether the backup folder and key are still the same.", [past]);
+  if (why.includes("BACKUP_BINDINGS_")) return unsure();
+  if (why) return why.includes("BACKUP_DISK_FULL") ? say("need", "Not enough room to back up.", ["Murage has no retry planned.", checked], "Make some room, then press Back up now.") : say("need", "The last backup did not start or finish.", [past]);
+  const attempt = status.lastAttempt, due = ["due", "waiting-idle", "waiting-backup-mode"].includes(status.phase);
+  if (status.pending && (due || attempt === "failed" || attempt === "refused" || attempt === "closed")) return say("neutral", "Backing up now.", [checked]);
+  const age = last ? now - last.verifiedAt : 0, overdue = last && backupOverdue(status, now);
+  if (age < 0) return say("warning", "The last checked backup has a date in the future.", [checked, "Murage can't tell how old it is."], "Check this computer's date and time, then press Back up now.");
+  // A backup from a version that kept no record of its attempts, or one that such a version made or tried since.
+  if (attempt === "none" && when) return say("warning", `The last backup is from ${when.replace(/^on /, "")} and hasn't been checked.`, [gone && "Its file is not in the backup folder any more."], "Press Back up now to make a new one that is checked.");
+  if (overdue && age > BACKUP_STALE_MS) return say("need", `No checked backup for ${Math.floor(age / 86_400_000)} days.`, [checked, `Check that this computer is on at ${status.schedule.time ?? "the backup time"}.`]);
+  if (due) return say("warning", "A backup was due and has not been made yet.", [checked]);
+  if (attempt === "closed") return say("warning", "The last backup due while Murage was closed did not run.", [checked]);
+  if (attempt === "failed") return say("need", "The last backup didn't finish, and Murage has made no new one since.", ["Clearing a message does not make a backup.", past], "Press Back up now.");
+  if (attempt === "refused") return say("warning", "The last backup did not start, and Murage has made no new one since.", [past], "Press Back up now.");
+  if (!last) return say("warning", "Backups are on. Murage has no checked backup on record.", ["It can't tell whether one was ever made.", `Every day at ${status.schedule.time ?? "?"}, on this computer.`]);
+  if (!when) return say("warning", "Murage can't read when the last backup was made.", [], "Press Back up now to make a new one.");
+  const made = `Checked when it was made · ${formatBackupSize(last.bytes)}`, next = "Changes since then go into the next backup.";
+  const out = backupLeftOut(status.lastSkipped), again = "Turn daily backups off and on again, then press Back up now.";
+  switch (doubt) {
+    case null: return !out ? say("ok", `Backed up ${when}.`, [made, next])
+      : say("ok", `Backed up ${when}.`, [`${made} · ${things(out.count, "thing")} left out`, out.count === 1 ? "It is of a kind that can be installed again." : `All ${out.count.toLocaleString("en")} are of a kind that can be installed again.`, next]);
+    case "installation": return say("warning", "Murage can't tell whether the last checked backup is of the data it uses now.", [past], again);
+    case "folder": return say("warning", "Murage can't tell whether the last checked backup is in the backup folder set now.", [past], again);
+    case "key": return say("warning", "Murage can't tell whether the last checked backup opens with the key set now.", [past], again);
+    case "binding": return unsure();
+    case "file": return status.file === "gone" ? say("need", "The last backup's file is not in the backup folder any more.", [`It was made ${when}.`], "Put it back if you moved it, or press Back up now to make a new one.")
+      : status.file === "changed" ? say("need", "The last backup's file is not the size it was when Murage made it.", [`It was made ${when}.`], "Press Back up now to make a new one.")
+        : say("warning", "Murage can't tell whether the last backup's file is still there.", [checked]);
+    case "time": return say("warning", "A backup was due and has not been made yet.", [checked]);
+    case "list": break;
+    default: return say("warning", "Murage can't tell whether a later backup failed.", [checked], "Press Back up now to be sure.");
+  }
+  if (!out?.listed) return say("warning", `Backed up ${when}. Murage has no list of what was left out.`, [made, next]);
+  if (out.messages === out.count - out.rebuildable) return say("warning", `Backed up ${when}, without ${things(out.messages, "message")}.`, [`Murage couldn't read ${things(out.messages, "message")}, so ${out.messages === 1 ? "it is" : "they are"} not in this backup.`, made, next]);
+  return say("warning", `Backed up ${when}, with ${things(out.count, "thing")} left out.`, [
+    [out.unreadable && `${out.unreadable} couldn't be read.`, out.other && `${out.other} Murage didn't copy.`, out.unlisted && `For ${out.unlisted.toLocaleString("en")} Murage has no reason listed.`].filter(Boolean).join(" "), made, next]);
+}
+/** What the last checked backup left out, in one line, for a block whose sentence is about something else. Null when the
+ * list was read and is empty, or without a checked backup. */
+export function backupLeftOutLine(status: BackupScheduleStatus | null | undefined): string | null {
+  if (!status?.lastVerified) return null;
+  if (!backupListRead(status.lastSkipped)) return "Murage has no list of what the last checked backup left out.";
+  const out = backupLeftOut(status.lastSkipped);
+  return out && `The last checked backup left out ${things(out.count, "thing")}${out.messages ? `, among them ${things(out.messages, "message")}` : ""}.`;
+}
+/** The folder and key a restore may name: only while the desktop app says that they are the ones of this backup. Otherwise
+ * why not, and the person chooses. */
+export function backupRestoreMatch(status: Pick<BackupScheduleStatus, "refs" | "binding" | "file" | "lastVerified"> | null | undefined, stale = false): string | null {
+  const refs = status?.refs, last = status?.lastVerified, choose = "Choose the folder and the key you used then.";
+  if (!stale && refs && last && (refs.destinationRef !== last.destinationRef || refs.installationRef !== last.installationRef || status.binding === "changed")) return `The backup folder, the key or Murage's data was changed since. ${choose}`;
+  if (!stale && status?.binding === "folder-missing") return `Murage can't find the backup folder it used. ${choose}`;
+  if (!stale && status?.binding === "key-missing") return `Murage can't find the key file it used. ${choose}`;
+  if (!stale && (status?.file === "gone" || status?.file === "changed")) return "Murage can't find this backup as it was made in the backup folder. If you moved it, choose it where it is now.";
+  return !stale && refs && status?.binding === "current" ? null : `Murage can't tell whether the backup folder and the key are still the same. ${choose}`;
+}
+
+export interface BackupFact { label: string; value: string; unknown: boolean; action?: "copy" | "key" }
+/** What the green sign does not speak for, always beside it: a copy elsewhere and the key kept apart are "Murage doesn't
+ * know" until something Murage confirmed says otherwise. */
+export function backupFacts({ status, closed, remote, keyCopy, canSaveKey }: { status: BackupScheduleStatus; closed: BackupClosedStatus | null; remote: BackupRemoteStatus | null; keyCopy: string | null; canSaveKey: boolean }): BackupFact[] {
+  const whileClosed = status.schedule.closedApp === true && closed?.supported === true && closed.state === "installed" && !closed.blocked;
+  const uploaded = remote?.supported && remote.configured && remote.lastUpload?.state === "verified" && remote.lastUpload.jobId === status.lastVerified?.jobId;
+  const DONT_KNOW = "Murage doesn't know";
+  return [
+    { label: "Next backup", value: `Daily at ${status.schedule.time ?? "?"}${whileClosed ? "" : ", only while Murage is open"}`, unknown: false },
+    uploaded ? { label: "A copy somewhere else", value: `${remote.label ? `"${remote.label}" · ` : ""}this backup was uploaded and checked`, unknown: false }
+      : { label: "A copy on another disk", value: DONT_KNOW, unknown: true, ...(remote?.supported && !remote.configured ? { action: "copy" as const } : {}) },
+    keyCopy ? { label: "Recovery key kept apart", value: `A copy was saved as ${keyCopy}`, unknown: false }
+      : { label: "Recovery key kept apart", value: DONT_KNOW, unknown: true, ...(canSaveKey ? { action: "key" as const } : {}) },
+  ];
+}
+
+const OTHER_KINDS: Record<string, string> = {
+  "linked-folder": "shortcuts to folders outside Murage's data", special: "things that are not ordinary files", unrecognised: "files Murage doesn't recognise",
+  "file-limit": "things past the 100,000-item limit of one backup", "too-deep": "things too many folders deep", "path-too-long": "things whose path is too long for another computer",
+  "recovered-rows": "recovered database fragments",
+};
+export interface BackupLeftOutGroup { kind: "unreadable" | "other" | "rebuildable"; count: number; title: string; detail: string }
+/** What was left out, in three groups by what is known, and the line under them. */
+export function backupLeftOutView(skipped: unknown): { groups: BackupLeftOutGroup[]; total: string } | null {
+  const out = backupLeftOut(skipped); if (!out) return null;
+  const list = (items: string[]) => items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+  const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  const groups: BackupLeftOutGroup[] = [];
+  if (out.unreadable) {
+    const what = [out.messages && `${things(out.messages, "message")} in ${out.chats === 1 ? "one chat" : `${out.chats} chats`}`, out.unreadable > out.messages && things(out.unreadable - out.messages, out.messages ? "other item" : "item")].filter((part): part is string => Boolean(part));
+    groups.push({ kind: "unreadable", count: out.unreadable, title: "Couldn't be read. Look at this", detail: `${list(what)}. Not in this backup. Still on this computer when it was made.` });
+  }
+  if (out.other) groups.push({ kind: "other", count: out.other, title: out.otherReasons.some(reason => ["file-limit", "too-deep", "path-too-long"].includes(reason)) ? "Murage didn't copy these" : "Murage doesn't copy this kind",
+    detail: `${upper(list(out.otherReasons.map(reason => OTHER_KINDS[reason])))}. They stay where they are. If one matters, keep it where you keep your files.` });
+  if (out.rebuildable) groups.push({ kind: "rebuildable", count: out.rebuildable, title: "Can be installed again", detail: `Installed packages and caches${out.rebuildableBots.length ? ` in ${list(out.rebuildableBots.map(name => `${name}'s`))} ${out.rebuildableBots.length === 1 ? "folder" : "folders"}` : ""}. After a restore they have to be installed again.` });
+  return { groups, total: out.unlisted ? `${out.listed.toLocaleString("en")} of ${out.count.toLocaleString("en")} listed. Murage doesn't know why the other ${out.unlisted === 1 ? "one was" : `${out.unlisted.toLocaleString("en")} were`} left out.` : `All ${out.count.toLocaleString("en")} listed.` };
+}
+
+/** The file to look for in the recovery window, from the receipt: backups are named by their job. Null when it can't be told. */
+export function backupFileName(receipt: BackupScheduleStatus["lastVerified"]): string | null {
+  return receipt && /^[a-f0-9]{64}$/.test(receipt.jobId ?? "") ? `${receipt.jobId}.age` : null;
 }

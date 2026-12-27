@@ -57,7 +57,7 @@ import { createEngineLoginRelay, registerEngineLoginIpc } from "./cloud-home-eng
 import { createNotificationAuthorization } from "./notification-authorization.mjs";
 import { createApprovalNotifications, createWindowsBanners } from "./approval-notification.mjs";
 import { BACKUP_MODE_ARGUMENT, BACKUP_TOOL_STUCK_AFTER, createBackupModeController, createBackupToolCapability, createResticToolCapability, prepareBackupRestart } from "./backup-mode.mjs";
-import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest } from "./backup-schedule-host.mjs";
+import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest, forgetAttemptOfOlderVersion } from "./backup-schedule-host.mjs";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupUnavailableCode, captureFailureSentence, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 import { pathWithin } from "../shared/path-identity.mjs";
 import { cloudNoticeStore, createRecoveryKeyFlow, defaultRecoveryKeyFolder, hostCloudFolder, recoveryKeyAutomaticExclusions, recoveryKeyFolderStore, settleRecoveryKeyRequest } from "./backup-recovery-key.mjs";
@@ -750,7 +750,7 @@ async function initializeSentinelHost({closed=false}={}){
   }catch{slog("[sentinel] health checks are waiting: the host did not start");}
 }
 let backupRemoteHost=null;
-let backupProgress=null; // the "Backing up your workspace" window while the offline capture runs
+let backupProgress=null; // the progress window while the offline capture runs
 // The one way back from a backup-mode capture (backup-offline-return.mjs). Defined
 // here because the host's relaunch and the run's own ending both use it.
 const returnAuthority=createReturnAuthority();
@@ -762,7 +762,10 @@ returnAuthority.releasePendingInstall=()=>{if(!updateNativeLaunched)updateReques
 let startupDecisionPending=false;
 let updateRecoveryDescriptor=null;
 const takeBackupProgress=()=>{const progress=backupProgress;backupProgress=null;return progress;};
-const normalArgs=()=>withoutBackupBudgetArgument(process.argv.slice(1)).filter(arg=>arg!==BACKUP_MODE_ARGUMENT&&!arg.startsWith(LANDED_ARGUMENT_PREFIX));
+// The old process destroys the window synchronously on relaunch. Only the reopening process can paint a stopped frame.
+const stoppedIndex=process.argv.findIndex(arg=>/^--murage-backup-stopped=[1-3]$/.test(arg));
+const stoppedStep=stoppedIndex<0 ? 0 : Number(process.argv.splice(stoppedIndex,1)[0].at(-1));
+const normalArgs=()=>[...withoutBackupBudgetArgument(process.argv.slice(1)).filter(arg=>arg!==BACKUP_MODE_ARGUMENT&&!arg.startsWith(LANDED_ARGUMENT_PREFIX)), ...(backupProgress?.returnArgs ?? [])];
 function finishUpdateWait(){startupDecisionPending=false;closeStartupSplash();}
 const presentedCleanupFailures=new WeakSet();
 function cleanupFailed(error){
@@ -1056,7 +1059,7 @@ ipcMain.handle("backup-schedule:set-up",(_event,...args)=>{
   const request=setUpBackupsRequest(args);if(!request)throw new Error("INVALID_BACKUP_REQUEST");
   return settleRecoveryKeyRequest(()=>backupScheduleHost.setUpBackups(request));
 });
-ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0]);});
+ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost)throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0],backupMode.isPreparing()||backupRecoveryKeys.isPending());});
 ipcMain.handle("backup-schedule:clear-review",async(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing())throw new Error("BACKUP_UNAVAILABLE");const cleared=await backupScheduleHost.clearReview(args[0]);void announceLastBackupFailure().catch(()=>{});return cleared;});
 // How the first run's backup step ends: "verified" (re-checked here) or "off".
 // Without a backup host only "off" can be chosen, as a request to the harness.
@@ -4042,6 +4045,15 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
     runSeparate: runSeparateDesktopRecovery,
     runEncryptedSeparate: runEncryptedSeparateDesktopRecovery,
     retainedDestination: () => retainedSeparateDirectory,
+    // A backup made here counts: from its start the Backups page can't call the older one the newest good answer. Its own coordinator,
+    // because this page also opens after a start that never got as far as the schedule host. It never stops the backup itself.
+    noteBackup: async () => {
+      if (!desktopDataDir) return;
+      try {
+        const { BackupCoordinator } = await import(pathToFileURL(path.join(process.resourcesPath, "server", "backup-coordinator.js")).href);
+        new BackupCoordinator({ stateDirectory: closedControlDirectory(desktopDataDir) }).voidAttempt();
+      } catch (error) { slog(`backup attempt not noted: ${error?.code ?? "unknown"}`); }
+    },
     run: runDesktopRecovery,
     encryptedAvailable: () => Boolean(desktopDataOwner && desktopBackupTool.currentTool()),
     verifyEncrypted: requireDesktopBackupTool,
@@ -4482,6 +4494,7 @@ function createWindow({quiet=false,url=null}={}) {
   // the splash goes, once the page can paint. Elapsed time alone cannot
   // prove that a slow load has content to show.
   if (startupSplash) {
+    if (startupSplash.stoppedFrame) win.once("show", startupSplash.stoppedFrame.destroy);
     startupSplash.stage("ready");
     if (quiet) win.once("ready-to-show", closeStartupSplash);
   }
@@ -5862,6 +5875,7 @@ async function initializeBackupScheduleHost(){
   // Every path into review commits here. Told on the next turn, after any note
   // the same step writes; Backup mode and closed runs are told after they reopen.
   const coordinator=new BackupCoordinator({stateDirectory,restoreWindow:()=>restoreWindowOpenOnDisk(installation),onCommitted:state=>{sentinelHost?.backupCommitted(state);if(backupStopCommitted(state)&&!desktopRecoveryMode)setImmediate(()=>{void announceLastBackupFailure().catch(()=>{});});}});
+  forgetAttemptOfOlderVersion(coordinator,{userData:app.getPath("userData"),appVersion:app.getVersion()});
   closedTrace("coordinator ready");
   const provider=createNativeClosedBackupProvider({home:app.getPath("home")});
   closedBackupController=createClosedBackupController({
@@ -6085,13 +6099,26 @@ const desktopStartup = app.whenReady().then(async () => {
   if(backupDispatch.blocked){showDesktopRecovery("BACKUP_REQUESTED");return;}
   // A settled wait whose installer offer or landed hops were unreadable pauses for review (BW-B9).
   if(backupDispatch.offerInvalid||backupDispatch.hopsInvalid){ensureDesktopUpdater(false);pauseForReview("BACKUP_UPGRADE_REVIEW_REQUIRED");return;}
+  const openProgress=failedStep=>openBackupProgressWindow({BrowserWindow,baseDir:__dirname,failedStep,
+    language:desktopStepUpLanguage({system:systemLanguage(),readDesktopConfig:()=>fs.readFileSync(path.join(ownedDesktopDataDir(),"config.json"),"utf8")}),
+    skin:readPersistedSkin()??(nativeTheme.shouldUseDarkColors?"dark":"light"),kind:backupProgressKind(backupScheduleHost.internalStatus())});
+  if(stoppedStep && backupDispatch.route==="workspace" && startupSplash?.win){
+    try{
+      if(!startupSplash.win.isDestroyed() && backupScheduleHost?.internalStatus().phase==="needs-review"){
+        const frame=startupSplash.stoppedFrame=openProgress(stoppedStep);
+        startupSplash.win.once("show",frame.destroy);
+        startupSplash.win.once("resize",frame.destroy);
+        startupSplash.win.once("closed",frame.destroy);
+      }
+    }catch{ /* A stopped frame must never hold up the workspace. */ }
+  }
   if(backupDispatch.route==="offline"){
     // No normal writers or credential migrations start before this private claim.
     desktopRecoveryMode=true;
     // A slow first check of the backup tool (macOS still assessing the app)
     // must not turn this backup into one that needs review: wait for it.
     // The window would otherwise stay blank while the first backup is taken.
-    try{backupProgress=openBackupProgressWindow({BrowserWindow,baseDir:__dirname,skin:readPersistedSkin()??(nativeTheme.shouldUseDarkColors?"dark":"light"),kind:backupProgressKind(backupScheduleHost.internalStatus())});}catch(error){slog(`backup progress window not shown: ${error?.message??error}`);}
+    try{backupProgress=openProgress();}catch(error){slog(`backup progress window not shown: ${error?.message??error}`);}
     // 1.0.7 RC6: every outcome ends with Murage open again. Success, failure,
     // a thrown error or the ceiling destroy the progress window and relaunch
     // normally (the failure notice follows once it is open); only a run that

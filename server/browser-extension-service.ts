@@ -24,7 +24,7 @@ import type { ApprovalMode, LevelFacts } from './browser-levels.ts';
 import { fencePageText, fenceToolResult } from './browser-untrusted.ts';
 import type { ApprovalBinding, ApprovalKind } from './browser-extension-approvals.ts';
 import { ownerPayStep } from './pay-owner-step.ts';
-import { ROUTINE_PERMISSION_MODES, type RoutinePeerSource } from './routine-permissions.ts';
+import { ROUTINE_PERMISSION_MODES } from './routine-permissions.ts';
 import type { CardLevel } from './store.ts';
 import { readPayPage, type PayCardFlow, type PayBinding } from './pay-card.ts';
 import { PAY_HOLD_CAPABILITY } from './pay-press-guard.ts';
@@ -37,8 +37,8 @@ type StoredBinding = { context: BindingContext; state: 'active' | 'paused' | 'st
  * back from the chat: other turns run there meanwhile, and the Your turn line may be missing. */
 export type HandoffBy = CardLevel;
 const handoffByOf = (raw: unknown): HandoffBy | undefined => {
-  const by = raw as Partial<RoutinePeerSource> | undefined;
-  return raw === 'own' ? 'own' : by?.permissionMode && ROUTINE_PERMISSION_MODES.includes(by.permissionMode) && (by.triggerSource === 'manual' || by.triggerSource === 'schedule') ? { permissionMode: by.permissionMode, triggerSource: by.triggerSource } : undefined;
+  const by = raw as Partial<Exclude<CardLevel, 'own'>> | undefined;
+  return raw === 'own' ? 'own' : by?.permissionMode && ROUTINE_PERMISSION_MODES.includes(by.permissionMode) && (by.triggerSource === 'manual' || by.triggerSource === 'schedule') ? { permissionMode: by.permissionMode, triggerSource: by.triggerSource, ...(by.owners === true ? { owners: true as const } : {}) } : undefined;
 };
 /** State version 2 (T22): the task and its grants survive a restart. A version 1 file has none of these and loads with no task. */
 const STATE_VERSION = 2;

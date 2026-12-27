@@ -8,7 +8,7 @@ const manifest = JSON.parse(readFileSync(new URL("scripts/engine-versions.json",
 describe("engine version manifest", () => {
   it("lists every bundled engine", () => {
     expect(Object.keys(manifest.engines).sort()).toEqual([
-      "age", "agent-browser", "chrome-headless-shell", "cloudflared", "cua-driver", "cua-driver-container",
+      "age", "agent-browser", "chrome-headless-shell", "cloudflared", "cua-driver", "cua-driver-cloud-box", "cua-driver-container",
       "electron", "electron-builder", "fuigo", "fuigo-qualified", "hermes", "restic",
     ]);
   });

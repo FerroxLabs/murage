@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { InboxItem, InboxPage, InboxQuery, InboxStateUpdate } from "../shared/inbox.ts";
 import { INBOX_DECISION_STATUSES, INBOX_RUN_ON_CARD_STATUSES, INBOX_TO_READ_STATUSES } from "../shared/inbox.ts";
-import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, senderWithheld, storedRowReadMetadata } from "./transcript-page.ts";
+import { sanitizeBotDisplayMessage, sanitizeDisplayTextUnit, storedRowReadMetadata } from "./transcript-page.ts";
 import { redactOwnerHistory, redactSecretsInText } from "./redact.ts";
 import { replyHiddenFromBots } from "./memory/revoke-commit.ts";
 import { type RoutineRollup, type RoutineRunFact, connectionsToRestore, rollUpRoutineRuns, routineConnectionEligible } from "./inbox-rollup.ts";
@@ -57,8 +57,6 @@ export interface InboxAccess {
   routinePreparing?: boolean;
   owner: boolean;
   threads: readonly InboxThread[];
-  /** The reader's sender context (index.ts transcriptViewer): a command search never matches a row withheld from it (transcript-page.ts senderWithheld). */
-  viewer?: string;
   routineRuns?: readonly InboxRoutineRun[];
   /** An audience-specific aggregate maintained by source deltas. It already
    * includes card/record de-duplication, the two source caps and these thread
@@ -940,13 +938,11 @@ const approvalSearchReady = new WeakSet<DatabaseSync>();
 
 function registerApprovalSearch(db: DatabaseSync) {
   if (approvalSearchReady.has(db)) return;
-  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle, viewer) => {
-    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string" || (viewer !== null && typeof viewer !== "string")) return 0;
+  db.function("inbox_approval_matches", { directOnly: true }, (json, threadId, messageId, needle) => {
+    if (typeof json !== "string" || typeof threadId !== "string" || typeof messageId !== "string" || typeof needle !== "string") return 0;
     try {
       const row = rowToMessage({ json });
       if (row.role !== "bot" || row.kind !== "options" || !row.card?.requestId || !row.card.subtitle || row.card.cardClass?.reason === "question") return 0;
-      // A command sent from another sender context than the reader's is not theirs to find.
-      if (senderWithheld(row, viewer ?? undefined)) return 0;
       const shown = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, false, undefined, threadId)) as { card?: { subtitle?: unknown } };
       const subtitle = shown.card?.subtitle;
       // Apply the owner-history credential rules too, which also mask very short labelled values.
@@ -1323,9 +1319,9 @@ function inboxPage(db: DatabaseSync, query: InboxQuery, access: InboxAccess, now
       THEN CASE WHEN expired=1 THEN 'Question expired' ELSE 'Question needs an answer' END ELSE title END`;
     if (search) registerApprovalSearch(db);
     const filter = `${view === "questions" ? "1" : listed}${view === "approvals" ? " AND source_key NOT IN (SELECT value FROM json_each(?))" : ""}${corrected ? ` AND NOT ${RUN_ON_CARD()}` : ""} AND ${SCOPE}${includeSnoozed ? "" : ` AND ${NOT_SNOOZED}`}${search ? ` AND (instr(lower(${searchTitle} || ' ' || summary || ' ' || status),?)>0
-        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?,?) ELSE 0 END
+        OR CASE WHEN segment='approval' AND decision=1 AND expired=0 THEN inbox_approval_matches(${ITEM_JSON},thread_id,message_id,?) ELSE 0 END
         OR thread_id IN (SELECT json_extract(value,'$.threadId') FROM json_each(?) WHERE instr(lower(json_extract(value,'$.label')),?)>0))` : ""}`;
-    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, access.viewer ?? null, labels, search] : [])];
+    const filterParams = [...(view === "questions" || view === "approvals" ? [nativeKeys] : []), allowed, ...(includeSnoozed ? [] : [now]), ...(search ? [search, search, labels, search] : [])];
     const badges = BADGES();
     const kept = db.prepare(`SELECT SUM(${includeSnoozed ? "v" : "l"}_${ident(view)}) AS total, SUM(o_approvals) AS approvals, SUM(o_questions) AS questions,
       SUM(o_connections) AS connections, SUM(o_decisions) AS decisions, SUM(o_unread) AS to_read FROM inbox_counts WHERE ${SCOPE}`).get(allowed) as Record<string, number | null>;

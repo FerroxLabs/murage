@@ -169,9 +169,10 @@ for (const skin of ["light", "dark"] as const) for (const width of [390, 820, 14
 
 test("Murage retry, reassignment, task count and CA1 link work with tool calls hidden", async ({ page }) => {
   const { calls, errors } = await open(page, 820);
-  const row = page.getByTestId("murage-row");
+  const rows = page.getByTestId("murage-row");
+  const row = rows.filter({ has: page.getByRole("button", { name: "Retry", exact: true }) });
   await expect(row.getByText("Murage", { exact: true })).toBeVisible();
-  await expect(row.locator('[data-testid="room-speaker"]')).toHaveCount(0);
+  await expect(rows.locator('[data-testid="room-speaker"]')).toHaveCount(0);
   await row.getByRole("button", { name: "Retry", exact: true }).click();
   await expect.poll(() => calls.filter((call) => call.path.endsWith("/retry")).length).toBe(1);
   await row.getByRole("button", { name: "Reassign", exact: true }).click();

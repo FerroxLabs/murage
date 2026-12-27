@@ -39,7 +39,7 @@ const family = () => readReflectState(database(), "moss").run?.families.lived;
 const recordsWithWords = () => Number(database().prepare("SELECT count(*) AS n FROM memory_records WHERE text LIKE ?").get(`%${WORDS}%`)!.n);
 
 /** `inFlight` runs on a second connection inside the dispatch (after the fence, before the answer). */
-async function rig(inFlight?: (other: import("node:sqlite").DatabaseSync) => void, opts: { probe?: boolean; fingerprint?: () => string; content?: unknown } = {}) {
+async function rig(inFlight?: (other: import("node:sqlite").DatabaseSync) => void, opts: { probe?: boolean; fingerprint?: () => string; content?: unknown; finish?: string } = {}) {
   const db = database();
   for (let i = 1; i <= 3; i++) {
     captureStoredMessage(db, "private", { id: `o${i}`, at: T0 + i * MIN, role: "user", kind: "text", text: `Secret ${i}.`, origin: "desktop" } as never);
@@ -51,7 +51,7 @@ async function rig(inFlight?: (other: import("node:sqlite").DatabaseSync) => voi
   other.exec("CREATE TABLE IF NOT EXISTS zz_unrelated(x)");
   const lived = { proposals: [], stance: [], episode: { text: `The owner shared three secrets today and asked that each be ${WORDS}.`, sourceIds: ["message:private:o1", "message:private:o2", "message:private:o3"] } };
   const content = opts.content ?? lived;
-  const completion = (v: unknown) => new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(v) } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200, headers: { "content-type": "application/json" } });
+  const completion = (v: unknown) => new Response(JSON.stringify({ choices: [{ finish_reason: opts.finish ?? "stop", message: { content: JSON.stringify(v) } }], usage: { prompt_tokens: 100, completion_tokens: 50 } }), { status: 200, headers: { "content-type": "application/json" } });
   const fetchImpl = vi.fn(async (_url: unknown, init?: RequestInit) => {
     inFlight?.(other);
     if (String(init?.body ?? "").includes('Return {\\"ok\\":true}')) return completion({ ok: true });
@@ -119,6 +119,18 @@ it("a successful probe and failing content attempts: three paid calls in all, th
     const state = readReflectState(database(), "moss");
     expect(state.run?.families.lived?.state ?? "refused:unstable").toBe("refused:unstable");
     expect(state.refusals.some(x => x.state.startsWith("refused:"))).toBe(true);
+  } finally { r.close(); }
+});
+
+it.each(["length", "max_tokens"])("a reply cut off at the output limit (%s) is paid for once: the same call is not made again in that run", async (finish) => {
+  const r = await rig(undefined, { finish });
+  try {
+    for (let pass = 0; pass < 10; pass++) await runPipReflect(r.deps, undefined, new AbortController().signal);
+    expect(r.fetchImpl).toHaveBeenCalledTimes(1);
+    const state = readReflectState(database(), "moss");
+    expect(state.run?.families.lived?.state ?? "refused:bad-output").toBe("refused:bad-output");
+    expect(state.refusals.at(-1)).toMatchObject({ state: "refused:bad-output", reason: "truncated" });
+    expect(state.cooldownUntil).toBeGreaterThan(T0 + 60 * MIN);
   } finally { r.close(); }
 });
 

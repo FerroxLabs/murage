@@ -49,6 +49,9 @@ export interface LiveEventsPlatform {
   windowTarget?: ListenerTarget;
   documentTarget?: ListenerTarget;
   isVisible: () => boolean;
+  /** A page that goes on working while it is hidden: the desktop app's own window (this computer or a Cloud home), which posts the "reply is ready" banners. A browser tab
+   * and the phone app are suspended when hidden and wait to be shown. Absent: no. */
+  runsHidden?: () => boolean;
   isOnline: () => boolean;
   now: () => number;
   /** The phone app's `resume` (spec §3.6). Absent everywhere else. */
@@ -475,6 +478,7 @@ function browserPlatform(overrides: Partial<LiveEventsPlatform>): LiveEventsPlat
         : undefined),
     isVisible:
       overrides.isVisible ?? (() => !browserDocument || browserDocument.visibilityState === "visible"),
+    runsHidden: overrides.runsHidden ?? (() => Boolean(browserWindow?.muragebox?.platform ?? browserWindow?.muragecloud?.platform)),
     // Internet reachability says nothing about a stream on this machine: a
     // desktop with no network (local models) still has its own harness on
     // loopback. Only a stream that leaves the machine waits for the network;
@@ -549,16 +553,19 @@ export function openLiveEvents(
     current.close();
   };
 
+  /** Whether a stream may be opened now. Hidden is not the same as suspended: see runsHidden. */
+  const awake = () => platform.isVisible() || platform.runsHidden?.() === true;
+
   let connect: () => void;
   let stop: () => void;
   const scheduleReconnect = () => {
-    if (stopped || retryTimer !== null || !platform.isOnline() || !platform.isVisible()) return;
+    if (stopped || retryTimer !== null || !platform.isOnline() || !awake()) return;
     const exponent = Math.min(retryAttempt, 20);
     const delay = Math.min(retryMaxMs, retryMinMs * 2 ** exponent);
     retryAttempt += 1;
     retryTimer = setTimeout(() => {
       retryTimer = null;
-      if (!platform.isVisible()) return;
+      if (!awake()) return;
       connect();
     }, delay);
   };
@@ -578,7 +585,7 @@ export function openLiveEvents(
   };
 
   const openSource = () => {
-    if (stopped || source || !platform.isOnline() || (hasConnected && !platform.isVisible())) return;
+    if (stopped || source || !platform.isOnline() || (hasConnected && !awake())) return;
     let current: LiveEventSourceLike;
     try {
       current = platform.createEventSource(
@@ -711,7 +718,7 @@ export function openLiveEvents(
     if (stopped) return;
     handlers.onError?.();
     closeSource(); retryAttempt = 0; clearRetry();
-    if (platform.isOnline() && platform.isVisible()) connect();
+    if (platform.isOnline() && awake()) connect();
   };
   const offline = () => {
     if (stopped) return;
@@ -720,7 +727,7 @@ export function openLiveEvents(
   const recover = () => {
     if (stopped) return;
     if (!platform.isOnline()) { offline(); return; }
-    if (!platform.isVisible()) return;
+    if (!awake()) return;
     if (!source || shouldReconnectLiveEvents(lastHeardAt, platform.now(), staleMs)) wake();
   };
   const onOnline = wake;

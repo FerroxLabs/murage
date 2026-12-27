@@ -1017,7 +1017,7 @@ describe("ACP turns (fake CLI)", () => {
     // own endpoint) must never be what the session silently runs on.
     expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toEqual([
       { method: "session/set_mode", params: { sessionId: "fake-acp-session", modeId: "normal" } },
-      { method: "session/set_model", params: { sessionId: "fake-acp-session", modelId: "claude-opus-5" } },
+      { method: "session/set_model", params: { sessionId: "fake-acp-session", modelId: "claude-opus-5-6" } },
     ]);
   });
 
@@ -4554,7 +4554,7 @@ describe("ACP snapshot", () => {
       config: { cli: FAKE_CLI, fullAuto: false },
     });
     try {
-      expect(instance.models.default).toBe("claude-opus-5");
+      expect(instance.models.default).toBe("claude-opus-5-6");
       expect(instance.models.options.every((o) => !o.id.startsWith("custom:"))).toBe(true);
     } finally {
       await instance.dispose();
@@ -5717,7 +5717,7 @@ it("c11-version-route: OpenCode respects failed-probe backoff while production D
 
 describe("C11 bounded tool-budget recovery", () => {
   const controls = ["murage_help", "tool_result_read", "allow_for_task", "ask_user", "show_widget", "update_widget", "request_credential", "list_bots", "ask_bot", "delegate_bot", "check_delegation", "wait_delegation", "get_permission_status", "propose_outcome", "get_bot"];
-  async function fixture(options: { native?: number; cached?: number; output?: object; replay?: boolean; loadNull?: boolean; limit?: number; refuseSecond?: boolean; hold?: "learn" | "margin"; failPersist?: "learn" | "margin"; ephemeral?: boolean; proposal?: boolean; renamed?: boolean; unknown?: boolean; growth?: "optional" | "agents" | "resources" | "shrink"; loadError?: object; stopAt?: "initialize" | "load" | "prompt"; holdCatalog?: boolean; optionalUnknown?: "browser" | "phoneJobs" | "localComputer" | "computer"; stopSecond?: boolean; crashReplacement?: boolean; nextTurn?: boolean; noStricter?: boolean; closeBarrier?: "stop" | "continue"; dirtyAfterOutput?: boolean; stopOnFailure?: boolean; proposalOnly?: boolean; boundedWait?: boolean; ownOpenCodeAt?: "ask" | "no-limits"; fluxMemory?: "on" | "off"; fluxFailsAt?: number } = {}) {
+  async function fixture(options: { native?: number; cached?: number; output?: object; replay?: boolean; loadNull?: boolean; limit?: number; refuseSecond?: boolean; hold?: "learn" | "margin"; failPersist?: "learn" | "margin"; ephemeral?: boolean; proposal?: boolean; renamed?: boolean; unknown?: boolean; growth?: "optional" | "agents" | "resources" | "shrink"; loadError?: object; stopAt?: "initialize" | "load" | "prompt"; holdCatalog?: boolean; optionalUnknown?: "browser" | "phoneJobs" | "localComputer" | "computer"; stopSecond?: boolean; crashReplacement?: boolean; nextTurn?: boolean; noStricter?: boolean; closeBarrier?: "stop" | "continue"; dirtyAfterOutput?: boolean; stopOnFailure?: boolean; proposalOnly?: boolean; boundedWait?: boolean; ownOpenCodeAt?: "ask" | "no-limits"; fluxMemory?: "on" | "off"; fluxFailsAt?: number; hiddenTools?: string[]; missingTool?: string } = {}) {
     const { createHash } = await import("node:crypto");
     const { ToolLimitStore } = await import("./opencode-tool-budget.ts");
     const { classifyOpenCodeError, openCodeAcpSupport } = await import("./opencode-go.ts");
@@ -5732,7 +5732,7 @@ describe("C11 bounded tool-budget recovery", () => {
     const store = new ToolLimitStore(join(NATIVE_DIR, "opencode-tool-limits.json"));
     if (options.cached) await store.learn(key, options.cached, "opencode/mock");
     const agentsName = options.renamed ? "chief.proposal" : "agents";
-    const catalogs = { [agentsName]: options.unknown ? null : options.proposal ? ["project_propose"] : controls, "murage-memory": Array.from({ length: options.proposalOnly ? 0 : 8 }, (_, i) => `m${i}`), murage_connectors: Array.from({ length: options.proposalOnly ? 0 : 30 }, (_, i) => `c${String(i).padStart(2, "0")}`) };
+    const catalogs = { [agentsName]: options.unknown ? null : options.proposal ? ["project_propose"] : controls.filter(name => name !== options.missingTool && !options.hiddenTools?.includes(name)), "murage-memory": Array.from({ length: options.proposalOnly ? 0 : 8 }, (_, i) => `m${i}`), murage_connectors: Array.from({ length: options.proposalOnly ? 0 : 30 }, (_, i) => `c${String(i).padStart(2, "0")}`) };
     const driver = createAcpDriver(flux ? { ...flux, toolBudget: { routeKey: () => key },
       ...(options.fluxFailsAt ? { applyFluxMemory: (env, ctx) => { if (++fluxApplied === options.fluxFailsAt) throw new Error("fixture: the Flux headers could not be written"); flux.applyFluxMemory!(env, ctx); } } : {}),
     } : { ...SELECT_MODEL_SUPPORT, driverKind: "c11BudgetFixture", mcpListedWait: true, classifyError: classifyOpenCodeError, models: { default: "opencode/mock", options: [] }, selectModel: undefined, toolBudget: { routeKey: () => options.ephemeral ? undefined : key }, transformEnv: env => { env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ permission: { "*": "ask" } }); }, ...(ownOpenCode ? { transformEnv: ownOpenCode.transformEnv, spawnArgs: ownOpenCode.spawnArgs } : {}) });
@@ -5744,7 +5744,7 @@ describe("C11 bounded tool-budget recovery", () => {
     const noticesAtWrite: number[] = [];
     const source = [{ id: "old", role: "user" as const, text: "owner text" }, { id: "current", role: "user" as const, text: "owner text" }];
     const mount = { command: process.execPath, args: [IDLE_MCP], env: {} };
-    const input: SendTurnInput = { threadId: key, text: "owner text", images: [{ mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }], cwd: root, ownerMessageId: "current", transcript: source, ...(options.ownOpenCodeAt === "no-limits" ? { permissionNow: () => ({ noLimits: true }) } : {}), ...(flux ? { model: "flux/flux-auto", warmIdentity: { botId: "b", audience: "owner" as const, decidedOwner: true } } : {}), integrations: c11FixtureIntegrations({ agents: { ...mount, serverName: agentsName, env: options.proposal ? { MURAGE_PROJECT_ROLE: "proposal" } : {} }, memory: mount, composio: mount, ...(options.optionalUnknown ? { [options.optionalUnknown]: options.optionalUnknown === "computer" ? { boxId: "fixture-box", token: "fixture-only" } : mount } : {}) }, c11Spec, root), beforeSubmit: () => { fences++; if (fences === 2 && options.stopSecond) stopDuringFence = instance.adapter.interruptTurn(key); if (fences === 2 && options.refuseSecond) throw new Error("MEMORY_CONTEXT_REVOKED"); }, onEngineWrite: () => { writes++; noticesAtWrite.push(recorder.events.filter(e => e.type === "item.started" && e.itemId?.startsWith("tool-limit-")).length); }, notWritten: () => withdrawals++ };
+    const input: SendTurnInput = { threadId: key, text: "owner text", images: [{ mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }], cwd: root, ownerMessageId: "current", transcript: source, ...(options.ownOpenCodeAt === "no-limits" ? { permissionNow: () => ({ noLimits: true }) } : {}), ...(flux ? { model: "flux/flux-auto", warmIdentity: { botId: "b", audience: "owner" as const, decidedOwner: true } } : {}), integrations: c11FixtureIntegrations({ agents: { ...mount, serverName: agentsName, env: { ...(options.proposal ? { MURAGE_PROJECT_ROLE: "proposal" } : {}), ...(options.hiddenTools ? { MURAGE_TOOLS_HIDDEN: JSON.stringify(options.hiddenTools) } : {}) } }, memory: mount, composio: mount, ...(options.optionalUnknown ? { [options.optionalUnknown]: options.optionalUnknown === "computer" ? { boxId: "fixture-box", token: "fixture-only" } : mount } : {}) }, c11Spec, root), beforeSubmit: () => { fences++; if (fences === 2 && options.stopSecond) stopDuringFence = instance.adapter.interruptTurn(key); if (fences === 2 && options.refuseSecond) throw new Error("MEMORY_CONTEXT_REVOKED"); }, onEngineWrite: () => { writes++; noticesAtWrite.push(recorder.events.filter(e => e.type === "item.started" && e.itemId?.startsWith("tool-limit-")).length); }, notWritten: () => withdrawals++ };
     let release!: () => void, reached!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; }), arrived = new Promise<void>(resolve => { reached = resolve; });
     const method = options.hold === "margin" || options.failPersist === "margin" ? "increaseMargin" : "learn";
@@ -5825,6 +5825,18 @@ describe("C11 bounded tool-budget recovery", () => {
     for (const { overlay } of spawns) for (const holder of [overlay, ...Object.values(overlay.agent) as any[]]) {
       expect(holder.permission).toMatchObject({ "*": "ask", bash: "ask", webfetch: ownOpenCodeAt === "no-limits" ? "ask" : "deny" });
     }
+  });
+  // OPENCODEROUTINESOFF-1028: a tool the owner switched off is not in the list, and its absence is no reason to refuse the message.
+  it.each([{ way: "a remembered limit", cached: 40 }, { way: "a refusal", cached: undefined }])("a bot with Routines off gets its answer after $way", async ({ cached }) => {
+    const run = await fixture({ cached, hiddenTools: ["list_routines", "propose_routine", "propose_routine_action", "propose_outcome"] });
+    expect(run.events.filter(e => e.type === "runtime.error")).toEqual([]);
+    expect(run.terminal).toMatchObject({ ok: true });
+    expect(run.rows.filter(r => r.event === "prompt").at(-1).count).toBeLessThanOrEqual(40);
+  });
+  it("a required tool that is missing without the owner switching it off still holds the message", async () => {
+    const run = await fixture({ cached: 40, missingTool: "propose_outcome", hiddenTools: ["generate_image"] });
+    expect(run.rows.filter(r => r.event === "prompt")).toEqual([]);
+    expect(run.terminal).toMatchObject({ ok: false });
   });
   // The owner's Flux memory choice reaches every process this turn writes a prompt to: after a refusal, and after a remembered limit.
   it.each([

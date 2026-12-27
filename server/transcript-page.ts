@@ -60,6 +60,13 @@ export function ownerTextOf(row: unknown): string | undefined {
     return typeof view.raw === "string" ? view.raw : view.text;
   } catch { return undefined; }
 }
+/** The report on a delivered routine card, as the run's own conversation shows it to the owner: read from that row each time, so nothing
+ * as written is kept on the card and a report that was forgotten there is gone here too. Undefined: the card's own strict text stands. */
+function ownerReportOf(store: SeqStore, row: unknown): string | undefined {
+  const card = row && typeof row === "object" && ownValue(row, "kind") === "routine.run" ? (row as Message).routineRun : undefined;
+  if (!card?.summary || !card.summaryFrom || !card.executionThreadId) return undefined;
+  try { return ownerTextOf(store.messageById?.(card.executionThreadId, card.summaryFrom))?.trim().slice(0, 2_000) || undefined; } catch { return undefined; }
+}
 /** q1026-ownerverb H1 (MAIN-RULING 2026-12-17T15:39:49Z): the owner's own tool and error rows are shown as written in the owner view. */
 const OWNER_TOOL_FIELDS: readonly OwnerToolField[] = ["name", "summary", "spoken", "errorDetails"];
 /** The most of one owner-view field a row keeps: the bound the stored row puts on its longest tool field (message-redaction.ts errorDetails). */
@@ -148,7 +155,7 @@ DISPLAY_KEYS.push(..."allowKey allowKeys exactAllowKey taskAllowKey taskAllowSug
 // email and routine cards. Unknown extension keys still have no exit.
 DISPLAY_KEYS.push(..."Badge Box Button Caption Card Chart Checkbox Col DatePicker DayPicker Divider Form Icon Image Input Label ListView ListViewItem Markdown Progress RadioGroup Row Select Spacer Table TableRow Text Textarea TimePicker Title Transition accept account accountOff accountOffAction accountOffConfirm accountOffLine accountOn accountOnLine accountRef accountSends accountSentToday accountState actionFailed actionKeys actionPayloadBytes actions activity activityEmpty activityTitle add addCredit added address always anchorAt antecedent app appliedAt approvedUnsent args ask asked auto autoApprove billingUrl blocked botName browser bytes candidate cause cc change chartRows chartSeries checkSent checking checkingNote chip claims class client closingLine code command computerOnly connect consentOffline continueRequested createdAt dataKey deadKey decision declined default delegate delete deployId depth destinations diagnosticId displayName displayNameLabel domainAllowNotAvailable draft driver driverKind durationMinutes edited eligible email_off end entry envHeld eventTypes everyMinutes expectedUpdatedAt failed fieldValue fields fileCount files filtered findings first firstMark flex fluxBudget fluxKeyRefused fluxOff fluxSignIn forBot frame from full fullAccess gap give graceLine heldIds hint holdLine http_status images importOffer inboxId instance instructions invalidAddress invalidEntry invalidUsername justify keepAddress keyLine keyRejected level limits line links listItems manage markdown message method min minSize mon neverEmail neverEmailHint noLimits node nodes none notAvailable notNow notRemembered notYet not_eligible note observedKind offeredAt otherSetupRemoveConfirm otherSetups otherSetupsTitle outage owner ownerKeyLine ownerMessageId ownerOnly ownerSignIn ownerSignedIn panelLine participle past pauseConfirm pauseReason pauseSending paused pausedLine pay payloadHash pendingEnv pendingHeaders pendingKeys perDay phase pieceId plan policy policyPending position priceNote processGeneration profileId profileReviewHash prose provider provisioning readAt reasonLine reasons recipient reconnect ref refreshed refused rejected remembered removeConfirm removing removingLine resent resolution resource restoredWaiting resultId resume resumeNote resumeNoteNeeded retry revision row rowId rpcCode rpcId rule run runOn save schedule sectionTitle send sending sent sentToday server sibling siblingRequestId signIn signInAction siteId siteName skillNames skipped sourceLabel spacing spam span src stagedId stale staleNote start step stopHit stopKeys stopped supportPausedLine surface tableCols tableRows terminalKind termsVersion thread_id time timeoutMinutes to today tone totalBytes transport trusted trustedTitle turnOn unknownExpired usernameHint usernameLabel variant verdictSource waiting watch weekdays what width withdrawn wrap".split(" "));
 // H67 Meet Concierge card (server/concierge-offer.ts): its phase rides `conciergeOffer.phase` ("phase" is listed above).
-DISPLAY_KEYS.push("conciergeOffer", "notRun", "notRunFile");
+DISPLAY_KEYS.push("conciergeOffer", "notRun", "notRunFile", "denied");
 const TRIAGE_DISPLAY_KEYS: Readonly<Record<string, readonly string[]>> = {
   triage: ["proposalId", "proposed", "groups", "note", "closed"],
   "triage.groups.*": ["label", "n"],
@@ -189,11 +196,13 @@ const HOST_ID_SHAPES = new Map<string, RegExp>([
   ["murage.routineId", UUID_SHAPE],
 ]);
 const HOST_ENGINE_PATHS = new Set(["engine.instanceId", "engine.driverKind", "engine.connectionId", "engine.capabilityHash"]);
-const TOOL_CHIP_KEYS = ["continuation", "handoff"];
+const TOOL_CHIP_KEYS = ["continuation", "handoff", "kept"];
+/** A step's facts (step-facts.ts): its own fields only, the same for every reader. */
+const STEP_KEYS = ["kind", "endedAt", "ended"];
 const HANDOFF_KEYS = ["id", "state", "to", "link", "pack"];
 const HOST_ROOT_IDS = new Set("id parentId insertedBefore replyToId sendId responderBotId queueId quoteMessageId roomShareId steerId artifactIds withheldFromBots workItemId handoffFrom dispatchedIn speechGenerationId".split(" "));
 
-const CONTROL_VALUES = new Set(("text options activity screen connector mcpSignIn secret routine.run goal.run image user bot owner person murage routine desktop companion unproven queued running waiting needs-you completed failed cancelled missed working needs-input blocked limit-reached paused stopped required authorizing connected signed-in timed-out denied ready pending in_progress done started local-computer finished timeout read write exec shell network search file folder browser tool-reported tool owner-statement assistant hypothesis allow deny answer skip Allow Deny Allow once Not now").split(" "));
+const CONTROL_VALUES = new Set(("text options activity screen connector mcpSignIn secret routine.run goal.run image user bot owner person murage routine desktop companion unproven queued running waiting needs-you completed failed cancelled missed working needs-input blocked limit-reached paused stopped required authorizing connected signed-in timed-out denied ready pending in_progress done started local-computer finished unfinished timeout read list write exec shell network search file folder browser tool-reported tool owner-statement assistant hypothesis allow deny answer skip Allow Deny Allow once Not now").split(" "));
 const PERMISSION_LABELS = new Set(["Allow", "Allow once", "Deny", "Always allow", "Allow for this task", "Always allow for this routine", "Not now"]);
 const CARD_DISPLAY_KEYS = [...DISPLAY_KEYS, "libraryAdd"];
 const LIBRARY_DISPLAY_KEYS = ["name", "bots", "skills", "playbooks", "rooms", "routines", "apps"];
@@ -230,7 +239,8 @@ function historicalCardControls(row: object): Record<string, unknown> | undefine
   for (const key of ["dismissed", "expired", "sentAsMessage", "answerAsSend", "orphaned", "unattended"]) {
     const value = ownValue(card, key); if (typeof value === "boolean") out[key] = value;
   }
-  const answered = ownValue(card, "answered");
+  const answered = ownValue(card, "answered"), retry = ownValue(card, "deliveryRetry");
+  if (retry === "offered" || retry === "sending") out.deliveryRetry = retry;
   if (typeof answered === "string") out.answered = answered ? DISPLAY_MARKER : "";
   if (Array.isArray(questions) && typeof length === "number" && length <= 4) {
     out.questions = Array.from({ length }, (_, q) => {
@@ -371,7 +381,7 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
     const fields = ownerLimitChoice ? (path.endsWith(".selection") ? ["instanceId"] : [...DISPLAY_KEYS, "selection"])
       : path === "triage" || path.startsWith("triage.")
       ? TRIAGE_DISPLAY_KEYS[path.replace(/^triage\.groups\.\d+$/, "triage.groups.*")] ?? []
-      : path === "tool.handoff" ? HANDOFF_KEYS : path === "tool" ? [...DISPLAY_KEYS, ...TOOL_CHIP_KEYS]
+      : path === "tool.handoff" ? HANDOFF_KEYS : path === "tool.step" ? STEP_KEYS : path === "tool" ? [...DISPLAY_KEYS, ...TOOL_CHIP_KEYS]
       : path === "card" ? CARD_DISPLAY_KEYS
       : path === "card.libraryAdd" ? ["facts"]
       : path === "card.libraryAdd.facts" ? LIBRARY_DISPLAY_KEYS
@@ -481,6 +491,9 @@ export function sanitizeBotDisplayMessage(row: unknown, trustedRowMetadata: Trus
         // Reconstruct on every pass, including replay of an already safe
         // projection. A masked description must not erase its action handle.
         card.requestHandle = `${questions ? "q" : "p"}.${out.id}`;
+        // host state, never text: an answer that has not reached the bot is still waiting (pending-approval.ts), not approved
+        const retry = ownValue(storedCard, "deliveryRetry");
+        if (retry === "offered" || retry === "sending") card.deliveryRetry = retry;
       }
       // Only the owner sees saved picks, as display handles. Keep answer ids and free text off the wire.
       const saved = trustedRowMetadata.ownerOnly && card.answerAsSend === true && (card.answered === "answer" || card.sentAsMessage === true)
@@ -641,6 +654,9 @@ export function wireThread<B extends { message?: unknown; messages?: readonly un
   const wire = (stored: unknown): unknown => {
     const row = withholdHiddenReply(stored, options.hiddenReply);
     const safe = sanitizeBotDisplayMessage(row, storedRowReadMetadata(row, options.ownerOnly, store.displayHostRequestId?.(threadId, row), threadId, options.viewer));
+    const report = options.ownerOnly ? ownerReportOf(store, row) : undefined;
+    const shownCard = report === undefined ? undefined : (safe as { routineRun?: { summary?: string } }).routineRun;
+    if (shownCard) shownCard.summary = report;
     const shaped = (slim ? slimMessage(safe as unknown as Message) : safe) as Row;
     const { seq, senderSubject: _sender, ...rest } = shaped as Record<string, unknown>;
     if (!numbered) return rest;

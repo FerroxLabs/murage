@@ -9,7 +9,7 @@ import type { AppConfig } from "../config.ts";
 
 const cfg = (tts?: AppConfig["tts"]) => ({ tts }) as AppConfig;
 const FLUX: VoiceEndpoint = { via: "flux", label: "Flux Router", baseUrl: "https://flux.test/v1", key: "k1", model: "flux-voice-speak" };
-const OPENAI: VoiceEndpoint = { via: "openai", label: "OpenAI", baseUrl: "https://openai.test/v1", key: "k2", model: "gpt-4o-mini-tts" };
+const OPENAI: VoiceEndpoint = { via: "openai", label: "OpenAI", baseUrl: "https://openai.test/v1", key: "k2", model: "openai-speech-fixture" };
 const XAI = { baseUrl: "https://xai.test/v1", key: "k3" };
 const NONE = { host: null, lookup: null, speech: null, transcribe: null } as any;
 const SILENT = (async () => ({ stdout: "", stderr: "" })) as any;
@@ -85,7 +85,7 @@ describe("Grok is the default voice through Flux", () => {
     useVoiceRoutes({ speech: () => [OPENAI], describe: () => NONE });
     serve([]);
     await speak(cfg(), "Hello.");
-    expect(asked[0]!.body).toMatchObject({ model: "gpt-4o-mini-tts", voice: "marin" });
+    expect(asked[0]!.body).toMatchObject({ model: "openai-speech-fixture", voice: "marin" });
   });
 
   it("an owner on ElevenLabs is not handed an assigned Grok voice", async () => {

@@ -13,7 +13,7 @@ import { installReleaseContextReader, inspectReleaseWipes, releaseGuard, type Re
 import type { ApprovalRef } from './types.ts';
 import { guardEngineRelease } from './provider-release.ts';
 import { fixture, d, baseCard } from './fixture.ts';
-// On a Mac /etc is itself a link, and a delete through a link to a link never empties the folder. One link to the real folder does, on every system.
+// Resolve the Mac /etc alias before adding the fixture links.
 const ETC = process.platform === 'win32' ? '/etc' : realpathSync('/etc');
 let dispose = () => {};
 const roots: string[] = [];
@@ -52,16 +52,14 @@ it.each(['delete_file', 'Bash', 'python'] as const)('H1 %s approval cannot follo
   if(scoped){expect(inspectReleaseWipes(r.exactOperation)[0].hit.rule).toBe('delete-system-folder');expect(inspectReleaseWipes(r.exactOperation)[0].resolvedTargets).toEqual(['/usr']);}
   expect(releaseGuard({ ...r, approvedEvidence: ref }).kind).toBe(scoped?'hold':'release');
 });
-// The rows above use one link on every system. A link to a link: Linux follows both and the delete empties the system folder; a Mac follows
-// only the first, so nothing there is emptied and nothing asks.
-it.skipIf(process.platform === 'win32').each(['delete_file', 'Bash', 'python'] as const)('H1 %s through a link to a link is judged by what the system would empty', tool => {
+it.skipIf(process.platform === 'win32').each(['delete_file', 'Bash', 'python'] as const)('H1 %s through a link to a link identifies the protected destination', tool => {
   const cwd = mkdtempSync(join(tmpdir(), 'release-r2-chain-')); roots.push(cwd);
   const hop = join(cwd, 'hop'); symlinkSync(ETC, hop); symlinkSync(hop, join(cwd, 'notes'));
   const r = request(tool, tool === 'delete_file' ? { path: 'notes/' } : tool === 'Bash' ? { command: 'rm -rf notes/' } : { code: "import shutil; shutil.rmtree('notes/')" }, cwd);
   const found = () => inspectReleaseWipes(r.exactOperation).map(w => [w.hit.rule, w.resolvedTargets]);
-  expect(found()).toEqual(process.platform === 'darwin' ? [] : [['delete-system-folder', [ETC]]]);
+  expect(found()).toEqual([['delete-system-folder', [ETC]]]);
   unlinkSync(hop); symlinkSync('/usr', hop);
-  expect(found()).toEqual(process.platform === 'darwin' ? [] : [['delete-system-folder', ['/usr']]]);
+  expect(found()).toEqual([['delete-system-folder', ['/usr']]]);
 });
 const code = '('.repeat(201) + '0' + ')'.repeat(201);
 it('H2 the exact non-wipe Python cut releases after logging its diagnostic exception', () => {

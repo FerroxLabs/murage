@@ -2,7 +2,7 @@
 //
 // The `.md` file on disk is canonical. This surface edits it through a
 // DocumentSession (save state machine) and never writes by itself:
-// - Rich mode uses the pinned Tiptap 3.31.3 editor with `contentType:
+// - Rich mode uses the pinned Tiptap 3.35.3 editor with `contentType:
 //   'markdown'`, and only when the fidelity gate proves the file round-trips
 //   byte for byte. Everything else opens in Source mode, which edits the
 //   exact text. Frontmatter, BOM, CRLF and surrounding blank lines are opaque
@@ -427,8 +427,8 @@ export class MarkdownEditorController {
     const drafts = this.options.drafts;
     if (!drafts || this.disposed) return false;
     const loaded = await drafts.load(this.session.getState().identity);
-    if (this.disposed) return false;
     if (!loaded.ok) {
+      if (this.disposed) return false;
       this.setView({ draftStatus: "failed", draftError: loaded.code });
       return false;
     }
@@ -442,9 +442,11 @@ export class MarkdownEditorController {
       // replace that typing and preserving the typing would replace it: hold
       // it, never write over it, and let the user choose.
       this.heldDraft = record;
-      this.setView({ heldDraftAt: record.updatedAt });
+      if (!this.disposed) this.setView({ heldDraftAt: record.updatedAt });
       return false;
     }
+    // A closed document takes no restored text. The stored draft stays.
+    if (this.disposed) return false;
     return this.applyStoredDraft(record, false);
   }
 

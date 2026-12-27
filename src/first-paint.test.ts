@@ -114,6 +114,19 @@ describe("the first paint", () => {
     expect(importsOf("src/components/Sidebar.tsx").filter((edge) => edge.path === file).map((edge) => edge.kind)).toEqual(["dynamic-import"]);
   });
 
+  it("loads the menus of the sidebar's rows and its + when the pointer or the keyboard reaches the sidebar (1.0.28)", () => {
+    const file = "src/components/SidebarRowMenus.tsx";
+    expect(staticallyReached(graph), file).not.toContain(file);
+    expect(graph.inputs[file], file).toBeDefined();
+    expect(importsOf("src/components/Sidebar.tsx").filter((edge) => edge.path === file).map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
+  it("leaves the first run's long wording to the cards that say it (1.0.28)", () => {
+    const file = "src/lib/first-run-copy.ts";
+    expect(staticallyReached(graph), file).not.toContain(file);
+    expect(graph.inputs[file], file).toBeDefined();
+  });
+
   it("loads the speech detector with the microphone, not with the call screen", () => {
     const silero = importsOf("src/lib/call-mic.ts").filter((edge) => edge.path === "src/lib/silero-vad.ts");
     expect(silero.map((edge) => edge.kind)).toEqual(["dynamic-import"]);
@@ -171,6 +184,14 @@ describe("the first paint", () => {
     expect(reached).not.toContain("src/components/today/FirstRunTodayCard.tsx");
     expect(graph.inputs["src/components/today/FirstRunTodayCard.tsx"]).toBeDefined();
     expect(importsOf("src/components/today/TodayView.tsx").filter((edge) => edge.path === "src/components/today/FirstRunTodayCard.tsx").map((edge) => edge.kind)).toEqual(["dynamic-import"]);
+  });
+
+  it("loads the steps line and its words with the first chat that shows one (1.0.28)", () => {
+    const reached = staticallyReached(graph);
+    for (const file of ["src/components/StepsLine.tsx", "src/lib/step-words.ts", "src/components/QuestionNav.tsx", "src/locales/lazy/steps/en.json"]) {
+      expect(reached, file).not.toContain(file);
+      expect(Object.keys(graph.inputs), file).toContain(file);
+    }
   });
 
   it("loads Today's board and cards right after the first paint, with their styles (one look, 1.0.27)", () => {
@@ -456,4 +477,12 @@ it("C2 keeps picker search and expanded matches outside the first paint", () => 
   for (const file of ["src/components/ChatPickerSearch.tsx", "src/components/ChatThreadMatches.tsx"]) {
     expect(graph.inputs[file], file).toBeDefined(); expect(reached, file).not.toContain(file);
   }
+});
+
+// #9982: a browser that translates pages swaps the text React wrote, the owner's draft included, for its own nodes. Murage
+// has its own languages (src/locales); the page says so before anything is drawn.
+it("asks the browser not to translate the app", () => {
+  const html = readFileSync(join(root, "index.html"), "utf8");
+  expect(html).toMatch(/<html\b[^>]*\btranslate="no"/);
+  expect(html.slice(0, html.indexOf("<script"))).toContain('<meta name="google" content="notranslate" />');
 });

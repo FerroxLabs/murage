@@ -12,7 +12,7 @@ import { NETWORK_DLLS, peImportedDlls, stageWindowsDriver } from "./prepare-cua-
 import * as pins from "../shared/cua-driver-windows-pins.mjs";
 import { LINUX_CUA_RELEASE } from "./cua-linux-release.mjs";
 
-const provenanceFile = JSON.parse(fs.readFileSync(new URL("./cua-driver-0.73.7-windows-provenance.json", import.meta.url), "utf8"));
+const provenanceFile = JSON.parse(fs.readFileSync(new URL("./cua-driver-0.84.1-windows-provenance.json", import.meta.url), "utf8"));
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -83,7 +83,7 @@ function fixtureZip(files) {
 
 /** A real-shaped release zip (every member the real one has) and a provenance pinning exactly these bytes. */
 function release({ cursor = fixturePe(), driver = Buffer.concat([fixturePe(["kernel32.dll", "ws2_32.dll"]), Buffer.from("driver")]) } = {}) {
-  const dir = "cua-driver-rs-0.73.7-windows-x86_64";
+  const dir = "cua-driver-rs-0.84.1-windows-x86_64";
   const zip = fixtureZip({
     [`${dir}/cua-driver.exe`]: driver,
     [`${dir}/cua-cursor-theme.exe`]: cursor,
@@ -105,8 +105,8 @@ describe("W-P1 the staged zip is the published one (R1)", () => {
     expect(fs.existsSync(out)).toBe(false);
   });
   it("the pinned zip sha256 is the release checksums.txt line", () => {
-    expect(provenanceFile.zips.x64).toMatchObject({ name: "cua-driver-rs-0.73.7-windows-x86_64-binary.zip", sha256: "6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3" });
-    expect(provenanceFile.checksumsSha256).toBe("c5e8e2bebb04469dd77332163120edaa5b0e3616a7188d3c36e357f2fbc32299");
+    expect(provenanceFile.zips.x64).toMatchObject({ name: "cua-driver-rs-0.84.1-windows-x86_64-binary.zip", sha256: "5060353d4757ed0dffd33078445201321c5f7462434cf102eba6be525768ebd5" });
+    expect(provenanceFile.checksumsSha256).toBe("e206406cbd4fe1cdb3324e9cff5bcb87632288f334f5eaeeb36eacf18ca67e0f");
   });
 });
 
@@ -123,6 +123,48 @@ describe("W-P2 only the two members, hash-checked (R2)", () => {
     const zip = fixtureZip({ [`${base.dir}/cua-driver.exe`]: changed, [`${base.dir}/cua-cursor-theme.exe`]: base.cursor });
     const provenance = { ...base.provenance, zips: { x64: { ...base.provenance.zips.x64, sha256: sha256(zip) } } };
     expect(() => stageWindowsDriver({ zipBytes: zip, outDir: path.join(tmp(), "out"), provenance })).toThrow(/cua-driver.exe sha256 is not the pinned member/);
+  });
+});
+
+describe("W-P2b a wrong Windows driver is never started and the refusal names the pinned digest", () => {
+  /** The real CLI in a throwaway repo; a preload reports every program it tries to start. */
+  function stage(zipBytes, provenance, before) {
+    const box = fs.realpathSync(tmp());
+    const script = path.join(box, "scripts", "prepare-cua-windows.mjs");
+    fs.mkdirSync(path.dirname(script));
+    fs.copyFileSync(new URL("./prepare-cua-windows.mjs", import.meta.url), script);
+    fs.writeFileSync(path.join(box, "scripts", "cua-driver-0.84.1-windows-provenance.json"), JSON.stringify(provenance));
+    fs.writeFileSync(path.join(box, "release.zip"), zipBytes);
+    const preload = path.join(box, "preload.mjs");
+    fs.writeFileSync(preload, `import child from "node:child_process"; import { syncBuiltinESMExports } from "node:module";
+for (const name of ["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]) child[name] = (file) => { process.stderr.write("STARTED " + file + "\\n"); throw new Error("started"); };
+syncBuiltinESMExports();\n`);
+    const out = path.join(box, "dist-native", "cua-win32-x64");
+    if (before) { fs.mkdirSync(out, { recursive: true }); for (const name of ["cua-driver.exe", "cua-cursor-theme.exe"]) fs.writeFileSync(path.join(out, name), before); }
+    const run = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, script, "--offline", path.join(box, "release.zip")], { encoding: "utf8" });
+    return { ok: run.status === 0, stderr: run.stderr, started: /STARTED/.test(run.stderr), driver: fs.existsSync(path.join(out, "cua-driver.exe")) ? fs.readFileSync(path.join(out, "cua-driver.exe")) : null };
+  }
+  it("a wrong supplied zip", () => {
+    const { zip, provenance } = release();
+    const other = Buffer.concat([zip, Buffer.from([0])]);
+    const result = stage(other, provenance);
+    expect({ ok: result.ok, started: result.started, driver: result.driver }).toEqual({ ok: false, started: false, driver: null });
+    expect(result.stderr).toContain(`expected ${sha256(zip)}, got ${sha256(other)}`);
+  });
+  it("a wrong driver inside the zip", () => {
+    const base = release();
+    const wrong = Buffer.concat([base.driver, Buffer.from("wrong")]);
+    const zip = fixtureZip({ [`${base.dir}/cua-driver.exe`]: wrong, [`${base.dir}/cua-cursor-theme.exe`]: base.cursor });
+    const result = stage(zip, { ...base.provenance, zips: { x64: { ...base.provenance.zips.x64, sha256: sha256(zip) } } });
+    expect({ ok: result.ok, started: result.started, driver: result.driver }).toEqual({ ok: false, started: false, driver: null });
+    expect(result.stderr).toContain(`expected ${sha256(base.driver)}, got ${sha256(wrong)}`);
+  });
+  it("a wrong file left in the staging folder is replaced by the pinned one, never started or shipped", () => {
+    const { zip, provenance, driver } = release();
+    const result = stage(zip, provenance, "wrong");
+    expect(result.started).toBe(false);
+    expect(result.ok, result.stderr).toBe(true);
+    expect(result.driver.equals(driver)).toBe(true);
   });
 });
 
@@ -196,7 +238,7 @@ describe("W-P7 --out never wipes a folder the script did not make (data-safety r
     fs.mkdirSync(work);
     fs.copyFileSync(new URL("./prepare-cua-windows.mjs", import.meta.url), path.join(repo, "scripts", "prepare-cua-windows.mjs"));
     const { zip, provenance } = release();
-    fs.writeFileSync(path.join(repo, "scripts", "cua-driver-0.73.7-windows-provenance.json"), JSON.stringify(provenance));
+    fs.writeFileSync(path.join(repo, "scripts", "cua-driver-0.84.1-windows-provenance.json"), JSON.stringify(provenance));
     fs.writeFileSync(path.join(box, "release.zip"), zip);
     const canaries = [path.join(repo, "package.json"), path.join(home, "notes.txt"), path.join(work, "draft.txt")];
     for (const file of canaries) fs.writeFileSync(file, "keep");

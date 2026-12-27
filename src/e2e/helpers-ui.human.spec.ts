@@ -175,7 +175,7 @@ test("owner Stop preserves the stopped status of all three running helpers", asy
   await page.keyboard.press(SEND_KEY);
   await page.getByTestId("helpers-line").getByRole("button").click();
   await expect(page.getByTestId("helper-rows")).toContainText("Compare the pricing pages");
-  await page.getByTitle("Stop this turn", { exact: true }).click();
+  await page.getByRole("button", { name: "Stop this turn", exact: true }).click();
   const worked = page.getByRole("button", { name: /^Worked/ }).first();
   await worked.click();
   await expect(page.getByTestId("helper-row")).toHaveCount(3);

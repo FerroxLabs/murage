@@ -22,7 +22,7 @@ export interface CapabilityEntry extends HelpEntry {
 }
 
 /** sha256 over every entry's id and rev. The release asserts the packaged server carries this value. */
-export const CAPABILITY_DB_REV = "8707aacfe011b16dab0629e3ba1ee2e6f884fa4cf481b2b60c83910c18faf44a";
+export const CAPABILITY_DB_REV = "bc2957914b70441306a4284d7bef1f0cb2b8002d534f98e1d7893d5c83580bd1";
 
 export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
   {
@@ -231,12 +231,12 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "What does Automatic mean in Murage? / Is Automatic the default for new bots? / How do I make my bot ask me before every action? / Switch a bot to Ask first / What permission levels can I pick? / What permission levels can I pick, and what are they called? / Will my bots stop asking permission after I upgrade? / What does Murage always ask me about even in Automatic?",
     "breadcrumb": "Murage capabilities",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
-    "text": "Bots start on Automatic and work without asking. At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine. Ask first is under the desktop message box, Auto and No limits in Advanced. An update keeps every bot's level.",
+    "text": "New bots use Automatic (Full access). At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Bot settings → Permissions → Level for new chats has Ask (Ask first), Auto, Full access and No limits. An update keeps every bot's level.",
     "capability": "bots.automatic-mode",
     "status": "can",
-    "answer": "Bots start on Automatic and work without asking. At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine. Ask first is under the desktop message box, Auto and No limits in Advanced. An update keeps every bot's level.",
+    "answer": "New bots use Automatic (Full access). At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Bot settings → Permissions → Level for new chats has Ask (Ask first), Auto, Full access and No limits. An update keeps every bot's level.",
     "limits": "",
     "askYourBot": "",
     "platforms": [
@@ -248,7 +248,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "2c63bfcc1e0b37763510f2a17b3ad9f36cd07ed1138d90495ce66257b9c53d45"
+    "rev": "ffc138ff8fb7601770ad2d710289ef0d371523fcf109bffbc4ae94f85c0f9fa2"
   },
   {
     "id": "cap:engines.continue-with-chatgpt-grok",
@@ -648,13 +648,13 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage cannot do this today.",
     "heading": "Can I lock my staff's Murage settings? / Set one permission policy for every install in my company / Is there an admin console for my team? / Enforce a policy on all my staff's bots",
     "breadcrumb": "Murage capabilities",
-    "where": "Bot settings → Permissions",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
-    "text": "Not today. Each install has one owner, and each bot has its own permission level: Automatic, Ask first, Auto or No limits. Automatic and No limits are set only in the desktop app. There is no shared admin console or policy lock. Set each bot's level in its Bot settings under Permissions. Ask your bot: Ask your bot to write a setup checklist your staff follow on their own installs.",
+    "text": "Each install has one owner. Choose Ask or Auto for each bot. The desktop app also offers Full access and No limits. There is no shared admin console or policy lock. Ask your bot: Ask your bot to write a setup checklist your staff follow on their own installs.",
     "capability": "install-account.policy-lock",
     "status": "cannot",
-    "answer": "Not today. Each install has one owner, and each bot has its own permission level: Automatic, Ask first, Auto or No limits. Automatic and No limits are set only in the desktop app.",
-    "limits": "There is no shared admin console or policy lock. Set each bot's level in its Bot settings under Permissions.",
+    "answer": "Each install has one owner. Choose Ask or Auto for each bot. The desktop app also offers Full access and No limits.",
+    "limits": "There is no shared admin console or policy lock.",
     "askYourBot": "Ask your bot to write a setup checklist your staff follow on their own installs.",
     "platforms": [
       "all"
@@ -663,7 +663,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to every platform; every engine.",
-    "rev": "b23f6bf6fac5f57c07f827982adf661efcedd28129e31bd18a5fe1b30d2bdb49"
+    "rev": "91621da273910447259beb149022ed2b58d39e6dbb715602a55c0d13c3101d78"
   },
   {
     "id": "cap:limits.spending-per-bot",

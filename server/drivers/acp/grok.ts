@@ -15,6 +15,7 @@ import { join } from "node:path";
 import type { ModelCatalog } from "../../contracts.ts";
 import { boundedEnvMs } from "../env-ms.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
+import { keepNativeConfigPrivate, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { readTomlConfigForEdit, removeTomlTables } from "./kimi.ts";
 import { DATA_DIR } from "../../config.ts";
 import { headlessTextOnlyTurn } from "../headless-text-only.ts";
@@ -236,12 +237,8 @@ export function ensureGrokInjectSlug(
   if (!host) return modelId;
 
   const path = join(grokHome(env), "config.toml");
-  let text = "";
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    text = "";
-  }
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const text = readTomlConfigForEdit(path, home) ?? "";
 
   const taken = new Set<string>(STATIC_GROK_MODELS.options.map((option) => option.id));
   let current: { slug: string; model?: string; baseUrl?: string } | null = null;
@@ -275,7 +272,10 @@ export function ensureGrokInjectSlug(
     if (key === "base_url") current.baseUrl = value;
   }
   flush();
-  if (found) return found;
+  if (found) {
+    keepNativeConfigPrivate(path);
+    return found;
+  }
 
   const slug = suggestGrokSlug(inject.host, inject.model, taken);
   const heading = /[^a-z0-9_-]/i.test(slug) ? `[model."${slug}"]` : `[model.${slug}]`;
@@ -289,7 +289,7 @@ export function ensureGrokInjectSlug(
     "",
   ].join("\n");
   const next = text && !text.endsWith("\n") ? `${text}\n\n${block}` : `${text}${text ? "\n" : ""}${block}`;
-  writeFileSync(path, next);
+  writeNativeConfigPrivate(path, next, home);
   return slug;
 }
 
@@ -312,7 +312,7 @@ export function removeGrokLocalHost(
     (name, body) => name.startsWith("model.") && tomlBodyString(body, "base_url") === host.baseUrl,
   );
   if (!removed) return "absent";
-  writeFileSync(path, next);
+  writeNativeConfigPrivate(path, next, env.HOME || env.USERPROFILE || homedir());
   return "removed";
 }
 

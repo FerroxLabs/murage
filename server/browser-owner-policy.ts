@@ -274,7 +274,7 @@ export const BROWSER_OWNER_RULES: readonly BrowserOwnerRule[] = [
   rule(["POST"], re(`/api/bots/${ID}/computer/control`), "plain", "Control of a bot's computer: take is the fresh door, the rest is plain.", {
     decide: ({ body }) => action(body) === "take" ? { tier: "fresh-door", label: "computer_command", why: "Taking direct control of a bot's computer." } : undefined }),
   rule(["POST"], /^\/api\/bots\/[^/]+\/browser$/, "plain", "A bot's browser: take is the fresh door, reclaim is the computer's, the rest is plain.", {
-    decide: ({ body }) => action(body) === "take" ? { tier: "fresh-door", label: "computer_command", why: "Taking control of a bot's browser." }
+    decide: ({ body }) => action(body) === "take" ? { tier: "fresh-door", label: "computer_command", why: "Taking over a bot's browser." }
       : action(body) === "reclaim" ? { tier: "refused", why: "Reclaiming control is the desktop owner's." } : undefined }),
   ok(/^\/api\/bots\/[^/]+\/browser\/frame$/, "Watching a bot's browser.", ["POST"]),
   ok(re(`/api/bots/${ID}/computer/viewer-close`), "Closing a viewer.", ["POST"]),

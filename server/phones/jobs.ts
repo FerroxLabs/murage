@@ -1,4 +1,4 @@
-import { serviceNoLimits } from '../service-no-limits.ts';
+import { serviceNoLimits, serviceThreadNoLimits } from '../service-no-limits.ts';
 import { ProducerApprovalQueue, producerBase, type ServiceAuthorityReader } from "../narrow-denials.ts";
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
@@ -15,8 +15,9 @@ export type JobState = "QUEUED" | "OFFERED" | "PARKED" | "LEASED" | "DONE" | "RE
 export type FailCode = "timeout" | "turn_ended" | "declined" | "offline" | "too_large" | "unsupported" | "denied" | "invalid_result";
 export type BotOutcome =
   | { kind: "done"; result: unknown; phoneName: string }
-  | { kind: "did_not_run"; line: string }
-  | { kind: "may_have_run"; line: string }
+  /** `reason` "timeout": nobody answered in time (did_not_run), or the phone took it and went silent (may_have_run). Never set by a refusal, a stop or a lost right. */
+  | { kind: "did_not_run"; line: string; reason?: "timeout" }
+  | { kind: "may_have_run"; line: string; reason?: "timeout" }
   | { kind: "declined"; line: string };
 export type LeaseAnswer = { active: true; leaseToken: string } | { active: false };
 
@@ -29,6 +30,12 @@ export interface PhoneJobInfo {
 
 export interface PhoneJobsDeps {
   authorityFor?: ServiceAuthorityReader;
+  /** A bot on this computer was ever shared with a team (shared-mark.ts markedComputer), read at every question. */
+  marked(): boolean;
+  /** The bot is on No limits in its live turn right now; the default reads the turn's own policy. */
+  noLimits?(authority: PhoneAuthority): boolean;
+  /** The app on this phone understands an offer without a card (registry.ts runsWithoutCard). Older apps drop such an offer. */
+  runsWithoutCard?(deviceId: string): boolean;
   now(): number;
   setTimer(ms: number, fn: () => void): () => void;
   push: { park(job: PhoneJobInfo): void; withdraw(job: PhoneJobInfo): void };
@@ -63,6 +70,12 @@ const LINE_UNSUPPORTED = PHONE_COPY.unsupported;
 interface Job {
   approvalId?:string;
   permissionRun: boolean;
+  /** Where permissionRun came from: the bot's No limits level, or the owner's own Allow on the desktop. */
+  approvedBy: "no-limits" | "desktop";
+  /** What the current offerId was sent as: to run without the phone's card, or as a card. */
+  skipsCard: boolean;
+  /** The number of a card that may still be open on the phone, after its request became a silent one: a press there always counts. */
+  cardOfferId?: string;
   operationId: string; deviceId: string; authority: PhoneAuthority; capability: PhoneCapability; action: string; args: unknown; say: string;
   provider: { id: string; name: string }; phoneName: string; botName: string; workspace: string; eventRef: string;
   state: JobState; offerId: string; leaseToken?: string; leasedAt?: number; expiresAt?: number; leaseMs: number; requestedAt: number;
@@ -109,7 +122,8 @@ export class PhoneJobs {
       const job=this.jobs.get(item.ref);
       if(!job){if(answer.behavior==='allow')throw new Error('approval-queue-delivery-unavailable');return;}
       if(!OFFERABLE.has(job.state))throw new Error('approval-queue-conflict');
-      if(answer.behavior==='allow'){job.permissionRun=true;this.wake(job.deviceId);}
+      // A raise to No limits answers open cards by itself: nobody pressed, so the approval stands only as long as the level does.
+      if(answer.behavior==='allow'){job.permissionRun=true;job.approvedBy=this.noLimitsNow(job)?'no-limits':'desktop';this.wake(job.deviceId);}
       else this.end(job,'FAILED',{kind:'declined',line:LINE_DECLINED});
     };
     this.createApprovalSource=()=>new ProducerApprovalQueue('phone',undefined,accept,accept);
@@ -125,7 +139,7 @@ export class PhoneJobs {
     const outcome = new Promise<BotOutcome>((r) => { resolve = r; });
     const now = this.deps.now();
     const job: Job = {
-      permissionRun, operationId, deviceId: input.deviceId, authority: input.authority, capability: input.capability, action: input.action, args: input.args, say: input.say,
+      permissionRun, approvedBy: "no-limits", skipsCard: false, operationId, deviceId: input.deviceId, authority: input.authority, capability: input.capability, action: input.action, args: input.args, say: input.say,
       provider: input.provider, phoneName: input.phoneName ?? "your phone", botName: input.botName ?? input.authority.botId, workspace: input.workspace ?? "Murage",
       eventRef: eventRefFor(operationId), state: "QUEUED", offerId: this.deps.ids(), leaseMs: SHEET_CAPABILITIES.has(input.capability) ? SHEET_LEASE_MS : LEASE_MS,
       requestedAt: now, parked: false, resolve,
@@ -140,7 +154,9 @@ export class PhoneJobs {
     this.jobs.set(operationId,job);
     if(execution.kind!=='executed'){job.approvalId=execution.ref.approvalId;this.approvals.presentNow(request,execution.ref);}
     job.cancelDeadline = this.deps.setTimer(REQUEST_DEADLINE_MS, () => this.onDeadline(job));
-    if (!this.wake(job.deviceId)) this.armPark(job);
+    // Armed first and always: an open poll can be given an earlier request, and this one still needs its own notification.
+    this.armPark(job);
+    this.wake(job.deviceId);
     return { operationId, outcome };
   }
 
@@ -164,6 +180,8 @@ export class PhoneJobs {
         },
       };
       const onAbort = () => waiter.done([]);
+      // The app has one poll at a time: one still open here was given up by it.
+      this.endPolls(deviceId);
       let set = this.waiters.get(deviceId);
       if (!set) this.waiters.set(deviceId, (set = new Set()));
       set.add(waiter);
@@ -183,8 +201,8 @@ export class PhoneJobs {
 
   decline(deviceId: string, operationId: string, offerId: string): boolean {
     const job = this.jobs.get(operationId);
-    if (!job || job.deviceId !== deviceId || job.state !== "OFFERED" || job.offerId !== offerId) return false;
-    if(job.approvalId&&this.approvals.answerNow(job.approvalId,{behavior:'deny'}).state==='failed')return false;
+    if (!job || job.deviceId !== deviceId || this.expired(job) || job.state !== "OFFERED" || !this.numberHolds(job, offerId)) return false;
+    if(job.approvalId&&!job.permissionRun&&this.approvals.answerNow(job.approvalId,{behavior:'deny'}).state==='failed')return false;
     this.end(job, "FAILED", { kind: "declined", line: LINE_DECLINED });
     return true;
   }
@@ -192,13 +210,20 @@ export class PhoneJobs {
   /** The LEASED write is the cutoff. Only the current offer of an OFFERED job can lease, and only if every check still holds. */
   lease(deviceId: string, operationId: string, offerId: string, recheck: () => boolean): LeaseAnswer {
     const job = this.jobs.get(operationId);
-    if (!job || job.deviceId !== deviceId || job.state !== "OFFERED" || job.offerId !== offerId) return { active: false };
+    if (!job || job.deviceId !== deviceId || this.expired(job) || job.state !== "OFFERED" || !this.numberHolds(job, offerId)) return { active: false };
     let holds = false;
     try { holds = recheck() === true; } catch { holds = false; }
     if (!holds) {
       this.end(job, "REVOKED", { kind: "did_not_run", line: LINE_CHANGED });
       return { active: false };
     }
+    // A silent offer was pressed by nobody: if it may no longer skip the card (level lowered, computer marked), it waits again and is shown.
+    if (job.skipsCard && offerId !== job.cardOfferId && !this.maySkipCard(job)) {
+      this.backToQueue(job);
+      this.wake(job.deviceId);
+      return { active: false };
+    }
+    const nothingToAnswer = job.permissionRun;
     if(job.approvalId&&!job.permissionRun&&this.approvals.answerNow(job.approvalId,{behavior:'allow'}).state==='failed')return {active:false};
     job.cancelPark?.(); job.cancelPark = undefined;
     job.cancelDeadline?.(); job.cancelDeadline = undefined;
@@ -208,6 +233,8 @@ export class PhoneJobs {
     job.leasedAt = now;
     job.expiresAt = now + job.leaseMs;
     job.cancelLease = this.deps.setTimer(job.leaseMs, () => this.onLeaseTimeout(job));
+    // Answering a waiting card withdraws its notification (the approval's own path). Here nothing was left to answer, so it is done now.
+    if (job.parked && nothingToAnswer) { try { this.deps.push.withdraw(this.info(job)); } catch { /* it expires on its own */ } }
     return { active: true, leaseToken: job.leaseToken };
   }
 
@@ -239,13 +266,13 @@ export class PhoneJobs {
     return 200;
   }
 
-  /** The app left the foreground: OFFERED goes back to QUEUED with a new offerId. QUEUED and PARKED stay; LEASED is untouched. */
+  /** The app left the foreground: its open poll ends (the companion holds it open after the phone is gone), and OFFERED goes back to QUEUED
+   *  with a new offerId. QUEUED and PARKED stay; LEASED is untouched. */
   requeue(deviceId: string): void {
+    this.endPolls(deviceId);
     for (const job of this.jobs.values()) {
       if (job.deviceId !== deviceId || job.state !== "OFFERED") continue;
-      job.state = "QUEUED";
-      job.offerId = this.deps.ids();
-      this.armPark(job);
+      this.backToQueue(job);
     }
   }
 
@@ -263,7 +290,7 @@ export class PhoneJobs {
     }
     // A revoke for a device answers its open long polls at once: the phone must not sit on a 20 s wait for a job that can never come.
     if (scope.deviceId !== undefined && scope.botId === undefined && scope.capabilities === undefined) {
-      for (const w of [...(this.waiters.get(scope.deviceId) ?? [])]) w.done([]);
+      this.endPolls(scope.deviceId);
     }
     return n;
   }
@@ -294,6 +321,10 @@ export class PhoneJobs {
 
   // ---- internals ----
 
+  private endPolls(deviceId: string): void {
+    for (const w of [...(this.waiters.get(deviceId) ?? [])]) w.done([]);
+  }
+
   private endTurns(match: (j: Job) => boolean): void {
     for (const job of [...this.jobs.values()]) if (NON_TERMINAL.has(job.state) && match(job)) this.end(job, "FAILED", this.stopped(job, LINE_TURN_ENDED));
   }
@@ -309,30 +340,61 @@ export class PhoneJobs {
     job.endedAt = this.deps.now();
     job.cancelPark?.(); job.cancelDeadline?.(); job.cancelLease?.();
     job.cancelPark = job.cancelDeadline = job.cancelLease = undefined;
-    // A leased job was taken by the phone: its card is already open there, so nothing is withdrawn.
+    // A leased job was taken by the phone: its card is already open there, so nothing is withdrawn here (lease() does it).
     if (job.parked && job.leasedAt === undefined) { try { this.deps.push.withdraw(this.info(job)); } catch { /* a push that cannot be withdrawn expires on its own */ } }
     job.resolve(outcome);
   }
 
   private onDeadline(job: Job): void {
     job.cancelDeadline = undefined;
-    if (OFFERABLE.has(job.state)) this.end(job, "FAILED", { kind: "did_not_run", line: LINE_TIMEOUT });
+    if (OFFERABLE.has(job.state)) this.end(job, "FAILED", { kind: "did_not_run", line: LINE_TIMEOUT, reason: "timeout" });
+  }
+
+  /** The deadline by the clock: a timer can run late, and a request whose time has passed is ended here instead, before it is shown or handed over. */
+  private expired(job: Job): boolean {
+    if (!OFFERABLE.has(job.state) || this.deps.now() < job.requestedAt + REQUEST_DEADLINE_MS) return false;
+    this.onDeadline(job);
+    return true;
   }
 
   private onLeaseTimeout(job: Job): void {
     job.cancelLease = undefined;
-    if (job.state === "LEASED") this.end(job, "FAILED", { kind: "may_have_run", line: LINE_MAY_HAVE_RUN });
+    if (job.state === "LEASED") this.end(job, "FAILED", { kind: "may_have_run", line: LINE_MAY_HAVE_RUN, reason: "timeout" });
   }
 
+  private noLimitsNow(job: Job): boolean {
+    return this.deps.noLimits ? this.deps.noLimits(job.authority) : serviceThreadNoLimits(job.authority.threadId, job.authority.botId);
+  }
+
+  /** The one decision, read fresh by the offer, the push and the hand-over: may the phone run this without its card? */
+  private maySkipCard(job: Job): boolean {
+    try { return job.permissionRun && !this.deps.marked() && (this.deps.runsWithoutCard?.(job.deviceId) ?? true) && (job.approvedBy === "desktop" || this.noLimitsNow(job)); } catch { return false; }
+  }
+
+  private numberHolds(job: Job, offerId: string): boolean {
+    return offerId === job.offerId || offerId === job.cardOfferId;
+  }
+
+  /** OFFERED goes back to QUEUED under a new number; every number given out before is dead. */
+  private backToQueue(job: Job): void {
+    job.state = "QUEUED";
+    job.offerId = this.deps.ids();
+    job.cardOfferId = undefined;
+    this.armPark(job);
+  }
+
+  /** The notification goes out when no app takes the request in time, whether it still waits or was given to a poll. */
   private armPark(job: Job): void {
     job.cancelPark?.();
     job.cancelPark = this.deps.setTimer(PARK_AFTER_MS, () => {
       job.cancelPark = undefined;
-      if (job.state !== "QUEUED") return;
-      job.state = "PARKED";
+      if (!OFFERABLE.has(job.state)) return;
+      // An offer nobody took up keeps its number: the phone may only be slow, or show the card with no poll behind it.
+      if (job.state !== "OFFERED") job.state = "PARKED";
       if (job.parked) return;
+      // Also when nobody has to press: nothing runs before Murage is open on the phone.
       job.parked = true;
-      try { if (!job.permissionRun) this.deps.push.park(this.info(job)); } catch { /* the job still waits for a poll */ }
+      try { this.deps.push.park(this.info(job)); } catch { /* the job still waits for a poll */ }
     });
   }
 
@@ -340,52 +402,63 @@ export class PhoneJobs {
     return { operationId: job.operationId, deviceId: job.deviceId, eventRef: job.eventRef, capability: job.capability, action: job.action, botId: job.authority.botId, say: job.say, phoneName: job.phoneName, threadId: job.authority.threadId, expiresAt: job.requestedAt + REQUEST_DEADLINE_MS };
   }
 
-  /** The head open job for the device, offered with a fresh offerId, unless one is already LEASED. */
+  /** The head open job for the device, offered, unless one is already LEASED. */
   private pick(deviceId: string): PhoneJobOffer | null {
     let head: Job | undefined;
     for (const job of this.jobs.values()) {
       if (job.deviceId !== deviceId) continue;
       if (job.state === "LEASED") return null;
-      if (!head && OFFERABLE.has(job.state)) head = job;
+      if (!head && !this.expired(job) && OFFERABLE.has(job.state)) head = job;
     }
-    return head ? this.offer(head) : null;
+    if (!head) return null;
+    const offer = this.offer(head);
+    // An open poll does not prove that the app is in front. One in front asks again a second later, and that starts the time again.
+    this.armPark(head);
+    return offer;
   }
 
   private offer(job: Job): PhoneJobOffer {
+    // The phone keeps polling while its card is open and answers with the number that card came with, so an open offer keeps its number.
+    // It gets a new one when it comes back from waiting, and when it changes between a card and a silent offer; the number of a card that
+    // may still be open stays good, and is the number again if the request turns back into a card.
+    const skipsCard = this.maySkipCard(job);
+    if (job.state !== "OFFERED") { job.offerId = this.deps.ids(); job.cardOfferId = undefined; }
+    else if (skipsCard && !job.skipsCard) { job.cardOfferId = job.offerId; job.offerId = this.deps.ids(); }
+    else if (!skipsCard && job.skipsCard) { job.offerId = job.cardOfferId ?? this.deps.ids(); job.cardOfferId = undefined; }
+    job.skipsCard = skipsCard;
     job.state = "OFFERED";
-    job.offerId = this.deps.ids();
     job.cancelPark?.(); job.cancelPark = undefined;
     return {
-      ...(job.permissionRun ? {permission:"run" as const} : {}),
+      ...(skipsCard ? {permission:"run" as const} : {}),
       operationId: job.operationId, offerId: job.offerId, workspace: job.workspace, bot: { id: job.authority.botId, name: job.botName }, capability: job.capability,
       action: job.action, args: (typeof job.args === "object" && job.args !== null ? job.args : {}) as Record<string, unknown>, say: job.say, provider: job.provider,
       expiresAt: job.requestedAt + REQUEST_DEADLINE_MS, leaseMs: job.leaseMs as 45000 | 180000,
     };
   }
 
-  /** A phone is already waiting on a long poll: hand it the head job now. */
-  private wake(deviceId: string): boolean {
+  /** A phone is already waiting on a long poll: hand it the head job now, which need not be the one the caller has in hand. */
+  private wake(deviceId: string): void {
     const set = this.waiters.get(deviceId);
-    if (!set || set.size === 0) return false;
+    if (!set || set.size === 0) return;
     const offer = this.pick(deviceId);
-    if (!offer) return false;
+    if (!offer) return;
     const waiter = set.values().next().value as Waiter;
     waiter.done([offer]);
-    return true;
   }
 
   private targeted(job: Job | undefined, deviceId: string): TargetedAnswer {
     if (!job || job.deviceId !== deviceId) return { handled: true, reason: "unknown" };
+    this.expired(job);
     switch (job.state) {
       case "LEASED": return { leased: true, expiresAt: job.expiresAt! };
       case "REVOKED": return { handled: true, reason: "revoked" };
       case "DONE": return { handled: true, reason: "done" };
       case "FAILED": return { handled: true, reason: "ended" };
       default: {
-        // One job in flight per phone: a targeted read offers this job only if it is the head, so a second job never jumps the first.
-        const offer = this.pick(deviceId);
-        if (offer && offer.operationId === job.operationId) return { jobs: [offer] };
-        return { handled: true, reason: "unknown" };
+        // The owner opened this request's own notification: it is the one shown, also while an earlier one waits. The earlier one keeps
+        // waiting with its number. One job in flight per phone still holds: nothing is offered while a job is LEASED.
+        for (const other of this.jobs.values()) if (other.deviceId === deviceId && other.state === "LEASED") return { handled: true, reason: "unknown" };
+        return { jobs: [this.offer(job)] };
       }
     }
   }

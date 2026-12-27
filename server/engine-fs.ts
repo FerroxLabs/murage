@@ -17,7 +17,8 @@ import { execFileSync } from "node:child_process";
 import { uptime } from "node:os";
 import { type DatabaseSync, openSqlite } from "./sqlite-open.ts";
 import zlib from "node:zlib";
-import { heldFileOf, loadExclusionAddon, type Barrier, type FileWriters, type NativeProcess } from "./engine-exclusion.ts";
+import { heldFileOf, exclusionAddonPath, loadExclusionAddon, type Barrier, type FileWriters, type NativeProcess } from "./engine-exclusion.ts";
+import { writersInChild } from "./engine-writers.ts";
 import { MAX_LINE_BYTES, NAME_MAX_BYTES, pathApiFor, mentions as mentionsIn, PlanError, rolloutEvidence, type DbReader, type EngineFs, type FileRef, type HeldFile, type JsonLine } from "./engine-plan-core.ts";
 
 export interface RawDb { all(sql: string, params: Array<string | number>): Array<Record<string, unknown>>; close(): void }
@@ -216,7 +217,7 @@ export const exclOps = {
   /** Every running process, for deciding whether an engine is open (engine-closed.ts). */
   processes: (): NativeProcess[] => loadExclusionAddon()!.processes(),
   /** macOS, Linux: the other processes that have one of `paths` open for writing, and those whose open files could not be read. */
-  writers: (paths: string[]): FileWriters => loadExclusionAddon()!.writers!(paths),
+  writers: (paths: string[]): FileWriters => process.platform === "darwin" ? writersInChild(exclusionAddonPath()!, paths) : loadExclusionAddon()!.writers!(paths),
   /** Moves `from` to `to` in one atomic step that never replaces an existing name. "exists": the name is taken (nothing moved).
    * "unsupported": this file system or system cannot do it (nothing moved). Never falls back to a replacing rename. */
   renameNoReplace: (from: string, to: string): "ok" | "exists" | "unsupported" => {

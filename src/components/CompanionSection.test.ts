@@ -674,3 +674,13 @@ describe("a removal that has not finished", () => {
     expect(source).toMatch(/<RemovalPendingNote[\s\S]*?onRetry=\{\(\) => void revokeAndRecord\(device\.id\)\}/);
   });
 });
+
+describe("the paired device's computer switch says what it allows", () => {
+  it("names viewing and control of a bot's computer, and routines, with the switch unchanged", () => {
+    const source = readFileSync(fileURLToPath(new NodeURL("./CompanionSection.tsx", import.meta.url)), "utf8");
+    expect(source).toContain(">Can view and control a bot's computer</div>");
+    expect(source).toContain("Also lets this device add and change routines.");
+    expect(source).not.toContain("Allow computer view");
+    expect(source).toContain("companion.cloudDesktop(device.id, !device.cloudDesktopAccess)");
+  });
+});

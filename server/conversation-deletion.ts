@@ -49,7 +49,7 @@ import { runningAppVersion } from "./memory/app-version.ts";
 import { OPEN_PASS_ENGINES } from "./engine-history-run.ts";
 import { closeThreadLog, threadLogNames, threadSessionLines, threadTempFiles, type SessionReadOptions } from "./harness/event-log.ts";
 import { observeDeletionAttempt, observeDeletionCompleted, observeDeletionEvent, observeDeletionJournal } from "./health/deletion-observer.ts";
-import { deletedForCertain } from "./owner-deletions.ts";
+import { botDeletionKey, deletedForCertain, ownerDeletedThread } from "./owner-deletions.ts";
 import { readPersistedRecords } from "./persisted-state.ts";
 
 const ID = /^[\w-]+$/;
@@ -194,6 +194,12 @@ export class JournalUnreadableError extends Error {
 export const JOURNAL_UNREADABLE_TEXT = "Murage could not read its list of deleted conversations to finish. It tries again at the next start.";
 /** How long an owed copy waits before the owner is told about it (a Codex session lets go of its files about a minute after its terminal closes). */
 export const OWED_GRACE_MS = 120_000;
+/** Runs every step, also when an earlier one failed, and throws the first failure once all have run: a failed step is never taken for a done one. */
+export async function everyStep(steps: ReadonlyArray<() => unknown>): Promise<void> {
+  const failed: unknown[] = [];
+  for (const step of steps) try { await step(); } catch (error) { failed.push(error); console.error("conversation deletion: a step failed and stays owed", error); }
+  if (failed.length) throw failed[0];
+}
 /** The bots whose conversations a deletion removed (its desks, and bots deleted whole), sorted: where its lines are shown. */
 function deletionBotIds(entry: Pick<PendingConversationDeletion, "desks" | "botIds">): string[] {
   return [...new Set([...entry.desks.map((desk) => desk.botId), ...(entry.botIds ?? [])].filter((id) => ID.test(id)))].sort();
@@ -432,6 +438,11 @@ export interface DeletionServiceOptions {
   /** other per-conversation records to drop once the rows are gone; runs
    * before the pending record is cleared, so a crash repeats it */
   forgetThreads?: (threadIds: string[]) => void | Promise<void>;
+  /** Whether this bot is listed: nothing that is the bot's own (its folder, notebooks, checkpoints, private engine scopes) goes while it is. */
+  botListed?: (botId: string) => boolean;
+  /** What a deleted bot leaves beside its conversations (routines, learning, settings): dropped again when a start or a retry finishes its
+   * delete, so every step can run twice. A throw keeps the record. */
+  forgetBots?: (botIds: string[]) => void | Promise<void>;
   /** tests: the shortest gap between two `home not read` lines for one home another program keeps open (FOREIGN_RELOG_MS) */
   foreignRelogMs?: number;
   /** How long the worker-exit barrier waits before it logs one warning that the engine's holds are still up (default
@@ -521,7 +532,10 @@ export class ConversationDeletions {
     } catch (error) { console.warn("conversation deletion: blockedBy was not saved", error); }
   }
 
+  /** 1.0.26 reads this list too and removes the folders of every bot in `botIds` once the conversations are off the list. So a bot that is listed
+   * is never saved there, except by its own delete while that commits (its conversations are listed as long as it is, and 1.0.26 then drops the record). */
   private save(entries: PendingConversationDeletion[]): void {
+    entries = entries.map((entry) => this.active.has(entry.id) || !this.namesListedBot(entry) ? entry : { ...entry, botIds: this.goneBots(entry) });
     writeFileAtomic(this.journal, JSON.stringify(entries), { mode: 0o600 });
     observeDeletionJournal(entries);
   }
@@ -609,7 +623,8 @@ export class ConversationDeletions {
   /** Attachment files of boot records, until the record's first attempt has passed its file step. */
   private readonly pendingFiles = new Map<string, Set<string>>();
   private recovery: Promise<void> = Promise.resolve();
-  private bootRelease: (() => void) | undefined;
+  /** The hold on each home a crash journal names, by `engine\0home`. */
+  private readonly bootHolds = new Map<string, () => void>();
   private resumed = false;
   private bootPreparation: Promise<void> | undefined;
 
@@ -618,17 +633,28 @@ export class ConversationDeletions {
     return this.bootPreparation ??= this.options.bootSettled?.();
   }
 
-  /** The conversations' rows are gone for good, though the roster may still list them. Never said of a whole bot: its record comes first. */
-  private committed(entry: PendingConversationDeletion): boolean {
-    if (entry.botIds?.length || !entry.threadIds.length) return false;
-    try { return deletedForCertain(this.options.database(), entry.threadIds).length === new Set(entry.threadIds).size; }
-    catch (error) { console.error("conversation deletion: could not check whether the deletion committed", error); return false; }
+  /** The deletion stands: the conversations' rows are gone for good, though the roster may still list them, or everything it names has its
+   * record and has left the roster. A whole bot or room records its conversations before the roster is saved, so while it is listed that says nothing. */
+  private committed(entry: PendingConversationDeletion): boolean | undefined {
+    if (!entry.threadIds.length) return false;
+    try { return this.unlisted(entry) || (!entry.botIds?.length && deletedForCertain(this.options.database(), entry.threadIds).length === new Set(entry.threadIds).size); }
+    catch (error) { console.error("conversation deletion: could not check whether the deletion committed", error); return undefined; }
   }
 
-  /** The deletion threw. A committed one (the roster could not be saved after it) keeps its record, and the next start finishes it. */
+  private unlisted(entry: PendingConversationDeletion): boolean {
+    const isLive = this.bootIsLive, gone = this.goneBots(entry);
+    return isLive !== undefined && gone.length === (entry.botIds ?? []).length && !entry.threadIds.some(isLive)
+      && [...entry.threadIds, ...gone.map(botDeletionKey)].every((key) => ownerDeletedThread(this.options.database(), key));
+  }
+
+  /** The deletion threw. A committed one keeps its record, and "Try again now" or the next start finishes it; what left the roster may still
+   * have its rows, so they go first then (prepare). */
   threw(entry: PendingConversationDeletion): void {
-    if (this.committed(entry)) this.active.delete(entry.id);
-    else this.abandon(entry);
+    const committed = this.committed(entry);
+    if (committed === undefined) return; // keep the live attempt fenced until the next start
+    if (!committed) { this.abandon(entry); return; }
+    this.active.delete(entry.id);
+    if (!entry.threadIds.some((id) => this.bootIsLive?.(id))) this.unprepared.set(entry.id, entry);
   }
 
   /** The deletion was refused or failed before it committed. */
@@ -673,6 +699,7 @@ export class ConversationDeletions {
           current = next;
         }
       } finally {
+        this.active.delete(entry.id);
         this.inFlight.delete(entry.id);
         this.again.delete(entry.id);
         this.allHomes.delete(entry.id);
@@ -693,7 +720,18 @@ export class ConversationDeletions {
 
   private async finishGuarded(entry: PendingConversationDeletion, allHomes = false, reader = true): Promise<DeletionReport> {
     await this.prepare(entry);
+    // the delete itself has just tried these; "Try again now" tries them again
+    if (this.recordsOwed.has(entry.id) && !this.active.has(entry.id)) await this.forget(entry);
     return await this.finishOnce(entry, allHomes, reader);
+  }
+
+  /** The deleted bots of a record that are not listed (again): an older record never reaches what a listed bot has of its own. */
+  private goneBots(entry: PendingConversationDeletion): string[] {
+    return (entry.botIds ?? []).filter((id) => ID.test(id) && !this.options.botListed?.(id));
+  }
+
+  private namesListedBot(entry: PendingConversationDeletion): boolean {
+    return (entry.botIds ?? []).some((id) => this.options.botListed?.(id));
   }
 
   private async finishOnce(entry: PendingConversationDeletion, allHomes = false, reader = true): Promise<DeletionReport> {
@@ -721,6 +759,11 @@ export class ConversationDeletions {
       // the event log with its rotation, its sessions file and any rewrite in flight (harness/event-log.ts)
       for (const name of [...threadLogNames(threadId), ...threadTempFiles(dirs.events, threadId)]) record(removeConfined(dirs.events, nodePath.join(dirs.events, name)), nodePath.join(dirs.events, name), removed, failed);
       for (const name of [`${threadId}.ndjson`, `${threadId}.previous.ndjson`]) record(removeConfined(dirs.native, nodePath.join(dirs.native, name)), nodePath.join(dirs.native, name), removed, failed);
+      // an old version's transcript file (store.ts messagesFile), waiting for its import or kept beside it after; a folder of that name is not one
+      for (const name of [`messages-${threadId}.json`, `messages-${threadId}.json.imported`]) {
+        const file = nodePath.join(this.options.dataDir, name);
+        if (!lstatOrNull(file)?.isDirectory()) record(removeConfined(this.options.dataDir, file), file, removed, failed);
+      }
       const grok = nodePath.join(dirs.grokContext, createHash("sha256").update(threadId).digest("hex"));
       record(removeConfined(dirs.grokContext, grok), grok, removed, failed);
     }
@@ -737,7 +780,7 @@ export class ConversationDeletions {
       trees.push({ root: dirs.skillState, target: nodePath.join(dirs.skillState, desk.botId, "task-bundles", desk.threadId) });
       if (desk.checkpointKey && /^[a-f0-9]{16}$/.test(desk.checkpointKey)) trees.push({ root: dirs.checkpoints, target: nodePath.join(dirs.checkpoints, desk.botId, desk.checkpointKey) });
     }
-    for (const botId of (entry.botIds ?? []).filter((id) => ID.test(id))) {
+    for (const botId of this.goneBots(entry)) {
       for (const root of new Set([dirs.workspaces, realWorkspaces].filter((dir): dir is string => Boolean(dir)))) folders.push(nodePath.join(root, botId));
       for (const root of [workspaces, dirs.skillState, dirs.checkpoints]) trees.push({ root, target: nodePath.join(root, botId) });
       // Store's first attempt also removes these. The durable sweep owns retries
@@ -796,8 +839,14 @@ export class ConversationDeletions {
     }
     this.pendingFiles.delete(entry.id);
     for (const name of entry.artifactBlobs.filter((item) => ARTIFACT_BLOB.test(item))) {
-      if (this.artifactBlobStillUsed(name)) continue;
       const path = nodePath.join(dirs.artifacts, name);
+      try { if (this.artifactBlobStillUsed(name)) continue; }
+      catch (error) {
+        console.warn("conversation deletion: could not check a saved file", error);
+        failed.push(path);
+        leftovers.push({ what: "A file that another chat may still use", where: "Files. Murage will check again at the next start" });
+        continue;
+      }
       record(removeConfined(dirs.artifacts, path), path, removed, failed);
     }
     const memoryFolders = entry.desks.filter((desk) => threadIds.includes(desk.threadId) && typeof desk.memoryFolder === "string" && desk.memoryFolder.endsWith(desk.threadId)).map((desk) => desk.memoryFolder!);
@@ -830,7 +879,8 @@ export class ConversationDeletions {
     // ...and this delete drives that erase now, in process, instead of leaving it to a restart (MAIN-RULING n4:12699 H4)
     if (retiredSearch) void runSearchRemoval().catch(error => console.warn("[search-removal] earlier search index not erased yet:", error instanceof Error ? error.message : String(error)));
     // ...and so does a chat window purge of the core this process still owes (its words may still be in memcore.db until the retry)
-    if (walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed()) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
+    const recordsOwed = this.recordsOwed.has(entry.id);
+    if (recordsOwed || walScrubPending() || this.memoryCleanupPending() || chatWindowsPurgeOwed()) leftovers.push({ what: "Removed; finishing cleanup", where: "local memory; Murage retries automatically" });
     if (retiredSearch) leftovers.push({ what: "Removed; finishing cleanup", where: "local search index; Murage retries automatically" });
     // the homes left for Murage's next update are still owed, for the same reason
     const engines = ran && deferred.length ? {
@@ -866,7 +916,7 @@ export class ConversationDeletions {
     // only on them (drain). A whole home held, never one locked file; and only when nothing but engine homes failed.
     const heldKeys = failed.length && engines && failed.length === engines.failed.length
       ? [...new Set([...engines.failedHomes.filter((key) => engines.homeReasons?.[key] === "engine-running" || engines.homeReasons?.[key] === "engine-open"), ...(engines.yieldedHomes ?? [])])] : [];
-    if (!failed.length && !stillDeferred.length) {
+    if (!failed.length && !stillDeferred.length && !recordsOwed) {
       // q1024-idlecpu: the record goes whole, with what it owed; the owner's line is told once it is gone (no write of an emptied owed first)
       this.abandon(entry);
       // MUTANT:publish-dropped (drop the next line)
@@ -1078,7 +1128,7 @@ export class ConversationDeletions {
   /** "Try again now": every unfinished deletion is replayed at once (after any attempt already running on it), and the answer says what changed: the engines now finished, those still owed, or nothing. Throws when the journal cannot be read. */
   async retryNow(): Promise<RetryResult> {
     const before = this.owedEngines();
-    let started = 0;
+    let started = 0, busy = false;
     // "Removed from <Engine>." only on this retry's own proof (WHEN "REMOVED" MAY BE SAID rule 1): every record that owed the engine
     // ended in an attempt that failed on nothing, threw nothing and named no copy of the engine that stays. Never from what is
     // merely no longer owed.
@@ -1087,6 +1137,8 @@ export class ConversationDeletions {
     for (const entry of this.pending()) {
       // the start pass over the engine indexes is not a deletion the owner is waiting on: it runs at starts only
       if (entry.indexPass) continue;
+      // Before finish there is no attempt to join. Retirement and record removal still own the journal.
+      if (this.active.has(entry.id) && !this.inFlight.has(entry.id)) { busy = true; continue; }
       // still listed: nothing of a conversation the owner can open goes (triage kept the record for the next start)
       if (entry.threadIds.some((id) => this.bootIsLive?.(id))) continue;
       started++;
@@ -1112,7 +1164,8 @@ export class ConversationDeletions {
     const finished = [...before.keys()].filter((engine) => !after.has(engine) && proven.get(engine) === true);
     const still = [...after].map(([engine, value]) => ({ engine, ...value }));
     const unchanged = !finished.length && !leftovers.length && before.size === after.size && [...after].every(([engine, value]) => before.get(engine)?.code === value.code);
-    return { started, finished, still, unchanged, line: this.retryLine(started, finished, still, unchanged), leftovers: dedupeLeftovers(leftovers) };
+    const line = busy && !started ? "Deletion is still in progress. Murage will check again at the next start." : this.retryLine(started, finished, still, unchanged);
+    return { started, finished, still, unchanged, line, leftovers: dedupeLeftovers(leftovers) };
   }
 
   /** The ids of the deletions still pending; null when the journal cannot be read (then nothing counts as ended). */
@@ -1600,9 +1653,35 @@ export class ConversationDeletions {
     return Number(row?.n ?? 0);
   }
 
-  /** Drop the conversations' other records (handoffs, audit summaries). */
-  async forget(threadIds: string[]): Promise<void> {
-    try { await this.options.forgetThreads?.(threadIds.filter((id) => ID.test(id))); } catch (error) { console.error("conversation deletion: could not drop records", error); }
+  /** Deletions of this run whose other records could not be dropped: they stay pending, and every start drops them again (prepare). */
+  private readonly recordsOwed = new Map<string, { threadIds: string[]; failedThreads: string[] }>();
+
+  /** Drop what the conversations and the deleted bots leave beside their files. Never throws: the record goes only once every step is done. */
+  async forget(entry: PendingConversationDeletion, rowsGone = false, failedThreads: string[] = []): Promise<void> {
+    const threadIds = entry.threadIds.filter((id) => ID.test(id));
+    const retry = this.recordsOwed.get(entry.id)?.failedThreads ?? [];
+    try {
+      await everyStep([
+        () => rowsGone ? undefined : everyStep(this.withRows(threadIds, retry).map((id) => () => this.prepareRows?.(id))),
+        () => this.options.forgetThreads?.(threadIds),
+        () => {
+          // the app may have stopped before the bot's own route did this; only for a bot the owner's delete recorded
+          const bots = this.goneBots(entry).filter((id) => ownerDeletedThread(this.options.database(), botDeletionKey(id)));
+          return bots.length ? this.options.forgetBots?.(bots) : undefined;
+        },
+      ]);
+      if (failedThreads.length) this.recordsOwed.set(entry.id, { threadIds, failedThreads });
+      else this.recordsOwed.delete(entry.id);
+    } catch { this.recordsOwed.set(entry.id, { threadIds, failedThreads: [...failedThreads, ...retry] }); }
+  }
+
+  /** A failed thread transaction can leave sends even without a single message. */
+  private withRows(threadIds: string[], retry: string[]): string[] {
+    const db = this.options.database();
+    // a database that never had a chat has no such table; a read that fails throws
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages'").get()) return [];
+    const has = db.prepare("SELECT 1 FROM messages WHERE thread_id=? LIMIT 1");
+    return threadIds.filter((id) => !this.bootIsLive?.(id) && (retry.includes(id) || has.get(id) !== undefined));
   }
 
   /** The start-up pass, whole: what the server does across triage, the port opening and resumeAfterBoot. */
@@ -1623,10 +1702,11 @@ export class ConversationDeletions {
     let entries: PendingConversationDeletion[];
     try { entries = this.pending(); } catch (error) { console.error("conversation deletion: the pending deletions could not be read; they stay as they are", error); return []; }
     entries = this.queueIndexPass(entries);
+    if (entries.some((entry) => this.namesListedBot(entry))) try { this.save(entries); } catch (error) { console.error("conversation deletion: the pending deletions could not be saved without the listed bots", error); }
     const ids: string[] = [];
     for (const entry of entries) {
       if (entry.threadIds.some(isLive)) {
-        if (!this.committed(entry)) try { this.abandon(entry); } catch (error) { console.error("conversation deletion: could not drop a deletion that never committed", error); }
+        if (this.committed(entry) === false) try { this.abandon(entry); } catch (error) { console.error("conversation deletion: could not drop a deletion that never committed", error); }
         continue;
       }
       this.unprepared.set(entry.id, entry);
@@ -1643,15 +1723,17 @@ export class ConversationDeletions {
     try { journaled = this.journaledHomes(); } catch (error) { console.warn("conversation deletion: the crash journals could not be listed; every pending home waits for them", error); journaled = homes; }
     if (journaled.length) {
       this.releaseBootHold();
-      this.bootRelease = this.options.holdHomesNow?.(journaled);
+      for (const home of journaled) {
+        const key = homeKey(home.engine, home.home), release = this.bootHolds.has(key) ? undefined : this.options.holdHomesNow?.([home]);
+        if (release) this.bootHolds.set(key, release);
+      }
     }
     // No record and no journal: nothing for a worker to do.
     if (!entries.length && !journaled.length) return ids;
     this.recovery = (async () => {
       // Before any hold: the journals of Murage's private scopes wait for the attempt that holds them (engine-history-run.ts).
       await runEngineHistoryOffThread({ kind: "recover", homes, folders: [], memoryFolders: [], sessions: {}, redoDir: this.redoDir, nativeDir: this.dir.native, skipScopes: true });
-      const waiting = new Set(journaled.map((home) => homeKey(home.engine, home.home)));
-      if (!this.journaledHomes().some((home) => waiting.has(homeKey(home.engine, home.home)))) this.releaseBootHold();
+      this.releaseBootHold(new Set(this.journaledHomes().map((home) => homeKey(home.engine, home.home))));
     })().catch((error) => { console.warn("conversation deletion: the crash journals were not checked", error); });
     return ids;
   }
@@ -1663,10 +1745,13 @@ export class ConversationDeletions {
     return [...seen.values()];
   }
 
-  private releaseBootHold(): void {
-    const release = this.bootRelease;
-    this.bootRelease = undefined;
-    try { release?.(); } catch (error) { console.warn("conversation deletion: the hold on the crash journals' engines could not be released", error); }
+  /** Lets go of every home whose journal is not in `still`. */
+  private releaseBootHold(still: ReadonlySet<string> = new Set()): void {
+    for (const [key, release] of [...this.bootHolds]) {
+      if (still.has(key)) continue;
+      this.bootHolds.delete(key);
+      try { release(); } catch (error) { console.warn("conversation deletion: the hold on a crash journal's engine could not be released", error); }
+    }
   }
 
   /** A boot record's rows and other records, once however many callers ask at a time, before any attempt at it. A failure rejects, and
@@ -1678,7 +1763,7 @@ export class ConversationDeletions {
       running = (async () => {
         await this.waitForBootPreparation();
         for (const threadId of entry.threadIds) this.prepareRows?.(threadId);
-        await this.options.forgetThreads?.(entry.threadIds.filter((id) => ID.test(id)));
+        await this.forget(entry, true);
         this.unprepared.delete(entry.id);
       })().finally(() => { this.preparing.delete(entry.id); });
       this.preparing.set(entry.id, running);
@@ -1715,9 +1800,11 @@ export class ConversationDeletions {
         try { entries = this.pending(); } catch (error) { console.error("conversation deletion: the pending deletions could not be read; they stay as they are", error); break; }
         const left = entries.filter((entry) => wanted.has(entry.id) && !visited.has(entry.id));
         if (!left.length) break;
-        let journaled = new Set<string>();
-        try { journaled = new Set(this.journaledHomes().map((home) => homeKey(home.engine, home.home))); } catch { /* the order is only an order */ }
-        const hasJournal = (entry: PendingConversationDeletion) => (entry.engineHomes ?? []).some((home) => journaled.has(homeKey(home.engine, home.home)));
+        let journaled: Set<string> | undefined;
+        try { journaled = new Set(this.journaledHomes().map((home) => homeKey(home.engine, home.home))); } catch { /* the order is only an order, and the hold stays */ }
+        const hasJournal = (entry: PendingConversationDeletion) => (entry.engineHomes ?? []).some((home) => journaled?.has(homeKey(home.engine, home.home)));
+        // a home whose crash journal is repaired, or that no deletion left in this pass can repair: an owner's turn there does not wait for the others
+        if (journaled) this.releaseBootHold(new Set(left.flatMap((entry) => (entry.engineHomes ?? []).map((home) => homeKey(home.engine, home.home))).filter((key) => journaled!.has(key))));
         const next = [...left].sort((a, b) => Number(hasJournal(b)) - Number(hasJournal(a)) || (a.lastTriedAt ?? 0) - (b.lastTriedAt ?? 0))[0]!;
         visited.add(next.id);
         if (next.threadIds.some((id) => this.bootIsLive?.(id))) { console.warn("conversation deletion: a pending deletion's conversation is live; it is left for the next start"); continue; }
@@ -1812,9 +1899,10 @@ export class ConversationDeletions {
     await this.drain(ids);
   }
 
-  /** A boot record not yet prepared names this thread: its rows may still be there, and it stays out of sight until they are gone. */
+  /** A boot record not yet prepared, or a deletion that still owes a step, names this thread: it stays out of sight until all of it is gone. */
   isDeleting(threadId: string): boolean {
     for (const entry of this.unprepared.values()) if (entry.threadIds.includes(threadId)) return true;
+    for (const { threadIds } of this.recordsOwed.values()) if (threadIds.includes(threadId)) return true;
     return false;
   }
 
@@ -1837,11 +1925,7 @@ export class ConversationDeletions {
   }
 
   private hasTable(name: string): boolean {
-    try {
-      return Boolean(this.options.database().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
-    } catch {
-      return false;
-    }
+    return Boolean(this.options.database().prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
   }
 
   /** Whether a message outside `threadIds` names this attachment file. Answered from the attachment-name index (a keyed read, each
@@ -1934,11 +2018,12 @@ function dedupeLeftovers(leftovers: DeletionLeftover[]): DeletionLeftover[] {
  * refused; the record is then dropped and nothing is removed. `settle` runs
  * after the commit and before any file goes (retire idle engine sessions, so
  * nothing writes to a transcript after it is removed). */
-export async function runConversationDeletion<T>(deletions: ConversationDeletions, input: DeletionInput, commit: () => T, settle?: () => Promise<void>): Promise<{ result: T; report: DeletionReport }> {
+export async function runConversationDeletion<T>(deletions: ConversationDeletions, input: DeletionInput, commit: (failedThreads: string[]) => T, settle?: () => Promise<void>): Promise<{ result: T; report: DeletionReport }> {
   const entry = deletions.begin(input, await deletions.collectLogSessions(input.threadIds, input));
+  const failedThreads: string[] = [];
   let result: T;
   try {
-    result = commit();
+    result = commit(failedThreads);
   } catch (error) {
     deletions.threw(entry);
     throw error;
@@ -1948,6 +2033,6 @@ export async function runConversationDeletion<T>(deletions: ConversationDeletion
     return { result, report: { leftovers: [], failed: [] } };
   }
   try { await settle?.(); } catch { /* the files go regardless */ }
-  await deletions.forget(entry.threadIds);
+  await deletions.forget(entry, false, failedThreads);
   return { result, report: await deletions.finish(entry) };
 }

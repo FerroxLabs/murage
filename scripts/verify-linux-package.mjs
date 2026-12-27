@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { verifyCuaInventory } from "./cua-linux-inventory.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 import {
   CLOUDFLARED_ASSETS,
@@ -125,132 +126,6 @@ function requireContained(root, target) {
   }
 }
 
-function verifyCompliance(licenses, label) {
-  const notices = readFileSync(path.join(licenses, "THIRD_PARTY_NOTICES.md"), "utf8");
-  const html = readFileSync(path.join(licenses, "THIRD_PARTY_LICENSES.html"), "utf8");
-  const sbom = JSON.parse(readFileSync(path.join(licenses, "SBOM.cdx.json"), "utf8"));
-  const components = sbom.components ?? [];
-  if (components.length !== 399) {
-    fail(`${label} SBOM must contain 387 registry packages, 11 Cua packages, and Inter`);
-  }
-  const componentRefs = new Set();
-  for (const component of components) {
-    const reference = component["bom-ref"];
-    if (typeof reference !== "string" || reference.length === 0) {
-      fail(`${label} SBOM component has no bom-ref: ${component.name ?? "unknown"}`);
-    }
-    if (componentRefs.has(reference)) fail(`${label} SBOM repeats bom-ref ${reference}`);
-    componentRefs.add(reference);
-  }
-  const registry = components.filter((component) => component.group === "crates.io");
-  const trycua = components.filter((component) => component.group === "trycua");
-  const fonts = components.filter((component) => component.group === "rsms");
-  if (registry.length !== 387 || trycua.length !== 11 || fonts.length !== 1) {
-    fail(`${label} SBOM component groups do not match the reviewed runtime graph`);
-  }
-  const trycuaNames = trycua.map((component) => component.name).sort();
-  if (
-    JSON.stringify(trycuaNames) !==
-    JSON.stringify([
-      "cua-agent-setup",
-      "cua-cursor-motion",
-      "cua-driver",
-      "cua-driver-contract",
-      "cua-driver-core",
-      "cua-driver-sdk",
-      "cua-home",
-      "cua-telemetry",
-      "cursor-overlay",
-      "cursor-theme-cli",
-      "platform-linux",
-    ])
-  ) {
-    fail(`${label} SBOM Cua workspace allowlist changed`);
-  }
-  if (fonts[0]?.name !== "Inter" || fonts[0]?.version !== "4.001") {
-    fail(`${label} SBOM is missing the reviewed Inter font component`);
-  }
-  const registryIds = new Set();
-  for (const component of registry) {
-    // The CUA driver SBOM is produced by a downloaded upstream release, so it
-    // still carries the pre-fork namespace. The rebrand renamed this reader and
-    // left the producer alone, which is why this gate started failing. Accept
-    // either name: ours for when we build the driver, theirs for the artifact
-    // we actually ship today.
-    const packageId = component.properties?.find(
-      (property) =>
-        property.name === "murage:cargo:package-id" ||
-        property.name === "openmausbot:cargo:package-id",
-    )?.value;
-    if (typeof packageId !== "string" || !packageId.startsWith("registry+")) {
-      fail(`${label} SBOM registry component has no exact Cargo package ID`);
-    }
-    if (registryIds.has(packageId)) fail(`${label} SBOM repeats ${packageId}`);
-    registryIds.add(packageId);
-    if (!component.hashes?.some((hash) => hash.alg === "SHA-256" && /^[a-f0-9]{64}$/.test(hash.content))) {
-      fail(`${label} SBOM registry component has no Cargo.lock checksum: ${component.name}`);
-    }
-    if (!notices.includes(`| ${component.name.replaceAll("|", "\\|")} | ${component.version} |`)) {
-      fail(`${label} notices are missing SBOM attribution for ${component.name}@${component.version}`);
-    }
-  }
-  const attributed = new Set(
-    [...html.matchAll(/<tr data-package-id="([^"]+)">/g)].map((match) => match[1]),
-  );
-  if (attributed.size !== 387) {
-    fail(`${label} license report does not cover the reviewed 387 registry packages`);
-  }
-  for (const packageId of attributed) {
-    if (!registryIds.has(packageId)) {
-      fail(`${label} license report contains an unknown Cargo package: ${packageId}`);
-    }
-  }
-  const mpls = components
-    .filter((component) => JSON.stringify(component.licenses).includes("MPL-2.0"))
-    .map((component) => `${component.name}@${component.version}`)
-    .sort();
-  if (
-    JSON.stringify(mpls) !==
-    JSON.stringify([
-      "option-ext@0.2.0",
-      "uniffi@0.31.0",
-      "uniffi_core@0.31.0",
-      "uniffi_internal_macros@0.31.0",
-      "uniffi_macros@0.31.0",
-      "uniffi_meta@0.31.0",
-      "uniffi_pipeline@0.31.0",
-    ])
-  ) {
-    fail(`${label} MPL component set changed`);
-  }
-  const rootDependency = sbom.dependencies?.find(
-    (dependency) => dependency.ref === "pkg:generic/cua-driver-linux-x64@0.73.7",
-  );
-  const rootReferences = rootDependency?.dependsOn;
-  const uniqueRootReferences = new Set(rootReferences ?? []);
-  if (
-    !Array.isArray(rootReferences) ||
-    rootReferences.length !== componentRefs.size ||
-    uniqueRootReferences.size !== rootReferences.length ||
-    [...uniqueRootReferences].some((reference) => !componentRefs.has(reference))
-  ) {
-    fail(`${label} SBOM root must reference every reviewed component`);
-  }
-  for (const expected of [
-    "Mozilla Public License 2.0",
-    "SIL Open Font License 1.1",
-    "bumpalo@3.20.2",
-    "typed-path@0.12.3",
-    "zip@8.6.0",
-    "zlib-rs@0.6.6",
-    "zopfli@0.8.3",
-  ]) {
-    if (!(html + notices.replaceAll(" | ", "@")).includes(expected)) {
-      fail(`${label} compliance records are missing ${expected}`);
-    }
-  }
-}
-
 function verifyCuaResources(resources, label, {
   directoryMode = 0o755,
   validateRuntimePath = true,
@@ -277,8 +152,8 @@ function verifyCuaResources(resources, label, {
   requireContained(cuaRoot, driver);
   requireContained(cuaRoot, cursorTheme);
   const expectedHashes = new Map([
-    [driver, "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25"],
-    [cursorTheme, "6f4e6ca429c83a14c4ca8354566eb3a0bd8562339167779ef552977b895da574"],
+    [driver, "a2c1c2de1b92851b8a90d68b5a36c6731638a1ce0b6b6557e81b4b77a7112e23"],
+    [cursorTheme, "833c6c4f51995e54a232c71776222f938da0681ad952c32dd3f83cc7ddb81b29"],
   ]);
   for (const [file, expected] of expectedHashes) {
     const actual = sha256(file);
@@ -296,7 +171,7 @@ function verifyCuaResources(resources, label, {
     env: commandEnvironment,
     timeout: 5_000,
   }).trim();
-  if (version !== "cua-driver 0.73.7") fail(`${label} CUA version is ${JSON.stringify(version)}`);
+  if (version !== "cua-driver 0.84.1") fail(`${label} CUA version is ${JSON.stringify(version)}`);
   const manifest = JSON.parse(
     execFileSync(driver, ["manifest"], {
       encoding: "utf8",
@@ -314,9 +189,9 @@ function verifyCuaResources(resources, label, {
   }
   if (
     manifest.schema_version !== "1" ||
-    manifest.binary_version !== "0.73.7" ||
+    manifest.binary_version !== "0.84.1" ||
     invocationPath !== realpathSync(driver) ||
-    JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(["mcp"])
+    JSON.stringify(manifest.mcp_invocation?.args) !== JSON.stringify(["mcp", "--legacy-mcp"])
   ) {
     fail(`${label} CUA manifest does not match the packaged executable`);
   }
@@ -329,18 +204,18 @@ function verifyCuaResources(resources, label, {
   const release = JSON.parse(readFileSync(path.join(cuaRoot, "release.json"), "utf8"));
   const expectedRelease = {
     schemaVersion: 1,
-    version: "0.73.7",
+    version: "0.84.1",
     platform: "linux",
     arch: "x64",
     archive: {
-      name: "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
+      name: "cua-driver-rs-0.84.1-linux-x86_64-binary.tar.gz",
       url:
-        "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.73.7/" +
-        "cua-driver-rs-0.73.7-linux-x86_64-binary.tar.gz",
-      size: 30_943_130,
-      sha256: "dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e",
+        "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/" +
+        "cua-driver-rs-0.84.1-linux-x86_64-binary.tar.gz",
+      size: 31_557_343,
+      sha256: "264a2e629ecb3d3b5217d361f604f043cba6883fafc439c0deb0a02d48b40a3a",
     },
-    sourceCommit: "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+    sourceCommit: "7146d0d8ae3869bc5ddff8738603231f3a50bcbc",
     files: {
       "cua-driver": { sha256: expectedHashes.get(driver), mode: "0755" },
       "cua-cursor-theme": { sha256: expectedHashes.get(cursorTheme), mode: "0755" },
@@ -356,7 +231,7 @@ function verifyCuaResources(resources, label, {
   for (const expected of ["uniffi_core@0.31.0", "option-ext@0.2.0"]) {
     if (!components.has(expected)) fail(`${label} SBOM is missing ${expected}`);
   }
-  verifyCompliance(licenses, label);
+  verifyCuaInventory(licenses, label);
 
   if (validateRuntimePath) {
     const validation = validateDriverCandidate(driver);

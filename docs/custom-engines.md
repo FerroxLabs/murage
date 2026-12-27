@@ -2,11 +2,11 @@
 
 ## Fuigo on Flux Router
 
-New Fuigo chats on Flux Auto can send their first message while the Flux model
-list is unavailable, as long as Flux can still answer model requests. If you
-choose a specific model, Fuigo still needs to confirm that model before sending.
-Fuigo also confirms Flux Auto first for later messages, in group chats, and when
-a `FUIGO_CONFIG` or `FUIGO_CONFIG_PATH` overlay sets a model or an endpoint.
+Fuigo chats on Flux Auto, new and existing, can send while the Flux model list
+is unavailable, as long as Flux can still answer model requests. If you choose a
+specific model, Fuigo still needs to confirm that model before sending. Fuigo
+also confirms Flux Auto first when your own Fuigo configuration sets an endpoint
+or changes that model.
 
 With the bundled Fuigo, Murage names chats from the first message without a
 separate model request for the title. A custom file overlay supplied through

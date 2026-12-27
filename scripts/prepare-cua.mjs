@@ -1,13 +1,16 @@
 // Stage the macOS CUA executable and native SDK outside ASAR. The npm SDK
 // deliberately does not ship the `cua-driver` CLI, so packaging must fail
 // loudly instead of producing an app whose "This computer" option can never
-// work. CUA_DRIVER_PATH is the CI/release override; otherwise an exact-version
-// installed binary or the checksummed official release asset is used.
+// work. The driver is the pinned release file, from CUA_DRIVER_PATH, from the
+// cache of an earlier run, or downloaded. Whichever it is, its SHA-256 is
+// compared before the file is started, copied or signed; any other file stops
+// the build. An installed CuaDriver.app is not a source: its driver is signed as
+// part of that app, so its digest is never the one of the release file.
 import { createHash } from "node:crypto";
-import { copyFile, mkdir, readFile, stat, chmod, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rename, stat, chmod, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { execFile } from "node:child_process";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { build } from "esbuild";
@@ -31,24 +34,24 @@ const expectedVersion = String(sdkPackage.version);
 // NATIVE_ASSETS cover the two dylib/.node files the npm optional packages
 // deliver, which used to be copied into the app unverified.
 //
-// Provenance for 0.73.7: the darwin-universal archive digest matches the
+// Provenance for 0.84.1: the darwin-universal archive digest matches the
 // release's own checksums.txt, its `cua-driver` member is a Mach-O universal
 // x86_64+arm64 executable, and both @trycua/cua-driver-darwin-* archives were
 // downloaded without install scripts, verified against their published
 // SHA-512 integrity and SHA-1 shasum, then SHA-256 hashed. The Developer ID
 // signature was NOT checked on the Linux build host: run the codesign checks
-// listed in cua-driver-0.73.7-provenance.json on a Mac before shipping.
-// Both darwin packages publish the same universal dylib/.node bytes at 0.73.7,
-// but they are pinned per arch so a future single-arch upstream split fails
-// here instead of silently shipping the wrong slice.
+// listed in cua-driver-0.84.1-provenance.json on a Mac before shipping.
+// At 0.84.1 each darwin package carries only its own architecture's
+// dylib/.node (0.73.7 published one universal pair in both), so the two
+// pins differ.
 const NATIVE_ASSETS = Object.freeze({
   arm64: Object.freeze({
-    "libcua_driver_sdk.dylib": "11e067fc26f8aee0a018615a1a31aff63f8c4b95d9b00741b1004bdeb521b5f3",
-    "cua_driver_node_runtime.node": "6fbdff5aa2786e6eac62ef944d0f438e709e491f8d52cfa0322ae2e09e494ccc",
+    "libcua_driver_sdk.dylib": "9f8eb70953b9d77280acbfdaea194762a1ef2a6d70afb308e9201d6206d72735",
+    "cua_driver_node_runtime.node": "dedc2d6c6fb79c213aee8c109054e2dae165e4de6b1db2ebebfe4ba6a7c07172",
   }),
   x64: Object.freeze({
-    "libcua_driver_sdk.dylib": "11e067fc26f8aee0a018615a1a31aff63f8c4b95d9b00741b1004bdeb521b5f3",
-    "cua_driver_node_runtime.node": "6fbdff5aa2786e6eac62ef944d0f438e709e491f8d52cfa0322ae2e09e494ccc",
+    "libcua_driver_sdk.dylib": "346fd4dfca61d67e484d20875ae86fa7c69ddfb5c9b212513eed010cab3d5908",
+    "cua_driver_node_runtime.node": "2493fc005f67b2e81042d87010efe3eeb2356773a42ee50f8bfd3c5588430b22",
   }),
 });
 if (expectedVersion !== release.version) {
@@ -57,23 +60,27 @@ if (expectedVersion !== release.version) {
   );
 }
 
-async function binaryVersion(candidate) {
-  if (!candidate || !existsSync(candidate)) return null;
-  try {
-    const { stdout } = await run(candidate, ["--version"], { timeout: 5000 });
-    return stdout.match(/cua-driver\s+([\d.]+)/)?.[1] ?? null;
-  } catch {
-    return null;
+const provenance = JSON.parse(await readFile(new URL(`./cua-driver-${release.version}-provenance.json`, import.meta.url), "utf8"));
+const executableSha256 = provenance.packages.find((entry) => entry.name === release.file).executable.sha256;
+
+/** The bytes of the driver at `file`, only when they are the pinned ones. */
+async function pinnedDriver(file, advice) {
+  const bytes = await readFile(file);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  if (digest !== executableSha256) {
+    throw new Error(`CUA Driver ${release.version} at ${file} is not the pinned release file: expected ${executableSha256}, got ${digest}. ${advice}`);
   }
+  return bytes;
 }
 
 async function officialBinary() {
   const cache = join(root, "node_modules", ".cache", "murage", `cua-driver-${release.version}`);
   const cachedBinary = join(cache, "cua-driver");
-  if ((await binaryVersion(cachedBinary)) === expectedVersion) return cachedBinary;
+  if (existsSync(cachedBinary)) return cachedBinary;
 
   await safeWipe(cache, { within: root });
-  await mkdir(cache, { recursive: true });
+  const unpacked = join(cache, "unpacked");
+  await mkdir(unpacked, { recursive: true });
   console.log(`Downloading CUA Driver ${release.version} from the official release…`);
   const response = await fetchPinned(release.url, { headers: { "user-agent": "Murage-packager" } }, { timeoutMs: 180_000, sha256: release.sha256 });
   if (!response.ok) throw new Error(`CUA Driver download failed: HTTP ${response.status}`);
@@ -84,43 +91,31 @@ async function officialBinary() {
   }
   const archive = join(cache, release.file);
   await writeFile(archive, bytes);
-  await run("/usr/bin/tar", ["-xzf", archive, "-C", cache, "cua-driver"]);
-  await chmod(cachedBinary, 0o755);
-  if ((await binaryVersion(cachedBinary)) !== expectedVersion) {
-    throw new Error(`downloaded CUA Driver does not report version ${expectedVersion}`);
-  }
+  await run("/usr/bin/tar", ["-xzf", archive, "-C", unpacked, "cua-driver"]);
+  await chmod(join(unpacked, "cua-driver"), 0o755);
+  // Moved into place whole, so an interrupted run leaves nothing that a later one takes for the cached driver.
+  await rename(join(unpacked, "cua-driver"), cachedBinary);
   return cachedBinary;
 }
 
-let binary;
-if (process.env.CUA_DRIVER_PATH) {
-  const suppliedVersion = await binaryVersion(process.env.CUA_DRIVER_PATH);
-  if (suppliedVersion !== expectedVersion) {
-    throw new Error(
-      `CUA_DRIVER_PATH must point to cua-driver ${expectedVersion}; found ${suppliedVersion ?? "an unreadable binary"}`,
-    );
-  }
-  binary = process.env.CUA_DRIVER_PATH;
-} else {
-  // The locally installed app may be a single-arch build; both shipped arches
-  // need it, so fall back to the official universal binary rather than fail.
-  const installed = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
-  const installedUniversal = async () => {
-    try {
-      const { stdout } = await run("/usr/bin/lipo", ["-archs", installed]);
-      return stdout.includes("arm64") && stdout.includes("x86_64");
-    } catch {
-      return false;
-    }
-  };
-  binary =
-    (await binaryVersion(installed)) === expectedVersion && (await installedUniversal())
-      ? installed
-      : await officialBinary();
-}
+// Absolute, so the file that is compared is the one that is started: a bare name would be looked up in PATH.
+const supplied = process.env.CUA_DRIVER_PATH && resolve(process.env.CUA_DRIVER_PATH);
+const binary = supplied || (await officialBinary());
+// Every source passes here before anything else touches the file. Only the staged copies are signed again below, never the
+// original, so the next run compares and copies the same original.
+const driverBytes = await pinnedDriver(
+  binary,
+  supplied
+    ? `CUA_DRIVER_PATH must be the unchanged cua-driver from ${release.file}, not a copy that was signed again.`
+    : `Delete ${dirname(binary)} and run this again to download it.`,
+);
 const details = await stat(binary);
 if (!details.isFile() || (details.mode & 0o111) === 0) {
   throw new Error(`cua-driver is not an executable file: ${binary}`);
+}
+const { stdout: versionText } = await run(binary, ["--version"], { timeout: 5000 });
+if (versionText.match(/cua-driver\s+([\d.]+)/)?.[1] !== expectedVersion) {
+  throw new Error(`the pinned cua-driver at ${binary} does not report version ${expectedVersion}`);
 }
 
 // The mac app ships for two architectures, each with its own staging dir that
@@ -144,12 +139,11 @@ for (const arch of MAC_ARCHES) {
   const archStage = join(stage, arch);
   await safeWipe(archStage, { within: root });
   await mkdir(archStage, { recursive: true });
-  await copyFile(binary, join(archStage, "cua-driver"));
+  await writeFile(join(archStage, "cua-driver"), driverBytes);
   await chmod(join(archStage, "cua-driver"), 0o755);
-  // A binary copied out of CuaDriver.app retains a bundle-relative signature
-  // whose Info.plist no longer exists at the new path. Give the staged file a
-  // valid temporary signature; electron-builder replaces it with the enclosing
-  // app's identity during its nested-code signing pass.
+  // Give the staged file a temporary signature of its own; electron-builder
+  // replaces it with the enclosing app's identity during its nested-code
+  // signing pass.
   await run("/usr/bin/codesign", ["--force", "--sign", "-", "--options", "runtime", join(archStage, "cua-driver")]);
 
   const nativeDir = join(archStage, "cua-sdk", "native");

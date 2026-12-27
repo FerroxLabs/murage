@@ -23,6 +23,7 @@ import { learningEventLabel } from "@/lib/memory-learning-text";
 import { Switch } from "./SettingsPrimitives";
 import { Disclosure } from "./MemoryLearningControls";
 import { allHeldTasks } from "@/lib/task-window";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 const ACTION = `min-h-11 rounded-lg px-3 text-[13px] text-ink hover:bg-raised disabled:opacity-50 ${FOCUS}`;
@@ -168,7 +169,7 @@ export function LearningView({ botName, data, handlers, now: fixedNow, defaultMo
   const editForm = (max: number, label: string, onSave: (text: string) => Promise<unknown>, focusAfter: string, saveLabel = s("save")) => (
     <form className="flex min-w-0 flex-1 basis-full flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); const text = draft.trim(); if (!text) return; void run(async () => { await onSave(text); setEditing(null); }, focusAfter); }}>
       <input ref={field} value={draft} maxLength={max} disabled={busy} aria-label={label} onChange={event => setDraft(event.target.value)}
-        onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setEditing(null); setFocusNext(focusAfter); } }} className={FIELD} />
+        onKeyDown={event => { if (escapeCancels(event)) { event.stopPropagation(); setEditing(null); setFocusNext(focusAfter); } }} className={FIELD} />
       <button type="submit" disabled={busy || !draft.trim()} className={ACTION}>{saveLabel}</button>
       <button type="button" disabled={busy} className={ACTION} onClick={() => { setEditing(null); setFocusNext(focusAfter); }}>{s("cancel")}</button>
     </form>

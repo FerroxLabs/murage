@@ -16,6 +16,8 @@ export function setWrittenMeter(meter: WrittenMeter): void { writtenMeter = mete
 
 /** On non-Windows OSes, resourceUsage().fsWrite is getrusage's block-output count, charged at 512 bytes per block. */
 export const BLOCK_BYTES = 512;
+export const IO_BUDGET_INTERVAL_MS = 60_000;
+export const IO_BUDGET_BYTES_PER_MINUTE = 50 * 1024 * 1024;
 
 /** The process's cumulative disk write blocks: getrusage's count off Windows, 0 on win32 (see the header). */
 export function osWriteBlocks(usage: { fsWrite: number } = process.resourceUsage(), platform: string = process.platform): number {

@@ -26,6 +26,8 @@ const { ComputerDestinationGrid } = await import("./ComputerPanel");
 const { BrowserExtensionPanel } = await import("./BrowserExtensionPanel");
 const { BrowserChoice } = await import("./BrowserChoice");
 const { BrowserUnavailableRow } = await import("./BrowserUnavailableRow");
+const { BrowserRecoveryAction } = await import("./BrowserRecoveryAction");
+const { selectComputerPanelView, useComputerPanelView } = await import("@/lib/computer-panel-view");
 const { BrowserSetupCard } = await import("./BrowserSetupCard");
 const { BrowserPreflight } = await import("./BrowserPreflight");
 const { useStore } = await import("@/state/store");
@@ -74,6 +76,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input), method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (method === "PATCH" && url === "/api/config") return json(JSON.parse(String(init!.body)));
     if (url.startsWith("/api/browser-choice/setup-list")) return json({ bots: setupBots });
     // B16 class sites: the chat setup card (BrowserSetupCard.tsx) reads its card from this route (server browser-setup GET).
     if (url.startsWith("/api/threads/t1/browser-setup/")) return json({ setup: setupCard, profiles: [], storeUrl: "https://store.example/detail/murage", extensionBuild: "release" });
@@ -877,4 +880,39 @@ describe("a chosen browser that waits", () => {
     expect(line?.textContent).toContain(text); expect(line?.textContent).not.toMatch(/couldn't start|isn't connected|checking the browser/);
     expect([...line!.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch now (stops the turn)"]);
   });
+});
+
+describe("a recovery that leads to the Browser opens the Browser (1.0.28)", () => {
+  it.each([
+    ["BrowserRecoveryAction.tsx", () => h(BrowserRecoveryAction, { botId: "b1", code: "handoff" })],
+    ["BrowserUnavailableRow.tsx", () => h(BrowserUnavailableRow, { reason: codedBrowserReason("browser_extension_setup_required", "raw", 0), botName: "Sable", botId: "b1" })],
+  ])("%s, also when the bar had the Computer chosen", async (_file, card) => {
+    const View = () => h("i", { "data-view": "" }, useComputerPanelView("b1"));
+    const { container } = mount(h("div", null, h(View), card()));
+    act(() => selectComputerPanelView("b1", "computer"));
+    await act(async () => { container.querySelector("button")!.click(); });
+    expect(forced.dispatch).toHaveBeenCalledWith({ type: "toggleComputer", open: true });
+    expect(container.querySelector("[data-view]")!.textContent).toBe("browser");
+  });
+});
+
+it("DAYFIX8 Add profile saves the trimmed name before previewing the switch", async () => {
+  await render(builtinBot, BrowserChoice);
+  const select = document.querySelector<HTMLSelectElement>("details select")!;
+  const last = select.options[select.length - 1];
+  expect(last.textContent).toContain("Add profile");
+  await act(async () => { select.value = last.value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  const name = document.querySelector<HTMLInputElement>('input[aria-label="Profile name"]')!;
+  expect(name.maxLength).toBe(40);
+  const save = name.form!.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  expect(save.disabled).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "  Guest  ");
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(save);
+  const writes = calls.filter(c => c.method === "PATCH");
+  expect(writes).toEqual([{ url: "/api/config", method: "PATCH", body: { browserProfiles: [{ id: "guest-2", name: "Guest" }], expectedBrowserProfiles: [] } }]);
+  expect(calls.some(c => c.url.includes("browser-choice/preview?mode=builtin&profile=guest-2"))).toBe(true);
+  expect(document.querySelector('[role="dialog"]')).toBeTruthy();
 });

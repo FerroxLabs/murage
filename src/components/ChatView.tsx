@@ -50,7 +50,7 @@ import {
   X,
 } from "lucide-react";
 import { WorkingDots } from "@/components/WorkingIndicator";
-import { HelpersLine, HelpersSummary } from "@/components/HelpersLine";
+import { HelpersLine } from "@/components/HelpersLine";
 import { pickSubtasks } from "@/lib/subtasks";
 import { beginEdit, discardEdit, editChangesNothing, editDraftStore, editFailed, editSent, stopSaving, typeEdit, type EditDrafts } from "@/lib/edit-drafts";
 import { newSendId } from "@/lib/send-id";
@@ -75,14 +75,14 @@ import {
 import { newDeleteAttempt } from "@/state/page-intent";
 import { EngineSetup } from "./EngineSetup";
 import { signInWall, type FuigoWall } from "./engine/SignInWall";
-import { LAZY_RETRY_TEXT, retryableLazy } from "./LazyBoundary";
+import { LAZY_RETRY_TEXT, LazyBoundary, retryableLazy } from "./LazyBoundary";
 import { claudeUpdateTarget } from "@/lib/claude-update";
 import { hermesPinNoteProfile, hermesPinNoteText } from "../../shared/hermes-pin-note";
 import { FluxNotReadyCard, ProviderErrorCard } from "./ProviderErrorCard";
 import { RuntimeErrorCard } from "./RuntimeErrorCard";
 import { OPEN_MODEL_PICKER_EVENT } from "@/lib/local-models-view";
 import { GatewayBusyCard, GatewayBusyRetrying, gatewayBusyReason } from "./GatewayBusyCard";
-import { isFluxPlanRefusal, NOT_ON_PLAN_LINE } from "../../shared/flux-refusal-copy.ts";
+import { isFluxPlanRefusal, NOT_ON_PLAN_LINE, STEPS_ALREADY_RAN } from "../../shared/flux-refusal-copy.ts";
 import { isCloudFluxLine, type ProviderErrorInfo } from "../../shared/provider-error";
 import type { IncidentMessageSelection } from "./DiagnosticDetails";
 import { BotAvatar } from "./Avatar";
@@ -92,7 +92,6 @@ import { TurnPresence } from "./TurnPresence";
 import { LiveThinking } from "./LiveThinking";
 import { LivePlanCard } from "./LivePlanCard";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { ApprovedStepsRow, isApprovedStepsLine } from "./ApprovedStepsRow";
 import { ImageRecordRow, isImageRecordLine } from "./ImageRecordRow";
 import { anchoredScrollTop, useKeyboardInset } from "@/lib/visual-viewport";
 import { showWorkingDots } from "@/lib/turn-tail";
@@ -103,11 +102,13 @@ import { queueStatusWords } from "@/lib/approval-queue";
 import { liveActivityLabel, modelStillThinking, turnStatusLabel } from "@/lib/live-activity";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LiveReplyBubble, useStreamPaint } from "./LiveReplyBubble";
+import { restoreSelection, type KeptSelection } from "@/lib/kept-selection";
 import { streamPaintText } from "@/lib/stream-paint";
 import { OptionCard, shouldHideOnboardingCard, permissionCardRenderable } from "./OptionCard";
-import { ApprovalCard } from "./ApprovalCard";
+import { ApprovalCard, heldAtComposer, heldRequestOf } from "./ApprovalCard";
 import { isQuestionCard } from "../../shared/questions";
 import { Composer } from "./Composer";
+import { StopTurn } from "./StopTurn";
 import { WorkThreadNotice } from "./WorkThreadNotice";
 import { IntakeTurn } from "./IntakeTurn";
 import { readIntakeCard } from "@/lib/onboarding-intake";
@@ -139,6 +140,7 @@ import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { AttachedFileChips, AttachedImageGallery } from "./AttachmentPreview";
 import { ScreenFrameMedia } from "./ImageMedia";
 import { LazyWorkspacePane } from "./WorkspacePaneLazy";
+import { useBotSidePanel } from "@/lib/use-bot-side-panel";
 import { RenameTitle } from "./RenameTitle";
 
 import { SpeakButton } from "./SpeakButton";
@@ -157,12 +159,11 @@ import { useFocusMessage } from "@/lib/focus-message";
 import { ExportPasteNote } from "./ExportPasteNote";
 import { FromPhoneLine } from "./FromPhoneLine";
 import { canEditLine } from "@/lib/compose-link";
-import { describeRunRaw, groupTranscript, interimSteps, itemKeyHolding, transcriptItemKey } from "@/lib/activity-runs";
+import { groupTranscript, itemKeyHolding, liveStepsId, transcriptItemKey } from "@/lib/activity-runs";
 import { TranscriptTail } from "./TranscriptTail";
 import { tailOf } from "@/lib/transcript-tail";
 import { VirtualTranscript } from "./VirtualTranscript";
-import { ActivityRun, InterimStepsRow } from "./ActivityRun";
-import { TurnNarrationRun } from "./TurnNarrationRun";
+import { ApprovalWaitingRow, JumpToQuestion, LazyStepsLine } from "./LazyStepsLine";
 import { WEBHOOK_LOADING_TEXT, useWebhookDisplayText, useWebhookMessageView } from "@/lib/webhook-message-lazy";
 import { splitTranscriptAttachments } from "@/lib/composer-attachments";
 import { BOTTOM_FOLLOW_THRESHOLD, followTarget, shouldResumeBottomFollow, useBottomFollowResize } from "@/lib/bottom-follow";
@@ -178,7 +179,7 @@ import {
   bubbleTapOpensActions,
 } from "@/lib/transcript-chrome";
 import { useCoarsePointer, useNarrowViewport } from "@/lib/media-query";
-import { enterSends } from "@/lib/composer-enter";
+import { enterSends, escapeCancels } from "@/lib/composer-enter";
 import { currentSendKey, subscribeSendKey } from "@/lib/send-key";
 import { fetchOriginalScreenFrame, usePagedScreenFrame } from "@/lib/paged-screen-frame";
 import { isPhoneClient } from "@/lib/phone-client";
@@ -210,7 +211,7 @@ import { canScroll, describeKeyTarget, jumpScrollBehavior, jumpToLatestVisible, 
 import { t } from "@/lib/i18n";
 import type { AppSettingsSection } from "@/lib/settings-sections";
 import { copyOrReport, useCopyFeedback } from "@/lib/copy-text";
-import { BotSignInOffer, ChatComposerGate, useChatSignIn } from "@/components/cloud/BotSignInOffer";
+import { BotSignInOffer, ChatComposerGate, composerSignIn, useChatSignIn } from "@/components/cloud/BotSignInOffer";
 import { fluxReadyOf, fuigoPendingHere, LAUNCH_HIDDEN_ENGINES, ownSignedInOf } from "@/lib/cloud-signin-status";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import { TeachOfferCard, type TeachCardPhase } from "./TeachOfferCard";
@@ -219,6 +220,7 @@ import { isCloudOrigin } from "@/lib/cloud-workspace";
 import { useDesktopSurface } from "@/lib/use-surface";
 import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { setComposerDraftText } from "@/lib/drafts";
+import { shortcutIsFree } from "@/lib/escape-layer";
 
 /** Long user messages collapse behind a fade so pasted walls of text don't
  * bury the conversation; bots get full markdown. */
@@ -443,6 +445,7 @@ export function MessageActionSheet({
  * the terminal. */
 // "Update Claude for me" loads on first use; most chats never need it.
 const ClaudeUpdatePrompt = retryableLazy(() => import("./ClaudeUpdatePrompt")).Component;
+const BotSidePanel = retryableLazy(() => import("./BotSidePanel").then((module) => ({ default: module.BotSidePanel })));
 // Find in this conversation loads when someone asks for it (Cmd+F).
 const ChatFindBar = retryableLazy(() => import("./ChatFindBar").then((module) => ({ default: module.ChatFindBar })));
 
@@ -549,7 +552,7 @@ function BubbleEditor({
             e.preventDefault();
             submit();
           }
-          if (e.key === "Escape") onCancel();
+          if (escapeCancels(e)) onCancel();
         }}
         enterKeyHint={coarsePointer ? "enter" : "send"}
         rows={Math.min(10, Math.max(2, draft.split("\n").length))}
@@ -1164,6 +1167,7 @@ export const MessagesList = memo(function MessagesList({
   scrollRef,
   followRef,
   follow,
+  noComposer = false,
 }: {
   bot: Bot;
   messages: Message[];
@@ -1189,6 +1193,8 @@ export const MessagesList = memo(function MessagesList({
   scrollRef: RefObject<HTMLDivElement | null>;
   followRef: RefObject<boolean>;
   follow: boolean;
+  /** Nothing to type in here, so no box for a held approval: it keeps a row. */
+  noComposer?: boolean;
 }) {
   const { dispatch } = useStoreActions();
   const state = useStoreSelector(useMemo(() => messagesSelector(bot.threadId), [bot.threadId]));
@@ -1198,12 +1204,11 @@ export const MessagesList = memo(function MessagesList({
   // own action trigger. Asked once here rather than in every Bubble: one
   // matchMedia subscription for the transcript instead of one per row.
   const narrow = useNarrowViewport();
-  // Finished tool chips become compact runs; settled assistant narration
-  // becomes one reversible turn row while the terminal answer stays visible.
+  // One steps line per turn (spec/STEPS.md), counted over every loaded row, not only the mounted window.
   const helperRuns = useStreamHelpers().runs[bot.threadId];
-  const items = useMemo(() => groupTranscript(messages, helperRuns), [messages, helperRuns]);
-  // 1020: a step between two texts of one turn stays named between them, so they read as one reply
-  const stepsBetween = useMemo(() => interimSteps(messages, showToolCalls), [messages, showToolCalls]);
+  const hasMore = Boolean(bot.hasMore);
+  const items = useMemo(() => groupTranscript(messages, { transcript, hasMore, helperRuns }), [messages, transcript, hasMore, helperRuns]);
+  const liveSteps = liveStepsId(transcript, useTurnLive(bot.threadId), Boolean(bot.busy));
   // QW Q2: the bot messages whose question fences became cards, read across the whole active branch
   const fenceCards = useMemo(() => questionFenceCards(transcript), [transcript]);
   const instances = state.instances;
@@ -1224,7 +1229,8 @@ export const MessagesList = memo(function MessagesList({
   // A search hit inside a folded run has to open it: the fold keeps the
   // row out of the DOM, and there is nothing for the scroll to land on.
   const focus = state.focusMessage;
-  const focusedId = focus && !focus.consumed && focus.threadId === bot.threadId ? focus.messageId : null;
+  // A held approval is reached in its box: the chat has no row for it and stays where it is.
+  const focusedId = focus && !focus.consumed && focus.threadId === bot.threadId && (noComposer || !heldRequestOf(transcript, focus.messageId)) ? focus.messageId : null;
   return (
     <>
       {messages.length === 0 && !bot.busy && !bot.messagesUnloaded && (
@@ -1255,63 +1261,18 @@ export const MessagesList = memo(function MessagesList({
         pinKey={editingId}
         render={(item, i) => {
         const previous = items[i - 1];
-        const prev = previous && (previous.kind === "message" ? previous.message : previous.kind === "helpers" ? { at: previous.at } : previous.messages.at(-1));
-        const first = item.kind === "message" ? item.message : item.kind === "helpers" ? { at: item.at } : item.messages[0];
+        const prev = previous && (previous.kind === "message" ? previous.message : { at: previous.at });
+        const first = item.kind === "message" ? item.message : { at: item.at };
         const newDay = !prev || new Date(prev.at).toDateString() !== new Date(first.at).toDateString();
-        if (item.kind === "helpers") {
-          return (
-            <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
-              {newDay && <DaySeparator at={first.at} />}
-              <HelpersSummary label={item.label} helpers={item.helpers} />
-            </div>
-          );
-        }
         const dividerText = item.kind === "message" ? dividers.get(item.message.id) : item.messages.map(message => dividers.get(message.id)).find(Boolean);
         const divider = dividerText ? <div role="separator" data-testid="engine-divider" className="px-2 py-1 text-center text-[11.5px] text-ink-secondary">{dividerText}</div> : null;
-        if (item.kind === "turn") {
-          // E34: the fold holds only the settled turn's tool steps; the bot's own lines stay in the transcript
-          if (!showToolCalls) {
-            if (!item.helpers?.length) return divider ? <div key={item.id}>{divider}</div> : null;
-            return (
-              <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
-                {newDay && <DaySeparator at={first.at} />}
-                {divider}
-                <HelpersSummary label={item.label} helpers={item.helpers} />
-              </div>
-            );
-          }
+        if (item.kind === "steps") {
+          const live = item.id === liveSteps;
           return (
             <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
               {newDay && <DaySeparator at={first.at} />}
               {divider}
-              <TurnNarrationRun
-                label={item.label}
-                title={describeRunRaw(item.messages)}
-                helpers={item.helpers}
-                forceOpen={item.messages.some((message) => message.id === focusedId)}
-              >
-                {item.messages.map((step) => (
-                  <div key={step.id} className="contents" data-mid={step.id}>
-                    <ActivityChip message={step} botName={bot.name} />
-                  </div>
-                ))}
-              </TurnNarrationRun>
-            </div>
-          );
-        }
-        if (item.kind === "run") {
-          if (!showToolCalls) return divider ? <div key={item.id}>{divider}</div> : null;
-          return (
-            <div key={item.id} data-row={item.id} className="transcript-row flex flex-col gap-3">
-              {newDay && <DaySeparator at={first.at} />}
-              {divider}
-              <ActivityRun messages={item.messages} forceOpen={item.messages.some((step) => step.id === focusedId)}>
-                {item.messages.map((step) => (
-                  <div key={step.id} className="contents" data-mid={step.id}>
-                    <ActivityChip message={step} botName={bot.name} />
-                  </div>
-                ))}
-              </ActivityRun>
+              <LazyStepsLine item={item} threadId={bot.threadId} botName={bot.name} live={live} waiting={live && bot.activity === "waiting-on-you"} since={bot.turnStartedAt} narrow={narrow} toolCalls={showToolCalls} focusedId={focusedId} />
             </div>
           );
         }
@@ -1368,6 +1329,8 @@ export const MessagesList = memo(function MessagesList({
               if (m.card?.emailTrustOffer) return <EmailTrustOfferCard threadId={bot.threadId} message={m} />;
               if (m.card?.emailSend) return <EmailSendCard threadId={bot.threadId} message={m} />;
               if (m.card?.requestId && m.card.tool) {
+                // held by the one box at the composer: no row, not even an empty one
+                if (heldAtComposer(m)) return noComposer ? <ApprovalWaitingRow requestId={m.card.requestId} who={bot.name} /> : null;
                 return <ApprovalCard bot={bot} message={m} />;
               }
               if (shouldHideOnboardingCard(m, transcript)) return null;
@@ -1397,8 +1360,8 @@ export const MessagesList = memo(function MessagesList({
               // plain tool runs stay out unless Settings → Tool calls is on.
               // macOS's folder prompt is holding the turn: said until the wait ends, then nothing
               if (m.folderPrompt) return folderPromptShowing(m, Date.now()) && m.tool ? <FolderPromptRow text={m.tool.name} /> : null;
-              // Full access approvals, folded into one quiet line per run
-              if (isApprovedStepsLine(m)) return <ApprovedStepsRow message={m} />;
+              // the record of what ran without asking: the steps line says what was done, the decision log keeps each answer
+              if (m.tool?.steps) return null;
               // an image made without an approval card: what and the whole prompt
               if (isImageRecordLine(m)) return <ImageRecordRow message={m} />;
               // a card answered after its routine run ended: Run again
@@ -1440,6 +1403,9 @@ export const MessagesList = memo(function MessagesList({
               // ran without (or gains next time), visible with Tool calls off
               // the one-time O12 note on a Hermes bot pinned to its profile:
               // a quiet sentence, visible with Tool calls off (audit, Kimi 1)
+              if (m.tool?.notice && m.tool.name.startsWith("Murage couldn't use the ")) {
+                return <p role="status" className="text-sm text-ink-secondary">{m.tool.name.replace("use the messaging other bots", "message other bots")}</p>;
+              }
               const limit = engineLimitNotice(m.tool?.name);
               if (limit) return <EngineLimitRow text={limit.text} />;
               const pinnedProfile = hermesPinNoteProfile(m.tool?.name);
@@ -1462,28 +1428,29 @@ export const MessagesList = memo(function MessagesList({
                 // 1.0.18: a Fuigo / Flux refusal that is not a limit is ONE card (GatewayBusyCard), never a problem card plus a limit card.
                 const busyReason = gatewayBusyReason(m.tool.busy?.reason);
                 if (m.tool.busy && busyReason) {
-                  const card = <GatewayBusyCard engine={m.tool.busy.engine} reason={busyReason} resetsAt={m.tool.busy.resetsAt} waitSeconds={m.tool.busy.waitSeconds} shortReason={m.tool.busy.shortReason} onChooseAI={() => window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT))} onGetHelp={() => { dispatch({ type: "toggleAppSettings", open: true, section: "about", anchor: "diagnostics-heading" }); void window.muragebox?.exportDiagnostics?.().catch(error => raiseTransientError(dispatch, error instanceof Error ? error.message : String(error))); }} onRetry={m.id === messages.at(-1)?.id && canRetryLast ? onRegenerate : undefined} />;
+                  const card = <GatewayBusyCard engine={m.tool.busy.engine} reason={busyReason} resetsAt={m.tool.busy.resetsAt} waitSeconds={m.tool.busy.waitSeconds} shortReason={m.tool.busy.shortReason} line={failureText} stepsRan={failureText.endsWith(STEPS_ALREADY_RAN)} onChooseAI={() => window.dispatchEvent(new CustomEvent(OPEN_MODEL_PICKER_EVENT))} onGetHelp={() => { dispatch({ type: "toggleAppSettings", open: true, section: "about", anchor: "diagnostics-heading" }); void window.muragebox?.exportDiagnostics?.().catch(error => raiseTransientError(dispatch, error instanceof Error ? error.message : String(error))); }} onRetry={m.id === messages.at(-1)?.id && canRetryLast ? onRegenerate : undefined} />;
                   // Sean 12-12: Flux was busy and the server resends the message once: a calm line (Stop cancels it), not the card
                   return m.tool.busy.retryAt === undefined ? card : <GatewayBusyRetrying retryAt={m.tool.busy.retryAt} card={card} onStop={() => dispatch({ type: "interrupt", botId: bot.id, threadId: bot.threadId })} />;
                 }
-                return (
+                const tool = m.tool;
+                const renderError = (retry?: () => void) => (
                   <ErrorRow
                     message={failureText}
                     botName={bot.name}
                     engineName={engine && engineLabel(engine)}
                     signInAgain={engine?.driverKind ? { bot: { id: bot.id, name: bot.name }, engine: engine.driverKind } : undefined}
-                    onRetry={m.id === messages.at(-1)?.id && canRetryLast ? onRegenerate : undefined}
-                    setupInstance={m.tool.setup && engine ? { ...engine, displayName: engineLabel(engine) } : undefined}
-                    authRequired={m.tool.authRequired}
+                    onRetry={retry}
+                    setupInstance={tool.setup && engine ? { ...engine, displayName: engineLabel(engine) } : undefined}
+                    authRequired={tool.authRequired}
                     ownSignedIn={ownSignedIn}
-                    claudeUpdateInstance={m.tool.claudeUpdate ? claudeUpdateTarget(engine) : undefined}
-                    details={m.tool.errorDetails}
-                    errorKind={m.tool.errorKind}
-                    localFailure={m.tool.localFailure}
-                    localFailureEngine={m.tool.localFailureEngine}
-                    localFailureEngineKind={m.tool.localFailureEngineKind}
-                    providerError={m.tool.providerError}
-                    diagnostic={m.tool.diagnostic}
+                    claudeUpdateInstance={tool.claudeUpdate ? claudeUpdateTarget(engine) : undefined}
+                    details={tool.errorDetails}
+                    errorKind={tool.errorKind}
+                    localFailure={tool.localFailure}
+                    localFailureEngine={tool.localFailureEngine}
+                    localFailureEngineKind={tool.localFailureEngineKind}
+                    providerError={tool.providerError}
+                    diagnostic={tool.diagnostic}
                     turnId={m.turnId}
                     incident={{threadId:bot.threadId,messageId:m.id}}
                     fuigoWall={{ bot, instances: state.instances }}
@@ -1491,6 +1458,17 @@ export const MessagesList = memo(function MessagesList({
                     onOpenAppSettings={(section, anchor) => dispatch({ type: "toggleAppSettings", open: true, section, anchor })}
                   />
                 );
+                if (m.id !== transcript.at(-1)?.id || !canRetryLast) return renderError();
+                const prompt = [...transcript].reverse().find(line => line.role === "user" && line.kind === "text");
+                if (!prompt?.routineRunPrompt) return renderError(onRegenerate);
+                // A saved instruction is stored as user text, but editing it would start an ordinary chat.
+                const { kind, routineId } = prompt.automation ?? {};
+                if ((kind !== "schedule" && kind !== "manual") || !routineId || !/^[\w-]+$/.test(routineId)) return renderError();
+                // Older prompts have no run id. Never fall back to an unkeyed Run now.
+                const retryOf = prompt.routineRunPrompt.runId ?? readState().routineRuns.find(run =>
+                  run.routineId === routineId && run.threadId === bot.threadId && run.status === "failed"
+                  && run.startedAt !== undefined && run.startedAt <= prompt.at && run.finishedAt !== undefined && run.finishedAt >= prompt.at)?.id ?? "";
+                return <RoutineRunAgainRow key={m.id} renderError={renderError} onRunAgain={() => runRoutineAgain(dispatch, routineId, retryOf)} />;
               }
               if (m.tool?.notRun) return <ActivityChip message={m} botName={bot.name} />;
               if (!showToolCalls && !m.comm && !hasDoneWhenLine(m.tool?.doneWhen) && !m.tool?.handoff && !m.tool?.continuation) return null;
@@ -1523,7 +1501,6 @@ export const MessagesList = memo(function MessagesList({
           }
         })();
         if (!row) return divider ? <div key={m.id}>{divider}</div> : null;
-        const between = stepsBetween.get(m.id);
         const answered = m.kind === "text" && servedModelDiffers(m.servedModel) ? m.servedModel!.routed : undefined;
         const hoverEngine = answered && m.engine ? { ...m.engine, model: answered } : m.engine;
         return (
@@ -1532,7 +1509,6 @@ export const MessagesList = memo(function MessagesList({
             {dividers.has(m.id) && (
               <div role="separator" data-testid="engine-divider" className="px-2 py-1 text-center text-[11.5px] text-ink-secondary">{dividers.get(m.id)}</div>
             )}
-            {between && <InterimStepsRow messages={between} />}
             {m.role === "bot" && hoverEngine ? <div className="contents" title={engineHoverLabel(hoverEngine, engineLabel, routedWords)}>{row}</div> : row}
           </div>
         );
@@ -1663,16 +1639,26 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   );
   const replyTo = useReplyTarget(bot.threadId, replyId, heldReply, bot.messages);
   useEffect(() => setFindOpen(false), [bot.threadId]);
+  const sidePanel = useBotSidePanel(bot.id);
+  const uncover = useRef<(() => void) | null>(null);
+  uncover.current = sidePanel.covers ? sidePanel.close : null;
   useEffect(() => {
     const onFind = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f" && shortcutIsFree(event, document)) {
         event.preventDefault();
+        // The words to look through, and the field or its buttons, lie behind the settings: they make way.
+        const close = uncover.current ?? (document.querySelector("[data-bot-side-panel][data-over]") && sidePanel.close);
+        if (close) {
+          close();
+          // A field that was open behind them already does not take the keyboard by itself.
+          requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-chat-find]")?.focus());
+        }
         setFindOpen(true);
       }
     };
     window.addEventListener("keydown", onFind);
     return () => window.removeEventListener("keydown", onFind);
-  }, []);
+  }, [sidePanel.close]);
 
   // only the active branch is rendered; forks stay reachable via ‹ › nav
   // Open request cards older than the held page are rows too, whatever they ask
@@ -1823,6 +1809,8 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
       bot.activity !== "waiting-on-you" &&
       showWorkingDots(bot.busy, lastMessage, undefined, turnEnded),
   );
+  // The question that holds the turn, when its card stands in the chat (an approval's box is always in view, at the composer).
+  const openQuestion = waitingOnYou ? messages.findLast((message) => message.kind === "options" && !message.card?.answered && !message.card?.dismissed && isQuestionCard(message.card))?.id : undefined;
   const wasWaiting = useRef(false);
   const [popping, setPopping] = useState<{ id: string; text: string } | null>(null);
   useEffect(() => {
@@ -1849,7 +1837,16 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
     const timer = setTimeout(() => setPopping(null), 520);
     return () => clearTimeout(timer);
   }, [bot.id, bot.threadId, lastMessage?.id, lastMessage?.role, lastMessage?.kind, lastMessage?.text]);
-  const presenceVisible = waiting || waitingOnYou || popping !== null || liveReply !== "";
+  // Words selected in the reply while it was written stay selected in the finished message (lib/kept-selection.ts).
+  const keptSelection = useRef<KeptSelection | null>(null);
+  useLayoutEffect(() => {
+    if (!keptSelection.current || lastMessage?.role !== "bot" || lastMessage.kind !== "text") return;
+    const row = transcriptRef.current?.querySelector<HTMLElement>(`[data-mid="${CSS.escape(lastMessage.id)}"] .chat-md`);
+    if (row && restoreSelection(row, keptSelection.current)) keptSelection.current = null;
+  }, [lastMessage, liveReply]);
+  // One clock: once the turn has a steps line, that line says what the bot does (and that it waits for you), not a second one here.
+  const stepsLineLive = liveStepsId(messages, useTurnLive(bot.threadId), Boolean(bot.busy)) !== undefined && !(bot.busy && resourceWait);
+  const presenceVisible = ((waiting || waitingOnYou) && !stepsLineLive) || popping !== null || liveReply !== "";
   const poppingMessage = popping ? messages.find((message) => message.id === popping.id) : undefined;
   // Wall-clock anchor for the working row's elapsed readout. The server
   // stamps the turn's real start (turnStartedAt), so switching threads keeps
@@ -1903,18 +1900,21 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
   // A search result may be hundreds of rows before the mounted tail. Open a
   // bounded window around it first; useFocusMessage then scrolls and flashes
   // the row after React commits that window.
+  const noComposer = composerSignIn({ bot, ...chatSignIn, fuigoPending: fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine }) }) !== null;
+  // A held approval has no row to open a window around: its box is always in view.
+  const heldFocus = noComposer ? undefined : heldRequestOf(messages, state.focusMessage?.messageId);
   const appliedFocus = useRef<number | null>(null);
   useEffect(() => {
     const focus = state.focusMessage;
-    if (!focus || focus.consumed || focus.threadId !== bot.threadId || appliedFocus.current === focus.nonce) return;
+    if (!focus || focus.consumed || focus.threadId !== bot.threadId || appliedFocus.current === focus.nonce || heldFocus) return;
     const targetIndex = messages.findIndex((message) => message.id === focus.messageId);
     if (targetIndex < 0) return;
     appliedFocus.current = focus.nonce;
     const range = focusWindowRange(messages.length, targetIndex);
     setBottomFollow(false);
     setTranscriptWindow({ key: transcriptKey, ...asLiveTail(range, messages.length) });
-  }, [bot.threadId, messages, setBottomFollow, state.focusMessage, transcriptKey]);
-  useFocusMessage(bot.threadId, messages.length > 0);
+  }, [bot.threadId, heldFocus, messages, setBottomFollow, state.focusMessage, transcriptKey]);
+  useFocusMessage(bot.threadId, messages.length > 0, heldFocus);
   // A followed live tail stays within MAX_MOUNTED_ROWS (transcript-window.ts).
   useEffect(() => {
     setTranscriptWindow((w) => {
@@ -2106,7 +2106,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
       className="relative flex h-full min-w-0 flex-1 flex-col md:data-collapsed:invisible md:data-collapsed:w-0 md:data-collapsed:min-w-0 md:data-collapsed:flex-none md:data-collapsed:overflow-hidden"
       data-collapsed={workspaceExpanded ? "true" : undefined}
       aria-hidden={workspaceExpanded || workspaceCompact || undefined}
-      inert={workspaceCompact || undefined}
+      inert={workspaceCompact || sidePanel.covers || undefined}
       style={workspaceCompact ? { visibility: "hidden" } : undefined}
     >
       {/* Call mode is mounted once at Shell level (App.tsx), keyed to the bot
@@ -2125,6 +2125,10 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
         mascotMotion={mascotMotion}
         findOpen={findOpen}
         onToggleFind={() => setFindOpen((open) => !open)}
+        settingsPanelOpen={sidePanel.open}
+        onToggleSettingsPanel={sidePanel.toggle}
+        settingsButtonRef={sidePanel.button}
+        moreButtonRef={sidePanel.more}
       />
       {/* A call running elsewhere: a strip in the layout, not a floating
           bar over the composer (callbar-review.md I5). */}
@@ -2263,6 +2267,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
             scrollRef={scrollRef}
             followRef={followRef}
             follow={follow}
+            noComposer={noComposer}
           />
           {!bot.busy && <ProposedOutcomeCard bot={bot} />}
           {laterCount > 0 && (
@@ -2322,6 +2327,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
             label={waitingOnYou ? queueStatusWords("waiting") : turnStatusLabel(activityLabel, { answering: Boolean(streaming), thinkingRow: Boolean(bot.busy && reasoning) })}
             answering={popping !== null || liveReply !== ""}
             since={busySince}
+            keepRoom={windowedMessages.length > 0}
           >
             {popping ? (
               <div className={cn(bubbleWidth(popping.text, false), "max-md:max-w-full rounded-2xl bg-card px-4 py-2.5 text-[15px] leading-relaxed text-ink")}>
@@ -2336,7 +2342,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
                 </MessageBoundary>
               </div>
             ) : liveReply ? (
-              <LiveReplyBubble text={liveReply} scope={{ botId: bot.id, threadId: bot.threadId }} />
+              <LiveReplyBubble text={liveReply} scope={{ botId: bot.id, threadId: bot.threadId }} selectionRef={keptSelection} />
             ) : null}
           </TurnPresence>
           <HelpersLine helpers={liveHelpers} />
@@ -2346,7 +2352,8 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
       </div>
 
       {/* Reading scrollback - one tap back to the end, streaming or not */}
-      {jumpToLatestVisible(follow, scrollable, atLiveTail) && <JumpToLatestButton onClick={jumpToLatest} bottom={composerDock.height} />}
+      {!openQuestion && jumpToLatestVisible(follow, scrollable, atLiveTail) && <JumpToLatestButton onClick={jumpToLatest} bottom={composerDock.height} />}
+      {openQuestion && <JumpToQuestion messageId={openQuestion} messages={messages} scrollRef={scrollRef} bottom={composerDock.height} onJump={() => dispatch({ type: "focusMessage", threadId: bot.threadId, messageId: openQuestion })} />}
 
       {/* Keyed by task: each conversation keeps its own draft and a failed
           request can restore the old task without spilling into the newly
@@ -2365,7 +2372,7 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
         ref={composerDock.ref}
         className="dock-safe-bottom absolute inset-x-0 bottom-0 z-[2] flex max-h-full flex-col"
       >
-      <ChatComposerGate bot={bot} signIn={chatSignIn} fuigoPending={fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine })}>
+      <ChatComposerGate bot={bot} signIn={chatSignIn} fuigoPending={fuigoPendingHere({ cloud: isCloudHome(), fluxReady: fluxReadyOf(state.config), inUseEngine: chatSignIn.inUseEngine })} stop={<StopTurn bot={bot} alone />}>
       <Composer
         key={bot.threadId}
         bot={bot}
@@ -2381,6 +2388,11 @@ export function ChatView({ bot:profile }: { bot: Bot }) {
       </div>
     </div>
       <LazyWorkspacePane bot={bot} />
+      {sidePanel.open && (
+        <LazyBoundary inline onRetry={BotSidePanel.retry} onDismiss={sidePanel.close}>
+          <Suspense fallback={null}><BotSidePanel.Component bot={bot} onClose={sidePanel.close} onCovers={sidePanel.setCovers} /></Suspense>
+        </LazyBoundary>
+      )}
     </main>
     </ThreadLinkProvider>
     </AccessLinkProvider></ChipsProvider>

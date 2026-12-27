@@ -187,6 +187,7 @@ const BEARER = "murage_test_token";
 const SC_ROWS: { row: string; method: string; path: string; proof: "x-murage-companion-token" | "x-murage-door-token" }[] = [
   // D9 paired owner read, board :28103.
   { row: "D9", method: "GET", path: "/api/threads/thread_1/suggested-next", proof: "x-murage-companion-token" },
+  { row: "STEP", method: "GET", path: "/api/threads/thread_1/steps/m_1/detail", proof: "x-murage-companion-token" },
   { row: "SC01", method: "GET", path: "/api/room-shares/share_1", proof: "x-murage-companion-token" },
   { row: "SC01", method: "POST", path: "/api/room-shares/share_1/share", proof: "x-murage-companion-token" },
   { row: "SC01", method: "POST", path: "/api/room-shares/share_1/decline", proof: "x-murage-companion-token" },

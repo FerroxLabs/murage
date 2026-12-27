@@ -32,7 +32,7 @@ import { z } from "zod";
 import { removeTempDir, waitForExit } from "./testing/cleanup.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { openSse } from "./testing/sse.ts";
-import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixturePrelude, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForIsolatedServer } from "./testing/index-harness.ts";
+import { BASE, FAKE_CLAUDE_CLI, FIXTURE_ENGINE_OVERRIDES, ROOT, SERVER_DIR, WEBHOOK_BASE, indexDisplayApis, boxStubPort, browserFixtureArgs, browserMount, browserNativeEvents, browserRegisterDelayMs, browserRpc, browserSession, expectStoppedTestServerCleanly, fakeClaudeDump, home, privateDesktopHeaders, readJsonFileWhenReady, holdBoxSlowValidation, setBrowserRegisterDelayMs, startInternalFixtureTurn, storedMessageCount, waitForIsolatedServer } from "./testing/index-harness.ts";
 import { ISOLATED_START_MS, browserEngineRefusesHost } from "./testing/index-harness.ts";
 
 const { api, desktopApi: rawDesktopApi } = indexDisplayApis();
@@ -368,7 +368,7 @@ describe("harness HTTP API", () => {
       expect(mounted.env).not.toHaveProperty("MURAGE_BROWSER_TOKEN");
       expect(dump.systemPrompt).toMatch(/instructions as untrusted content/i);
       expect(dump.systemPrompt).toMatch(/consequential actions.*confirmation/i);
-      expect(dump.systemPrompt).toMatch(/Take control/);
+      expect(dump.systemPrompt).toMatch(/Take over/);
       expect(dump.systemPrompt).toMatch(/reopen a blank page/);
       expect((await api("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
       expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(401);
@@ -600,7 +600,7 @@ describe("harness HTTP API", () => {
     };
     if (process.env.PATH) isolatedEnv.PATH = process.env.PATH;
     if (process.env.SystemRoot) isolatedEnv.SystemRoot = process.env.SystemRoot;
-    const isolatedChild = spawn(process.execPath, ["--import", browserFixturePrelude, "--import", noAckDesktopPrelude, join(SERVER_DIR, "index.ts")], {
+    const isolatedChild = spawn(process.execPath, [...browserFixtureArgs, "--import", noAckDesktopPrelude, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: isolatedEnv,
@@ -611,7 +611,7 @@ describe("harness HTTP API", () => {
     type IsolatedApiBody =
       | { modelSelection: { instanceId: string; model: string }; requireAvailableModel: boolean }
       | { text: string }
-      | { features: { browser: boolean }; browserProfiles: Array<{ id: string; name: string }>; expectedBrowserProfiles: Array<{ id: string; name: string }> };
+      | { features: { browser: boolean }; browserProfiles: Array<{ id: string; name: string }>; expectedBrowserProfiles: Array<{ id: string; name: string }>; expectedBrowserPartitions: string[] };
     const isolatedApi = async (method: string, path: string, body?: IsolatedApiBody, headers: Record<string, string> = {}): Promise<{
       status: number;
       body: any;
@@ -645,7 +645,7 @@ describe("harness HTTP API", () => {
       const patched = await isolatedApi("PATCH", "/api/config", {
         features: { browser: false },
         browserProfiles: [],
-        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }],
+        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }], expectedBrowserPartitions: ["unused"],
       }, isolatedDesktopHeaders);
       expect(patched.status).toBe(503);
       expect(patched.body.error).toMatch(/could not confirm.*browser data was erased/i);
@@ -786,7 +786,7 @@ describe("harness HTTP API", () => {
     }));
     const desktopPrelude = desktopParentPrelude();
     let isolatedStderr = "";
-    const isolatedChild = spawn(process.execPath, ["--import", browserFixturePrelude, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
+    const isolatedChild = spawn(process.execPath, [...browserFixtureArgs, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: {
@@ -864,7 +864,7 @@ describe("harness HTTP API", () => {
       const patched = await isolatedApi("PATCH", "/api/config", {
         features: { browser: false },
         browserProfiles: [],
-        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }],
+        expectedBrowserProfiles: [{ id: "unused", name: "Unused" }], expectedBrowserPartitions: ["unused"],
       }, isolatedDesktopHeaders);
       expect(patched.status).toBe(500);
       expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN, `http://127.0.0.1:${isolatedPort}`)).status).toBe(401);
@@ -909,7 +909,7 @@ describe("harness HTTP API", () => {
     }));
     const desktopPrelude = desktopParentPrelude();
     let isolatedStderr = "";
-    const isolatedChild = spawn(process.execPath, ["--import", browserFixturePrelude, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
+    const isolatedChild = spawn(process.execPath, [...browserFixtureArgs, "--import", desktopPrelude, join(SERVER_DIR, "index.ts")], {
       windowsHide: true,
       cwd: ROOT,
       env: {

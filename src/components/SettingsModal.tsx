@@ -362,7 +362,7 @@ export function BrowserProfilesRow() {
       subtitle="Save a browser sign-in and choose which bots share it. Create a profile from a bot's Browser tab."
     >
       {profiles.length === 0 ? (
-        <div className="text-[13px] text-ink-secondary">No profiles yet. Pick "+ Add profile…" under a bot's browser.</div>
+        <div className="text-[13px] text-ink-secondary">{t("browser.noProfiles")}</div>
       ) : (
         <div className="flex flex-col divide-y divide-hairline/30">
           {profiles.map((profile) => {
@@ -879,6 +879,15 @@ const anchorWaitRef = useRef<{ anchor: string; at: number } | null>(null);
               <Card title={ON_YOUR_COMPUTER_ONLY} subtitle={ON_YOUR_COMPUTER_ONLY_DETAIL}>
                 <p data-cloud-computer-only={requested} className="text-[13px] text-ink-secondary">{settingsSectionLabel(requested)}</p>
               </Card>
+            )}
+            {mountedPage === "overview" && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {visiblePages.filter(({ id }) => id !== "overview").map(({ id, icon: Icon }) => (
+                  <button key={id} type="button" onClick={() => openPage(id)} className="flex items-center gap-2 rounded-lg bg-card p-3 text-left text-sm hover:bg-raised">
+                    <Icon size={16} aria-hidden="true" />{settingsPageLabel(id)}
+                  </button>
+                ))}
+              </div>
             )}
             {mountedPage && <SettingsPageMount page={mountedPage} mode={mode} desktop={desktop} cloud={cloud} anchor={anchor} />}
             {browsing && (

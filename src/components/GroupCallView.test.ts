@@ -241,7 +241,7 @@ describe("the room's voice host is stopped with the call (group-voice-host-plan.
 
 describe("a spoken yes in a room call goes through fresh authentication (SEC-006 Decision 7)", () => {
   const start = source.indexOf('type: "decideRequest"');
-  const spoken = source.slice(start, source.indexOf("Sorry, is that a yes or a no?", start));
+  const spoken = source.slice(start, source.indexOf("// Not a decision: the card stays open.", start));
 
   it("passes the card and a name, never an allow-task or a proof of its own", () => {
     expect(spoken).toMatch(/card: openApproval\.card/);

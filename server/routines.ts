@@ -124,7 +124,11 @@ type DispatchEntry = {
   replayAttempt: number;
   replayTimer?: ReturnType<typeof setTimeout>;
 };
+/** A run keeps its answer as a summary for lists, cards and receipts. The whole answer stands in its conversation. */
+export const RUN_OUTPUT_MAX = 2_000;
 const isOpen = (status: RoutineRunStatus) => OPEN_RUN_STATUSES.includes(status);
+/** A room goal that stopped to ask, or was paused (finishGoalRun): its team has finished its turns and only the owner is awaited. */
+export const isParkedGoal = (run: RoutineRun) => run.target === "room-goal" && run.status === "waiting" && (run.goalStatus === "needs-input" || run.goalStatus === "paused");
 /** Queued, running, waiting, or waiting on you: not settled yet. */
 export const isOpenRoutineRunStatus = (status: RoutineRunStatus): boolean => isOpen(status);
 /** Running, waiting, or waiting on you: the run owns a live turn. */
@@ -303,6 +307,7 @@ const eventResultOpen = (run: { eventResult?: RoutineEventResult }) => run.event
 const RUN_NOTES_MAX = 20;
 
 export interface RoutineRun {
+  retryRunId?: string;
   watch?: RoutineWatchRun;
   event?: RoutineEvent;
   eventBudget?: EventActionBudget;
@@ -765,6 +770,8 @@ export interface RoutineManagerOptions {
   onRunNeedsYou?: (run: RoutineRun) => void;
   /** F2 (1.0.4): false when this group is a project that is closed or ended. Run now refuses such a project's routine. */
   projectOpen?: (groupId: string, threadId?: string, botId?: string) => boolean;
+  /** The owner's answer is about to end this parked room goal's run: the goal's own card in the room stops asking too. */
+  goalAnswered?: (run: RoutineRun) => void;
   /** F2 (1.0.4): true when the bot's own engine is the Cloud VM (the boxAgent driver). The scheduler's early refusal;
    * startTurn (index.ts) repeats it on the engine it resolves, which is the one that counts. */
   boxEngine?: (botId: string) => boolean;
@@ -1396,6 +1403,7 @@ export class RoutineManager {
   private unknownFileFields: Record<string, unknown> = {};
   private unloadedReasons = new Map<string, "schedule" | "watch">();
   private routinesView: Routine[] = this.routinesRaw;
+  private readonly pauseRevision = new Map<string, number>();
   private routineIdIndex: Map<string, Routine> | undefined;
   private conversationRoutineIndex: Map<string, Routine> | undefined;
   private runStore = labelWorkCollection("routines.runStore", new Set<RoutineRun>());
@@ -2080,7 +2088,14 @@ export class RoutineManager {
     // never started any work, so it goes back in the queue (or yields to the
     // occurrence already queued behind it). Anything else is failed as before.
     const requeued: RoutineRun[] = [];
+    let keptGoals = false;
     for (const run of this.runStore) {
+      // A live status does not always mean a live turn: a parked room goal has none, so a restart cuts nothing short. It keeps
+      // waiting, and its run limit starts again, as when a card is answered: the time Murage was closed is not the run's.
+      if (isParkedGoal(run)) {
+        if (run.timeoutMinutes != null) { run.resumedAt = this.now(); keptGoals = true; }
+        continue;
+      }
       // Fail closed: only a well-formed wait record proves the run never started.
       const seatWait = run.seatWait as unknown;
       const provenWaiting = typeof seatWait === "object" && seatWait !== null && typeof (seatWait as { kind?: unknown }).kind === "string" &&
@@ -2131,7 +2146,7 @@ export class RoutineManager {
       writeFileAtomic(prePinFile, prePin, { mode: 0o600, syncDir: true }); // durable before any routines.json write (H207)
     } else if (prePin !== undefined) syncParentDirectory(prePinFile); // a copy whose folder sync failed in an earlier start
     if (prePin !== undefined) syncParentDirectory(dirname(prePinFile)); // the events/ entry can be new too
-    if ((migratedLegacyRuns || prePin !== undefined) && recovered.length === 0 && requeued.length === 0) this.save();
+    if ((migratedLegacyRuns || keptGoals || prePin !== undefined) && recovered.length === 0 && requeued.length === 0) this.save();
     if (recovered.length > 0 || requeued.length > 0) {
       this.save();
       for (const run of requeued) this.notifyRunChanged(run);
@@ -2170,6 +2185,21 @@ export class RoutineManager {
     }
     const routine = this.routineIdIndex.get(id);
     return routine ? cloneRoutine(routine) : null;
+  }
+
+  /** Only a new pause withdraws a prompt. Run now on a paused routine and a one-time run remain valid. */
+  promptCheck(runId: string, seq?: number): () => void {
+    const id = this.lookupRun(runId)?.routineId;
+    const pause = id && this.pauseRevision.get(id);
+    return () => {
+      const run = this.lookupRun(runId);
+      // A project completes the scheduler record when it hands the request to the room.
+      const posted = run?.target === "room-goal" && run.status === "completed";
+      if (!id || !run || (!posted && !isLive(run.status)) || (seq !== undefined && this.liveDispatch.get(runId)?.seq !== seq)
+        || !this.routineById(id) || this.pauseRevision.get(id) !== pause) {
+        throw new Error("The routine was stopped before the bot could start.");
+      }
+    };
   }
 
   /** Automatically finished routines can still ask for a reconnect. */
@@ -2773,7 +2803,10 @@ export class RoutineManager {
     };
     if (request) this.commitProposal(request, { routine, runs: [...this.indexes.openRuns].filter(run => run.routineId === routine.id && run.status === "queued" && (patch.enabled === false || reassigned)) }, mutate);
     else this.commitMutation(mutate);
-    if (routine.watch && patch.enabled === false) this.watchReads.get(routine.id)?.abort();
+    if (patch.enabled === false) {
+      this.pauseRevision.set(id, routine.updatedAt);
+      if (routine.watch) this.watchReads.get(id)?.abort();
+    }
     for (const run of cancelledRuns) this.emitRun(run);
     this.emitRoutine(routine);
     return this.routineWithHealth(routine);
@@ -2851,8 +2884,8 @@ export class RoutineManager {
 
   /** Delete a kept routine this build could not load. It never ran, so there
    * are no runs to cancel; routines.json is rewritten without it. */
-  private removeUnloaded(id: string): boolean {
-    const at = this.unloadedRoutines.findIndex((routine) => routine.id === id);
+  private removeUnloaded(id: string, botId?: string): boolean {
+    const at = this.unloadedRoutines.findIndex((routine) => routine.id === id && (botId === undefined || routine.botId === botId));
     if (at === -1) return false;
     const [taken] = this.unloadedRoutines.splice(at, 1);
     const reason = this.unloadedReasons.get(id);
@@ -2891,6 +2924,7 @@ export class RoutineManager {
     };
     if (request) this.commitProposal(request, { routine: this.routines[at]!, remove: true, runs: [...this.indexes.openRuns].filter(run => run.routineId === id && run.status === "queued") }, mutate);
     else this.commitMutation(mutate);
+    this.pauseRevision.delete(id);
     this.watchReads.get(id)?.abort();
     for (const run of cancelledRuns) this.emitRun(run);
     inboxRollupOnRoutineChanged(id, this);
@@ -2901,6 +2935,7 @@ export class RoutineManager {
   /** SU07: a deleted bot's routines go with it (bot delete calls this only after the deletion committed). */
   removeForBot(botId: string): void {
     for (const id of this.routines.filter((routine) => routine.botId === botId).map((routine) => routine.id)) this.remove(id);
+    for (const routine of this.unloadedRoutines.filter((item) => item.botId === botId)) this.removeUnloaded(routine.id, botId);
   }
 
   disableForBot(botId: string) {
@@ -2988,7 +3023,7 @@ export class RoutineManager {
     });
   }
 
-  runNow(id: string, request?: RoutineRequestCommitFor<"run_now">): RoutineRun | null {
+  runNow(id: string, request?: RoutineRequestCommitFor<"run_now">, retryOf?: string): RoutineRun | null {
     if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt?.resultId !== undefined) {
@@ -2998,6 +3033,18 @@ export class RoutineManager {
     }
     const routine = this.routines.find((r) => r.id === id);
     if (!routine) return null;
+    const failed = retryOf === undefined ? undefined : this.lookupRun(retryOf);
+    if (retryOf !== undefined) {
+      if (!failed || failed.routineId !== id || failed.status !== "failed" || failed.target !== "bot"
+        || (failed.triggerSource !== "schedule" && failed.triggerSource !== "manual")) {
+        throw Object.assign(new Error("This run cannot be retried."), { status: 409 });
+      }
+      if (failed.retryRunId) {
+        const previous = this.lookupRun(failed.retryRunId);
+        if (!previous || previous.routineId !== id) throw Object.assign(new Error("The retry is no longer in the run history."), { status: 409 });
+        return cloneRun(previous);
+      }
+    }
     // A connected-app routine starts only from an admitted event, never from Run now (section 4.1).
     if (routine.schedule.type === "app_event") throw Object.assign(new Error("This routine runs when its connected app sends an event"), { status: 409 });
     // F2: a closed or ended project's routine does not start (an Error, so the route keeps this message)
@@ -3009,7 +3056,11 @@ export class RoutineManager {
     if (request) {
       run = this.newRun(routine, this.now(), true, false); run.sourceThreadId = request.threadId;
       this.commitProposal(request, { append: run, location: routine.id }, () => this.rememberRoutineRequest(request, run.id, this.now()));
-    } else this.commitMutation(() => { run = this.newRun(routine, this.now(), true); });
+    } else this.commitMutation(() => {
+      run = this.newRun(routine, this.now(), true);
+      // The failed run keeps the receipt even if its successor is later deleted.
+      if (failed) failed.retryRunId = run.id;
+    });
     this.emitRun(run);
     queueMicrotask(() => void this.tick());
     return cloneRun(run);
@@ -4463,7 +4514,7 @@ export class RoutineManager {
         run.attention = undefined;
       }
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      const text = redactSecretsInText(display("text")).trim().slice(0, 2_000);
+      const text = redactSecretsInText(display("text")).trim().slice(0, RUN_OUTPUT_MAX);
       if (text) run.output = text;
     } else if (event.type === "runtime.error") {
       run.error = redactSecretsInText(display("message") || ERROR_REASON_WITHHELD).slice(0, 500);
@@ -4502,6 +4553,8 @@ export class RoutineManager {
           ? ASK_STOP_NOTE
           : turnStopped(event)
           ? "The run was stopped before it finished"
+          : event.stopReason === "exit_before_result"
+          ? run.error ?? "The bot stopped before it finished this run."
           : (genericStopReason ? run.error : undefined) ?? event.stopReason ?? run.error ?? "The bot did not complete this run");
         queueMicrotask(() => void this.tick());
         return cloneRun(run);
@@ -4637,6 +4690,25 @@ export class RoutineManager {
     queueMicrotask(() => void this.tick());
     return cloneRun(run);
   }
+
+  /** The owner wrote in the room where a goal had stopped to ask, or was paused. From there it is an ordinary conversation, which reports
+   * nothing back here, so the run has its answer and ends: it no longer holds the routine's next occurrences back. */
+  ownerAnsweredGoal(threadId: string, output = "You answered in the room, and the team carried on there."): void { return this.withMaintenance(() => {
+    const run = this.firstMatching(this.indexes.liveRuns, candidate => candidate.threadId === threadId && isParkedGoal(candidate));
+    if (!run) return;
+    // before the save: a crash in between leaves the run parked, and the next start does both again
+    this.options.goalAnswered?.(cloneRun(run));
+    this.commitScoped({ runs: [run] }, () => {
+      run.status = "completed";
+      run.goalStatus = "completed";
+      run.attention = undefined;
+      run.output = output;
+      run.finishedAt = this.now();
+    });
+    this.endDispatch(run.id);
+    this.emitRun(run);
+    queueMicrotask(() => void this.tick());
+  }); }
 
   /** FENCE-RACE-1018 r2: manager-wide count of scheduler dispatches, and each run's current dispatch seq (keyed by run id). */
   private dispatchSeq = 0;

@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { nativeHello, resetNativeShellForTest } from "./native-shell";
-import { PAIR_AGAIN_PATH } from "./session-check";
+import { PAIR_AGAIN_PATH, resetSessionForTest } from "./session-check";
 import { afterSignOut, signOutThisDevice } from "./remote-sign-out";
 
 afterEach(() => {
   resetNativeShellForTest();
+  resetSessionForTest();
   vi.unstubAllGlobals();
 });
 

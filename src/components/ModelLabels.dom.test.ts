@@ -39,7 +39,7 @@ it.each(["team", "phone"])("H109 hides private model IDs on the %s surface", asy
     };
     fixture.bots = [bot];
     return surface === "team" ? h(TeamMapPage) : h(ChatHeader, {
-      bot, messages: [], mascotMotion: null, findOpen: false, onToggleFind: fixture.dispatch,
+      bot, messages: [], mascotMotion: null, findOpen: false, onToggleFind: fixture.dispatch, settingsPanelOpen: false, onToggleSettingsPanel: fixture.dispatch,
     });
   };
   const { container, rerender } = mount(view(hidden));

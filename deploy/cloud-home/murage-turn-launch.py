@@ -2556,6 +2556,8 @@ def validate_request(request, manifest_path=ENGINE_MANIFEST, manifest_uid=0, eng
     # The request's env is a proposal: engine_environment() keeps only the names this
     # engine is allowed, pins every path itself and drops the rest (never a strip list).
     env, dropped = engine_environment(engine, home, env, scratch, bot)
+    if engine == "fuigoAgent" and "-m" in args:
+        env["FUIGO_DEFAULT_MODEL"] = args[args.index("-m") + 1]
     # Fuigo's FluxRouter base names point at this image's one Flux host (or the routed turn's own base), or the turn refuses.
     dropped += check_fuigo_base_env(engine, env, render)
     # The env the engine will actually receive (the allowlist already dropped every name it may not have).

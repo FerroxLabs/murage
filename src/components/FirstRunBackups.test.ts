@@ -165,16 +165,16 @@ describe("first-run backups: the desktop owns the first run (Settings L5)", () =
 });
 
 describe("Backups page headline", () => {
-  it("says on, and when the last backup was checked", () => {
-    const head = backupHeadline(base({ enabled: true, refs, lastVerified: { verifiedAt: 0, bytes: 1 } as never, schedule: { time: "03:00", enabled: true } as never }), 12 * 60_000);
-    expect(head.title).toBe("Backups on");
-    expect(head.lines[0]).toBe("Last backup 12 minutes ago, checked and complete.");
+  it("says when the last backup was made, and that it was checked then", () => {
+    const head = backupHeadline(base({ enabled: true, refs, binding: "current", file: "there", lastAttempt: "succeeded", dueBy: 24 * 3_600_000, lastSkipped: { count: 0, items: [], bots: {} }, lastVerified: { ...receipt, verifiedAt: 0, bytes: 1 }, schedule: { ...onSchedule, time: "03:00" } as never }), 12 * 60_000);
+    expect(head.title).toMatch(/^Backed up today at /);
+    expect(head.lines[0]).toBe("Checked when it was made · 1 bytes");
     expect(head.verified).toBe(true);
   });
   it("does not claim a checked backup that does not exist", () => {
     const head = backupHeadline(base({ enabled: true, refs }));
     expect(head.verified).toBe(false);
-    expect(head.lines.join(" ")).not.toMatch(/checked and complete/);
+    expect(head.lines.join(" ")).not.toMatch(/Checked when it was made|Backed up/);
   });
   it("keeps the recovery key warning and Save a copy on the first screen, and no <details> remains", () => {
     const read = (name: string) => readFileSync(fileURLToPath(new URL(name, import.meta.url)), "utf8");

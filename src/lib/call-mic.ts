@@ -47,6 +47,10 @@ export interface MicLine {
   /** When the utterance ended (epoch ms): Flux's final lines, for the
    *  call's turn timing. */
   endedAt?: number;
+  /** The earliest this line's speech can have begun (performance.now(), so
+   *  never backward), from the microphone; absent when that is not known. What a spoken answer to a
+   *  request is timed by (call-answers.ts answersRequest). */
+  beganAt?: number;
   /** The Mac helper's final line, when it ended the turn on its long window
    *  (the last word sounded unfinished): the owner has already been silent
    *  that long, so the call holds the line only briefly. */
@@ -108,16 +112,45 @@ export interface CallMic {
 /**
  * Where a call's 16 kHz mono frames come from. `at`, when a source knows it,
  * is the frame's time in ms counted by samples since the source first
- * opened; a source that leaves it out is timed by the wall clock.
+ * opened; a source that leaves it out is timed by the wall clock. `endedAt`
+ * is when its last sample was heard (performance.now()), null when that is not
+ * known; a source that leaves it out hands every frame over as it is heard.
  */
 export interface FrameSource {
   readonly opened: boolean;
-  open(onFrame: (frame: Float32Array, at?: number, capturedAt?: number) => void): Promise<void>;
+  open(onFrame: (frame: Float32Array, at?: number, capturedAt?: number, endedAt?: number | null) => void): Promise<void>;
   close(): void;
+}
+
+/** A handover this much later than the one before allows may have lost a
+ *  short word: a ScriptProcessor keeps two frames. */
+const LOST_MS = 128;
+
+/** When sound was heard, from when it was handed over. A handover is never
+ *  earlier than its sound, and `ms` of sound takes `ms` to be heard: the
+ *  earlier of the two is the earliest it can have been heard. */
+class SoundClock {
+  private last = Infinity;
+  private at = Infinity;
+  /** Handovers in a row that came about one length of sound apart. */
+  private inStep = 0;
+
+  /** The end of the next `ms` of sound, handed over at `now`; null when sound
+   *  before it may be lost, so that what is heard in it is not known to begin
+   *  there. `queued`: the source keeps what is not handed over yet. */
+  next(now: number, ms: number, queued = false): number | null {
+    const gap = now - this.at;
+    this.at = now;
+    // four in step: nothing is queued (that would come at once), and this is current
+    this.inStep = Math.abs(gap - ms) <= ms / 2 ? this.inStep + 1 : 0;
+    this.last = this.inStep >= 4 ? now : Math.min(now, this.last + ms);
+    return !queued && gap - ms > LOST_MS ? null : this.last;
+  }
 }
 
 const RATE = 16_000;
 const FRAME = 1024; // 64 ms at 16 kHz
+const FRAME_MS = (FRAME * 1000) / RATE;
 /** Echo left over after cancellation sits near 0.0003 RMS with brief single
  *  spikes to about 0.05 as the canceller adapts; speech is sustained. So a
  *  voice is sustained energy above the threshold, never one loud frame. */
@@ -130,6 +163,9 @@ const SPEECH_FRAMES_ON = 3;
 const SPEECH_FLOOR_RMS = 0.004;
 const ANY_SPEECH_CONFIDENCE = 0.5;
 const PREROLL_FRAMES = 6; // keep ~0.38 s before speech was detected
+/** Sounds that gave no words this long (~6 s) were not the start of what is
+ *  said next: a cough or a door on Apple's recognizer, which streams words. */
+const WORDLESS_FRAMES = Math.round(6_000 / FRAME_MS);
 const MAX_UTTERANCE_FRAMES = Math.round((30 * RATE) / FRAME);
 
 type Listener<T> = Set<(value: T) => void>;
@@ -149,6 +185,9 @@ export function utteranceSpeech(frames: Array<FrameSpeech | null>): MicLine["spe
   const spoken = judged.slice(0, end).filter((f) => f.speech).length;
   return { heard: judged.some((f) => f.any), share: end ? spoken / end : 0 };
 }
+
+/** The field, or nothing when it is not known. */
+const began = (beganAt: number | undefined): Pick<MicLine, "beganAt"> => (beganAt === undefined ? {} : { beganAt });
 
 function emit<T>(set: Listener<T>, value: T) {
   for (const fn of [...set]) fn(value);
@@ -344,6 +383,7 @@ export class NativeFrameSource implements FrameSource {
   private samples = 0;
   /** The newest frame's capture time (epoch ms), so stamps never run backwards. */
   private lastCapturedAt = 0;
+  private clock = new SoundClock();
 
   get opened() {
     return this.current !== null;
@@ -360,7 +400,7 @@ export class NativeFrameSource implements FrameSource {
     return () => this.events.delete(fn);
   }
 
-  open(onFrame: (frame: Float32Array, at?: number, capturedAt?: number) => void): Promise<void> {
+  open(onFrame: (frame: Float32Array, at?: number, capturedAt?: number, endedAt?: number | null) => void): Promise<void> {
     if (this.current) return Promise.resolve();
     if (this.opening) return this.opening;
     const generation = this.generation;
@@ -371,7 +411,7 @@ export class NativeFrameSource implements FrameSource {
     return opening;
   }
 
-  private async start(onFrame: (frame: Float32Array, at?: number, capturedAt?: number) => void, generation: number): Promise<void> {
+  private async start(onFrame: (frame: Float32Array, at?: number, capturedAt?: number, endedAt?: number | null) => void, generation: number): Promise<void> {
     // closed before its turn came: nothing to open
     if (generation !== this.generation) return;
     // Subscribe first: native starts sending once the microphone runs, and
@@ -411,13 +451,14 @@ export class NativeFrameSource implements FrameSource {
     this.current = session;
     this.pending = new Float32Array(FRAME);
     this.filled = 0;
+    this.clock = new SoundClock();
     const waiting = early;
     early = null;
     for (const event of waiting) deliver(event);
   }
 
   /** Base64 16-bit little-endian PCM to Float32, cut into exact frames. */
-  private decode(pcm: string, onFrame: (frame: Float32Array, at?: number, capturedAt?: number) => void) {
+  private decode(pcm: string, onFrame: (frame: Float32Array, at?: number, capturedAt?: number, endedAt?: number | null) => void) {
     let bytes: string;
     try {
       bytes = atob(pcm);
@@ -429,6 +470,7 @@ export class NativeFrameSource implements FrameSource {
     // Spacing inside a batch is kept, no frame is stamped after it arrived, and
     // a hold (native sends nothing) shifts nothing: nothing carries over.
     const arrived = Date.now();
+    const heard = this.clock.next(performance.now(), (Math.floor(bytes.length / 2) * 1000) / RATE, true);
     const total = this.filled + Math.floor(bytes.length / 2);
     let completed = 0;
     for (let i = 0; i + 1 < bytes.length; i += 2) {
@@ -445,7 +487,7 @@ export class NativeFrameSource implements FrameSource {
         const after = total - completed * FRAME; // samples of this event after this frame
         const capturedAt = Math.min(arrived, Math.max(this.lastCapturedAt, arrived - (after * 1000) / RATE));
         this.lastCapturedAt = capturedAt;
-        guarded(() => onFrame(frame, at, capturedAt));
+        guarded(() => onFrame(frame, at, capturedAt, heard === null ? null : heard - (after * 1000) / RATE));
       }
     }
   }
@@ -473,6 +515,14 @@ abstract class Capture {
   private vadLoading = false;
   private vadQueue: Promise<void> = Promise.resolve();
   private lastSpeechAt = -Infinity;
+  /** When the speech now heard (or heard last) began (performance.now()). A
+   *  pause too short to end the voice does not begin it anew. Null before any,
+   *  and while sound of an unknown time may be part of it. */
+  protected onset: number | null = null;
+  private unvoiced = VOICE_FRAMES_OFF;
+  private clock = new SoundClock();
+  /** When the frame in hand began to be heard; null when not known. */
+  protected frameBegan: number | null = null;
   /** Recent frames: when, and whether each was speech. */
   private recent: Array<{ at: number; speech: boolean }> = [];
   /** The newest frame's time, for a source that counts samples; null on a
@@ -486,7 +536,8 @@ abstract class Capture {
 
   async open(): Promise<void> {
     if (this.source.opened) return;
-    await this.source.open((frame, at, capturedAt) => this.capture(frame, at, capturedAt));
+    this.clock = new SoundClock();
+    await this.source.open((frame, at, capturedAt, endedAt) => this.capture(frame, at, capturedAt, endedAt));
     // a source reopened mid-call ("Resume call") keeps the model it has, or
     // the one on its way
     if (this.vad || this.vadLoading) return;
@@ -504,12 +555,26 @@ abstract class Capture {
       });
   }
 
-  private capture(frame: Float32Array, at?: number, capturedAt: number = Date.now()) {
+  private trackOnset(voiced: boolean, began: number | null, unheard: boolean) {
+    this.frameBegan = began;
+    if (began === null || unheard) this.onset = null;
+    else if (!voiced) {
+      this.unvoiced += 1;
+      return;
+    } else if (this.unvoiced >= VOICE_FRAMES_OFF) this.onset = began;
+    this.unvoiced = 0;
+  }
+
+  private capture(frame: Float32Array, at?: number, capturedAt: number = Date.now(), endedAt: number | null = this.clock.next(performance.now(), FRAME_MS)) {
     if (at !== undefined) this.frameClock = at;
+    const began = endedAt === null ? null : endedAt - FRAME_MS;
+    // what is said while muted is not listened to, so what follows it has no known start
+    const unheard = this.muted && rms(frame) > SPEECH_FLOOR_RMS;
     const level = this.muted ? 0 : rms(frame);
     if (this.levels.size) emit(this.levels, level);
     const vad = this.vad;
     if (!vad) {
+      this.trackOnset(level > VOICE_RMS, began, unheard);
       const change = this.gate.push(level);
       if (change) emit(this.voices, change === "start");
       if (!this.muted) this.frame(frame, level > VOICE_RMS, change, null, capturedAt);
@@ -528,6 +593,7 @@ abstract class Capture {
       // so a quiet speaker's words are never thrown away as noise
       const any = level > SPEECH_FLOOR_RMS && p >= ANY_SPEECH_CONFIDENCE;
       if (any) this.lastSpeechAt = now;
+      this.trackOnset(any, began, unheard);
       this.recent.push({ at: now, speech });
       while (this.recent.length && now - this.recent[0].at > 5_000) this.recent.shift();
       const change = this.gate.pushSpeech(speech);
@@ -589,6 +655,8 @@ abstract class Capture {
     this.gate.reset();
     this.vad?.reset();
     this.lastSpeechAt = -Infinity;
+    this.onset = null;
+    this.unvoiced = VOICE_FRAMES_OFF;
     this.recent = [];
   }
 
@@ -618,13 +686,24 @@ class AppleMic extends Capture implements CallMic {
   readonly kind = "apple" as const;
   readonly duplex = true;
   private live = false;
+  /** When the first speech given to this recognition began (null: none yet;
+   *  undefined: not known), and whether any words came of it yet. */
+  private began: number | null | undefined = null;
+  private words = false;
+  /** From when this recognition is given all the sound there is. */
+  private since = Infinity;
+  private starts = 0;
+  private quiet = 0;
   private offLine: (() => void) | null = null;
   private offEnd: (() => void) | null = null;
 
   async open() {
     await super.open();
     const bridge = window.muragebox!;
-    this.offLine = bridge.onSpeechTranscript((line) => emit(this.lines, line));
+    this.offLine = bridge.onSpeechTranscript((line: MicLine) => {
+      if (line.text?.trim()) this.words = true;
+      emit(this.lines, { ...line, ...began(this.began ?? undefined) });
+    });
     this.offEnd = bridge.onSpeechEnd((end) => {
       this.live = false;
       emit(this.ends, end);
@@ -633,7 +712,12 @@ class AppleMic extends Capture implements CallMic {
 
   async start(options: { endpointMs: number; endpointLongMs?: number; hints?: string[] }) {
     this.live = true;
+    this.began = null;
+    this.words = false;
+    this.since = Infinity;
+    const mine = (this.starts += 1);
     await window.muragebox!.speechStart({ endpointMs: options.endpointMs, endpointLongMs: options.endpointLongMs, fed: true, hints: options.hints });
+    if (mine === this.starts) this.since = performance.now();
   }
 
   async stop() {
@@ -641,8 +725,15 @@ class AppleMic extends Capture implements CallMic {
     await window.muragebox!.speechStop();
   }
 
-  protected frame(frame: Float32Array) {
+  protected frame(frame: Float32Array, voiced: boolean, _change: "start" | "end" | null, judged: FrameSpeech | null) {
     if (!this.live) return;
+    if (judged ? judged.any : voiced) {
+      // words before any sound: a later sound is not their start. Speech already
+      // under way when the recognition began, or with a gap in its sound, may
+      // have lost words
+      if (this.onset === null || (!this.words && (this.began === null || this.quiet >= WORDLESS_FRAMES))) this.began = this.onset !== null && this.onset >= this.since ? this.onset : undefined;
+      this.quiet = 0;
+    } else this.quiet += 1;
     const pcm = toInt16(frame);
     window.muragebox!.speechFeed?.(new Uint8Array(pcm.buffer));
   }
@@ -673,7 +764,11 @@ export class FluxMic extends Capture implements CallMic {
   readonly duplex = true;
   private live = false;
   private recording: Int16Array[] | null = null;
+  /** When the speech in `recording` began (MicLine.beganAt). */
+  private recordingBegan: number | undefined;
   private preroll: Int16Array[] = [];
+  /** When each preroll frame began to be heard. */
+  private prerollBegan: Array<number | null> = [];
   /** Silero's verdict on each recorded frame, and on each preroll frame. */
   private judged: Array<FrameSpeech | null> = [];
   private prerollJudged: Array<FrameSpeech | null> = [];
@@ -687,7 +782,7 @@ export class FluxMic extends Capture implements CallMic {
    *  kept here and picked up by the next start(). */
   private carrying = false;
   /** An utterance that began and ended while the last one was out. */
-  private queued: { clip: Blob; speech: MicLine["speech"] | null; endedAt: number } | null = null;
+  private queued: { clip: Blob; speech: MicLine["speech"] | null; endedAt: number; beganAt?: number } | null = null;
 
   /** No partial transcript here (Flux transcribes after the clip), so the
    *  long window is accepted and unused: the base window applies flat. */
@@ -703,13 +798,13 @@ export class FluxMic extends Capture implements CallMic {
       this.live = false;
       this.carrying = true;
       this.recording = null;
-      emit(this.lines, { text: "…", partial: true });
-      void this.transcribe(queued.clip, queued.speech, queued.endedAt);
+      emit(this.lines, { text: "…", partial: true, ...began(queued.beganAt) });
+      void this.transcribe(queued.clip, queued.speech, queued.endedAt, queued.beganAt);
       return;
     }
     if (carried && this.recording) {
       // begun while the last line was out, and still going: carry on with it
-      emit(this.lines, { text: "…", partial: true });
+      emit(this.lines, { text: "…", partial: true, ...began(this.recordingBegan) });
       return;
     }
     // the moments just before this start are the preroll, when they were heard
@@ -718,6 +813,7 @@ export class FluxMic extends Capture implements CallMic {
     this.recording = null;
     this.preroll = [];
     this.prerollJudged = [];
+    this.prerollBegan = [];
   }
 
   async stop() {
@@ -735,6 +831,7 @@ export class FluxMic extends Capture implements CallMic {
     this.queued = null;
     this.preroll = [];
     this.prerollJudged = [];
+    this.prerollBegan = [];
     this.silentFrames = 0;
   }
 
@@ -748,7 +845,14 @@ export class FluxMic extends Capture implements CallMic {
     this.judged = [];
     this.preroll = [];
     this.prerollJudged = [];
+    this.prerollBegan = [];
     this.silentFrames = 0;
+  }
+
+  /** The earliest a clip's words can have begun: with the clip. Not known when
+   *  the speech in it began before it: its first words may be missing. */
+  protected clipBegan(first: number | null, onset: number | null): number | undefined {
+    return first === null || onset === null || onset < first ? undefined : first;
   }
 
   /** An utterance is being recorded, or is out for transcription. */
@@ -762,8 +866,9 @@ export class FluxMic extends Capture implements CallMic {
    *  finished rather than cut. It is carried whether or not a start() is
    *  live, so a start() that comes while it is still being said goes on with
    *  it instead of starting over. */
-  protected adoptUtterance(frames: Int16Array[], judged: Array<FrameSpeech | null>) {
+  protected adoptUtterance(frames: Int16Array[], judged: Array<FrameSpeech | null>, beganAt?: number) {
     this.recording = [...frames];
+    this.recordingBegan = beganAt;
     this.judged = [...judged];
     this.silentFrames = 0;
     this.carrying = true;
@@ -775,21 +880,25 @@ export class FluxMic extends Capture implements CallMic {
     if (!this.recording) {
       this.preroll.push(pcm);
       this.prerollJudged.push(judged);
+      this.prerollBegan.push(this.frameBegan);
       if (this.preroll.length > PREROLL_FRAMES) {
         this.preroll.shift();
         this.prerollJudged.shift();
+        this.prerollBegan.shift();
       }
       if (change === "start") {
         this.recording = [...this.preroll];
+        this.recordingBegan = this.clipBegan(this.prerollBegan[0], this.onset);
         this.judged = [...this.prerollJudged];
         this.silentFrames = 0;
         // while the last line is out, its own "…" comes with the next start()
-        if (this.live) emit(this.lines, { text: "…", partial: true });
+        if (this.live) emit(this.lines, { text: "…", partial: true, ...began(this.recordingBegan) });
       }
       return;
     }
     this.recording.push(pcm);
     this.judged.push(judged);
+    if (voiced && this.onset === null) this.recordingBegan = undefined; // a gap in its sound: words may be missing
     this.silentFrames = voiced ? 0 : this.silentFrames + 1;
     if (this.silentFrames >= this.endpointFrames || this.recording.length >= MAX_UTTERANCE_FRAMES) {
       const clip = wavFrom(this.recording);
@@ -799,7 +908,7 @@ export class FluxMic extends Capture implements CallMic {
       if (!this.live) {
         // a whole utterance while the last one was out: it waits its turn,
         // and nothing more is kept until then
-        this.queued = { clip, speech, endedAt: Date.now() };
+        this.queued = { clip, speech, endedAt: Date.now(), beganAt: this.recordingBegan };
         this.carrying = false;
         return;
       }
@@ -807,11 +916,12 @@ export class FluxMic extends Capture implements CallMic {
       this.carrying = true;
       this.preroll = [];
       this.prerollJudged = [];
-      void this.transcribe(clip, speech, Date.now());
+      this.prerollBegan = [];
+      void this.transcribe(clip, speech, Date.now(), this.recordingBegan);
     }
   }
 
-  private async transcribe(clip: Blob, speech: MicLine["speech"] | null, endedAt: number) {
+  private async transcribe(clip: Blob, speech: MicLine["speech"] | null, endedAt: number, beganAt?: number) {
     const controller = new AbortController();
     this.inFlight = controller;
     try {
@@ -874,7 +984,7 @@ export class FluxMic extends Capture implements CallMic {
         emit(this.ends, { code: 1, reason: body?.reason === "budget" ? "budget" : "transcription-failed" });
         return;
       }
-      emit(this.lines, { text: typeof body?.text === "string" ? body.text : "", partial: false, ...(speech ? { speech } : {}), endedAt });
+      emit(this.lines, { text: typeof body?.text === "string" ? body.text : "", partial: false, ...(speech ? { speech } : {}), endedAt, ...began(beganAt) });
       emit(this.ends, { code: 0, reason: "completed" });
     } finally {
       if (this.inFlight === controller) this.inFlight = null;
@@ -890,7 +1000,8 @@ export class FluxMic extends Capture implements CallMic {
 /**
  * The Mac helper opening the microphone itself, as calls did before 0.1.59:
  * no echo cancellation, so the call stays half duplex. Used only when the
- * renderer could not capture the microphone.
+ * renderer could not capture the microphone. The page never hears it, so when
+ * speech began is not known (no MicLine.beganAt).
  */
 class BridgeMic implements CallMic {
   readonly kind = "apple" as const;

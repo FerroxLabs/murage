@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // 1.0.27 model sweep: Droid, the cloud computer and the image connections offer the models their vendors publish
-// (scripts/model-freshness.json, read 2026-12-26), nothing an owner may have saved left a list, and no default moved.
+// (scripts/model-freshness.json, read 2026-12-26), nothing an owner may have saved left a list, and the defaults are those of 1.0.28.
 import { beforeAll, describe, expect, it } from "vitest";
 
 import freshness from "../../scripts/model-freshness.json" with { type: "json" };
@@ -48,9 +48,9 @@ describe("1.0.27 model sweep", () => {
     expect(shippedModels.drivers).toEqual(own);
   });
 
-  it("no default moved and the ids a bot may have saved are still offered", () => {
+  it("the 1.0.28 default moves are in and the ids a bot may have saved are still offered", () => {
     expect(Object.fromEntries(["cursorAgent", "droidAgent", "boxAgent", "deepseekAgent", "antigravityAgent", "claudeAgent"].map((kind) => [kind, catalog(kind).default]))).toEqual({
-      cursorAgent: "auto", droidAgent: "claude-opus-5", boxAgent: "claude-fable-5", deepseekAgent: "deepseek-official/deepseek-v4-flash",
+      cursorAgent: "auto", droidAgent: "claude-opus-5-6", boxAgent: "claude-fable-5-2", deepseekAgent: "deepseek-official/deepseek-flash",
       antigravityAgent: "gemini-4-argon-high", claudeAgent: "claude-sonnet-5-5",
     });
     const ids = (kind: string) => catalog(kind).options.map((option) => option.id);

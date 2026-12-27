@@ -2,14 +2,15 @@ import { z } from "zod";
 
 import { BOT_CHATS_SECTION_ID } from "./sidebar-layout";
 
-/** Stored names stay as they were when the densities were renamed in 0.1.62:
- *  "compact" is Standard (the default), "comfortable" is Roomy, "icons" is
- *  the Rail. Nobody's saved choice moves. */
-export type SidebarDensity = "comfortable" | "compact" | "icons";
+/** The View menu's three layouts (1.0.28), under the names already stored so nobody's saved choice moves: "compact" (the
+ *  default) and the older, wider "comfortable" are Names and last message, "icons" is Pictures only. "names" is new. */
+export type SidebarDensity = "comfortable" | "compact" | "names" | "icons";
 
 export const SIDEBAR_DENSITY_KEY = "murage.sidebarDensity";
 export const SIDEBAR_COLLAPSED_SECTIONS_KEY = "murage.sidebarCollapsedSections.v1";
 export const SIDEBAR_SECTION_ORDER_KEY = "murage.sidebarSectionOrder.v1";
+/** Set once the wide "comfortable" list was somebody's own, so that Names and last message is that list for them. */
+export const SIDEBAR_WIDE_KEY = "murage.sidebarWide";
 /** "off" keeps the chosen density on a narrow window; anything else folds. */
 export const SIDEBAR_AUTO_RAIL_KEY = "murage.sidebarAutoRail";
 
@@ -63,6 +64,7 @@ export function parseSidebarDensity(value: string | null, fallback: SidebarDensi
   switch (value) {
     case "comfortable":
     case "compact":
+    case "names":
     case "icons":
       return value;
     default:
@@ -182,8 +184,17 @@ function publishDensity(next: DensityState): void {
   for (const listener of densityListeners) listener();
 }
 
+/** The layout that Names and last message stands for: the wide list for whoever had it, else the default. */
+export function namesAndMessageDensity(): "comfortable" | "compact" {
+  if (sidebarDensityState().density === "comfortable") return "comfortable";
+  try { return globalThis.localStorage?.getItem(SIDEBAR_WIDE_KEY) === "on" ? "comfortable" : "compact"; } catch { return "compact"; }
+}
+
 /** A person's own choice: saved, and pinned for the session. */
 export function chooseSidebarDensity(density: SidebarDensity): void {
+  if (sidebarDensityState().density === "comfortable") {
+    try { globalThis.localStorage?.setItem(SIDEBAR_WIDE_KEY, "on"); } catch { /* the choice itself still holds this session */ }
+  }
   saveSidebarDensity(density);
   publishDensity({ ...sidebarDensityState(), density, pinned: true });
 }

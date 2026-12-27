@@ -451,6 +451,9 @@ export function isDefinitiveFailure(error: unknown): boolean {
   return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429;
 }
 
+/** How long a message waits for the answer to the one sent before it in the same chat. */
+const ORDER_WAIT_MS = 2_000;
+
 export interface DeliveryHooks {
   /** The server answered; `body` is its receipt. */
   onReceipt?: (entry: OutboxEntry, body: any) => void;
@@ -546,6 +549,23 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
   /** The entry each in-flight POST was started with (its attempt id included). Every outcome of that POST settles
    * this captured attempt, never whatever the outbox holds by then (a Send again may have installed a newer one). */
   const posting = new Map<string, OutboxEntry>();
+  /** By chat: settles when the last message posted to it is answered. The next one goes out after that, so two quick messages reach the server in
+   * the order they were sent also while a database lock blocks it; it waits at most ORDER_WAIT_MS from the moment that one went out, not while that one
+   * still waited itself, so a third never overtakes a second, and a send without an answer never holds the chat. */
+  const answering = new Map<string, { sendId: string; answered: Promise<unknown> }>();
+  function postInOrder(entry: OutboxEntry, signal: AbortSignal, press: boolean): Promise<any> {
+    if (entry.sendAction) return deps.post(entry, signal, !press);
+    const last = answering.get(entry.threadId);
+    const ahead = last && last.sendId !== entry.sendId ? last.answered : undefined; // a message never waits for its own earlier try
+    // held back: a Forget may have come since the press, so it goes out under both Forget checks, as an automatic try does; without a stamp from the
+    // press nobody can tell, and it is not sent (its words stay with the owner)
+    const out = ahead ? ahead.then(() => { signal.throwIfAborted(); return deps.post(entry, signal, true); }) : deps.post(entry, signal, !press);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const answered: Promise<unknown> = Promise.race([out.then(() => {}, () => {}), Promise.resolve(ahead).then(() => new Promise<void>((resolve) => { timer = setTimeout(resolve, ORDER_WAIT_MS); }))])
+      .then(() => { clearTimeout(timer); if (answering.get(entry.threadId)?.answered === answered) answering.delete(entry.threadId); });
+    answering.set(entry.threadId, { sendId: entry.sendId, answered });
+    return out;
+  }
   /** Every "Sending" line this delivery shows, until it settles (audit reads it, C4). */
   const sending = new Map<string, OutboxEntry>();
   /** Who pressed each Help or resend line in THIS tab ("" when unsigned), under every id the server lists it by. Never
@@ -693,7 +713,7 @@ export function createSendDelivery(rawDeps: DeliveryDeps) {
         else { const handle = setTimeout(fire, limit); cancelTimer = () => clearTimeout(handle); }
       });
       timedOut.catch(() => {});
-      const body = terminalSendReceipt(await Promise.race([deps.post(entry, controller.signal, !press), timedOut]));
+      const body = terminalSendReceipt(await Promise.race([postInOrder(entry, controller.signal, press), timedOut]));
       if (entry.sendAction && (body?.replacementSendId !== entry.sendAction.replacementSendId || typeof body?.replacementAttemptId !== "string" || !body?.receipt || body?.actionId !== entry.sendAction.actionId)) {
         throw Object.assign(new Error("Could not confirm the send action."), { status: 503 });
       }

@@ -117,6 +117,7 @@ export const launchDispositions: { file: string; kind: "TURN" | "PROBE" | "NOT-E
   {"file": "server/engine-management.ts", "kind": "NOT-ENGINE", "reason": "Engine installation and version checks, not a bot prompt launcher."},
   {"file": "server/engine-reply-check.ts", "kind": "NOT-ENGINE", "reason": "Windows file-permission check (whoami, icacls, PowerShell Get-Acl) on an engine answer file, hidden window, fixed arguments; not a bot turn engine."},
   {"file": "server/engine-signin-recipe.ts", "kind": "NOT-ENGINE", "reason": "Host utility or service process, not a bot turn engine."},
+  {"file": "server/engine-writers.ts", "kind": "NOT-ENGINE", "reason": "Host utility or service process, not a bot turn engine."},
   {"file": "server/env-path.ts", "kind": "NOT-ENGINE", "reason": "Host utility or service process, not a bot turn engine."},
   {"file": "server/fuigo-native-update.ts", "kind": "PROBE", "reason": "Catalog, version, or environment probe; runs no bot prompt."},
   {"file": "server/fuigo-probe-isolation.ts", "kind": "PROBE", "reason": "Catalog, version, or environment probe; runs no bot prompt."},

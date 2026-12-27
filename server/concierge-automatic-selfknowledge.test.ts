@@ -26,6 +26,17 @@ const QUESTIONS = [
 ];
 
 describe("1.0.24 Automatic mode self-knowledge", () => {
+  const rule = "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.";
+  it("quotes the No limits rule for routines in engine facts", () => {
+    const block = renderMurageTurn({ text: QUESTIONS[0] } as never, NO_TOOL_SURFACE, {}).text;
+    expect(block).toContain(rule);
+    expect(block).not.toContain("or public sends are refused");
+  });
+  it("quotes the No limits rule for webhooks in murage_help", () => {
+    const hit = searchHelp("Routines, webhooks and hand-offs at No limits", { limit: 5 })
+      .find(row => row.id.endsWith("#routines-webhooks-and-hand-offs-at-no-limits"));
+    expect(hit?.text).toBe(rule);
+  });
   it.each(QUESTIONS)("murage_help ranks the Automatic record first: %s", (question) => {
     expect(searchHelp(question, { limit: 5 })[0]?.id).toBe("cap:bots.automatic-mode");
   });

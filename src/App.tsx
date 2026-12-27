@@ -5,7 +5,7 @@ import { LazyOverlay } from "@/components/LazyOverlay";
 import { EngineChatLinkHost } from "@/components/EngineChatLink";
 import { adjacentSidebarBot, sidebarBotOrder, sidebarCycleDirection } from "@/lib/sidebar-layout";
 import { loadSectionOrder } from "@/lib/sidebar-preferences";
-import { imeComposing } from "@/lib/composer-enter";
+import { shortcutIsFree } from "@/lib/escape-layer";
 import { NARROW_MEDIA_QUERY } from "@/lib/media-query";
 import { Suspense, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
@@ -16,7 +16,6 @@ import { startupPrivacy } from "@/lib/legacy-analytics-cleanup";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatView } from "@/components/ChatView";
 import { preloadConnectedApps } from "@/lib/connected-apps-preload";
-import { UpdateBanner } from "@/components/UpdateBanner";
 import { UpdateStaleNotice } from "@/components/UpdateStaleNotice";
 import { ServerLifecycleBanner } from "@/components/ServerLifecycleBanner";
 import { LazyMemoryIntegrityStrip } from "@/components/MemoryIntegrityStripLazy";
@@ -25,7 +24,6 @@ import { AppUnderCloud, WorkspaceSwitch } from "@/components/cloud/WorkspaceSwit
 import { isCloudHome, isCloudOrigin, notificationBridge } from "@/lib/cloud-workspace";
 import { RemoteConnectionBanner, useRemoteConnectionNotice } from "@/components/RemoteConnectionBanner";
 import { FluxKeyProblemBanner } from "@/components/FluxKeyProblemBanner";
-import { SignedOutCard } from "@/components/SignedOutCard";
 import { DesktopCapabilitiesProvider, useDesktopCapabilities } from "@/components/DesktopCapabilities";
 import { NoEngines } from "@/components/NoEngines";
 import { routeConnectionFor, useModelsKeyConnections } from "@/components/use-models-key";
@@ -80,6 +78,9 @@ import { OwnerExpiredBanner } from "@/components/cloud/OwnerExpiredBanner";
 // button, not the whole app (LazyBoundary.tsx).
 const BotSettings = retryableLazy(() => loadBotSettings().then((module) => ({ default: module.BotSettingsDialog })));
 const Computer = retryableLazy(() => import("@/components/ComputerPanel").then((module) => ({ default: module.ComputerPanel })));
+const UpdateBannerPart = retryableLazy(() => import("@/components/UpdateBanner").then((module) => ({ default: module.UpdateBanner })));
+/** Its file is fetched only where there is an updater: the desktop app. */
+const UpdateBanner = () => window.muragebox?.updater ? <LazyBoundary inline onRetry={UpdateBannerPart.retry}><Suspense fallback={null}><UpdateBannerPart.Component /></Suspense></LazyBoundary> : null;
 const Settings = retryableLazy(() => import("@/components/SettingsModal").then((module) => ({ default: module.SettingsModal })));
 const BotSettingsDialog = BotSettings.Component;
 const ComputerPanel = Computer.Component;
@@ -200,6 +201,10 @@ function Shell() {
   // "Cloud home" chosen on the workspace strip: its view stands where the main area is (WorkspaceSwitch.tsx).
   const [cloudHomeView, setCloudHomeView] = useState(false);
   const [cloudSlot, setCloudSlot] = useState<HTMLDivElement | null>(null);
+  // The sidebar's top row while it shows one, and the Cloud plan's page for its menu while the switch is there.
+  const [sidebarTop, setSidebarTop] = useState<HTMLElement | null>(null);
+  const [planPage, setPlanPage] = useState<(() => void) | null>(null);
+  const keepPlanPage = useCallback((open: (() => void) | null) => setPlanPage(() => open), []);
   // the Browser tab, expanded into the main column (the small preview in
   // the panel hands off to this and back)
   const [browserWorkspaceBotId, setBrowserWorkspaceBotId] = useState<string | null>(null);
@@ -226,6 +231,8 @@ function Shell() {
   };
   // One read of each for the whole shell: the rail's door, Today and the phone tabs show the same numbers.
   const needs = useNeedsSummary();
+  // Today lists the rows, so it says Checking until they were read again after a lost connection; the rail shows the count alone.
+  const needsHere = needs.rowsStale ? { ...needs, stale: true } : needs;
   const health = useHealthStatus(needs.healthLevel);
   const connectivity = useConnectivity();
   const remoteNotice = useRemoteConnectionNotice(state.connected, state.signedOut === true);
@@ -321,7 +328,7 @@ function Shell() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (!mod || e.defaultPrevented || imeComposing(e)) return;
+      if (!mod || !shortcutIsFree(e, document)) return;
       const bots = sidebarBotOrder(state.bots, state.groups.filter((group) => !group.hidden), sidebarLayout.current.sectionOrder, sidebarLayout.current.showHidden);
       const cycleDirection = sidebarCycleDirection(e);
       if (e.key === "n" && !e.shiftKey) {
@@ -487,6 +494,9 @@ function Shell() {
   }, [dispatch]);
 
   const cloudBrowser = isCloudHome() && !isCloudOrigin();
+  // The home switch sits in the sidebar, except where something covers the sidebar: the Cloud home view, and the first run.
+  const homeSlot = cloudHomeView || setupOwnsView ? null : sidebarTop;
+  const macInset = capabilities.windowChrome === "mac-inset";
   return (
     <div className="flex h-full flex-col">
       {/* ABOVE everything, and not dismissible while the engine is down. A
@@ -498,7 +508,8 @@ function Shell() {
       <CloudUnreachableBanner />
       <OwnerExpiredBanner />
       {/* Only for an owner with Cloud in hand. Its Cloud home view goes in cloudSlot, over the main area; the app stays mounted under it. */}
-      <WorkspaceSwitch macInset={capabilities.windowChrome === "mac-inset"} onViewChange={setCloudHomeView} cloudSlot={cloudSlot} />
+      <WorkspaceSwitch macInset={macInset} onViewChange={setCloudHomeView} cloudSlot={cloudSlot} homeSlot={homeSlot} onManagePlan={keepPlanPage} />
+      <div className={homeSlot && macInset ? "mac-bands shrink-0" : "contents"}>
       {/* The remote counterpart: a phone or browser whose computer went quiet. */}
       {desktop === false && <RemoteConnectionBanner notice={remoteNotice} />}
       {/* An owner's browser on a Cloud home counts as the desktop surface, so it needs its own ask. The Cloud window has CloudUnreachableBanner. */}
@@ -507,13 +518,12 @@ function Shell() {
       {desktop === true && <FluxKeyProblemBanner />}
       {/* A connected app to sign in again: a band with the rest, so it never covers the rail or the composer. It can be put away (ReconnectAppsBanner.tsx). */}
       <ReconnectAppsBanner enabled />
-      {/* Only after the door itself said 401 (lib/session-check.ts). */}
-      {state.signedOut && <SignedOutCard />}
       {/* UX 1.0.13 band slot: no internet on this device. Bots on the computer keep working; it says what waits. */}
       {/* Not while RemoteConnectionBanner is showing (the phone cannot reach the computer): a slow line beside it would contradict it. */}
       <OfflineBand connectivity={bandConnectivity(connectivity, { canRender: desktop === false || (desktop === true && cloudBrowser), showing: remoteNotice !== null })} desktop={desktop} />
       {/* The update pop-up is mounted in App, beside the terms gate. */}
       <UpdateStaleNotice />
+      </div>
       {/* The first run's phases, as a band ABOVE whatever is in the main view
           rather than on top of it or beside it. It owns its own visibility
           (src/lib/first-run.ts): the server's `view.firstRun` offers it, and
@@ -557,6 +567,8 @@ function Shell() {
       </LazyBoundary>
       <Sidebar
         onLayoutChange={onSidebarLayout}
+        homeSlot={setSidebarTop}
+        onManagePlan={planPage}
         needs={needs}
         health={health}
         open={drawerOpen}
@@ -569,9 +581,9 @@ function Shell() {
       />
       {/* UX 1.0.13 main slot: Today (L2A), Needs you and Health (L2B through lane-slots), then the views as before. */}
       {state.activeView === "today" && !todayLandingOnHold ? (
-        <TodayView needs={needs} health={health} firstRun={setupOwnsView} chiefBotId={setupView?.chiefBotId ?? null} remote={desktop !== true} />
+        <TodayView needs={needsHere} health={health} firstRun={setupOwnsView} chiefBotId={setupView?.chiefBotId ?? null} remote={desktop !== true} />
       ) : state.activeView === "needs-you" ? (
-        <NeedsYouPage tab={state.needsYouTab ?? "decisions"} onTabChange={(tab) => dispatch({ type: "setNeedsYouTab", tab })} onLeave={() => dispatch({ type: "showToday" })} onOpenChat={nav.openChat} health={health} />
+        <NeedsYouPage tab={state.needsYouTab ?? "decisions"} item={state.needsYouItem} onTabChange={(tab) => dispatch({ type: "setNeedsYouTab", tab })} onLeave={() => dispatch({ type: "showToday" })} onOpenChat={nav.openChat} health={health} />
       ) : state.activeView === "health" ? (
         <HealthPage onOpenNeedsYou={() => nav.showNeedsYou()} onLeave={leaveHealth} />
       ) : state.activeView === "all-chats" ? (

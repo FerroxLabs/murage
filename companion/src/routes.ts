@@ -159,6 +159,8 @@ export const OWNER_VOICE_ROUTES = [
 const SUGGESTED_NEXT_ROUTE = { method: "GET", path: /^\/api\/threads\/[\w-]+\/suggested-next$/ } as const;
 const PHONE_OWNER_ROUTES = [
   SUGGESTED_NEXT_ROUTE,
+  // What one step was asked and answered: the harness answers only the owner, in his own conversation (index.ts ownerOnlyTranscript).
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/steps\/[\w-]+\/detail$/ },
   { method: "GET", path: /^\/api\/room-shares\/[\w-]+$/ },
   { method: "POST", path: /^\/api\/room-shares\/[\w-]+\/(?:share|decline)$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },
@@ -308,6 +310,8 @@ const DEVICE_PRIVATE_READS = [
 export const DEVICE_OWNER_READS = [
   { method: "GET", path: /^\/api\/bots$/ },
   { method: "GET", path: /^\/api\/events$/ },
+  // a conversation read again after a reload shows the owner the words the event stream showed live
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/messages$/ },
   // All chats and its message search answer only the owner (the device door's own allowlist above still bounds the search)
   { method: "GET", path: /^\/api\/chats$/ },
   { method: "GET", path: /^\/api\/search$/ },

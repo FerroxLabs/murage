@@ -35,6 +35,8 @@ export interface ImageModel {
   capabilities?: ImageModelCapabilities;
   /** An older id standing for a base model at a fixed quality and size. */
   aliasOf?: string;
+  /** Flux ends it soon: shown only to an owner who has it. */
+  ending?: boolean;
 }
 export interface ImageSettingsSnapshot {
   enabled: boolean;
@@ -43,6 +45,8 @@ export interface ImageSettingsSnapshot {
   catalog: { connectionId: string; provider: string; defaultModel: string | null; models: ImageModel[]; capabilitySource?: "catalogue" | "built-in" } | null;
   /** Why the chosen connection's models could not be read. */
   catalogError?: string;
+  /** What happens to a saved model that is ending, or has ended. */
+  modelNotice?: string;
   /** The owner's "Check the default model once a day" (off by default). */
   dailyProbe?: boolean;
 }
@@ -219,9 +223,10 @@ export function ImageSettingsView({ snapshot, busy, error, notice, onChange, onR
         <select aria-label={sw("imageSettings.model")} value={modelId} disabled={!catalog || Boolean(busy)} onChange={event => onChange({ connectionId, model: event.target.value })} className={select}>
           <option value="" disabled>{sw("imageSettings.chooseModel")}</option>
           {modelId && !model && <option value={modelId} disabled>{sw("imageSettings.modelUnavailable", { model: fluxImageModelLabel(modelId) ?? modelId })}</option>}
-          {catalog && <OrderedModelOptions rows={orderModels(catalog.models)} label={item => imageModelOptionLabel(item, catalog.defaultModel)} disabled={item => !item.generate || Boolean(item.disabledReason)} />}
+          {catalog && <OrderedModelOptions rows={orderModels(catalog.models.filter(item => !item.ending || item.id === modelId))} label={item => imageModelOptionLabel(item, catalog.defaultModel)} disabled={item => !item.generate || Boolean(item.disabledReason)} />}
         </select>
       </label>
+      {snapshot?.modelNotice && <p role="status" className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{snapshot.modelNotice}</p>}
       {snapshot?.catalogError && <p role="alert" className="mt-2 text-[12px] text-danger">{snapshot.catalogError}</p>}
       {catalog?.provider === "xai" && !modelId && <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{sw("imageSettings.xaiNoDefault")}</p>}
       {model && capability && <p data-image-capability={capability.kind} className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{capability.sentences.join(" ")}</p>}

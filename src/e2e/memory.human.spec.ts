@@ -364,9 +364,7 @@ test("paged bot memory handles 3000 records in both skins without accumulating c
   if(await invitation.count())await invitation.getByRole("button",{name:"Not now",exact:true}).last().click();
   const sidebar=await openSidebar(page);
   await sidebar.getByText("Memory browser fixture",{exact:true}).click();
-  // The header's memory button; a phone keeps it in the "..." menu.
-  if(await phoneLayout(page))await chooseFromHeaderMenu(page,"Memory");
-  else await page.getByRole("button",{name:"Open memory for Memory browser fixture",exact:true}).first().click();
+  await chooseFromHeaderMenu(page,"Memory");
   const panel=page.getByRole("region",{name:"Bot memory",exact:true});
   await expect(panel).toBeVisible();
   // The bot-specific launcher above opens these records directly, including paging and review.

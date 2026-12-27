@@ -640,13 +640,13 @@ describe("Muse Code's process", () => {
   // (#finish / #rejectWithEndCause, peerEndCause) and how protocol errors are reported. The driver builds a bare
   // Connection (muse-code.ts:851), where those paths still reject with the same ProtocolError and no cause, so the
   // version row is the one that differs from 1.4.14; the rest are guards that the driver's handling of each path
-  // (turn/start rejection :1560-1575, child exit :886, connection closed :1320, onProtocolError :1319) holds on 1.4.25.
-  it("bumpml: ships @muse-code/sdk 1.4.25", () => {
+  // (turn/start rejection :1560-1575, child exit :886, connection closed :1320, onProtocolError :1319) holds on 1.5.4.
+  it("bumpml: ships @muse-code/sdk 1.5.4", () => {
     const sdk = JSON.parse(readFileSync(join(packageRoot("@muse-code/sdk", process.cwd()), "package.json"), "utf8"));
-    expect(sdk.version).toBe("1.4.25");
+    expect(sdk.version).toBe("1.5.4");
   });
 
-  // The real host, when MURAGE_MUSE_REAL_CLI names a muse 1.4.25 binary (Meta's channel manifest, sha256 checked by the
+  // The real host, when MURAGE_MUSE_REAL_CLI names a muse 1.5.4 binary (Meta's channel manifest, sha256 checked by the
   // caller). With no login the host answers the turn itself with authRequired; the driver must end that turn once,
   // failed, take an interrupt after it, and leave no host process behind on close.
   const realCli = process.env.MURAGE_MUSE_REAL_CLI;
@@ -1017,6 +1017,22 @@ describe("Muse Code's process", () => {
     const child = spawned.mock.results[at]!.value as ReturnType<typeof procs.spawnCli>;
     await vi.waitFor(() => expect(child.exitCode !== null || child.signalCode !== null).toBe(true), { timeout: 10_000 });
   }, 20_000);
+
+  it("delivers changed instructions to a running session", async () => {
+    const { instance, events } = await start();
+    const prompts: string[] = [];
+    for (const word of ["Blue", "Gold", "Gold"]) {
+      const sent = await instance.adapter.sendTurn(turn({ system: `<house-rules>\nSay "${word}".\r\nBe brief.\n</house-rules>` }));
+      await vi.waitFor(() => expect(events.find(e => e.type === "turn.completed" && e.turnId === sent.turnId)).toMatchObject({ ok: true }), { timeout: 10000 });
+      prompts.push((requests("turn/start").at(-1)!.params!.input as { text: string }[])[0]!.text);
+    }
+    expect(requests("session/start")).toHaveLength(1);
+    expect(requests("session/resume")).toHaveLength(0);
+    expect(prompts[0]).toContain('Say "Blue".');
+    expect(prompts[1]).toContain('Say "Gold".\r\nBe brief.');
+    expect(prompts[1]).not.toContain("Blue");
+    expect(prompts[2]).not.toContain("Gold");
+  }, 40000);
 
   it("M304 Muse sends unseen rows on resume and reuse and all rows after session loss", async () => {
     const { instance, events } = await start();

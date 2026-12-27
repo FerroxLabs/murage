@@ -2884,7 +2884,7 @@ const wordsRecorded = async (bot: Bot, words: string) => {
 // walked as raw frames below). Every place that is not a cell or overflow page of the messages table (a free page, a
 // gap, a tail, a row of any other table, such as memory_source_versions) is a copy, and so is every other frame of the log holding the words.
 // The excuse holds only for lines the Forget recorded: a row of messages holding the words whose id the product filter does not hold is a copy.
-function copiesBesideKeptChat(words: string, dir = fixture.info.dataDir): string[] {
+function copiesBesideKeptChat(words: string, dir = fixture.info.dataDir, retained?: { row: Buffer; frames: string[] }): string[] {
   const mdb = join(dir, 'messages.db');
   const main = existsSync(mdb) ? readFileSync(mdb) : Buffer.alloc(0), log = existsSync(`${mdb}-wal`) ? readFileSync(`${mdb}-wal`) : Buffer.alloc(0);
   const size = main.length >= 100 ? (main.readUInt16BE(16) === 1 ? 65536 : main.readUInt16BE(16)) : log.length >= 32 ? log.readUInt32BE(8) : 4096;
@@ -2903,8 +2903,33 @@ function copiesBesideKeptChat(words: string, dir = fixture.info.dataDir): string
   for (const [page, n] of newest) log.copy(image, (page - 1) * size, frames[n]!.at, frames[n]!.at + size);
   const beside = (name: string, file: Buffer) => sqlitePagePlaces(file).find(words).filter(place => !/:(cell|overflow) of messages$/.test(place)).map(place => `${name} ${place}`);
   const found = [...beside('messages.db', main), ...beside('messages.db+log', image)];
-  frames.forEach((frame, n) => { if (newest.get(frame.page) !== n && log.subarray(frame.at, frame.at + size).includes(words)) found.push(`messages.db-wal frame ${n} (${frame.current ? 'older' : 'stale generation'} copy of page ${frame.page})`); });
+  frames.forEach((frame, n) => {
+    const latest = newest.get(frame.page), page = log.subarray(frame.at, frame.at + size);
+    if (latest === n || !page.includes(words)) return;
+    const copy = `messages.db-wal frame ${n} (${frame.current ? 'older' : 'stale generation'} copy of page ${frame.page})`;
+    // Only the recorded chat row (adjacent text and JSON, including its id) may recur in an older frame of its own page.
+    const at = retained ? page.indexOf(retained.row) : -1;
+    if (retained && frame.current && latest !== undefined && n < latest && at >= 0
+      && image.subarray((frame.page - 1) * size, frame.page * size).includes(retained.row)
+      && !page.subarray(0, at).includes(words) && !page.subarray(at + retained.row.length).includes(words)) retained.frames.push(copy);
+    else found.push(copy);
+  });
   return [...new Set([...found, ...unrecordedLines(words, dir)])];
+}
+async function copiesOnceLogSettled(words: string, bot: Bot, said: string): Promise<string[]> {
+  const dir = fixture.info.dataDir, db = new DatabaseSync(join(dir, 'messages.db'), { readOnly: true });
+  let row: Buffer | undefined;
+  try {
+    const line = db.prepare("SELECT id, text || json AS stored FROM messages WHERE thread_id=? AND role='user' AND text=?").get(bot.threadId, said);
+    if (line && forgottenForEngine(db, bot.threadId).message(String(line.id))) row = Buffer.from(String(line.stored));
+  } finally { db.close(); }
+  const until = Date.now() + 5_000;
+  for (;;) {
+    const frames: string[] = [];
+    const found = copiesBesideKeptChat(words, dir, row && { row, frames });
+    if (found.length || !frames.length || Date.now() >= until) return [...found, ...frames];
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
 }
 // Every row of messages holding the words (text or json, any chat) whose id the product filter (forget-refs.ts forgottenForEngine) does not hold.
 function unrecordedLines(words: string, dir = fixture.info.dataDir): string[] {
@@ -4111,7 +4136,8 @@ it('C1-KILL-STEP4 a words forget killed while its log scrub waits is finished by
   const folder = join(fixture.info.dataDir, 'workspaces', bot.id);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'MEMORY.md'), '- The fixture keeps cerise toggles in the shed.\n- The fixture keeps jade toggles in the attic.\n');
-  await run(bot, [], undefined, 'The cerise toggles are mine.');
+  const said = 'The cerise toggles are mine.';
+  await run(bot, [], undefined, said);
   const mdb = join(fixture.info.dataDir, 'messages.db');
   const owed = (botId?: string) => { const db = new DatabaseSync(mdb, { readOnly: true });
     try { return Number(db.prepare(`SELECT count(*) AS n FROM ${forgetRows(db, FORGET_OWED)} WHERE ? IS NULL OR bot_id=?`).get(botId ?? null, botId ?? null)?.n); }
@@ -4121,7 +4147,7 @@ it('C1-KILL-STEP4 a words forget killed while its log scrub waits is finished by
   // H117 (MAIN-RULING n4:24398): a red here said only "bytes: true". The message now says what the owed record held at the kill and after
   // the start, and where each copy is: a page of messages.db (":free" = on its freelist) or a frame of its log (page, frame), with the text
   // around it. 121 runs on dev/1026-next (quiet, 4 and 8 at once, the whole file) all had one call row at the kill, none after the start
-  // and no copy at the first read, so this does not wait: a copy with no row left is lost, not late.
+  // and no copy at the first read. Only the retained chat frame may wait for a checkpoint.
   const owedRows = () => { const db = new DatabaseSync(mdb, { readOnly: true });
     try { return db.prepare(`SELECT bot_id='' AS log,count(*) AS n FROM ${forgetRows(db, FORGET_OWED)} GROUP BY 1`).all(); } finally { db.close(); } };
   try {
@@ -4133,13 +4159,15 @@ it('C1-KILL-STEP4 a words forget killed while its log scrub waits is finished by
     const child = fixture.child, gone = new Promise(resolve => child.once('exit', resolve)); child.kill('SIGKILL'); await gone;
   } finally { if (reader.isTransaction) reader.exec('ROLLBACK'); reader.close(); }
   await startWithSwitch(true);
-  const atStart = JSON.stringify(owedRows());
+  const atStart = owedRows(), kept = '- The fixture keeps jade toggles in the attic.\n';
+  expect({ notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: atStart }, `C1-KILL-STEP4 at first answer; owed at the kill ${atKill}`)
+    .toEqual({ notebook: kept, owed: [] });
   // ADDENDUM 2 item 1: the owner's line is kept as said and recorded for the engine filter; no other byte of messages.db or its log holds the words
-  const bytes = copiesBesideKeptChat('cerise toggles'), recorded = await lineRecorded(bot, 'The cerise toggles are mine.');
+  const bytes = await copiesOnceLogSettled('cerise toggles', bot, said), recorded = await lineRecorded(bot, said);
   const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
-  expect({ sent, notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: owed(), bytes, recorded, chat: [chat.includes('The cerise toggles are mine.'), chat.includes('[forgotten]')] },
-    `C1-KILL-STEP4 owed at the kill ${atKill}, after the start ${atStart}; copies ${JSON.stringify(bytes.slice(0, 4))}`)
-    .toEqual({ sent: 202, notebook: '- The fixture keeps jade toggles in the attic.\n', owed: 0, bytes: [], recorded: true, chat: [true, false] });
+  expect({ sent, notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: owed(), bytes, recorded, chat: [chat.includes(said), chat.includes('[forgotten]')] },
+    `C1-KILL-STEP4 owed at the kill ${atKill}, after the start ${JSON.stringify(atStart)}; copies ${JSON.stringify(bytes.slice(0, 4))}`)
+    .toEqual({ sent: 202, notebook: kept, owed: 0, bytes: [], recorded: true, chat: [true, false] });
   } finally { await api('DELETE', `/api/bots/${bot.id}`); }
 }, 300000);
 
@@ -4177,7 +4205,8 @@ it.each([['messages.db', 'messages log busy', true], ['memcore.db', 'core log bu
   const folder = join(fixture.info.dataDir, 'workspaces', bot.id);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, 'MEMORY.md'), '- The fixture keeps umber toggles in the shed.\n- The fixture keeps jade toggles in the attic.\n');
-  await run(bot, [], undefined, 'The umber toggles are mine.');
+  const said = 'The umber toggles are mine.';
+  await run(bot, [], undefined, said);
   const owed = () => { const db = new DatabaseSync(mdb, { readOnly: true });
     try { return Number((db.prepare(`SELECT count(*) AS n FROM ${forgetRows(db, FORGET_OWED)}`).get() as { n: number }).n); } finally { db.close(); } };
   const notes = join(folder, 'MEMORY.md'), outside = join(fixture.info.dataDir, 'c1-held-notes.md');
@@ -4240,7 +4269,7 @@ it.each([['messages.db', 'messages log busy', true], ['memcore.db', 'core log bu
     writers: on ? aHeld ? { editor: [409, 'memory_busy'], general: [409, 'memory_busy'] } : { editor: [200, null], general: [200, null] } : null });
   const chat = JSON.stringify((await api('GET', `/api/threads/${bot.threadId}/messages?limit=100`)).body);
   // ADDENDUM 2 item 1: the owner's line is kept as said and recorded for the engine filter; no other byte of messages.db or its log holds the words
-  expect({ notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: owed(), words: copiesBesideKeptChat('umber toggles'), recorded: await lineRecorded(bot, 'The umber toggles are mine.'), chat: [chat.includes('The umber toggles are mine.'), chat.includes('[forgotten]')] }, 'C1-KILL-HELD the start after the reader lets go')
+  expect({ notebook: readFileSync(join(folder, 'MEMORY.md'), 'utf8'), owed: owed(), words: await copiesOnceLogSettled('umber toggles', bot, said), recorded: await lineRecorded(bot, said), chat: [chat.includes(said), chat.includes('[forgotten]')] }, 'C1-KILL-HELD the start after the reader lets go')
     // a bot nobody holds (messages.db row: only the log row was left) took the owner's editor save above: new words the owner wrote after the
     // forget, which the forget's pass keeps (rev 1 G-P3); every held row refused that save
     .toEqual({ notebook: on && !aHeld ? '- The fixture keeps umber toggles in the shed.\n' : '- The fixture keeps jade toggles in the attic.\n', owed: 0, words: [], recorded: true, chat: [true, false] });

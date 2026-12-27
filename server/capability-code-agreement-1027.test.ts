@@ -72,8 +72,8 @@ describe("bots.automatic-mode says what No limits does", () => {
     expect(answer).toContain("your home folder, a system folder or a whole disk");
     expect(answer).not.toMatch(/whole folder|only deleting a lot at once asks/i);
     expect(answer).toContain("An email you ask for can go to someone new without a card.");
-    expect(answer).toContain("At No limits, sends you ask for in your chat run even after an outside read.");
-    expect(answer).toContain("Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine.");
+    expect(answer).toContain("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
+    expect(answer).not.toContain("or public sends are refused");
     expect(capabilityFactLine(record)).toContain(answer);
   });
 
@@ -136,6 +136,7 @@ describe("bots.automatic-mode says what No limits does", () => {
     expect(guide).toContain("your home folder, a system folder or a whole disk");
     expect(guide).toContain("An ordinary folder can be deleted without asking at Automatic and No limits.");
     expect(guide).not.toContain("a whole folder or drive");
+    expect(guide).toContain("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
   });
 });
 

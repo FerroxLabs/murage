@@ -1,7 +1,7 @@
 import { classifyFluxRefusal } from "./flux-refusal.ts";
 import { FLUX_BILLING_PAGE } from "./flux-links.ts";
 import { CLOUD_REFUSED_LINE } from "./flux-refusal-copy.ts";
-import { hasPlanLockedField } from "./flux-busyloop.ts";
+import { extract, hasPlanLockedField, signalsFromUpstream } from "./flux-busyloop.ts";
 /** The approved Cloud line for a Flux turn whose credit is not ready (a 402, or a 401/403 naming cloud_home_unfunded); a bare
  *  401/403 gets CLOUD_REFUSED_LINE instead (H95). Word for word; the server and the chat card share it. */
 export const FLUX_NOT_READY_COPY = "Your Flux credit is still getting ready. Try again in a minute; if it keeps happening, we've been told and are on it.";
@@ -103,6 +103,10 @@ function fluxRouterSource(message: string): boolean {
  * sentence there, and the ACP route wraps the sentence in its own. */
 const SPEND_CAP = /account_monthly_budget_exhausted|monthly spend ceiling/i;
 
+/** Flux's code word for a spent balance, in the body it sent or as the engine relayed it: the sentence beside it may change. */
+const saysCreditExhausted = (data: Record<string, unknown>): boolean =>
+  [extract("chat", 402, undefined, data.body), signalsFromUpstream(data, ""), signalsFromUpstream(data.error, ""), signalsFromUpstream(data.upstream, "")].some(({ codes }) => codes.includes("credit_exhausted"));
+
 /** Only actual structured HTTP status establishes the error category. */
 export function classifyProviderError(error: unknown, flux: boolean | "acp" = false): ProviderErrorInfo | undefined {
   if (!error || typeof error !== "object") return undefined;
@@ -114,7 +118,7 @@ export function classifyProviderError(error: unknown, flux: boolean | "acp" = fa
   // (shared/flux-refusal-copy.ts NOT_ON_PLAN_LINE), never the payment card.
   if (flux && status === 402 && hasPlanLockedField(data)) return undefined;
   const kind: ProviderErrorInfo["kind"] | undefined = status === 402 && SPEND_CAP.test(message) ? "spend-cap"
-    : status === 402 && /credit balance is exhausted/i.test(message) ? "credits"
+    : status === 402 && (/credit balance is exhausted/i.test(message) || saysCreditExhausted(data as Record<string, unknown>)) ? "credits"
       : status === 402 ? "payment" : status === 401 ? "authentication" : status === 403 ? "permission"
       : status === 429 ? "rate-limit" : status === 503 ? "unavailable" : undefined;
   if (!kind || typeof status !== "number") return undefined;

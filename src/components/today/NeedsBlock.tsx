@@ -86,7 +86,7 @@ function Row({ line, onOpen, answer, said, avatar, next, first }: { line: NeedsL
   const text = answer && said ? said : say(line.text);
   const act = say(line.act);
   return (
-    <li data-today-row={line.id} data-lead="" data-first={first ? "" : undefined} className={cn("lk-item", steady)}>
+    <li data-today-row={line.id} data-lead="" data-first={first ? "" : undefined} data-review={line.request?.review ? "" : undefined} className={cn("lk-item", steady)}>
       <div className="lk-row" data-press="" data-wrap="" data-acts={answer ? "" : undefined}>
         <span className="lk-row-lead">{avatar ?? <Lead icon={line.kind in MARK ? MARK[line.kind as keyof typeof MARK] : TriangleAlert} tone="warn" />}</span>
         <div className="lk-row-main">
@@ -122,6 +122,8 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
   const openRows = () => section.current?.querySelectorAll<HTMLElement>("li[data-today-row]:not([data-needs-resolved])") ?? [];
   // The mouse's height on the page while it is over the list, a finger's while it is down.
   const pointerY = useRef<number | null>(null);
+  // A finger is down, or its click has not come yet: a row the mouse had fixed must not grow under it in between.
+  const tapping = useRef(false);
   const [staleShown, setStaleShown] = useState(stale);
   if (!held && staleShown !== stale) setStaleShown(stale);
   // Rows above the pointer stay exactly as they are; its own row and those below it may grow, which moves nothing under it.
@@ -131,7 +133,8 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
       if (box.height <= 0) continue;
       heights.current.set(row.dataset.todayRow!, box.height);
       row.style.setProperty("--row", `${box.height}px`);
-      row.toggleAttribute("data-fixed", y !== null && box.bottom <= y);
+      if (y !== null && box.bottom <= y) row.setAttribute("data-fixed", "");
+      else if (!tapping.current) row.removeAttribute("data-fixed");
     }
     if (!held) return;
     // An answer or a new request: the next waiting lines go below the last one, and wait while the pointer is down there.
@@ -249,11 +252,12 @@ export function NeedsBlock({ needs, expanded, onExpand, onCollapse, mode = "calm
   return (
     <section ref={section} aria-labelledby="today-needs" data-needs={all ? "all" : "capped"} className="lk-card t-needs"
       // Only a mouse can leave the list by moving. A finger's own leave comes with every tap: its next tap outside lets go.
-      onPointerOver={quickAnswer && ((event) => { if (event.pointerType !== "mouse") return; keyed.current = false; pointer.current = true; hold(event.clientY); })}
+      onPointerOver={quickAnswer && ((event) => { if (event.pointerType !== "mouse") return; tapping.current = false; keyed.current = false; pointer.current = true; hold(event.clientY); })}
       onPointerLeave={quickAnswer && ((event) => { hold(null); if (event.pointerType !== "mouse") return; pointer.current = false; if (!keyboard.current) letGo(event.relatedTarget, true); })}
-      onPointerDown={quickAnswer && ((event) => { keyed.current = false; hold(event.clientY); })}
+      onPointerDown={quickAnswer && ((event) => { tapping.current = event.pointerType !== "mouse"; keyed.current = false; hold(event.clientY); })}
+      onPointerCancel={quickAnswer && (() => { tapping.current = false; hold(null); })}
       // A screen reader sends a click and nothing before it.
-      onClickCapture={quickAnswer && (() => hold())}
+      onClickCapture={quickAnswer && (() => { tapping.current = false; hold(); })}
       onKeyDown={quickAnswer && (() => { keyboard.current = true; hold(); })}
       onFocus={quickAnswer && (() => { if (keyed.current) { keyboard.current = true; hold(); } })}>
       <div className="lk-card-head">

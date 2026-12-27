@@ -1240,7 +1240,7 @@ describe("TS-ROOM-COPY", () => {
 
 describe("TS-INBOX", () => {
   afterAll(closeDoors);
-  it("TS-INBOX keeps the first prompt with its sender", async () => {
+  it("TS-INBOX the owner's devices list every chat with its title, a reader without the owner's proof gets no list", async () => {
     const title = "BlueHarbour";
     const question = "Which notebook is open?";
     const fence = { questions: [{ question, options: [{ label: "Blue" }, { label: "Green" }] }] };
@@ -1251,7 +1251,7 @@ describe("TS-INBOX", () => {
     expect((await api(signed(), "POST", `/api/bots/${paired.id}/messages`, { text: pairedTitle })).status).toBe(202);
     const shown = async (headers: Record<string, string>) => {
       const result = await api(headers, "GET", "/api/inbox");
-      const items = JSON.stringify(result.body.items);
+      const items = JSON.stringify(result.body.items ?? []);
       const body = JSON.stringify(result.body);
       return [result.status, items.includes(title), items.includes(pairedTitle),
         body.includes(title), body.includes(pairedTitle), body.includes(question)];
@@ -1259,8 +1259,8 @@ describe("TS-INBOX", () => {
     expect(await poll(async () => (await shown(desktop)).slice(1, 3).every(Boolean), 40000)).toBe(true);
     expect([await shown(desktop), await shown(unsigned()), await shown(signed())]).toEqual([
       [200, true, true, true, true, false],
-      [200, true, false, true, false, false],
-      [200, false, true, false, true, false],
+      [404, false, false, false, false, false],
+      [200, true, true, true, true, false],
     ]);
   }, 90000);
 });

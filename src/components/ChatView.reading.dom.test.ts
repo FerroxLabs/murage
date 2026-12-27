@@ -276,3 +276,33 @@ it("draws the engine divider on the first drawn row after a hidden folder proces
   expect.soft(dividers[0]?.textContent ?? "").toContain("Engine changed: Fuigo.");
   expect(container.querySelector("[data-mid=process], [data-mid=process-only]")).toBeNull();
 });
+
+// #10185: Ctrl or Cmd+F in an open dialog opened the find bar of the chat behind it.
+it.each(["chat", "room"] as const)("Find in a %s waits for an open dialog and for a key somebody already used", async where => {
+  const bot = botWith("An answer");
+  const group: Group = {
+    id: "fixture-room", threadId: "fixture-room-thread", name: "Fixture Room", memberIds: [bot.id],
+    defaultResponder: { kind: "mentions" }, bulletin: "", unread: false, createdAt: 1, messages: bot.messages,
+  };
+  fixture.state = { ...initialState, bots: [bot], groups: [group] };
+  const { container } = mount(where === "chat" ? h(ChatView, { bot }) : h(GroupView, { group }));
+  await settle();
+  const find = () => {
+    const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    act(() => { document.body.dispatchEvent(event); });
+    return { bar: container.querySelector('[placeholder="Find in this conversation"]') !== null, taken: event.defaultPrevented };
+  };
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+  document.body.append(dialog);
+  expect(find()).toEqual({ bar: false, taken: false });
+  dialog.remove();
+  const used = (event: Event) => event.preventDefault();
+  document.body.addEventListener("keydown", used);
+  expect(find().bar).toBe(false);
+  document.body.removeEventListener("keydown", used);
+  expect(find().taken).toBe(true);
+  await vi.waitFor(async () => { await settle(); expect(container.querySelector('[placeholder="Find in this conversation"]')).not.toBeNull(); }, 15_000);
+  // the open find bar is no dialog: the window's keys go on working beside it
+  expect(find()).toEqual({ bar: true, taken: true });
+});

@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { LimitTurns } from './limit-continuation.ts';
 import { wiring } from './decision-wiring/fixture.ts';
 import { isFluxHost } from './flux-usage-tags.ts';
+import { noteFluxTurnStart } from './flux-key-health.ts';
 import { fluxIdIsRoutable, fluxModelId, isFluxModel } from './flux-surface.ts';
 import { assertRecallDispatch } from './memory/recall-readiness.ts';
 import { ShellSessionRegistry } from './shell-session-state.ts';
@@ -33,7 +34,7 @@ it.each(['admitted', 'resumed', 'missing-owner', 'missing-retained', 'missing-ad
     // connection has none, so nothing is noted and the order under test is unchanged
     providerConnections: { resolve: () => undefined }, fluxModelId, fluxIdIsRoutable,
     // Actual spend dispatch wrapper; these fixture turns use a native engine.
-    isFluxHost, isFluxModel, fluxKey: () => { throw new Error('Native fixture requested a Flux key'); },
+    isFluxHost, isFluxModel, noteFluxTurnStart, fluxKey: () => { throw new Error('Native fixture requested a Flux key'); },
     process: { env: {} }, PORT: 12345, homeExecutionGate: undefined,
     assertConsumingBinding: (actual: unknown) => { expect(actual).toBe(binding); },
     assertEngineInput, assertRecallDispatch, bus: { admitNewTurn: (instanceId: string, threadId: string) => {

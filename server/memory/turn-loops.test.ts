@@ -20,7 +20,6 @@ import { buildMemoryBundle } from "./bundle.ts";
 
 import { fixtureCatchUpRecentMemory as catchUpRecentMemory } from "../testing/recall-access-fixture.ts";
 import { LineageAllowance } from "./lineage-allowance.ts";
-import { RecallViewLost } from './recall-recovery.ts';
 import { removeTempDirSync } from "../testing/cleanup.ts";
 
 beforeEach(() => { closeDatabase(); removeTempDirSync(DATA_DIR); mkdirSync(DATA_DIR, { recursive: true }); });
@@ -98,8 +97,9 @@ it("a scope deleted or renamed mid-pass is not answered from the memo", () => {
   inMemoryAccessPass(() => {
     expect(() => assertMemoryAccess(access, room)).not.toThrow();
     db.prepare("UPDATE memory_scopes SET owner_key='renamed' WHERE id=?").run(room);
-    expect(() => assertMemoryAccess(access, room))// MAIN RULING 1115-RECALL-R7 (GrokBuild): structural mutation invalidates the issued view before membership can answer.
-      .toThrow(RecallViewLost);
+    // n4:12371: a cited scope must still be in the current set; a renamed one is refused by name.
+    expect(() => assertMemoryAccess(access, room))
+      .toThrow("MEMORY_SCOPE_DENIED");
   });
   // MAIN RULING 1115-RECALL-R7 (GrokBuild): independently prepare the current reader before the deletion scenario.
   const second = setup();
@@ -110,7 +110,7 @@ it("a scope deleted or renamed mid-pass is not answered from the memo", () => {
     second.db.exec('PRAGMA foreign_keys=OFF');
     try { second.db.prepare("DELETE FROM memory_scopes WHERE id=?").run(other); }
     finally { second.db.exec('PRAGMA foreign_keys=ON'); }
-    expect(() => assertMemoryAccess(second.access, other)).toThrow(RecallViewLost);
+    expect(() => assertMemoryAccess(second.access, other)).toThrow("MEMORY_SCOPE_DENIED");
   });
 });
 

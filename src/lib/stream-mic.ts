@@ -80,6 +80,10 @@ interface RingFrame {
   refused: boolean;
   /** Whether it counted as speech (Silero, or loudness without a model). */
   voiced: boolean;
+  /** When it began to be heard, and when the speech in it began
+   *  (performance.now(); null when not known). */
+  began: number | null;
+  onset: number | null;
 }
 
 /** One owner utterance on this device's clock (Astra I6). It is owned by the
@@ -88,6 +92,8 @@ interface RingFrame {
  *  not leave it unowned; the first of its frames that is sent decides. */
 interface Utterance {
   start: number;
+  /** When its speech began (Capture.onset); null when not known. */
+  onset: number | null;
   lastSpeech: number;
   ended: boolean;
   owner: Uplink | null;
@@ -552,7 +558,7 @@ export class StreamMic extends FluxMic {
   protected frame(frame: Float32Array, voiced: boolean, change: "start" | "end" | null, judged: FrameSpeech | null, capturedAt = Date.now()) {
     // Capture always passes the capture time; the default only keeps this a valid
     // override of FluxMic.frame, whose own signature is shorter
-    const entry: RingFrame = { pcm: toInt16(frame), judged, capturedAt, uplink: null, pos: null, utt: null, refused: false, voiced };
+    const entry: RingFrame = { pcm: toInt16(frame), judged, capturedAt, uplink: null, pos: null, utt: null, refused: false, voiced, began: this.frameBegan, onset: this.onset };
     this.ring.push(entry);
     if (this.ring.length > RING_FRAMES) this.ring.shift();
     const speech = judged?.speech || (judged === null && voiced);
@@ -582,7 +588,7 @@ export class StreamMic extends FluxMic {
       // the frames before the voice gate opened are part of it (FluxMic's preroll):
       // one the stream refused means the stream cannot give its first word
       const onsetRefused = this.ring.some((f) => f.refused && f.capturedAt >= capturedAt - PREROLL_MS);
-      const began: Utterance = { start: capturedAt, lastSpeech: capturedAt, ended: false, owner: null, firstPos: null, consumed: false, lost: onsetRefused };
+      const began: Utterance = { start: capturedAt, onset: this.onset, lastSpeech: capturedAt, ended: false, owner: null, firstPos: null, consumed: false, lost: onsetRefused };
       this.utterances.push(began);
       // its onset (the preroll) is its own: a clip of another sentence never takes it
       for (let i = this.ring.length - 1; i >= 0 && this.ring[i].capturedAt >= capturedAt - PREROLL_MS; i -= 1) this.ring[i].utt ??= began;
@@ -598,7 +604,7 @@ export class StreamMic extends FluxMic {
       current.ended = true;
       const first = current;
       this.utterances = this.utterances.filter((u) => u !== first);
-      current = { start: capturedAt, lastSpeech: capturedAt, ended: false, owner: null, firstPos: null, consumed: false, lost: false };
+      current = { start: capturedAt, onset: this.onset, lastSpeech: capturedAt, ended: false, owner: null, firstPos: null, consumed: false, lost: false };
       this.utterances.push(current);
     }
     if (current && (!current.ended || change === "end")) entry.utt = current;
@@ -608,7 +614,7 @@ export class StreamMic extends FluxMic {
       if (current.consumed) this.utterances = this.utterances.filter((u) => u !== current); // nothing followed its turn
     }
     // FluxMic's "…" says an utterance began; CallView holds the bot on it
-    if (change === "start" && this.listening) this.emitLine({ text: "…", partial: true });
+    if (change === "start" && this.listening) this.emitLine({ text: "…", partial: true, ...(current && current.onset !== null ? { beganAt: current.onset } : {}) });
     if (!this.suspended) this.toStream(entry);
     this.handOverLost();
     this.maybeCommit(capturedAt);
@@ -904,7 +910,7 @@ export class StreamMic extends FluxMic {
       st.turn = m.turn;
       if (m.type === "transcript.partial") {
         st.lastPartial = { turn: m.turn, text: m.text.trim() };
-        if (this.listening && from === this.uplink && m.text.trim()) this.emitLine({ text: m.text, partial: true, ...this.evidence(this.utterances[0]?.start) });
+        if (this.listening && from === this.uplink && m.text.trim()) this.emitLine({ text: m.text, partial: true, ...this.evidence(this.utterances[0]?.start), ...this.turnBegan(st, from, m) });
       }
       return;
     }
@@ -938,7 +944,7 @@ export class StreamMic extends FluxMic {
     const fromStart = this.ring.filter((f) => f.uplink === from && f.pos !== null && acceptedPos(f.pos, st.drops) >= m.audio_start_ms);
     const discardedAt = (pos: number) => st.ranges.some((r) => pos >= r.from && pos < r.to);
     const at = spans[0]?.start ?? fromStart.find((f) => f.voiced && !discardedAt(f.pos!))?.capturedAt ?? fromStart[0]?.capturedAt ?? Date.now();
-    const line: MicLine = { text: m.text, partial: false, endedAt, ...this.evidence(spans[0]?.start, endedAt) };
+    const line: MicLine = { text: m.text, partial: false, endedAt, ...this.evidence(spans[0]?.start, endedAt), ...this.turnBegan(st, from, m) };
     // Silero still has it open: it is owed nothing more unless speech resumes,
     // and then the rest is a continuation timed and owned from there (Astra 3 I2)
     if (open) open.consumed = true;
@@ -948,6 +954,23 @@ export class StreamMic extends FluxMic {
     // said while the last line was out, or after a hand-over still with batch: it waits
     this.place({ at, line, end: { code: 0, reason: "completed" }, clipEnd: null });
     this.flush();
+  }
+
+  /** When a turn's words began (MicLine.beganAt): where the provider puts them,
+   *  or with the speech heard here if that began earlier. Not known when no
+   *  speech was heard here between the provider's start and end, or when some
+   *  of that speech never reached this stream: words may be missing. */
+  private turnBegan(st: StreamState, from: Uplink, turn: { audio_start_ms: number; audio_end_ms: number }): Pick<MicLine, "beganAt"> {
+    const at = (f: RingFrame) => acceptedPos(f.pos!, st.drops);
+    const sent = this.ring.filter((f) => f.uplink === from && f.pos !== null && at(f) < turn.audio_end_ms);
+    const words = sent.filter((f) => at(f) + FRAME_MS > turn.audio_start_ms);
+    const began = words[0]?.began ?? null;
+    const onsets = words.filter((f) => (f.judged ? f.judged.any : f.voiced)).map((f) => f.onset);
+    const onset = onsets[0] ?? null;
+    if (began === null || onset === null || onsets.includes(null)) return {};
+    const first = sent.findIndex((f) => f.began !== null && f.began >= onset);
+    const whole = sent[0].began !== null && sent[0].began <= onset && !sent.slice(first).some((f) => acceptedPos(f.pos! + FRAME_MS, st.drops) - at(f) < FRAME_MS);
+    return whole ? { beganAt: Math.min(began, onset) } : {};
   }
 
   private evidence(from: number | undefined, until = Date.now()) {
@@ -1114,7 +1137,7 @@ export class StreamMic extends FluxMic {
     // between lines FluxMic is still live from the last start(): let go of that,
     // so the sentence waits for the next start() like any line said then (m3)
     if (!this.listening && !super.pending()) void super.stop();
-    this.adoptUtterance(frames.map((f) => f.pcm), frames.map((f) => f.judged));
+    this.adoptUtterance(frames.map((f) => f.pcm), frames.map((f) => f.judged), this.clipBegan(frames[0]?.began ?? null, hand.length && hand.every((u) => u.onset !== null) ? Math.min(...hand.map((u) => u.onset!)) : null));
     let quiet = 0;
     for (let i = this.ring.length - 1; i >= 0 && !this.ring[i].voiced; i -= 1) quiet += 1;
     const cut = limit !== Infinity;

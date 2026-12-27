@@ -9,7 +9,9 @@ import { PushStore, initializeMobilePush } from "../mobile-push-store.ts";
 import { PushOutbox } from "../mobile-push-outbox.ts";
 import { pushDetail } from "../mobile-push-detail.ts";
 import { deviceJobPush } from "./job-push.ts";
-import type { PhoneJobInfo } from "./jobs.ts";
+import { PARK_AFTER_MS, PhoneJobs, type PhoneJobInfo } from "./jobs.ts";
+import { Store } from "../store.ts";
+import { clearServiceQueueFixture, serviceQueueFixture } from "../testing/service-queue-fixture.ts";
 
 const B1 = "3f6c1a52-8d1e-4b7a-9c2e-5a0d7e41b9f3";
 const B2 = "a1b2c3d4-e5f6-4a1b-8c2d-9e0f1a2b3c4d";
@@ -51,6 +53,95 @@ describe("deviceJobPush", () => {
     const detail = pushDetail(row!, { bot: () => ({ id: "scout", name: "Scout", threadId: "t1" }), message: () => { throw new Error("never read"); }, prefs: undefined, previewContent: true, deviceJob: () => ({ capability: "calendar" }) }, new Date());
     for (const text of [JSON.stringify(event), JSON.stringify(row), JSON.stringify(detail)]) expect(text).not.toMatch(/ARGS-AND-RESULT-MARKER|SECRET|calendar\.read|Sean's phone/);
     expect(detail.body).toBe("Scout wants to use your calendar. Open Murage to allow it.");
+  });
+  it("the reference the push carries finds the waiting request, on that phone only", async () => {
+    const t = rig();
+    clearServiceQueueFixture("phone");
+    const fixture = serviceQueueFixture(new Store(() => ({ instanceId: "fixture", model: "fixture" })));
+    const timers: Array<{ ms: number; fn: () => void }> = [];
+    let ids = 0;
+    const jobs = new PhoneJobs({ marked: () => false,
+      authorityFor: fixture.authorityFor, now: () => 1_000_000, push: t.hooks,
+      setTimer: (ms, fn) => { timers.push({ ms, fn }); return () => {}; },
+      ids: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`, leaseToken: () => "x".repeat(43),
+    });
+    fixture.queue(jobs.approvalQueue());
+    const { operationId } = jobs.request({
+      authority: { threadId: "t1", turnId: "u1", generation: "g1", origin: "desktop", botId: "scout", issuedAt: 0 }, deviceId: "d2", capability: "calendar", action: "calendar.read",
+      args: { start: "2026-10-26T09:00:00Z", end: "2026-10-26T17:00:00Z" }, say: "read your calendar", provider: { id: "claude", name: "Claude" },
+    });
+    timers.find((timer) => timer.ms === PARK_AFTER_MS)!.fn();
+    await t.outbox.flush();
+    const [, event] = t.sender.publish.mock.calls[0] as unknown as [unknown, { eventRef: string }];
+    expect(jobs.byEventRef("d1", event.eventRef)).toEqual({ handled: true, reason: "unknown" });
+    expect(jobs.byEventRef("d2", event.eventRef)).toMatchObject({ jobs: [{ operationId }] });
+  });
+  it("a phone slow to poll takes a request nobody has to press: an unsent notification is dropped, a sent one is replaced", async () => {
+    for (const sentFirst of [false, true]) {
+      const t = rig();
+      clearServiceQueueFixture("phone");
+      const fixture = serviceQueueFixture(new Store(() => ({ instanceId: "fixture", model: "fixture" })));
+      const timers: Array<{ ms: number; fn: () => void }> = [];
+      let ids = 0;
+      const jobs = new PhoneJobs({ marked: () => false, noLimits: () => true, runsWithoutCard: () => true,
+        authorityFor: fixture.authorityFor, now: () => 1_000_000, push: t.hooks,
+        setTimer: (ms, fn) => { timers.push({ ms, fn }); return () => {}; },
+        ids: () => `00000000-0000-4000-8000-${String(++ids).padStart(12, "0")}`, leaseToken: () => "x".repeat(43),
+      });
+      fixture.queue(jobs.approvalQueue());
+      const { operationId } = jobs.request({
+        authority: { threadId: "t1", turnId: "u1", generation: "g1", origin: "desktop", botId: "scout", issuedAt: 0 }, deviceId: "d2", capability: "calendar", action: "calendar.read",
+        args: { start: "2026-10-26T09:00:00Z", end: "2026-10-26T17:00:00Z" }, say: "read your calendar", provider: { id: "claude", name: "Claude" },
+      });
+      jobs.approvalQueue().answerNow(jobs.pendingApprovals()[0]!.approvalId, { behavior: "allow" });
+      timers.find((timer) => timer.ms === PARK_AFTER_MS)!.fn();
+      if (sentFirst) await t.outbox.flush();
+      const [offer] = await jobs.poll("d2", new AbortController().signal);
+      expect(offer!.permission).toBe("run");
+      const held = jobs.lease("d2", operationId, offer!.offerId, () => true) as { leaseToken: string };
+      expect(jobs.result("d2", operationId, { leaseToken: held.leaseToken, ok: true, result: { events: [], truncated: false } })).toBe(200);
+      await t.outbox.flush();
+      const sent = (t.sender.publish.mock.calls as unknown as Array<[unknown, { category: string }]>).map(([, event]) => event.category);
+      expect(sent).toEqual(sentFirst ? ["device-job", "resolved"] : []);
+    }
+  });
+  it("the replacement of a delivered push goes out at once, not at the next timed flush", async () => {
+    const t = rig();
+    t.hooks.park(info);
+    await t.outbox.flush();
+    t.hooks.withdraw(info);
+    await vi.waitFor(() => expect(t.sender.publish).toHaveBeenCalledTimes(2));
+    expect((t.sender.publish.mock.calls[1] as unknown as [unknown, { category: string }])[1].category).toBe("resolved");
+  });
+  it("a replacement made while another notification is still being sent goes out right after it", async () => {
+    const t = rig();
+    t.hooks.park(info);
+    await t.outbox.flush();
+    let finish!: () => void;
+    t.sender.publish.mockImplementationOnce(() => new Promise((resolve) => { finish = () => resolve("accepted"); }));
+    t.hooks.park({ ...info, operationId: "00000000-0000-4000-8000-000000000002", eventRef: "f".repeat(64) });
+    const sending = t.outbox.flush();
+    expect(t.sender.publish).toHaveBeenCalledTimes(2);
+    t.hooks.withdraw(info);
+    // The withdrawal has asked for its own sending by now, and the other one is still going on.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(t.sender.publish).toHaveBeenCalledTimes(2);
+    finish();
+    expect(await sending).toEqual({ attempted: 2 });
+    expect((t.sender.publish.mock.calls as unknown as Array<[unknown, { category: string }]>).map(([, event]) => event.category)).toEqual(["device-job", "device-job", "resolved"]);
+    // Nothing is left over, and nothing goes out twice.
+    expect(await t.outbox.flush()).toEqual({ attempted: 0 });
+  });
+  it("two requests cancelled together: the one never sent stays unsent", async () => {
+    const t = rig();
+    const second = { ...info, operationId: "00000000-0000-4000-8000-000000000002", eventRef: "f".repeat(64) };
+    t.hooks.park(info);
+    await t.outbox.flush();
+    t.hooks.park(second);
+    t.hooks.withdraw(info); t.hooks.withdraw(second);
+    await vi.waitFor(() => expect(t.sender.publish).toHaveBeenCalledTimes(2));
+    await t.outbox.flush();
+    expect((t.sender.publish.mock.calls as unknown as Array<[unknown, { category: string }]>).map(([, event]) => event.category)).toEqual(["device-job", "resolved"]);
   });
   it("park for a phone with no binding, or one that cannot run jobs, queues nothing and does not throw", () => {
     const t = rig();

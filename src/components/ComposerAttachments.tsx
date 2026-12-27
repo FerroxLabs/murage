@@ -16,7 +16,7 @@ import {
 } from "@/lib/composer-attachments";
 import { imageAttachmentFromFile } from "@/lib/composer-image-upload";
 import { composerFileIntake } from "@/lib/composer-intake";
-import { fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
+import { attachmentNoticeCopy, fileUploadErrorCopy } from "@/lib/attachment-upload-copy";
 import { fileAttachmentFromFile } from "@/lib/composer-file-upload";
 import { insideFileDropZone } from "@/lib/file-drop-zone";
 import { droppedFolders, type DroppedFolder } from "@/lib/project-drop";
@@ -108,6 +108,8 @@ export function ComposerAttachments({
       const addFolders = onFoldersRef.current;
       const folders = addFolders ? droppedFolders(e.dataTransfer) : [];
       const files = Array.from(e.dataTransfer?.files ?? []).filter(file => !folders.some(folder => folder.path === pathForFile(file)));
+      // The drop named files, but the browser handed over none it can read.
+      if (!files.length && !folders.length) { onNotice(fileUploadErrorCopy("readFailed", 0)); return; }
       // Held like an upload, so an Enter meanwhile does not send the draft without the folder's chip.
       if (addFolders && folders.length) await trackComposerUpload(threadId, async () => {
         // The chip lands on this chat's draft even if the owner has left it, as a finished upload does (lib/drafts
@@ -161,7 +163,7 @@ export function ComposerAttachments({
 
       {notice && (
         <div className="mb-2 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">
-          <span className="min-w-0 flex-1">{notice}</span>
+          <span className="min-w-0 flex-1">{attachmentNoticeCopy(notice)}</span>
           {onManageStorage && noticeOffersStorage(notice) && (
             <button
               type="button"
@@ -182,7 +184,7 @@ export function ComposerAttachments({
       )}
 
       {items.length > 0 && (
-        <div className="mb-2 flex flex-wrap gap-2">
+        <div data-composer-attachments className="mb-2 flex flex-wrap gap-2">
           {items.map((a) =>
             a.kind === "paste" ? (
               <Chip

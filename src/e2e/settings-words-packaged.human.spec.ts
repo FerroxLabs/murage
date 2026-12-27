@@ -66,7 +66,10 @@ async function coldStart(page: Page) {
       default: return json({});
     }
   });
-  await page.addInitScript(() => localStorage.setItem("murage.settings.mode", "advanced"));
+  await page.addInitScript(() => {
+    localStorage.setItem("murage.settings.mode", "advanced");
+    localStorage.setItem("help.seen.chat.level-chip", "1");
+  });
   await page.goto(origin);
 }
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Settings", exact: true });

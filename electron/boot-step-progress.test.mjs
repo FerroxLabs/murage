@@ -8,14 +8,15 @@
 // steps; main.mjs's own startServerOn (taken from its source and run) starts the real watcher on that child's pid and passes each reading
 // through main.mjs's own showBootStep to the real start screen, whose real page script is run on a small document to see what the owner reads.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path, { join } from "node:path";
 import vm from "node:vm";
 import { test } from "vitest";
 import { moveWorkspaceSecrets, WORKSPACE_SECRETS } from "./launch-secret.mjs";
+import { desktopFluxEnvironment } from "./workspace-credentials.mjs";
 import { secretWriteRefusal } from "./secret-storage-policy.mjs";
 
 import { withHideInherit } from "../shared/win-hide-child-process.mjs";
@@ -72,24 +73,24 @@ function startScreen(options = {}) {
 /** main.mjs's own startServerOn (and showBootStep), run from its source with the real watcher and the real start screen. The child is a stub
  * process object carrying the real child's pid; the server-identity poll is the one stubbed part, and it is where the test drives the steps.
  * On a tree without the fix every name below still resolves (showBootStep / bootStepLine just are not there), so the cases fail at what the owner reads. */
-async function startThroughMain({ screen, dir, pid, language = "en", drive }) {
+async function startThroughMain({ screen, dir, pid, language = "en", drive, execPath = process.execPath, env = {} }) {
   let clock = 0;
   let watch = null;
   const proc = Object.assign(new EventEmitter(), { pid, postMessage() {} });
   const scope = {
     withHideInherit, readDataVersion, showsNewerDataScreen, MEMORY_INDEX_STOPPED,
     bootStepLine: words.bootStepLine, startupSplash: screen.splash, systemLanguage: () => language, desktopShutdownStarted: false,
-    path, process: { platform: "linux", env: {}, resourcesPath: "/fixture/resources" }, restoredConnections: null, restoredHarnessEnvironment: (env) => env,
+    path, process: { platform: process.platform, execPath, env, resourcesPath: "/fixture/resources" }, restoredConnections: null, restoredHarnessEnvironment: (env) => env,
     app: { isPackaged: true, getVersion: () => "1.0.0", getPath: () => "/fixture/user-data", getAppPath: () => "/fixture/resources/app.asar" },
     companionToken: "private-companion", modelProviderCommitToken: "private-model-provider-commit", mcpCommitToken: "private-mcp-commit",
     secureCredentials: {}, credentialStoreUnavailable: false, desktopSurfaceSecret: "", browserHost: null,
     launchSecretVia: () => ({}), sendLaunchSecretParent() {}, moveWorkspaceSecrets, WORKSPACE_SECRETS, managedComposioChildEnvironment: (_url, _keys, env) => env, composioBrokerUrl: () => null,
     fluxComposioBrokerUrlValue: () => "", composioLegacyUntilValue: () => "", phoneSecretsEnv: () => "{}", harnessResourceEnvironment: () => ({}),
-    packagedGepaManifestEnvironment: () => ({ MURAGE_GEPA_MANIFEST_SHA256: "" }), workspaceCredentialEnv: () => ({}), desktopFluxEnvironment: () => ({}),
+    packagedGepaManifestEnvironment: () => ({ MURAGE_GEPA_MANIFEST_SHA256: "" }), workspaceCredentialEnv: () => ({}), desktopFluxEnvironment,
     secretSaveRefusedReason: async () => "", slog() {}, compileCacheEnvironment: () => ({}), desktopMark() {},
     // the child's mailbox storage line (main.mjs MURAGE_MAILBOX_STORAGE) asks the real policy; the store here can save keys
     secretWriteRefusal, safeStorage: { isAsyncEncryptionAvailable: async () => true, getSelectedStorageBackend: () => "gnome_libsecret" },
-    utilityProcess: { fork: () => proc }, receiveDesktopSurfaceSecret: () => false, receiveBrowserControlHold: () => false, receiveBrowserLifecycleCleanup: () => false,
+    utilityProcess: { fork: (_entry, _args, options) => { proc.options = options; return proc; } }, receiveDesktopSurfaceSecret: () => false, receiveBrowserControlHold: () => false, receiveBrowserLifecycleCleanup: () => false,
     syncBrowserConnection() {}, portAvailable: async () => true, SERVER_BOOT_TIMEOUT_MS: 25, SERVER_BOOT_SLOW_LIMIT_MS: 25,
     desktopDataOwner: { utilityServerLeaseEnvironment: () => ({ MURAGE_INTERNAL_DATA_DIR_LEASE: "private-fixture-capability" }) }, desktopDataDir: dir,
     closedControlDirectory: () => dir, assertDesktopStartupActive() {}, cancelComposioChild() {}, launchIdOf: () => "launch",
@@ -105,7 +106,65 @@ async function startThroughMain({ screen, dir, pid, language = "en", drive }) {
   vm.runInContext(between("function closeMemoryUpgradeWindow(", "function syncBrowserConnection(") + between("async function startServerOn(", "async function startServerPackaged("), ctx);
   const result = await ctx.startServerOn(8799);
   assert.ok(result?.proc, "the start went ready");
+  return result.proc.options;
 }
+
+test.each(["write", "blocked install", "remove", "commands"])("packaged launch from home keeps relative owner paths: %s", async mode => {
+  const before = process.cwd();
+  const root = mkdtempSync(join(tmpdir(), "launch home-"));
+  const home = mkdtempSync(join(root, "home-"));
+  const program = mkdtempSync(join(root, "program-"));
+  const config = join(".config", "opencode");
+  const file = join(config, "opencode.json");
+  try {
+    const temp = mkdtempSync(join(home, "temp-"));
+    const env = { HOME: home, USERPROFILE: home, TEMP: temp, TMPDIR: temp, OPENCODE_CONFIG_DIR: config };
+    const tool = "./owner tool.exe";
+    mkdirSync(join(home, config), { recursive: true });
+    writeFileSync(join(home, tool), "");
+    const provider = mode === "remove" ? { unsloth: { options: { apiKey: crypto.randomUUID() } } } : {};
+    writeFileSync(join(home, file), JSON.stringify({ provider, mcp: { local: { command: [tool] } } }));
+    if (mode === "blocked install") writeFileSync(join(program, ".config"), "");
+    process.chdir(home);
+    const options = await startThroughMain({ screen: startScreen(), dir: mkdtempSync(join(home, "data-")), pid: process.pid,
+      execPath: join(program, "desktop.exe"), env, drive() {} });
+    const probe = `
+      import { execFileSync } from "node:child_process";
+      import { readFileSync } from "node:fs";
+      import { ensureOpenCodeInjectModel, ownerOpenCodeMcpNames, removeOpenCodeLocalHost } from ${JSON.stringify(new URL("../server/drivers/acp/opencode-go.ts", import.meta.url).href)};
+      import { resolveCliSpawn } from ${JSON.stringify(new URL("../server/env-path.ts", import.meta.url).href)};
+      const child = execFileSync(process.execPath, ["-p", "process.cwd()"]).toString().trim();
+      const names = ownerOpenCodeMcpNames(process.env);
+      const command = resolveCliSpawn(${JSON.stringify(tool)}, []).command;
+      let removed, written = false;
+      if (${mode === "remove"}) removed = removeOpenCodeLocalHost({ id: "unsloth" });
+      else if (${mode !== "commands"}) {
+        const value = crypto.randomUUID();
+        try {
+          ensureOpenCodeInjectModel("unsloth::fixture", { ...process.env, UNSLOTH_STUDIO_AUTH_TOKEN: value });
+          const owner = JSON.parse(readFileSync(${JSON.stringify(join(home, file))}, "utf8"));
+          written = owner.provider.unsloth?.options.apiKey === value;
+        } catch (error) { if (${mode !== "blocked install"}) throw error; }
+      }
+      console.log(JSON.stringify({ cwd: process.cwd(), child, names, command, written, removed }));`;
+    const result = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", probe], {
+      ...options, encoding: "utf8", windowsHide: true,
+    }));
+    if (mode === "remove") {
+      assert.equal(result.removed, "removed");
+      assert.deepEqual(JSON.parse(readFileSync(join(home, file), "utf8")).provider, {});
+    } else if (mode === "commands") {
+      assert.deepEqual([result.command, result.names], [tool, ["local"]]);
+    } else {
+      assert.deepEqual([result.written, existsSync(join(program, file))], [true, false]);
+    }
+    assert.deepEqual([result.cwd, result.child].map(dir => realpathSync(dir)), [realpathSync(home), realpathSync(home)]);
+    assert.equal(realpathSync(process.cwd()), realpathSync(home));
+  } finally {
+    process.chdir(before);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("W1 a slow start names its inner step on the start screen: nothing in the first 5 s, then 'Step N · <plain words>' following the real note", { timeout: 60_000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "boot-step-"));

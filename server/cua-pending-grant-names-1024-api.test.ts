@@ -2,7 +2,7 @@
 // listed a hard-coded set of names, and a call after the owner's grant goes to the driver unchanged. The set held
 // "screenshot", which cua-driver does not serve: "Take a screenshot of the Murage window" found mcp__computer__screenshot
 // through ToolSearch, the owner allowed control, and the call answered "Unknown tool: screenshot" (RC12/RC13, Sean's Mac).
-// The fake driver below serves the real cua-driver 0.55.0 tool names (linux tools/list, the same names 0.69.2 keeps) and
+// The fake driver below serves the real cua-driver 0.84.1 tool names (linux tools/list) and
 // answers every other name the way the driver does. Every name listed while the grant is pending must run after the grant.
 // Harness as cua-pending-grant-mount-1024-api.test.ts: MAC LAUNCH PROMPT, mount anyway (MAIN 2026-11-30T06:16Z): on a Mac with nothing granted the app publishes the
 // permissions-required descriptor and no driver runs. The booted production server still mounts the computer tools;
@@ -15,19 +15,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { withTurnSecrets } from "./testing/fixture-dump.ts";
 
-const DRIVER_TOOLS = [
-  "bring_to_front", "browser_click", "browser_dialog", "browser_download", "browser_motion_policy", "browser_navigate",
-  "browser_pointer", "browser_prepare", "browser_select", "browser_set_input_files", "browser_type",
-  "check_for_update", "check_permissions", "click", "clipboard_read", "clipboard_write", "double_click", "drag",
-  "end_session", "get_accessibility_tree", "get_agent_cursor_state", "get_browser_state", "get_config",
-  "get_cursor_position", "get_desktop_state", "get_guide", "get_recording_state", "get_screen_size", "get_session",
-  "get_window_state", "health_report", "hotkey", "install_extension", "install_ffmpeg", "invoke_menu", "kill_app",
-  "launch_app", "list_apps", "list_sessions", "list_windows", "mouse_button_down", "mouse_button_up", "mouse_drag",
-  "move_cursor", "page", "parallel_mouse_drag", "parse_visual_regions", "press_key", "replay_trajectory",
-  "right_click", "run_script", "run_steps", "scroll", "set_agent_cursor_enabled", "set_agent_cursor_motion",
-  "set_agent_cursor_theme", "set_config", "set_value", "set_window_frame", "start_recording", "start_session",
-  "stop_recording", "type_text", "verify_state", "zoom",
-];
+const DRIVER_TOOLS = Object.keys(JSON.parse(readFileSync(new URL("./testing/cua-tools-0.84.1.json", import.meta.url), "utf8")).tools);
 
 // The driver's own answer to a name it does not serve, as cua-driver 0.55.0 words it.
 const fakeHostSource = `import { createInterface } from 'node:readline';

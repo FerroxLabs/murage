@@ -120,6 +120,30 @@ describe("CalendarCallManager", () => {
     error.mockRestore();
   });
 
+  // up2-1225 #9402
+  it("still rings today's repeating call when earlier ones were missed", async () => {
+    let now = new Date(2026, 8, 1, 8, 0).getTime();
+    const due: number[] = [];
+    let refuse = true;
+    const calls = new CalendarCallManager({
+      file: tempFile(), now: () => now, botExists: () => true,
+      onDue: (_call, scheduledFor) => { if (refuse) { refuse = false; throw new Error("busy"); } due.push(scheduledFor); },
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const call = calls.create(input({ schedule: { type: "daily", time: "10:30", weekdays: [0, 1, 2, 3, 4, 5, 6] }, durationMinutes: 45 }));
+    now = new Date(2026, 8, 4, 10, 40).getTime(); // off for three calls, opened during the fourth
+    await calls.tick(); // the room is refused once: the call is still current and is tried again
+    await calls.tick();
+    await calls.tick();
+    expect(due).toEqual([new Date(2026, 8, 4, 10, 30).getTime()]);
+    expect(calls.get(call.id)?.nextRunAt).toBe(new Date(2026, 8, 5, 10, 30).getTime());
+    now = new Date(2026, 8, 7, 11, 15).getTime(); // opened exactly when today's call ended
+    await calls.tick();
+    expect(due).toHaveLength(1);
+    expect(calls.get(call.id)?.nextRunAt).toBe(new Date(2026, 8, 8, 10, 30).getTime());
+    error.mockRestore();
+  });
+
   it("links a room until the event roster changes", () => {
     const calls = manager();
     const created = calls.create(input());

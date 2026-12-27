@@ -79,7 +79,8 @@ posix("headless text-only: stub binary (group 1)", () => {
       "--tools", "mcp__murage__none", "--disallowed-tools", "search_tool,use_tool,Agent", "--disable-web-search", "--no-memory", "--no-auto-update", "--verbatim",
       "--output-format", "streaming-messages-json", "--json-schema", JSON.stringify(SCHEMA), "--prompt-file", `${T}/prompt.txt`, "--debug-file", `${T}/debug.log`,
     ]);
-    expect(envKeys(r.env)).toEqual(["FUIGO_API_BASE_URL", "FUIGO_HOME", "FUIGO_MODELS_BASE_URL", "HOME", "MURAGE_PROVIDER_API_KEY", "PATH", "USERPROFILE", ...Object.keys(FUIGO_OFF_SWITCHES), ...Object.keys(FUIGO_REFLECTION_COMPAT_OFF)].sort());
+    expect(r.env.FUIGO_DEFAULT_MODEL).toBe("murage_selected");
+    expect(envKeys(r.env)).toEqual(["FUIGO_API_BASE_URL", "FUIGO_DEFAULT_MODEL", "FUIGO_HOME", "FUIGO_MODELS_BASE_URL", "HOME", "MURAGE_PROVIDER_API_KEY", "PATH", "USERPROFILE", ...Object.keys(FUIGO_OFF_SWITCHES), ...Object.keys(FUIGO_REFLECTION_COMPAT_OFF)].sort());
     // Fuigo 1.0.50: telemetry and error reporting are off only for non-empty DISABLE_* values (the child's own env, literals)
     expect([r.env.FUIGO_TELEMETRY_ENABLED, r.env.DISABLE_TELEMETRY, r.env.DISABLE_ERROR_REPORTING]).toEqual(["0", "1", "1"]);
     expect(r.env.FUIGO_ENVRC_TIMEOUT_SECS).toBe("0"); // a trusted folder's .envrc never runs in reflection
@@ -103,6 +104,8 @@ posix("headless text-only: stub binary (group 1)", () => {
     const ok = await headlessTextOnlyTurn(input(), cfg("ok"));
     expect(ok.verdict.state).toBe("validated");
     expect(records()[0].env.FUIGO_API_KEY).toBe(fixtureCredentialFingerprint("flux-test-key"));
+    expect(records()[0].argv[records()[0].argv.indexOf("-m") + 1]).toBe("model-1");
+    expect(records()[0].env.FUIGO_DEFAULT_MODEL).toBe("model-1");
     // H102: no route config here, so reflection writes the title pin itself (pip-transport.ts pinReflectionFuigoConfig), exactly once
     expect(records()[0].fuigoConfig!.split('[session]\ntitle_policy = "host"\n')).toHaveLength(2);
     rmSync(out);

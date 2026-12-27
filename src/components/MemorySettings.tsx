@@ -73,6 +73,16 @@ export function withModelAnswer(status: MemoryStatus | null, model: unknown): Me
 export function memoryListAction(query: string, scopeId: string, state: string, botId?: string, cursor?: string, view?: MemoryView): MemoryAction {
   return { action: "list", ...(query.trim() ? { query: query.trim() } : {}), ...(scopeId ? { scopeId } : {}), ...(state ? { state } : {}), ...(botId ? { botId } : {}), ...(cursor ? { cursor } : {}), ...(view ? { view } : {}) };
 }
+type ListFilters = { query: string; scopeId: string; recordState: string; view: MemoryView; everything: boolean };
+/** The plain list, the default: no `view`, so the route answers current plain memories only. Working notes and chat excerpts are one press away. */
+const plainList = (filters: ListFilters) => filters.view === "search" && !filters.everything;
+const listView = (filters: ListFilters) => (plainList(filters) ? undefined : filters.view);
+/** The kinds the plain list covers (server/memory/owner-list.ts OWNER_DEFAULT_KINDS); any other kind is a working note or a chat excerpt. */
+const PLAIN_KINDS: ReadonlySet<string> = new Set(["fact", "self-trait", "relation", "commitment", "concern"]);
+/** Why the plain list is empty: working notes are hidden, something else is hidden, everything is empty too, or the question failed. */
+type EmptyPlain = "notes" | "other" | "nothing" | "unknown";
+/** One answer of the list. `preparing`: the server has no list yet (owner-list.ts), so no rows says nothing about the filters. */
+type ListAnswer = { records: MemoryRecord[]; nextCursor?: string; scopeIds?: string[] | null; searchNotice?: string; matchCountLabel?: string; preparing?: boolean };
 const request = (action: MemoryAction) => api("/api/memory/action", { method: "POST", body: JSON.stringify(action) });
 const message = (error: unknown) => errorSentence(error);
 
@@ -146,6 +156,9 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const [scopeId, setScopeId] = useState("");
   const [recordState, setRecordState] = useState("");
   const [view, setView] = useState<MemoryView>("search");
+  const [everything, setEverything] = useState(false);
+  // What the screen last listed, and what an empty plain list was found to be hiding.
+  const [listed, setListed] = useState<{ plain: boolean; query: boolean; empty?: EmptyPlain; preparing?: boolean }>({ plain: true, query: false });
   const [pageIndex, setPageIndex] = useState(0);
   const [pageCursors, setPageCursors] = useState<Array<string | undefined>>([undefined]);
   const [scopeIds, setScopeIds] = useState<string[] | null>(null);
@@ -153,9 +166,25 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
   const [matchCountLabel, setMatchCountLabel] = useState<string>();
   const [conflicts, setConflicts] = useState<Array<{ id: string; selection: { kind: string; botId?: string; topic?: string; section?: string }; error?: string }>>([]);
   const [conflictCursor, setConflictCursor] = useState<string>();
-  const applied = useRef({ query: "", scopeId: "", recordState: "", view: "search" as MemoryView });
+  const applied = useRef<ListFilters>({ query: "", scopeId: "", recordState: "", view: "search", everything: false });
   const [cursor, setCursor] = useState<string>();
+  // `applied` is what the rows show; `chosen` is what was last asked for. An answer to an earlier choice is dropped.
+  const chosen = useRef(applied.current);
+  const answers = useRef(0);
   const [inspection, setInspection] = useState<MemoryInspection | null>(null);
+  // Inspect opens the details at the memory it was pressed on, moves there once, and Close goes back to that memory's button.
+  const detailsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!inspection) return;
+    detailsRef.current?.scrollIntoView?.({ block: "nearest" });
+    detailsRef.current?.focus({ preventScroll: true });
+  }, [inspection]);
+  const closeDetails = () => {
+    const opener = detailsRef.current?.closest("li")?.previousElementSibling?.querySelector<HTMLElement>("[data-memory-inspect]");
+    setInspection(null);
+    opener?.focus();
+  };
+  const inspected = (record: MemoryRecord) => record.id === inspection?.record.id && record.version === inspection.record.version;
   const [error, setError] = useState<string | null>(null);
   // One action runs at a time. It is state, so every control disables on the press, says "Working…", and the line at the bottom
   // reports the slow case, the result, or the reason it failed with a Retry.
@@ -193,22 +222,37 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
     const next = await request({ action: "humans" }) as HumanBindingsStatus;
     if (mounted.current) setPeople(next);
   }, []);
+  // One page of today's request says whether an empty plain list hides working notes, or whether there is nothing at all.
+  const emptyPlain = useCallback(async (filters: ListFilters, page: ListAnswer): Promise<EmptyPlain | undefined> => {
+    if (!plainList(filters) || filters.query.trim() || page.records.length || page.nextCursor || page.preparing) return undefined;
+    try {
+      const all = await request(memoryListAction("", filters.scopeId, filters.recordState, botId, undefined, "search")) as ListAnswer;
+      if (all.preparing) return "unknown";
+      if (all.records.some(record => !PLAIN_KINDS.has(record.kind))) return "notes";
+      // "Nothing" is claimed only for an unfiltered list the server read to its end.
+      return all.records.length || all.nextCursor || filters.scopeId || filters.recordState ? "other" : "nothing";
+    } catch { return "unknown"; }
+  }, [botId]);
   const loadRecords = useCallback(async (nextCursor?: string, filters = applied.current) => {
-    let result: { records: MemoryRecord[]; nextCursor?: string; scopeIds?: string[] | null; searchNotice?: string; matchCountLabel?: string };
-    try { result = await request(memoryListAction(filters.query, filters.scopeId, filters.recordState, botId, nextCursor, filters.view)); }
+    chosen.current = filters;
+    let result: ListAnswer;
+    try { result = await request(memoryListAction(filters.query, filters.scopeId, filters.recordState, botId, nextCursor, listView(filters))); }
     catch (error) {
       // The list's order changed under the page (the search index was reordered or reset): start again from the newest and say so.
       if (!nextCursor || !/INVALID_MEMORY_CURSOR/.test(error instanceof Error ? error.message : String(error))) throw error;
-      result = await request(memoryListAction(filters.query, filters.scopeId, filters.recordState, botId, undefined, filters.view));
+      result = await request(memoryListAction(filters.query, filters.scopeId, filters.recordState, botId, undefined, listView(filters)));
       nextCursor = undefined;
       result.searchNotice = `The list was refreshed; starting from the newest.${result.searchNotice ? ` ${result.searchNotice}` : ""}`;
     }
-    if (!mounted.current) return;
+    const empty = nextCursor ? undefined : await emptyPlain(filters, result);
+    if (!mounted.current || chosen.current !== filters) return;
     applied.current = filters;
+    answers.current++;
+    setListed({ plain: plainList(filters), query: Boolean(filters.query.trim()), empty, preparing: result.preparing });
     setRecords(result.records); setCursor(result.nextCursor); if (!filters.scopeId) setScopeIds(result.scopeIds ?? null); setSearchNotice(result.searchNotice);
     // the count comes with the first page of a search ("1,000+" past its cap) and stays while the owner pages
     if (!nextCursor) { setPageIndex(0); setPageCursors([undefined]); setMatchCountLabel(filters.query.trim() ? result.matchCountLabel : undefined); }
-  }, [botId]);
+  }, [botId, emptyPlain]);
   const loadConflicts = async (nextCursor?: string) => {
     const result = await request({ action: "import-review-list", ...(botId ? { botId } : {}), ...(nextCursor ? { cursor: nextCursor } : {}) });
     if (mounted.current) { setConflicts(result.links); setConflictCursor(result.nextCursor); }
@@ -217,18 +261,24 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
     if (desktop !== true) return;
     let cancelled = false;
     setError(null);
-    applied.current = { query: "", scopeId: "", recordState: "", view: "search" };
-    setQuery(""); setScopeId(""); setRecordState(""); setView("search"); setPageIndex(0); setPageCursors([undefined]); setInspection(null); setRecords([]); setCursor(undefined); setConflicts([]); setConflictCursor(undefined); setSearchNotice(undefined); setPeople(null);
-    void Promise.all([loadStatus(), request(memoryListAction("", "", "", botId, undefined, "search")), botId ? Promise.resolve() : loadPeople()]).then(([, result]) => {
-      if (!cancelled) { setRecords(result.records); setCursor(result.nextCursor); setScopeIds(result.scopeIds ?? null); }
+    applied.current = { query: "", scopeId: "", recordState: "", view: "search", everything: false };
+    setListed({ plain: true, query: false }); setEverything(false); setQuery(""); setScopeId(""); setRecordState(""); setView("search"); setPageIndex(0); setPageCursors([undefined]); setInspection(null); setRecords([]); setCursor(undefined); setConflicts([]); setConflictCursor(undefined); setSearchNotice(undefined); setPeople(null);
+    const first = chosen.current = applied.current;
+    const before = answers.current;
+    void Promise.all([loadStatus(), request(memoryListAction("", "", "", botId)), botId ? Promise.resolve() : loadPeople()]).then(async ([, result]) => {
+      // a later request has already listed something: this answer is older than the rows
+      if (cancelled || answers.current !== before) return;
+      setRecords(result.records); setCursor(result.nextCursor); setScopeIds(result.scopeIds ?? null); setSearchNotice(result.searchNotice);
+      const empty = await emptyPlain(first, result);
+      if (!cancelled && answers.current === before) setListed({ plain: true, query: false, empty, preparing: result.preparing });
     }).catch(error => { if (!cancelled) setError(message(error)); });
     return () => { cancelled = true; };
-  }, [desktop, botId, loadPeople, loadStatus]);
+  }, [desktop, botId, loadPeople, loadStatus, emptyPlain]);
   // A change made elsewhere on the page (a learning Keep or Undo) refreshes the list in place: no remount, no loading line.
   const firstToken = useRef(true);
   useEffect(() => {
     if (firstToken.current) { firstToken.current = false; return; }
-    if (desktop === true) void Promise.all([loadRecords(undefined, applied.current), ...(botId ? [] : [loadPeople()])]).catch(() => undefined);
+    if (desktop === true) void Promise.all([loadRecords(undefined, chosen.current), ...(botId ? [] : [loadPeople()])]).catch(() => undefined);
   }, [refreshToken]);
   useEffect(() => {
     if (status?.model.state !== "downloading" && !(status?.model.bundled && status.model.state === "unverified") && status?.semantic?.state !== "indexing") return;
@@ -254,7 +304,6 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
       }
     })();
   }, [wantedKey]);
-  const audiences = [...(status?.scopes ?? []), ...extraAudiences];
 
   const run = (work: () => Promise<string | void>, success?: string) => doing.run(work, success);
   // Actions that change what the status itself lists (audiences, imports). Record actions never reload it.
@@ -302,11 +351,29 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
     ...state.bots.flatMap(bot => [{ id: bot.threadId, label: bot.name }, ...allHeldTasks(bot).map(task => ({ id: task.threadId, label: t("memorySettings.threadTask", { bot: bot.name, task: task.title ?? t("memorySettings.taskFallback") }) }))]),
     ...state.groups.map(group => ({ id: group.threadId, label: t("memorySettings.channel", { name: group.name }) })),
   ].map(item => [item.id, item])).values()];
+  const byThread = new Map(threads.map(thread => [thread.id, thread.label]));
+  const nameAudience = (scope: MemoryAudience) => scope.kind === "conversation" && scope.label === scope.ownerKey
+    ? { ...scope, label: byThread.get(scope.ownerKey) ?? t("memorySettings.audience.unavailable") } : scope;
+  const listedScopes = status?.scopes.map(nameAudience) ?? [];
+  const audiences = [...listedScopes, ...extraAudiences.map(nameAudience)];
   const sections = [...new Set(state.bots.map(bot => bot.section ?? ""))];
   const filters = <>
-    <label className="block space-y-1 text-[13px]">{t("memorySettings.audience.label")}<select className={memoryInputClass} value={scopeId} onChange={event => setScopeId(event.target.value)}><option value="">{botId ? t("memorySettings.allAudiencesBot") : t("memorySettings.allAudiencesWorkspace")}</option>{status?.scopes.filter(scope => !scopeIds || scopeIds.includes(scope.id) || scope.id === scopeId).map(scope => <option key={scope.id} value={scope.id}>{memoryAudienceLabel(scope)}</option>)}</select></label>
-    {view === "search" && <label className="block space-y-1 text-[13px]">{t("memorySettings.show")}<select className={memoryInputClass} value={recordState} onChange={event => setRecordState(event.target.value)}><option value="">{t("memorySettings.everything")}</option>{["candidate", "active", "archived", "superseded", "deleted"].map(value => <option key={value} value={value}>{memoryStateLabel(value)}</option>)}</select></label>}
+    <label className="block space-y-1 text-[13px]">{t("memorySettings.audience.label")}<select className={memoryInputClass} value={scopeId} onChange={event => setScopeId(event.target.value)}><option value="">{botId ? t("memorySettings.allAudiencesBot") : t("memorySettings.allAudiencesWorkspace")}</option>{listedScopes.filter(scope => !scopeIds || scopeIds.includes(scope.id) || scope.id === scopeId).map(scope => <option key={scope.id} value={scope.id}>{memoryAudienceLabel(scope)}</option>)}</select></label>
+    {view === "search" && <label className="block space-y-1 text-[13px]">{t("memorySettings.show")}<select className={memoryInputClass} value={recordState} onChange={event => setRecordState(event.target.value)}><option value="">{t(everything ? "memorySettings.everything" : "memoryReview.stateCurrent")}</option>{["candidate", "active", "archived", "superseded", "deleted"].filter(value => everything || value !== "active").map(value => <option key={value} value={value}>{memoryStateLabel(value)}</option>)}</select></label>}
   </>;
+  const details = inspection && <MemoryReview key={`${inspection.record.id}:${inspection.record.version}`} sectionRef={detailsRef} inspection={inspection} audiences={audiences} onAction={perform} onClose={closeDetails} />;
+  // one keyed row: a list that reloads moves the open details and keeps what was typed in them
+  const detailsRow = details ? <li key="memory-details">{details}</li> : null;
+  const showEverything = (next: boolean) => {
+    const state = !next && recordState === "active" ? "" : recordState;
+    setInspection(null);
+    void run(async () => {
+      setEverything(next); setRecordState(state);
+      try { await loadRecords(undefined, { query, scopeId, recordState: state, view, everything: next }); }
+      // the rows did not change, so neither does the checkbox
+      catch (error) { setEverything(everything); setRecordState(recordState); chosen.current = applied.current; throw error; }
+    });
+  };
   const folderMemoryUsed = folderMemoryInUse(status?.scopes ?? []);
   if (desktop !== true) return <section className="rounded-xl bg-card p-4"><h2 className="text-[15px] font-medium">{t("memorySettings.managed")}</h2><p role="status" className="mt-2 text-[13px] text-ink-secondary">{desktop === undefined ? t("memorySettings.checkingAccess") : t("memorySettings.desktopOnly")}</p></section>;
   const workspacePage = !compact && !botId;
@@ -347,25 +414,30 @@ export function MemorySettings({ botId, onNavigate, compact = false, onStatusCha
         ? <NeedsYou subject={{ kind: "bot", id: botId, name: state.bots.find(bot => bot.id === botId)?.name ?? t("memorySettings.yourBot") }} />
         : waiting.subjects.filter(item => item.waiting > 0 || item.later > 0).map(item => <NeedsYou key={`${item.kind}:${item.id}`} subject={{ kind: item.kind, id: item.id, name: item.name || (item.kind === "bot" ? state.bots.find(bot => bot.id === item.id)?.name : state.groups.find(group => group.id === item.id)?.name) || t("memorySettings.sharedNotes") }} />)}
       {!botId && people && <div data-setting-control="memory-people-heading"><MemoryPeople people={people} audiences={audiences} disabled={false} onLink={changePerson} onShare={sharePerson} onRefresh={loadPeople} /></div>}
-      <nav aria-label={t("memorySettings.viewsLabel")} className="flex flex-wrap gap-2">{([["search", t("memorySettings.search")], ["important", t("memorySettings.important")], ["recent", t("memorySettings.recent")], ["review", t("memorySettings.waitingView")]] as const).map(([value, label]) => <button key={value} type="button" disabled={acting} aria-label={value === "search" ? t("memorySettings.searchView") : label} aria-pressed={view === value} className={`${memoryButtonClass} ${view === value ? "border-focus bg-inset" : ""}`} onClick={() => void run(async () => { setView(value); setRecordState(""); setInspection(null); await loadRecords(undefined, { query, scopeId, recordState: "", view: value }); if (value === "review") await loadConflicts(); })}>{label}</button>)}</nav>
-      <form className="grid min-w-0 gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 15rem), 1fr))" }} onSubmit={event => { event.preventDefault(); setInspection(null); void run(() => loadRecords(undefined, { query, scopeId, recordState, view })); }}>
+      <nav aria-label={t("memorySettings.viewsLabel")} className="flex flex-wrap gap-2">{([["search", t("memorySettings.search")], ["important", t("memorySettings.important")], ["recent", t("memorySettings.recent")], ["review", t("memorySettings.waitingView")]] as const).map(([value, label]) => <button key={value} type="button" disabled={acting} aria-label={value === "search" ? t("memorySettings.searchView") : label} aria-pressed={view === value} className={`${memoryButtonClass} ${view === value ? "border-focus bg-inset" : ""}`} onClick={() => void run(async () => { setView(value); setRecordState(""); setInspection(null); await loadRecords(undefined, { query, scopeId, recordState: "", view: value, everything }); if (value === "review") await loadConflicts(); })}>{label}</button>)}</nav>
+      <form className="grid min-w-0 gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 15rem), 1fr))" }} onSubmit={event => { event.preventDefault(); setInspection(null); void run(() => loadRecords(undefined, { query, scopeId, recordState, view, everything })); }}>
         <label className="col-span-full block min-w-0 space-y-1 text-[13px]">{t("memorySettings.searchMemory")}<input className={memoryInputClass} value={query} maxLength={4096} onChange={event => setQuery(event.target.value)} /></label>
         {compact ? <Disclosure className="col-span-full border-0 p-0" label={<>{t("memorySettings.filters")}{scopeId || recordState ? <>{" "}{t("memorySettings.filtersSelected")}</> : ""}</>}><div className="space-y-3 pt-2">{filters}</div></Disclosure> : filters}
+        {view === "search" && <label className="col-span-full flex min-h-11 items-center gap-2 text-[13px]"><input type="checkbox" checked={everything} disabled={acting} onChange={event => showEverything(event.target.checked)} />{t("memorySettings.includeNotes")}</label>}
         <button className={memoryButtonClass} disabled={acting}>{acting ? t("memorySettings.working") : t("memorySettings.search")}</button>
       </form>
       {matchCountLabel && <p className="text-[12px] text-ink-secondary">{matchCountLabel === "1" ? t("memorySettings.matchOne") : t("memorySettings.matchOther", { count: matchCountLabel })}</p>}
       {searchNotice && <p role="status" className="text-[12px] text-ink-secondary">{searchNotice}</p>}
       {compact && records.length > 0 && <p className="text-[12px] text-ink-secondary">{t(records.length === 1 ? "memorySettings.pageOne" : "memorySettings.pageOther", { n: records.length })}{cursor ? ` ${t("memorySettings.moreAvailable")}` : ""}</p>}
       <ul aria-label={t("memorySettings.recordsLabel")} className="space-y-2">
-        {records.map(record => <li key={`${record.id}:${record.version}`} className="rounded-lg border border-hairline/40 p-3" data-memory-id={record.id}>
+        {records.flatMap(record => [<li key={`${record.id}:${record.version}`} className="rounded-lg border border-hairline/40 p-3" data-memory-id={record.id}>
           <p className="whitespace-pre-wrap break-words text-[13px] line-clamp-3">{memoryRecordText(record)}</p>
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><span className="text-[12px] text-ink-secondary">{!compact && <>{recordAudienceLabel(record.scopeId, audiences, answeredScopes.has(record.scopeId))} · </>}{memoryRecordStateLabel(record)}{record.ownerPinned ? ` ${t("memorySettings.pinned")}` : ""}{!compact && <> · {memoryRecordOriginLabel(record)}</>} · <time dateTime={new Date(record.validFrom).toISOString()}>{new Date(record.validFrom).toLocaleDateString()}</time></span><button className={memoryButtonClass} disabled={acting} onClick={() => void run(async () => { const result = await request({ action: "inspect", id: record.id, version: record.version }); if (mounted.current) setInspection(result); })}>{t("memorySettings.inspect")}</button></div>
-        </li>)}
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2"><span className="text-[12px] text-ink-secondary">{!compact && <>{recordAudienceLabel(record.scopeId, audiences, answeredScopes.has(record.scopeId))} · </>}{memoryRecordStateLabel(record)}{record.ownerPinned ? ` ${t("memorySettings.pinned")}` : ""}{!compact && <> · {memoryRecordOriginLabel(record)}</>} · <time dateTime={new Date(record.validFrom).toISOString()}>{new Date(record.validFrom).toLocaleDateString()}</time></span><button data-memory-inspect className={memoryButtonClass} disabled={acting} onClick={() => void run(async () => { const result = await request({ action: "inspect", id: record.id, version: record.version }); if (mounted.current) setInspection(result); })}>{t("memorySettings.inspect")}</button></div>
+        </li>, ...(inspected(record) ? [detailsRow] : [])]).concat(records.some(inspected) ? [] : [detailsRow])}
       </ul>
-      {!records.length && <p className="text-[13px] text-ink-secondary">{t("memorySettings.noMatches")}</p>}
+      {!records.length && !listed.preparing && (!listed.plain ? <p className="text-[13px] text-ink-secondary">{t("memorySettings.noMatches")}</p>
+        // an empty plain list waits for the one-page answer before it claims anything
+        : (listed.query || listed.empty) && <div className="flex flex-wrap items-center gap-2 text-[13px] text-ink-secondary">
+          <p>{t(listed.empty === "notes" ? "memorySettings.notesHidden" : listed.empty === "nothing" ? "memorySettings.nothingHere" : listed.empty === "unknown" ? "memorySettings.notesUnchecked" : "memorySettings.noMatches")}</p>
+          {listed.empty !== "nothing" && <button type="button" className={memoryButtonClass} disabled={acting} onClick={() => showEverything(true)}>{t(listed.query ? "memorySettings.searchEverything" : "memorySettings.show")}</button>}
+        </div>)}
       {(cursor || pageIndex > 0) && <nav aria-label={t("memorySettings.pagesLabel")} className="flex items-center gap-3"><button className={memoryButtonClass} disabled={pageIndex === 0} onClick={() => void run(async () => { const previous = pageIndex - 1; const history = pageCursors; await loadRecords(history[previous]); setPageCursors(history); setPageIndex(previous); setInspection(null); })}>{t("memorySettings.previousPage")}</button><span className="text-[12px] text-ink-secondary">{t("memorySettings.page", { n: pageIndex + 1 })}</span><button className={memoryButtonClass} disabled={!cursor} onClick={() => void run(async () => { const next = pageIndex + 1; const history = [...pageCursors.slice(0, next), cursor]; await loadRecords(cursor); setPageCursors(history); setPageIndex(next); setInspection(null); })}>{t("memorySettings.nextPage")}</button></nav>}
       {view === "review" && <section aria-label={t("memorySettings.changes.aria")} className="space-y-2"><h3 className="text-[14px] font-medium">{t("memorySettings.changes.title")}</h3><p className="text-[12px] text-ink-secondary">{t("memorySettings.changes.note")}</p>{conflicts.map(link => <div key={link.id} className="space-y-2 rounded-lg border border-hairline/40 p-3 text-[13px]"><p>{link.selection.kind === "bot" ? t("memorySettings.botTopic", { name: state.bots.find(bot => bot.id === link.selection.botId)?.name ?? t("memorySettings.botGone"), topic: link.selection.topic ?? "MEMORY.md" }) : t("memorySettings.teamBrief", { section: link.selection.section || t("memorySettings.general") })}</p><p className="text-ink-secondary">{link.error === "MEMORY_IMPORT_REVIEW_CONFLICT" ? t("memorySettings.changes.conflict") : importSentence(link.error, t("memorySettings.changes.attention"))}</p><button className={memoryButtonClass} onClick={() => go({ action: "import-stop-tracking", id: link.id }, t("memorySettings.changes.stopped"))}>{t("memorySettings.changes.stop")}</button></div>)}{!conflicts.length && <p className="text-[12px] text-ink-secondary">{t("memorySettings.changes.none")}</p>}{conflictCursor && <button className={memoryButtonClass} onClick={() => void run(() => loadConflicts(conflictCursor))}>{t("memorySettings.changes.next")}</button>}</section>}
-      {inspection && <MemoryReview key={`${inspection.record.id}:${inspection.record.version}`} inspection={inspection} audiences={audiences} onAction={perform} onClose={() => setInspection(null)} />}
 
       {compact && <div className="space-y-2 border-t border-hairline/40 pt-3 text-[13px]"><p className="text-ink-secondary">{t("memorySettings.compactNote")}</p><button type="button" className={memoryButtonClass} onClick={() => { onNavigate?.(); dispatch({ type: "toggleAppSettings", open: true, section: "memory" }); }}>{t("memorySettings.openWorkspace")}</button></div>}
       {!compact && status.retention && <p className="text-[12px] text-ink-secondary">{t("memorySettings.retention")}</p>}

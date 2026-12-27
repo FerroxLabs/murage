@@ -70,7 +70,7 @@ const notify = (at: number, update: Record<string, unknown>, meta: Record<string
 const tool = (at: number, status: string, id = "t1"): Step => ({ at, update: { sessionUpdate: status === "start" ? "tool_call" : "tool_call_update", toolCallId: id, title: "run", kind: "execute", status: status === "start" ? "in_progress" : status } });
 const endTurn = (at: number): Step => ({ at, result: { stopReason: "end_turn" } });
 
-async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok" } = {}) {
+async function start(script: Step[], options: { environment?: Record<string, string>; driver?: "grok"; model?: string } = {}) {
   const home = mkdtempSync(join(tmpdir(), "murage-fuigo-hang-"));
   homes.push(home);
   const log = join(home, "script.log");
@@ -81,7 +81,7 @@ async function start(script: Step[], options: { environment?: Record<string, str
       FAKE_ACP_MCP_READY: "1", FAKE_ACP_MODELS: "fixture-model", FUIGO_API_KEY: FLUX, ...options.environment } });
   recorder = recordEvents(instance.adapter);
   const startedAt = Date.now();
-  await instance.adapter.sendTurn({ threadId: "fhang", text: "hello", cwd: home });
+  await instance.adapter.sendTurn({ threadId: "fhang", text: "hello", cwd: home, model: options.model });
   const answers = () => { try { return readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } };
   return { home, startedAt, answers, adapter: instance.adapter };
 }
@@ -99,6 +99,27 @@ describe("the silence rule through the driver", () => {
     expect(errors()).toEqual(["Fuigo did not start answering within 1 second. Flux Router may be out of reach. Try again in a moment."]);
     await sleep(500);
     expect(turnsCompleted()).toBe(1);
+  }, 20_000);
+
+  it.each(["session/update", "_fuigo/session_notification"])("a live retry buys one silence interval on %s", async rail => {
+    await start([{ at: 550, rail, update: { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason: "connection reset" } },
+      chunk(1100), endTurn(1150)]);
+    expect(await completed()).toMatchObject({ ok: true, stopReason: null });
+    expect(errors()).toEqual([]);
+  });
+
+  it("a live retry resets silence once even with status thoughts every 100 ms (tests 2, 5)", async () => {
+    const reason = "Connection problem; retrying request";
+    const steps: Step[] = [];
+    for (let at = 50; at < 4000; at += 100) {
+      if (at === 550) steps.push(notify(at, { sessionUpdate: "retry_state", type: "retrying", attempt: 1, reason, error_type: "http" }));
+      steps.push({ at, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Retrying the model (1/3)" } }, meta: { "fuigo/retryStatus": { type: "retrying" } } });
+    }
+    const { startedAt } = await start(steps);
+    const done = await completed();
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1350);
+    expect(Date.now() - startedAt).toBeLessThan(2500);
+    expect(done).toMatchObject({ ok: false, stopReason: "no_first_response" });
   }, 20_000);
 
   it("connect retries on both rails every 100 ms never reset it (tests 2, 5)", async () => {
@@ -294,3 +315,9 @@ describe("the compaction pin (test 29)", () => {
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+it("DAYFIX5 a silent local turn names Ollama and never blames Flux", async () => {
+  await start([], { model: "ollama::fixture" });
+  const done = await completed();
+  expect([done.stopReason, errors(), turnsCompleted()]).toEqual(["no_first_response", ["Ollama did not answer in time. Try again in a moment."], 1]);
+});

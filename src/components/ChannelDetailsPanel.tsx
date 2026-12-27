@@ -162,7 +162,7 @@ export function ChannelDetailsPanel({
  * and whichever About is open hears the answer. The room's pinned line saves through the same function, so About and the pinned line
  * never have two saves of one channel in flight. */
 export type InstructionsAnswer = { text: string; kept?: string; keptName?: string; refused?: { cause: unknown } };
-type InstructionsSave = { hear?: (answer: InstructionsAnswer) => void };
+type InstructionsSave = { /** Started in Project settings, whose typed text its answer may clear. */ settings?: true; hear?: (answer: InstructionsAnswer) => void; kept?: () => void };
 const instructionSaves = new Map<string, InstructionsSave>();
 const saveWatchers = new Set<() => void>();
 const watchSaves = (watcher: () => void) => { saveWatchers.add(watcher); return () => { saveWatchers.delete(watcher); }; };
@@ -199,6 +199,7 @@ export function saveChannelInstructions(dispatch: (action: Action) => void, grou
         return;
       }
       if (group) dispatch({ type: "groupPatched", origin: fromAnswer(group), group: { id: groupId, bulletin: group.bulletin, ...(name === undefined ? {} : { name: group.name }), ...groupNumbers(group) } });
+      save.kept?.();
       answered({ text, kept: typeof group?.bulletin === "string" ? group.bulletin : undefined, keptName: name === undefined ? undefined : group?.name });
     },
     (cause: unknown) => answered({ text, refused: { cause } }),

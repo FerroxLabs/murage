@@ -50,10 +50,8 @@ async function choose(page:Page,title:string){
   // click on "Chat list" inside that beat closes it instead of opening it.
   await expect(page.locator("[data-task-nav]")).toHaveCount(0);
 }
-// The header and the composer both offer Stop for the visible conversation;
-// the header's (titled "Stop this turn", the composer's is titled "Stop") is
-// the thread control this spec follows.
-const headerStop=(page:Page)=>page.getByTitle("Stop this turn",{exact:true});
+// The one Stop for the visible conversation is in the message box (1.0.28).
+const chatStop=(page:Page)=>page.getByRole("button",{name:"Stop this turn",exact:true});
 async function send(page:Page,text:string,threadId:string){
   const sent=page.waitForResponse(response=>response.url().endsWith(`/api/bots/${botId}/messages`)&&response.request().method()==="POST");
   await page.getByRole("textbox",{name:"Message Threads UI fixture",exact:true}).fill(text);
@@ -158,13 +156,13 @@ test("thread controls, sends, Stop and read state follow the visible conversatio
   await expect.poll(async()=>(await state()).tasks.find((task:any)=>task.threadId===first).unread).toBe(false);
   await api("PATCH",`/api/bots/${botId}/tasks/${second}`,{unread:true});
   const stop=page.waitForResponse(response=>response.url().endsWith(`/api/bots/${botId}/interrupt`));
-  await headerStop(page).click();
+  await chatStop(page).click();
   const stopped=await stop;expect(stopped.status()).toBe(200);expect(stopped.request().postDataJSON().threadId).toBe(first);
   await expect.poll(async()=>(await state()).tasks.find((task:any)=>task.threadId===first).busy).toBe(false);
   const snapshot=await state();expect(snapshot.tasks.find((task:any)=>task.threadId===second)).toMatchObject({busy:true,unread:true});
   await expect(model).toBeEnabled();await expect(page.getByRole("button",{name:"Stop this turn",exact:true})).toHaveCount(0);
   for(const skin of ["light","dark"]){await page.evaluate(skin=>{document.documentElement.dataset.skin=skin;},skin);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);await page.screenshot({path:info.outputPath(`independent-${skin}-${info.project.name}.png`)});}
   await choose(page,"Second thread");await expect(model).toHaveAttribute("aria-label",`Thread model: ${labelTwo}`);await expectApprovalLevel(page,"Auto","Auto");
-  await headerStop(page).click();
+  await chatStop(page).click();
   await expect.poll(async()=>(await state()).tasks.some((task:any)=>task.busy)).toBe(false);
 });

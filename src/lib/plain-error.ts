@@ -7,7 +7,8 @@
 import { t } from "@/lib/i18n";
 import type { LocaleKey } from "@/locales";
 import { plainTurnError } from "../../shared/turn-error-code.ts";
-import { CLAUDE_NO_ANSWER_SENTENCE, ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
+import { LOCAL_SERVER_KIND_LABELS } from "../../shared/local-models";
+import { localTimeoutLine, CLAUDE_NO_ANSWER_SENTENCE, ENGINE_STOP_UNCONFIRMED_SENTENCE, RESTORE_ENGINE_NOT_CLOSED_ERROR, engineNotClosedSentence, sendRefusedNotClosedSentence } from "../../shared/engine-close-copy.ts";
 import { FUIGO_SIGN_IN_SENTENCES } from "../../shared/fuigo-sign-in.ts";
 import { SIDEBAR_TEXT_CHARS } from "../../shared/sidebar-line.ts";
 
@@ -25,6 +26,9 @@ export function localizedEngineClose(message: string, sidebar = false): string |
   const matches = (sentence: string) => line === sentence || (truncated &&
     [...`${marker}${sentence}`].slice(0, SIDEBAR_TEXT_CHARS).join("") === message);
   if (matches(ENGINE_STOP_UNCONFIRMED_SENTENCE)) return t("engineClose.stopUnconfirmed");
+  for (const engine of Object.values(LOCAL_SERVER_KIND_LABELS)) {
+    if (matches(localTimeoutLine(engine))) return t("engineClose.localTimeout", { engine });
+  }
   if (matches(CLAUDE_NO_ANSWER_SENTENCE)) return t("engineClose.noAnswer");
   if (line === RESTORE_ENGINE_NOT_CLOSED_ERROR) return t("engineClose.restoreBlocked");
   if (matches(FUIGO_SIGN_IN_SENTENCES.chatgpt)) return t("fuigoSignIn.chatgpt");

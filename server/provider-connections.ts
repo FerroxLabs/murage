@@ -13,6 +13,7 @@ import { resolveModelLabel } from "../shared/model-label.ts";
 import type { ProviderCatalog, ProviderCatalogError, ProviderConnectionRecord, ProviderModel, ProviderPreset, PublicProviderConnection } from "../shared/provider-connections.ts";
 import type { SignInConnectionInfo } from "../shared/model-signin.ts";
 import { fluxUsageHeaders, isFluxHost } from "./flux-usage-tags.ts";
+import { fluxErrorCode } from "../shared/flux-busyloop.ts";
 
 /** Endpoint facts for any preset, pasted-key or plan sign-in. */
 export function presetInfo(preset: ProviderPreset) {
@@ -262,7 +263,10 @@ export class ProviderConnectionsService {
     else headers=connection.preset==="anthropic"?{"x-api-key":connection.key,"anthropic-version":"2023-06-01"}:{authorization:`Bearer ${connection.key}`};
     if(isFluxHost(url))headers={...headers,...fluxUsageHeaders({feature:"other"})};
     const response=await this.fetcher(url.toString(),{headers,signal:controllerSignal,redirect:"error"});active();
-    if(!response.ok){void response.body?.cancel();throw new CatalogFailure(catalogStatusCode(response.status,isSignInPreset(connection.preset)),response.status);}
+    if(!response.ok){void response.body?.cancel();
+     // Flux's January 401 for a blocked key: refused, but never a key the owner has to sign in again for.
+     if(isFluxHost(url)&&fluxErrorCode(response.status,undefined,response.headers.get("x-flux-error"))==="key_blocked")throw new CatalogFailure("forbidden",response.status);
+     throw new CatalogFailure(catalogStatusCode(response.status,isSignInPreset(connection.preset)),response.status);}
     if(Number(response.headers.get("content-length")??0)>MAX_BYTES||!response.body){void response.body?.cancel();throw new CatalogFailure("invalid-catalog");}
     const reader=response.body.getReader();let size=0;const chunks:Uint8Array[]=[];try{for(;;){const next=await reader.read();if(next.done)break;size+=next.value.length;if(size>MAX_BYTES){await reader.cancel();throw new CatalogFailure("invalid-catalog");}chunks.push(next.value);}}finally{reader.releaseLock();}
     let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new CatalogFailure("invalid-catalog");}

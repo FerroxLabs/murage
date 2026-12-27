@@ -815,7 +815,7 @@ it.each(["owner", "room", "owner with screen"])("browsermode direct %s: the firs
       expect(web.body).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("do web pages with the agent_browser tools") }] });
       expect(hostCalls().slice(before), "the connected web step made zero cua-driver calls").toEqual([]);
     }
-    expect(dump()?.systemPrompt, "blocked pages use browser takeover on owner and room turns").toContain("do that step in the browser (use Take control)");
+    expect(dump()?.systemPrompt, "blocked pages use browser takeover on owner and room turns").toContain("do that step in the browser (use Take over)");
     expect(contacts, "the admitted turn actually reached the owner's CDP socket").toBe(1);
     expect(await notesOf(threadId), "the slow step after Connect adds no second browser card").toEqual(notes);
   } finally {
@@ -1915,3 +1915,28 @@ process.stdout.write(JSON.stringify(reply));
     for (const file of ["engine-panel", "real-relay", "engine-launched"]) rmSync(join(dataDir, file), { force: true });
   }
 }, 120_000);
+
+it("FRONTWINDOWBAR lists a normal current Chrome window first and explains a bar-only focus", async () => {
+  const bot = await makeBot("Window selection");
+  expect((await api("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, noLimitsOn)).status).toBe(200);
+  try {
+    const token = (await heldTurn(bot, "window selection")).computer.env.MURAGE_CONTROL_TOKEN;
+    const call = async (name: string, args = {}) => (await hostRpc(token, { method: "tools/call", params: { name, arguments: args } })).body;
+    const page = { ...CHROME_ROW, kind: "normal", layer: 0, is_on_screen: true, on_current_space: true, width: 900, height: 600 };
+    const bar = { ...page, window_id: 22, height: 22, width: 387 };
+    const windows = [bar, { ...page, window_id: 23, layer: 2 }, { ...page, window_id: 24, is_on_screen: false },
+      { ...page, window_id: 25, kind: "panel" }, { ...page, window_id: 26, on_current_space: false },
+      { ...page, window_id: 27, minimized: true }, { ...page, window_id: 28, title: "Murage" }, page];
+    writeFileSync(windowsFile(), JSON.stringify({ windows, apps: [{ name: page.app_name, windows }] }));
+    const listed = JSON.parse((await call("list_windows")).content[0].text);
+    const apps = JSON.parse((await call("list_apps")).content[0].text);
+    expect.soft([listed.windows[0], apps.apps[0].windows[0]]).toEqual([page, page]);
+    const focus = (window_id: number) => call("bring_to_front", { pid: page.pid, window_id });
+    expect((await focus(listed.windows[0].window_id)).content[0].text).toBe("host-did-bring_to_front");
+    writeFileSync(windowsFile(), JSON.stringify({ windows: [bar] }));
+    const before = hostCalls().length;
+    const reply = await focus(bar.window_id);
+    expect.soft(reply.content[0].text).toMatch(/too small.*open|too small.*enlarge/i);
+    expect([reply.isError, hostCalls().length - before]).toEqual([true, 0]);
+  } finally { await endTurn(bot); }
+});

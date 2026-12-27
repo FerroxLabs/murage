@@ -714,7 +714,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
   await dispatch(page, { type: 'select', id });
   await expect.poll(() => page.evaluate(() => window.pullback.state.selectedId)).toBe(id);
   await expect(page.getByRole('log', { name: group ? 'Channel Pullback channel' : 'Conversation with Pullback bot', exact: true })).toBeVisible();
-  const menuFind = !group && await phoneLayout(page);
+  const menuFind = !group;
   const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in conversation', exact: true });
   await expect(opener).toBeVisible();
   const release = await hold(page, 'ChatFindBar.tsx');
@@ -723,7 +723,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
     if (menuFind) {
       const menu = page.getByRole('menu', { name: 'More header actions', exact: true });
       await expect(menu).toBeVisible();
-      await menu.getByRole('menuitemcheckbox', { name: /^Find in conversation/ }).click();
+      await menu.getByRole('menuitemcheckbox', { name: /^Find in this chat/ }).click();
     }
     const name = group ? 'group-find' : 'chat-find';
     await expect.poll(() => names(page)).toEqual([name]);

@@ -89,7 +89,7 @@ export function within(parent: string, child: string, platform: NodeJS.Platform 
   const p = pathFor(platform);
   const fold = (s: string) => (platform === "win32" || platform === "darwin" ? s.toLowerCase() : s);
   const rel = p.relative(fold(parent), fold(child));
-  return rel === "" || (!rel.startsWith("..") && !p.isAbsolute(rel));
+  return rel === "" || (rel.split(p.sep, 1)[0] !== ".." && !p.isAbsolute(rel));
 }
 
 /** Names an explicit state folder for every party of one installation (the Cloud scanner unit and the home server). */

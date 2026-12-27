@@ -72,7 +72,7 @@ import { turnOrigin as deriveBotTurnOrigin } from './turn-origin.ts';
 import { builtinFloorLift, builtinOwnerTurnNow, ladderSteersAsOwner, ownChainEnded, ownChainVouch } from './browser-floor-lift.ts';
 import { isMurageVoice } from './murage-voice.ts';
 import { observeOutsideMarks } from './email/external-marks.ts';
-import { isTerminal as isFluxTerminal } from "../shared/flux-busyloop.ts";
+import { isKeyRefusal, isTerminal as isFluxTerminal } from "../shared/flux-busyloop.ts";
 import { protectPasswordProcess } from "../shared/password-process-protection.mjs";
 import { loadExclusionAddon } from "./engine-exclusion.ts";
 import { guardHeadlessKeys } from "./headless-keys.ts";
@@ -135,7 +135,7 @@ import { downloadRegistry, endOutsideTurn, sessionCarriedSources } from "./email
 import { outsideAuthorityForExecution, askOutsideMark } from "./outside-wire.ts";
 import { acpJudgedAtSource, cwdOutsideMark, noteToolStartOutside, outsideContextFields, askOutsideSource } from "./outside-wire.ts";
 import { acpOutsideHooks } from "./outside-wire.ts";
-import { claudeManagedSettingsFiles, claudeProbeEnv, claudeShellDiscovery, setClaudeLaneHooks } from "./drivers/claude.ts";
+import { claudeFolderPaidElsewhere, claudeManagedSettingsFiles, claudeProbeEnv, claudeShellDiscovery, setClaudeLaneHooks } from "./drivers/claude.ts";
 import { BedrockBindings, bedrockCfgDeps } from "./bedrock-bindings.ts";
 import { bedrockAwsFiles, bedrockRedact, bedrockSaveLine, readBedrockSettings, type BedrockBinding } from "./bedrock-env.ts";
 import { IdentityCache, identityNetwork, listBedrockProfiles, resolveBedrockAccount } from "./bedrock-identity.ts";
@@ -249,7 +249,8 @@ import { threadLinkUrl } from "../shared/thread-link.ts";
 import { gitRemoteHosts } from "./git-remote-hosts.ts";
 import { skillCommandApplies } from "./skill-command-gate.ts";
 import { sidebarLineOf, skipsSidebarLine, type SidebarLine } from "../shared/sidebar-line.ts";
-import { FLUX_REFUSAL_LINES, NOT_ON_PLAN_LINE } from "../shared/flux-refusal-copy.ts";
+import { NOT_ON_PLAN_LINE, STEPS_ALREADY_RAN } from "../shared/flux-refusal-copy.ts";
+import { currentFluxImage, fluxImageEndLine, isShutDownModel, shutDownImageLine, shutDownModelLine } from "../shared/model-shutdowns.ts";
 import { FLUX_RETIRED_MODELS, FLUX_SHIPPED_MODELS, isRetiredFluxModel, isShippedFluxModel } from "../shared/flux-models.ts";
 import { ThreadVersions } from "./thread-versions.ts";
 import { meterResponse, netMeter } from "./net-meter.ts";
@@ -480,6 +481,7 @@ import { appendFileSync } from "./counted-fs.ts";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, opendirSync, rmSync, unlinkSync, lstatSync, statSync, realpathSync, promises as fsPromises } from "node:fs";
 import { availableParallelism, homedir, hostname as osHostname, tmpdir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { markedComputer, recordBotShared } from "./phones/shared-mark.ts";
 import { familyOffered, offeredAnswer, phoneFamily, phonesOffered, shareAskOffered } from "./phones/offered.ts";
 import { ensurePhonesTables, phoneAskCaller, phoneCaller } from "./phones/gate.ts";
 import { isDirectOwnerThread } from "./phones/direct-thread.ts";
@@ -489,7 +491,7 @@ import { connectorManageToolkits, connectorReplyBytes, connectorRequestHighLevel
 import { deviceJobPush } from "./phones/job-push.ts";
 import { narrowedCapabilities, normalizePhoneApps } from "../shared/phone-apps.ts";
 import { PHONE_TOOL_NAMES, type PhoneCapability } from "../shared/phone-jobs-contract.ts";
-import { PhoneRegistry, PhoneRevocations } from "./phones/registry.ts";
+import { PhoneRegistry, runsWithoutCard, PhoneRevocations } from "./phones/registry.ts";
 import { askMintedRoute, askRevokeRoute, phoneRoute, type PhoneRouteDeps } from "./routes/phones.ts";
 import { phoneAskAsk, phoneAskShare, phoneAskTargets } from "./routes/phone-ask.ts";
 import { PhoneReceipts, reclaimShareOrphans, shareMessageNames } from "./phones/receipts.ts";
@@ -559,16 +561,17 @@ import { onThreadCardsReady } from "./transcript-backfill.ts";
 import { walkStaleToolCards } from "./card-sweep-walk.ts";
 import { LEGACY_OWNER_TAIL_INDEX, advanceMemoryShapeMarks, ensureScopeOwnerIndex } from "./memory/schema.ts";
 import { memoryGate } from "./memory/memory-gate.ts";
-import { cleanBotSetAside, cleanThreadSetAside, drainDeferredEvidenceCaptures } from "./memory/capture.ts";
+import { cleanBotSetAside, cleanThreadSetAside, drainDeferredEvidenceCaptures, repeatBotDeletion } from "./memory/capture.ts";
 import { stopFileWorkers } from "./shutdown-seal.ts";
 import { buildEagerIndexes, buildOptionalIndexesWhenIdle } from "./memory/optional-index.ts";
 import { releasePreListenHealth } from "./memory/upgrade-health.ts";
 import { setBusy, BACKGROUND_BUSY_MS, isLowDisk } from "./db-busy.ts";
+import { dropUnstoredLine, keepUnstoredLine, OWED_ON_FULL_DISK_MS, settleSoon, storeUnstoredLine, unstoredLineOf, withUnstoredLine } from "./unstored-lines.ts";
 import { database, databaseGeneration, holdWritersForIndexBuild, gateWriteRequest, guardedWriter, awaitWriterGateForeground, awaitWriterGate, writersHeldForIndexBuild, DatabaseBusyError, DATABASE_BUSY_RETRY_AFTER_S, isDatabaseBusy, isLockBusy, OWNER_BUSY_MS, OWNER_SEND_QUEUE_MS, retryWhileBusy, transaction } from "./database.ts";
 import { clearRefusedSend, noteRefusedSend, openRefusedSends, refusalNoted, refusedSends } from "./refused-sends.ts";
 import { DISK_FLOOR_OWNER_COPY, DiskFloorRefusal, READ_ONLY_OWNER_COPY, isWriteRequest } from "./db-busy.ts";
 import { assertReadableForReadOnlyStart } from "./read-only-index-gate.ts";
-import { bootCaught, bootLockWaitLeft, bootStep, bootStepAsync, diskLowStatus, ensureReserve, isReadOnly, skippedAtStart, startMode, watchForRoom } from "./read-only-start.ts";
+import { bootCaught, bootLockWait, bootLockWaitLeft, bootStep, bootStepAsync, diskLowStatus, ensureReserve, isReadOnly, skippedAtStart, startMode, watchForRoom } from "./read-only-start.ts";
 import { startRevocationIndexBackfill } from "./memory/revocation-index.ts";
 import { createFreshStartOwner, loadFreshStartPolicy } from "./memory/gh18-fresh-start-owner.ts";
 import { GH18_SCHEMA_DOWNGRADE_COMPATIBLE } from "./memory/schema.ts";
@@ -671,7 +674,7 @@ import { openclawVersionNote } from "./drivers/acp/openclaw.ts";
 import { ApprovalDeliveryError } from "./drivers/acp/approval-delivery.ts";
 import { hermesInstanceProfiles, hermesProfileOf, listHermesProfiles, planHermesImport, planHermesProfilePins, type HermesPin } from "./hermes-profiles.ts";
 import { hermesPinNoteActivityName } from "../shared/hermes-pin-note.ts";
-import { ConversationDeletions, ENGINE_FOR_DRIVER, ENGINE_LABEL, instancesForHomes, engineHomeFor, runConversationDeletion, type DeletionEngine, type DeletionEngineHome, type DeletionInput, type DeletionReport } from "./conversation-deletion.ts";
+import { ConversationDeletions, ENGINE_FOR_DRIVER, ENGINE_LABEL, instancesForHomes, engineHomeFor, runConversationDeletion, everyStep, type DeletionEngine, type DeletionEngineHome, type DeletionInput, type DeletionReport } from "./conversation-deletion.ts";
 import { holdTranscriptBackfillUntil } from "./transcript-backfill.ts";
 import { heldScanYield } from "./held-scan.ts";
 import { memoryClaimIndex } from "./memory/claim-index.ts";
@@ -760,6 +763,7 @@ import * as checkpoints from "./checkpoints.ts";
 import { appendDecision, flushDecisionLog, readDecisions, redactDecisionsForThreads } from "./decision-log.ts";
 import { homeOrRoot, validateBotCwd } from "./bot-cwd.ts";
 import { FUIGO_SIGN_IN_SENTENCES, fuigoSignInOf } from "../shared/fuigo-sign-in.ts";
+import { fuigoSignInFor } from "./fuigo-sign-in-model.ts";
 import { FolderTrustStore, folderTrustKey as folderTrustKeyForTurn, canonicalFolder, fuigoHomeFromEnv, noCardPickFields, readUpstreamTrustFile, scanFolderTrustSources, isUnrecordableTrustRoot, forgottenDigest } from "./folder-trust.ts";
 import { managedDeskQualifies, managedWorkspaceAutoTrust } from "./managed-workspace-trust.ts";
 import { answerFromTrustFs, snapshotTrustFs, type TrustFsSnapshot } from "./trust-fs.ts";
@@ -827,6 +831,8 @@ import { createCalendarCheck } from "./bot-calls-calendar.ts";
 import { cachedCatalog, catalogPage, knownApps, searchCatalog as searchAppCatalog, setConnectedSlugsSource } from "./app-catalog.ts";
 import { capabilitiesPrimer, turnCapabilityFacts, type ImageConnectionFact } from "./capabilities-primer.ts";
 import { murageToolOnThisServer } from "./murage-tool-surface.ts";
+import { closeTargetGone } from "./browser-daemon-identity.ts";
+import { removeSavedSession } from "./browser-restore-store.ts";
 import { UnifiedBrowserController, type UploadScope } from "./browser-control.ts";
 import { browserOwnerPrincipal, cloudBrowserOwnerId, releaseDeadCloudHolds } from "./browser-owner-api.ts";
 import { browserOwnerSessionRequest } from './browser-owner-session.ts';
@@ -840,7 +846,7 @@ import { UPLOAD_ANSWERS, type UploadAsk, type UploadReply } from "./browser-uplo
 import { BROWSER_EXTENSION_APPROVAL_TOOL } from "./browser-extension-approvals.ts";
 import { HUMAN_DECISION_MS } from "../shared/browser-extension-protocol.ts";
 import { enableLinuxBrowserSandbox, isLinuxSandboxEnableProblem, LINUX_SANDBOX_ENABLE_CODE } from "./browser-sandbox.ts";
-import { unifiedBrowserSystemPrompt, warmBrowserEngineCheck, settledBrowserEngineStatus, TURN_BROWSER_WAIT_MS, browserEngineEncryptionKey, browserSessionId, userChromeSessionId, agentBrowserIntegration, verifyAgentBrowserBinary, type AgentBrowserSpec } from "./browser-engine.ts";
+import { unifiedBrowserSystemPrompt, warmBrowserEngineCheck, settledBrowserEngineStatus, TURN_BROWSER_WAIT_MS, browserEngineEncryptionKey, browserEngineFolders, browserSessionId, userChromeSessionId, agentBrowserIntegration, verifyAgentBrowserBinary, type AgentBrowserSpec } from "./browser-engine.ts";
 import { UserChromeProxy } from "./user-chrome-proxy.ts";
 import { readUserChromeEndpoint, UserChromeBinds, USER_CHROME_ALLOW_WAIT_MS, USER_CHROME_SETUP_MESSAGE, userChromeListening, userChromeTrouble } from "./user-chrome.ts";
 import { restoredConnectionProfile } from "../electron/restored-connections.mjs";
@@ -848,6 +854,7 @@ import { abandonedLinkFailure, authorizeFailureSentence, panelAuthorizeError, pa
 import { chiefOfStaffSystemPrompt, chiefPromptRosterIds, individualAssistantRosterIds, individualAssistantSystemPrompt, type ChiefTeamMember } from "./chief-of-staff.ts";
 import {
   containerComputerAction,
+  removeIdleContainer,
   containerComputerExists,
   containerComputerMcp,
   containerComputerScreenshot,
@@ -910,7 +917,7 @@ import { FluxMemoryCapture, fluxBotCapturePaused } from "./flux-memory-capture.t
 import { fluxBoundSpacesLine, fluxCaptureRefusalLine, fluxThreadForgottenLine } from "./drivers/openai-chat.ts";
 import { FluxMemoryForget } from "./flux-memory-forget.ts";
 import {
-  fluxBotSpace, fluxForgetsWaitingForKey, fluxKeyFingerprint, fluxKeyOff, fluxKeyOffCode, fluxKeyOffReason, fluxLimitedBots, fluxRouteProven, fluxSpacesBound, fluxSpacesGone, noteFluxCaptureAccepted, noteFluxSpaceUsed,
+  fluxBotSpace, fluxDeletesWaiting, fluxForgetsWaitingForKey, fluxKeyFingerprint, fluxKeyOff, fluxKeyOffCode, fluxKeyOffReason, fluxLimitedBots, fluxRouteProven, fluxSpacesBound, fluxSpacesGone, noteFluxCaptureAccepted, noteFluxSpaceUsed,
   setFluxKeyOff, setFluxSpaceLimit, fluxThreadsForgotten, tombstoneFluxSpace, tombstoneFluxThread,
 } from "./flux-memory-spaces.ts";
 import { localMemory, onThreadMemoryDenied, threadMemoryCaptures } from "./memory/capture.ts";
@@ -985,6 +992,7 @@ import { buildWaitingNotification } from "./memory/waiting-push.ts";
 import { backupWaitingBotsFrom, createBackupWaitTracker } from "./backup-waiting.ts";
 import {
   isEffortLevel,
+  type ModelCatalog,
   type InstanceConfig,
   type InstanceConfigMap,
   type ModelSelection,
@@ -1049,7 +1057,7 @@ import {
 } from "./question-normalize.ts";
 import { findWidget, prepareWidgetPress, reopenWidget, showWidget, updateWidget, WIDGET_REFUSED, WIDGET_ROOM_REFUSAL } from "./chat-widgets.ts";
 import { foldCardChoices, foldCardQuestions, isQuestionCard, questionsForCard, type QuestionSpec } from "../shared/questions.ts";
-import { holdsForgottenPhrase, holdsPhraseDigest, maskDigests, maskForgottenPhrases } from "./memory/forgotten-phrases.ts";
+import { anyHoldsForgottenPhrase, holdsForgottenPhrase, holdsPhraseDigest, maskDigests, maskForgottenPhrases } from "./memory/forgotten-phrases.ts";
 import { holdsWords, wordSpans } from "./memory/forget-match.ts";
 import { forgetInLine } from "./message-db.ts";
 import { QUESTION_FENCE } from "../shared/ask-wording.ts";
@@ -1133,9 +1141,11 @@ import {
   ownerSendsOwingWords,
   recoverCommittedAskResults,
   recordRoomRequestRefusal,
+  closeClaimedOwnerSend,
   requeueRoomRequest,
   requeueSpendHeldRoomRequest,
   roomRequest,
+  requestInputDeleted,
   roomRequestByKey, roomCardRequest,
   handoffRequest,
   queuedRoomRequests,
@@ -1152,7 +1162,7 @@ import { handoffPhaseOf } from "./delegations.ts";
 import { OWED_SETTLE_BATCH, clearRoomRequestOwed, dismissOwedSharedResult, settleDismissalReceipts, settleOwedFanouts, settleOwedSharedResults, wakeOwedSharedResults } from "./room-request-owed.ts";
 import { type ContinuationResultLine, type ReviewedFile, REVIEW_FILE_CHARS, REVIEW_FILES_CHARS, cardAskText, projectCardPrompt, projectReviewPrompt, reviewAnswerLines, continuationResultsPrompt, goalWakePrompt, queuedRoomTurnPrompt, redirectPrompt, roomCardName, roomToolsLine, routineRoomTurnPrompt } from "./project-prompt.ts";
 import { lineStanding, type LineFacts } from "./press-origin.ts";
-import { automationAncestry, automationAncestryAt, configureAutomationAncestryFile, hopAutomationAncestry, phoneAncestry, recordAutomationAncestry, recordRequestAncestry, recordTurnLevel, requestAutomationAncestry, threadAutomationAncestry, turnLevelAt } from "./automation-ancestry.ts";
+import { automationAncestry, automationAncestryAt, configureAutomationAncestryFile, hopAutomationAncestry, isOwnersWork, phoneAncestry, recordAutomationAncestry, recordRequestAncestry, recordTurnLevel, requestAutomationAncestry, threadAutomationAncestry, turnLevelAt } from "./automation-ancestry.ts";
 import { isAutomationThread, mayMessage, messageAllowBodySchema, normalizeMessageAllow, reverseGrantPatches, targetsOf, setAutomationProbe } from "./message-allow.ts";
 import { partitionSessionAudience, PooledSessionAudiences, sessionAudienceChanged, sessionContractChanged, turnSessionAudience } from "./session-audience.ts";
 import { envelopeNotUsedLine, envelopeRefusalLine, parseGoalEnvelopeV2, stripGoalEnvelopes } from "./goal-envelope-v2.ts";
@@ -1268,15 +1278,18 @@ import { RateLimitedError, retryOnRateLimit } from "./tts/rate-limit.ts";
 import { admitVoiceNote, createVoiceNote, managedAudioOutputPath, rememberVoiceNote, takeVoiceNotes, VOICE_NOTE_MAX_CHARS, VOICE_NOTES_PER_TURN, VoiceNoteError } from "./voice/voice-notes.ts";
 import { VOICE_NOTE_AUDIO_ROUTE, voiceNoteAudio } from "./voice/voice-note-audio.ts";
 import type { ChannelVoiceNote } from "./telegram-channel.ts";
-import { narrateTool, plainSpeechUtterances } from "./tts/speech-text.ts";
-import { compileSpeechChunks, compileSpeechSource, MAX_SOURCE_BYTES } from "./tts/speech-source.ts";
-import { buildTurnContext, fitRenderedReplay, replayMetadata, switchedEngine, engineIsFresh, replaysTranscriptNatively, transcriptForDriver, isMessageOnlyDispatch, isLegacyMessageOnlySession, markMessageOnlyDispatch, type TranscriptEntry } from "./turn-context.ts";
+import { narrateTool, plainSpeechUtterances, pronounceable } from "./tts/speech-text.ts";
+import { compileSpeechChunks, compileSpeechSource, MAX_SOURCE_BYTES, voicedText } from "./tts/speech-source.ts";
+import { buildTurnContext, fitRenderedReplay, replayMetadata, switchedEngine, engineIsFresh, replaysTranscriptNatively, TRANSCRIPT_REPLAY_DRIVER_KINDS, transcriptForDriver, isMessageOnlyDispatch, isLegacyMessageOnlySession, markMessageOnlyDispatch, type TranscriptEntry } from "./turn-context.ts";
 import { engineStamp } from "./engine-profile.ts";
 import type { MessageEngine } from "../shared/engine-switch.ts";
 import { heldQueueText, heldQueueWaiting, promptRows, deliveredExternalIds, externalDeliveryReplays, planExternalDelivery, withExternalDelivery, type ExternalUpdateMessage, type HeldContinuation } from "./external-context-delivery.ts";
 import { recordUnverifiable, routeHasTools } from "./engine-capabilities.ts";
 import { checkReplyActionsWith, startedToolAction, toolAction } from "./reply-action-guard.ts";
 import { completedToolRow } from "./completed-tool-row.ts";
+import { runStepDetails } from "./step-detail.ts";
+import { detailOfCall, textsOf, withResult } from "./step-detail-fields.ts";
+import { StepRows } from "./step-rows.ts";
 import { ConnectedAppReceipts, receiptForAnswer } from "./connected-app-receipts.ts";
 import { SqliteReceiptStore, defaultJournalFile } from "./connected-app-journal.ts";
 import { branchActionEvidence, delegatedRows } from "./reply-action-evidence.ts";
@@ -1298,7 +1311,7 @@ import { describeDecisionModelSettings, readDecisionModelSettings } from "./deci
 import { ANY_ADDRESS, forgetInstanceMark, keyRejected, onKeyRejectionChange, withInstanceMark } from "./key-rejections.ts";
 import { EngineSignInOwed } from "./engine-signin-owed.ts";
 import { EngineSignInResume, type ResumeSource } from "./engine-signin-resume.ts";
-import { beginFluxKeyEvidence, fluxKeyTicketCurrent, reportFluxKeyEvidence, checkFluxKey, requestFluxKeyRecheck, onFluxKeyHealthChange } from "./flux-key-health.ts";
+import { noteFluxTurnEnd, noteFluxTurnStart, beginFluxKeyEvidence, fluxKeyTicketCurrent, reportFluxKeyEvidence, checkFluxKey, requestFluxKeyRecheck, onFluxKeyHealthChange } from "./flux-key-health.ts";
 import { setFluxKeyCatalog, setFluxKeyCatalogRefresh } from "./flux-key-models.ts";
 import {
   DAY_WATCH_NAME, DAY_WATCH_PENDING,
@@ -1313,7 +1326,7 @@ import { backupBusyForRestore, holdCloudDataOpsLock, type DataOpsHold, deriveSet
 import { conversationLive, setupCardCopy, setupConversationPlan } from "./setup-conversation.ts";
 import { type SetupTiming, createSetupTiming, pressWaitOf, readSideBySide } from "./setup-timing.ts";
 import { type EngineChoice, bootEngineChoice, nativeTurnModel, defaultModel, fuigoBirthModel, fuigoUsable, pickDefaultEngine } from "./default-engine.ts";
-import { hiddenEngineRows, hideEngineRefusal, isHiddenEngine, withoutHiddenEngines } from "./hidden-engines.ts";
+import { engineUsers, engineUsersSentence, hiddenEngineRows, hideEngineRefusal, isHiddenEngine, withoutHiddenEngines } from "./hidden-engines.ts";
 import { couldMoveEngine, createEngineRepick, targetCheck } from "./engine-repick.ts";
 import { type SetupCardData, SETUP_OWN_RECORD_KEYS, hireCopy, isOwnRecordVariant, readSetupCard, setupCardKey } from "../shared/setup-card.ts";
 import { plainConnectedAppText } from "../shared/connected-app-tools.ts";
@@ -1417,6 +1430,7 @@ import { createMacFolderPromptWatch } from "./mac-folder-prompt.ts";
 import { macFolderPromptLine } from "../shared/mac-folder-prompt.ts";
 import { redactOwnerZone, redactSecretsForSink, redactSecretsInText, redactText } from "./redact.ts";
 import { retryLine } from "./failure-code.ts";
+import { TurnFailures } from "./turn-failure.ts";
 import { WebDocuments } from "./web-documents.ts";
 import { engineLimitText, engineLimitLine } from "./web-read-routing.ts";
 import { readWebPage } from "./web-read.ts";
@@ -1432,13 +1446,13 @@ import { runEventAction, type EventActionHandle, type EventActionSpec } from "./
 import { AppTriggerStore, type AppEventRun, type AppEventRunStore } from "./app-trigger-store.ts";
 import { appRunDisplay } from "./app-trigger-delivery.ts";
 import { APP_CHILD_NOT_ALLOWED, AppChildNotAllowed, isAppChildContext, rebuildOwedCards, refuseAppChild, wireAppChildGuard } from "./app-trigger-zero.ts";
-import { isOpenRoutineRunStatus, routineOnceInPastRefusal, routineRecoveredLine, routineRunCard, RoutineManager, setLimitResetReader, type Routine, type RoutineLimitRefusal, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
+import { isOpenRoutineRunStatus, isParkedGoal, RUN_OUTPUT_MAX, routineOnceInPastRefusal, routineRecoveredLine, routineRunCard, RoutineManager, setLimitResetReader, type Routine, type RoutineLimitRefusal, type RoutineRun, type RoutineRunOn, type RoutineRunTrigger } from "./routines.ts";
 import { projectRoutineRunId, TurnUsageRoutines } from "./turn-usage-routine.ts";
-import { resolveTurnSelection, type RouteVerdict, type TurnSelectionResult } from "./turn-selection.ts";
+import { failoverResetAt, resolveTurnSelection, type RouteVerdict, type TurnSelectionResult } from "./turn-selection.ts";
 import { assertBackupAtDispatch, backupGate, backupNotStartedLine, backupRefusalLine, backupRefusalMessage, BackupRefusedError, postKept, stillOffered, type BackupRefusal } from "./limit-backup-gate.ts";
 import { LimitStateStore, engineKey, limitUntil } from "./limit-state.ts";
 import { LimitFailoverStore, dropFailover, effectiveState, refuseFailover, runBootRecovery, settleCarriedRefusal, type FailoverRefusalSteps, type FailoverRow } from "./limit-failovers.ts";
-import { engineBilling, engineRowUsable, limitBackupAllowed, routineBackupBilling, type BillingFacts, type EngineBilling } from "./limit-backup.ts";
+import { engineBilling, engineRowUsable, limitBackupAllowed, limitBillingRead, limitSwitchesByItself, needsEngineLogin, routineBackupBilling, signInBilling, type BillingFacts, type EngineBilling } from "./limit-backup.ts";
 import { BRIEF_ESCALATE_MS, briefRateLimit, engineFamilyOf, limitRefusal } from "./limit-refusal.ts";
 import { putLimitLineInto } from "./limit-line.ts";
 import { ownerLocaleText, setChannelReplyLanguage } from "./channels/reply-text.ts";
@@ -1462,7 +1476,7 @@ import {
 import { captureOutsideHumanControl } from "./private-screen-capture.ts";
 import { decodeGeneratedImage } from "./generated-image.ts";
 import { ImageGenerationError, ImageGenerationService, imageModelsForBots, imageSettingsIdentity, type ImageConnection, type ImageOperationDetails } from "./image-generation.ts";
-import { IMAGE_NEGATIVE_PROMPT_MAX, IMAGE_PROMPT_HARD_MAX } from "../shared/image-capabilities.ts";
+import { IMAGE_NEGATIVE_PROMPT_MAX, IMAGE_PROMPT_HARD_MAX, fluxImageModelLabel, isRetiredFluxImageModel } from "../shared/image-capabilities.ts";
 import { IMAGE_GENERATION_REFERENCE_MAX, TURN_IMAGE_LIMITS } from "../shared/media-assets.ts";
 import { ImageOperations, imageReferences, type ImageActor, type ImageAutoApproval, type ImageAutoAsk } from "./image-operations.ts";
 import { fileDisplayOf } from "../shared/file-display.ts";
@@ -1530,6 +1544,7 @@ import { applyNotificationPreferences, notificationDropReason, quietHoursActive,
 import { ProjectTurnLeases } from "./project-turn-leases.ts";
 import { providerCloseDeadlineMs } from "./drivers/child-teardown.ts";
 import { TelegramService, TelegramTokenRefusal } from "./telegram-service.ts";
+import { telegramReplyParts } from "./telegram-format.ts";
 import { ChannelCapacityError, REMOTE_CHANNELS, RemoteControl, pausableApprovals, remoteActions, remoteRunChannel, type RemoteActionThread, type RemoteChannel } from "./remote-control.ts";
 import type { TelegramApproval, TelegramApprovalActions } from "./telegram-approvals.ts";
 import { SlackService } from "./channels/slack/service.ts";
@@ -1566,13 +1581,13 @@ import { listWorkspaceDirectoryAt, nativeWorkspaceFileAt, readWorkspaceTextAt, W
 import { mediaAssetsRoute } from "./media-assets.ts";
 import { resolveImageReferenceRoute } from "./image-reference-resolver.ts";
 import { BrowserCheckTurns, runBrowserCheck } from "./browser-check-state.ts";
-import { stepMayHaveRun, deniedTurnStopReason, turnAskStopped, turnEndedByClose, turnOutcome, turnStopped, turnSucceeded, TURN_INTERRUPTED_NOTE, TURN_STOPPED_DESKTOP_ACTION_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
+import { stepMayHaveRun, deniedTurnStopReason, turnAskStopped, turnEndedByClose, turnOutcome, turnStopped, turnSucceeded, turnWorkWhole, TURN_INTERRUPTED_NOTE, TURN_STOPPED_DESKTOP_ACTION_NOTE, TURN_STOPPED_NOTE } from "./turn-outcome.ts";
 import { emptyTurnLine, failedTurnLine, turnErrorShown, turnProducedSomething, turnWroteText, wantsEmptyTurnLine, wantsFailedTurnLine } from "./failed-turn-line.ts";
 import { hostStoppedActivityName, hostStoppedReason } from "../shared/host-stop.ts";
 import { decisionInterrupt } from "./decision/host-stop-interrupt.ts";
 import { isSendNoticeCode, SEND_NOTICE_ENGLISH, type SendNoticeCode } from "../shared/send-notice.ts";
 import { BROWSER_CHECKED_REASON, browserUnavailableActivityName, USER_CHROME_ALLOW_REASON } from "../shared/browser-unavailable.ts";
-import { staleModelNotice, staleModelReplacement } from "./stale-engine-model.ts";
+import { endedModelLine, firstOwnKeyModel, staleModelNotice, staleModelReplacement } from "./stale-engine-model.ts";
 import { retiredAnthropicReplacement, withoutRetiredModels } from "../shared/retired-anthropic-models.ts";
 import { LocalSetupError, localSetupEngineOf, localSetupFailureOf } from "./local-setup-failure.ts";
 import { createOutputPublisher, managedImageOutputPath, outputDestinationInstructions, publishAssistantImage } from "./output-publication.ts";
@@ -1975,6 +1990,14 @@ function selectedProviderRoute(selection: ModelSelection, driverKind: string, op
   // itself, and a model the plan does not include comes back as one plain line (402 premium_locked, limit-continuation.ts).
   const shippedFlux = connection.preset === "flux" && isShippedFluxModel(selection.model);
   if (!shippedFlux) {
+    // A model past its last day (OpenAI, Mistral): no refresh brings it back, so the refusal says so and names the successor. "ended" is not healed
+    // onto the bot's selection (turn-selection.ts): that is another connection, perhaps another bill. So it comes before the refusals below,
+    // which are healed. A fresh list that still offers the model for chat is believed over the date, and OpenRouter's list also when it is
+    // old: another host may serve the model there.
+    const offered = model?.enabled && model.chatEligible && model.capabilities.chat === true;
+    if ((!offered || (catalog.stale && connection.preset !== "openrouter")) && ["openai", "openrouter", "mistral"].includes(connection.preset) && isShutDownModel(selection.model)) {
+      throw Object.assign(new Error(shutDownModelLine(selection.model, new Set(catalog.models.filter(row => row.enabled && row.chatEligible).map(row => row.id)))), { status: 409, code: "ended" });
+    }
     if (!model) throw Object.assign(new Error(catalog.stale || catalog.error
       ? "The selected model could not be confirmed because this connection's model list needs attention. Refresh models in Settings. Your selection has not changed."
       : "The selected model is not listed for this connection. Refresh models in Settings, then review your selection. Your selection has not changed."), { status: 409, code: "model" });
@@ -2330,6 +2353,8 @@ type UtilityParentPort = {
 // SAFETY: Electron's utility-process runtime is the only environment that
 // supplies parentPort; plain Node intentionally leaves it absent.
 const cloudHome = process.env.MURAGE_CLOUD_ROLE === "home";
+// What single steps were asked and answered (step-detail.ts). Not in a Cloud home: it is a second place for words of the owner's.
+const stepDetails = cloudHome ? undefined : runStepDetails(DATA_DIR);
 /** A page load the packaged server cannot serve (files missing or locked) gets a self-contained HTML setup page, never JSON (WIN-NOROUTE-1019). The log link is the desktop child's only. */
 const setupResponder = STATIC_DIR ? createSetupPageResponder({ logLink: !cloudHome }) : null;
 const staticUiTrace = process.env.MURAGE_STATIC_UI_TRACE === "1";
@@ -2413,7 +2438,7 @@ const cloudBrowserProfileUsage = cloudHome ? new CloudBrowserProfileUsage(join(D
 const browserCleanup = new BrowserCleanupCoordinator({
   file: join(DATA_DIR, "browser-cleanups.json"),
   send: postDesktopPrivateMessage,
-  ...(cloudBrowserProfileUsage ? { cloudErased: (bots: readonly string[]) => cloudBrowserProfileUsage.erased(bots) } : {}),
+  ...(cloudBrowserProfileUsage ? { cloudErased: (bots: readonly string[]) => cloudBrowserProfileUsage.erased(bots) } : { eraseProfile: partitionId => eraseProfileBrowser(partitionId) }),
 });
 if (cloudHome) setCloudBrowserAdmission(bot => !browserCleanup.hasPendingBrowserBot(bot));
 // Bot email: the email:owner token main hands over after the owner's sign-in. The runtime is made further down; anything that arrives
@@ -2463,6 +2488,7 @@ const onUtilityParentMessage = (event: { data?: object }) => {
       if (applyPhoneShellMessage(message) && phoneCallsListening) {
         if (phoneCallStartFailed) phoneCallStart = undefined;
         void startPhoneCalls();
+        updatePhoneCallers();
       }
       return;
     }
@@ -2522,6 +2548,9 @@ const bus = new EventBus();
 // after the host reset below, before recovery and the server accepts ingress.
 installRequestIngress(bus);
 installIntakeValve(bus.valve);
+/** Why each running turn failed, for the bot that handed it over (turn-failure.ts). */
+const turnFailures = new TurnFailures();
+bus.subscribeExecution((event: RuntimeEvent) => turnFailures.note(event));
 // An earlier build parked over-bound events in DATA_DIR/bus-spill; revoked content must never sit in a side file, so any leftover goes.
 try { rmSync(join(DATA_DIR, "bus-spill"), { recursive: true, force: true }); } catch (error) { console.error("bus: could not remove a leftover bus-spill directory", error); }
 // Provider events reach their listeners (the fold, terminal cleanup) only when no writer hold is in force, and a delivery that meets a locked database is retried, never dropped.
@@ -2846,13 +2875,17 @@ bus.subscribeExecution(event => {
 function decisionRoomRequestInitiator(request: RoomRequest | null | undefined, ownerAudience: boolean, sourceOrigin: Message["origin"]): Initiator | undefined {
   if (request?.verb === 'wake' && request.fromKind === 'murage' && request.parentId && request.targetThreadId
     && request.admissionKey === `wake:${request.parentId}` && ownerAudience && !request.notOwnerAudience
-    && (request.origin === 'desktop' || request.origin === 'companion') && store.group(request.groupId)?.channelProject
-    && roomRequestStillOwnerAudience(request)) {
-    const parent = roomRequest(database(), request.parentId);
-    if (parent?.verb === 'room_turn' && parent.fromKind === 'owner' && parent.groupId === request.groupId
-      && parent.toBotId === request.toBotId && parent.targetThreadId === request.targetThreadId
-      && parent.rootId === request.rootId && parent.rootThreadId === request.rootThreadId
-      && parent.origin === request.origin && !parent.notOwnerAudience && parent.sourceMessageId) {
+    && (request.origin === 'desktop' || request.origin === 'companion') && roomRequestStillOwnerAudience(request)) {
+    // Back from this wake to the owner's own message: over this bot's own asks to teammates and its earlier wakes, all of the one request.
+    let parent = roomRequest(database(), request.parentId);
+    const sameWork = (row: RoomRequest): boolean => row.groupId === request.groupId && row.rootId === request.rootId && row.rootThreadId === request.rootThreadId
+      && row.origin === request.origin && !row.notOwnerAudience;
+    for (let hops = 0; hops < 32 && parent?.parentId && sameWork(parent) && (parent.verb === 'wake'
+      ? parent.fromKind === 'murage' && parent.toBotId === request.toBotId && parent.targetThreadId === request.targetThreadId && parent.admissionKey === `wake:${parent.parentId}`
+      : (parent.verb === 'ask' || parent.verb === 'assign') && parent.fromKind === 'bot' && parent.fromBotId === request.toBotId
+        && parent.returnBotId === request.toBotId && parent.returnThreadId === request.targetThreadId); hops++) parent = roomRequest(database(), parent.parentId);
+    if (parent?.verb === 'room_turn' && parent.fromKind === 'owner' && sameWork(parent)
+      && parent.toBotId === request.toBotId && parent.targetThreadId === request.targetThreadId && parent.sourceMessageId) {
       const source = store.messageById(request.targetThreadId, parent.sourceMessageId);
       // The reply is the bot's follow-through, at its own level, without the owner's direct-send authority.
       if (source?.role === 'user' && !source.automation && source.origin === request.origin) return { k: 'murage' };
@@ -3514,7 +3547,12 @@ function decisionEngineApprovalAction(registration: Readonly<Registration>, reas
   const why = cardGrants.cardClass && asker ? cardWhy({
     cardClass: cardGrants.cardClass, stopHit, level: registration.level, botName: asker.name,
     ...(verdict?.rule !== undefined ? { rule: verdict.rule } : {}),
+    botLevel: botPermissionMode(asker),
     ...(grantRequest?.routine?.routineName ? { routineName: grantRequest.routine.routineName } : {}),
+    // the routine whose own Ask holds this chat of this bot, a line the owner types there included; never named where the
+    // bot's own profile is at Ask, which can be what holds it
+    ...((name) => name ? { chatRoutine: name } : {})(routines?.routineName((!store.taskByThread(asker.id, event.threadId) || botPermissionMode(store.bot(asker.id)) === 'ask' ? undefined : routineLevel?.mode === 'ask' ? routineLevel.routineId
+      : routineConversationMode(event.threadId) === 'ask' ? routines.routineForConversation(event.threadId)?.routineId : undefined) ?? '')),
     ...(runTrigger === "webhook" || runTrigger === "channel" ? { origin: runTrigger } : {}),
   }) : undefined;
   if (permission && asker && event.requestId && !questionAsk) {
@@ -3701,7 +3739,9 @@ async function answerRegisteredApproval(ref: ApprovalRef, answer: ApprovalAnswer
   if (row?.card && record) {
     if(record.queue?.kind==='skill'&&isSkillSwitchAction(row.card.skillRequest?.action)&&row.card.answered===receipt.answer.behavior&&row.card.dismissed===false)return receipt.answer.behavior==='allow'?'allowed-once':'rejected';
     const question = isQuestionCard(row.card);
+    // an Allow the engine received as a rejection keeps the words the decision layer closed the card with, never the owner's "Denied"
     const legacyLabel = question ? receipt.answer.behavior === 'deny' ? 'skipped' : 'answer'
+      : answer.behavior === 'allow' && receipt.answer.behavior === 'deny' ? row.card.answered
       : record.queue?.kind === 'peer' || record.queue?.kind === 'routine' || record.queue?.kind === 'skill' || (!record.queue && record.level !== 'unlimited') ? receipt.answer.behavior : row.card.answered;
     store.patchMessagePoint(record.threadId, row.id, { card: { ...row.card, answered: legacyLabel,
       ...((legacyLabel === 'allow' || legacyLabel === 'deny') ? { dismissed: false } : {}),
@@ -4092,11 +4132,13 @@ const phoneAuthorities = new PhoneAuthorities();
 /** S12: the phone job state machine. Memory only. S15 wires its park and withdraw hooks to the device-job push. */
 const phoneJobs: PhoneJobs = new PhoneJobs({
   authorityFor: (threadId, botId) => producerAuthorityFor(threadId, botId),
+  marked: phoneMarkedComputer,
+  runsWithoutCard: (deviceId) => runsWithoutCard(phoneRegistryNow()?.get(deviceId) ?? null),
   now: () => Date.now(),
   setTimer: (ms, fn) => { const timer = setTimeout(fn, ms); timer.unref?.(); return () => clearTimeout(timer); },
   push: deviceJobPush({
     bindingIdForDevice: (deviceId) => pushStore.bindingForDevice(deviceId)?.bindingId ?? null,
-    outbox: { enqueueDeviceJob: (n) => pushOutbox.enqueueDeviceJob(n), resolve: (threadId, operationId, where) => pushOutbox.resolve(threadId, operationId, where) },
+    outbox: { enqueueDeviceJob: (n) => pushOutbox.enqueueDeviceJob(n), resolve: (threadId, operationId, where) => pushOutbox.resolve(threadId, operationId, where), flush: () => pushOutbox.flush() },
     warn: (hook, error) => pushWarn(hook, error),
   }),
   ids: () => randomUUID(),
@@ -4479,7 +4521,7 @@ let phoneRevocationsOnce: PhoneRevocations | undefined;
 /** S32: the ask revocations, only while share and ask is offered (its table is created on first need, never with the flag off). */
 let askRevocationsOnce: AskRevocations | undefined;
 function askRevocationsNow(): AskRevocations | null {
-  if (!shareAskOffered({ features: cfg.features, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent, sharedWorkspace: store.bots.some(bot => bot.partitionedAt !== undefined) })) return null;
+  if (!shareAskOffered({ features: cfg.features, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent })) return null;
   return askRevocationsOnce ??= new AskRevocations(database());
 }
 /** S36: the share and ask receipts, on the send store's own connection (a receipt flip and its queue row commit together). */
@@ -4496,6 +4538,7 @@ function phoneRouteDepsNow(): PhoneRouteDeps | null {
     registry, revocations: phoneRevocationsOnce, jobs: phoneJobs, authorities: phoneAuthorities,
     grant: (botId) => store.bot(botId)?.phoneApps ?? {},
     askOffered: () => askRevocationsNow() !== null,
+    privateChat: ownerPhoneThread,
     activity: (threadId, text) => { store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool: { name: text, ok: true } })); },
   };
 }
@@ -4701,6 +4744,9 @@ let phoneCallStore: (SqliteCallStore & Partial<PhoneAdmissionDeps> & { migrateBa
 let phoneCallStart: Promise<PhoneCallService | null> | undefined;
 let phoneCallStartFailed = false;
 
+/** Why Archive or Delete stopped at a call history that does not open: a call it may still hold must not ring for a bot that is gone. */
+const callHistoryUnreadable = (outcome: string): string => `Murage couldn't open its call history (${basename(phoneDbPath)} in its data folder), so ${outcome}. Restart Murage and try again. If it still can't open, restore a backup or email support@murage.ai.`;
+
 function startPhoneCalls(): Promise<PhoneCallService | null> {
   return phoneCallStart ??= Promise.resolve().then(async () => {
     phoneCallStartFailed = false;
@@ -4729,6 +4775,12 @@ function startPhoneCalls(): Promise<PhoneCallService | null> {
     console.warn("[phone-calls] could not open call history");
     return null;
   });
+}
+
+/** At listen and when the desktop hands over a key: once the call service is open, brings a saved caller up to date (off any turn). */
+function updatePhoneCallers(): void {
+  void startPhoneCalls().then(service => phoneKeyPresent() ? service?.upgradeTemplate() : undefined)
+    .catch(() => console.warn("[phone-calls] could not bring the saved caller up to date"));
 }
 
 function phoneReadyService(): PhoneCallService | null {
@@ -4845,7 +4897,19 @@ const ASKS: CardLevel = { permissionMode: "ask", triggerSource: "manual" };
  * (decided at admission, startTurnAdmitting). Where it cannot (1.0.26 recorded only that a turn went on from another one or was an automation's, and
  * a chat's older turns are let go), the chat does: whose line the work goes back to (a Continue, an answered card and a wake write none of their
  * own). Undefined: nobody knows, as in 1.0.26. */
-function workLevelAt(threadId: string, at?: number): CardLevel | undefined {
+function workLevelAt(threadId: string, at?: number, card?: Message): CardLevel | undefined {
+  // 1.0.27 saved the ceiling without the outside mark. Read back from the card, however much was said since.
+  if (card?.continueAt) {
+    const saved = card.continueAt;
+    if (saved === "own" || saved.owners || saved.outside) return saved;
+    let outside = false;
+    store.scanBefore(threadId, card.id, row => {
+      if (row.role !== "user") return false;
+      outside = isOutsideInputSource(row.automation?.kind);
+      return true;
+    });
+    return outside ? { ...saved, outside: true } : saved;
+  }
   return turnLevelAt(threadId, at) ?? lineLevel(threadId, at ?? Date.now()) ?? (automationAncestryAt(threadId, at) === true ? ASKS : undefined);
 }
 function lineLevel(threadId: string, at: number, hops = 0): CardLevel | undefined {
@@ -4854,12 +4918,14 @@ function lineLevel(threadId: string, at: number, hops = 0): CardLevel | undefine
   if (isOwnerOrigin(line?.origin) && !line?.automation || line?.automation?.channel !== undefined && isWorkspaceOwner(threadHumanPrincipal(threadId))) return "own";
   return line?.automation || line?.automated ? ASKS : undefined;
 }
+// (a request carries no ceiling, so work under one is not taken for the owner's here: it asks)
 const requestOwnWork = (request: RoomRequest): boolean => { const source = requestSourceThread(request.id); return Boolean(source) && !request.notOwnerAudience && workLevelAt(source!, request.createdAt) === "own"; };
-/** Whose turn is handing the browser tab over. Ask when that cannot be told, and for an outside event's. */
+/** Whose turn is handing the browser tab over. Ask when that cannot be told, and for an outside event's. The owner's own work keeps its ceiling
+ * in a chat that wears the unattended mark too (their Telegram message, a teammate woken by an answer, the teammate that one asks). */
 function handoffBy(threadId: string): CardLevel {
   try {
     const level = internalCapabilities.activeGeneration(threadId) === undefined ? undefined : workLevelAt(threadId);
-    if (level === "own" || level && !isUnattended(threadId)) return level;
+    if (level === "own" || level && (level.owners || !isUnattended(threadId))) return level;
   } catch { /* the hand-over itself must stand */ }
   return ASKS;
 }
@@ -4870,7 +4936,9 @@ function continuedTurn(threadId: string, by?: CardLevel): { ownWork?: true; rout
     by = line ? workLevelAt(threadId, line.at) : ASKS;
     if (!by) return {};
   }
-  return by === "own" ? { ownWork: true } : { routineAuthority: capQueuedPeerSource({ ...by, permissionExplicit: true }, routineConversationMode(threadId)) };
+  if (by === "own") return { ownWork: true };
+  const { owners, ...level } = by;
+  return { ...(owners ? { ownWork: true as const } : {}), routineAuthority: capQueuedPeerSource({ ...level, permissionExplicit: true }, routineConversationMode(threadId)) };
 }
 /** What a card keeps (store.ts continueAt) of the turn that writes it, for an answer that comes after the ledger let the turn go: undefined for an
  * ordinary turn of the owner's. A room keeps none: the turn after a card there is not proven the owner's, so its steps ask. */
@@ -4880,9 +4948,9 @@ function askedLevel(threadId: string): CardLevel | undefined {
 /** A card asked for again is not written twice. The owner's own turn makes it the owner's; an automation takes it down to its own level, and it
  * stays at the lowest of the automations that share it. */
 function cardAskedAgain(threadId: string, card: Message): void {
-  const now = store.groupByThread(threadId) ? undefined : workLevelAt(threadId), before = card.continueAt ?? workLevelAt(threadId, card.at);
+  const now = store.groupByThread(threadId) ? undefined : workLevelAt(threadId), before = workLevelAt(threadId, card.at, card);
   if (!now || now === before) return;
-  store.patchMessage(threadId, card.id, { continueAt: now === "own" || !before || before === "own" ? now : { ...now, permissionMode: capQueuedPeerSource({ ...now, permissionExplicit: true }, before.permissionMode).permissionMode } });
+  store.patchMessage(threadId, card.id, { continueAt: now === "own" || !before || before === "own" ? now : { ...now, permissionMode: capQueuedPeerSource({ ...now, permissionExplicit: true }, before.permissionMode).permissionMode, ...(before.outside ? { outside: true as const } : {}) } });
 }
 /** T22 (spec 2.8): the owner answered a browser card after the bot's call returned WAITING, or after a restart. The bot gets a turn that says
  * what the owner decided. Allow: repeat that same step now; Murage lets it through once, only if nothing about it changed. Deny: do not retry it. */
@@ -5276,6 +5344,17 @@ function unifiedBrowserProtection(threadId: string): BrowserProtection | null {
   const entry = unifiedBrowserThreads.get(threadId); if (!entry) return null;
   try { const status = unifiedBrowser.status(entry.profileKey); return status.protectedDocument ? status.protectedReason ?? "owner-input" : null; } catch { return null; }
 }
+/** A deleted profile's own browser: ended first (it saves as it ends), then its saved sign-ins go. While any of it may
+ * still run nothing is removed, because its next save would bring them back. */
+async function eraseProfileBrowser(partitionId: string) {
+  const realm = restoredConnectionProfile(DATA_DIR)?.id ?? "original-installation";
+  const key = browserSessionId("", partitionId, realm), { home, sockets } = browserEngineFolders(DATA_DIR, realm);
+  // Only what still runs decides below: an entry that cannot be let go (an old hold) has no say over the files.
+  await unifiedBrowser.forgetEntry(key).catch(() => {});
+  for (const [memo, binding] of unifiedBrowserBindings) if (binding.key === key) unifiedBrowserBindings.delete(memo);
+  if (!closeTargetGone({ botId: "profile", command: "agent-browser", socketDir: sockets, session: key })) throw new Error("its browser is still running");
+  removeSavedSession(DATA_DIR, home, key);
+}
 async function forgetGuestBrowser(botId: string, releasedKey?: string) {
   const key = releasedKey ?? guestBrowserBindings.get(botId); if (!key) return;
   await unifiedBrowser.forgetEntry(key); if (guestBrowserBindings.get(botId) === key) guestBrowserBindings.delete(botId);
@@ -5284,7 +5363,10 @@ async function forgetGuestBrowser(botId: string, releasedKey?: string) {
 /** The chat an owner's browser press came from, as their window shows it. It only ever names a stopped task of that same bot (startChat). */
 const browserPressedIn = (value: unknown) => typeof value === 'string' && /^[\w-]{1,128}$/.test(value) ? value : undefined;
 /** The owner's Stop in a chat, or in every chat of the bot: their latest press wins over an Authorize that still waits there. */
-const stopPressedIn = (botId: string, threadId?: string) => { void browserChoices.stopPressed(botId, threadId).catch(error => console.warn('[browser] stop:', error)); };
+const stopPressedIn = (botId: string, threadId?: string) => {
+  dropCardResumes(entry => entry.botId === botId && (threadId === undefined || entry.threadId === threadId));
+  void browserChoices.stopPressed(botId, threadId).catch(error => console.warn('[browser] stop:', error));
+};
 const browserChoices = new BrowserModeTransition({
   lifecycle: browserLifecycle, sessions: unifiedBrowser.sessionGate,
   bot: id => store.bot(id) ?? undefined, bots: () => store.bots,
@@ -5904,6 +5986,12 @@ type DirectAdmittedTurnState = AdmittedTurnState & {
   /** A callback may throw after the conversation card succeeded. Neither effect may repeat in give-back. */
   failureCardWritten?: boolean;
   dispatchErrorCalled?: boolean;
+  /** The sender context of the turn's message (Message.senderSubject); undefined when that message recorded none. */
+  senderSubject?: string;
+  /** The failure line shown from memory while the disk is full; stored later under the same id. */
+  unstoredLine?: Message;
+  /** The message the failure line belongs under and when the turn failed, kept from the first write that had to wait. */
+  failedUnder?: { parentId: string | null; at: number };
   /** B2c: the turn's submission boundary once its setup has made one; a setup that failed before it existed reached no engine. */
   submissionBoundary?: { readonly canRetry: boolean };
   /** B2c: the give-back's seal of this turn's attempts met the lock; the owed re-run seals them first (its bind needs them sealed). */
@@ -5958,6 +6046,8 @@ let routineDispatchOpen = false;
 let turnDispatchClosed = false;
 /** Murage is closing (beginAppClose): set before anything else of the close runs. */
 let appClosing = false;
+/** The line "Murage closed while this was running" of each conversation whose turn the close cut. */
+const closeNotices = new Map<string, string>();
 // a released conversation wakes the shared teams whose head waited on it (shared-ready.ts): one indexed update, no queue walk
 // Only the successful terminal release hands pending cards to their queues.
 // Consume the mark synchronously; setup failure and Stop release unmarked runs.
@@ -5995,16 +6085,33 @@ const strandedLogged = new Set<string>();
  * A failed turn's failure card that met the same lock is made there too (key card:<generation>), so the owner sees the failure, and so is a
  * failed turn's receipt settle with its give-back (turn:<generation>) and a room owner request's failed close (room:<request id>). */
 const failedSendSettles = new Map<string, () => void>();
+/** A finished room turn whose end met a full disk (settleRoomTurnRequest): its request still says running, and must never run again. */
+const owedRoomEndKey = (requestId: string) => `room-end:${requestId}`;
+/** A turn's end owed because the disk is full is tried again every 5 s (settleSoon), not only on the 30 s room sweep, so a chat is usable soon after
+ * there is room again. One timer for all of them; none while nothing is owed. */
+function settleOwedEndsSoon(): void {
+  if (!turnDispatchClosed) settleSoon(() => { if (!turnDispatchClosed) void guardedWriter("owed-settles", settleOwedEnds)(); });
+}
+/** An owed write and what follows it. An error that is neither a lock nor a full disk ends the wait (settleOwedEnds drops it), so what follows runs then too. */
+const owedUntilStored = (write: () => void, done: () => void) => (): void => {
+  try { write(); } catch (error) { if (!isLockBusy(error) && !isLowDisk(error)) done(); throw error; }
+  done();
+};
+function settleOwedEnds(): void {
+  let sendSettled = false;
+  for (const [key, settle] of failedSendSettles) {
+    try { settle(); failedSendSettles.delete(key); sendSettled ||= key.startsWith("send:"); }
+    catch (error) { if (isLowDisk(error)) settleOwedEndsSoon(); else if (!isLockBusy(error) && !key.startsWith("send:")) failedSendSettles.delete(key); console.warn(`[sends] the owed settle ${key} failed: ${(error as Error)?.message ?? error}`); }
+  }
+  if (sendSettled) drainQueuedSends(); // what waited behind it goes on now
+}
 function requeueStrandedRoomRequests(): void {
   if (!roomEngine.ready) return;
-  for (const [key, settle] of failedSendSettles) {
-    try { settle(); failedSendSettles.delete(key); }
-    catch (error) { if (!isLockBusy(error) && !isLowDisk(error) && !key.startsWith("send:")) failedSendSettles.delete(key); console.warn(`[sends] the owed settle ${key} failed: ${(error as Error)?.message ?? error}`); }
-  }
+  settleOwedEnds();
   // live: an admission claim, a member turn recording the request (a goal run's turn holds no claim), a turn's generation mapped to it, a turn in its thread
   const turning = new Set<string | undefined>([...roomTurnRequests.values(), ...[...pendingRoomTurnRequests.values()].map(pending => pending.requestId),
     ...turnRequestByGeneration.values()]);
-  const turnLive = (requestId: string, threadId: string | null) => turning.has(requestId) || Boolean(threadId && turnGenerationFor(threadId))
+  const turnLive = (requestId: string, threadId: string | null) => turning.has(requestId) || failedSendSettles.has(owedRoomEndKey(requestId)) || Boolean(threadId && turnGenerationFor(threadId))
     || handoffPhaseOf(requestId) !== null;
   const claims = workAdmission.liveTurns({});
   const claimed = new Set(claims.map(claim => claim.requestId));
@@ -6911,7 +7018,7 @@ function appendBrowserUnavailable(threadId: string, bot: { id: string; name: str
  * and a registered phone's report both allow. Anything else mounts nothing, so an unauthorised turn has no tool to call. */
 function phoneJobsIntegration(botId: string, threadId: string, generation: string) {
   const authority = phoneAuthorities.live(generation);
-  if (!authority || authority.threadId !== threadId || authority.botId !== botId) return undefined;
+  if (!authority || authority.threadId !== threadId || authority.botId !== botId || !ownerPhoneThread(botId, threadId)) return undefined;
   const registry = phoneRegistryNow();
   const bot = store.bot(botId);
   if (!registry || !bot) return undefined;
@@ -7121,7 +7228,7 @@ function askBotAndWait(targetBotId: string, message: string, depth: number, _fro
           if (turnSucceeded(e) && convertsToHeld()) return;
           if (turnSucceeded(e)) finish(askOutcome("reply", text, { copyOf }));
           else if (turnStopped(e)) finish(askOutcome("stopped", text, { stopCode: failureCodeFrom(e.stopReason), copyOf }));
-          else finish(askOutcome("failed", text, { stopCode: failureCodeFrom(e.stopReason), copyOf }));
+          else finish(askOutcome("failed", text, { stopCode: turnFailures.codeOf(e), copyOf }));
         });
       }
     });
@@ -7154,7 +7261,7 @@ function askBotAndWait(targetBotId: string, message: string, depth: number, _fro
       // PHONEAUD, as a hand-off states it when queued (delegations.ts): the asking turn's own record, read now while it is the one asking;
       // no record counts as automation. A start that awaits never reads a newer turn's record in its place (ASTRA a07782c744, ad54d47204).
       ...(sourceThreadId && hopAutomationAncestry(sourceThreadId) ? { automationAncestry: true } : {}),
-      ...(sourceThreadId ? { ownWork: workLevelAt(sourceThreadId) === "own" } : {}),
+      ...(sourceThreadId ? { ownWork: isOwnersWork(workLevelAt(sourceThreadId)), sourceLevel: workLevelAt(sourceThreadId) } : {}),
       ...(sourceThreadId && handoffOf?.threadId === sourceThreadId ? { handoffOf } : {}),
       eventId,
       coordination,
@@ -7380,6 +7487,12 @@ const store: Store = new Store({ fuigo: () => registry.instances().filter(instan
   return {...stored, permissionExplicit:false, ...(flags.fullAccess ? {fullAccessAcknowledgedAt: chief?.fullAccessAcknowledgedAt ?? Date.now()} : {}),
     ...(flags.noLimits ? {noLimitsAcknowledgedAt: chief?.noLimitsAcknowledgedAt ?? Date.now()} : {})};
 });
+/** A bot on this computer was ever shared with a team: the phone then shows its card for every request. */
+function phoneMarkedComputer(): boolean { return markedComputer(database, () => store.bots); }
+// At every start, so a bot shared by an earlier version, or brought by a restore, marks the computer before it can be deleted.
+if (!isReadOnly() && store.bots.some((bot) => bot.partitionedAt !== undefined)) {
+  try { recordBotShared(database()); } catch (error) { console.error("[phone] the shared mark could not be saved; it is tried again at the next start", error); }
+}
 // The core file is opened before any turn with the switch on; a file that cannot be opened stops the start (memory/routes.ts memcoreOpenAtStart).
 memcoreOpenAtStart();
 // DESIGN-FORGETONE2-1026 section 2: a forget a crash left owed is finished here, before any turn, routine tick or delivery and before the
@@ -7519,7 +7632,7 @@ function dispatchHeldBotWork(bot: BotRecord, work: import('./bot-staging-types.t
     const peer = restoreHeldPeerAuthority(work.peer, work.fromBotId, work.fromThreadId);
     const allowed = authorizeWork({ edge: 'peer', requesterBotId: from.id, requesterThreadId: work.fromThreadId, targetBotId: bot.id, verb: 'ask', tag: peer.executionAudience, ownerAudience: !peer.notOwnerAudience, unattended: peer.unattended, parentRequestId: peer.parentRequestId ?? undefined });
     if (!allowed.ok) throw new Error('The target is no longer reachable.');
-    const queued = boundaryCommsPort.queueDelegation(from, { toBotId: bot.id, message: work.text, depth: peer.depth, notOwnerAudience: peer.notOwnerAudience, unattended: peer.unattended, automationAncestry: peer.automationAncestry !== false, ownWork: work.ownWork, eventId: peer.eventId ?? undefined, routineAuthority: peer.routineAuthority ?? undefined, executionAudience: peer.executionAudience ?? undefined, coordination: peer.coordination, reason: 'Work held until this bot was reviewed' }, MAX_COMMS_DEPTH, work.fromThreadId, undefined, peer);
+    const queued = boundaryCommsPort.queueDelegation(from, { toBotId: bot.id, message: work.text, depth: peer.depth, notOwnerAudience: peer.notOwnerAudience, unattended: peer.unattended, automationAncestry: peer.automationAncestry !== false, ownWork: work.ownWork, sourceLevel: work.sourceLevel, eventId: peer.eventId ?? undefined, routineAuthority: peer.routineAuthority ?? undefined, executionAudience: peer.executionAudience ?? undefined, coordination: peer.coordination, reason: 'Work held until this bot was reviewed' }, MAX_COMMS_DEPTH, work.fromThreadId, undefined, peer);
     if (queued.result !== 'ok') throw new Error('The work could not be queued.');
     scheduleCoordinationDrain();
     pumpRoomDispatcher();
@@ -7883,7 +7996,20 @@ const conversationDeletions = new ConversationDeletions({
   dataDir: DATA_DIR, database, bootSettled,
   // STORAGE-PENDING-NAMES follow-up: a file a deletion removes leaves Settings > Storage's list at once, even mid-walk
   deleteAttachment: (path) => { try { deleteAttachment(path); } finally { storageAttachmentList.forget(); } },
-  forgetThreads: async (threadIds) => { reloadEnded.forgetThreads(threadIds); askTurnDevices.forgetThreads(threadIds); phoneSendDevices.forgetThreads(threadIds); forgetDelegationsForThreads(threadIds); await redactDecisionsForThreads(DATA_DIR, threadIds); },
+  botListed: (id) => Boolean(store.bot(id)),
+  forgetBots: (botIds) => everyStep(botIds.flatMap((id) => [
+    () => routines!.removeForBot(id),
+    () => dropRoomShares(database(), { botId: id }),
+    // Bot calls 5.6: a deleted bot's calls are cancelled, its sessions ended and its call switch forgotten
+    () => botCalls.cancel({ bot: id }, "delete"),
+    () => deleteBotCallSettings(database(), id),
+    // what the bot learned goes with it: lessons, results, feedback, ledger snippets and learning-local/<bot>
+    () => transaction(db => forgetBotLearningData(db, DATA_DIR, id)),
+    () => transaction(db => repeatBotDeletion(db, id)),
+    () => mcpGrants.revokeBot(id),
+  ])),
+  forgetThreads: (threadIds) => everyStep([() => reloadEnded.forgetThreads(threadIds), () => askTurnDevices.forgetThreads(threadIds), () => phoneSendDevices.forgetThreads(threadIds),
+    () => store.removeOwedThreads(threadIds), () => forgetDelegationsForThreads(threadIds), () => redactDecisionsForThreads(DATA_DIR, threadIds)]),
   // Murage's own background one-shot runs of an engine read as that engine being open: they are paused before the deletion plans
   // (new starts wait, running ones get a short time, the rest are stopped) and start again afterwards. Owner turns are not touched.
   pauseBackgroundRuns: async (engines) => (await oneShots.pause(engines)).release,
@@ -8897,21 +9023,24 @@ function settleNowOrInOwnerLine(generation: string, threadId: string, settle: ()
   if (roomSettlesWaiting.has(generation)) return true;
   // a flush that answers false kept a row owed (it met the lock): that settle waits in the owner line too, which flushes again
   try { settle(); if (!flushNow || sendStore.attempts()!.flushEffects(threadId, generation, () => {})) return false; }
-  catch (error) { if (!isLockBusy(error)) throw error; }
+  catch (error) { if (!isLockBusy(error) && !isLowDisk(error)) throw error; }
   roomSettlesWaiting.add(generation);
   const settleAndFlush = () => {
     settle();
     // flushEffects keeps a row it could not write owed and answers false: still the lock, wait again
     if (!sendStore.attempts()!.flushEffects(threadId, generation, () => {})) throw new DatabaseBusyError("room-send-cleanup", 0);
   };
-  const waitInLine = (): void => void retryWhileBusy(settleAndFlush, OWNER_SEND_QUEUE_MS).then(() => {
+  const settled = () => {
     roomSettlesWaiting.delete(generation);
     directAttemptBatches.delete(generation);
     void wakeAfterDirectCleanup();
-  }, failure => {
+  };
+  const waitInLine = (): void => void retryWhileBusy(settleAndFlush, OWNER_SEND_QUEUE_MS).then(settled, failure => {
     const why = failure instanceof Error ? failure.message : String(failure);
     // a lock held past the owner line's budget: back in line, never given up while the server runs
     if (isLockBusy(failure) && !turnDispatchClosed) { console.error(`[turn] room send on thread ${threadId} still waiting for the write lock: ${why}`); waitInLine(); return; }
+    // a full disk is not waited out in the line, which other writes wait in: the room sweep makes this settle
+    if (isLowDisk(failure) && !turnDispatchClosed) { console.error(`[turn] room send on thread ${threadId} waits for room on the disk`); failedSendSettles.set(`room-settle:${generation}`, owedUntilStored(settleAndFlush, settled)); settleOwedEndsSoon(); return; }
     roomSettlesWaiting.delete(generation);
     console.error(`[turn] room send on thread ${threadId} not settled: ${why}`);
   });
@@ -8970,7 +9099,7 @@ function finishDirectAttemptEffects(generation: string, stopThreadId?: string, r
   setTimeout(() => {
     directEffectRetries.delete(generation);
     if (!turnDispatchClosed && finishDirectAttemptEffects(generation, stopThreadId, rebootRelease)) void wakeAfterDirectCleanup();
-  }, 250).unref();
+  }, diskFloorRefusing() ? OWED_ON_FULL_DISK_MS : 250).unref();
   return false;
 }
 function directTurnStateDeps(botId: string, threadId: string, kind: "bot" | "group" = "bot"): TurnStateDeps {
@@ -9055,7 +9184,7 @@ function pendingSendsFor(threadId: string, viewer?: string): Array<ReturnType<ty
  * makes the chip. */
 function keepRefusedOwnerSend(request: RoomRequest): void {
   if (request.verb !== "owner_send" || !request.payloadText) return;
-  const threadId = request.targetThreadId ?? request.rootThreadId;
+  const threadId = request.targetThreadId ?? request.rootThreadId, closing = database().isTransaction;
   try {
     // FORGET FENCE (DESIGN-FENCEPOST-1216 A H6): the chip, its Forget hold and the kept mark are ONE transaction, so no observer ever hears
     // an ordinary refused chip (Send again) before the held one, and a hold that fails rolls the chip back: the request stays owed
@@ -9091,6 +9220,8 @@ function keepRefusedOwnerSend(request: RoomRequest): void {
     markOwnerWordsKept(database(), request.id);
     });
   } catch (error) {
+    // a full disk ended the closing transaction itself: the closure is gone too, so its caller must hear this error, not go on without one
+    if (closing && !database().isTransaction) throw error;
     if (error instanceof ThreadGoneError) {
       // Only a recorded owner deletion lets the words go with the conversation; a thread merely missing from
       // the registry keeps them (the request still owes its chip, and the next recovery looks again).
@@ -10219,8 +10350,9 @@ const liveSubtasks = new Map<string, Subtask[]>();
 const wireTask = ({ permissionPrev: _permissionPrev, resumeCursors: _resumeCursors, resumePolicies: _resumePolicies, replayPending: _replayPending, effortTouch: _effortTouch, resumeContracts: _resumeContracts, resumePlainToolNames: _resumePlainToolNames, resumeIncarnations: _resumeIncarnations, resumeSeals: _resumeSeals, lastInstanceId: _lastInstanceId, sealGeneration: _sealGeneration, heldContinuations: _heldContinuations,
   automationEventId: _automationEventId, resultsRoute: _resultsRoute, externalUpdates: _externalUpdates, heldQueueRowId: _heldQueueRowId, effortSent: _effortSent, limitFailover: _limitFailover, phoneUsedAt: _phoneUsedAt, sharedWork, procedurePin, ...task }: TaskRecord, roster = false, canReadHelpers?: (threadId: string) => boolean) =>
   // Resolve the same thread projection used for execution; stored fallback flags stay on disk.
+  // A task nothing has run in yet has no activity of its own: it is idle, whatever else its bot does (a client would read the bot's).
   // 1.0.4 SL-K K1: followsBotModel = the chat has no model of its own and uses its bot's
-  withLastActivity({ ...(sharedWork ? { ...task, sharedWork: wireSharedWork(sharedWork) } : task), ...wireTaskPermissions(task.threadId), followsBotModel: task.modelSelection === undefined, ...(procedurePin && !roster ? { procedurePin } : {}), ...(liveSubtasks.has(task.threadId) && canReadHelpers?.(task.threadId) ? { subtasks: liveSubtasks.get(task.threadId) } : {}) });
+  withLastActivity({ busy: false, activity: "idle", ...(sharedWork ? { ...task, sharedWork: wireSharedWork(sharedWork) } : task), ...wireTaskPermissions(task.threadId), followsBotModel: task.modelSelection === undefined, ...(procedurePin && !roster ? { procedurePin } : {}), ...(liveSubtasks.has(task.threadId) && canReadHelpers?.(task.threadId) ? { subtasks: liveSubtasks.get(task.threadId) } : {}) });
 
 function wirePermissionFlags(value: Pick<BotRecord, "autoApprove" | "fullAccess" | "noLimits" | "draftOnly">) {
   const mode = botPermissionMode(value);
@@ -10945,6 +11077,8 @@ store.onChange((change) => {
       botLearning.onBranchChange(change.threadId);
       break;
     case "thread.deleted":
+      // every window drops what it holds of the chat, also one that has it outside the part of the list it loaded
+      broadcast({ kind: "thread.deleted", threadId: change.threadId });
       retireMcpWipeThread(change.threadId);
       routines?.forgetRoutineRequestReceiptsForThread(change.threadId);
       break;
@@ -11013,6 +11147,13 @@ function pageSize(raw: string | null): number | null | undefined {
   const size = Number(raw);
   if (!Number.isInteger(size) || size < 0) return null;
   return Math.min(size, MESSAGE_PAGE_MAX);
+}
+
+/** A chat's newest page with the failure line it still owes (unstored-lines.ts), through the same reader filter as a stored row (wireThread). A line
+ * whose turn recorded no sender context is shown on the owner's desktop only. */
+function withOwedLine<P extends { messages?: unknown }>(threadId: string, page: P, reader: { ownerOnly?: boolean; hiddenReply?: HiddenReply; viewer?: string }): P {
+  return withUnstoredLine(threadId, page, () => store.leafOf(threadId), line =>
+    reader.viewer !== undefined && line.senderSubject === undefined ? undefined : wireThread(store, threadId, { messages: [line] }, reader).messages[0] as Message | undefined);
 }
 
 /** `limit === undefined` is the original, unpaginated shape. A bounded page
@@ -11116,7 +11257,7 @@ function pagedPublicBot(bot: NonNullable<ReturnType<typeof store.bot>>, limit: n
   const sidebarLine = limit > 0 ? sidebarLineFor(bot.threadId, "leaf", ownerOnly, hiddenReply, viewer) : undefined;
   return {
     ...wired,
-    ...wirePage(store, bot.threadId, page, beside, true, ownerOnly, hiddenReply, viewer),
+    ...(limit > 0 ? withOwedLine(bot.threadId, wirePage(store, bot.threadId, page, beside, true, ownerOnly, hiddenReply, viewer), { ownerOnly, hiddenReply, viewer }) : wirePage(store, bot.threadId, page, beside, true, ownerOnly, hiddenReply, viewer)),
     ...(sidebarLine ? { sidebarLine } : {}),
     // the leaf rides the wired page (wireThread), so a filtered reader is handed a leaf it is shown (r7 item 0)
     tasks: wired.tasks ?? [],
@@ -11144,7 +11285,7 @@ function switchDeltaBot(bot: NonNullable<ReturnType<typeof store.bot>>, since: s
     tasksSeq: taskDelta.seq(bot.id),
     tasksEpoch: taskDelta.epoch,
     threadVersion,
-    threadDelta: wireThread(store, bot.threadId, { messages: store.messagesByIds(bot.threadId, ids), activeLeafId: store.leafOf(bot.threadId) }, { ownerOnly, hiddenReply, viewer }),
+    threadDelta: withOwedLine(bot.threadId, wireThread(store, bot.threadId, { messages: store.messagesByIds(bot.threadId, ids), activeLeafId: store.leafOf(bot.threadId) }, { ownerOnly, hiddenReply, viewer }), { ownerOnly, hiddenReply, viewer }),
   };
 }
 
@@ -11251,6 +11392,14 @@ const forgottenSpans = (text: string, words: readonly string[]): Array<[number, 
   }
   return spans;
 });
+/** A step's event with each of its words put through `change`: every text it carries but the ids and names of kinds the app matches on. */
+const STEP_WORDS = ["title", "summary", "spoken", "detail", "notRunFile", "preview", "input", "result"] as const;
+function stepWithWords<T extends object>(event: T, change: (text: string) => string): T {
+  const all = (value: unknown): unknown => typeof value === "string" ? change(value) : Array.isArray(value) ? value.map(all)
+    : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, item]) => [change(key), all(item)])) : value;
+  const step = event as Record<string, unknown>;
+  return { ...step, ...Object.fromEntries(STEP_WORDS.filter(key => step[key] !== undefined).map(key => [key, all(step[key])])) } as T;
+}
 // ASTRA 1e381cb411: the app posts what the owner said on a call when it ends (call-note), so the words of a source Forget made during
 // the call are kept here for the note to leave out. Kept per thread, the newest 32, for at most 512 threads.
 const forgottenForCallNotes = new Map<string, Array<{ at: number; words: readonly string[] }>>();
@@ -11286,6 +11435,8 @@ onOwnerTurnForgotten((threadId, words) => {
     try { event = JSON.parse(entry.frame.slice(entry.frame.indexOf("\ndata: ") + 7)).event; } catch { continue; }
     if (!event || event.threadId !== threadId) continue;
     if (typeof event.text === "string" && forgottenSpans(event.text, words).length) withdrawn.add(entry);
+    // a step's own words: its title, summary, input, result, what it failed with
+    stepWithWords(event, text => { if (forgottenSpans(text, words).length) withdrawn.add(entry); return text; });
     const turn = `${String(event.turnId ?? "")}\0${String(event.generation ?? "")}`;
     if (typeof event.delta !== "string") { items.set(turn, (items.get(turn) ?? 0) + 1); continue; }
     if (!event.delta) continue;
@@ -11335,8 +11486,11 @@ let unresolvedFrameDrops = 0;
  * see, and the desktop that opted out still sees all of them. */
 const wants = (client: SseClient, entry: { kind: string; subject: FrameSubject; sender?: string; audience?: { viewer: string | undefined } }) => {
   if (entry.kind === "screen" && !client.screens) return false;
-  // H211 (b2) C1 (b): the Forget stamp goes to the owner's own streams only (SseClient.ownerSurface = ownerSurfaceReader), live and on replay
-  if (entry.kind === "forget.stamp" && !client.ownerSurface) return false;
+  // H211 (b2) C1 (b): the Forget stamp goes to the owner's own streams only (SseClient.ownerSurface = ownerSurfaceReader), live and on replay.
+  // His paired browser and phone app are such streams too: the browser door proves them by the reader proof (chatsReader, never a demo pairing).
+  if (entry.kind === "forget.stamp" && !client.ownerSurface && !client.chatsReader) return false;
+  // routines and their runs are the owner's to list: another person's stream gets none, live or on replay (GET /api/routines)
+  if (entry.kind.startsWith("routine") && client.transcriptViewer === "") return false;
   // a page frame built for one sender context (broadcastPage) reaches only the streams of that context
   if (entry.audience && entry.audience.viewer !== client.transcriptViewer) return false;
   // q1026-h122-transcript: a message row sent from another context than this stream's is withheld from it (transcript-page.ts senderWithheld)
@@ -11434,18 +11588,37 @@ onFluxKeySaved(() => {
 // A Cloud home's key landing or leaving through the supervisor (purchase, renewal, revoke) is no saveConfig: the same frame.
 onServerCredentialsUpdated(keys => { if (keys.includes("fluxApiKey")) queueFluxKeyConfig(); });
 
-/** q1023-ownershow: the live frame of a reply with owner-only text or helpers, read as the owner's own transcript reads it
+/** q1023-ownershow: the live frame of an unanswered card, or of a reply with owner-only text or helpers, read as the owner's own transcript reads it
  * (transcript-page.ts: ownerOnly, the owner-zone rule) and sent only to the owner's own streams (SseClient.ownerSurface) while the
  * thread is still his private direct chat (ownerOnlyThread). Every other stream, the replay buffer and every other row keep the
  * strict frame. A lookup that throws sends the strict frame (fail closed). */
-function ownerZoneFrame(kind: "message" | "message.patch", threadId: string, message: Message): Record<string, unknown> | undefined {
+function ownerZoneFrame(kind: "message" | "message.patch", threadId: string, message: Message, viewer?: string): Record<string, unknown> | undefined {
   try {
     // q1026-ownerverb H1: a tool or error row with the owner's own view (ownerTool) too
-    if ((message.ownerMasked !== true && !message.turnHelpers && message.ownerTool === undefined) || !ownerOnlyThread(threadId)) return undefined;
-    return { kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ownerOnly: true }) };
+    // and a card still waiting for its answer, so the card the owner is asked about is the card a reload reads: his phone confirms it.
+    // An answered card keeps the strict frame: the saved outcome is written before the bot has the answer.
+    const asked = Boolean(message.card && !message.card.answered);
+    // a frame built for one reader context (the paired phone's own) carries the owner's view of such a card only
+    if (viewer !== undefined && !asked) return undefined;
+    if ((message.ownerMasked !== true && !message.turnHelpers && message.ownerTool === undefined && !message.routineRun?.summaryFrom && !asked) || !ownerOnlyThread(threadId)) return undefined;
+    return { kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ownerOnly: true, viewer }) };
   } catch { return undefined; }
 }
-/** A written or patched row's live frame. A row whose parent is withheld from some reader context goes out once per context, each with
+/** The replay buffer keeps the strict frame of a card. For the owner's own stream the card is read again from the store, so what he missed
+ * while disconnected is the card a reload gives him. */
+function ownerReplayFrame(frame: string, viewer: string | undefined): string {
+  if (!frame.includes('"requestHandle"')) return frame;
+  const at = frame.indexOf("\ndata: ") + 7;
+  const { kind, threadId, message, seq } = JSON.parse(frame.slice(at));
+  const stored = (kind === "message" || kind === "message.patch") && message?.card ? store.messageById(threadId, message.id, { buildIndex: false }) : undefined;
+  // a card sent behind a failure line that is still only shown (broadcastRow) stays behind it
+  const line = unstoredLineOf(threadId)?.id;
+  const own = stored && ownerZoneFrame(kind, threadId, line !== undefined && message.parentId === line ? { ...stored, parentId: line } : stored, viewer);
+  return own ? `${frame.slice(0, at)}${JSON.stringify({ ...own, seq })}\n\n` : frame;
+}
+/** A row stored under the message whose failure line is still only shown (unstored-lines.ts): a reader who is shown that line gets the row behind it, as on the
+ * page (withUnstoredLine). Sent under the message itself it would be a second branch there, and stay off the screen until a refresh.
+ * A written or patched row's live frame. A row whose parent is withheld from some reader context goes out once per context, each with
  * the parent link that context is shown (transcript-page.ts shownAncestor, r7 item 0); otherwise one frame, as before. */
 /** Every reader context a frame may be projected for: the owner's desktop (undefined), the unsigned door context ("") and the signed
  * owner context (profileSubject), plus any open stream's: a stream that is not open now and resumes later replays the frame of its own
@@ -11453,13 +11626,15 @@ function ownerZoneFrame(kind: "message" | "message.patch", threadId: string, mes
 function readerContexts(): Array<string | undefined> {
   return [...new Set<string | undefined>([undefined, ...(profileSubject ? ["", profileSubject] : []), ...[...sseClients].map((client) => client.transcriptViewer)])];
 }
-function broadcastRow(kind: "message" | "message.patch", threadId: string, message: Message) {
-  const parentId = message.parentId;
-  const viewers = readerContexts();
+function broadcastRow(kind: "message" | "message.patch", threadId: string, stored: Message, desktopOnly = false) {
+  const parentId = stored.parentId;
+  const viewers = readerContexts(), owed = unstoredLineOf(threadId), beside = owed && stored.id !== owed.id && (parentId ?? null) === (owed.parentId ?? null) ? owed : undefined;
+  const behind = (viewer: string | undefined) => beside !== undefined && (viewer === undefined || (beside.senderSubject !== undefined && !senderWithheld(beside, viewer)));
   // a numbered thread's door frames are built for their context too: a door reads it unnumbered (transcript-page.ts wireThread, r10)
-  const split = (viewers.length > 1 && store.threadNumbered(threadId)) || typeof parentId === "string" && viewers.some((viewer) => !senderWithheld(message, viewer) && shownAncestor(store, threadId, parentId, viewer) !== parentId);
+  const split = !desktopOnly && (viewers.some((viewer) => behind(viewer) !== behind(undefined)) || (viewers.length > 1 && store.threadNumbered(threadId)) || typeof parentId === "string" && viewers.some((viewer) => !senderWithheld(stored, viewer) && shownAncestor(store, threadId, parentId, viewer) !== parentId));
   for (const viewer of split ? new Set([undefined, ...viewers]) : [undefined]) {
-    broadcast({ kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ...(split ? { viewer } : {}) }) }, undefined, undefined, false, viewer === undefined ? ownerZoneFrame(kind, threadId, message) : undefined, message.senderSubject, split ? { viewer } : undefined);
+    const message = behind(viewer) ? { ...stored, parentId: beside!.id } : stored;
+    broadcast({ kind, threadId, ...wireThread(store, threadId, { message }, { slim: false, ...(split ? { viewer } : {}) }) }, undefined, undefined, false, ownerZoneFrame(kind, threadId, message, viewer), message.senderSubject, split || desktopOnly ? { viewer } : undefined);
   }
 }
 // Only walk task containers. Transcript pages are already projected and can be large.
@@ -11586,6 +11761,8 @@ systemLoad.start();
 // item/request ids are only unique within a thread, so two bots acting at
 // once can collide on a bare id and patch each other's messages.
 const toolMessageByItem = new Map<string, string>(); // threadId:itemId -> messageId
+/** What a step's row keeps beside its name (step-rows.ts). */
+const stepRows = new StepRows();
 /** threadId -> the running turn and its itemId -> tool row message id, kept
  * past the tool's completion until the turn ends: text a Fuigo hosted row cut
  * is committed later and saved before its row (item.completed
@@ -11815,6 +11992,17 @@ function labelledImageConnections() {
 function defaultImageConnection(connections: ReturnType<typeof labelledImageConnections>, connectionId = cfg.imageGen?.connectionId) {
   return connectionId ?? connections.find(connection => connection.provider === "flux")?.id ?? connections.find(connection => connection.provider === "openai")?.id;
 }
+/** The owner's saved image model for this connection; one Flux has ended reads as the model Flux makes it with now. */
+function savedImageModel(connectionId: string | undefined): string | undefined {
+  const saved = cfg.imageGen?.connectionId === connectionId ? cfg.imageGen?.model : undefined;
+  return saved && currentFluxImage(saved);
+}
+/** The owner's saved image model when OpenAI has ended it and this connection no longer lists it: nothing runs in its place until the owner
+ * chooses, because the successor may cost more. */
+function endedImageModel(connectionId: string | undefined, catalog: { models: readonly { id: string }[] } | null): string | undefined {
+  const saved = savedImageModel(connectionId);
+  return saved && isShutDownModel(saved) && !catalog?.models.some(item => item.id === saved) ? saved : undefined;
+}
 /** What a bot is told about images: the same connections Settings lists, and
  * which one its requests use by default. No catalog read, so no network. */
 function imageConnectionFacts(): ImageConnectionFact[] {
@@ -11823,7 +12011,7 @@ function imageConnectionFacts(): ImageConnectionFact[] {
     const inUse = connection.id === chosen;
     // Only a model this connection is known to offer is named. OpenRouter's
     // list lives with OpenRouter, so its model is left for list_image_models.
-    const saved = inUse ? (cfg.imageGen?.connectionId === chosen ? cfg.imageGen?.model : undefined) ?? connection.defaultModel ?? undefined : undefined;
+    const saved = inUse ? savedImageModel(chosen) ?? connection.defaultModel ?? undefined : undefined;
     let known: string[] | null = null;
     try { known = imageService.localModelIds(connection.id); } catch { known = null; }
     const model = saved && known?.includes(saved) ? saved : undefined;
@@ -11847,9 +12035,14 @@ async function imageSettings(connectionId = cfg.imageGen?.connectionId, options:
     }
     catch (error) { catalogError = error instanceof ImageGenerationError ? error.message : "Could not load this connection's image models. Try again later."; }
   }
-  const model = cfg.imageGen?.connectionId === chosen ? cfg.imageGen?.model ?? catalog?.defaultModel : catalog?.defaultModel;
+  const model = savedImageModel(chosen) ?? catalog?.defaultModel;
+  // A model Flux is ending is listed only while it is this connection's saved pick (shared/image-capabilities.ts FLUX_RETIRED_IMAGE_MODELS).
+  if (catalog) catalog = { ...catalog, models: catalog.models.filter(item => item.id === model || !isRetiredFluxImageModel(item.id)) };
+  const ended = catalog ? endedImageModel(chosen, catalog) : undefined;
+  if (ended) catalogError = shutDownImageLine(ended);
   const selected = chosen && model && catalog?.models.some(item => item.id === model && item.generate && !item.disabledReason) ? { connectionId: chosen, model } : null;
-  return { enabled: imageGenerationOn(), connections, selected, catalog, dailyProbe: cfg.imageGen?.dailyProbe === true, ...(catalogError ? { catalogError } : {}) };
+  const modelNotice = cfg.imageGen?.model && cfg.imageGen.connectionId === chosen ? fluxImageEndLine(cfg.imageGen.model, id => fluxImageModelLabel(id) ?? id) : undefined;
+  return { enabled: imageGenerationOn(), connections, selected, catalog, ...(modelNotice ? { modelNotice } : {}), dailyProbe: cfg.imageGen?.dailyProbe === true, ...(catalogError ? { catalogError } : {}) };
 }
 /** Model checks (A.8): one at a time, never retried. The owner's "Check this
  * model now" and the opt-in daily check of the default model both come here. */
@@ -12276,6 +12469,9 @@ function rememberOwnerAutoFolderTrust(key: string, folder: string): void {
   folderTrust.remember(folder, "trust", "auto", { key, consent: 2 });
 }
 
+/** Cards Approve all answered. Send again reads it, so a bulk yes is never logged as a single one; a retry never outlives this process. */
+const bulkAnsweredCards = new Set<string>();
+
 async function deliverAnswer(
   threadId: string,
   instanceId: string,
@@ -12334,12 +12530,15 @@ async function deliverAnswer(
   const registered = cardMessage ? lookupApproval(threadId, cardMessage.id) : undefined;
   if (registered) {
     const wasOpen = registered.state === 'open';
+    // an Approve all press that was refused leaves the card open: a later single answer takes the mark off again
+    if (wasOpen) { if (options?.batch) bulkAnsweredCards.add(cardMessage!.id); else bulkAnsweredCards.delete(cardMessage!.id); }
     const outcome = await answerRegisteredApproval(registered.ref, { behavior, message, ...(answers ? { answers } : {}) }, undefined, options?.stillVisible);
     if (wasOpen) {
       rememberDeliveredFolderTrust(outcome); rememberDeliveredTaskAllowance(outcome);
       // Registered delivery returns before the legacy audit below, so the owner's single Allow or Deny is recorded here, and only after
       // native acceptance (an `unavailable` answer never ran, so no row may say it did). A bulk yes is recorded with its batch context.
-      if (!options?.batch && !isQuestionCard(card) && (outcome === 'allowed-once' || outcome === 'rejected')) {
+      // Nor is there a row when the engine received a rejection for the owner's Allow: he neither approved what ran nor denied it.
+      if (!options?.batch && !isQuestionCard(card) && outcome === (behavior === 'allow' ? 'allowed-once' : 'rejected')) {
         appendDecision(DATA_DIR, {
           threadId, requestId, botId: decidedFor?.id, botName: decidedFor?.name,
           tool: card?.tool, summary: card?.summary ?? card?.subtitle,
@@ -12411,7 +12610,7 @@ async function deliverAnswer(
   // over a request nothing answered would be the audit log lying. A
   // question's `answer` is conversation, not authorization, so it is not a
   // decision either.
-  if (!question && outcome !== "unavailable" && behavior !== "answer") {
+  if (!question && outcome !== "unavailable" && behavior !== "answer" && (behavior !== "allow" || outcome === "allowed-once")) {
     appendDecision(DATA_DIR, {
       threadId,
       requestId,
@@ -12971,7 +13170,7 @@ async function prepareOwnWrite(row: OwnWriteHold): Promise<PreparedOwnWrite> {
     kind: row.tool.startsWith('memory_') ? 'memory' : row.tool.startsWith('phone_') ? 'device' : 'agents', skillAuthoring: false, humanPrincipal: row.frozen.principal });
   const internalClaim = internalCapabilities.resolve(`Bearer ${token}`)!;
   const requireActiveInternal = () => { if (!internalCapabilities.isActive(internalClaim) || !validOwnWrite(row)) throw new OwnWriteRefusal('This change is no longer available.'); };
-  return { cancel: () => { internalCapabilities.revokeGeneration(row.threadId, generation); phoneAuthorities.revokeGeneration(generation); phoneJobs.turnEnded(generation); }, run: async before => {
+  return { ...(row.tool.startsWith('phone_') ? { ownTime: true as const } : {}), cancel: () => { internalCapabilities.revokeGeneration(row.threadId, generation); phoneAuthorities.revokeGeneration(generation); phoneJobs.turnEnded(generation); }, run: async before => {
     try {
       requireActiveInternal();
       if (row.tool === 'update_bot') {
@@ -13003,6 +13202,7 @@ async function prepareOwnWrite(row: OwnWriteHold): Promise<PreparedOwnWrite> {
         try {
           const result = await phoneRpc(internalClaim, { tool: row.tool as (typeof PHONE_TOOL_NAMES)[number], args: row.body.args }, {
             authorities: phoneAuthorities, registry, jobs: phoneJobs, copy: PHONE_COPY, dispatchFacts: () => ({ origin: frozen.origin }), askingDevice: () => frozen.askingDevice,
+            privateChat: ownerPhoneThread, ownerLine: phoneOwnerLine,
             grant: id => store.bot(id)?.phoneApps ?? {}, markThread: () => { before(); if (!store.markPhoneUsed(row.botId, row.threadId)) throw new OwnWriteRefusal('This conversation is unavailable.'); },
             identity: id => ({ botName: store.bot(id)?.name ?? 'Bot', workspace: 'Murage', provider: JSON.parse(frozen.provider) }),
           });
@@ -13287,7 +13487,7 @@ async function freshAuthRefusal(req: IncomingMessage, url: URL, threadId: string
   if (display) {
     const stored = store.messageById(threadId, display.messageId);
     if (!stored?.card || stored.card.requestId !== requestId || display.requestHandle !== `p.${stored.id}`) return { ok: false, status: 409, body: { error: "This request is no longer waiting.", code: "fresh_auth_gone" } };
-    const safe = sanitizeBotDisplayMessage(stored, storedRowReadMetadata(stored, undefined, store.displayHostRequestId(threadId, stored), threadId));
+    const safe = sanitizeBotDisplayMessage(stored, storedRowReadMetadata(stored, ownerOnlyTranscript(req, url, threadId), store.displayHostRequestId(threadId, stored), threadId));
     proofRequestId = display.requestHandle; proofCard = safe.card as PermissionCard;
   }
   const result = freshAuth.check({
@@ -14115,6 +14315,8 @@ const pushOutbox: PushOutbox = new PushOutbox({
     // F20: a phone with no registration, or one older than protocol 1, cannot run a job.
     // X1: a row written for a thread that used the phone is flagged. X3: read from the persisted task mark, never flag-gated.
     phoneMarked: (threadId) => store.threadPhoneMarked(threadId),
+    // A row Murage wrote itself (a routine's result) carries the sender of the line before it: only a row a turn wrote says whose turn it was.
+    strangersTurn: (threadId, messageId) => { const row = messageId ? store.messageById(threadId, messageId) : undefined; return row?.turnId !== undefined && row.senderSubject === ""; },
     deviceJobCapable: (bindingId) => { const device = pushStore.binding(bindingId)?.deviceId; return device !== undefined && (phoneRegistryNow()?.get(device)?.protocol ?? 0) >= 1; },
     // One revision per request, rated before any phone gets it; respond
     // checks Allow against the rating for the revision the phone holds.
@@ -15451,10 +15653,14 @@ function routineWakeCeiling(threadId: string): RoutinePeerSource | undefined {
   return direct ? routineWakeByTurn.get(direct.generation) : undefined;
 }
 
+/** Chats marked only for the length of a turn that goes on with an outside event's work: the next turn there starts without that mark. */
+const outsideWorkMarks = new Set<string>();
 function markUnattended(threadId: string) {
+  outsideWorkMarks.delete(threadId);
   unattendedBots.set(threadId, Date.now());
 }
 function clearUnattended(threadId: string) {
+  outsideWorkMarks.delete(threadId);
   unattendedBots.delete(threadId);
 }
 setAskNoteResolver((threadId) => {
@@ -15924,13 +16130,10 @@ function localVmIdleFor(target: LocalVmTarget): LocalVmIdleTimer {
     async () => {
       localVmLifecycleBusy.add(target.key);
       try {
-        const status = await containerComputerStatus(undefined, undefined, target);
         // The desktop leaves a stale X lock after stop, so idle cleanup
         // removes only the disposable container. Its target-specific durable
         // workspace and the shared prepared image remain.
-        if (status.container === "running") {
-          await containerComputerAction("remove", undefined, undefined, target);
-        }
+        await removeIdleContainer(target);
       } finally {
         localVmLifecycleBusy.delete(target.key);
       }
@@ -16136,6 +16339,8 @@ function runtimeMessageWriter(event: RuntimeEvent, cutSpeaker?: string, firstOrd
       // what the turn has written so far is part of what it carries: a note it writes next rests on it (server/project-notes.ts)
       if(written.role!=="user")addSourcesToRunningTurn(lineage,[{threadId:event.threadId,id:written.id,role:written.role,copyOf:written.copyOf}]);
     };
+    // a piece of a reply the closing server cut was read before the line that says so
+    if (m.role === "bot") before ??= closeNotices.get(event.threadId);
     // before: a row of the active branch this message was written ahead of
     const message = before && store.branchMembership(event.threadId)(before)
       ? store.insertMessageBefore(event.threadId, before, stored, stableId, linkOutput, providerReply)
@@ -16396,6 +16601,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
     }
   }
   fluxFirstTokenProbe.observe(event);
+  if (event.type === "turn.completed") noteFluxTurnEnd(event.threadId, turnSucceeded(event));
   if (event.type !== "request.opened") accountProjectEvent(event);
   if (shouldIgnoreProviderEvent(event)) return;
   const attemptRun = directRuns.get(event.threadId);
@@ -16404,8 +16610,11 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
   const speechTurn = callSpeech.provider(event.threadId, event.turnId);
   const guarded = replyGuardContext(event.threadId);
   const isReply = event.type === "item.completed" && event.itemType === "assistant_text";
-  const lineage = isReply ? writerTurnFor(event.threadId, undefined, event.turnId) : undefined;
-  const replying = isReply ? turnOutputRoots.get(event.threadId) : undefined;
+  // a step's row, written or closed after a Forget, goes through the reply's own check (ownerShown, ownerWritten below)
+  const isStep = (event.type === "item.started" || event.type === "item.completed") && event.itemType === "tool";
+  const scrubs = isReply || isStep;
+  const lineage = scrubs ? writerTurnFor(event.threadId, undefined, event.turnId) : undefined;
+  const replying = scrubs ? turnOutputRoots.get(event.threadId) : undefined;
   const kept = replying && (!replying.acceptedTurnId || replying.acceptedTurnId === event.turnId) ? replying : undefined;
   // Keep the original reply's scope when a Forget commits before terminal release.
   const forgetReply = (text: string) => {
@@ -16482,6 +16691,8 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       const text = settledOwnerReplyText(event.threadId, event.turnId, safe.text, false);
       return text === safe.text ? emission : { ...emission, event: { ...emission.event, text } as typeof emission.event };
     }
+    // a step is shown live and kept for a reconnect as its row is stored
+    if (isStep && safe.type === event.type) return { ...emission, event: stepWithWords(emission.event, forgetReply) as typeof emission.event };
     return emission;
   });
   // Raw event text below is used only when the turn scan cleared ALL of the turn: a turn that withheld text unscanned counts as masked here.
@@ -16506,13 +16717,14 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
     const raw = ownerRead() ? Object.getOwnPropertyDescriptor(event, field)?.value : undefined;
     // q1026-redactbuild Q4 Rec A (MAIN-RULING 2026-12-03T00:15:18Z): tool row fields are stored and other readers take them: the 1.0.25 zone
     // (q1026-ownerverb r8, Opus High: stored verbatim they reached script grants and the thread export; the owner's raw view of these rows is open)
-    return typeof raw === "string" ? redactText(raw, "ownerStored") : displayField(field);
+    const shown = typeof raw === "string" ? redactText(raw, "ownerStored") : displayField(field);
+    return isStep && typeof shown === "string" ? forgetReply(shown) : shown;
   };
   /** q1026-ownerverb H1 (MAIN-RULING 2026-12-17T15:39:49Z): the owner's own event field exactly as written, for his own view of an
    * error row (store.ts ownerToolRaw); undefined for every other reader. The stored strict fields above are unchanged. */
   const ownerWritten = (field: string): string | undefined => {
     const raw = ownerRead() ? Object.getOwnPropertyDescriptor(event, field)?.value : undefined;
-    return typeof raw === "string" ? raw : undefined;
+    return typeof raw !== "string" ? undefined : isStep ? forgetReply(raw) : raw;
   };
 
   if (isReply) event.text = forgetReply(event.text);
@@ -16535,6 +16747,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
   if (event.type === "turn.completed") {
     releaseLocalVmThread(event.threadId);
     toolRowByItem.delete(event.threadId);
+    stepDetails?.endTurn(event.threadId, event.turnId);
   }
   const coordinatorTurnsForThread = groupGoalCoordinatorTurns.get(event.threadId);
   const ambiguousCoordinatorText = !event.turnId && (coordinatorTurnsForThread?.size ?? 0) > 1;
@@ -16813,13 +17026,25 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
           const existingRow = store.messageById(event.threadId, messageId);
           const existing = existingRow?.tool;
           toolName = existing?.name ?? "tool";
+          // a result this turn's own scan did not clear leaves the step without a detail; one that says forgotten words (whole words, as
+          // the chat hides them) loses it right after: with many phrases that look takes a noticeable part of a second
+          const reader = bot?.id ?? speaker?.botId;
+          const kept = stepDetails?.finish(event, messageId, (detail, result) =>
+            (!ownerRead() || audienceUnproven() || diskFloorRefusing() ? undefined : withResult(detail, result)),
+          (whole) => {
+            if (!anyHoldsForgottenPhrase(database(), reader, textsOf(whole))) return true;
+            const row = store.messageById(event.threadId, messageId);
+            if (row?.tool?.kept) store.patchMessage(event.threadId, messageId, { tool: { ...row.tool, kept: undefined } });
+            return false;
+          });
           store.patchMessage(event.threadId, messageId, {
             turnId: event.turnId ?? existingRow?.turnId,
             // rebuilt whole: a late completion clears the turn-end "No result" mark (1.0.18 U6 E15)
             // Display previews flatten result fields. Action receipts use the
             // validated execution result and retain only known operation outcomes.
-            tool: completedToolRow(existing, event.ok, audienceMasked() ? undefined : event.result, ownerShown("detail"), { notRun: event.notRun, notRunFile: ownerShown("notRunFile") }),
+            tool: completedToolRow(existing, event.ok, audienceMasked() ? undefined : event.result, ownerShown("detail"), { notRun: event.notRun, notRunFile: ownerShown("notRunFile"), denied: event.denied, kept }, existingRow?.murageLine || existing?.notice ? undefined : stepRows.completed(event)),
           });
+          stepRows.written(event);
           toolMessageByItem.delete(itemKey);
         }
         // the bot just acted ON ITS SCREEN — refresh the preview now. Only
@@ -16861,17 +17086,21 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
         const title = visibleProjectedText(ownerShown("title"));
         // N1 (1.0.21): a card-free `web_read {result}` chip names the page by the URL this turn's ledger holds for the id, from server
         // state, never the engine's text; the completed row carries this summary over (completed-tool-row.ts)
-        const summary = audienceMasked() ? visibleProjectedText(ownerShown("summary"))
+        const stepSummary = audienceMasked() ? visibleProjectedText(ownerShown("summary"))
           : webResultSummary(webResults, turnGenerationFor(event.threadId), event.toolIdentity?.name ?? title ?? "", ownerShown("input") ?? (event as { input?: unknown }).input, visibleProjectedText(ownerShown("summary")));
+        const summary = stepSummary === undefined ? undefined : forgetReply(stepSummary);
         const name = title ?? "Tool details withheld";
-        const action = title && !audienceMasked() ? startedToolAction(event) : undefined;
+        const started = title && !audienceMasked() ? startedToolAction(event) : undefined;
+        const action = started && { ...started, ...(started.name === undefined ? {} : { name: forgetReply(started.name) }) };
         // narration is folded in here, once, so call mode can read the
         // chip aloud without re-deriving it — and so the phrase a user
         // hears and the chip they see can never drift apart
-        const spoken = title && ((event.origin === "murage" ? visibleProjectedText(ownerShown("spoken")) : undefined)
+        const narrated = title && ((event.origin === "murage" ? visibleProjectedText(ownerShown("spoken")) : undefined)
           ?? narrateTool(title, ownerShown("input"), store.bots) ?? undefined);
+        const spoken = narrated ? forgetReply(narrated) : narrated;
         // q1026-ownerverb H1 (MAIN-RULING 2026-12-17T15:39:49Z): the owner's own view of his tool chip is the engine's title as written
         const ownerTitle = ownerWritten("title")?.trim() ? ownerWritten("title") : undefined;
+        stepRows.started(event);
         const message = pushMessage({
           role: "bot",
           kind: "activity",
@@ -16879,6 +17108,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
           tool: { name, action, spoken, summary, ...(event.toolKind === "notice" ? { notice: true } : {}) },
         }, undefined, reply);
         if (event.itemId) {
+          stepDetails?.start(event, message.id, (call) => (ownerRead() && !audienceUnproven() ? detailOfCall(call) : undefined));
           toolMessageByItem.set(`${event.threadId}:${event.itemId}`, message.id);
           // No size cap: a capped map silently dropped the anchors of later
           // hosted rows, saving their lead-in after the row. One entry per
@@ -16895,6 +17125,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       break;
     case "request.opened": {
       if (!event.requestId) break;
+      stepRows.askOpened(event);
       void handleDecisionRequest(event.threadId, event.requestId, { title: event.requestType === 'permission' ? event.approvalScope === 'local-computer' ? 'Local computer approval' : 'Approval needed' : event.folderTrust ? 'Trust this folder?' : 'Your bot has a question', subtitle: event.requestType === 'permission' ? cardDetail(event) : foldCardChoices(event.choices, event.summary).summary }, event).catch(error => {
         // The registry owns refusal/deadline delivery. A wiring fault never mints a fallback card.
         console.error('[decision] request delivery failed', error);
@@ -16906,6 +17137,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       console.info(`approvals: resolved bot=${bot?.id ?? speaker?.botId ?? "-"} request=${event.requestId ?? "-"} behavior=${event.behavior} source=${resolvedLogSource(event.threadId, event.requestId, event.source)}`);
       if (event.source !== "user" && projectStoppedDesk(event.threadId)) break;
       const messageId = event.requestId ? askMessageByRequest.get(`${event.threadId}:${event.requestId}`) : null;
+      stepRows.askResolved(event, Boolean(messageId));
       // answered (by whoever): the card's attention settles once; the turn is working again unless another card still waits
       const settledRecord = messageId ? lookupApproval(event.threadId, messageId) : undefined;
       // The scope its dispatch binding names (its own generation): never a successor's same-id request. Unbound: a strict no-op.
@@ -16986,7 +17218,12 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       // H145: the initial refusal row must already carry the plain line before the turn-completion patch.
       const planLocked = event.fluxDecision?.reason === "planLocked" || event.gatewayCode === "premium_locked" || event.message === NOT_ON_PLAN_LINE;
       // A model Flux has ended (410 model_retired) reads as that one line too, never as an outage card or raw JSON.
-      const refusalLine = planLocked ? NOT_ON_PLAN_LINE : event.fluxDecision?.reason === "modelRetired" ? FLUX_REFUSAL_LINES.modelRetired : undefined;
+      const ended = stampBot ? (store.taskByThread(stampBot.id, event.threadId)?.modelSelection ?? stampBot.modelSelection).model : undefined;
+      const refusalWords = planLocked ? NOT_ON_PLAN_LINE : event.fluxDecision?.reason === "modelRetired" ? `${endedModelLine(ended)} Your message is kept.`
+        // FLUXKEYWORDS: so does a key Flux says is expired, blocked or not accepted, instead of the engine's own error text.
+        : isKeyRefusal(event.fluxDecision?.reason) ? gatewayBusyLine("Flux", event.fluxDecision!.reason as GatewayBusyReason) : undefined;
+      // The driver's warning that steps already ran stays under the plain line: sending the whole request again would repeat them.
+      const refusalLine = refusalWords && !planLocked && event.message.endsWith(STEPS_ALREADY_RAN) ? `${refusalWords} ${STEPS_ALREADY_RAN}` : refusalWords;
       const providerError = event.providerError && !refusalLine && !audienceMasked() ? stampService(clampProviderSaid(event.providerError), {
         engine: event.provider,
         ...(routed ? { preset: providerConnections.resolve(routed)?.preset, signIn: modelSignIns.has(routed) } : {}),
@@ -17091,8 +17328,9 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       if (terminalReply && settledOutcome === "completed") void recordReplyActionCheck(event.threadId, terminalReply);
       // 1.0.18 U6 E15 (pass 1): this turn has settled (any outcome), so a tool row of THIS turn still open has no recorded end.
       // It reads "No result" instead of spinning forever; a late item.completed replaces the tool and clears the mark.
-      if (completedTurnId) store.markTurnToolsUnrecorded(event.threadId, completedTurnId);
+      if (completedTurnId) store.markTurnToolsUnrecorded(event.threadId, completedTurnId, stepRows.turnEnded(event, itemId => toolMessageByItem.get(`${event.threadId}:${itemId}`)));
       else recordMemorySettlement(event.threadId, `terminal:${store.activeLeaf(event.threadId)}`, settledOutcome);
+      stepRows.turnWritten(event);
       // F6: a stopped turn left no trace at all, so a transcript could show two
       // user messages in a row with nothing between them. Record the stop the
       // same way every other turn event is recorded — an activity line, not an
@@ -17256,7 +17494,7 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
           // E2: a Stop won, so no rebuild follows: the ticket is decided BEFORE any bookkeeping below that can throw.
           // Every stopped ticket, a final attempt's too, takes "none", as on the lease path (settleRefusedLeaseTerminal).
           if(lateRedispatch&&stoppedTurn)lateRedispatch.take("none");
-          if(directRun){if(turnSucceeded(event)&&!stoppedTurn)successfulDecisionGenerations.add(directRun.generation);directRuns.release(directRun);replySpeakerTurns.ended(event.threadId,directRun.providerTurnId);finishDirectAttemptEffects(directRun.generation);}
+          if(directRun){if(turnWorkWhole(event)&&!stoppedTurn)successfulDecisionGenerations.add(directRun.generation);directRuns.release(directRun);replySpeakerTurns.ended(event.threadId,directRun.providerTurnId);finishDirectAttemptEffects(directRun.generation);}
           if(store.taskByThread(bot.id,event.threadId)?.activity!=="dead")store.setTaskActivity(bot.id,event.threadId,"idle");
           // past the last rebuild, or a re-dispatch with no run to keep the thread: the card, never silence
           if(lateRedispatch)lateRedispatch.take("card");
@@ -17412,8 +17650,9 @@ const foldRuntimeEvent = (executionEvent: RuntimeEvent) => {
       const delegationStopped = turnStopped(event);
       const delegationFailureName = delegationStopped
         ? status("delegated_turn_stopped")
-        : !event.ok && event.stopReason?.trim()
-          ? status("delegated_turn_failed", { why: failureCodeFrom(event.stopReason) })
+        // an ending that names no stop reason still carries what the engine reported before it
+        : !event.ok && (event.stopReason?.trim() || turnFailures.codeOf(event) !== "other")
+          ? status("delegated_turn_failed", { why: turnFailures.codeOf(event) })
           : undefined;
       // A late refusal that owes its rebuild, decided or not yet, leaves the hand-off running: finalizing it here removed its row and the rebuild of the
       // same hand-off was refused "this handoff is gone or finished" (lost helper work, comms "queues eight helpers"). The ticket finalizes it instead.
@@ -17915,7 +18154,8 @@ const askerWakePort: AskerWakePort = {
     // the level the asking turn is running at: its own copy of the bot (directRuns snapshot, every lowering admission applied to it,
     // a capped wake's included), not the task's flags as they stand now. Raised after the ask, the wake still runs at this level.
     askingMode: botPermissionMode(directRuns.get(asker.threadId)?.snapshot ?? store.projectBotForTask(asker.botId, asker.threadId) ?? store.bot(asker.botId)),
-    ownWork: !asker.notOwnerAudience && workLevelAt(asker.threadId) === "own",
+    ownWork: !asker.notOwnerAudience && isOwnersWork(workLevelAt(asker.threadId)),
+    ...(workLevelAt(asker.threadId) ? { sourceLevel: workLevelAt(asker.threadId) } : {}),
     ...(routines?.activeBotRunForThread(asker.botId, asker.threadId) ? { routineRun: true } : {}) } satisfies AskerWakeIntent);
     if (registered !== false && generation) {
       const saved = saveContinuation({ kind: 'asker-wake', id: taskId, botId: asker.botId, threadId: asker.threadId }, { threadId: asker.threadId, generation });
@@ -18275,10 +18515,21 @@ function typedStopApplies(bot: BotRecord, threadId: string, text: string): boole
 function signInRefusal(bot: BotRecord, threadId: string, text: string): string | null {
   const picked = store.projectBotForTask(bot.id, threadId)?.modelSelection ?? bot.modelSelection;
   if (!picked) return null; // a bot saved without a model: its send goes on as before
-  const signIn = picked.connectionId ? null : fuigoSignInOf(picked.model);
-  return signIn && !cloudHome && registry.get(picked.instanceId)?.driverKind === "fuigoAgent"
-    && hasNoLimits(peerContactSettings(bot.id, threadId)) && !typedStopApplies(bot, threadId, text) ? FUIGO_SIGN_IN_SENTENCES[signIn] : null;
+  // The owner's settings file is read only for a name that says sign-in: any other message takes no file call here (one stalled call would
+  // hold the whole app). A sign-in's model pinned under another name is refused by the driver, after the message is accepted.
+  if (picked.connectionId || cloudHome || !fuigoSignInOf(picked.model) || !hasNoLimits(peerContactSettings(bot.id, threadId)) || typedStopApplies(bot, threadId, text)) return null;
+  const home = fuigoHomeForTrust(registry.get(picked.instanceId) ?? undefined, false);
+  const signIn = home && fuigoSignInFor(picked.model, home);
+  return signIn && FUIGO_SIGN_IN_SENTENCES[signIn];
 }
+/** Whether a message to this chat waits in line or joins the running turn instead of starting a turn of its own now (admitDirectSend). */
+function directSendMustWait(botId: string, threadId: string, seq = Number.MAX_SAFE_INTEGER): boolean {
+  return botForDirectThread(botId, threadId)?.busy === true || directThreadBusy(botId, threadId)
+    || typedStartHeld(threadId) || queuedStartPending(threadId) || sendStore.blockedByEarlier(threadId, seq) || Boolean(activeGroupTurnForBot(botId));
+}
+/** VENUE-POST-1017: a Post in… pick belongs to the turn its message starts; a line that waits or is steered has no place for it. So a new
+ * message with a pick that cannot start now is refused before anything is recorded: the words and the pick stay in the message box. */
+const POST_PICK_MUST_WAIT = "Not sent: the bot is busy, and a message with Post in… can't wait in line. Your message and your pick are still here. Send it when the bot is done, or remove the pick to send it now.";
 /** A typed stop (designs/TYPED-STOP-107.md section 5). Its row is already finished ("cancelled", no words) and the conversation's waiting
  * messages marked, in one transaction (sendStore.acceptTypedStop). The Stop button's steps follow in the same synchronous section; the
  * conversation then shows the stopped turn as a button Stop does. The words leave no line, so nothing can show them to an engine. */
@@ -18331,7 +18582,7 @@ bus.subscribeExecution((event: RuntimeEvent) => {
   if (event.type !== "turn.completed") return;
   for (const [id, handoff] of projectHandoffs) {
     if (handoff.sourceThreadId !== event.threadId || handoff.turnId !== event.turnId) continue;
-    if (turnSucceeded(event) && !event.deniedBy) {
+    if (turnWorkWhole(event) && !event.deniedBy) {
       handoff.settled = true;
       queueMicrotask(pumpRoomDispatcher);
     } else dropProjectHandoff(id);
@@ -18469,6 +18720,17 @@ function phoneDirectThread(botId: string, threadId: string): boolean {
   if (threadHumanChannelUserId(threadId) !== undefined) return false;
   return isWorkspaceOwner(threadHumanPrincipal(threadId));
 }
+/** The owner's own private chat with this bot, the only place phone tools and share and ask work: a direct chat of the bot, in its own home
+ *  (never shared work, a team or a project), with no paired channel run on it. Read fresh at every step; an error or an unknown is false. */
+function ownerPhoneThread(botId: string, threadId: string): boolean {
+  try {
+    return isDirectOwnerThread(store, database(), botId, threadId) && isOwnUnsharedThread(store.bot(botId) ?? undefined, threadId) && pairedChannelRun(threadId) === null;
+  } catch { return false; }
+}
+/** The owner's one line in a private chat when a phone request ran out of time (phones/rpc.ts). */
+function phoneOwnerLine(threadId: string, text: string): void {
+  store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool: { name: text, ok: false } }));
+}
 /** SE18: where an owner's MCP servers are on screen (settings.page.connections, mcp.panel.heading). */
 const MCP_TOOLS_PLACE = "Settings → Connected apps → Your connected tools";
 /** SE18: one line per relay refusal code, each with the step that fixes it on that row. */
@@ -18481,13 +18743,19 @@ function mcpRelayRefusalLine(name: string, code: string): string {
 }
 /** SE17: the line a bot relays when phone tools are not offered: the real switch when turning it on helps, a plain line where it cannot. */
 function phoneToolsOffText(): string {
-  const facts = { features: { ...cfg.features, phoneTools: true }, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent, sharedWorkspace: store.bots.some((bot) => bot.partitionedAt !== undefined) };
+  const facts = { features: { ...cfg.features, phoneTools: true }, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent };
   if (cfg.features?.phoneTools !== true && phonesOffered(facts)) return "Phone tools are off. Turn them on in Settings → Phone and other devices → Preview → Phone tools (preview).";
   return "Phone tools are not available on this workspace, so they cannot be turned on here.";
 }
+/** What stops this bot's phone tools, when the owner can act on it; undefined keeps the plain line. */
+function phoneToolsMissingText(hasGrant: boolean, engineMounts: boolean): string | undefined {
+  if (!engineMounts) return undefined; // no switch helps an engine that cannot mount them
+  if (!phonesOfferedNow()) return phoneToolsOffText();
+  return hasGrant ? undefined : "Phone tools are on, but this bot has no access to your phone. Allow it on this bot's Access page, on the Phone card, in Murage on your computer.";
+}
 function phonesOfferedNow(): boolean {
   if (cfg.features?.phoneTools !== true) return false; // flag off: no store read at all (1.0.8 behaviour)
-  return phonesOffered({ features: cfg.features, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent, sharedWorkspace: store.bots.some((bot) => bot.partitionedAt !== undefined) });
+  return phonesOffered({ features: cfg.features, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent });
 }
 /** VENUE-POST-1017: the send body's Post in… pick, or undefined (any other shape is ignored, never an error). */
 function parsePostPick(raw: unknown, quote: unknown): { postTo: PostTo; quoteMessageId?: string } | undefined {
@@ -18641,6 +18909,7 @@ const unconfirmedSendError = (): Error => Object.assign(new Error("Your words ar
 const owedSendKey = (threadId: string, queueId: string): string => `send:${threadId}:${queueId}`;
 /** Make what this chat's sends still owe the database (failedSendSettles). False while something is still owed: its queue does not drain. */
 function settleOwedSends(threadId: string): boolean {
+  storeUnstoredLine(threadId);
   let clear = true;
   for (const [key, settle] of failedSendSettles) if (key.startsWith(owedSendKey(threadId, ""))) { try { settle(); failedSendSettles.delete(key); } catch { clear = false; } }
   if (!clear) return false;
@@ -18667,6 +18936,8 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
           // throws again: a repeat of the same send never runs what the owner was told was not sent, only a Send again of the chip does.
           settleOwedSends(threadId);
           if (refusalNoted(row.queueId)) (failedSendSettles.get(owedKey) ?? (() => { sendStore.refuse(row.seq); clearRefusedSend(row.queueId); }))();
+          // A Send again after a restart starts here with the pictures its row kept: this run knows their upload again, so the line binds them.
+          if (!row.via) for (const item of row.attachments ?? []) try { turnImages.register(threadId, item); } catch { /* it goes as its words */ }
           // Forget or Dismiss can settle this row while it waits for an earlier send's admission.
           const stored = sendStore.bySeq(row.seq);
           if (stored?.status === "started" && stored.messageId && stored.queueId === row.queueId) return { ok: true as const, threadId, message: store.messageById(threadId, stored.messageId, { buildIndex: false }) };
@@ -18709,7 +18980,7 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
             const phoneFacts: MintFacts = {
               origin, unprovenSend, ownerActs: ownerActsFact, answer: answer !== undefined,
               automationSource: undefined, handoffRun: undefined, cardContinuation: undefined, askerWake: undefined, commsDepth: undefined, unattended: unprovenSend,
-              directThread: offeredNow && phoneDirectThread(currentAtStart.id, threadId), offered: offeredNow, carry: phoneCarry,
+              directThread: offeredNow && ownerPhoneThread(currentAtStart.id, threadId), offered: offeredNow, carry: phoneCarry,
             };
             const phoneEligible = entry === PHONE_IDLE_ENTRY && phoneMintEligible(phoneFacts);
             const phone = phoneEligible ? { phoneTicket: PHONE_TICKET } as const : {};
@@ -18749,15 +19020,22 @@ function admitDirectSend({ bot, threadId, row, text, replyTo, sendId, origin, un
             // "started" needs the line it became; the line carries the send id, so it is found even if startTurn gave none back.
             const lineId = message?.id ?? store.newestMessages(threadId, RECENT_SEND_ROWS).messages.find((line) => line.queueId === row.queueId || (sendId && line.sendId === sendId))?.id;
             if (!lineId) throw new Error("the turn started without a transcript line");
-            try { sendStore.settle(row.seq, "started", lineId); } catch { /* the transcript line carries the send id; recovery finds it */ }
+            try { sendStore.settle(row.seq, "started", lineId); }
+            catch (settleError) {
+              // the transcript line carries the send id; recovery finds it. A row still without its line belongs to a start that could not write its
+              // first records either, so nothing ran and the chat says so: it ends as that failure once it can be written, and holds no later message.
+              if (isLockBusy(settleError) || isLowDisk(settleError)) {
+                failedSendSettles.set(owedKey, () => { const now = sendStore.bySeq(row.seq); if (now?.queueId === row.queueId && now.status === "dispatched" && !now.messageId) sendStore.settle(row.seq, "failed", lineId); });
+                settleOwedEndsSoon();
+              }
+            }
             return { ok: true as const, threadId, message };
           };
 
           // A share or ask-intent line (via) is never steered and never started here: it waits in the queue and the drain runs it alone.
           // Only a live failover's carried line (never a via line: its route passes no phoneCarry) may start now, into an idle thread.
           if (queueOnly) {
-            if (!carriedLine || currentAtStart.busy || directThreadBusy(bot.id, threadId)
-              || typedStartHeld(threadId) || queuedStartPending(threadId) || sendStore.blockedByEarlier(threadId, row.seq) || activeGroupTurnForBot(bot.id)) {
+            if (!carriedLine || directSendMustWait(bot.id, threadId, row.seq)) {
               const q = queueIt();
               drainQueuedSends();
               return q;
@@ -19424,8 +19702,15 @@ function selectionRoutes(selection: ModelSelection): RouteVerdict {
   try { selectedProviderRoute(selection, instance.driverKind, { probe: true }); return { ok: true }; }
   catch (error) {
     const code = (error as { code?: unknown }).code;
-    return { ok: false, code: code === "needs-sign-in" || code === "disabled" || code === "model" || code === "protocol" || code === "plan-limit" ? code : "other" };
+    return { ok: false, code: code === "needs-sign-in" || code === "disabled" || code === "model" || code === "protocol" || code === "ended" || code === "plan-limit" ? code : "other" };
   }
+}
+/** The engine's own login, as the last scan of the engines read it, for a model that needs it: a connection carries its own key and a local
+ * or own model has none. On a Cloud home each bot signs in on its own, which that scan does not read, so there it is unknown. */
+function engineKnownSignedOut(selection: ModelSelection): boolean {
+  const instance = registry.get(selection.instanceId);
+  if (selection.connectionId || isCloudHome() || !instance || !needsEngineLogin(instance.models, selection.model)) return false;
+  return registry.scanReading()?.rows.find((row) => row.instanceId === selection.instanceId)?.authenticated === false;
 }
 function engineAtLimit(selection: ModelSelection, now: number): boolean {
   if (limitState.atLimit(engineKey(selection), now)) return true;
@@ -19462,6 +19747,7 @@ function resolveTurnFor(task: TaskRecord | null | undefined, bot: BotRecord, rou
     failoverRow: (rowId) => { const row = limitFailovers.get(rowId); return row ? { ...row, state: effectiveState(row, task ?? undefined) } : undefined; },
     rowsUnreadable: () => limitFailovers.unreadable(),
     atLimit: engineAtLimit,
+    signedOut: engineKnownSignedOut,
     routineBackupAllowed: (owner) => {
       const backup = owner.limitBackup;
       return Boolean(backup?.routines) && routineBackupBilling(engineBilling(backup!.selection, billingFactsOf(backup!.selection))) && backupUsable(owner.modelSelection, backup!.selection, now);
@@ -19531,6 +19817,15 @@ function warmThread(bot: BotRecord, threadId: string, cause: "intent" | "rearm")
 function applyTurnRestore(botId: string, threadId: string, restore: NonNullable<TurnSelectionResult["restore"]>): void {
   store.patchTask(botId, threadId, { modelSelection: restore.to === "following" ? undefined : restore.to, limitFailover: undefined });
   try { limitFailovers.setState(restore.rowId, "restored"); } catch (error) { console.error("limit failover: could not mark the row restored", error); }
+}
+/** A chat whose limit reset passed goes back while it is idle, so it stops naming the backup before the next message is sent. The resolver
+ * does the same at a turn's start; a chat in a turn, or one with a refusal to explain, is left to it. */
+function returnResetFailovers(now = Date.now()): void {
+  for (const row of limitFailovers.list()) {
+    if (row.state !== "applied" || row.refusing || failoverResetAt(row) > now) continue;
+    if (store.taskByThread(row.botId, row.threadId)?.limitFailover !== row.rowId || directThreadBusy(row.botId, row.threadId)) continue;
+    try { applyTurnRestore(row.botId, row.threadId, { rowId: row.rowId, to: row.was }); } catch (error) { console.error("limit failover: an idle chat could not go back", error); }
+  }
 }
 /** K4: a Default turn on a Codex session still holding a level (or a session from before 1.0.4) starts the session fresh, once;
  * afterwards the session is a known Default one. Returns the line to show, if any. */
@@ -20051,7 +20346,7 @@ function savedBackupVerdict(backup: ModelSelection, verdict: ReturnType<typeof b
   const instance = registry.get(backup.instanceId), read = birthStates.get(backup.instanceId);
   if (!verdict.ok || !instance || backup.connectionId) return verdict;
   const signedOut = read?.inst === instance && withInstanceMark(backup.instanceId, read.snapshot).authenticated === false
-    && instance.models.options.find(option => option.id === backup.model)?.custom !== true;
+    && needsEngineLogin(instance.models, backup.model);
   return signedOut || fluxSelectionRefusal(backup.model, instance.driverKind) ? { ok: false, reason: "route" } : verdict;
 }
 /** What Fuigo can run on each key or plan the owner connected in Models: the first model of its list that `usable` (the gate, whose route
@@ -20060,13 +20355,13 @@ function connectedFuigoRows(instanceId: string, usable: (selection: ModelSelecti
   return providerConnections.list().flatMap(({ id, preset, catalog }) => {
     const key = providerConnections.resolve(id)?.key;
     if (key && (key === fluxKey() || keyRejected(ANY_ADDRESS, key))) return [];
-    const model = (preset === "flux" ? FLUX_SHIPPED_MODELS.slice(0, 1) : catalog.models.map(row => row.id)).find(model => usable({ instanceId, connectionId: id, model }));
+    const model = firstOwnKeyModel(preset === "flux" ? FLUX_SHIPPED_MODELS.slice(0, 1) : catalog.models.map(row => row.id), model => usable({ instanceId, connectionId: id, model }));
     return model === undefined ? [] : [{ instanceId, connectionId: id, model }];
   });
 }
 /** I5: the engines that can answer now instead (each is set up for its model, routes, is allowed after `from`, is not at its own limit).
  * A model on this computer comes after every engine the owner signed in to or has a key for. */
-async function limitChoicesFor(from: ModelSelection, now: number, chat: { noLimits?: boolean; refused?: readonly ModelSelection[] } = {}): Promise<Array<{ engine: string; selection: ModelSelection; billing: EngineBilling }>> {
+async function limitChoicesFor(from: ModelSelection, now: number, chat: { threadId?: string; noLimits?: boolean; refused?: readonly ModelSelection[] } = {}): Promise<Array<{ engine: string; selection: ModelSelection; billing: EngineBilling }>> {
   const out: Array<{ engine: string; selection: ModelSelection; billing: EngineBilling }> = [], local: typeof out = [];
   const instances = registry.instances();
   for (const instance of instances) {
@@ -20088,15 +20383,72 @@ async function limitChoicesFor(from: ModelSelection, now: number, chat: { noLimi
     const peers = instances.filter(other => other.driverKind === instance.driverKind);
     const name = engineNameOf(instance);
     const engine = peers.length > 1 ? `${name} · Account ${peers.indexOf(instance) + 1}` : name;
-    (onThisComputer && !selection.connectionId ? local : out).push({ engine, selection, billing: engineBilling(selection, billingFactsOf(selection)) });
+    const billing = engineBilling(selection, billingFactsOf(selection));
+    (onThisComputer && !selection.connectionId ? local : out).push({ engine, selection, billing: selection.connectionId ? billing : chatSignInBilling(billing, instance, { snapshot, models }, selection.model, chat.threadId) });
   }
   return [...out, ...local];
 }
+/** signInBilling for one chat: the settings in its folder can send a Claude signed in to a plan to another provider too. */
+function chatSignInBilling(billing: EngineBilling, instance: ProviderInstance, engine: { snapshot: ProviderSnapshot; models: ModelCatalog }, model: string, threadId: string | undefined): EngineBilling {
+  const read = signInBilling(billing, engine, model);
+  if (read !== "own-subscription" || instance.driverKind !== "claudeAgent" || !threadId) return read;
+  const bot = store.botByThread(threadId), task = bot && store.taskByThread(bot.id, threadId);
+  const folder = turnCwdByThread.get(threadId) ?? (task?.cwd === undefined ? bot?.cwd : task.cwd);
+  return folder && claudeFolderPaidElsewhere(folder) ? "unknown" : read;
+}
+/** What a selection bills now in this chat. A plan is only what the engine's own sign-in proves at this moment: a sign-in that cannot be read is unknown. */
+async function limitBillingNow(selection: ModelSelection, threadId: string): Promise<EngineBilling> {
+  const billing = engineBilling(selection, billingFactsOf(selection)), instance = registry.get(selection.instanceId);
+  if (selection.connectionId || billing !== "own-subscription") return billing;
+  if (!instance) return "unknown";
+  try {
+    const snapshot = withInstanceMark(instance.instanceId, await instance.snapshot());
+    return registry.get(selection.instanceId) === instance ? chatSignInBilling(billing, instance, { snapshot, models: instance.models }, selection.model, threadId) : "unknown";
+  } catch { return "unknown"; }
+}
+/** The engine a limited chat may go on with when nobody clicked, or none. The ONE way to pick it: both automatic routes ask here, and the
+ * sign-in is read here whatever the choice was listed as, because it can change while a card is open; the ticket has it read once more
+ * at the submission (assertSwitchStillOnPlan). */
+async function limitSwitchChoice<T extends { selection: ModelSelection; billing: EngineBilling }>(from: ModelSelection, choices: readonly T[], ticket: object, threadId: string): Promise<T | undefined> {
+  for (const choice of choices) {
+    if (limitSwitchesByItself(await limitBillingNow(choice.selection, threadId)) && backupUsable(from, choice.selection, Date.now())) { ownerLimitContinuations.requirePlan(ticket); return choice; }
+  }
+  return undefined;
+}
+/** The engine Murage switched to by itself no longer proves a plan: nothing was sent to it, and the owner chooses. */
+class SwitchLeftPlan extends Error {}
+/** Who pays, read again after the switched message waited for its folder or a busy bot. Not for an engine the owner chose or saved. */
+async function assertSwitchStillOnPlan(threadId: string): Promise<void> {
+  const generation = internalTurnOwners.get(threadId)?.generation, dispatch = generation ? limitActiveDispatches.get(generation) : undefined;
+  if (!generation || !dispatch?.ticket || !ownerLimitContinuations.planOnly(dispatch.ticket)) return;
+  const billing = await limitBillingNow(dispatch.application.to, threadId);
+  // a Stop while it was read ends the turn as any Stop before the submission does
+  if (!directTurnClaimIsCurrent(dispatch.application.snapshot.botId, generation, threadId)) throw new DirectTurnSetupCancelled("turn stopped before submission");
+  if (!limitSwitchesByItself(billing)) throw new SwitchLeftPlan("the engine is not on a plan any more");
+}
+const limitCardReads = new Set<string>();
+/** The chat is shown again: who pays for each engine of its open limit card is read again, and a change is shown on the card. */
+function rereadLimitCards(threadId: string): void {
+  for (const message of store.openDecisionCardRows(threadId)) {
+    const choices = message.card?.limitOffer?.choices;
+    if (!choices || message.card?.answered || message.card?.dismissed || limitCardReads.has(message.id)
+      || !choices.some(choice => !choice.selection.connectionId && engineBilling(choice.selection, billingFactsOf(choice.selection)) === "own-subscription")) continue;
+    limitCardReads.add(message.id);
+    void Promise.all(choices.map(choice => limitBillingNow(choice.selection, threadId))).then(read => {
+      const shown = limitBillingRead.get(message.id) ?? choices.map(choice => choice.billing), current = store.messageById(threadId, message.id, { buildIndex: false });
+      if (!current?.card || current.card.answered || current.card.dismissed || read.every((billing, index) => billing === shown[index])) return;
+      limitBillingRead.set(message.id, read);
+      // the signed card is not rewritten: only its shown copy changes, for a page that is open and for one held by its version
+      threadVersions.note({ type: "message.patch", threadId, message: current });
+      broadcastRow("message.patch", threadId, current);
+    }).catch(error => console.error("limit card: who pays could not be read again", error)).finally(() => limitCardReads.delete(message.id));
+  }
+}
 /** The switches of a chat's latest limited message whose engine turned it down: never offered or tried again for that message. */
 const refusedBackups = new Map<string, { sourceMessageId: string; refused: ModelSelection[] }>();
-function limitChatOf(turn: Pick<LimitTurn, "threadId" | "sourceMessageId" | "ownerContinuationRequired">): { noLimits: boolean; refused?: readonly ModelSelection[] } {
+function limitChatOf(turn: Pick<LimitTurn, "threadId" | "sourceMessageId" | "ownerContinuationRequired">): { threadId: string; noLimits: boolean; refused?: readonly ModelSelection[] } {
   const tried = refusedBackups.get(turn.threadId);
-  return { noLimits: turn.ownerContinuationRequired === true, refused: tried?.sourceMessageId === turn.sourceMessageId ? tried.refused : undefined };
+  return { threadId: turn.threadId, noLimits: turn.ownerContinuationRequired === true, refused: tried?.sourceMessageId === turn.sourceMessageId ? tried.refused : undefined };
 }
 /** I4: (1) the row, pending; (2) the chat onto the backup with the row applied, one save; (3) the resend under the row's own send id.
  * Returns the row, the gate's refusal (#8, its line already in the chat), or null when the chat is gone or could not be saved. */
@@ -20167,10 +20519,9 @@ function observeOwnerLimitProvider(event: RuntimeEvent): void {
 }
 async function continueOwnerLimitTurn(turn: LimitTurn, hit: { until: number; resetsAt: number | null }): Promise<void> {
   const ticket = turn.ownerContinuation!;
-  const choices = await limitChoicesFor(turn.selection, Date.now(), limitChatOf(turn));
+  const choice = await limitSwitchChoice(turn.selection, await limitChoicesFor(turn.selection, Date.now(), limitChatOf(turn)), ticket, turn.threadId);
   const snapshot = ownerLimitContinuations.snapshot(ticket);
   if (!snapshot || !ownerLimitSnapshotCurrent(snapshot) || turn.onFailover || turn.sendIds.some(id => Boolean(limitFailovers.bySendId(id)))) { ownerLimitContinuations.retire(ticket); return; }
-  const choice = choices.find(choice => choice.billing !== 'unknown' && backupUsable(turn.selection, choice.selection, Date.now()));
   if (!choice) { ownerLimitContinuations.retire(ticket); await postLimitOffer(turn, `limit-${randomUUID()}`, hit, Date.now()); return; }
   continueSelectedOwnerLimitTurn(turn, choice.selection);
 }
@@ -20244,16 +20595,17 @@ function eligibleOwnerLimitCards(botId: string, threadId: string): EligibleOwner
   });
 }
 async function releaseRaisedLimitCard(card: EligibleOwnerLimitCard, ticket: object): Promise<void> {
+  const shown = store.cardForRequest(card.threadId, card.requestId), offer = shown?.card?.limitOffer;
+  const choice = offer && await limitSwitchChoice(offer.from, offer.choices, ticket, card.threadId);
+  if (!choice) return;
+  // after the sign-in was read: the chat and this exact card must still be as they were
   const snapshot = ownerLimitContinuations.snapshot(ticket);
   if (!snapshot || !ownerLimitSnapshotCurrent(snapshot)) return;
   const current = eligibleOwnerLimitCards(snapshot.botId, card.threadId).find(current => current.requestId === card.requestId);
   if (!current || current.binding !== card.binding) return;
-  const stored = store.cardForRequest(card.threadId, card.requestId);
-  const offer = stored?.card?.limitOffer;
-  const choice = offer?.choices.find(choice => choice.billing !== 'unknown' && backupUsable(offer.from, choice.selection, Date.now()));
-  if (!choice) return;
   // Concrete engine answer through the same durable application-before-receipt
   // path as the owner's card selection; no generic Allow or Wait translation.
+  if (choice.billing !== "own-subscription") limitBillingRead.set(shown!.id, offer!.choices.map(row => row === choice ? "own-subscription" : row.billing));
   await answerLimitCard(card.threadId, card.requestId, 'answer', { message: choice.label }, ticket);
 }
 
@@ -20314,22 +20666,25 @@ function unsentSwitchOf(turn: LimitTurn | undefined, event?: Extract<RuntimeEven
   return row && !limitTurns.refusedForGood(turn) && !busyDeletionHolds.has(turn.threadId) && store.taskByThread(turn.botId, turn.threadId)?.limitFailover === row.rowId ? row : undefined;
 }
 /** The chat goes back, and the message goes to the next allowed engine (No limits) or the owner chooses among the rest. The failed switch
- * leaves one plain line, never a card: its Retry would ask that same engine again. False: the chat could not go back. */
-function moveOnFromSwitch(failed: LimitTurn, row: FailoverRow): boolean {
+ * leaves one plain line, never a card: its Retry would ask that same engine again. `leftPlan`: the engine did not refuse, it costs money
+ * now, so the owner gets the card with that engine still on it. False: the chat could not go back. */
+function moveOnFromSwitch(failed: LimitTurn, row: FailoverRow, leftPlan = false): boolean {
   const { threadId } = failed, dispatch = limitDispatches.get(row.resendSendId);
   try { dropFailover(row, failoverRefusalSteps(row)); } catch (error) { console.error("limit failover: the chat could not go back", error); if (dispatch?.ticket) ownerLimitContinuations.retire(dispatch.ticket); return false; }
   const tried = refusedBackups.get(threadId);
-  refusedBackups.set(threadId, { sourceMessageId: row.sourceMessageId, refused: [...tried?.sourceMessageId === row.sourceMessageId ? tried.refused : [], structuredClone(row.to)] });
+  if (!leftPlan) refusedBackups.set(threadId, { sourceMessageId: row.sourceMessageId, refused: [...tried?.sourceMessageId === row.sourceMessageId ? tried.refused : [], structuredClone(row.to)] });
   let shown: Message | undefined;
   if (failed.providerTurnId) store.scanNewest(threadId, message => { if (!isGatewayBusyRow(message, failed.providerTurnId)) return false; shown = message; return true; }, 40);
-  const tool = { name: backupNotStartedLine(engineLabelOf(row.to)), ok: false };
+  const engine = engineLabelOf(row.to);
+  const name = leftPlan ? `Murage could not confirm your plan, so it did not send your message to ${engine}.` : backupNotStartedLine(engine);
+  const tool = { name, ok: false };
   if (!shown || !store.patchMessage(threadId, shown.id, { tool, ownerToolRaw: undefined })) store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool }));
   console.warn(`limit failover: ${row.to.instanceId} turned the message down before it was sent: ${redactSecretsInText(failed.errorText ?? "it did not start").slice(0, 200)}`);
   limitTurns.end(threadId); limitDispatches.delete(row.resendSendId);
   if (failed.generation) limitActiveDispatches.delete(failed.generation);
   // a Stop or a newer message meanwhile: nothing is sent or offered for this one any more
   const wanted = !dispatch || limitApplications.current(dispatch.application);
-  const reopened = Boolean(dispatch?.ticket && ownerLimitContinuations.reopen(dispatch.ticket, dispatch.application));
+  const reopened = Boolean(!leftPlan && dispatch?.ticket && ownerLimitContinuations.reopen(dispatch.ticket, dispatch.application));
   if (dispatch) limitApplications.release(dispatch.application);
   if (!reopened && dispatch) { if (dispatch.ticket) ownerLimitContinuations.retire(dispatch.ticket); limitSuccessors.delete(dispatch.application.sourceKey); }
   if (!wanted) return true;
@@ -20341,9 +20696,9 @@ function moveOnFromSwitch(failed: LimitTurn, row: FailoverRow): boolean {
   return true;
 }
 /** The same for a switch that failed before its engine took the turn at all. */
-function startFailedSwitch(failed: LimitTurn | undefined): boolean {
+function startFailedSwitch(failed: LimitTurn | undefined, failure: unknown): boolean {
   const row = unsentSwitchOf(failed);
-  return Boolean(failed && row && moveOnFromSwitch(failed, row));
+  return Boolean(failed && row && moveOnFromSwitch(failed, row, failure instanceof SwitchLeftPlan));
 }
 function authorizeFailoverResend(row: FailoverRow): boolean {
   if (!row.ownerAuthorized) return true;
@@ -20829,6 +21184,8 @@ async function startTurnAdmitting(
     /** This turn goes on with the owner's own work: the Continue of its hand-over (continuedTurn), or a teammate's ask, hand-over or answer in it.
      * Absent on an ask, hand-over or answer that 1.0.26 queued. */
     ownWork?: boolean;
+    /** The level of the turn that asked, handed over or is resumed, taken when it did. */
+    sourceLevel?: CardLevel;
     /** The asking turn's own ceiling, before routineAuthority was capped at the level this bot had when it was asked. */
     askerCeiling?: RoutinePermissionMode;
     decisionRoutineSource?: Extract<Initiator, { sourceRunId: string }>;
@@ -21150,6 +21507,7 @@ async function startTurnAdmitting(
   const ownerHandoff = surfacesForOwner && handoffSource !== undefined && !isUnattendedOrRoutine(handoffSource) && opts?.routineAuthority === undefined && opts?.automationAncestry !== true;
   // The mark it ends still counts for this turn's ancestry below (ASTRA f6cb00d69c): the hand-off ends the window as the owner's words do,
   // but the phone, email and venue mounts and the ancestry later hops inherit stay as they were with the mark.
+  if (outsideWorkMarks.has(threadId)) clearUnattended(threadId);
   const handoffEndsMark = ownerHandoff && isUnattended(threadId);
   if (opts?.automationSource === "webhook" || opts?.automationSource === "channel" || opts?.unattended) markUnattended(threadId);
   else if (unattendedMarkAction({ ...opts, ownerHandoff }, humanIsOwner) === "clear") clearUnattended(threadId);
@@ -21165,8 +21523,13 @@ async function startTurnAdmitting(
   const request = (opts?.projectCardRun ?? opts?.sharedWorkRun)?.request;
   const hopFrom = opts?.handoffSourceThreadId ?? (opts?.askerWake ? threadId : undefined);
   // (a hop 1.0.26 queued does not say: with a routine's ceiling or an outside event's mark it is not taken for the owner's)
-  const goesOnAs: CardLevel | undefined = card ? card.continueAt ?? workLevelAt(threadId, card.at) : (opts?.ownWork ?? (request ? requestOwnWork(request)
+  const goesOnAs: CardLevel | undefined = card ? workLevelAt(threadId, card.at, card) : (opts?.ownWork ?? (request ? requestOwnWork(request)
     : hopFrom !== undefined && !opts?.routineAuthority && !opts?.unattended && lineLevel(hopFrom, Date.now()) === "own")) ? "own" : undefined;
+  // An outside event's work goes on as the event's: its card, and what its turns ask, hand over, assign or are woken by, though the owner wrote here
+  // since or Murage restarted. It is known by the card or by the turn that asked, never by the unattended mark: the owner's routine wears that too.
+  const hopSource = request ? requestSourceThread(request.id) : opts?.unattended ? hopFrom : undefined; // (a hop an earlier version queued does not carry its level)
+  const workFrom = goesOnAs !== undefined && goesOnAs !== "own" ? goesOnAs : opts?.sourceLevel ?? (goesOnAs === undefined && hopSource ? workLevelAt(hopSource, request?.createdAt) : undefined);
+  const outsideWork = workFrom !== undefined && workFrom !== "own" && workFrom.outside === true;
   const turnAncestryInput = {
     automationThread: handoffEndsMark || isAutomationThread(bot.id, threadId), carried: opts?.automationAncestry === true || goesOnAs !== undefined && goesOnAs !== "own",
     automationSource: opts?.automationSource, routineRunId: opts?.routineRunId, routineAuthority: opts?.routineAuthority,
@@ -21197,7 +21560,7 @@ async function startTurnAdmitting(
   // A carried authority is an already resolved ceiling, including a lower
   // owner choice; it must never be reinterpreted as an inherited default.
   const inheritedRoutine = opts?.routineAuthority ? { ...opts.routineAuthority, permissionExplicit: true }
-    : goesOnAs && goesOnAs !== "own" ? capQueuedPeerSource({ ...goesOnAs, permissionExplicit: true }, routineConversationMode(threadId))
+    : goesOnAs && goesOnAs !== "own" ? capQueuedPeerSource({ permissionMode: goesOnAs.permissionMode, triggerSource: goesOnAs.triggerSource, permissionExplicit: true }, routineConversationMode(threadId))
     : humanIsOwner && surfacesForOwner && !opts?.unattended
     ? ((opts?.cardContinuation || opts?.memoryRedispatch) && !opts?.askerWake && goesOnAs !== "own" ? routinePeerSources.get(threadId) : undefined)
     : undefined;
@@ -21213,6 +21576,8 @@ async function startTurnAdmitting(
   } else {
     routinePeerSources.delete(threadId);
   }
+  // (a ceiling the asking turn itself was under stays, though it lowers nothing now)
+  if (opts?.askerWake && opts.sourceLevel && opts.sourceLevel !== "own" && opts.sourceLevel.owners) ownCeiling = opts.sourceLevel.permissionMode;
   if (routineLevel) Object.assign(bot, applyRoutinePermissionMode(bot, routineLevel.mode));
   // The owner talking in a routine's own conversation: the composer there
   // shows (and sets) the routine's level, so that is the level the owner's
@@ -21228,6 +21593,8 @@ async function startTurnAdmitting(
   // A draft-only bot (server/draft-only.ts) runs at Ask with nothing outside Murage, after every level above: no routine,
   // ceiling, conversation or stored flag lifts it.
   if (profile.draftOnly) draftOnlyClamp(bot);
+  // No limits changes what asks, never whose turn this is.
+  if (outsideWork && !isUnattended(threadId)) { markUnattended(threadId); outsideWorkMarks.add(threadId); }
   // Capture through the same source resolver used by every peer hold. Read the
   // applied flags after all lowering; a later routine edit cannot widen held work.
   const admittedRoutine = routinePeerSource(threadId, botId)
@@ -21241,13 +21608,13 @@ async function startTurnAdmitting(
   // same instruction run after run never reads as the owner asking again.
   const routineRunName = routineLevel ? routines?.listRoutines().find((routine) => routine.id === routineLevel.routineId)?.name : undefined;
   const routineRunPrompt = routineRunName && (opts?.automationSource === "schedule" || opts?.automationSource === "manual")
-    ? { trigger: opts.automationSource, routineName: redactSecretsInText(routineRunName) }
+    ? { trigger: opts.automationSource, routineName: redactSecretsInText(routineRunName), runId: opts.routineRunId }
     : undefined;
   // who this turn is for, as Full access reads it (fullAccessTurnOrigin)
   const fullAccessOrigin: FullAccessOrigin = !humanIsOwner || (opts?.userMessage?.senderSubject ?? opts?.senderSubject ?? storedSender(store, threadId, opts?.continuationCardId)) === "" ? "other"
     : opts?.automationSource === "channel" ? opts?.notOwnerAudience === true ? "other" : "owner-channel"
     : opts?.unattended ? "other" // (an explicitly unattended turn never had a routine level or an inherited ceiling before wakes did)
-    : opts?.cardContinuation && !routineLevel && isUnattended(threadId) ? "other" // an outside event's card or Continue keeps its level and is no routine
+    : (opts?.cardContinuation || outsideWork) && !routineLevel && isUnattended(threadId) ? "other" // an outside event's work, card or Continue keeps its level and is no routine
     : routineLevel || inheritedRoutine ? "routine"
     : opts?.automationSource !== undefined || opts?.unattended || isUnattended(threadId) ? "other" : "owner";
   // Whose work this turn does (workLevelAt), decided here and nowhere else: the owner's, or an automation's at the level the turn runs at. What
@@ -21256,8 +21623,10 @@ async function startTurnAdmitting(
   // with it (a card, Your turn, an ask, a hand-over, a wake) stays under it.
   const ownersLine = (isOwnerOrigin(opts?.origin) || opts?.queuedOwnerProof === true) && !commsDepth && !opts?.cardContinuation;
   const ownersTurn = goesOnAs === "own" ? humanIsOwner && surfacesForOwner : fullAccessOrigin === "owner" && surfacesForOwner && (!turnPhoneAncestry || ownersLine);
-  const turnLevel: CardLevel = ownersTurn && ownCeiling ? { permissionMode: ownCeiling, triggerSource: inheritedRoutine?.triggerSource ?? "manual" }
-    : ownersTurn || fullAccessOrigin === "owner-channel" ? "own" : { permissionMode: botPermissionMode(bot), triggerSource: admittedRoutine?.triggerSource ?? "manual" };
+  const turnLevel: CardLevel = ownersTurn && ownCeiling ? { permissionMode: ownCeiling, triggerSource: inheritedRoutine?.triggerSource ?? "manual", owners: true }
+    : ownersTurn || fullAccessOrigin === "owner-channel" ? "own" : { permissionMode: botPermissionMode(bot), triggerSource: admittedRoutine?.triggerSource ?? "manual",
+      ...(goesOnAs !== undefined && goesOnAs !== "own" && goesOnAs.owners ? { owners: true as const }
+        : outsideWork || fullAccessOrigin === "other" && (opts?.automationSource === "webhook" || opts?.automationSource === "channel") ? { outside: true as const } : {}) }; // (an answered card of the owner's work goes on as theirs)
   const task = store.taskByThread(bot.id, threadId);
   if (!task) throw Object.assign(new Error("no such task"), { status: 404 });
   if (task.sharedWork) {
@@ -21525,7 +21894,7 @@ async function startTurnAdmitting(
   // From admission this turn owns the thread. Any throw before its background setup takes the run over gives the
   // thread back (admitted-turn.ts): a routine due at boot that threw here kept its slot until restart (rehearsal 2).
   // What this turn's own failure handler has settled, read by the give-back if that handler itself fails.
-  const admitted: DirectAdmittedTurnState = { keepThread: false, reported: false, clearMemoryCause: () => memoryRefusalCauses.delete(userMessage.id), rejectionOwner: directTurnRejectionOwner(run, task) };
+  const admitted: DirectAdmittedTurnState = { keepThread: false, reported: false, clearMemoryCause: () => memoryRefusalCauses.delete(userMessage.id), rejectionOwner: directTurnRejectionOwner(run, task), senderSubject: userMessage.senderSubject };
   const directHumanInput = !userMessage.automation && !opts?.automationSource && !opts?.cardContinuation && !opts?.delegationRun && !opts?.projectCardRun && !opts?.sharedWorkRun && !opts?.unattended && !opts?.routineRunId && !opts?.askerWakeId && !opts?.via && !commsDepth && opts?.memorySkillSource === undefined && userMessage.role === "user" ? userMessage.text : undefined;
   // 1.0.22 heldrest C: the floor is owed from the start of an owner's typed last resort, so a refusal at its setup (before its prompt is
   // built, e.g. the memory mode changed) still gets it; once that prompt is built the floor stays owed only if it replayed stored lines.
@@ -22056,8 +22425,13 @@ async function startTurnAdmitting(
             noLimits: hasNoLimits(effective) && noLimitsAppliesTo(origin,origin === 'owner' || origin === 'owner-channel' || origin === 'owner-routine' ? effective : store.bot(bot.id) ?? live) };
         });
   // PHONEAUD + MAIN Q-P6: no phone authority for a turn with automation ancestry, No limits included (fail closed until Sean rules)
-  const noLimitsPhone = phoneOwnerTurn && directOwnerAudience && serviceNoLimits(dispatchClaimId, threadId, bot.id) && phonesOfferedNow();
-  if (noLimitsPhone || phoneOwnerTurn && (opts?.phoneTicket === PHONE_TICKET && opts.automationSource === undefined && opts.delegationRun === undefined && opts.cardContinuation === undefined
+  // Both grants need the owner's own new line (never a hand-off, a routine or a continued card), written by this install's owner, in their
+  // private chat. turnSender is the line's stored sender on every path: a send, a queued line, a resend, a failover, an edit.
+  const phoneStart = phoneOwnerTurn && ownerOwnStart(ownerStartFacts) && !opts?.chainNotOwner && !opts?.notOwnerAudience
+    && (opts?.chainRootThreadId === undefined || opts.chainRootThreadId === threadId)
+    && (!profileSubject || turnSender === profileSubject) && phonesOfferedNow() && ownerPhoneThread(bot.id, threadId);
+  const noLimitsPhone = phoneStart && serviceNoLimits(dispatchClaimId, threadId, bot.id);
+  if (noLimitsPhone || phoneStart && (opts?.phoneTicket === PHONE_TICKET && opts.automationSource === undefined && opts.delegationRun === undefined && opts.cardContinuation === undefined
     && opts.askerWake === undefined && !opts.commsDepth && !opts.unattended && (opts.origin === "desktop" || opts.origin === "companion"))) {
     phoneAuthorities.mint({ threadId, turnId: userMessage.id, generation: dispatchClaimId, origin: noLimitsPhone ? "no-limits" : opts?.origin === "companion" ? "companion" : "desktop", botId: bot.id, ...(opts?.sendId ? { sendId: opts.sendId } : {}) });
     if (!noLimitsPhone) {
@@ -22069,6 +22443,10 @@ async function startTurnAdmitting(
   internalTurnOwners.get(threadId)!.ownerPackAuthority = ownerPackAuthority;
   if(opts?.memorySkillSource)internalTurnOwners.get(threadId)!.memorySkillSource=opts.memorySkillSource;
   const submissionBoundary = new TurnSubmissionBoundary(() => !store.activeBot(botId));
+  if (opts?.routineRunId && (opts.automationSource === "schedule" || opts.automationSource === "manual")) {
+    const check = routines!.promptCheck(opts.routineRunId, opts.routineDispatchSeq);
+    submissionBoundary.alsoCheck(() => { if (!submissionBoundary.hasConfirmedSubmission) check(); });
+  }
   if (opts?.busyResend) submissionBoundary.disallowReplay();
   admitted.submissionBoundary = submissionBoundary;
   directTurnDispatchClaims.set(threadId, { id: dispatchClaimId, botId:bot.id, threadId, phase: "setup", get canRetry() { return submissionBoundary.canRetry; } }); wakeLoopWatch();
@@ -23242,10 +23620,15 @@ async function startTurnAdmitting(
       // a primer that says "trusted" over a turn dispatched untrusted is
       // exactly the kind of confident-and-wrong the primer exists to stop.
       const { folderTrust, onFolderPolicyApplied } = pre.sync("folder-trust", () => folderTrustGateFrom(folderTrustAnswer));
+      const phonesHere = phonesOfferedNow();
       const phoneLines = phoneInstructionLines({
+        // Read only where phone tools are on: without them no phone word is said, and the thread check walks the whole roster.
+        ownerAudience: directOwnerAudience, marked: phonesHere && phoneMarkedComputer(), privateChat: phonesHere && ownerPhoneThread(bot.id, threadId),
+        handedOver: turnPhoneAncestry || Boolean(opts?.automationSource || opts?.commsDepth || opts?.delegationRun || opts?.askerWake || opts?.cardContinuation
+          || opts?.routineRunId || opts?.routineAuthority || opts?.projectCardRun || opts?.sharedWorkRun),
         // An engine that cannot mount phone tools is never told about them, with or without an authority (S21).
-        hasGrant: serviceNoLimits(dispatchClaimId, threadId, bot.id) || Object.keys(bot.phoneApps ?? {}).length > 0 && driverMountsPhoneJobs(instance.driverKind), offered: phonesOfferedNow(),
-        authority: phoneAuthorities.live(dispatchClaimId) !== null, mounted: Boolean(integrations.phoneJobs), via: Boolean(opts?.via) && !serviceNoLimits(dispatchClaimId, threadId, bot.id),
+        hasGrant: serviceNoLimits(dispatchClaimId, threadId, bot.id) || Object.keys(bot.phoneApps ?? {}).length > 0 && driverMountsPhoneJobs(instance.driverKind), offered: phonesHere,
+        authority: phoneAuthorities.live(dispatchClaimId) !== null, mounted: Boolean(integrations.phoneJobs), via: Boolean(opts?.via),
       });
       const primer = pre.sync("primer", () => capabilitiesPrimer(turnCapabilityFacts({
         instance, integrations, model, providerRoute, cwd, folderTrust,
@@ -23270,6 +23653,10 @@ async function startTurnAdmitting(
         emailAbsentLine: emailPrimerLine,
         phoneAbsentLine: phonePrimerLine,
         askingPhone: typeof askingPhoneOf(dispatchClaimId) === "string",
+        phoneToolsMissing: phoneToolsMissingText(
+          serviceNoLimits(dispatchClaimId, threadId, bot.id) || Object.keys(bot.phoneApps ?? {}).length > 0,
+          instance.adapter.capabilities.agentsMcp === true && driverMountsPhoneJobs(instance.driverKind),
+        ),
       })));
       // The system prompt as a labelled list, joined to the same bytes the
       // inline concatenation sent (bot-shapes.test.ts), and kept as this
@@ -23774,6 +24161,7 @@ async function startTurnAdmitting(
           // MAIN-RULING REMOVAL: the owner's own direct turn (its settled reader) is sent with the pins it was built with
           else if (memoryReceipt && !readsSettledView(directFence.reader)) assertMemoryPinsAtSubmissionOrRevoked(memoryReceipt);
         }
+        if (!opts?.delegationRun && requestEndedBeforeSubmission(dispatchClaimId, submissionBoundary)) throw new DirectTurnSetupCancelled("turn stopped before the provider call");
         limitTurns.assertCanSubmit(threadId);
         validateOwnerLimitDispatch(threadId, dispatchClaimId);
         // A release on this thread after the dispatch decided raises the seal above the session it was about to resume.
@@ -24615,7 +25003,7 @@ async function startTurnAdmitting(
       const movedOn = !commandSetupRefusal && !keptForNextStart && !keptWhileHeld && !submissionBoundary.hasReleasedSubmission && !submissionBoundary.hasConfirmedSubmission
         // (a bot without its own sign-in on a Cloud home keeps the sign-in card)
         && !(failure instanceof DirectTurnSetupCancelled || failure instanceof SpendGateRefusal || failure instanceof BackupRefusedError || failure instanceof SignInRequiredError || isMemoryContextRevoked(failure))
-        && startFailedSwitch(limitTurns.get(threadId));
+        && startFailedSwitch(limitTurns.get(threadId), failure);
       if (movedOn) admitted.failureCardWritten = true;
       if (!commandSetupRefusal && !keptForNextStart && !keptWhileHeld && !movedOn) {
         if (opts?.busyResend && showBusyForkCard(opts.busyResend)) {
@@ -24643,7 +25031,7 @@ async function startTurnAdmitting(
         // card then offers Retry, never Models); the code stays in the technical details. Only a code on Murage's own list: an engine's or
         // provider's code (sign-in, usage limit, quota, model) keeps its own words and its own card.
         const startCode = guardError || localFailure ? undefined : murageFailureCode(failure);
-        const message = startCode ? murageStartFailureLine(startCode) : detail;
+        const message = startCode ? murageStartFailureLine(startCode) : isLowDisk(failure) && !localFailure ? DISK_FLOOR_OWNER_COPY : detail;
         if (!resendOffer) store.appendMessage(threadId, murageLine({
           role: "bot",
           kind: "activity",
@@ -24726,6 +25114,34 @@ const SETUP_RETRY_CODE = /^(?:wipe-[a-z0-9]+(?:-[a-z0-9]+)*|instance_not_attache
 /** The provider route of a turn changed between its preparation and its send: Murage's own race, never the owner's to resend. */
 class ProviderRouteChanged extends Error { readonly code = "provider_route_changed"; constructor() { super(murageStartFailureLine("provider_route_changed")); } }
 
+/** The failure line of a turn that ended on a full disk, shown from memory until writeCard stores the same row (unstored-lines.ts). */
+function showUnstoredFailure(botId: string, threadId: string, state: DirectAdmittedTurnState): void {
+  if (state.unstoredLine || state.failureCardWritten || !state.rejectionOwner.current() || !store.taskByThread(botId, threadId)) return;
+  const line: Message = { id: randomUUID(), at: Date.now(), parentId: store.leafOf(threadId), ...murageLine({ role: "bot" as const, kind: "activity" as const, tool: turnFailureDiagnostic(DISK_FLOOR_OWNER_COPY) }),
+    ...(state.senderSubject !== undefined ? { senderSubject: state.senderSubject } : {}) };
+  state.unstoredLine = line;
+  keepUnstoredLine(threadId, line, () => storeShownFailure(botId, threadId, state));
+  broadcastRow("message", threadId, line, line.senderSubject === undefined);
+}
+
+/** A sender context no reader but the owner's desktop has (transcriptViewer). */
+const OWNER_DESKTOP_ONLY = "owner-desktop";
+/** Stores a failure line that had to wait: behind the message it belongs to and for the readers of that message, also when somebody else wrote since. If that
+ * message is gone, nobody can tell who may read the line, so it goes to the owner's desktop only. */
+function storeWaitedFailure(threadId: string, state: DirectAdmittedTurnState, under: { parentId?: string | null; at: number }, message: string, id?: string): void {
+  const parentId = under.parentId && store.messageById(threadId, under.parentId) ? under.parentId : undefined;
+  const readers = parentId === undefined ? OWNER_DESKTOP_ONLY : state.senderSubject;
+  store.insertMessageAfter(threadId, parentId, murageLine({ role: "bot", kind: "activity", at: under.at, tool: turnFailureDiagnostic(message), ...(readers !== undefined ? { senderSubject: readers } : {}) }), id);
+  state.failureCardWritten = true;
+}
+/** The shown line's row, under the id it was shown with. It leaves memory once it is stored, or when its chat is gone. */
+function storeShownFailure(botId: string, threadId: string, state: DirectAdmittedTurnState): void {
+  const shown = state.unstoredLine;
+  if (!shown) return;
+  if (!state.failureCardWritten && store.taskByThread(botId, threadId)) storeWaitedFailure(threadId, state, shown, DISK_FLOOR_OWNER_COPY, shown.id);
+  dropUnstoredLine(threadId, shown);
+}
+
 /** Gives back a direct turn's thread when its start, or its own failure handling, failed after admission
  * (startAdmittedTurn, giveBackAdmitted): the run's per-turn marks end; a thread the handler chose to keep (engine stop
  * unconfirmed) stays kept; otherwise the slot is released while this run still owns it, the bot is marked idle unless a
@@ -24746,12 +25162,27 @@ function giveBackAdmittedTurn(run: DirectThreadRun<BotRecord>, botId: string, th
       catch (settleError) {
         // a settle that meets the lock past the busy wait, or a full disk, is made by the room sweep, which then gives the thread back the same way (release,
         // the failure card, the drains): the owner is never left with a held thread and no failure (MAIN-RULING n4:17674 (4))
+        // On a full disk the chat shows the disk line from memory until then, and the ended turn is no longer watched.
+        if (isLowDisk(settleError)) { watchdog.settle(threadId, generation); if (!keptForNextStart && !(error instanceof DirectTurnSetupCancelled)) showUnstoredFailure(botId, threadId, state); settleOwedEndsSoon(); }
+        // A failure the owner has been told is not work a quit keeps for the next start (keepOwnerTurnForNextStart), although its end is still owed.
+        const batch = directAttemptBatches.get(generation);
+        if (batch && (state.unstoredLine || state.failureCardWritten || state.reported)) batch.keepable = false;
         if (isLockBusy(settleError) || isLowDisk(settleError)) failedSendSettles.set(`turn:${generation}`, () => {
           // (a run its own failure handling already let go still owes its card and the chat's idle state, until a Stop or a newer turn has the chat)
-          if (!directRuns.current(run) && !state.rejectionOwner.current()) return;
-          settleDirectAttempts(generation, "failed");
-          giveBackAdmittedTurn(run, botId, threadId, state, phase, error, onDispatchError, true);
+          if (directRuns.current(run) || state.rejectionOwner.current()) {
+            settleDirectAttempts(generation, "failed");
+            giveBackAdmittedTurn(run, botId, threadId, state, phase, error, onDispatchError, true);
+          }
+          // a Stop meanwhile took the failure's report with it, not the chat's end: a chat with no turn is not busy, also while its shown line cannot
+          // be stored yet, and what waits behind the turn goes on
+          try { storeShownFailure(botId, threadId, state); }
+          finally {
+            if (!directRuns.get(threadId) && store.taskByThread(botId, threadId)?.busy) {
+              store.setTaskActivity(botId, threadId, "idle"); retryDelegationsWaitingOn(botId); drainQueuedSends();
+            }
+          }
         });
+        state.failedUnder ??= { parentId: store.leafOf(threadId), at: Date.now() };
         throw settleError;
       }
     },
@@ -24776,20 +25207,25 @@ function giveBackAdmittedTurn(run: DirectThreadRun<BotRecord>, botId: string, th
     },
     report: (failure) => {
       if (!ownsRejectedConversation || !state.rejectionOwner.current()) return;
-      const message = ownerFencedLine(failure) ?? (failure instanceof Error ? failure.message : String(failure));
+      const message = state.unstoredLine || isLowDisk(failure) ? DISK_FLOOR_OWNER_COPY : ownerFencedLine(failure) ?? (failure instanceof Error ? failure.message : String(failure));
       // Preparation runs after the send acknowledgement. Ordinary owner sends
       // have no error callback, so the conversation must carry the failure.
       try {
         if (!state.failureCardWritten && !keptForNextStart && !(failure instanceof DirectTurnSetupCancelled)) {
           const writeCard = () => {
+            if (state.unstoredLine) { storeShownFailure(botId, threadId, state); return; }
             if (state.failureCardWritten || !store.taskByThread(botId, threadId)) return;
-            store.appendMessage(threadId, murageLine({
-              role: "bot", kind: "activity", tool: turnFailureDiagnostic(message),
-            }));
+            if (state.failedUnder) { storeWaitedFailure(threadId, state, state.failedUnder, message); return; }
+            store.appendMessage(threadId, murageLine({ role: "bot", kind: "activity", tool: turnFailureDiagnostic(message) }));
             state.failureCardWritten = true;
           };
           // a card write that meets a lock past the busy wait, or a full disk, is made by the room sweep: the failure is never silent (MAIN-RULING n4:17674 (4))
-          try { writeCard(); } catch (cardError) { if (!isLockBusy(cardError) && !isLowDisk(cardError)) throw cardError; failedSendSettles.set(`card:${generation}`, writeCard); }
+          try { writeCard(); } catch (cardError) {
+            if (isLowDisk(cardError)) { showUnstoredFailure(botId, threadId, state); settleOwedEndsSoon(); }
+            else if (!isLockBusy(cardError)) throw cardError;
+            state.failedUnder ??= { parentId: store.leafOf(threadId), at: Date.now() };
+            failedSendSettles.set(`card:${generation}`, writeCard);
+          }
         }
       } finally {
         if (!state.dispatchErrorCalled) {
@@ -24800,6 +25236,8 @@ function giveBackAdmittedTurn(run: DirectThreadRun<BotRecord>, botId: string, th
     },
     // nothing settles a turn that never started (or whose failure handling stopped part way), so the drains a settle would run happen here
     drain: () => {
+      // the end is stored: its cleanup is finished here too, or its release note keeps every message waiting in this chat in line
+      finishDirectAttemptEffects(generation);
       for (const drain of [drainQueuedSends, drainConnectorResumes, drainSecretResumes, drainTeamIncidents]) {
         try { drain(); } catch (drainError) { console.error(`[turn] a queue drain after a give-back failed: ${drainError instanceof Error ? drainError.message : String(drainError)}`); }
       }
@@ -24823,11 +25261,12 @@ function routineSourceOwner(run: RoutineRun) {
   return group?.memberIds.includes(bot.id) ? { bot, group, threadId } : null;
 }
 
+const ownerBotRun = (run: RoutineRun): boolean => !(run.target !== "bot" || run.humanPrincipal || run.notOwnerAudience || run.channelOrigin || run.telegramConnectionId || run.triggerSource === "channel");
 /** MAIN-RULING :35078 Q1 (H53c, DESIGN-ROUTINEAUD-1026 A1): an owner bot run's report goes only to the owner's own unshared chat, read when
  * its card is written; any other chat (a room, shared work, a lookup that fails) gets the status line and the link. Room-goal and channel
  * runs keep their card. Cards written before a person joined are not rewritten. */
 function routineFullReport(run: RoutineRun, threadId: string): boolean {
-  if (run.target !== "bot" || run.humanPrincipal || run.notOwnerAudience || run.channelOrigin || run.telegramConnectionId || run.triggerSource === "channel") return true;
+  if (!ownerBotRun(run)) return true;
   try { return isOwnUnsharedThread(store.bot(run.watch?.ownerBotId ?? run.botId) ?? undefined, threadId); } catch { return false; }
 }
 
@@ -25053,6 +25492,13 @@ const routineDeliveryDeps: RoutineDeliveryDeps = {
   },
   recordDelivery: (runId, threadId) => { routines?.recordRunDelivery(runId, threadId); },
   fullReport: (run, threadId) => routineFullReport(run, threadId),
+  reportRow: (run) => {
+    const { threadId, startedAt, finishedAt } = run;
+    if (!ownerBotRun(run) || !threadId || startedAt === undefined || finishedAt === undefined) return undefined;
+    // the run's report is its last reply, whatever that one holds; a reply that was never masked needs no other reading
+    const last = store.messagePage(threadId, 100)?.messages.findLast(row => row.role === "bot" && row.kind === "text" && row.at >= startedAt && row.at <= finishedAt);
+    return last?.ownerMasked === true ? last.id : undefined;
+  },
 };
 function mainChatFits(bot: BotRecord, run: RoutineRun, threadId: string): boolean {
   return threadId !== run.threadId && !routines?.routineForConversation(threadId) && isOwnUnsharedThread(bot, threadId);
@@ -25455,6 +25901,14 @@ routines = new RoutineManager({
     const threadId = randomUUID();
     return keptOnRefusal(() => store.createGroupTask(groupId, title, false, threadId), () => store.group(groupId)?.tasks?.find(candidate => candidate.threadId === threadId));
   },
+  // the routine and its room card are two records: the card leaves "needs you" with the run (the Inbox counts the card)
+  goalAnswered: (run) => {
+    if (!run.threadId) return;
+    let card: Message | undefined;
+    store.scanNewest(run.threadId, (message) => message.goalRun?.runId === run.id && Boolean(card = message), Number.MAX_SAFE_INTEGER);
+    const goal = card?.goalRun;
+    if (card && goal && goal.status !== "completed") store.patchMessage(run.threadId, card.id, { text: `Goal completed: ${goal.detail || goal.goal}`, goalRun: { ...goal, status: "completed" } });
+  },
   // F2: Run now refuses a closed or ended project's routine; a group that is not a project is open
   projectOpen: (groupId, threadId, botId) => {
     const settings = projectSettingsFor(database(), groupId);
@@ -25614,7 +26068,7 @@ bootStep("groups.interruptedGoals", () => store.reconcileInterruptedGroupGoals((
         ? "stopped"
         : "failed"
   );
-  const detail = run.output ?? run.error ?? (
+  const detail = run.output ?? run.error ?? run.attention ?? (
     status === "completed"
       ? "The scheduled team goal completed before Murage restarted."
       : status === "stopped"
@@ -25623,6 +26077,12 @@ bootStep("groups.interruptedGoals", () => store.reconcileInterruptedGroupGoals((
   );
   return { status, detail, finishedAt: run.finishedAt ?? groupGoalRecoveryAt };
 }), undefined);
+// The owner's answer in the room and the end of the run it answers are two saves in two stores: an answer whose second save never came (a
+// crash, or a version that made none) ends its run here. Before rooms.boot, which retires the debt ownerAnswerStored reads.
+bootStep("routines.answeredGoals", () => {
+  for (const run of recoveredRoutineGoalRuns.values())
+    if (run.threadId && isParkedGoal(run) && ownerAnswerStored(run.id, run.threadId)) routines!.ownerAnsweredGoal(run.threadId, "You answered in the room.");
+}, undefined);
 calendarCalls = new CalendarCallManager({
   botExists: (botId) => Boolean(store.bot(botId)),
   onDue: deliverCalendarCall,
@@ -25941,6 +26401,19 @@ function telegramProjectTurn(run: Pick<RoutineRun, "id" | "botId" | "deliveryId"
   return { threadId: target.threadId, status, at: child.dispatchedAt };
 }
 
+/** A run's `output` is a summary, cut at RUN_OUTPUT_MAX. For a chat that sends the answer itself: the same reply, whole, from this
+ * run's own turn in its conversation. A reply that is gone, or held back since, keeps the summary. */
+function withWholeAnswer(run: RoutineRun | null): RoutineRun | null {
+  const cut = run?.output;
+  if (!run?.threadId || !run.channelTurnId || !cut || cut.length < RUN_OUTPUT_MAX) return run;
+  for (const row of store.turnRowsBounded(run.threadId, run.channelTurnId).reverse()) {
+    if (row.role !== "bot" || row.kind !== "text" || !row.text) continue;
+    const whole = redactSecretsInText(row.text).trim();
+    if (whole.startsWith(cut)) return { ...run, output: whole };
+  }
+  return run;
+}
+
 const telegram: TelegramService = new TelegramService({ dataDir: DATA_DIR,
   project: (connectionId, botId, input) => {
     const webhookId = "telegram:" + connectionId;
@@ -25975,7 +26448,10 @@ const telegram: TelegramService = new TelegramService({ dataDir: DATA_DIR,
   projectCurrent: (id, deliveryId, response): boolean => {
     const run = routines!.runById(id);
     if (!run || run.deliveryId !== deliveryId || !telegramProjectCurrent(run)) return false;
-    return !response || telegramProjectResult(run).output?.slice(0, 4096) === response;
+    if (!response) return true;
+    const { output } = telegramProjectResult(run);
+    // The second form is a reply an earlier release saved, cut at the limit.
+    return !!output && (telegramReplyParts(output).includes(response) || output.slice(0, 4096) === response);
   },
   onResume: () => { cancelTelegramWork(); pumpRoomDispatcher(); },
   isCurrentTarget: targetBotId => store.workspaceChief()?.id === targetBotId,
@@ -25995,7 +26471,7 @@ const telegram: TelegramService = new TelegramService({ dataDir: DATA_DIR,
       botId: targetBotId, runOn: "ember", receivedAt: Date.now(), ...input,humanPrincipal });
   },
   runResult: id => {
-    const run = routines!.runById(id);
+    const run = withWholeAnswer(routines!.runById(id));
     if (run?.telegramProject) return telegramProjectResult(run);
     if(run){try{if(!run.humanPrincipal)throw new Error("unbound");assertHumanPrincipal(run.humanPrincipal);}catch{return {status:"failed",error:"Channel person binding changed. Review this task in Murage."};}}
     return run ? { status: run.status, output: channelReplyText(store.bot(run.botId), run.output, (text) => redactSecretsInText(text)), error: run.error ? redactSecretsInText(run.error) : run.error, notice: channelLimitNotice(run) } : null;
@@ -26460,6 +26936,8 @@ const libraryRollbackStore: LibraryProposalDeps["store"] = {
   groupName: id => store.group(id)?.name ?? id,
   groupMemberIds: id => store.group(id)?.memberIds ?? [],
   deleteGroup: id => { store.deleteGroup(id); },
+  assertBotDeletable: id => store.assertCanDelete(store.threadIdsForBot(id), id),
+  assertGroupDeletable: id => { const group = store.group(id); if (group) store.assertCanDelete([group.threadId, ...(group.tasks ?? []).map(task => task.threadId)]); },
 };
 
 // ---- CHIEF-TRANSFER (designs/CHIEF-TRANSFER-1023.md r3): the owner-only hand-over of the workspace Chief role ----
@@ -27271,6 +27749,7 @@ type GroupMemberTurnOutcome =
   | "unavailable";
 type GroupTurnOrchestration = {
   senderSubject?: string;
+  finishGoalText?: boolean;
   systemInstructions: string;
   followMentions: boolean;
   result: { replyText?: string; outcome?: GroupMemberTurnOutcome; stopReason?: string | null; fluxDecision?: import("../shared/flux-busyloop.ts").Decision; murageStartFailure?: true; /** a step of this turn ran or may have run (stepMayHaveRun): running the turn again could do it twice */ stepRan?: true };
@@ -28404,17 +28883,28 @@ async function acceptBotSend(input: { bot: BotRecord; threadId: string; text: st
   settleOwedSends(input.threadId); // a refusal still owed is made before this press reads the row: outside its transaction
   const { bot, threadId, text, sendId, ownerResend, presentedGeneration, presentedStop, actionId, replyTo, origin, unprovenSend, typedStop, phoneCarry, ownerActs: ownerActsFact, isolated, queueOnly, via, viaDevice, attachments, postTo, quoteMessageId, fromLine } = input;
   const fingerprint = input.fingerprint ?? sendFingerprint(text, replyTo?.id);
+  // only the owner's own line can be a typed Stop: the same words on a quoted reply, or from an unproven phone, are a message
+  const mayStop = typedStop && !unprovenSend && !replyTo;
+  // before the words can answer an open question or take a place in line; a repeat of a recorded send gets that send's own outcome
+  if (postTo && !(mayStop && typedStopApplies(bot, threadId, text)) && !(sendId && sendStore.outcome(threadId, sendId, "bot", bot.id))
+    && (queueOnly || directSendMustWait(bot.id, threadId))) throw Object.assign(new Error(POST_PICK_MUST_WAIT), { status: 409 });
   let stopBot: BotRecord | null = null;
   const accept = (line?: string) => {
     // Typed stop (designs/TYPED-STOP-107.md): decided before the row exists, never behind the thread's admission. From here to the start
     // of the cancellation is one synchronous section: the work stopped is the work that was running.
-    const live = typedStop && (line === undefined || line === text) && !unprovenSend && !replyTo ? botForDirectThread(bot.id, threadId) : null;
+    const live = mayStop && (line === undefined || line === text) ? botForDirectThread(bot.id, threadId) : null;
     const stopNow = Boolean(live && live.threadId === threadId && typedStopApplies(live, threadId, text));
     const acceptance = {
       kind: "bot" as const, ownerId: bot.id, threadId, isolated, ...(sendId ? { sendId } : {}), fingerprint, text: line ?? text,
       ...(replyTo?.id ? { replyToId: replyTo.id } : {}), origin, ...(senderSubject !== undefined ? { senderSubject } : {}), ...(queueOnly ? { queueOnly: true as const } : {}), ...(fromLine ? { fromLine } : {}), ...(input.guard ? { guard: input.guard } : {}), ...(via ? { via } : {}), ...(viaDevice ? { viaDevice } : {}), ...(attachments ? { attachments } : {}), ...(ownerResend ? { resend: true, ...(presentedGeneration ? { restoreGen: presentedGeneration } : {}), ...(presentedStop ? { stopGen: presentedStop } : {}), ...(actionId ? { actionId } : {}) } : {}),
     };
-    if (!stopNow) return sendStore.accept(acceptance);
+    if (!stopNow) {
+      // The pictures this chat uploaded are bound to their message in the row itself: the upload's own record (turn-images.ts pending) is
+      // gone after a restart, and the drain then reads them from here (steer-queue.ts).
+      let images: SendRow["attachments"] = null;
+      if (!attachments) try { images = turnImages.promote(threadId, acceptance.text); } catch { /* no reader for this chat: the send itself says so */ }
+      return sendStore.accept(images?.length ? { ...acceptance, attachments: images } : acceptance);
+    }
     stopBot = live;
     return sendStore.acceptTypedStop(acceptance);
   };
@@ -28599,6 +29089,7 @@ async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSend
     // Antigravity fails closed: a turn whose bot cannot be resolved does not spawn agy on a home.
     else if (instance.driverKind === "antigravityAgent") throw new Error(cloudHomeCopy.antigravityCouldNotCheck.replace("{bot}'s", "this bot's"));
   }
+  if (limitActiveDispatches.size) await assertSwitchStillOnPlan(built.threadId);
   // Validate the execution fence before minting audience authority. The
   // beforeSubmit fence remains in place for every actual/retried write.
   assertEngineInput(fence, built.prompt);
@@ -28669,6 +29160,7 @@ async function sendProjectUsageTurn(instance: ProviderInstance, built: BuiltSend
   }
   // first-token timing for the Flux Memory breaker (one site for every engine; foldRuntimeEvent settles it)
   fluxFirstTokenProbe.begin(turn);
+  if (!turn.prewarm && !turn.engineCommand) noteFluxTurnStart(turn.threadId, turn.providerRoute ? (turn.providerRoute.preset === "flux" ? turn.providerRoute.apiKey : null) : isFluxModel(turn.model) ? fluxKey() : null);
   // Flux memory read-back: the stamp is the bot's capture space once Flux's route is proven for it; the memory adapter keeps it only for
   // a driver that sends the one-block envelope (CLI engines keep the local prefix and send no read header)
   if (!turn.fluxReadSpaces) {
@@ -29367,6 +29859,23 @@ function projectThreadArchived(group: GroupRecord, threadId: string): boolean {
   return Boolean(group.channelProject && store.groupTaskByThread(group.id, threadId)?.archivedAt !== undefined);
 }
 
+/** Retry on an owner's send whose words wait as a "Not sent" message: that message's Send again and this Retry are ONE press. Retry takes the message off the
+ * list as the room's Send again does (takeResent), so a later Send again finds nothing to run. False: the words are that message's alone (it was sent again
+ * already, or a restore or a Stop holds it, which only its own Send again releases). A send that has its line, or that the owner cancelled while it waited
+ * or dismissed, has no other way to run again. */
+function takeNotSentForRetry(old: RoomRequest, threadId: string): boolean {
+  if (ownerWordsOwed(old)) keepRefusedOwnerSend(old);
+  if (ownerWordsOwed(roomRequest(database(), old.id)!)) return false;
+  const chip = sendStore.byQueueId(old.groupId, old.id) ?? (old.sendId ? sendStore.outcome(threadId, old.sendId, "group", old.groupId) : undefined);
+  if (!chip) return true;
+  const press = `retry:${old.id}`, receipt = sendStore.attemptFor(chip);
+  if (chip.restoreHeld || chip.stopped || (receipt && sendStore.attempts()!.resent(receipt.attemptId))) return false;
+  if (chip.status === "cancelled") return !chip.actionId || chip.actionId === press;
+  if (chip.status !== "refused" && chip.status !== "failed") return false;
+  sendStore.takeResent(chip.seq, press);
+  return true;
+}
+
 /** Retry on a Murage row or a stopped step (SPEC-P 11.1): a new attempt of
  * the same request, its parent the old one. Card runs are lane E2a's.
  * A room turn is retried as the turn it was: a teammate's @mention stays the
@@ -29385,6 +29894,8 @@ function retryRoomRequest(group: GroupRecord, old: RoomRequest, assigneeBotId: s
   // FORGET FENCE W7 (cl-fencebuild4; DESIGN-FORGET-FENCE-1216 B "Never turn a Forget hold into an ordinary retryable refusal"): a request
   // whose words a Forget took is held for good; Retry would run its rewritten payload (room-requests.ts forgetInRoomRequests)
   if (forgetHeldRequest(database(), old.rootThreadId, old.id)) return { error: FORGET_HELD_NOTE, status: 409 };
+  // nor does it run words made with a chat the owner has deleted since
+  if (requestInputDeleted(database(), old)) return { error: "That conversation is gone.", status: 409 };
   const threadId = old.targetThreadId ?? old.rootThreadId;
   const owns = group.dm ? group.threadId === threadId : Boolean(store.groupTaskByThread(group.id, threadId));
   if (!owns) return { error: "That conversation is gone.", status: 409 };
@@ -29396,11 +29907,12 @@ function retryRoomRequest(group: GroupRecord, old: RoomRequest, assigneeBotId: s
   const now = Date.now();
   const narrowed = origin === "unproven" ? { narrow: roomLineage(threadId, origin) } : {};
   const inserted = old.verb === "owner_send"
-    ? insertRoomRequest(db, {
+    ? transaction(() => takeNotSentForRetry(old, threadId) && insertRoomRequest(db, {
       groupId: group.id, verb: "owner_send", fromKind: "owner", admissionKey: `retry:${old.id}`,
+      sendId: `retry-${old.id}`, // its own id: refused in its turn, its "Not sent" message has a receipt and Send again works on it
       lineage: roomLineage(threadId, origin), targetThreadId: threadId, senderSubject: old.senderSubject ?? undefined, payloadText: old.payloadText, replyToId: old.replyToId, mode: old.mode,
       ...(old.toBotId ? { toBotId: old.toBotId } : {}), attempt: old.attempt + 1, priority: "owner", now,
-    })
+    }))
     : old.verb === "wake"
       ? insertRoomRequest(db, {
         groupId: group.id, verb: "wake", fromKind: "murage", toBotId: botId, targetThreadId: threadId, parentId: old.id, ...narrowed,
@@ -29409,9 +29921,11 @@ function retryRoomRequest(group: GroupRecord, old: RoomRequest, assigneeBotId: s
       })
       : insertRoomRequest(db, {
       groupId: group.id, verb: "room_turn", fromKind: old.fromKind, fromBotId: old.fromBotId, toBotId: botId, targetThreadId: threadId, parentId: old.id, ...narrowed,
-      sourceMessageId: old.sourceMessageId, senderSubject: old.senderSubject ?? undefined, payloadText: old.payloadText, admissionKey: `retry:${old.id}${assigneeBotId ? `:${assigneeBotId}` : ""}`,
+      // the chat the hand-off's line is in: a delete it was made with stops the retry too (requestInputDeleted)
+      sourceMessageId: old.sourceMessageId, returnThreadId: old.returnThreadId, senderSubject: old.senderSubject ?? undefined, payloadText: old.payloadText, admissionKey: `retry:${old.id}${assigneeBotId ? `:${assigneeBotId}` : ""}`,
       attempt: old.attempt + 1, priority: "coordinator", deadlineAt: now + ROOM_TURN_DEADLINE_MS, now,
     });
+  if (!inserted) return { error: "Use Send again on the message in the chat.", status: 409 };
   roomRequestsChanged(group.id, threadId);
   return { request: inserted.request };
 }
@@ -29464,9 +29978,9 @@ async function stopBotEverywhere(botId: string, needProof = false, done?: Set<st
     const stopping = cancelGroupTurnOperations(group.id, threadId);
     markSendsStopped(threadId);
     await releaseBrowserCapabilityForThread(threadId);
-    await (stopping ?? registry.get(bot.modelSelection.instanceId)?.adapter.interruptTurn(threadId))?.catch(() => { unconfirmed += 1; });
+    if (await engineStopConfirmed(stopping ?? registry.get(bot.modelSelection.instanceId)?.adapter.interruptTurn(threadId), false)) stopped += 1;
+    else unconfirmed += 1;
     closeOpenApprovals(threadId);
-    stopped += 1;
   }
   return { stopped, unconfirmed };
 }
@@ -29578,7 +30092,7 @@ function chiefProposalFolder(chief: BotRecord): string {
   const cwd = store.pinTaskCwd(chief.id, chief.threadId, ensureTaskWorkspace(chief.id, chief.threadId));
   return botFolderOrThrow({ cwd });
 }
-export async function runChiefProposalTurn(chief: BotRecord, prompt: string, signal: AbortSignal, validate: (raw: unknown) => ValidatedProposal, server: string | null): Promise<ProposalTurnOutcome> {
+export async function runChiefProposalTurn(chief: BotRecord, prompt: string, signal: AbortSignal, validate: (raw: unknown) => ValidatedProposal, server: string | null, onError?: (event: Extract<RuntimeEvent, { type: "runtime.error" }>) => void): Promise<ProposalTurnOutcome> {
   homeExecutionGate?.requireOpen();
   const { instance, providerRoute } = turnRouting(chief);
   const threadId = `project-proposal-${randomUUID()}`;
@@ -29620,6 +30134,7 @@ export async function runChiefProposalTurn(chief: BotRecord, prompt: string, sig
   const written = () => [...items, ...(pending ? [pending] : [])].join("\n");
   const unsubscribe = bus.subscribeExecution((event: RuntimeEvent) => {
     if (event.threadId !== threadId) return;
+    if (event.type === "runtime.error") onError?.(event);
     if (event.type === "request.opened") answerChiefProposalAsk(event, instance.driverKind, server);
     // A tool that ran without an ask on Fuigo or Grok Build (a read, a search
     // the engine allows on its own): stop the turn, the owner gets the plain form.
@@ -29891,18 +30406,35 @@ function projectControlState(groupId: string) {
  * arbiter holds for its members' project turns), the goal paused and the
  * project paused. Nothing resumes until the owner resumes. */
 /** Stops the room turn running on one of the room's threads (its turn operations, then the engine turn) and closes its open approvals. */
-async function stopRoomThreadTurn(groupId: string, threadId: string, requireInterrupt = false): Promise<void> {
+async function stopRoomThreadTurn(groupId: string, threadId: string, requireInterrupt = false): Promise<boolean> {
   const speaker = groupSpeakers.get(threadId);
   const stopping = cancelGroupTurnOperations(groupId, threadId);
   await releaseBrowserCapabilityForThread(threadId);
   const bot = speaker ? store.bot(speaker.botId) : undefined;
-  await (stopping ?? (bot ? registry.get(bot.modelSelection.instanceId) : undefined)?.adapter.interruptTurn(threadId))?.catch(error => { if (requireInterrupt) throw error; });
+  const confirmed = await engineStopConfirmed(stopping ?? (bot ? registry.get(bot.modelSelection.instanceId) : undefined)?.adapter.interruptTurn(threadId), requireInterrupt);
   closeOpenApprovals(threadId);
+  return confirmed;
 }
-async function stopProjectEverything(group: GroupRecord, requireInterrupt = false): Promise<{ requests: number; turns: number }> {
+/** Whether a Stop is known to leave nothing running: only the engine saying its turn closed is that. An engine that refuses, only
+ * acknowledges the Stop, or is not there to ask has not confirmed it (as in interruptDirectThread). `requireInterrupt` (Close) throws when the
+ * engine says its turn did not close; no answer does not hold a Close up, because a turn still getting ready has no engine turn to answer for. */
+async function engineStopConfirmed(stopping: ReturnType<ProviderInstance["adapter"]["interruptTurn"]> | undefined, requireInterrupt: boolean): Promise<boolean> {
+  try {
+    const closed = stopCloseConfirmed(await stopping);
+    if (closed === false) throw new Error("provider_stop_unconfirmed");
+    return closed === true;
+  } catch (error) { if (requireInterrupt) throw error; return false; }
+}
+/** `turns`: the turns whose end is known. `unconfirmed`: asked to stop, but the engine did not confirm it. */
+async function stopProjectEverything(group: GroupRecord, requireInterrupt = false): Promise<{ requests: number; turns: number; unconfirmed: number }> {
   const db = database();
   const now = Date.now();
-  let requests = 0, turns = 0;
+  let requests = 0, turns = 0, unconfirmed = 0;
+  const count = (confirmed: boolean): void => { if (confirmed) turns += 1; else unconfirmed += 1; };
+  const stopDirect = async (botId: string, threadId: string): Promise<boolean> => {
+    try { return await interruptDirectThread(botId, threadId) === true; }
+    catch (error) { if (requireInterrupt) throw error; return false; }
+  };
   for (const operation of groupTurnOperations.get(group.id) ?? []) if (!operation.cancelled) noteStopPressed(operation.threadId);
   projectCardExecutor.cancelBackoffs({ groupId: group.id });
   projectHooks.setRunState(db, { groupId: group.id, runState: "paused", reason: "Stopped by you", now });
@@ -29948,28 +30480,26 @@ async function stopProjectEverything(group: GroupRecord, requireInterrupt = fals
   // Fence every room operation before waiting for any provider to close.
   const stoppingRooms = Promise.allSettled([...threads].map(threadId => stopRoomThreadTurn(group.id, threadId, requireInterrupt)));
   for (const ask of runningAsks) {
-    await interruptDirectThread(ask.toBotId!, ask.targetThreadId!).catch(error => { if (requireInterrupt) throw error; });
-    turns += 1;
+    count(await stopDirect(ask.toBotId!, ask.targetThreadId!));
   }
   for (const stopped of await stoppingRooms) {
     if (stopped.status === "rejected") throw stopped.reason;
-    turns += 1;
+    count(stopped.value);
   }
   for (const claim of workAdmission.liveTurns({ groupId: group.id })) {
     if (threads.has(claim.threadId)) continue;
-    if (claim.kind === "card_run" || claim.kind === "review") await interruptDirectThread(claim.botId, claim.threadId).catch(error => { if (requireInterrupt) throw error; });
+    if (claim.kind === "card_run" || claim.kind === "review") count(await stopDirect(claim.botId, claim.threadId));
     else {
       const bot = store.bot(claim.botId);
-      await (bot ? registry.get(bot.modelSelection.instanceId) : undefined)?.adapter.interruptTurn(claim.threadId).catch(error => { if (requireInterrupt) throw error; });
+      count(await engineStopConfirmed((bot ? registry.get(bot.modelSelection.instanceId) : undefined)?.adapter.interruptTurn(claim.threadId), requireInterrupt));
       closeOpenApprovals(claim.threadId);
     }
-    turns += 1;
   }
   const goal = projectContextFor(db, { groupId: group.id, flags: projectPartFlags() }).goalId;
   if (goal) projectHooks.pauseGoal(db, { goalId: goal, reason: "Stopped by you", now, byOwner: true });
   projectHooks.setRunState(db, { groupId: group.id, runState: "paused", reason: "Stopped by you", now });
   roomRequestsChanged(group.id, null);
-  return { requests, turns };
+  return { requests, turns, unconfirmed };
 }
 
 /** Cancelled asks that were handoffs still waiting in the delegation
@@ -29995,11 +30525,17 @@ function interruptRequestTurns(requests: readonly RoomRequest[]): void {
 /** F3 dispatcher guard: a queued `ask` or continuation wake whose asker ended is cancelled instead of started (the walk at the ending already
  * closed them; this covers anything that slipped between, and rows an earlier version left open). Decided on a fresh read (CANCEL-TREE-104 D3). True
  * when it was closed here. */
-function closeFencedQueuedRequest(request: RoomRequest): boolean {
+function closeFencedQueuedRequest(request: Pick<RoomRequest, "id">): boolean {
   const closed = closeQueuedIfAskerEnded(database(), request.id, Date.now(), roomCompletionHooks);
   if (!closed) return false;
   afterRoomCompletion(closed);
   return true;
+}
+
+/** The same at a turn's own first write, after its set-up waits: whether the request it runs for ended here. A turn that wrote already runs on. */
+function requestEndedBeforeSubmission(generation: string, boundary: { readonly hasReleasedSubmission: boolean }): boolean {
+  const id = boundary.hasReleasedSubmission ? undefined : turnRequestByGeneration.get(generation);
+  return id !== undefined && closeFencedQueuedRequest({ id });
 }
 
 function dropDelegationsOf(requests: RoomRequest[]): void {
@@ -30193,16 +30729,31 @@ function settleRoomTurnRequest(threadId: string, botId: string, input: { ok: boo
   // holds the lock, that same end waits in the owner write line (back in line past each 30 s); the first end to wait owns it, a later call
   // for the same turn (the setup's finally) leaves it. Thrown out of the turn's end, the room stayed busy for good.
   if (roomRequestEndsWaiting.has(key)) return;
-  const held = { pending: pendingRoomTurnRequests.get(key), requestId: roomTurnRequests.get(key), claim: roomTurnClaims.get(key), deferred: false };
-  try { endRoomTurnRequest(threadId, botId, key, input, held); return; }
+  const held: RoomTurnEnd = { pending: pendingRoomTurnRequests.get(key), requestId: roomTurnRequests.get(key), claim: roomTurnClaims.get(key), deferred: false, setupStopped: ownerStoppedInSetup(roomRounds.get(threadId)) };
+  // On a full disk the room is let go as for any other failure (the member and the room are free), and only the durable end is owed to the room
+  // sweep, by the request's own id: a later turn of this member never meets it, and the sweep never takes the finished turn for a stranded one.
+  const end = (busyMs?: number) => {
+    try { endRoomTurnRequest(threadId, botId, key, input, held, busyMs); }
+    catch (error) {
+      const requestId = held.requestId ?? held.pending?.requestId;
+      if (!isLowDisk(error) || !requestId) throw error;
+      held.claim = undefined; // let go above: a close reported meanwhile must not find it again
+      console.error(`[turn] room request end on thread ${threadId} waits for room on the disk`);
+      failedSendSettles.set(owedRoomEndKey(requestId), () => endRoomTurnRequest(threadId, botId, key, input, held));
+      settleOwedEndsSoon();
+    }
+  };
+  try { end(); return; }
   catch (error) { if (!isLockBusy(error)) throw error; }
   roomRequestEndsWaiting.add(key);
   // a claim the room's pending stop releases when the engine reports the close is handed to it now: decided later, the close could
   // already have come and gone and nobody would be left to release it
   if (held.claim && input.holdClaimUntilClosed) { deferredRoomClaims.set(threadId, held.claim); held.deferred = true; }
-  inOwnerLineUntilDone(`room request end on thread ${threadId}`, () => endRoomTurnRequest(threadId, botId, key, input, held, BACKGROUND_BUSY_MS), () => roomRequestEndsWaiting.delete(key));
+  inOwnerLineUntilDone(`room request end on thread ${threadId}`, () => end(BACKGROUND_BUSY_MS), () => roomRequestEndsWaiting.delete(key));
 }
 const roomRequestEndsWaiting = new Set<string>();
+/** What a room turn's end holds, taken when the turn ended. */
+type RoomTurnEnd = { pending?: { requestId: string; claim: AdmissionClaim; diagnostic?: string; startWhy?: StartWhy }; requestId?: string; claim?: AdmissionClaim; deferred: boolean; /** the owner's Stop ended it before its engine was called */ setupStopped: boolean };
 /** A thread's speech closed itself for a moment because its stop met a held lock (tts/reply-state.ts quarantine). */
 function speechRecovering(error: unknown, threadId: string): boolean {
   return error instanceof SpeechRefusal && error.code === "speech_unavailable" && replyState.recovering(threadId);
@@ -30222,18 +30773,20 @@ async function ownerSendPastSpeechRecovery<T>(threadId: string, sendId: string |
   await retryWhileBusy(() => replyState.recover(threadId), OWNER_SEND_QUEUE_MS);
   return send();
 }
-/** A turn-end write that met a held lock: it waits in the owner write line and goes back in line past each 30 s, never given up while the server runs. */
+/** A turn-end write that met a held lock: it waits in the owner write line and goes back in line past each 30 s, never given up while the server runs. One that
+ * then meets a full disk is owed until there is room again (settleOwedEnds). */
 function inOwnerLineUntilDone(what: string, write: () => void, done: () => void = () => {}): void {
   void retryWhileBusy(write, OWNER_SEND_QUEUE_MS).then(done, failure => {
     const why = failure instanceof Error ? failure.message : String(failure);
     if (isLockBusy(failure) && !turnDispatchClosed) { console.error(`[turn] ${what} still waiting for the write lock: ${why}`); inOwnerLineUntilDone(what, write, done); return; }
+    if (isLowDisk(failure) && !turnDispatchClosed) { console.error(`[turn] ${what} waits for room on the disk`); failedSendSettles.set(`owed-line:${randomUUID()}`, owedUntilStored(write, done)); settleOwedEndsSoon(); return; }
     done();
     console.error(`[turn] ${what} not written: ${why}`);
   });
 }
 /** One try of a room turn request's end: its durable rows in one commit, then (only then) the request id and the claim are let go. */
 function endRoomTurnRequest(threadId: string, botId: string, key: string, input: { ok: boolean; turnId?: string; stopped?: boolean; stopNote?: string; holdClaimUntilClosed?: boolean; spendHold?: boolean },
-  held: { pending?: { requestId: string; claim: AdmissionClaim; diagnostic?: string; startWhy?: StartWhy }; requestId?: string; claim?: AdmissionClaim; deferred: boolean }, busyMs?: number): void {
+  held: RoomTurnEnd, busyMs?: number): void {
   const { pending, requestId, claim } = held;
   const letGo = () => {
     if (pending && pendingRoomTurnRequests.get(key) === pending) pendingRoomTurnRequests.delete(key);
@@ -30288,7 +30841,7 @@ function endRoomTurnRequest(threadId: string, botId: string, key: string, input:
       // fd-roomclose6-ARB S2.2 (ASTRA :17468): the owner line's carrier ends here (the claim took its stamp, fanout_child). A member turn with
       // no engine turn, ended by its owner's Stop before the engine was called, settles the line in this same commit, so no kill between the
       // two leaves the line with neither its row nor its debt.
-      if (!input.turnId && request.parentId && ownerStoppedInSetup(roomRounds.get(threadId))) settleOwnerLine(db, request.parentId, "owner");
+      if (!input.turnId && request.parentId && held.setupStopped) settleOwnerLine(db, request.parentId, "owner");
       then.push(() => afterRoomCompletion(result));
       return then;
     }, busyMs === undefined ? {} : { busyMs, op: "room-request-end" });
@@ -30824,7 +31377,7 @@ function beginSharedRun(request: RoomRequest, claim: AdmissionClaim | undefined)
       // How it ended is Murage's own line, kept in its own field; the engine's words (a refusal, a dispatch error) are kept beside it for the
       // owner only and never become a line a bot reads.
       const ending = ok ? undefined : ended?.ending ?? (event?.type === "turn.completed" && turnStopped(event) ? status("turn_stopped_early")
-        : status("delegated_turn_failed", { why: failureCodeFrom(event?.type === "turn.completed" ? event.stopReason : undefined) }));
+        : status("delegated_turn_failed", { why: event?.type === "turn.completed" ? turnFailures.codeOf(event) : "other" }));
       return finishRequestTurn(database(), request.id, { ok, now: Date.now(), resultMessageId: result?.id, ...(ending ? { ending } : {}), ...(ended?.diagnostic !== undefined ? { diagnostic: ended.diagnostic } : {}) }, roomCompletionHooks);
     },
     follow: completion => {
@@ -31453,6 +32006,19 @@ function stopNotedSinceLastUserMessage(threadId: string): boolean {
   });
   return noted;
 }
+/** Whether the owner answered this goal in its room: after the goal's card stands a line of the owner's that asked a member to answer or began
+ * a goal of its own, or that a crash cut short before it could (its debt is still stamped). A note asked nobody and owes nothing. */
+function ownerAnswerStored(goalRunId: string, threadId: string): boolean {
+  const lines: string[] = [];
+  const carded = store.scanNewest(threadId, (message) => {
+    if (message.role === "user" && message.origin && message.origin !== "unproven" && message.requestId) lines.push(message.requestId);
+    return message.goalRun?.runId === goalRunId;
+  }, Number.MAX_SAFE_INTEGER);
+  const started = database().prepare(`SELECT 1 AS x FROM room_requests WHERE parent_id=? AND verb='room_turn'
+    UNION ALL SELECT 1 FROM room_requests WHERE id=? AND mode='goal'
+    UNION ALL SELECT 1 FROM room_request_owed WHERE kind='fanout' AND attempts=1 AND request_id=?`);
+  return carded && lines.some((id) => started.get(id, id, id) !== undefined);
+}
 /** Whether any row follows the line `id` (newest first, back to it). */
 function rowAfter(threadId: string, id: string): boolean {
   let after = false;
@@ -31488,13 +32054,14 @@ await bootStepAsync("rooms.boot", async () => {
   const interruptedAsks = parentlessAsksInterruptedByRestart(db);
   // An ask whose result was written just before the process ended is
   // answered, not interrupted: complete it with that result (SPEC-P 6.3).
-  // An owner send claimed for dispatch whose message was never written goes
-  // back to the queue (nothing ran yet); one whose message exists is done.
+  // An owner send claimed for dispatch whose message exists is done. One without it is never sent by a start: its refusal may be what the person
+  // read last, so it is closed with its chip and only Send again runs the words.
   for (const row of db.prepare("SELECT id, target_thread_id, root_thread_id, created_at FROM room_requests WHERE state='running' AND verb='owner_send'").all() as Array<{ id: string; target_thread_id: string | null; root_thread_id: string; created_at: number }>) {
     // the owner's line for a send is written after the send was made: the rows since then, never the thread
     const written = rowsSince(row.target_thread_id ?? row.root_thread_id, Math.max(0, row.created_at - 60_000), (message) => message.requestId === row.id && message.role === "user")[0];
-    if (written) completeRequest(db, row.id, { state: "done", now: Date.now(), resultMessageId: written.id }, roomCompletionHooks);
-    else requeueRoomRequest(db, row.id, null);
+    const settle = () => { if (written) completeRequest(db, row.id, { state: "done", now: Date.now(), resultMessageId: written.id }, roomCompletionHooks); else closeClaimedOwnerSend(db, row.id, roomCompletionHooks); };
+    // another program's lock is waited out here. A full disk leaves the row as it is and this start read-only (bootStepAsync): the next one closes it
+    await retryWhileBusy(settle, bootLockWait());
   }
   const stoppedAtBoot = stopRoomWorkAtBoot(db);
   // MAIN-RULING 11:15:57Z (3), reverses W10 for the room queue: an owner send accepted (202 queued) before the restart runs once on the next start.
@@ -31567,6 +32134,7 @@ setInterval(guardedWriter("held-reconcile", () => {
     if (missed.length && roomEngine.ready) for (const bot of store.bots) drainHeldContinuations(bot.id);
   }).catch(error => console.error("held work: reconcile failed", error)).finally(() => { heldReconciling = false; });
 }), 60 * 60_000).unref?.();
+setInterval(guardedWriter("limit-reset", () => { if (!backupRestartAdmission.held()) returnResetFailovers(); }), 30_000).unref?.();
 setInterval(guardedWriter("room-prune", async () => { await retireDecisionSharedSources(); pruneTerminalRoomRequests(database(), Date.now()); }), 24 * 60 * 60_000).unref?.();
 
 class ReportedRoomSetupError extends Error {}
@@ -31799,6 +32367,8 @@ async function runGroupMemberTurnDispatch(
     leaveRound();
     return true;
   }
+  // Only the chat runtime owns every tool the engine can use. Check the actual selection again on a rebuild.
+  if (orchestration?.finishGoalText && !TRANSCRIPT_REPLAY_DRIVER_KINDS.includes(instance.driverKind)) return false;
   // A draft-only member runs only on a qualifying engine mode, as on a direct turn (draftOnlyQualifies).
   const draftVerdict = profile?.draftOnly ? draftOnlyQualifies({ driverKind: instance.driverKind, cloudHome: isCloudHome() }) : null;
   const draftRefusal = draftVerdict && !draftVerdict.ok ? draftVerdict.line : null;
@@ -31871,6 +32441,11 @@ async function runGroupMemberTurnDispatch(
   }
   const internalGeneration = randomUUID();
   const submissionBoundary = new TurnSubmissionBoundary(() => !store.activeBot(botId));
+  const scheduled = roomRoutineRun ?? routines?.roomGoalRunForThread(threadId);
+  if (scheduled && (scheduled.triggerSource === "schedule" || scheduled.triggerSource === "manual")) {
+    const check = routines!.promptCheck(scheduled.id);
+    submissionBoundary.alsoCheck(() => { if (!submissionBoundary.hasConfirmedSubmission) check(); });
+  }
   let openedLineage: TurnLineage | undefined;
   let admittedLease: ReturnType<typeof admitLedgerLease> | undefined;
   // Upstream 0b2694a4: the setup latch for a stall during room setup.
@@ -32929,7 +33504,7 @@ async function runGroupMemberTurnDispatch(
         // an error the engine recovered from, or a Stop, is no failure line; a send refused before anything was written says so in plain
         // words, never the code (1.0.2 Keep all P0)
         if (!turnSucceeded(e) && !turnStopped(e) && e.stopReason === "submission_refused" && lateBackupLine) turnFailure = lateBackupLine;
-        decisionCompleted = turnSucceeded(e);
+        decisionCompleted = turnWorkWhole(e); // a hand-off that waits for the owner keeps its card when only the closing text was cut
         if (turnSucceeded(e) || turnStopped(e)) turnFailure = undefined;
         else turnFailure ??= e.stopReason === "submission_refused" ? turnRefusedLine(engineNameOf(instance ?? { driverKind: bot.modelSelection.instanceId }), submissionRefusalKind(submissionBoundary), roomOutsideInput) : e.stopReason ?? "the engine reported an error";
         // the last rebuild ran without remembered context: the room hears it once, under the member's reply
@@ -33169,7 +33744,7 @@ async function runGroupMemberTurnDispatch(
         // or being revoked (its request cancelled, even when the engine had not registered the turn yet and so could not hear the
         // interrupt) after setup and before the engine call ends the turn here, unsent and writing nothing; the refusal takes the quiet
         // stopped path below, as a Stop during setup does
-        if (abandoned || isCancelled?.() || internalTurnOwners.get(threadId)?.generation !== internalGeneration || internalCapabilities.activeGeneration(threadId) !== internalGeneration) throw new Error("turn stopped before submission");
+        if (requestEndedBeforeSubmission(internalGeneration, submissionBoundary) || abandoned || isCancelled?.() || internalTurnOwners.get(threadId)?.generation !== internalGeneration || internalCapabilities.activeGeneration(threadId) !== internalGeneration) throw new Error("turn stopped before submission");
         if (ownerSend && (sendStore.attempts()!.byId(ownerSend.binding.attemptId)?.messageId !== ownerSend.messageId)) throw new Error("stale pinned owner send");
         memoryReceipt?.accepted(!roomFencePreparing&&!roomFencePreflight);
       };
@@ -33245,6 +33820,7 @@ async function runGroupMemberTurnDispatch(
         ...(roomContinuedSession && !roomMemoryReset && !roomSessionMoved ? { resumeCursor: nativeIdOfKey(database(), threadId, instance.instanceId, roomContinuedSession) } : {}),
         ...(roomSessionMoved || roomMemoryReset ? { sessionReset: true, memoryAliasReset: true as const } : {}),
         roomMember: true as const,
+        finishGoalText: orchestration?.finishGoalText,
         // Full access still stops at the stop line, so the engine must ask
         ...decisionPermissionNow(threadId, internalGeneration, turnPermissionEnforcement(bot)),
         permissionNow: () => decisionPermissionNow(threadId, internalGeneration, turnPermissionEnforcement(bot)),
@@ -33799,6 +34375,7 @@ async function runGroupGoalStep(args: {
   operation: GroupTurnOperation;
   skillAuthoringClaim: { claimed: boolean };
   coordinator: boolean;
+  finishGoalText?: boolean;
   instructions: string;
 }): Promise<{ ran: boolean; replyText: string; outcome?: GroupMemberTurnOutcome; stopReason?: string | null; /** the turn failed after a step of it ran: its caller goes on from there, never the same turn again */ endedAfterSteps?: boolean }> {
   const run = args.operation.goalRun;
@@ -33848,6 +34425,7 @@ async function runGroupGoalStep(args: {
         args.skillAuthoringClaim,
         {
           systemInstructions: args.instructions,
+          finishGoalText: args.finishGoalText,
           senderSubject: args.operation.senderSubject,
           followMentions: false,
           automation: run.automation,
@@ -33880,7 +34458,8 @@ async function runGroupGoalStep(args: {
         outcome === "dispatch_failed" ||
         outcome === "stalled";
       const retryable = transient && !isFluxTerminal(result.fluxDecision) && result.stopReason !== "flux_refusal" && !result.murageStartFailure;
-      if (retryable && !result.stepRan && !retriedTransient) {
+      const cutAgain = args.finishGoalText && (result.stopReason === "max_tokens" || result.stopReason === "refusal" || result.stopReason === "empty_response");
+      if (retryable && !result.stepRan && !retriedTransient && !cutAgain) {
         retriedTransient = true;
         // A claimed attempt spent a turn. Its runtime was not time waiting
         // for a slot; only pre-claim retries keep the old wait deadline.
@@ -33947,7 +34526,7 @@ async function runGroupGoalOperation(args: {
   // A teammate that stayed busy past the wait cap comes back to the lead as
   // a note on its next turn, so the lead reassigns instead of the run dying.
   let coordinatorNote: string | undefined;
-  let waitExhaustions = 0;
+  let waitExhaustions = 0, leadWentOn = false;
   while (!args.operation.cancelled && run.turnCount < run.maxTurns) {
     const coordinatorTurn = run.turnCount + 1;
     const note = coordinatorNote;
@@ -33957,6 +34536,7 @@ async function runGroupGoalOperation(args: {
       bot: args.coordinator,
       skillAuthoringClaim,
       coordinator: true,
+      finishGoalText: leadWentOn,
       instructions: groupGoalCoordinatorInstructions({
         goal: run.goal,
         members: goalMembers,
@@ -33982,7 +34562,17 @@ async function runGroupGoalOperation(args: {
       );
       return;
     }
-    if (coordinatorResult.endedAfterSteps) {
+    if (coordinatorResult.endedAfterSteps && !leadWentOn && run.turnCount < run.maxTurns) {
+      leadWentOn = true;
+      updateGroupGoalRunProgress(args.operation, `${args.coordinator.name}'s turn ended early. ${args.coordinator.name} is finishing the report.`);
+      coordinatorNote =
+        `${note ? `${note} ` : ""}Your own last turn ended early and is not complete, but some of its steps already ran. ` +
+        "Do not repeat them: anything already sent, saved or changed would be done twice. " +
+        "Finish your report from the conversation alone. Do not assign anyone more work. Report anything you cannot confirm as blocked.";
+      continue;
+    }
+    const decision = parseGroupGoalDecision(coordinatorResult.replyText).decision;
+    if (coordinatorResult.endedAfterSteps || leadWentOn && (coordinatorResult.outcome !== "settled" || decision?.status === "continue")) {
       finishGroupGoalRun(
         args.groupId,
         args.operation,
@@ -34005,7 +34595,6 @@ async function runGroupGoalOperation(args: {
       return;
     }
 
-    const decision = parseGroupGoalDecision(coordinatorResult.replyText).decision;
     if (!decision) {
       finishGroupGoalRun(
         args.groupId,
@@ -34242,6 +34831,14 @@ function startGroupTurn(
   if (options.goalCoordinatorBotId && (channelMode !== "goal" || !requestedGoalCoordinator)) {
     throw Object.assign(new Error("the selected goal coordinator is not an active room member"), { status: 409 });
   }
+  // Replying to a member's message addresses that member (mentions still win).
+  // A person addressing a member by name ("Moss, can you…") reaches that
+  // member, not the room lead (store.ts addressedMembers).
+  let responders = pinnedResponder ? [pinnedResponder] : roomResponders(text, members, group.defaultResponder, replyTo?.from?.botId, { byName: true, leadFirstBotId: group.channelProject ? projectSettingsFor(database(), group.id)?.leadBotId ?? undefined : undefined });
+  const explicitlyMentionedLead = roomResponders(text, availableMembers, { kind: "mentions" }, undefined, { byName: true })[0];
+  const goalCoordinator = channelMode === "goal"
+    ? requestedGoalCoordinator ?? explicitlyMentionedLead ?? selectGroupGoalCoordinator(availableMembers, group.defaultResponder)
+    : null;
   // Rule C (DESIGN-BUSYQUEUE-1025 R1): the request, the owner's line, the request's completion and the retired old chip are ONE commit.
   // BEGIN IMMEDIATE meets a held lock before anything is written, so the route's owner write line tries again with nothing left behind.
   let rootRequestId = "";
@@ -34269,7 +34866,8 @@ function startGroupTurn(
     // fd-roomclose6-ARB S5: the line's debt is stamped in the commit that writes it (a goal's card is its end), so a kill before routing
     // leaves the next start's stop line; settleOwnerLine is the only code that retires it. A line landed at a restart is stamped in any mode:
     // its stop line is written now (W10)
-    if (channelMode !== "goal" || options.stopAtRestart) database().prepare("UPDATE room_request_owed SET attempts=1 WHERE kind='fanout' AND request_id=?").run(rootRequestId);
+    // 2 = the line names nobody: a kill leaves it its stop line like any other, but it is no answer to a waiting goal (ownerAnswerStored)
+    if (channelMode !== "goal" || options.stopAtRestart) database().prepare("UPDATE room_request_owed SET attempts=? WHERE kind='fanout' AND request_id=?").run(responders.length > 0 || group.dm ? 1 : 2, rootRequestId);
     options.inCommit?.();
   });
   if (options.stopAtRestart) settleOwnerLine(database(), rootRequestId, "restart");
@@ -34293,14 +34891,6 @@ function startGroupTurn(
       },
     })));
   }
-  // Replying to a member's message addresses that member (mentions still win).
-  // A person addressing a member by name ("Moss, can you…") reaches that
-  // member, not the room lead (store.ts addressedMembers).
-  let responders = pinnedResponder ? [pinnedResponder] : roomResponders(text, members, group.defaultResponder, replyTo?.from?.botId, { byName: true, leadFirstBotId: group.channelProject ? projectSettingsFor(database(), group.id)?.leadBotId ?? undefined : undefined });
-  const explicitlyMentionedLead = roomResponders(text, availableMembers, { kind: "mentions" }, undefined, { byName: true })[0];
-  const goalCoordinator = channelMode === "goal"
-    ? requestedGoalCoordinator ?? explicitlyMentionedLead ?? selectGroupGoalCoordinator(availableMembers, group.defaultResponder)
-    : null;
   // `auto` rooms: when nobody was mentioned, named or replied to, the decision
   // model may pick the responder (awaited inside the room queue below). The
   // synchronous result above is already the lead-mode fallback.
@@ -34334,6 +34924,10 @@ function startGroupTurn(
     void settleOwnerLineLive(rootRequestId, "unanswered");
     return message;
   }
+
+  // Only a line that starts somebody is the answer a waiting goal's run ends on. A save this misses is made up at the next start
+  // (ownerAnswerStored).
+  if (options.origin && options.origin !== "unproven") bestEffortRoomWrite("answered goal", () => routines?.ownerAnsweredGoal(threadId));
 
   // Every responder is held from here until its own turn ends (roomRounds,
   // runGroupMemberTurn), not until the whole round ends.
@@ -34626,6 +35220,12 @@ const pendingConnectorResumes = new Map<
   { botId: string; threadId: string; resumeKey: string; labels: string[]; prompt?: string }
 >();
 
+/** An owner's Stop also ends what waits behind the stopped turn: the turn that goes on after an answered connection or key card. The card
+ * keeps its answer. */
+function dropCardResumes(of: (entry: { botId: string; threadId: string }) => boolean): void {
+  for (const pending of [pendingConnectorResumes, pendingSecretResumes]) for (const [key, entry] of pending) if (of(entry)) pending.delete(key);
+}
+
 function connectorThread(botId: string, threadId: string) {
   const bot = store.bot(botId);
   if (!bot) return null;
@@ -34857,6 +35457,11 @@ function fullAccessSkipsPeerCard(botId: string, threadId: string): boolean {
   const level = settings ? routineRunLevel(threadId, botId) : null;
   const inherited = routinePeerSources.get(threadId);
   const mode = level?.mode ?? (settings && inherited ? effectiveRoutinePermissionMode(inherited, settings) : undefined);
+  // An outside continuation at No limits keeps peer contact without borrowing a routine's owner access.
+  if (mode === "unlimited" && inherited && outsideWorkMarks.has(threadId)) {
+    const turn = internalTurnOwners.get(threadId);
+    return turn?.botId === botId && turn.ownerAudience === true && !turn.notOwnerAudience && turn.senderSubject !== "" && turnAudienceIsOwner(threadId);
+  }
   return fullAccessCovers(mode && settings ? applyRoutinePermissionMode(settings, mode) : settings, fullAccessTurnOrigin(threadId));
 }
 
@@ -36365,7 +36970,7 @@ const fluxConnectionTransaction = new FluxConnectionTransaction({
   // H76: running work is not a reason to refuse a key change: a turn in flight finishes on the key it started with. A turn on a saved bank row
   // (not the workspace key) still waits: a row change ends the turn that holds it (providerConnections.subscribe above).
   assertIdle: () => { if (providerConfigBusy || providerConnectionsBusy || providerBankDispatchFenced() || fluxMediaRequests || [...activeProviderSelections.values()].some(active => active.route.connectionId !== "legacy-flux")) throw Object.assign(new Error(fluxCredentialBusyMessage()), { status: 409 }); },
-  fence: held => { providerConnectionsBusy = held; providerConfigBusy = held; if (held) void closeAllStreams(); if (!held) { replayDeferredDelegationRetries(); scheduleCoordinationDrain(); } },
+  fence: held => { providerConnectionsBusy = held; providerConfigBusy = held; if (held) void closeAllStreams(); if (!held) { fluxMemoryForget.keySettled(); replayDeferredDelegationRetries(); scheduleCoordinationDrain(); } },
   apply: fluxConnectionApply.apply,
 });
 /** The Flux status every route answers (no key bytes). */
@@ -36378,7 +36983,7 @@ const refreshLegacyFluxCatalog = async (): Promise<void> => {
   catch { /* the owner sees the refusal on the Test button and the key state */ }
   finally { clearTimeout(timer); }
 };
-const fluxConnectionStatus = <T extends object>(status: T) => ({ ...status, ...fluxSaveBlockedAtBoot });
+const fluxConnectionStatus = <T extends object>(status: T) => ({ ...status, ...fluxDeletesWaiting(() => database(), fluxKey()), ...fluxSaveBlockedAtBoot });
 /** Probes Claude account instances only (`only` narrows a change receipt to
  * its own account). The full scan refreshed every catalog and probed
  * every engine on each accounts list refresh (CLAC2). */
@@ -36404,9 +37009,10 @@ async function bedrockInheritMode(configDir?: string): Promise<boolean> {
   const hand = await claudeProbeEnv(process.env, configDir);
   return !(await claudeShellDiscovery(process.platform, Object.fromEntries(Object.entries(hand).filter((e): e is [string, string] => typeof e[1] === "string")), envGeneration())).bash;
 }
-function claudeAccountReferenced(instanceId: string) {
-  return store.bots.some(bot => bot.modelSelection.instanceId === instanceId || (bot.tasks ?? []).some(task =>
-    task.lastInstanceId === instanceId || (task as { modelSelection?: ModelSelection }).modelSelection?.instanceId === instanceId));
+/** Which bots and chats use this account, as a sentence ("" when none does). A limit backup counts when the account would go, not when only
+ * its folder changes: the backup then still has its account. */
+function claudeAccountUsers(instanceId: string, limitBackup: boolean): string {
+  return engineUsersSentence(engineUsers(store.bots, instanceId, { limitBackup }));
 }
 /** Claude Code executables being updated from a chat card, by path. */
 const claudeUpdatesInFlight = new Set<string>();
@@ -37860,10 +38466,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (!bot) return json(res, 200, { kept: 0, line: memoryDropNothingLine(file) });
       // THE restriction: a draft-only turn (harness/draft-only-adapter.ts) with no agents server. On an engine that could run a tool of its
       // own it is refused before the engine; on one that runs none it goes with no folder and no connected app; every ask is refused.
-      let outcome: Awaited<ReturnType<typeof runChiefProposalTurn>> = null;
+      let outcome: Awaited<ReturnType<typeof runChiefProposalTurn>> = null, modelEnded = false;
       try {
-        outcome = await runChiefProposalTurn({ ...bot, draftOnly: true }, memoryDropPrompt(file, read.text), AbortSignal.timeout(120_000), () => { throw new Error("not a proposal turn"); }, null);
+        outcome = await runChiefProposalTurn({ ...bot, draftOnly: true }, memoryDropPrompt(file, read.text), AbortSignal.timeout(120_000), () => { throw new Error("not a proposal turn"); }, null,
+          event => { modelEnded ||= event.fluxDecision?.reason === "modelRetired"; });
       } catch { outcome = null; }
+      // the owner still has the file: say why it was not read and what to pick, so the same drop works next time
+      if (modelEnded) return json(res, 200, { kept: 0, line: `${endedModelLine(bot.modelSelection.model, bot.name)} ${memoryDropNothingLine(file)}. Your file is unchanged; drop it again after that.` });
       // F1 S14a (f1design-r3 SITES S14a): never kept on line-local redaction alone. The intake turn's events carry no admission, so it
       // has no FINAL list to check against; a reply the stream masked anything in (a value named on one line may be said bare on
       // another, before the label was read) is unproven output: nothing is kept
@@ -38030,13 +38639,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           const patch = parsed?.success ? parsed.data : undefined;
           if (method === "DELETE") {
             if (id === "claude") return json(res, 409, { error: "The default Claude account cannot be removed here." });
-            if (claudeAccountReferenced(id)) return json(res, 409, { error: "This account is used by an existing bot or task. Change that selection before removing it." });
+            const users = claudeAccountUsers(id, true);
+            if (users) return json(res, 409, { error: `This account is still in use. Change that before removing it. ${users}` });
             delete next[id];
           } else if (patch) {
             if (patch.displayName !== undefined) entry.displayName = patch.displayName;
             if (patch.configDir !== undefined) {
               if (!patch.configDir.trim() || id === "claude") return json(res, 400, { error: "Use a separate nonempty directory for a named account; the default account stays unchanged." });
-              if (claudeAccountReferenced(id)) return json(res, 409, { error: "This account is used by an existing bot or task. Its credential directory cannot be changed." });
+              const users = claudeAccountUsers(id, false);
+              if (users) return json(res, 409, { error: `This account is still in use, so its folder cannot be changed. ${users}` });
               entry.config = { ...(entry.config && typeof entry.config === "object" && !Array.isArray(entry.config) ? entry.config : {}), configDir: patch.configDir };
               assertSeparateClaudeAccount(next, id, entry);
             }
@@ -38258,13 +38869,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       res.end();
       return;
     }
-    // 1.0.9 phone tools. Not offered (flag off, Cloud home, no launch proof, shared workspace): every /api/phones/* route is absent.
+    // 1.0.9 phone tools. Not offered (flag off, Cloud home, no launch proof): every /api/phones/* route is absent.
     // Matched by segment, not startsWith: later phone routes each get their own route-policy entry; this gate is not itself a route.
     const pathSegments = path.split("/");
     if (pathSegments[1] === "api" && pathSegments[2] === "phones") {
       // Read fresh each time it is asked: a config reload replaces cfg.features and a bot can be partitioned while a share uploads, so a
       // route's commit section must never judge the offer by the facts of the moment its request began.
-      const currentOfferFacts = () => ({ features: cfg.features, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent, sharedWorkspace: store.bots.some(bot => bot.partitionedAt !== undefined) });
+      const currentOfferFacts = () => ({ features: cfg.features, cloudRole: process.env.MURAGE_CLOUD_ROLE, launchProof: launchProofPresent });
       const offerFacts = currentOfferFacts();
       const offered = phonesOffered(offerFacts);
       // `shareAsk` is additive (features.phoneShareAsk, independent of phoneTools); readers of `offered` keep reading it.
@@ -38283,8 +38894,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const revocations = askRevocationsNow();
         if (!revocations) return json(res, 404, { error: "no such route" });
         const answered = phoneAskTargets(phoneAskCaller(req.headers, doorAuthorized), {
+          senderSubject: transcriptSender(req, url),
           offered: () => shareAskOffered(currentOfferFacts()), revocations, bots: () => taskTitles(store.bots, transcriptViewer(req, url)), bot: (id) => store.bot(id) ?? null,
-          direct: (botId, threadId) => isDirectOwnerThread(store, database(), botId, threadId),
+          direct: ownerPhoneThread,
           lastActivityAt: (threadId) => store.lastActivityAt(threadId),
           workspace: () => { try { return osHostname().replace(/\.local$/i, "").trim().slice(0, 60) || "Murage"; } catch { return "Murage"; } },
         });
@@ -38301,7 +38913,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           const answered = await phoneAskShare(phoneAskCaller(req.headers, doorAuthorized), { contentType, body: req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer> }, {
             senderSubject: transcriptSender(req, url),
             offered: () => shareAskOffered(currentOfferFacts()), revocations, bot: (id) => { const b = store.bot(id); return b ? { hidden: b.sidebarHidden === true } : null; },
-            direct: (botId, threadId) => isDirectOwnerThread(store, database(), botId, threadId),
+            direct: ownerPhoneThread,
             store: { taskByThread: (botId, threadId) => store.taskByThread(botId, threadId), createTask: (botId, title, activate, desk, threadId) => store.createTask(botId, title, activate, desk, threadId) },
             sendStore, receipts,
             files: { ext: (mime) => extensionForMime(mime) ?? extensionForFileMime(mime), saveImage: saveImageUpload, saveFile, remove: (file) => { deleteAttachment(file); } },
@@ -38320,7 +38932,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           senderSubject: transcriptSender(req, url),
           offered: () => shareAskOffered(currentOfferFacts()), revocations,
           bot: (id) => { const b = store.bot(id); return b ? { hidden: b.sidebarHidden === true, name: b.name, threadId: b.threadId, notifications: b.notifications } : null; },
-          direct: (botId, threadId) => isDirectOwnerThread(store, database(), botId, threadId),
+          direct: ownerPhoneThread,
           sendStore, receipts,
           push: { binding: (deviceId) => pushStore.bindingForDevice(deviceId), keySecret: (bindingId) => pushStore.keySecret(bindingId) },
           notificationPrefs: () => cfg.notifications,
@@ -39078,9 +39690,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (patch.connectionId || patch.model || patch.enabled === true) {
         const state = await imageSettings(next.connectionId);
         if (!state.catalog) return json(res, 409, { error: state.catalogError ?? "Connect an image service in Settings first, then try again." });
-        const model = patch.model ?? next.model ?? state.catalog.defaultModel;
-        if (model && !state.catalog.models.some(item => item.id === model && item.generate && !item.disabledReason)) return json(res, 400, { error: "Choose a supported image model from this connection." });
-        if (model) next.model = model; else { delete next.model; next.enabled = false; }
+        const wanted = patch.model ?? next.model, model = wanted ? currentFluxImage(wanted) : state.catalog.defaultModel;
+        if (model && !state.catalog.models.some(item => item.id === model && item.generate && !item.disabledReason)) return json(res, 400, { error: isShutDownModel(model) ? shutDownImageLine(model) : "Choose a supported image model from this connection." });
+        // A switch leaves the saved name as it is, so the line about its end stays until the owner chooses.
+        if (model) next.model = patch.model ? model : next.model ?? model; else { delete next.model; next.enabled = false; }
       }
       const { key: _imageKey, ...preferences } = next;
       saveConfig({ imageGen: preferences }); cfg.imageGen = next;
@@ -39356,7 +39969,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
             // MAIN-RULING :16855 (1): the gate's step (a) before the hold, so a phone read at Ask marks the turn as at Full.
             ownToolMarkTurn(ownCall);
             const authority = phoneAuthorities.live(internalClaim.generation), engine = turnEngineByThread.get(internalClaim.threadId);
-            if (!authority || !engine || authority.origin === 'no-limits') return localJson(res, 403, { error: 'Phone access is no longer available.' });
+            if (!authority || !engine || authority.origin === 'no-limits' || !ownerPhoneThread(internalClaim.botId, internalClaim.threadId)) return localJson(res, 403, { error: 'Phone access is no longer available.' });
             const askingDevice = askingPhoneOf(internalClaim.generation);
             if (askingDevice === null) return localJson(res, 403, { error: 'Phone access is no longer available.' });
             frozen.phone = { authorityHeld: true, origin: authority.origin, provider: JSON.stringify(aiProviderName(engine.driverKind, { model: engine.model })), ...(askingDevice ? { askingDevice } : {}) };
@@ -39710,6 +40323,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const state = await imageSettings(body.connectionId);
         requireActiveInternal();
         const chosen = body.connectionId ?? state.selected?.connectionId;
+        // With the saved model ended nothing is selected, so this is asked first: the bot hears the reason, not "choose a connection".
+        const ended = body.model && body.connectionId || cfg.imageGen?.enabled === false ? undefined : endedImageModel(chosen ?? defaultImageConnection(state.connections), state.catalog);
+        if (ended) return localJson(res, 409, { error: `${shutDownImageLine(ended)} Tell the owner; do not pick a model for them.` });
         if (cfg.imageGen?.enabled === false || !chosen) return localJson(res, 409, { error: "Choose an image connection and model in Settings → Images." });
         const controller = new AbortController();
         const disconnected = () => controller.abort(); res.once("close", disconnected);
@@ -39857,7 +40473,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (path === "/api/internal/device/call") {
         if (method !== "POST") return localJson(res, 405, { error: "phone RPC requires POST" });
         const registry = phoneRegistryNow();
-        // Not offered (flag off, Cloud home, shared workspace): the off answer; its line only reads whether the switch would help (SE17), never the body.
+        // Not offered (flag off, Cloud home): the off answer; its line only reads whether the switch would help (SE17), never the body.
         if (!registry) return localJson(res, 200, { ok: false, code: "off", text: phoneToolsOffText() });
         const parsed = z.object({ tool: z.string().max(64), args: z.unknown() }).strict().safeParse(await readBody(req, Number.POSITIVE_INFINITY));
         // Asked again after the body's await: phone tools turned off while it was read must not open a job behind the revoke. Nothing awaits from here to the job.
@@ -39865,7 +40481,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const result = !parsed.success || !(PHONE_TOOL_NAMES as readonly string[]).includes(parsed.data.tool)
           ? { ok: false as const, code: "refused", text: PHONE_COPY.refused }
           : await phoneRpc(internalClaim, { tool: parsed.data.tool as (typeof PHONE_TOOL_NAMES)[number], args: parsed.data.args }, {
-            authorities: phoneAuthorities, registry, jobs: phoneJobs, copy: PHONE_COPY,
+            authorities: phoneAuthorities, registry, jobs: phoneJobs, copy: PHONE_COPY, privateChat: ownerPhoneThread, ownerLine: phoneOwnerLine,
             dispatchFacts: (generation) => phoneDispatchFacts.get(generation) ?? null,
             askingDevice: (generation) => askingPhoneOf(generation),
             grant: (botId) => store.bot(botId)?.phoneApps ?? {},
@@ -39937,9 +40553,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const screenName = body.method === "tools/call" ? String(body.params?.name ?? "") : "";
         const screenArgs = (body.params?.arguments && typeof body.params.arguments === "object" ? body.params.arguments : {}) as Record<string, unknown>;
         const screenTurn = async (): Promise<ScreenTurn> => ({ noLimits: serviceNoLimits(internalClaim.generation, internalClaim.threadId, internalClaim.botId), browser: await turnBrowserState(internalClaim.threadId) });
-        const screenRefusal = (verdict: "browser" | "owner-stopped" | "murage" | "unknown") => {
+        const screenRefusal = (verdict: "small" | "browser" | "owner-stopped" | "murage" | "unknown") => {
           res.setHeader("Cache-Control", "no-store");
-          const text = verdict === "unknown" ? SCREEN_UNKNOWN_TEXT : verdict === "murage" ? SCREEN_MURAGE_TEXT : verdict === "owner-stopped" ? SCREEN_STOPPED_TEXT : SCREEN_BROWSER_TEXT;
+          const text = verdict === "small" ? "This window is too small to work in. List windows again and choose a normal browser window on this screen. If only small windows appear, open or enlarge one."
+            : verdict === "unknown" ? SCREEN_UNKNOWN_TEXT : verdict === "murage" ? SCREEN_MURAGE_TEXT : verdict === "owner-stopped" ? SCREEN_STOPPED_TEXT : SCREEN_BROWSER_TEXT;
           return localJson(res, 200, { content: [{ type: "text", text }], isError: true });
         };
         const screenFirst = body.method === "tools/call" ? judgeWithoutRead(screenName, screenArgs, await screenTurn()) : "send";
@@ -41439,7 +42056,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const to = toParam == null ? undefined : Number(toParam);
       // A phone or chat browser sees the routines of bots it can see (same predicate as the stream).
       const routineScoped = requestSurface(req.headers, url.searchParams) !== "desktop";
-      const routineVisible = (botId: string) => !routineScoped || visibleToCompanion(store, { scope: "bot", botId });
+      // Another person (transcriptViewer "": no owner's proof) lists none, as in the Inbox (inbox-access.ts).
+      const anotherPerson = transcriptViewer(req, url) === "";
+      const routineVisible = (botId: string) => !anotherPerson && (!routineScoped || visibleToCompanion(store, { scope: "bot", botId }));
       const privateReader = ownerSurfaceReader(req, url) && (!cloudHome || ownerActs(req.headers));
       const runs = routines!.listRuns(from != null && Number.isFinite(from) ? from : undefined, to != null && Number.isFinite(to) ? to : undefined).filter((run) => routineVisible(run.botId));
       return json(res, 200, {
@@ -41448,7 +42067,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         // Failures before a run exists never show in the runs list; the page shows this beside its problems indicator.
         scheduler: routines!.schedulerStatus(),
         // Stored routines this build could not read: kept, never run, and deletable from the page.
-        unloadable: routines!.unloadable(),
+        unloadable: anotherPerson ? [] : routines!.unloadable(),
       });
     }
     // Writing a routine definition is now writing a spawn schedule. An
@@ -41584,7 +42203,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const target = routines!.listRoutines().find((candidate) => candidate.id === routineMatch![1]);
         if (target && !visibleToCompanion(store, { scope: "bot", botId: target.botId })) return json(res, 404, { error: "no such routine" });
       }
-      const run = routines!.runNow(routineMatch[1]);
+      const run = routines!.runNow(routineMatch[1], undefined, url.searchParams.get("retryOf") ?? undefined);
       return run ? json(res, 201, { run }) : json(res, 404, { error: "no such routine" });
     }
     routineMatch = path.match(/^\/api\/routines\/([\w-]+)$/);
@@ -41850,7 +42469,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           ...(client.chatsReader ? { chatsGen: readChatsGen(database()) } : {}),
         })}\n\n`,
       )) return;
-      for (const frame of replay.frames) {
+      for (const kept of replay.frames) {
+        const frame = client.ownerSurface ? ownerReplayFrame(kept, client.transcriptViewer) : kept;
         const before = client.writer.acceptedBytes;
         const configFrame = scopedConfigFrame(frame, client.profileSubjectReader ? profileSubject : undefined, client.scoped);
         if (!client.writer.send(client.scoped ? scopedBotFrame(configFrame, store, client.owner, client.foreign) : configFrame)) return;
@@ -42032,6 +42652,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const before = url.searchParams.get("before");
       const around = url.searchParams.get("around");
       const branchFrom = url.searchParams.get("branchFrom");
+      if (!before && !around && !branchFrom) rereadLimitCards(threadId);
       if (before && around) return json(res, 400, { error: "before and around cannot be combined" });
       // r10 (Astra r2 e): a cursor naming a row this reader is not shown is a missing row (the same 404), never a page beside it
       if ([before, around, branchFrom].some(anchor => anchor && senderWithheld({ senderSubject: storedSender(store, threadId, anchor) }, viewer))) return json(res, 404, { error: "no such message" });
@@ -42044,10 +42665,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const switchLimit = limit ?? DEFAULT_PAGE;
         const version = threadVersions.token();
         const ids = threadVersions.since(threadId, url.searchParams.get("since"), switchLimit);
-        if (ids) return json(res, 200, wireThread(store, threadId, { delta: true, version, activeLeafId: store.leafOf(threadId), messages: store.messagesByIds(threadId, ids) }, { ownerOnly, hiddenReply, viewer }));
+        if (ids) return json(res, 200, withOwedLine(threadId, wireThread(store, threadId, { delta: true, version, activeLeafId: store.leafOf(threadId), messages: store.messagesByIds(threadId, ids) }, { ownerOnly, hiddenReply, viewer }), { ownerOnly, hiddenReply, viewer }));
         const beside = takesCardsBeside(req.headers, url.searchParams);
         const page = transcriptPage(store, threadId, switchLimit, beside, viewer);
-        return json(res, 200, { ...wirePage(store, threadId, page, beside, true, ownerOnly, hiddenReply, viewer), version });
+        return json(res, 200, { ...withOwedLine(threadId, wirePage(store, threadId, page, beside, true, ownerOnly, hiddenReply, viewer), { ownerOnly, hiddenReply, viewer }), version });
       }
       // The next page back of a branch page: the rows of the active branch from
       // this ancestor up, by parent links (Store.branchPage), with the cursor
@@ -42069,7 +42690,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // the client would paginate in a circle and never reach the top.
       const page = messagePage(threadId, limit ?? DEFAULT_PAGE, before, ownerOnly, hiddenReply, viewer);
       if (!page) return json(res, 404, { error: "no such message" });
-      return json(res, 200, page);
+      return json(res, 200, before ? page : withOwedLine(threadId, page, { ownerOnly, hiddenReply, viewer }));
     }
 
     // 1.0.26 D9: "Suggested next" under the newest reply (shared/suggested-next.ts). Read only and made by a local rule: no model is
@@ -42083,7 +42704,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (!mayReadThread(req, url, threadId) || (!threadBot && !group)) return json(res, 404, { error: "no such conversation" });
       const newest = store.newestLineOnBranch(threadId, () => true);
       // a reply this reader is not shown (withholdHiddenReply answers a redacted copy) has no next steps either
-      const shown = newest?.role === "bot" && newest.turnTerminal && !senderWithheld(newest, transcriptViewer(req, url)) && withholdHiddenReply(newest, hiddenReplyGate(req, url, threadId)) === newest ? newest : undefined;
+      // and neither has one the close of Murage cut: its line stands below it
+      const shown = newest?.role === "bot" && newest.turnTerminal && !hostStopNotedSinceLastUserMessage(threadId) && !senderWithheld(newest, transcriptViewer(req, url)) && withholdHiddenReply(newest, hiddenReplyGate(req, url, threadId)) === newest ? newest : undefined;
       const speaker = shown && (group ? (shown.from?.botId ? store.bot(shown.from.botId) : undefined) : threadBot);
       const inProject = group ? Boolean(projectSettingsFor(database(), group.id))
         : Boolean(threadBot?.tasks?.find(task => task.threadId === threadId)?.channelProjectDesk?.groupId);
@@ -42106,6 +42728,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (original === undefined) return json(res, 404, { error: "no original on that message" });
       res.setHeader("cache-control", "no-store");
       return json(res, 200, { id: m[2], text: original });
+    }
+
+    // 1.0.28 (spec/STEPS.md, the row detail): what one step was asked and answered, read when its row is opened and never before. The
+    // owner's own surface on his own conversation; every other reader, a step with nothing kept and one whose detail has gone get the
+    // same 404.
+    m = path.match(/^\/api\/threads\/([\w-]+)\/steps\/([\w-]+)\/detail$/);
+    if (m && method === "GET") {
+      const [, threadId, messageId] = m as unknown as [string, string, string];
+      const row = stepDetails && mayReadThread(req, url, threadId) && (store.botByThread(threadId) || store.groupByThread(threadId)) && ownerOnlyTranscript(req, url, threadId)
+        ? store.messageById(threadId, messageId) : undefined;
+      const detail = row?.tool?.kept && !senderWithheld(row, transcriptViewer(req, url)) ? stepDetails!.read(threadId, messageId) : undefined;
+      if (!detail) return json(res, 404, { error: "no details on that step" });
+      res.setHeader("cache-control", "no-store");
+      return json(res, 200, detail);
     }
 
     // the pixels of one screen message, fetched only when something shows it
@@ -43496,6 +44132,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       return json(res, 200, { status: roomShare(database(), share.id)?.status ?? "declined" });
     }
     m = path.match(/^\/api\/groups\/([\w-]+)\/room-shares$/);
+    if (m && method === "GET") {
+      // Which members the owner can add from a private chat here: the same check the ask makes, so the message box never offers one that is refused.
+      const origin = requestOrigin(req, url);
+      if (origin !== "desktop" && origin !== "companion") return json(res, 403, { error: "Only you can see this, from Murage on your computer or phone." });
+      const group = store.group(m[1]);
+      if (!group) return json(res, 404, { error: "no such channel" });
+      const roster = shareRoster();
+      return json(res, 200, { botIds: group.memberIds.filter(botId => shareMounts(database(), roster, botId, group.threadId)) });
+    }
     if (m && method === "POST") {
       const origin = requestOrigin(req, url);
       if (origin !== "desktop" && origin !== "companion") return json(res, 403, { error: "Only you can do this, from Murage on your computer or phone." });
@@ -43809,7 +44454,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const projectNow = Date.now();
       const projectRow = projectSettingsFor(database(), existing.id);
       if (body.channelProject === null && projectRow) {
-        const ended = await handleProjectRouteWithInterrupt(database(), { method, path, query: url.searchParams, body: { channelProject: null }, group: existing, now: projectNow }, interruptProjectTarget);
+        const ended = await handleProjectRouteWithInterrupt(database(), { method, path, query: url.searchParams, body: { channelProject: null }, group: existing, now: projectNow, ownerWords: roomCompletionHooks.ownerWords }, interruptProjectTarget);
         if (!ended || ended.status !== 200) return json(res, ended?.status ?? 409, ended?.body ?? { error: "not_allowed" });
         patch.bulletin = String(ended.body.bulletin);
         // End released the results a restore kept for this room: post them now, as Resume does, and before the desks are
@@ -43882,7 +44527,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const stagedSkillCleanups = [...threadIds].flatMap(stagedSkillCleanupsForThread);
       for (const threadId of threadIds) lastReply.delete(threadId);
       routines!.disableForGroup(group.id);
-      const { report } = await runConversationDeletion(conversationDeletions, groupDeletionInput(group, [...threadIds]), () => { dropRoomShares(database(), { roomId: group.id }); return store.deleteGroup(group.id, { committed: removeCopyAfterDelete }); }, () => retireEngineSessions([...threadIds]));
+      const { report } = await runConversationDeletion(conversationDeletions, groupDeletionInput(group, [...threadIds]), () => { const deleted = store.deleteGroup(group.id, { committed: removeCopyAfterDelete }); if (deleted) dropRoomShares(database(), { roomId: group.id }); return deleted; }, () => retireEngineSessions([...threadIds]));
       rejectDeletedThreadSkillStages(stagedSkillCleanups);
       const answer = roomDeletionAnswer(group.id, report);
       return json(res, answer.status, answer.body);
@@ -44409,7 +45054,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       for (const operation of groupTurnOperations.get(group.id) ?? []) if (!operation.cancelled && targetThreadIds.includes(operation.threadId)) operation.ownerStopped = true;
       const stopping = new Map(interruptTargets.map(({ threadId }) => [threadId, cancelGroupTurnOperations(group.id, threadId)]));
       // a Stop (not "Inject now", which stops the turn so that these messages run): what waits there is held after a restart
-      if (body.queueIds === undefined) for (const { threadId } of interruptTargets) markSendsStopped(threadId);
+      if (body.queueIds === undefined) for (const { threadId } of interruptTargets) { markSendsStopped(threadId); dropCardResumes(entry => entry.threadId === threadId); }
       for (const { threadId, instance } of interruptTargets) {
         await releaseBrowserCapabilityForThread(threadId);
         await (stopping.get(threadId) ?? instance?.adapter.interruptTurn(threadId))?.catch(() => {});
@@ -44668,12 +45313,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const selected=requestedDirectBot(m[1],requestedThread);
       const unread=parsed.data.unread??false;
       // A read mark that changes nothing says nothing on the stream: a frame answering a read is what a client that reads on a frame would answer again.
-      const changes=(store.taskByThread(selected.id,selected.threadId)?.unread??false)!==unread;
-      if(changes)store.patchTask(selected.id,selected.threadId,{unread});
+      // One that does change something is sent by the store's own listener, once.
+      if((store.taskByThread(selected.id,selected.threadId)?.unread??false)!==unread)store.patchTask(selected.id,selected.threadId,{unread});
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       const visible = wireBot(bot, ROSTER_TASK_WINDOW);
-      if(changes)broadcast({ kind: "bot", bot: visible });
       return json(res, 200, { bot: visible });
     }
     // 1.0.4 SL-K K1 "Switch them too": idle chats with a model of their own go back to following the bot. Desktop only (404 elsewhere).
@@ -45371,8 +46015,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         raisedFence = !archivingBots.has(patchBotId);
         keepFence = true;
         archivingBots.add(patchBotId);
+        // A history that failed to open is tried again, not remembered as failed until a restart.
+        if (phoneCallStartFailed) phoneCallStart = undefined;
         const service = await startPhoneCalls();
-        if (!service) return json(res, 409, { code: "archive_stop_unconfirmed", error: "Murage couldn't open its call history." });
+        if (!service) return json(res, 409, { code: "archive_stop_unconfirmed", error: callHistoryUnreadable("this bot was not archived") });
         const mine = await service.cancelForBot(patchBotId);
         const legacy = await service.holdLegacyCalls();
         if (legacy.held.length || legacy.live.length) try {
@@ -45516,6 +46162,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // thread still queued for it.
       const stopThread = async (threadId: string, botId: string) => {
         noteStopPressed(threadId);
+        dropCardResumes(entry => entry.threadId === threadId);
         cancelBusyResend(threadId, "stop"); // Opus M3 / Astra 2: every owner Stop path ends a pending busy resend first
         const held = hostComputerThreads.get(threadId);
         try {
@@ -45672,7 +46319,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           if (!calls || calls.held.length) {
             if (browserCleanupRequest) browserCleanup.abort(browserCleanupRequest);
             return json(res, 409, { code: "delete_stop_unconfirmed", error: calls ? afterCalls(heldCallLine(calls.held))
-              : "Murage couldn't open its call history, so nothing was deleted." });
+              : callHistoryUnreadable("nothing was deleted") });
           }
         }
         // a running turn dies with its bot
@@ -45698,7 +46345,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         // its project desks' messages are forgotten for their projects too
         // (SPEC-P 15.3): read before the bot goes, marked once it has
         const forgetForProject = projectThreadDeletion(database(), { roster: { bots: store.bots, groups: store.groups }, firstAt: (thread) => store.firstRow(thread)?.at, hasMessage: (thread, id) => store.hasRow(thread, id), threadIds: botThreads });
-        deletionReport = (await runConversationDeletion(conversationDeletions, { ...botDeletionInput(bot, botThreads), botIds: [bot.id] }, () => {
+        deletionReport = (await runConversationDeletion(conversationDeletions, { ...botDeletionInput(bot, botThreads), botIds: [bot.id] }, (failedThreads) => {
           // Re-made synchronously at the commit, before the registry forgets the bot: a restore (PATCH) during the awaits
           // above defeats an `ifArchived` delete, a turn started meanwhile defeats any delete. `false` abandons the deletion.
           // CHIEF-TRANSFER D1: a transfer to this bot may have landed during the awaits above; the guard is read again at the commit
@@ -45724,19 +46371,13 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
             discardDelegations(commsBus, bot.threadId, bot.id);
             computerControl.forget(bot.id);
             computerControlRevision.delete(bot.id);
-          } });
+          }, failedThreads });
           if (deleted) askerWakes.dropBot(bot.id);
-          // SU07: its routines go with it (they were paused above; a refused delete keeps them paused, never removed)
-          if (deleted) { try { routines!.removeForBot(bot.id); } catch (error) { console.error("Could not remove a deleted bot's routines:", error); } }
-          if (deleted) dropRoomShares(database(), { botId: bot.id });
+          // SU07: its routines go with it, as all else of its own does (forgetBots above; they were paused here, and a refused delete keeps them paused)
           // The owner's "Not now" for this bot goes with it (the id is never reused).
           if (deleted) signInOffers.forget(bot.id);
-          // Bot calls 5.6: a deleted bot's calls are cancelled, its sessions ended and its call switch forgotten
-          if (deleted) try { botCalls.cancel({ bot: bot.id }, "delete"); deleteBotCallSettings(database(), bot.id); } catch (error) { console.warn(`[calls] delete: ${error instanceof Error ? error.message : String(error)}`); }
           if (deleted) botRemovals.markCompanionVisible(bot.id, phoneSaw);
           if (deleted) forgetForProject();
-          // what the bot learned goes with it: lessons, results, feedback, ledger snippets and learning-local/<bot>
-          if (deleted) { try { transaction(db => forgetBotLearningData(db, DATA_DIR, bot.id)); } catch (error) { console.error("Could not remove a deleted bot's learning data:", error); } }
           return deleted;
         }, () => retireEngineSessions(botThreads))).report;
         if (atCommit.refusal) {
@@ -45750,7 +46391,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           return json(res, 200, { ok: true, alreadyDeleted: true, ...(known ? { tasksSeq: known.tasksSeq, tasksEpoch: known.tasksEpoch } : responseSeq(bot.id)) });
         }
         engineCommandCache.forget(bot.id);
-        mcpGrants.revokeBot(bot.id);
       } catch (error) {
         // Still in the registry: nothing was deleted, and the refusal is the server's own error.
         if (store.bot(bot.id)) {
@@ -46980,11 +47620,20 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // shell may never release one (mayApprove). A stored Deny has no owner-only path here either: fail closed for both.
       // MUTANT:retry-owner-gate
       if (!mayApprove(req, url)) return json(res, 403, { error: APPROVAL_NEEDS_OWNER });
-      const threadId = m[1], requestId = decodeURIComponent(m[2]);
+      // the page names the card by its display handle
+      const threadId = m[1], requestId = storedRequestOfHandle(threadId, decodeURIComponent(m[2]));
       const message = cardByRequest(threadId, requestId);
       const registered = message ? lookupApproval(threadId, message.id) : undefined;
       if (!registered) return json(res, 404, { error: "nothing is waiting on an answer for that request", code: "not_found" });
+      const undelivered = readApprovalExecution(registered.ref).delivery === "failed";
       const result = await retryDelivery(registered.ref);
+      // a single answer is recorded as the first press would have been: once the engine has the answer the owner gave
+      const told = undelivered && result === "accepted" && !bulkAnsweredCards.has(message!.id) ? store.messageById(threadId, message!.id)?.card : undefined;
+      if (told && (told.answered === "Allowed" || told.answered === "Denied")) {
+        const decidedFor = store.botByThread(threadId) ?? store.bot(message!.from?.botId ?? "");
+        appendDecision(DATA_DIR, { threadId, requestId, botId: decidedFor?.id, botName: decidedFor?.name, tool: told.tool, summary: told.summary ?? told.subtitle,
+          decision: told.answered === "Allowed" ? "user-approved" : "user-denied", source: "user" });
+      }
       if (result === "accepted") { settleUndeliveredCard(registered.ref); return json(res, 200, { ok: true, outcome: "accepted" }); }
       settleUndeliveredCard(registered.ref);
       if (result === "delivery_pending") return json(res, 409, { ok: false, code: "delivery_pending", error: "Your earlier answer is still being delivered." });
@@ -47093,6 +47742,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const busyChannel=activeGroupTurnForBot(bot.id);
       if(queueIds!==undefined||!busyChannel||(body.threadId!==undefined&&body.threadId!==busyChannel.threadId)){
         const selected=requestedDirectBot(bot.id,body.threadId),threadId=selected.threadId;
+        // A Stop that names its turn (the start this server gave it) leaves the next turn in that chat alone.
+        if (body.turnStartedAt!==undefined&&!Number.isSafeInteger(body.turnStartedAt)) return json(res,400,{code:"bad_scope"});
+        if (body.turnStartedAt!==undefined&&store.taskByThread(bot.id,threadId)?.turnStartedAt!==body.turnStartedAt) return json(res,200,{ok:true,stopped:false});
         // A replay of Inject must not cut the turn that picked up its queue IDs.
         if (queueIds?.length && !queueIds.some(id => {
           const row = sendStore.byQueueId(bot.id, id);
@@ -47120,7 +47772,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if (expectedThreadId !== undefined && routineRun.threadId !== expectedThreadId) {
           return json(res, 409, { error: "this bot is running a routine in another conversation" });
         }
-        stopPressedIn(bot.id, expectedThreadId ?? bot.threadId);
+        stopPressedIn(bot.id, routineRun.threadId ?? expectedThreadId ?? bot.threadId);
         // the turn this Stop is for (a held rebuild is released by the cancel): a send admitted during the browser release is not stopped
         const routineThread = routineRun.threadId ?? expectedThreadId;
         const stoppedGeneration = routineThread ? directRuns.get(routineThread)?.generation : undefined;
@@ -47142,7 +47794,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
           return json(res, 409, { error: `this bot is working in channel ${busyGroup.group.name}` });
         }
-        stopPressedIn(bot.id, expectedThreadId ?? bot.threadId);
+        stopPressedIn(bot.id, busyGroup.threadId); // the turn this Stop is for: the browser window names no conversation
         for (const operation of groupTurnOperations.get(busyGroup.group.id) ?? []) {
           if (!operation.cancelled && operation.threadId === busyGroup.threadId && !operation.engineCalled) operation.ownerStopped = true;
         }
@@ -47296,6 +47948,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (switchLimit === null) return json(res, 400, { error: "messages must be a non-negative whole number" });
       const switched = store.switchTask(bot.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such task" });
+      rereadLimitCards(switched.threadId);
       // Bounded for the same reason as the channel switch frame.
       broadcastPage("bot", (beside, viewer) => pagedPublicBot(switched, SWITCH_FRAME_PAGE, beside, false, false, undefined, viewer));
       // "0" is settings only, a positive value a bounded page, and no
@@ -47347,7 +48000,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if(body.title!==undefined)patch.title=body.title;
       if(body.pinned!==undefined){if(typeof body.pinned!=="boolean")return json(res,400,{error:"pinned must be true or false"});patch.pinned=body.pinned;}
       // A link the person set (or removed) is theirs: it is never replaced by a suggestion, and removing it keeps suggestions off for this thread.
-      if(body.link!==undefined){const link=body.link===null?undefined:threadLinkUrl(body.link);if(link===null)return json(res,400,{error:"link must be an http(s) address of at most 2048 characters, or null to remove it"});patch.link=link;patch.linkAuto=link?undefined:false;}
+      if(body.link!==undefined){const link=body.link===null?undefined:threadLinkUrl(body.link);if(link===null)return json(res,400,{error:"link must be an http(s) address of at most 2048 characters with no user name or password in it, or null to remove it"});patch.link=link;patch.linkAuto=link?undefined:false;}
       // UX-TRUST-L1B: an Undo restores only the conversation it changed; no await from here to the write
       const levelTask=store.taskByThread(m[1],m[2]);
       if(body.ifRev!==undefined&&levelTask&&(levelTask.permissionRev??0)!==body.ifRev)return json(res,409,previewStale(levelTask));
@@ -47988,7 +48641,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (!body || typeof body !== "object" || Array.isArray(body)) return json(res, 400, { error: "Invalid Flux connection update." });
       const update = body as Record<string, unknown>;
       if (update.phase === "check") return json(res, 200, fluxConnectionTransaction.check(update.action));
-      if (update.phase === "begin") return json(res, 200, fluxConnectionTransaction.begin(update.input));
+      if (update.phase === "begin") { const reserved = fluxConnectionTransaction.begin(update.input); await fluxMemoryForget.sendBeforeKeyGoes(reserved.next.workspaceKey); return json(res, 200, reserved); }
       if (update.phase === "commit") { const committed = await fluxConnectionTransaction.commit(update.lease, true); requestFluxKeyRecheck(); await refreshLegacyFluxCatalog(); await repickAfterKeySave(); return json(res, 200, fluxConnectionStatus(committed)); }
       if (update.phase === "rollback") return json(res, 200, await fluxConnectionTransaction.rollback(update.lease, true));
       if (update.phase === "finish") return json(res, 200, fluxConnectionTransaction.finish(update.lease));
@@ -47998,7 +48651,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (utilityParentPort && !cloudHome) return json(res, 409, { error: "Use the desktop Flux connection control to preserve encrypted key storage." });
       const input = await readBody(req), reserved = fluxConnectionTransaction.begin(input);
       let committed: Awaited<ReturnType<typeof fluxConnectionTransaction.commit>>;
-      try { committed = await fluxConnectionTransaction.commit(reserved.lease, false); requestFluxKeyRecheck(); await refreshLegacyFluxCatalog(); ownerEvent(req, "flux_key_changed"); }
+      try { await fluxMemoryForget.sendBeforeKeyGoes(reserved.next.workspaceKey); committed = await fluxConnectionTransaction.commit(reserved.lease, false); requestFluxKeyRecheck(); await refreshLegacyFluxCatalog(); ownerEvent(req, "flux_key_changed"); }
       catch (error) { await fluxConnectionTransaction.rollback(reserved.lease, false); throw error; }
       finally { fluxConnectionTransaction.finish(reserved.lease); }
       // The engine pass runs once the lease is released, so a scan never holds other Flux edits.
@@ -49230,7 +49883,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       if (patch.whatsapp?.targetBotId !== undefined) return json(res, 409, { error: "Use Link WhatsApp to choose the WhatsApp target." });
       if (!Object.keys(patch).length) return json(res, 400, { error: "nothing to save" });
       if (providerConfigBusy) return json(res, 409, { error: "provider settings are already being updated" });
-      if (patch.browserProfiles !== undefined) assertBrowserProfilePrecondition(body && typeof body === "object" && !Array.isArray(body) ? body.expectedBrowserProfiles : undefined, cfg.browserProfiles ?? []);
       const disablingBuiltInBrowser = patch.features?.browser === false && builtInBrowserEnabled(cfg);
       const removedBrowserProfileIds = patch.browserProfiles === undefined
         ? []
@@ -49238,6 +49890,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
             .map((profile) => profile.id)
             .filter((id) => !patch.browserProfiles!.some((profile) => profile.id === id));
       if (patch.browserProfiles !== undefined) {
+        const request = body && typeof body === "object" && !Array.isArray(body) ? body : undefined;
+        assertBrowserProfilePrecondition(request?.expectedBrowserProfiles, cfg.browserProfiles ?? [],
+          removedBrowserProfileIds.length ? { partitions: request?.expectedBrowserPartitions } : undefined);
         const currentProfiles = new Map((cfg.browserProfiles ?? []).map((profile) => [profile.id, profile]));
         const nextProfiles = patch.browserProfiles.map((profile) => {
           const partitionId = currentProfiles.get(profile.id)?.partitionId;
@@ -49332,6 +49987,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         }
       }
       const browserCleanupRequests: BrowserCleanupRequest[] = [];
+      // With no desktop shell there is no partition and no journal: the saved files are removed once the change is saved.
+      const removedWithoutShell = utilityParentPort ? [] : removedBrowserProfileIds.flatMap(id => browserProfilePartitionTarget(cfg, id)?.partitionId ?? []);
       try {
         if (utilityParentPort) {
           for (const profileId of removedBrowserProfileIds) {
@@ -49489,8 +50146,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // id-reuse guard above prevents stale logins from resurfacing. Delaying
       // this assertion until after every mandatory post-commit effect keeps
       // the runtime aligned with the config even on a truthful 503 response.
+      const erasedHere = await Promise.allSettled(removedWithoutShell.map(partitionId => eraseProfileBrowser(partitionId)));
       requireBrowserCleanupAcknowledged(
-        finalized.acknowledgements.every(Boolean),
+        finalized.acknowledgements.every(Boolean) && erasedHere.every(result => result.status === "fulfilled"),
         removedBrowserProfileIds.length === 1 ? "The browser profile" : "The browser profiles",
       );
       receiptFor(settingsJournal, configEnvelope.envelope, { writer: "owner.setting", settingId: `config.${Object.keys(patch).sort().join(",")}` });
@@ -49599,11 +50257,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       // voice account into an unbounded, billable synthesis job.
       if (text.length > 500) return json(res, 413, { error: "voice utterances are limited to 500 characters" });
       try {
+        const compiled = compileSpeechSource(text, { maxUnits: MAX_SOURCE_BYTES * 2, pronounce: false });
+        // other words than the text's own ("The rest is on screen."): the
+        // call must not take the sentence for heard
+        const reworded = voicedText(compiled).text !== pronounceable(text);
         const askedAt = Date.now();
         // One wait and one more try on a 429 (60 requests per minute per
         // account); the client sends a turn's clips one after another.
         const audio = await retryOnRateLimit(
-          () => tts.speakStreamed(cfg, compileSpeechSource(text, { maxUnits: MAX_SOURCE_BYTES * 2, pronounce: false }), typeof body.voiceId === "string" ? body.voiceId : undefined, botVoiceProvider(body.botId), { language, preview: body.preview === true, call: body.call === true, budgetClosing: body.budgetClosing === true }),
+          () => tts.speakStreamed(cfg, compiled, typeof body.voiceId === "string" ? body.voiceId : undefined, botVoiceProvider(body.botId), { language, preview: body.preview === true, call: body.call === true, budgetClosing: body.budgetClosing === true }),
           { onRetry: (ms) => console.warn(`[voice-diag] tts rate-limited, retrying once in ${ms}ms`) },
         );
         // Times next to each other, never the text: ours to the first bytes,
@@ -49612,7 +50274,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
         const serverMs = Date.now() - askedAt;
         const fluxMs = audio.timing?.fluxTtfbMs;
         console.warn(`[voice-diag] tts-ttfb server=${serverMs}ms flux=${fluxMs === undefined ? "n/a" : `${fluxMs}ms`} length=${text.length}`);
-        const timingHeaders: Record<string, string> = { "x-murage-ttfb-ms": String(serverMs), ...(fluxMs === undefined ? {} : { "x-murage-flux-ttfb-ms": String(fluxMs) }) };
+        const timingHeaders: Record<string, string> = { "x-murage-ttfb-ms": String(serverMs), ...(fluxMs === undefined ? {} : { "x-murage-flux-ttfb-ms": String(fluxMs) }), ...(reworded ? { "x-murage-reworded": "1" } : {}) };
         if ("bytes" in audio) {
           res.writeHead(200, {
             ...timingHeaders,
@@ -49638,9 +50300,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
           }
           return res.end();
         } catch {
-          // the service dropped mid-sentence: end what was sent so the
-          // player keeps what it has rather than hanging
-          return res.destroyed ? undefined : res.end();
+          // the service dropped mid-sentence: break off here too. The player
+          // keeps what it has, and knows the sentence was not heard to its end
+          // (an approval's prompt must be, before a spoken yes counts).
+          res.destroy();
+          return;
         }
       } catch (e) {
         // "you haven't set this up yet" is not a provider failure — 409 so
@@ -50519,13 +51183,16 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise
       const plain = coordinationRefusalText(e);
       if (plain !== undefined) return localJson(res, 409, { error: plain });
       if (e instanceof SpendGateRefusal) return localJson(res, 409, { error: e.message, code: e.code, holds: e.holds, retry: "never" });
+      // A piece of the address that is not proper URL encoding (decodeURIComponent, whichever route read it).
+      if (e instanceof URIError) return localJson(res, 400, { error: "That address is not valid." });
       const status = (e as any)?.status ?? 500;
       // A send refusal carries its notice CODE too: the client spells it in the person's language.
       const noticeCode = isSendNoticeCode((e as { noticeCode?: unknown })?.noticeCode) ? (e as { noticeCode: string }).noticeCode : undefined;
       // A full disk (or one whose free space could not be read) carries its code, so a client can offer storage settings.
       const diskCode = [(e as { code?: unknown })?.code, (e as { reason?: unknown })?.reason].find(isDiskSpaceCode);
       const code = (e as { code?: unknown })?.code;
-      return localJson(res, status, { error: e instanceof Error ? e.message : String(e), ...(noticeCode ? { noticeCode } : {}), ...(diskCode ? { code: diskCode } : {}), ...(code === "bot_staged" || code === "fuigo_pending" || code === DELETION_HELD_CODE || code === "send_unconfirmed" ? { code } : {}) });
+      // An underlying failure may quote a key or a sign-in: this text is shown, copied and read on a phone, so it is masked first.
+      return localJson(res, status, { error: redactSecretsInText(e instanceof Error ? e.message : String(e)), ...(noticeCode ? { noticeCode } : {}), ...(diskCode ? { code: diskCode } : {}), ...(code === "bot_staged" || code === "fuigo_pending" || code === DELETION_HELD_CODE || code === "send_unconfirmed" ? { code } : {}) });
     };
     try { return answer(); } catch (refusal) {
       let failure = refusal;
@@ -50810,7 +51477,7 @@ server.listen(PORT, "127.0.0.1", () => {
     } },
     // The first waiting tick installs temp triggers, so it must follow the health answer too.
     { name: "phoneCalls", run: () => {
-      if (phoneCallsSupported() || existsSync(phoneDbPath)) void startPhoneCalls();
+      if (phoneCallsSupported() || existsSync(phoneDbPath)) updatePhoneCallers();
     } },
     { name: "limitFailovers", run: recoverLimitFailovers },
     { name: "sentinelDelivery", run: () => serverSentinel.beginDelivery() },
@@ -51169,6 +51836,7 @@ const gracefulShutdown = createGracefulShutdown({
       // The close drain first: every owner send already in flight gets its answer before messages.db is sealed (the shutdown deadline
       // bounds it; a send still unanswered then only delays the seal, never the decision-log flush or the turn-state checkpoint above).
       while (sendsInFlight.size) await Promise.all([...sendsInFlight]);
+      stepDetails?.clear(); // no look for forgotten words reads messages.db once it is sealed
       await dataWriterGate.stop();
       shutdownStep("cleanup-done");
     },
@@ -51213,13 +51881,17 @@ function beginAppClose(): void {
   // noted only once its close line committed (fd-closeerror4, 1:1): a busy write leaves the thread un-noted, so its own failure row becomes the close line
   const noted = new Set<string>();
   const noteClosing = (threadId: string, botId: string) => {
-    if (noteHostStoppedTurn(threadId, botId, APP_CLOSED_STOP_REASON) !== undefined) noted.add(threadId);
+    const notice = noteHostStoppedTurn(threadId, botId, APP_CLOSED_STOP_REASON);
+    if (notice !== undefined) { noted.add(threadId); closeNotices.set(threadId, notice); }
   };
   try {
     keepStartingOwnerSends();
     keepQueuedOwnerStarts();
     for (const [threadId, botId] of threadsWithWorkInFlight()) {
       if (store.groupByThread(threadId)) continue;
+      // a turn the owner has been told failed, its end still owed (giveBackAdmittedTurn): it ends as that failure now if there is room for it
+      const failed = directRuns.get(threadId)?.generation, owed = failed && !directAttemptBatches.get(failed)?.keepable ? failedSendSettles.get(`turn:${failed}`) : undefined;
+      if (owed) { try { owed(); failedSendSettles.delete(`turn:${failed}`); continue; } catch { /* still no room: closed as any other turn */ } }
       // an owner turn still being prepared is kept for the next start: no closing line, and whatever its dying setup writes is dropped
       if (keepPreparingOwnerTurn(threadId, "close")) continue;
       noteClosing(threadId, botId);

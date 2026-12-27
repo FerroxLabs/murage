@@ -148,6 +148,7 @@ const NOT_THE_DATA_FOLDER: Record<string, Record<string, string>> = {
   },
   "server/memory/settings.ts": { "<<part>>": "path parts inside DATA_DIR/memory-model, checked by memoryModelPath" },
   "server/project-work-profile.ts": { "removed-work-folders": "nonexistent paths preserve removed work folder slots on old cards, never written" },
+  "server/conversation-deletion.ts": { "<<name>>": "deletes only a deleted chat's messages-<id>.json and messages-<id>.json.imported (both classified)" },
   "server/project-migration.ts": { "<<name>>": "deletes only project-rows-before-prune-*.db.partial and its side files, and side files beside a final copy (all classified), matched by name before removal" },
   "server/installation-app-schema-downgrade.ts": { "<<LEGACY_DELEGATIONS_FILE>>": "delegations.json (classified): the 1.0.1 queue file the downgrade writes back" },
   "server/index.ts": { "<<relative>>": "relative paths inside DATA_DIR/workspaces", "<<BACKUP_RUNS_NAME>>": "Cloud-published backup-runs.json, covered by the application-data backup test above" },

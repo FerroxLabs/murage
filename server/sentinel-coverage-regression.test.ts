@@ -4,9 +4,10 @@ import {it,expect,beforeAll,afterAll} from "vitest";
 import {execFileSync} from "node:child_process";
 import {mkdtempSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
-import {dirname,join,resolve} from "node:path";
+import {join} from "node:path";
+import {stageNativeMeter} from "./memory/testing/native-meter-build.ts";
 let nativeRoot:string;
-beforeAll(()=>{nativeRoot=mkdtempSync(join(tmpdir(),"sentinel-regression-native-"));execFileSync("cc",["-std=c11","-D_GNU_SOURCE","-O2","-Wall","-Werror","-fPIC","-shared","-DNAPI_VERSION=9","-I",resolve(dirname(process.execPath),"../include/node"),"native/engine-exclusion/exclusion.c","native/engine-exclusion/meter.c","-o",join(nativeRoot,"engine-exclusion.node")]);});
+beforeAll(()=>{nativeRoot=mkdtempSync(join(tmpdir(),"sentinel-regression-native-"));stageNativeMeter(nativeRoot);});
 afterAll(()=>{if(nativeRoot)rmSync(nativeRoot,{recursive:true,force:true});});
 function run(body:string){
  const root=mkdtempSync(join(tmpdir(),"sentinel-regression-"));

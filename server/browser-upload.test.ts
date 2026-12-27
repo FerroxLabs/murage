@@ -17,7 +17,7 @@ type Sent = { method: string; params: Record<string, unknown>; sessionId?: strin
 const FIELD = { connected: true, name: "cv", id: "", label: "CV", title: "", near: "", accept: "", multiple: true, disabled: false, visible: true, asked: false };
 const file: UploadFile = { path: "/bot/one.pdf", name: "one.pdf", type: "application/pdf", bytes: Buffer.from("one"), modified: 1 };
 
-async function page(options: { failOff?: boolean; failOn?: boolean; moved?: boolean; label?: () => string; loader?: () => string } = {}) {
+async function page(options: { failOff?: boolean; failOn?: boolean; moved?: boolean; label?: () => string; loader?: () => string; fields?: () => unknown[] } = {}) {
   const sent: Sent[] = [];
   let peer: WebSocket | undefined;
   const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
@@ -41,7 +41,7 @@ async function page(options: { failOff?: boolean; failOn?: boolean; moved?: bool
           const code = String(m.params.expression);
           if (code.startsWith("__murageUpload.part(")) return reply({ result: { value: true } });
           if (code.startsWith("__murageUpload.put(")) return reply({ result: { value: JSON.stringify(options.moved ? { moved: true } : { taken: [{ name: "one.pdf", size: 3 }], now: [{ name: "one.pdf", size: 3 }] }) } });
-          return reply({ result: { value: JSON.stringify({ origin: "https://shop.example", url: "https://shop.example/form", fields: [{ ...FIELD, label: options.label?.() ?? "CV" }] }) } });
+          return reply({ result: { value: JSON.stringify({ origin: "https://shop.example", url: "https://shop.example/form", fields: options.fields?.() ?? [{ ...FIELD, label: options.label?.() ?? "CV" }] }) } });
         }
         default: return reply({});
       }
@@ -108,6 +108,15 @@ describe("files onto a page's field", () => {
     const reply = await f.guard.upload("t1", { files: [file], site: "shop.example" }, () => true);
     expect(f.handed()).toEqual([]);
     expect(reply.content[0]!.text).toContain("take a fresh snapshot");
+  });
+  it.each([
+    ["no file field", [], {}], ["another number of fields", [FIELD], { field: 2 }], ["two fields", [FIELD, FIELD], {}], ["a field that is off", [{ ...FIELD, disabled: true }], {}], ["another site", [FIELD], { site: "https://other.example" }],
+  ])("a page the bot has not looked at yet gets a new look first, never advice about it: %s", async (_name, fields, more) => {
+    const f = await page({ fields: () => fields });
+    const say = async (loader: string) => (await f.guard.upload("t1", { files: [file], site: "https://shop.example", ...more, seen: { target: "t1", documents: new Map([["f1", JSON.stringify([loader, "https://shop.example/form"])]]) } }, () => true)).content[0]!.text;
+    expect(await say("l0")).toContain("not the page as you last looked at it");
+    expect(await say("l1")).not.toContain("not the page as you last looked at it");
+    expect(f.handed()).toEqual([]);
   });
   it("a field that changed at the last moment gets nothing", async () => {
     const f = await page({ moved: true });

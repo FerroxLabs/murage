@@ -12,7 +12,7 @@ import { isReadOnly } from "../../read-only-start.ts";
 // (docs/plans/flux-router-integration.md), and it is why a Flux id short-
 // circuits `resolveTurnModel` below instead of falling through to the writer.
 import { writeFileSync } from "../../counted-fs.ts";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -24,7 +24,7 @@ import { isFluxUrl, qwenSettingsJson } from "../../flux-memory-headers.ts";
 import { applyFluxSurface, isFluxModel } from "../../flux-routing.ts";
 import { mergeFluxCatalog } from "../../flux-surface.ts";
 import { decodeInjectId, hostApiKey, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
-import { displayConfigPath, isPlainObject, NativeConfigRefusal, readNativeJsonConfig } from "../native-config-file.ts";
+import { displayConfigPath, isPlainObject, NativeConfigRefusal, readNativeJsonConfig, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { engineUpdateRequired } from "../scoped-cli-home.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
@@ -89,12 +89,7 @@ export function ensureQwenInjectModel(
     settings.modelProviders = providers;
   }
   mkdirSync(dir, { recursive: true });
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
-  try {
-    chmodSync(path, 0o600);
-  } catch {
-    // Windows ignores POSIX modes; keep the inject even if chmod is unsupported.
-  }
+  writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
   return inject.model;
 }
 
@@ -125,7 +120,7 @@ export function removeQwenLocalHost(
     }
   }
   if (!changed) return "absent";
-  writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+  writeNativeConfigPrivate(path, `${JSON.stringify(settings, null, 2)}\n`, home);
   return "removed";
 }
 

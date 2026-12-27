@@ -17,6 +17,7 @@ import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { applyProviderRoute, type ProviderTurnRoute } from "../provider-routing.ts";
 import { ensureGrokInjectSlug } from "../drivers/acp/grok.ts";
+import { endedAtLimit } from "../drivers/openai-chat-protocol.ts";
 import type { MemoryUsageReport } from "./extract.ts";
 import type { LearningGate } from "./learning-send.ts";
 import type { FixedPrompt } from "./fixed-prompt.ts";
@@ -750,7 +751,7 @@ export function gateRun(o: GateObservation): Verdict {
   if (structured === undefined && so && p.structuredCalls.length === 1) structured = p.structuredCalls[0].input;
   if (structured === undefined && o.engine === "claude" && r.text !== undefined) { try { structured = registerBusyloopPayloadSite("read", JSON.parse(r.text)); } catch { structured = undefined; } }
   if (structured === undefined && o.schemaInPrompt === true && o.engine !== "claude" && r.text !== undefined) structured = parseJsonAnswer(r.text);
-  if (structured === undefined || structured === null || typeof structured !== "object") return { state: "refused", reason: "bad-output", detail: "no-structured-output", counted: true };
+  if (structured === undefined || structured === null || typeof structured !== "object") return { state: "refused", reason: "bad-output", detail: endedAtLimit(r.stopReason) ? "truncated" : "no-structured-output", counted: true };
   const bad = validateAgainstSchema(structured, o.outputSchema);
   if (bad) return { state: "refused", reason: "bad-output", detail: `schema:${bad}`, counted: true };
   return { state: "validated", structured };
@@ -759,7 +760,7 @@ export function gateRun(o: GateObservation): Verdict {
 /** Socket transports (A.5): no tools field was sent, no pid, no files. */
 export function httpVerdict(o: { finishReason: string | null; content: string; outputSchema: JsonSchema; maxOutputBytes: number; exited: boolean }): Verdict {
   if (!o.exited) return { state: "uncertain-transport", reason: "socket-not-closed" };
-  if (o.finishReason === "length") return { state: "refused", reason: "bad-output", detail: "truncated", counted: true };
+  if (endedAtLimit(o.finishReason)) return { state: "refused", reason: "bad-output", detail: "truncated", counted: true };
   if (Buffer.byteLength(o.content) > o.maxOutputBytes) return { state: "refused", reason: "bad-output", detail: "over-byte-cap", counted: true };
   let structured: unknown;
   try { structured = registerBusyloopPayloadSite("read", JSON.parse(o.content)); } catch { return { state: "refused", reason: "bad-output", detail: "not-json", counted: true }; }

@@ -15,6 +15,8 @@ Object.assign(globalThis, { window: (globalThis as { window?: unknown }).window 
 
 const fixture = vi.hoisted(() => ({
   phone: false,
+  /** The phone app or a phone's browser (phone-client.ts), not a desktop window dragged narrow. */
+  phoneClient: false,
   dispatch: vi.fn(),
   menu: null as null | { items: Array<{ id: string; label: string; checked?: boolean; onSelect: () => void }>; variant?: string; label: string; menuLabel: string },
   model: null as null | Record<string, unknown>,
@@ -23,36 +25,37 @@ const fixture = vi.hoisted(() => ({
     instances: [{ instanceId: "engine", capabilities: { browserMcp: true }, snapshot: {} }],
     computerOpen: false,
     inspectorOpen: false,
+    workspacePane: { open: false },
   },
 }));
 vi.mock("@/state/store", () => ({ useStore: () => ({ state: fixture.state, dispatch: fixture.dispatch }) }));
 vi.mock("@/lib/use-surface", () => ({ useDesktopSurface: () => false }));
+vi.mock("@/lib/phone-client", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/phone-client")>()), isPhoneClient: () => fixture.phoneClient }));
 vi.mock("@/lib/updater", () => ({ useUpdaterState: () => null }));
 vi.mock("@/lib/media-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/media-query")>()),
   useNarrowViewport: () => fixture.phone,
 }));
-// The real relocation order, with a layout that relocates nothing: on a phone
-// the menu must hold every slot whatever the measured layout says.
-vi.mock("@/lib/chat-header-layout", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/chat-header-layout")>()),
-  useChatHeaderLayout: () => ({ layout: { twoRow: false, chips: "full" }, slots: new Set() }),
-}));
+// The widest layout: on a phone the menu must hold every control whatever the measured layout says.
+vi.mock("@/lib/chat-header-layout", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/chat-header-layout")>();
+  return { ...real, useChatHeaderLayout: () => ({ layout: real.HEADER_LAYOUTS[0] }) };
+});
 vi.mock("./Avatar", () => ({ BotAvatar: () => null }));
 vi.mock("./CallControls", () => ({ CallButton: () => createElement("span", { "data-call-button": "" }) }));
 vi.mock("./Files", () => ({ openFiles: vi.fn() }));
 vi.mock("./MemoryLauncher", () => ({ MemoryLauncher: () => null }));
 vi.mock("./ModelPicker", () => ({ ModelPicker: (props: Record<string, unknown>) => { fixture.model = props; return null; } }));
-vi.mock("./RenameTitle", () => ({ RenameTitle: (props: { onActivate?: () => void }) => createElement("span", { "data-rename": props.onActivate ? "link" : "plain" }) }));
-vi.mock("./RoleBadge", () => ({ RoleBadge: () => null }));
 vi.mock("./TaskPicker", () => ({ TaskPicker: () => createElement("span", { "data-task-picker": "" }) }));
 vi.mock("./ChatHeaderMenu", () => ({ ChatHeaderMenu: (props: NonNullable<typeof fixture.menu>) => { fixture.menu = props; return createElement("button", { "data-menu-stub": props.variant ?? "header" }); } }));
 
 const { ChatHeader } = await import("./ChatHeader");
+const { selectComputerPanelView } = await import("@/lib/computer-panel-view");
 const { BotListDrawerProvider } = await import("./OpenBotListButton");
 
 beforeEach(() => {
   fixture.phone = false;
+  fixture.phoneClient = false;
   fixture.menu = null;
   fixture.model = null;
   fixture.dispatch.mockClear();
@@ -67,7 +70,7 @@ function renderHeader(overrides: Partial<Bot> = {}) {
   const control = { expanded: false, open: () => {}, buttonRef: createRef<HTMLButtonElement>(), takeFocusReturn: () => false };
   return renderToStaticMarkup(createElement(BotListDrawerProvider, {
     value: control,
-    children: createElement(ChatHeader, { bot, messages: [], mascotMotion: null, findOpen: false, onToggleFind: () => {} }),
+    children: createElement(ChatHeader, { bot, messages: [], mascotMotion: null, findOpen: false, onToggleFind: () => {}, settingsPanelOpen: false, onToggleSettingsPanel: () => {} }),
   }));
 }
 
@@ -89,13 +92,30 @@ describe("the phone chat header", () => {
     fixture.phone = true;
     renderHeader();
     const ids = fixture.menu?.items.map((item) => item.id);
-    expect(ids).toEqual(expect.arrayContaining(["profile", "model", "computer", "find", "inspector", "memory"]));
+    expect(ids).toEqual(expect.arrayContaining(["profile", "model", "new-chat", "browser", "computer", "find", "usage", "inspector", "memory"]));
     expect(ids?.slice(0, 2)).toEqual(["profile", "model"]);
     const entry = (id: string) => fixture.menu!.items.find((item) => item.id === id)!;
     entry("profile").onSelect();
     expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleSettings", open: true });
     entry("computer").onSelect();
-    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleComputer" });
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleComputer", open: true });
+    entry("new-chat").onSelect();
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "newTask", botId: "bot" });
+  });
+
+  it("offers no Browser on a phone, whose panel shows only where the computer is", () => {
+    fixture.phone = true;
+    fixture.phoneClient = true;
+    renderHeader();
+    const ids = fixture.menu!.items.map((item) => item.id);
+    expect(ids).not.toContain("browser");
+    expect(ids).toContain("computer");
+    // Chosen on this phone before: the open panel is the computer's.
+    selectComputerPanelView("bot", "browser");
+    fixture.state.computerOpen = true;
+    renderHeader();
+    expect(fixture.menu!.items.find((item) => item.id === "computer")!.checked).toBe(true);
+    selectComputerPanelView("bot", "computer");
   });
 
   it("opens the model list from its menu entry, with the chip hidden and focus returning to the ... button", () => {
@@ -113,36 +133,42 @@ describe("the phone chat header", () => {
     fixture.phone = true;
     const html = renderHeader();
     expect(html).not.toContain('data-header-labelled="model"');
-    expect(html).not.toContain('title="Bot settings"');
-    expect(html).toContain('data-rename="plain"');
+    expect(html).not.toContain('title="All of Ember&#x27;s settings"');
+    expect(html).toMatch(/<span data-chat-header-name[^>]*>Ember<\/span>/);
+    expect(html).not.toContain("Open Ember&#x27;s profile");
     expect(html).not.toContain("Bot&#x27;s computer");
-    expect(html).not.toContain('aria-label="Find in conversation"');
+    expect(html).not.toContain('aria-label="Find in this chat"');
   });
 
-  it("keeps the chat picker, New chat, the call button and Stop on the row", () => {
+  it("keeps the chat picker and the call button on the row; Stop is in the message box", () => {
     fixture.phone = true;
     const html = renderHeader({ busy: true });
     expect(html).toContain("data-task-picker");
-    expect(html).toContain('aria-label="New chat"');
     expect(html).toContain("data-call-button");
-    expect(html).toContain('aria-label="Stop this turn"');
+    // One Stop, where the owner types: chat-bar-widths.human.spec presses it on a rendered page at every chat width.
+    expect(html).not.toContain("Stop this turn");
   });
 });
 
 describe("the desktop and tablet chat header", () => {
-  it("is unchanged: model chip in the row, profile button, no phone markers, the plain menu variant", () => {
+  it("has the model button in the row, the profile button and no phone form; the menu holds what is not in the row", () => {
     fixture.phone = false;
     const html = renderHeader();
     expect(html).not.toContain("data-chat-header-phone");
     expect(html).not.toContain("data-chat-header-pill");
     expect(html).not.toContain("data-bot-list-circle");
     expect(html).toContain('data-header-labelled="model"');
-    expect(html).toContain('title="Bot settings"');
-    expect(html).toContain('data-rename="link"');
-    expect(html).toContain('aria-label="Find in conversation"');
+    expect(html).toContain('title="All of Ember&#x27;s settings"');
+    expect(html).toContain("Open Ember&#x27;s profile");
     expect(fixture.model?.hideTrigger).toBeFalsy();
-    // nothing relocated by the layout, so no menu is drawn at all
-    expect(html).not.toContain("data-menu-stub");
+    expect(html).toContain('data-menu-stub="header"');
+    expect(fixture.menu?.items.map((item) => item.id)).toEqual(["memory", "find", "usage", "settings", "inspector"]);
+  });
+
+  it("opens the usage page of this bot's settings from Usage", () => {
+    renderHeader();
+    fixture.menu!.items.find((item) => item.id === "usage")!.onSelect();
+    expect(fixture.dispatch).toHaveBeenCalledWith({ type: "toggleSettings", open: true, intent: { section: "usage" } });
   });
 });
 
@@ -163,7 +189,7 @@ describe("the header menu's keyboard contract", () => {
   it("gives the phone ... and the composer + their own looks without touching the header's", () => {
     expect(source).toMatch(/"phone-more"/);
     expect(source).toMatch(/"composer-plus"/);
-    expect(source).toContain('trigger: "size-[30px] rounded-md text-ink-secondary hover:bg-raised hover:text-ink"');
+    expect(source).toContain('trigger: "size-8 rounded-[10px] text-ink-secondary hover:bg-(--tile) hover:text-ink"');
     expect(source).toContain('menu: "bottom-full left-0 mb-2"');
   });
 

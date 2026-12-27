@@ -102,7 +102,7 @@ export const INTEGRATION_FACTS = {
   },
   // The owner's own phone through the harness (1.0.9): present only on a turn the owner started, for the tools they allowed.
   phoneJobs: {
-    present: "use the phone tools listed for you, each of which the owner confirms on their phone",
+    present: "use the phone tools listed for you; the owner may have to allow each one on their phone",
     absent: "",
   },
   memory: {
@@ -173,6 +173,7 @@ export interface PrimerFacts {
   readonly phoneAbsentLine?: string;
   /** q1026-askphone: the owner sent this turn's message from a paired phone, so "my phone" is that phone. */
   readonly askingPhone?: boolean;
+  readonly phoneToolsMissing?: string;
   /** True when the turn is with the owner (their own chat), the only audience
    * that can open the MCP servers panel. */
   readonly ownerAudience?: boolean;
@@ -406,7 +407,7 @@ export function capabilitiesPrimer(facts: PrimerFacts): string {
       : "",
     emailPrimer(facts.mounted.agents ? facts.emailMode : undefined, facts.emailAbsentLine, facts.ownerAudience === true),
     phonePrimer(facts.phoneAbsentLine, facts.ownerAudience === true),
-    askingPhonePrimer(facts.askingPhone === true, facts.mounted.phoneJobs === true, facts.ownerAudience === true),
+    askingPhonePrimer(facts.askingPhone === true, facts.mounted.phoneJobs === true, facts.ownerAudience === true, facts.phoneToolsMissing),
     facts.mounted.agents && facts.peers > 0
       ? "The only bots you can reach are the ones your coordination instructions above name; follow that chain rather than picking a bot yourself, and never write or act in another bot's name."
       : "",
@@ -482,6 +483,7 @@ export function turnCapabilityFacts(input: {
   emailAbsentLine?: string | null;
   phoneAbsentLine?: string | null;
   askingPhone?: boolean;
+  phoneToolsMissing?: string;
   /** The computer this harness runs on; a test passes it, a live turn reads the process. */
   platform?: NodeJS.Platform;
 }): PrimerFacts {
@@ -518,6 +520,7 @@ export function turnCapabilityFacts(input: {
     ...(input.emailAbsentLine ? { emailAbsentLine: input.emailAbsentLine } : {}),
     ...(input.phoneAbsentLine ? { phoneAbsentLine: input.phoneAbsentLine } : {}),
     ...(input.askingPhone ? { askingPhone: true } : {}),
+    ...(input.phoneToolsMissing ? { phoneToolsMissing: input.phoneToolsMissing } : {}),
     memory: input.memory,
     imageProvider: input.imageProvider,
     ...(input.imageConnections ? { imageConnections: input.imageConnections } : {}),
@@ -567,11 +570,11 @@ export function phonePrimer(absentLine: string | undefined | null, ownerAudience
 }
 
 /** q1026-askphone: a turn started from the owner's phone. "My phone" is the phone that asked, never a phone plugged into this computer. */
-export function askingPhonePrimer(askingPhone: boolean, phoneTools: boolean, ownerAudience: boolean): string {
+export function askingPhonePrimer(askingPhone: boolean, phoneTools: boolean, ownerAudience: boolean, missing?: string): string {
   if (!askingPhone) return "";
   return ownerOnly("asking-phone-primer", ownerAudience, () => phoneTools
     ? `The owner sent this message from their phone, so "my phone" means that phone: the phone tools listed for you run on it. Use another device, such as a phone connected to this computer, only when the owner names it.`
-    : `The owner sent this message from their phone, so "my phone" means that phone, and you have no tools on it in this turn: say so. Use another device, such as a phone connected to this computer, only when the owner names it.`);
+    : `The owner sent this message from their phone, so "my phone" means that phone, and you have no tools on it in this turn: say so.${missing ? ` When they ask for something on it, tell them: "${missing}"` : ""} Use another device, such as a phone connected to this computer, only when the owner names it.`);
 }
 
 export function emailPrimer(mode: "send" | "read" | undefined, absentLine: string | undefined | null, ownerAudience: boolean): string {

@@ -632,6 +632,11 @@ export function localEngineLabel(driver: string): string {
   return LOCAL_ENGINE_LABELS[driver] ?? driver;
 }
 
+export function healthEngineLabel(instance: { driverKind?: string; displayName: string }): string {
+  if (instance.displayName !== instance.driverKind) return instance.displayName;
+  return localEngineLabel(instance.displayName);
+}
+
 export type LocalEngineSupport =
   /** Runs tools on local models (with a matching surface). */
   | "tools"

@@ -3,7 +3,7 @@
 //
 // Owner settings, revisions, language and opening for bot phone calls (BOT-CALLS-1020 sections 2, 3c, 3d).
 
-import { CALL_TEMPLATE_VERSION } from "./contracts.ts";
+import { CALL_CONDUCT_VERSION, CALL_TEMPLATE_VERSION } from "./contracts.ts";
 import { countryLanguage } from "./country-language.ts";
 import { SHIPPED_AI_LINE, SHIPPED_NOTICE } from "./shipped-lines.ts";
 
@@ -156,10 +156,25 @@ export class RevisionStore {
     return this.activeNumber === null ? undefined : this.revisions.get(this.activeNumber);
   }
 
-  /** The saved settings of an active revision built before CALL_TEMPLATE_VERSION, which the start pass saves again unchanged. */
+  /** The settings to save again when the active revision was built before CALL_CONDUCT_VERSION: the owner's newest save, also one still
+   * waiting for the vendor or cut off by a restart, never the older settings it replaced. */
   staleTemplate(): PhoneCallSettings | null {
     const rev = this.activeSaved();
-    return rev && rev.state === "active" && (rev.template ?? 0) < CALL_TEMPLATE_VERSION ? structuredClone(rev.settings) : null;
+    if (!rev || rev.state !== "active" || (rev.template ?? 0) >= CALL_CONDUCT_VERSION) return null;
+    const newest = this.revisions.get(this.newestSaved());
+    return structuredClone(newest?.state === "pending" ? newest.settings : rev.settings);
+  }
+
+  /** Revisions whose assistant runs on an earlier template's model and may still be called: the active one and those `inUse` names. */
+  oldModel(inUse: ReadonlySet<number>): Revision[] {
+    return [...this.revisions.values()].filter((r) => r.assistantId && (r.state === "active" || inUse.has(r.number))
+      && (r.template ?? 0) >= CALL_CONDUCT_VERSION && r.template! < CALL_TEMPLATE_VERSION);
+  }
+
+  /** The vendor changed this revision's assistant to the current model. Its settings, number and state stay as they are. */
+  modelChanged(number: number): void {
+    const rev = this.revisions.get(number);
+    if (rev) { rev.template = CALL_TEMPLATE_VERSION; this.changed(); }
   }
 
   get(number: number): Revision | undefined { return this.revisions.get(number); }

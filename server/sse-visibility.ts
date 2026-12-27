@@ -341,6 +341,7 @@ export const KNOWN_FRAME_KINDS = [
   "computer-control",
   "bot.deleted",
   "group.deleted",
+  "thread.deleted",
   "config",
   "room.requests",
   "project.board",
@@ -438,6 +439,7 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     // frame carries an opaque id and no content, so it goes to everyone.
     case "bot.deleted":
     case "group.deleted":
+    case "thread.deleted":
       // `audience: "remote"` is the same removal sent when a record is hidden
       // or archived (S1b review R4): the scoped streams stop showing it, and
       // the desktop, which keeps showing archived records, is not told.
@@ -479,7 +481,7 @@ export function frameSubject(payload: Record<string, unknown>): FrameSubject {
     // A chat preview lost a forgotten line (no ids, no text): All chats asks again. Desktop only, like the previews it refreshes.
     case "chats.forgot":
       return { scope: "chats-readers" };
-    // H211 (b2): the Forget stamp, a random value and nothing else. Owner streams only: index.ts wants() checks SseClient.ownerSurface.
+    // H211 (b2): the Forget stamp, a random value (or null: none could be written) and nothing else. Owner streams only: index.ts wants() checks SseClient.ownerSurface and chatsReader.
     case "forget.stamp":
       return WORKSPACE;
     // A routine and its run carry the prompt, the instruction history and the

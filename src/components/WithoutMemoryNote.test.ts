@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import type { Message } from "@/state/store";
-import { groupActivityRuns } from "@/lib/activity-runs";
+import { groupTranscript } from "@/lib/activity-runs";
 import { isWithoutMemoryNote, WithoutMemoryNoteRow } from "./WithoutMemoryNote";
 
 const read = (file: string) => readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
@@ -43,10 +43,10 @@ describe("the without-memory note", () => {
   });
 
   it("is never folded into a run of tool steps (a run is hidden whole with Tool calls off)", () => {
-    const items = groupActivityRuns([step("a", 1), step("b", 2), note("n", 3), step("c", 4), step("d", 5)]);
+    const items = groupTranscript([step("a", 1), step("b", 2), note("n", 3), step("c", 4), step("d", 5)]);
     const own = items.find(item => item.kind === "message" && item.message.id === "n");
     expect(own).toBeTruthy();
-    for (const item of items) if (item.kind === "run") expect(item.messages.map(m => m.id)).not.toContain("n");
+    for (const item of items) if (item.kind === "steps") expect(item.messages.map(m => m.id)).not.toContain("n");
   });
 
   it.each([

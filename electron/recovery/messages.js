@@ -252,7 +252,7 @@
     const lines = [...groups].map(([where, entries]) => `Skipped ${entries.length} ${entries.length === 1 ? "item" : "items"} in ${where}: ${entries.join(", ")}.`);
     const listed = [...groups.values()].reduce((total, entries) => total + entries.length, recovered);
     if (recovered) lines.unshift("Recovered database fragments were not included. They are still on this computer.");
-    if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"} for the same reasons.`);
+    if (skipped.count > listed) lines.push(`${lines.length ? "And" : "Skipped"} ${skipped.count - listed} more ${skipped.count - listed === 1 ? "item" : "items"}. Murage has no reason listed for ${skipped.count - listed === 1 ? "it" : "them"}.`);
     if (lines.length) lines.push("Everything else was backed up.");
     return lines;
   };

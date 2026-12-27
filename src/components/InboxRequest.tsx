@@ -471,7 +471,7 @@ export function InboxQuickAnswer({
   // (so all of it is seen); the command is one press away under Show details.
   return (
     <div className="flex min-w-0 flex-col items-end gap-1">
-      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className="flex flex-wrap justify-end gap-2">
+      <div role="group" aria-labelledby={labelledBy} aria-busy={feedback.busy !== null || busy} className={`flex flex-wrap justify-end ${ANSWERS_APART}`}>
         {choices.map((entry, at) => entry.choice === "answer"
           ? (
             <button key={entry.key} type="button" data-needs-quick className={`${at === 0 ? buttonPrimary : buttonQuiet} ${quickButton}`} aria-disabled={busy || undefined}

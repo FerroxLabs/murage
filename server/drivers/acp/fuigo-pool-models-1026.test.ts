@@ -55,6 +55,9 @@ it.skipIf(process.platform === "win32")("W16 pooled process: the second turn on 
 }, 60000);
 
 it.skipIf(process.platform === "win32").each([
+  ["previous prompt switch leaves the current answer alone", "stale-switch"],
+  ["previous prompt switch leaves the current answer alone for model_changed", "stale-change"],
+  ["current prompt switch stops the reused turn", "live-switch"],
   ["W21 a kept engine remembers the pick announced while idle when it loads another session", "transfer"],
   ["G23 a kept engine that changed its model must pin again", "changed"],
   ["W24 a model change revokes a kept pin before prompt submission", "late"],
@@ -84,13 +87,22 @@ const pick = args[args.indexOf("-m") + 1];
 const child = spawn(process.execPath, [${JSON.stringify(cli)}, ...args], { stdio: ["pipe", "pipe", "inherit"] });
 child.on("exit", (code) => process.exit(code ?? 1));
 const send = (frame) => process.stdout.write(JSON.stringify(frame) + "\\n");
-let load, pin, prompt, session;
+let load, pin, prompt, session, firstPromptId;
 const changed = (promptId) => ({ jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: session, update: { sessionUpdate: "model_changed", model_id: "other-pick" }, _meta: { promptId, originPromptId: null } } });
 createInterface({ input: process.stdin }).on("line", (line) => {
   const msg = JSON.parse(line);
   if (msg.method === "session/load") load = msg.id;
   if (msg.method === "session/set_model") pin = msg.id;
-  if (msg.method === "session/prompt") prompt = msg.params.sessionId;
+  if (msg.method === "session/prompt") {
+    prompt = msg.params.sessionId;
+    const id = msg.params._meta?.promptId;
+    if (firstPromptId && id && firstPromptId !== id && ${["stale-switch", "stale-change", "live-switch"].includes(scenario)}) {
+      const notice = changed(${scenario === "live-switch"} ? id : firstPromptId);
+      if (${scenario !== "stale-change"}) notice.params.update = { sessionUpdate: "model_auto_switched", previous_model_id: pick, new_model_id: "other-pick" };
+      send(notice);
+    }
+    firstPromptId = id;
+  }
   if (${cold} && msg.method === "session/set_model") {
     const refusal = { jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "unknown model id" } };
     // the notice follows the refusal in the same read, before the driver can write the prompt
@@ -183,6 +195,18 @@ timer.unref();
     const second = await instance.adapter.sendTurn({ ...turn, text: "reply-two", threadId: recipient, resumeCursor: transfer ? "fixture-session" : "fake-acp-session" });
     const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId, 30_000);
     expect(trace(recipient)).toContain(transfer ? '"crossThread":true' : '"acpPool":"reuse"');
+    if (scenario === "live-switch") {
+      expect(done).toMatchObject({ ok: false, stopReason: "model_auto_switched" });
+      return;
+    }
+    if (scenario === "stale-switch" || scenario === "stale-change") {
+      const events = recorder.events.filter(e => e.turnId === second.turnId);
+      expect(events.filter(e => e.type === "runtime.error" || e.type === "item.completed" && e.itemType === "assistant_text"))
+        .toMatchObject([{ type: "item.completed", text: "hello from fake acp" }]);
+      expect(done).toMatchObject({ ok: true });
+      expect(trace(recipient)).toContain('"acpPool":"frame-stale-prompt"');
+      return;
+    }
     expect(done).toMatchObject({ ok: !late && !stopped });
     const sent = outbound(recipient);
     expect(sent.filter((entry) => entry.msg.method === "session/set_model")).toHaveLength(scenario === "changed" || cold ? 2 : 1);

@@ -154,3 +154,21 @@ it("a reconnect while a reply waits for its receipt sends the next reply once an
   const records = committedLedgerRecords(ledgerFilesIn(join(f.dir, "channels/slack"))[0]!) as Array<{ deliveryId: string; state: string }>;
   expect(records.map(r => [r.deliveryId.split(":").at(-1), r.state])).toEqual([["EvONE", "uncertain"], ["EvTHREE", "sent"]]);
 });
+
+it("a reconnect while a limit notice waits for its receipt does not send the notice again", async () => {
+  const f = fixture(); await f.pair();
+  const waiting = { status: "queued", output: "", notice: "The engine is at its limit. This starts when it resets." };
+  f.result.mockReturnValue(waiting);
+  let receipt!: (sent: { channel: string; ts: string }) => void;
+  f.sendText.mockImplementationOnce(() => new Promise(resolve => { receipt = resolve; }));
+  vi.useFakeTimers();
+  await f.emit(f.raw("first", "EvONE"));
+  const texts = () => f.sendText.mock.calls.map(call => call[0].text);
+  expect(texts()).toEqual([waiting.notice]);
+  f.health.at(-1)!("disconnected");
+  await vi.advanceTimersByTimeAsync(2000); expect(f.service.status()).toMatchObject({ state: "connected", enabled: true });
+  await f.service.tick();
+  receipt({ channel: "DOWNER", ts: "1.3" }); await flush();
+  await f.service.tick();
+  expect(texts()).toEqual([waiting.notice]);
+});

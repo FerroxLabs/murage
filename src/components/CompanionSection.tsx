@@ -1008,9 +1008,9 @@ export function CompanionSection({ profileEmail = "", mode }: { profileEmail?: s
                   <>
                 <div className="mt-3 flex items-center justify-between gap-3 border-t border-hairline/30 pt-3">
                   <div>
-                    <div className="text-[12px] text-ink">Allow computer view</div>
+                    <div className="text-[12px] text-ink">Can view and control a bot's computer</div>
                     <div className="mt-0.5 text-[11px] text-ink-secondary">
-                      Full interactive access from this device.
+                      Also lets this device add and change routines.
                     </div>
                   </div>
                   <Switch

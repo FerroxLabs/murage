@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { capabilityFactLine } from "./capability-facts.ts";
 import { CAPABILITY_DB_REV, CAPABILITY_ENTRIES } from "./capability-db.ts";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { SECTION_PAGES } from "../src/lib/settings-pages";
@@ -79,6 +80,13 @@ const NEW_IN_1019: Record<string, string[]> = {
 };
 
 describe("capability database", () => {
+  it.each(["bots.automatic-mode", "install-account.policy-lock"])("%s points to the four levels shown in Bot settings", (id) => {
+    const record = CAPABILITY_ENTRIES.find(entry => entry.capability === id);
+    expect(record?.where).toBe("Bot settings → Permissions → Level for new chats");
+    expect(capabilityFactLine(record!)).toContain(record!.where);
+    for (const label of ["Ask", "Auto", "Full access", "No limits"]) expect(record?.answer).toContain(label);
+  });
+
   it("reads localized, shared and literal card names from the rendered registry", async () => {
     const { buildNavigation } = await import("../scripts/build-capability-db.mjs");
     const { cards } = buildNavigation();

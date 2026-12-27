@@ -166,6 +166,10 @@ const toRemoval = (r: Row): RelayRemoval => ({
 });
 const key = (threadId: string, requestId: string) => `${threadId}:${requestId}`;
 
+/** The mark of a phone paired with the demo code: a named row of transcript_index_state, the table earlier versions carry and ignore by name
+ * (sender-subject-store.ts). A column on push_bindings would stop 1.0.26 from opening the file. */
+const DEMO_PHONE = "push_demo_phone_1028:";
+
 export class PushStore {
   private readonly source: DatabaseSync | (() => DatabaseSync);
   /** A function is read on every call, so a store built once survives
@@ -192,6 +196,16 @@ export class PushStore {
   }
   setPreviewContent(bindingId: string, enabled: boolean): void {
     this.db.prepare("UPDATE push_bindings SET preview_content=? WHERE binding_id=?").run(enabled ? 1 : 0, bindingId);
+  }
+  /** The phones paired with the demo code, by binding (DEMOPHONEBUZZ-1028). */
+  demoPhones(): Set<string> {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_index_state'").get()) return new Set();
+    return new Set((this.db.prepare("SELECT name FROM transcript_index_state WHERE name>=? AND name<?").all(DEMO_PHONE, `${DEMO_PHONE.slice(0, -1)};`) as Row[]).map((r) => String(r.name).slice(DEMO_PHONE.length)));
+  }
+  setDemoPhone(bindingId: string, demo: boolean): void {
+    if (this.demoPhones().has(bindingId) === demo) return;
+    if (demo) this.db.exec("CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID");
+    this.db.prepare(demo ? "INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,0,0)" : "DELETE FROM transcript_index_state WHERE name=?").run(DEMO_PHONE + bindingId);
   }
   /** Whether this phone rings for bot calls (on unless the owner turned it off); null for an unknown binding. */
   ringsForCalls(bindingId: string): boolean | null {
@@ -231,6 +245,7 @@ export class PushStore {
   /** Deletes the binding and, in the same write, owes the relay its removal. */
   private drop(binding: PushBinding, now: number, atRelay: boolean): void {
     this.db.prepare("DELETE FROM push_bindings WHERE binding_id=?").run(binding.bindingId);
+    this.setDemoPhone(binding.bindingId, false);
     if (atRelay) this.enqueueRelayRemoval(binding, now);
   }
 

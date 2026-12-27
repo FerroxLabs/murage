@@ -8,6 +8,7 @@ import {
   parseRoomTurnTimeoutMinutes,
 } from "@/lib/room-turn-timeout";
 import { api, useStore, type ConfigStatus } from "@/state/store";
+import { enterSaves } from "@/lib/composer-enter";
 
 export function RoomTurnTimeoutSettings() {
   const { state, dispatch } = useStore();
@@ -77,7 +78,7 @@ export function RoomTurnTimeoutSettings() {
           }}
           onBlur={() => void save()}
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
+            if (enterSaves(event)) event.currentTarget.blur();
           }}
           className="min-w-0 flex-1 bg-transparent px-3 py-2 text-[14px] tabular-nums text-ink focus:outline-none"
         />

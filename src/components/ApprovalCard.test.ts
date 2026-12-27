@@ -442,10 +442,10 @@ describe("tool approvals, spoken on a call", () => {
 });
 
 describe("ApprovalCard names a recognised action behind an ACP kind", () => {
-  const bot = { name: "Ember" } as Parameters<typeof ApprovalCard>[0]["bot"];
-  const render = (subtitle: string) => renderToStaticMarkup(createElement(ApprovalCard, { bot, message: {
+  // 1.0.28: the one box at the composer says it; the chat keeps no row while the card waits
+  const render = (subtitle: string) => waiting({
     id: "a", role: "bot", kind: "options", at: 1, card: { title: "Local computer approval", subtitle, options: ["Allow", "Deny"], tool: "other", requestId: "r" },
-  } as Message }));
+  } as Message, "Ember");
   it.each([
     ["agents__send_voice_note", "Ember wants to send you a voice note"],
     ["composio__COMPOSIO_MULTI_EXECUTE_TOOL", "Ember wants to use your connected apps"],

@@ -1,12 +1,16 @@
 import { useBrowserPopout } from "@/lib/use-browser-popout";
+import '@/lib/settings-copy';
 import { t } from '@/lib/i18n';
+import { sw } from '@/lib/settings-words';
 import { BrowsesWith, browseMode, chooseBrowseMode } from './BrowsesWith';
 import { browserOwnerFields, browserInputFailure } from '@/lib/browser-owner-request';
 import { BrowserCloseFailure } from './BrowserCloseFailure';
 import { BrowserExtensionPanel } from "./BrowserExtensionPanel";
 import { useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { acceptBrowserGeneration, expectedStaleBrowserFrame } from "@/lib/browser-view-state";
-import { Hand, Maximize2, RotateCcw, ExternalLink } from "lucide-react";
+import { Maximize2, RotateCcw, ExternalLink } from "lucide-react";
+import { createPortal } from "react-dom";
+import { TakeOverButton } from "./SidePanelHead";
 import { api, useStore, type Bot } from "@/state/store";
 import { findTask } from "@/lib/task-window";
 import { BrowserLiveView, type LiveBrowserFrame } from "./BrowserLiveView";
@@ -63,7 +67,7 @@ export function ProtectedBrowserNotice({ botName, reason, held, pending, onReope
 /** The bot's browser stopped answering and no page lock is showing: the one
  * step that restarts it, offered where the owner is already looking. */
 export function BrowserRestartNotice({ botName, held, pending, onReopen }: { botName: string; held: boolean; pending: boolean; onReopen: () => void }) {
-  return <div role="status" className="rounded-lg bg-card p-3 text-xs text-ink-secondary">{held ? `Reopen a blank page to restart ${botName}'s browser.` : `Take control, then reopen a blank page to restart ${botName}'s browser.`}<button disabled={!held || pending} onClick={onReopen} className="mt-2 flex items-center gap-2 rounded bg-control px-2 py-1 text-ink disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent"><RotateCcw size={12} />Reopen blank page</button></div>;
+  return <div role="status" className="rounded-lg bg-card p-3 text-xs text-ink-secondary">{held ? `Reopen a blank page to restart ${botName}'s browser.` : `Take over, then reopen a blank page to restart ${botName}'s browser.`}<button disabled={!held || pending} onClick={onReopen} className="mt-2 flex items-center gap-2 rounded bg-control px-2 py-1 text-ink disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent"><RotateCcw size={12} />Reopen blank page</button></div>;
 }
 /** The bot's browser engine is not running (often after it stopped while
  * idle and could not start again in time). Its own state, never a page lock:
@@ -88,7 +92,7 @@ export function BrowserSandboxEnable({ pending, note, onEnable }: { pending: boo
 }
 /** The refusal code the server sends when Enable browser can fix it. */
 export const BROWSER_SANDBOX_ENABLE_CODE = "browser_sandbox_enable";
-type UnifiedBrowserPanelProps = { bot: Bot; popout?: boolean; size?: "compact" | "expanded"; onExpand?: () => void; control?: unknown; controlPending?: boolean; onControl?: unknown; onCollapse?: () => void; onStatus?: (status: Status | null) => void; retryRef?: MutableRefObject<() => Promise<void>> };
+type UnifiedBrowserPanelProps = { bot: Bot; popout?: boolean; size?: "compact" | "expanded"; onExpand?: () => void; control?: unknown; controlPending?: boolean; onControl?: unknown; /** Where the panel's head shows Take over; without it the button stands beside its state. */ controlSlot?: HTMLElement | null; onCollapse?: () => void; onStatus?: (status: Status | null) => void; retryRef?: MutableRefObject<() => Promise<void>> };
 /** F32 Q3 (MAIN-RULING 2026-12-01T12:29:44Z): the route line of the conversation being viewed, from the server's record. */
 export function panelRouteLine(bot: Pick<Bot, "threadId" | "tasks" | "extraTasks">): string | undefined {
   return findTask(bot, bot.threadId)?.routeLine?.text || undefined;
@@ -123,7 +127,7 @@ export function UnifiedBrowserPanel(props: UnifiedBrowserPanelProps) {
     {!props.popout && <BrowsesWith key={bot.id} bot={bot} directConnected={mode === "chrome-direct" && directConnected} onConnect={connect} />}
   </>;
 }
-export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = false, onStatus, retryRef, routeHeader }: UnifiedBrowserPanelProps & { routeHeader?: ReactNode }) {
+export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = false, onStatus, retryRef, routeHeader, controlSlot }: UnifiedBrowserPanelProps & { routeHeader?: ReactNode }) {
   const view = useBrowserPopout(bot.id, popout);
   const [status, setStatus] = useState<Status | null>(null);
   const [frame, setFrame] = useState<LiveBrowserFrame | null>(null);
@@ -200,7 +204,8 @@ export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = f
     }).catch(cause => { if (epoch.current === identity) setError(browserInputFailure(cause instanceof Error ? routeErrorFrom(cause) : {})); }).finally(() => { queueSize.current--; });
   };
   const previewRatio = frame && frame.height > 0 ? frame.width / frame.height : 1.6;
-  const control = !status?.closeFailed && <div className="flex flex-wrap items-center justify-between gap-2"><span role="status" className="text-xs text-ink-secondary">{status?.notRunning ? "Not running" : status?.waitingForChrome ? "Waiting for Chrome" : connectionError || status?.problem ? "Unavailable" : status?.connected ? (bot.useMyChrome ? "Connected to your Chrome" : "Live") : "Disconnected"} · {status?.held ? "Human control" : "Bot control"}</span><button disabled={!status || status.closing || pending || (status.held && status.owned === false && !status.canReclaim)} onClick={() => void action(status?.held && status.owned === false ? "reclaim" : status?.held ? "release" : "take")} className="flex items-center gap-2 rounded-lg bg-accent px-3 py-2 text-sm text-accent-ink disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent"><Hand size={14} />{pending ? "Please wait…" : status?.held && status.owned === false ? "Take control here" : status?.held ? t('browser.handback') : "Take control"}</button></div>;
+  const driveButton = <TakeOverButton title={!status?.held ? sw("browser.takeOverTip") : undefined} disabled={!status || status.closing || pending || (status.held && status.owned === false && !status.canReclaim)} onClick={() => void action(status?.held && status.owned === false ? "reclaim" : status?.held ? "release" : "take")}>{pending ? "Please wait…" : status?.held && status.owned === false ? "Take over here" : status?.held ? t('browser.handback') : sw("browser.takeOver")}</TakeOverButton>;
+  const control = !status?.closeFailed && <div className="flex flex-wrap items-center justify-between gap-2"><span role="status" className="text-xs text-ink-secondary">{status?.notRunning ? "Not running" : status?.waitingForChrome ? "Waiting for Chrome" : connectionError || status?.problem ? "Unavailable" : status?.connected ? (bot.useMyChrome ? "Connected to your Chrome" : "Live") : "Disconnected"} · {status?.held ? "Human control" : "Bot control"}</span>{controlSlot ? createPortal(driveButton, controlSlot) : driveButton}</div>;
   const notices = <>
     {status?.closeFailed && <BrowserCloseFailure botName={bot.name} pending={pending} onRestart={() => void action("restart")} />}
     {!status?.closing && status?.notRunning && !bot.useMyChrome && status.owned !== false && <BrowserNotRunningNotice botName={bot.name} pending={pending} onRestart={() => void action("restart")} />}
@@ -213,7 +218,7 @@ export function LegacyBrowserPanel({ bot, size = "compact", onExpand, popout = f
   </>;
   const content = <>
     {routeHeader}
-    <div className="flex items-center justify-between gap-2 text-sm"><span>{bot.name}'s browser</span>{size === "compact" && onExpand && <button aria-label="Expand browser" className="rounded p-2 focus-visible:ring-2 focus-visible:ring-accent" onClick={onExpand}><Maximize2 size={16} /></button>}</div>
+    <div className="flex items-center justify-between gap-2 text-sm">{controlSlot ? <span /> : <span>{bot.name}'s browser</span>}{size === "compact" && onExpand && <button aria-label="Expand browser" className="rounded p-2 focus-visible:ring-2 focus-visible:ring-accent" onClick={onExpand}><Maximize2 size={16} /></button>}</div>
     <form className="flex min-w-0 gap-2" onSubmit={e => { e.preventDefault(); void action("navigate", { url: address }); }}>
       <input aria-label="Web address" value={address} onChange={e => setAddress(e.target.value)} placeholder={status?.url || "https://example.com"} disabled={!status?.held || status.closing || pending} className="min-w-0 flex-1 rounded-lg bg-inset px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent" />
       <button disabled={!status?.held || status.closing || pending || !address.trim()} className="rounded-lg bg-control px-3 text-sm disabled:opacity-40 focus-visible:ring-2 focus-visible:ring-accent">Go</button>

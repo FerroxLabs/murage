@@ -46,7 +46,7 @@ it.skipIf(process.platform === "win32" || !RELEASE_ROOT)("M21 W7 booted: a block
   const lib = (await call("POST", "/api/bots", { name: "Lib" })).body.bot as { id: string; threadId: string };
   // the fixture image provider, as m21-block-forget.api.test.ts chooses it
   expect((await call("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).status).toBe(200);
+  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).status).toBe(200);
   const pids: number[] = [];
   const heldTurn = async <T>(tag: string, work: (auth: Record<string, string>) => Promise<T>): Promise<{ result: T; reply: Line }> => {
     const before = (await lines(lib.threadId)).filter(line => line.role === "bot" && line.kind === "text").length;

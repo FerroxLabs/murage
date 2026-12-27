@@ -1,5 +1,5 @@
 import { BrowserRecoveryAction } from './BrowserRecoveryAction';
-import { writeComputerPanelView } from '@/lib/computer-panel-view';
+import { selectComputerPanelView } from '@/lib/computer-panel-view';
 import { readBrowserFailure, switchWaits } from '../../shared/browser-choice-eligibility';
 import { api, useStore } from '@/state/store';
 import {useState, type ReactNode} from 'react';
@@ -75,7 +75,7 @@ function BrowserFailureChoice({botId}:{botId:string}){const {state}=useStore();c
 
 function BrowserFinishSetup({botId}:{botId:string}){
  const {dispatch}=useStore();
- return <button onClick={()=>{writeComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}}>{t('cloudConnect.connect')}</button>;
+ return <button onClick={()=>{selectComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}}>{t('cloudConnect.connect')}</button>;
 }
 
 function ConnectOfflineBrowser({botId}:{botId:string}){

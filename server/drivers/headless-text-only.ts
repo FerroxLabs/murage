@@ -449,7 +449,10 @@ async function headlessAttempt(input: TextOnlyTurnInput, cfg: HeadlessEngineConf
     cleanup = bound.cleanup;
     model = bound.model;
     env = buildReflectionEnv(cfg.engine, cfg.pathValue ?? augmentedPath(), temp.home, temp.root, bound.env);
-    if (cfg.engine === "fuigo") pinReflectionFuigoConfig(temp.home);
+    if (cfg.engine === "fuigo") {
+      env.FUIGO_DEFAULT_MODEL = model;
+      pinReflectionFuigoConfig(temp.home);
+    }
     // Flux Memory: a reflection is background work, so a Flux-routed child carries off/off
     // (PROPOSAL-v2 5.4, same overlay the engine's turns use).
     if (reflectionRoutesToFlux(input, cfg)) {

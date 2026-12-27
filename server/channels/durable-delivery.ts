@@ -29,12 +29,16 @@ interface Options {
   /** Adapter-owned creation boundary; applies equally to root and overflow pages. */
   writeFile?: WriteFile;
   file: string; bindingKey: string; recipient: string; isCurrent: () => boolean;
+  /** True while the connection is still being made: a reply that finds it closed stays queued and uses up none of its attempts. */
+  connecting?: () => boolean;
   runs: ChannelRuns;
+  /** False while a reply has nowhere safe to go: tasks still start, and their replies wait without using up an attempt. */
+  canSend?: () => boolean;
   send: (input: DeliveryAttempt & { recipient: string; text: string; signal: AbortSignal; reserved?: string[]; quote?: DeliveryQuote }) => Promise<{ recipient: string; messageId: string }>;
   /** Longest stored reply. Default 4000; WhatsApp passes 20000 so its chunker receives the whole reply. */
   maxResponse?: number;
   clearResponseOnSettle?: boolean;
-  /** Persist the notice attempt before calling either hook. Unset preserves WhatsApp's best-effort retries. */
+  /** Never try a notice again, not even one that surely did not go. */
   noticeAtMostOnce?: boolean;
   /** Called before `send`; returns the ids the send must use (WhatsApp reserves them on disk first). A failure is a send failure. */
   reserve?: (input: DeliveryAttempt & { recipient: string; text: string }) => Promise<string[]>;
@@ -492,21 +496,21 @@ export class DurableDelivery {
         r = lookup(); if (!live(r)) continue;
         if (!result) { change(x => { x.state = "needs-review"; x.error = "run-receipt-missing"; }); continue; }
         if (!["completed", "failed", "cancelled", "blocked", "stopped"].includes(result.status)) {
-          if (result.notice && !r.noticeSent && (r.retryAt ?? 0) <= this.now()) {
+          if (result.notice && !r.noticeSent && this.options.canSend?.() !== false && (r.retryAt ?? 0) <= this.now()) {
             const input = { deliveryId: r.deliveryId, purpose: "notice" as const, attempt: 1, recipient: this.options.recipient, text: result.notice };
-            if (this.options.noticeAtMostOnce) change(x => { x.noticeSent = true; });
+            // Marked before it is handed over: a missing receipt (a reconnect, a lost answer) does not prove it never arrived.
+            change(x => { x.noticeSent = true; });
             try {
               const reserved = this.options.reserve ? await this.options.reserve(input) : undefined;
               if (!this.active()) return;
               r = lookup(); if (!live(r)) continue;
-              const sent = await this.options.send({ ...input, signal: this.controller.signal, ...(reserved ? { reserved } : {}), ...(r.quote ? { quote: r.quote } : {}) });
+              await this.options.send({ ...input, signal: this.controller.signal, ...(reserved ? { reserved } : {}), ...(r.quote ? { quote: r.quote } : {}) });
+              if (!this.active()) return;
+            } catch (error) {
               if (!this.active()) return;
               r = lookup(); if (!live(r)) continue;
-              if (!this.options.noticeAtMostOnce && sent.recipient === this.options.recipient && id.safeParse(sent.messageId).success) change(x => { x.noticeSent = true; });
-            } catch {
-              if (!this.active()) return;
-              r = lookup(); if (!live(r)) continue;
-              // Best effort: only adapters without noticeAtMostOnce retry this line.
+              // Best effort: only a line that surely did not go is tried again, and never by a noticeAtMostOnce adapter.
+              if (!this.options.noticeAtMostOnce && error instanceof ChannelSendError && !error.uncertain && !error.partial) change(x => { delete x.noticeSent; });
             }
           }
           continue;
@@ -515,6 +519,7 @@ export class DurableDelivery {
         if (!live(r)) continue;
       }
       if (r.response === undefined || !["accepted", "queued"].includes(r.state) || (r.retryAt ?? 0) > this.now()) continue;
+      if (this.options.canSend?.() === false) continue;
       if (!this.active()) return;
       change(x => { x.state = "sending"; x.attempts++; });
       r = lookup(); if (!live(r) || r.response === undefined) continue;
@@ -553,6 +558,7 @@ export class DurableDelivery {
         change(x => {
           x.error = error instanceof ChannelSendError ? (error.partial ? "partial" : error.code) : "send-uncertain";
           if (error instanceof ChannelSendError && !error.uncertain && !error.partial) {
+            if (["offline", "unavailable"].includes(error.code) && this.options.connecting?.()) x.attempts--;
             if (x.attempts < 3 && ["rate-limit", "offline", "timeout", "unavailable"].includes(error.code)) {
               x.state = "queued"; x.retryAt = this.now() + Math.max(1, error.retryAfterSeconds ?? 2 ** x.attempts) * 1000;
             } else x.state = "rejected";

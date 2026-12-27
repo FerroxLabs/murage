@@ -117,7 +117,7 @@ it("control: every server up at once, Murage's tool answers on the first message
 }, 180_000);
 it("an added server that never starts: Murage's tool answers on the first message and the owner is told about the added one only", async () => {
   const r = await firstTurn({ agents: 0, memory: 0, added: NEVER });
-  expect(r).toMatchObject({ ok: true, answers: [expect.stringContaining("ECHO_FROM_agents")], notices: ["Murage couldn't use the added for this reply."] });
+  expect(r).toMatchObject({ ok: true, answers: [expect.stringContaining("ECHO_FROM_agents")], notices: ["Murage couldn't use the added (it did not answer) for this reply."] });
 }, 180_000);
 it("a browser that never starts holds nothing back", async () => {
   const r = await firstTurn({ agents: 0, memory: 0, browser: NEVER });
@@ -147,7 +147,7 @@ it("Murage's own server never starts: the turn runs and the owner is told which 
 }, 180_000);
 it("an added server that connects and never lists its tools: Murage's tool answers on the first message", async () => {
   const r = await firstTurn({ agents: 0, memory: 0, added: 0, addedList: NEVER });
-  expect(r).toMatchObject({ ok: true, answers: [expect.stringContaining("ECHO_FROM_agents")], notices: ["Murage couldn't use the added for this reply."] });
+  expect(r).toMatchObject({ ok: true, answers: [expect.stringContaining("ECHO_FROM_agents")], notices: ["Murage couldn't use the added (it did not answer) for this reply."] });
 }, 180_000);
 it("a delegated turn beside an added server that never lists its tools still starts, with Murage's tools", async () => {
   const r = await firstTurn({ agents: 0, memory: 0, added: 0, addedList: NEVER }, "non-owner");

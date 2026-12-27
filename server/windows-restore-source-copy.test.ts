@@ -61,6 +61,7 @@ import { InstallationSnapshotError } from "./installation-database-snapshot.ts";
 import { inspectEncryptedInstallationBackup } from "./installation-encrypted-backup.ts";
 import type { WindowsBackupContext, WindowsBackupDependencies, WindowsBackupRequest } from "./installation-windows-backup-transport.ts";
 
+const darwin = process.platform === "darwin"; // Before the fixture switches to win32.
 const descriptors = Object.fromEntries(["platform", "arch", "execPath"].map(key => [key, Object.getOwnPropertyDescriptor(process, key)!]));
 const helper = "C:\\Installed\\resources\\backup-tools\\x64\\murage-backup-age.exe", age = "C:\\Installed\\resources\\backup-tools\\x64\\age.exe";
 const options = { ageExecutable: age, identity: `AGE-SECRET-KEY-1${"A".repeat(58)}\n` };
@@ -69,7 +70,7 @@ const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 /** A lower-case scratch folder: under platform=win32 the product case-folds the whole canonical path (data-dir-lease.mjs), so
  * on a case-sensitive host the folder sits under the nearest all-lower-case ancestor of the worker's temp folder. */
 function scratch(prefix: string) {
-  let parent = realpathSync.native(tmpdir());
+  let parent = realpathSync.native(darwin ? "/tmp" : tmpdir());
   while (sep === "/" && parent !== parent.toLowerCase()) parent = dirname(parent);
   const original = realpathSync.native(mkdtempSync(join(parent, prefix)));
   const lower = original.toLowerCase();

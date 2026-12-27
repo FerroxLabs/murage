@@ -30,7 +30,7 @@ const api = async (method: string, path: string, body?: unknown, extra: Record<s
   return { status: response.status, body: (text ? JSON.parse(text) : {}) as any };
 };
 /** What the companion door forwards for a paired phone's chat send: the launch proof and the registry device id. */
-const phoneDoor = (deviceId: string) => ({ "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": deviceId });
+const phoneDoor = (deviceId: string) => ({ "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-door-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": deviceId });
 const quiet = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 let counter = 0;
 const uniq = (tag: string) => `e2e-${tag}-${Date.now()}-${++counter}-padding`;

@@ -44,6 +44,7 @@
 // this way, and the renderer build does not care either way.
 import { hireCopy, type SetupCardVariant } from "../../shared/setup-card.ts";
 import type { FirstRunJobId } from "./first-run-jobs.ts";
+import { PASTED_KEY, SETTLED } from "./first-run-first-words.ts";
 
 export const TAILSCALE_DOWNLOAD_URL = "https://tailscale.com/download";
 
@@ -1343,13 +1344,10 @@ export const FIRST_RUN_COPY = {
     nothingMoved: "No bots were moved. Check that your Grok Bot export is still in Downloads, then try again.",
     movedSome: "Moved:",
   },
-  pastedKey: {
-    saved: "I caught that key before it reached our conversation and put it straight into secure storage. You are connected.",
-    failed: "That looked like a key, so I kept it out of our conversation. It did not save though, so try it again on the key card.",
-  },
+  pastedKey: PASTED_KEY,
   /** Said under a card that has been acted on, in place of a row of dead
    *  buttons. */
-  settled: "Done",
+  settled: SETTLED,
 } as const;
 
 /**

@@ -1,5 +1,5 @@
 // C4 (MAIN r416): what the bot is told when it lists windows or apps. The fixture is the real driver's own answer (cua-driver
-// 0.73.7): one plain sentence naming every window title, plus the list in structuredContent. The booted server's route over the
+// 0.84.1): one plain sentence naming every window title, plus the list in structuredContent. The booted server's route over the
 // same fixture is server/host-computer-owner-path.test.ts "C4".
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -8,7 +8,7 @@ import { BROWSER_TAB_CLOSED, BROWSER_TAB_REPLACED } from "./browser-lock.ts";
 import { judgeWithRead, judgeWithoutRead, listedRows, opensScreen, screenVerdict, windowKind, windowRows, type ScreenTurn } from "./screen-bind.ts";
 
 type Reply = { content: { type: string; text: string }[]; structuredContent: Record<string, Record<string, unknown>[]> };
-const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.73.7.json", import.meta.url), "utf8")) as Record<"list_windows" | "list_apps", Reply>;
+const recorded = JSON.parse(readFileSync(new URL("./testing/cua-lists-0.84.1.json", import.meta.url), "utf8")) as Record<"list_windows" | "list_apps", Reply>;
 const WORKING: ScreenTurn = { noLimits: false, browser: "working" };
 const LISTED = (reply: unknown) => listedRows(reply, WORKING);
 const WORD = { pid: 4242, window_id: 7, app_name: "Microsoft Word", title: "Letter" };
@@ -16,7 +16,7 @@ const CHROME = { pid: 5151, window_id: 21, app_name: "Google Chrome", title: "In
 const SENTENCE = { type: "text", text: 'Found 2 windows:\n  window_id=21 pid=5151 "Inbox - Google Chrome" app=Google Chrome' };
 const answered = (list: unknown) => ({ content: [{ type: "text", text: JSON.stringify(list) }], structuredContent: list });
 
-describe("the real driver's lists (0.73.7)", () => {
+describe("the real driver's lists (0.84.1)", () => {
   it("gives the bot its app windows, as the list and as text", () => {
     const reply = listedRows(recorded.list_windows, WORKING) as Reply | null;
     expect(reply?.structuredContent.windows.map(row => row.title)).toEqual(["Plain no pid", "xclock", "Shopping list"]);

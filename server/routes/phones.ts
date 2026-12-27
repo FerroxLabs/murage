@@ -25,6 +25,8 @@ export interface PhoneRouteDeps {
   jobs: PhoneJobs;
   authorities: PhoneAuthorities;
   grant(botId: string): PhoneApps;
+  /** The chat is the owner's own private chat with this bot, read now (index.ts ownerPhoneThread). An error or an unknown is false. */
+  privateChat(botId: string, threadId: string): boolean;
   /** Posts one activity row to the thread. The text names the action and the phone, never contents. */
   activity(threadId: string, text: string): void;
   /** Whether share and ask is offered right now (its own flag): an ask mint report is answered only then. */
@@ -196,7 +198,7 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
     if (status !== 200) return answer(status, { error: status === 409 ? "That job is not waiting for a result." : status === 413 ? `That result is over ${RESULT_MAX_BYTES} bytes.` : "That result could not be read." });
     // A result that landed as DONE posts one activity row. A phone that answered with a refusal ends the job FAILED and posts nothing.
     const after = deps.jobs.byOperation(deviceId, operationId);
-    if (before && "handled" in after && after.reason === "done") {
+    if (before && "handled" in after && after.reason === "done" && isPrivate(deps, before.authority)) {
       try { deps.activity(before.authority.threadId, activityText(before.action, deps.registry.get(deviceId)?.platform)); } catch { /* the row is a courtesy; the bot has its result */ }
     }
     return answer(200, { ok: true });
@@ -205,12 +207,17 @@ export async function phoneRoute(req: PhoneRouteRequest, deps: PhoneRouteDeps): 
   return answer(404, { error: "no such route" });
 }
 
+function isPrivate(deps: PhoneRouteDeps, authority: { botId: string; threadId: string }): boolean {
+  try { return deps.privateChat(authority.botId, authority.threadId) === true; } catch { return false; }
+}
+
 /** The lease recheck: the cutoff reads the world once more. Every check must hold or the lease is refused and the bot hears it did not run. */
 function leaseHolds(deps: PhoneRouteDeps, deviceId: string, operationId: string): boolean {
   if (deps.revocations.barred(deviceId)) return false;
   const job = deps.jobs.detail(deviceId, operationId);
   if (!job) return false;
   if (deps.authorities.live(job.authority.generation) === null) return false;
+  if (!isPrivate(deps, job.authority)) return false;
   const reg = deps.registry.get(deviceId);
   if (!reg) return false;
   const tool = toolOf(job.action);

@@ -137,23 +137,29 @@ async function findFields(send: PageSend, sessions: readonly string[], asked: As
  * out-of-process frames. */
 export async function uploadToPage(send: PageSend, target: string, sessions: readonly string[], request: UploadRequest, asked?: AskedField): Promise<UploadReply> {
   const fields = await findFields(send, sessions, asked);
-  if (!fields.length) return reply("This page has no file field right now, so nothing was attached. If the page shows an upload button, click it once and then call this tool again. Never use the system file picker.");
+  // Advice is about the page the bot last looked at. On another page it would only send the bot on blindly: it looks again first.
+  const otherPage = async (): Promise<boolean> => {
+    if (request.seen === undefined) return false;
+    const [top] = await documentsIn(send, sessions.slice(0, 1));
+    return request.seen?.target !== target || !top || request.seen.documents.get(top[0]) !== top[1];
+  };
+  if (!fields.length) return reply(await otherPage() ? OTHER_PAGE : "This page has no file field right now, so nothing was attached. If the page shows an upload button, click it once and then call this tool again. Never use the system file picker.");
   const list = () => fields.map((field, index) => describeField(field, index + 1)).join("; ");
   let chosen: Found | undefined;
   if (request.field !== undefined) {
     chosen = fields[request.field - 1];
-    if (!chosen) return reply(`There is no file field ${request.field} on this page. Nothing was attached. The file fields are ${list()}.`);
+    if (!chosen) return reply(await otherPage() ? OTHER_PAGE : `There is no file field ${request.field} on this page. Nothing was attached. The file fields are ${list()}.`);
   } else {
     chosen = fields.find(field => field.asked) ?? (fields.length === 1 ? fields[0] : undefined);
-    if (!chosen) return reply(`This page has ${fields.length} file fields, so nothing was attached yet. Call this tool again with \`field\` set to the number you mean. ${list()}.`);
+    if (!chosen) return reply(await otherPage() ? OTHER_PAGE : `This page has ${fields.length} file fields, so nothing was attached yet. Call this tool again with \`field\` set to the number you mean. ${list()}.`);
   }
-  if (!sameSite(request.site, chosen.host)) return reply(chosen.host ? `Nothing was attached: this file field belongs to ${chosen.host}, not ${said(request.site)}. If that is where the files should go, call this tool again with \`site\` set to ${said(chosen.host)}.` : "Nothing was attached: Murage cannot tell which site this file field belongs to.");
-  if (chosen.disabled) return reply("Nothing was attached: the page has switched this file field off. Fill in what the page asks for first.");
-  if (request.files.length > 1 && !chosen.multiple) return reply(`Nothing was attached: this field takes one file and you gave ${request.files.length}.${fields.length > 1 ? ` The file fields are ${list()}.` : " Attach one file, then look at the page for the next."}`);
   // The field was found in `chosen.context`, which ends with its document: unchanged after the look means that context is this very document,
   // and what is put there later reaches this document or none. The address is checked once more in the step that sets the files.
   const now = (await documentsIn(send, [chosen.session])).get(chosen.frame);
   if (now !== chosen.document || (request.seen !== undefined && (request.seen?.target !== target || request.seen.documents.get(chosen.frame) !== now))) return reply(OTHER_PAGE);
+  if (!sameSite(request.site, chosen.host)) return reply(chosen.host ? `Nothing was attached: this file field belongs to ${chosen.host}, not ${said(request.site)}. If that is where the files should go, call this tool again with \`site\` set to ${said(chosen.host)}.` : "Nothing was attached: Murage cannot tell which site this file field belongs to.");
+  if (chosen.disabled) return reply("Nothing was attached: the page has switched this file field off. Fill in what the page asks for first.");
+  if (request.files.length > 1 && !chosen.multiple) return reply(`Nothing was attached: this field takes one file and you gave ${request.files.length}.${fields.length > 1 ? ` The file fields are ${list()}.` : " Attach one file, then look at the page for the next."}`);
   const stop = request.floor?.({ operation: "upload", tag: "input", type: "file", name: chosen.label || undefined, title: chosen.title || undefined, fieldName: [chosen.id, chosen.name].filter(Boolean).join(" ") || undefined });
   if (stop?.floor) return reply(floorRefusalText(stop));
   if (request.approved !== undefined) {

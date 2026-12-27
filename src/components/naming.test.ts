@@ -69,7 +69,7 @@ describe("a chat with bots is a channel, everywhere", () => {
 });
 
 describe("a bot is a bot, never an agent", () => {
-  it.each(["./RenameTitle.tsx", "./ChatHeader.tsx", "./Sidebar.tsx", "./CallView.tsx", "./CallControls.tsx", "./SpeakButton.tsx", "./ChatView.tsx"])(
+  it.each(["./RenameTitle.tsx", "./ChatHeader.tsx", "./Sidebar.tsx", "./SidebarRowMenus.tsx", "./CallView.tsx", "./CallControls.tsx", "./SpeakButton.tsx", "./ChatView.tsx"])(
     "%s says bot in the words a person reads",
     (file) => {
       expect(visibleWords(read(file)).filter((text) => /\bagents?\b/i.test(text))).toEqual([]);
@@ -83,10 +83,12 @@ describe("a bot is a bot, never an agent", () => {
   it("opens one dialog under one name", () => {
     expect(read("./RenameTitle.tsx")).toContain('title="Bot settings"');
     expect(read("./RenameTitle.tsx")).toContain('title="Rename bot"');
-    expect(read("./ChatHeader.tsx")).toContain('title="Bot settings"');
-    expect(read("./Sidebar.tsx")).toContain('"Bot settings"');
+    expect(read("./ChatHeader.tsx")).toContain('title={withPossessive(t("chatHeader.allSettings", { name: bot.name }), bot.name)}');
+    expect(read("./SidebarRowMenus.tsx")).toContain("`${bot.name}'s settings`");
+    expect(read("./SidebarRowMenus.tsx")).not.toContain('"Edit Profile"');
     expect(read("./Sidebar.tsx")).not.toContain('"Edit Profile"');
-    expect(en["chatHeader.usageDetail"]).toContain("Bot settings");
+    // The words behind the bar and the phone menu row for the same window.
+    expect(en["settings.bot.header.title"]).toBe("Bot settings");
   });
 });
 
@@ -101,7 +103,7 @@ describe("skills are skills, and 'Add a skill' opens them", () => {
     // The sidebar opens that bot's window at Skills with the picker open; the
     // window's own button opens the same picker in place. Neither sends the
     // owner to a library behind the window they are in.
-    expect(read("./Sidebar.tsx")).toContain('intent: { section: "skills", addSkill: true }');
+    expect(read("./SidebarRowMenus.tsx")).toContain('intent: { section: "skills", addSkill: true }');
     expect(read("./BotSkillsPanel.tsx")).toContain("onBrowse={() => setAdding(true)}");
     expect(read("./BotSkillsPanel.tsx")).toContain("<SkillPicker");
     expect(settingsPanelSource()).not.toContain('showTeamLibrary", botId: bot.id, view: "skills"');

@@ -200,7 +200,7 @@ export function createProjectClient(send: Send) {
     project: (id: string) => read<ProjectRead>(`${group(id)}/project`),
     viewed: (id: string) => read<{ ok: true }>(`${group(id)}/project/viewed`, {}),
     control: <A extends "pause" | "resume" | "stop">(id: string, action: A) =>
-      read<A extends "stop" ? { stopped: { requests: number; turns: number } } : { goal?: ProjectGoal; settings: ProjectSettings }>(`${group(id)}/project/control/${action}`, {}),
+      read<A extends "stop" ? { stopped: { requests: number; turns: number; /** Asked to stop; the engine did not confirm it. */ unconfirmed?: number } } : { goal?: ProjectGoal; settings: ProjectSettings }>(`${group(id)}/project/control/${action}`, {}),
     redirect: (id: string, note: { clientId: string; text: string }) => read<{ requestId: string }>(`${group(id)}/project/control/redirect`, note),
     requests: async (id: string, options: { open?: boolean; before?: string; after?: string; limit?: number } = {}): Promise<ProjectResult<{ lifecycle?: ProjectLifecycle; requests: RoomRequest[]; nextAfter?: string }>> => {
       const limit = options.limit === undefined ? undefined : Math.min(100, Math.max(1, options.limit));

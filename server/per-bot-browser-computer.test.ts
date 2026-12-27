@@ -1,3 +1,4 @@
+import { browserProfileReplacementPatch } from "../src/lib/browser-profiles.ts";
 import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 // Per-bot BROWSER and COMPUTER, driven end to end.
 //
@@ -18,12 +19,13 @@ import { confirmedBrowserFields } from "./testing/browser-choice.ts";
 // HEADLESS ONLY. Nothing here opens a window, captures a screen, or touches
 // the owner's ~/.murage; the fixture's port is pinned well clear of the live
 // app's 8799.
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { persistentBoundProxyClient } from "./testing/persistent-agents-client.ts";
 import { browserSessionId } from "./browser-engine.ts";
+import { browserProfilePartitionTarget } from "./config.ts";
 import { shouldMountLocalComputer } from "./local-routing.ts";
 import { fakeHostDescriptorSource } from "./testing/fake-host-descriptor.ts";
 // The warm engine carries per-turn tokens in a credential file; put them back inline as a proxy reads them.
@@ -124,7 +126,12 @@ registerHooks({ load(url, context, nextLoad) {
         resetStream() {}, input() {},
         command: async () => '',
         connect: async () => 'fixture-stream-' + session,
-        close: async () => { record('close', session); },
+        // As the engine does, it saves its sign-ins as it ends.
+        close: async () => {
+          record('close', session);
+          const fs = require('node:fs'), dir = require('node:path').join(spec.env.HOME, '.agent-browser', 'sessions');
+          fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.writeFileSync(dir + '/' + session + '-' + session + '.json.enc', 'fixture save');
+        },
       };
     }
   \` };
@@ -278,12 +285,10 @@ const hostRpc = async (token: string, tool: string) => {
 
 /** Config PATCHes that touch browserProfiles carry a compare-and-set snapshot. */
 const patchBrowserProfiles = async (profiles: Array<{ id: string; name: string }>) => {
-  const current = (await api("GET", "/api/config")).body as { browserProfiles?: Array<{ id: string; name: string }> };
-  return api("PATCH", "/api/config", {
-    browserProfiles: profiles,
-    expectedBrowserProfiles: (current.browserProfiles ?? []).map(({ id, name }) => ({ id, name })),
-  });
+  const current = (await api("GET", "/api/config")).body.browserProfiles ?? [];
+  return api("PATCH", "/api/config", browserProfileReplacementPatch(profiles, current));
 };
+const partitionFor = async (id: string) => browserProfilePartitionTarget((await api("GET", "/api/config")).body, id)!.partitionId;
 
 const mountedComputer = (captured: any) => captured?.mcpConfig?.mcpServers?.computer;
 const mountedBrowser = (captured: any) => captured?.mcpConfig?.mcpServers?.browser;
@@ -430,7 +435,7 @@ it.skipIf(process.platform === "win32")("revokes only the stopped bot's computer
   }
 }, 60_000);
 
-it.skipIf(browserEngineRefusesHost)("keeps two bots on named profiles in separate browser sessions, and neither can name the other's", async () => {
+it("keeps two bots on named profiles in separate browser sessions, and neither can name the other's", async () => {
   expect((await patchBrowserProfiles([{ id: "work", name: "Work" }, { id: "client", name: "Client" }])).status).toBe(200);
   const first = await makeBot("Browser work", "verification", { browserProfile: "work" });
   const second = await makeBot("Browser client", "second", { browserProfile: "client" });
@@ -444,8 +449,8 @@ it.skipIf(browserEngineRefusesHost)("keeps two bots on named profiles in separat
     expect((await browserRpc(b.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
     await expect.poll(() => sessionLog().length, { timeout: 10_000 }).toBeGreaterThan(before + 1);
 
-    const workKey = browserSessionId(first.id, "work", "original-installation");
-    const clientKey = browserSessionId(second.id, "client", "original-installation");
+    const workKey = browserSessionId(first.id, await partitionFor("work"), "original-installation");
+    const clientKey = browserSessionId(second.id, await partitionFor("client"), "original-installation");
     expect(workKey).not.toBe(clientKey);
     const driven = new Set(sessionLog().slice(before).filter(entry => entry.kind === "request").map(entry => entry.session));
     // Observed: two bots, two distinct sessions. The size check is what makes
@@ -462,6 +467,25 @@ it.skipIf(browserEngineRefusesHost)("keeps two bots on named profiles in separat
     expect((await browserRpc(b.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
   } finally {
     for (const bot of [first, second]) await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
+    await patchBrowserProfiles([]).catch(() => undefined);
+  }
+}, 60_000);
+
+it("deleting a profile ends its browser first, and the save that browser makes as it ends goes too", async () => {
+  expect((await patchBrowserProfiles([{ id: "leaving", name: "Leaving" }])).status).toBe(200);
+  const bot = await makeBot("Browser leaving", "verification", { browserProfile: "leaving" });
+  const key = browserSessionId(bot.id, await partitionFor("leaving"), "original-installation");
+  try {
+    const mounted = mountedBrowser(await startTurn(bot, "profile-leaving", false));
+    expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(200);
+    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId })).status).toBe(200);
+    // The turn is over, its browser still runs: nothing has closed it.
+    await expect.poll(async () => (await patchBrowserProfiles([])).status, { timeout: 20_000 }).toBe(200);
+    expect(sessionLog().filter(entry => entry.session === key).map(entry => entry.kind)).toContain("close");
+    const saved = readdirSync(fixture.info.dataDir, { recursive: true }).map(String).filter(name => name.includes(key));
+    expect(saved).toEqual([]);
+  } finally {
+    await api("POST", `/api/bots/${bot.id}/interrupt`, { threadId: bot.threadId }).catch(() => undefined);
     await patchBrowserProfiles([]).catch(() => undefined);
   }
 }, 60_000);
@@ -517,8 +541,9 @@ it("makes a second bot on the SAME browser profile wait for it rather than cross
     // One profile is one control boundary even across bots
     // (server/browser-control.ts:1). Both bots therefore resolve to the SAME
     // admission resource `browser:<key>`, so the second turn queues.
-    expect(browserSessionId(first.id, "shared", "original-installation"))
-      .toBe(browserSessionId(second.id, "shared", "original-installation"));
+    const partition = await partitionFor("shared");
+    expect(browserSessionId(first.id, partition, "original-installation"))
+      .toBe(browserSessionId(second.id, partition, "original-installation"));
 
     await startTurn(first, "shared-a", false);
     expect((await api("POST", `/api/bots/${second.id}/messages`, { threadId: second.threadId, text: "__fixture_hold_authority__ shared-b" })).status).toBe(202);
@@ -614,8 +639,8 @@ it.skipIf(browserEngineRefusesHost)("tells a bot the truth about its browser, an
     expect(bare).not.toMatch(/In this conversation you can[^\n]*built-in browser/u);
     expect(bare).toMatch(/You do NOT have, this turn:[^\n]*browser/u);
     // and the browser safety prompt rides with the mount, never without it
-    expect(browsing).toMatch(/Take control/u);
-    expect(bare).not.toMatch(/Take control/u);
+    expect(browsing).toMatch(/Take over/u);
+    expect(bare).not.toMatch(/Take over/u);
 
     // COMPUTER — a gap, recorded rather than asserted as correct. The primer's
     // own rule 3 is "ABSENCE IS A FACT … each capability the bot does NOT have
@@ -905,11 +930,20 @@ it.runIf(LOCAL_MOUNTS)("the emergency stop stops a routine's thread that is on t
 // which also left the admission key (`unifiedBrowserKey`, which never
 // consults the memo) disagreeing with the key actually dispatched. The memo
 // now tags its slot the same way, so the collision cannot be spelled.
-it.skipIf(browserEngineRefusesHost)("keeps two bots apart even when a browser profile is named after a bot's id", async () => {
+it("keeps two bots apart even when a browser profile is named after a bot's id", async () => {
   const owner = await makeBot("Collision owner", "verification", { computer: "off" });
   expect(owner.id).toMatch(/^[a-z0-9_-]{1,40}$/u);
   // The ordinary, validated config route accepts it.
   expect((await patchBrowserProfiles([{ id: owner.id, name: "Collision" }])).status).toBe(200);
+  // Reopen the original on-disk shape so the partition itself still collides with the bot id.
+  await fixture.stop();
+  const file = join(fixture.info.dataDir, "config.json");
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  delete config.browserProfiles[0].partitionId;
+  writeFileSync(file, JSON.stringify(config));
+  await fixture.restart();
+  headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
+  expect(await partitionFor(owner.id)).toBe(owner.id);
   const victim = await makeBot("Collision victim", "second", { browserProfile: owner.id, computer: "off" });
   try {
     const ownerKey = browserSessionId(owner.id, "", "original-installation");

@@ -62,6 +62,8 @@ describe("add_mcp_server takes names only (118-1)", () => {
     expect(add({ name: "notes", command: "npx", enabled: false })).toMatchObject({ ok: false });
     expect(add({ name: "notes", command: "npx", cwd: "/" })).toMatchObject({ ok: false });
     expect(add({ name: "notes", command: "npx" }, { notes: { command: "npx" } })).toMatchObject({ ok: false, status: 409 });
+    const twenty = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`s${index}`, { command: "npx" }]));
+    expect(add({ name: "notes", command: "npx" }, twenty)).toMatchObject({ ok: true });
     const full = Object.fromEntries(Array.from({ length: MAX_MCP_SERVERS }, (_, index) => [`s${index}`, { command: "npx" }]));
     expect(add({ name: "notes", command: "npx" }, full)).toMatchObject({ ok: false });
     expect(add({ name: "notes", command: "npx", env_keys: ["lower_case"] })).toMatchObject({ ok: false });

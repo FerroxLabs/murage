@@ -41,7 +41,7 @@ describe("connector sign-in alerts", () => {
 });
 
 describe("PushOutbox device-job", () => {
-  const job = { bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", expiresAt: 1_000_000 + 120_000 };
+  const job = { bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", eventRef: "e".repeat(64), expiresAt: 1_000_000 + 120_000 };
   it("inserts exactly one row, for that binding only, with no hold even at the desk", () => {
     const t = setup({ present: () => true });
     expect(t.outbox.enqueueDeviceJob(job)).toBe(1);
@@ -110,7 +110,7 @@ describe("PushOutbox phoneUsed (X1)", () => {
   });
   it("a device-job row is flagged from the same mark", () => {
     const t = setup({ phoneMarked: () => true });
-    t.outbox.enqueueDeviceJob({ bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", expiresAt: 1_000_000 + 120_000 });
+    t.outbox.enqueueDeviceJob({ bindingId: B2, botId: "scout", threadId: "t1", operationId: "00000000-0000-4000-8000-000000000001", eventRef: "e".repeat(64), expiresAt: 1_000_000 + 120_000 });
     expect(t.store.latestForRequest(B2, "00000000-0000-4000-8000-000000000001")!.phoneUsed).toBe(true);
   });
   it("resolve copies the flag onto the replacement row", async () => {

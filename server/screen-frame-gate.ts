@@ -18,7 +18,9 @@ import { createHash } from "node:crypto";
  * browser (server/drivers/browser-proxy.ts) and Cua Driver's own surface
  * for the local Mac, Local VM and VPS (docs/computer-use-integration.md).
  *
- * Deliberately NOT here: computer_exec (a shell — no screenshot unless
+ * Deliberately NOT here: opening a page, going back or forward and scrolling
+ * (reading, not work: a reply that only read pages ends without a picture,
+ * unless the bot took a screenshot itself); computer_exec (a shell — no screenshot unless
  * asked, and the ask is not visible at the poke site); the read-only text
  * tools (computer_status, browser_state, browser_snapshot, browser_read,
  * observation_metrics, start_session, get_*, list_*, check_permissions);
@@ -33,21 +35,15 @@ const SCREEN_TOUCHING_TOOLS = new Set([
   "click",
   "type_text",
   "press_key",
-  "scroll",
   "computer_batch",
-  "open_url",
   "browser_click",
   "browser_fill",
   // built-in browser
-  "browser_navigate",
   "browser_type",
   "browser_press",
-  "browser_scroll",
   "browser_hover",
   "browser_drag",
   "browser_select_option",
-  "browser_back",
-  "browser_forward",
   "browser_screenshot",
   // Cua Driver (local Mac, Local VM, VPS)
   "double_click",

@@ -53,7 +53,7 @@ describe("bearer routes", () => {
     const result = await handlePushBearer({ method: "GET", path: `/api/mobile/push/${REF}`, authorization: `Bearer ${DETAIL}`, body: null }, options(harness));
     expect(result.status).toBe(200);
     const sent = harness.mock.calls[0][0];
-    expect(sent.headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
+    expect(sent.headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-paired": "own", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
     expect(JSON.stringify(sent)).not.toContain(DETAIL);
   });
 
@@ -231,6 +231,7 @@ describe("through the door", () => {
       authorization: `Bearer ${DETAIL}`,
       cookie: "murage_session=forged",
       "x-murage-push-device": "someone-else",
+      "x-murage-push-paired": "demo",
       "x-murage-push-binding": "00000000-0000-4000-8000-000000000000",
       "x-murage-push-scope": "respond",
       "x-murage-companion-token": "f".repeat(64),
@@ -239,7 +240,7 @@ describe("through the door", () => {
     expect(answer.status).toBe(200);
     expect(seen).toHaveLength(1);
     const { host: _host, connection: _connection, ...headers } = seen[0].headers;
-    expect(headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
+    expect(headers).toEqual({ accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": PROOF, "x-murage-push-device": "d1", "x-murage-push-paired": "own", "x-murage-push-binding": B, "x-murage-push-scope": "detail", "x-murage-paired-profile": PROOF });
     expect(JSON.stringify(seen[0])).not.toContain(DETAIL);
   });
 

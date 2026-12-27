@@ -1,6 +1,6 @@
 import "../shared/win-hide-child-process.mjs";
 import { createHash } from "node:crypto";
-import { constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { constants as fsConstants, accessSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, truncateSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { acquireDataDirLeaseForProcess } from "./data-dir-lease.ts";
@@ -9,7 +9,7 @@ import { canonicalUpdateDescriptor, parseUpdateCandidate, type UpdateCandidate }
 import { BACKUP_CAPTURE_CODES, BACKUP_CAPTURE_STAGES, delayForStops, captureFailureObject, captureFailurePath, reviewCaptureFailure, skippedDisplayPath } from "../shared/backup-capture-failure.mjs";
 import { BACKUP_SKIP_REASONS } from "../shared/backup-limits.ts";
 import { RECOVERED_ROWS } from "../shared/backup-skipped.mjs";
-import { backupScheduleSchema, backupReceiptSchema, backupReferenceSchema, backupHandoffSchema, backupClosedResultSchema, latestBackupOccurrence, type BackupClosedResult, type BackupHandoff, type BackupSchedule, type BackupReceipt } from "../shared/backup-schedule.ts";
+import { backupScheduleSchema, backupReceiptSchema, backupReferenceSchema, backupHandoffSchema, backupClosedResultSchema, latestBackupOccurrence, nextBackupOccurrence, type BackupClosedResult, type BackupHandoff, type BackupSchedule, type BackupReceipt } from "../shared/backup-schedule.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 /** Closed sets, shared with the desktop host and both pages that show them. */
@@ -34,10 +34,11 @@ const failureMarkerPhases = new Set(["handoff-armed","offline-claimed","capturin
  * the same reason as the failure note: an older build never opens it. */
 const skippedSchema = z.object({
   jobId: z.string().regex(/^[a-f0-9]{64}$/),
-  count: z.number().int().positive(),
+  // 0 is an answer: the worker said that nothing was left out. No file means that nobody knows.
+  count: z.number().int().nonnegative(),
   items: z.array(z.object({ path: z.string().min(1).max(1024).refine(value => skippedDisplayPath(value) === value), reason: z.enum([...BACKUP_SKIP_REASONS, RECOVERED_ROWS]) }).strict()).max(50),
   bots: z.record(z.string().max(160), z.string().max(80)),
-}).strict();
+}).strict().refine(value => value.count > 0 || value.items.length === 0);
 export type BackupSkipped = z.infer<typeof skippedSchema>;
 /** How the first run's backup step ended (Settings L5): a checked backup, or
  * the person's own choice to keep backups off. Written by the desktop host
@@ -50,6 +51,13 @@ const firstRunSchema = z.discriminatedUnion("state", [
   z.object({ version: z.literal(1), state: z.literal("off"), at: z.number().int().nonnegative() }).strict(),
 ]);
 export type BackupFirstRun = z.infer<typeof firstRunSchema>;
+/** Started, by whom when no backup job came of it yet; or succeeded, with the file. `n` only counts up; no clock is compared. */
+const attemptN = { version: z.literal(1), n: z.number().int().positive() }, jobId = z.string().regex(/^[a-f0-9]{64}$/);
+const attemptSchema = z.discriminatedUnion("state", [
+  z.object({ ...attemptN, state: z.literal("started"), job: jobId.optional(), closed: z.literal(true).optional() }).strict(),
+  z.object({ ...attemptN, state: z.literal("succeeded"), job: jobId, bytes: z.number().int().positive(), sha256: jobId, occurrence: z.string().max(200) }).strict(),
+]);
+type Attempt = z.infer<typeof attemptSchema>;
 const jobSchema = z.object({ id:z.string().regex(/^[a-f0-9]{64}$/), occurrence:z.string().max(200), revision:z.number().int().nonnegative(), scheduledAt:z.number().int().nonnegative(),
   phase:z.enum(["due","waiting-idle","waiting-backup-mode","claiming","capturing","local-verified","skipped","needs-review","handoff-prepared","handoff-armed","offline-claimed","return-pending","returned","install-requested","upgrade-complete","upgrade-cancelled"]),
   handoff:backupHandoffSchema.optional(),
@@ -277,6 +285,7 @@ export class BackupCoordinator {
     if(Buffer.byteLength(bytes)>128*1024)throw Error("BACKUP_UPGRADE_REVIEW_REQUIRED");
     mkdirSync(this.options.stateDirectory,{recursive:true,mode:0o700});writeFileAtomic(this.file(),bytes,{mode:0o600,syncDir:true});
     if(!checked.job||!failureMarkerPhases.has(checked.job.phase))this.clearHandoffFailure();
+    if(checked.job?.receipt)this.finishAttempt(checked,checked.job.receipt);
     // After the commit, never before: a published verification always has its receipt on disk.
     if(this.options.onCommitted)try{this.options.onCommitted(structuredClone(checked));}catch{/* An observer never changes a backup. */}
   }
@@ -343,7 +352,7 @@ export class BackupCoordinator {
     }catch{return undefined;}
   }
   private skippedFile(){return join(this.options.stateDirectory,"backup-last-skipped.json");}
-  /** What the backup just verified left out, or nothing when it left nothing out. */
+  /** What the backup just verified left out, a count of 0 when it left nothing out. Without an answer no file is kept. */
   recordSkipped(jobId:string,input:unknown){
     try{
       const value=input&&typeof input==="object"?{jobId,...input as object}:null;
@@ -393,6 +402,67 @@ export class BackupCoordinator {
     return record;
   }
   clearCaptureFailure(){try{rmSync(this.failureFile(),{force:true});}catch{/* A retained note never blocks a backup. */}}
+  /** THE record of the newest attempt, of any kind: "N started" before anything else, "N succeeded" with its file only at the end. The
+   * green sign needs that second line, so an attempt that failed, was refused or died needs no line of its own. In its own file,
+   * because the strict state file must stay readable for an older build. */
+  private attemptFile(){return join(this.options.stateDirectory,"backup-last-attempt.json");}
+  private readAttempt():Attempt|"missing"|"unreadable"{
+    try{
+      const stat=lstatSync(this.attemptFile());if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>4*1024)return "unreadable";
+      const parsed=attemptSchema.safeParse(JSON.parse(readFileSync(this.attemptFile(),"utf8")));return parsed.success?parsed.data:"unreadable";
+    }catch(error){return (error as NodeJS.ErrnoException).code==="ENOENT"?"missing":"unreadable";}
+  }
+  private writeAttempt(attempt:Attempt){writeFileAtomic(this.attemptFile(),JSON.stringify(attemptSchema.parse(attempt)),{mode:0o600,syncDir:true});}
+  /** Needs the lease. An attempt that can't be counted doesn't start, and what the record said before no longer stands. */
+  private startAttempt(who:{job?:string;closed?:true}={}){
+    try{const last=this.readAttempt();mkdirSync(this.options.stateDirectory,{recursive:true,mode:0o700});this.writeAttempt({version:1,n:(typeof last==="string"?0:last.n)+1,state:"started",...who});}
+    catch(cause){this.voidAttempt();throw Object.assign(Error("BACKUP_RECORD_UNWRITABLE"),{cause});}
+  }
+  /** Emptied in place, which a full disk or a folder that takes no new files still allows. An empty record is not a success.
+   * A link, or a file with a second name, is left alone: its contents are not ours, and it doesn't count as a record either. Backup mode
+   * calls this for a backup made there: that one goes to a place of the owner's choice, so only the next checked one makes green again. */
+  voidAttempt(){try{const stat=lstatSync(this.attemptFile());if(stat.isFile()&&!stat.isSymbolicLink()&&stat.nlink===1)truncateSync(this.attemptFile());}catch{/* None there, or nothing can be written here at all: lastAttempt then says "unknown". */}}
+  /** A version that keeps no record ran since: as on a computer that never had one. */
+  forgetAttempt(){try{rmSync(this.attemptFile(),{force:true});}catch{this.voidAttempt();}}
+  /** Every attempt calls this first (Back up now, a backup before an update, the closed-app job); a daily one is counted when its job
+   * is made. While a backup is on its way through the restart, one more press joins it: that backup's end is the newest answer. */
+  beginAttempt(closed?:true){
+    try{mkdirSync(this.options.stateDirectory,{recursive:true,mode:0o700});accessSync(this.options.stateDirectory,fsConstants.W_OK);}
+    catch(cause){this.voidAttempt();throw Object.assign(Error("BACKUP_RECORD_UNWRITABLE"),{cause});}
+    // Another Murage process (the closed-app job, the open app) holds the lease for a moment only: its line is waited for, not emptied.
+    let lease:Lease;for(let left=5;;left--)try{lease=this.lease();break;}catch(error){
+      if(left===0||(error as Error).message!=="BACKUP_COORDINATOR_BUSY"){this.voidAttempt();throw error;}
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+    }
+    try{
+      const job=this.read().job,last=this.readAttempt();
+      if(job&&busyPhases.has(job.phase)&&typeof last!=="string"&&last.state==="started"&&last.job===job.id)return;
+      this.startAttempt(closed?{closed}:{});
+    }finally{lease.release();}
+  }
+  /** From the save that committed the receipt, so "succeeded" is never there before it. A later save repeats one that was cut off. */
+  private finishAttempt(s:State,receipt:BackupReceipt){
+    const last=this.readAttempt();
+    // Not this backup's own line: a newer attempt was counted, and that one has not ended well.
+    if(typeof last==="string"||last.state!=="started"||last.job!==receipt.jobId)return;
+    try{this.writeAttempt({version:1,n:last.n,state:"succeeded",job:receipt.jobId,bytes:receipt.bytes,sha256:receipt.sha256,occurrence:s.seen.at(-1)!});}catch{/* The backup is good; the sign waits for the next one. */}
+  }
+  /** "succeeded" only for the receipt and the last job of this very state: a build before this record (1.0.26, after a step back) makes
+   * its jobs without counting them, and then the record is not about the last attempt ("none"). */
+  private lastAttempt(s:State):"succeeded"|"failed"|"refused"|"closed"|"none"|"unknown"{
+    const last=this.readAttempt();
+    if(last==="missing")return "none";
+    try{accessSync(this.options.stateDirectory,fsConstants.W_OK);accessSync(this.attemptFile(),fsConstants.W_OK);}catch{return "unknown";}
+    if(last==="unreadable")return "unknown";
+    if(last.state==="started")return last.job?"failed":last.closed?"closed":"refused";
+    const r=s.lastVerified;
+    return r&&r.jobId===last.job&&r.sha256===last.sha256&&r.bytes===last.bytes&&s.seen.at(-1)===last.occurrence?"succeeded":"none";
+  }
+  /** Until when the last checked backup is recent enough: the next daily time after it, with the time Murage has to catch up. */
+  dueBy():number|undefined{
+    const s=this.read(),next=s.lastVerified?nextBackupOccurrence(s.schedule,s.lastVerified.verifiedAt):null;
+    return next===null?undefined:next+s.schedule.catchupMs!;
+  }
   private failureNote(){
     try{
       const stat=lstatSync(this.failureFile());if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4*1024)return undefined;
@@ -429,6 +499,7 @@ export class BackupCoordinator {
     return {installerOffer:s.installerOffer,landedHops:s.landedHops,offerInvalid:s.offerInvalid,hopsInvalid:s.hopsInvalid,waiting,room:c.room,enabled:s.schedule.enabled,revision:s.revision,schedule:s.schedule,phase:c.effective?.phase??"idle",job:c.effective,lastVerified:s.lastVerified,lastClosedResult:s.lastClosedResult,reviewReason:s.job?.phase==="needs-review"?s.job.error:undefined,
     captureFailure:waiting?undefined:s.job?.phase==="needs-review"?this.captureFailure(s.job)??this.handoffFailure(s.job)??reviewCaptureFailure(s.job.error):this.handoffFailure(s.job),
     retainedFailure:this.retainedFailure(s),
+    lastAttempt:this.lastAttempt(s),
     restoreDeferred:s.schedule.enabled&&this.restoreOpen(),
     lastSkipped:this.lastSkipped(s.lastVerified?.jobId),
     message:s.job?.phase==="waiting-backup-mode"?"Due, waiting for Backup mode":s.job?.phase==="waiting-idle"?"Due, waiting for idle":s.job?.phase==="needs-review"?"Interrupted backup needs review; it will not run again automatically":undefined};}
@@ -552,6 +623,7 @@ export class BackupCoordinator {
       if(!this.readContext().wait&&s.job&&!["local-verified","skipped","returned","upgrade-complete","upgrade-cancelled"].includes(s.job.phase))throw Error("BACKUP_REVIEW_REQUIRED");
       const occurrence=`${s.revision}:upgrade:${candidate.candidateId}:${handoff.id}`;
       if(s.seen.includes(occurrence))throw Error("BACKUP_HANDOFF_CHANGED");
+      this.startAttempt({job:hash([s.schedule.installationRef,occurrence])});
       s.job={id:hash([s.schedule.installationRef,occurrence]),occurrence,revision:s.revision,scheduledAt:this.now(),phase:"handoff-prepared",handoff};
       s.seen=[...s.seen,occurrence].slice(-256);this.save(s);return this.status();
     }finally{lease.release();}
@@ -613,6 +685,7 @@ export class BackupCoordinator {
     if(c.wait){const match=/:retry:([1-9][0-9]*)$/.exec(s.job.occurrence);const occurrence=`${baseOf(s.job.occurrence)}:retry:${match?Number(match[1])+1:1}`;
       s.job={id:hash([s.schedule.installationRef,occurrence]),occurrence,revision:s.revision,scheduledAt:this.now(),phase:"handoff-prepared",handoff};
     }else{s.job.phase="handoff-prepared";s.job.handoff=handoff;}
+    this.startAttempt({job:s.job.id});
     this.save(s);return this.status();
   }finally{lease.release();}}
   private transitionHandoff(id:string,from:string,to:z.infer<typeof jobSchema>["phase"],check?:(s:State)=>void){const lease=this.lease();try{const s=this.read();if(this.readContext().wait||s.job?.handoff?.id!==id||s.job.phase!==from)throw new Error("BACKUP_HANDOFF_CHANGED");check?.(s);s.job.phase=to;this.save(s);return this.status();}finally{lease.release();}}
@@ -640,6 +713,7 @@ export class BackupCoordinator {
   }
   private createJob(s:State,occurrence:string,at:number,upgrade=false){
     const job:Job={id:hash([s.schedule.installationRef,occurrence]),occurrence,revision:s.revision,scheduledAt:at,phase:"due"};
+    this.startAttempt();
     s.job=job;s.seen=[...s.seen,occurrence].slice(-256);if(!upgrade)s.watermark=at;this.save(s);return job;
   }
   private newerDaily(s:State){const daily=s.schedule.enabled?latestBackupOccurrence(s.schedule,this.now()):null;
@@ -681,6 +755,7 @@ export class BackupCoordinator {
       }
       if(!this.options.claimIdle||!this.options.captureOffline){job.phase="waiting-backup-mode";this.save(s);return this.status();}
       const request:BackupCaptureRequest={jobId:job.id,installationRef:s.schedule.installationRef!,destinationRef:s.schedule.destinationRef!,recoveryRef:s.schedule.recoveryRef!,selectionHash:hash(s.schedule.selection),selection:s.schedule.selection!,maxBytes:s.schedule.maxBytes!,maxDurationMs:s.schedule.maxDurationMs!};
+      this.startAttempt({job:job.id});
       job.phase="claiming";job.attemptAt=this.now();this.save(s);
       const claim=await this.options.claimIdle(request,controller.signal);
       if(claim.state!=="claimed"){job.phase=claim.state==="busy"?"waiting-idle":"waiting-backup-mode";this.save(s);return this.status();}

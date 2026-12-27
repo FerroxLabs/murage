@@ -10,7 +10,7 @@ import { noLimitsWipe } from '../no-limits-wipe.ts';
 import { degradedWipeContext, wipeContextFor, wipeEnvironment } from '../wipe/context.ts';
 import { sessionScriptContext } from '../no-limits-wipe-scripts.ts';
 import { completeDecisionGeneration, installGenerationRetirement } from "./generation-retirement.ts";
-import { turnSucceeded } from "../turn-outcome.ts";
+import { turnWorkWhole } from "../turn-outcome.ts";
 import {explicitNoLimits} from '../permission-inheritance.ts';
 import { captureWipeInput, retainedWipe } from './wipe-input.ts';
 import { CHANNEL_MESSAGES_OFF, noLimitsAppliesTo, type NoLimitsOrigin } from '../no-limits-origin.ts';
@@ -167,7 +167,7 @@ export function installRequestIngress(bus:T.RequestIngress):()=>void{return bus.
     // A native delivery failure ends the turn before respond() returns its
     // receipt. Fence the generation without turning that failure into a Stop.
     if(!event.ok&&event.stopReason==='approval_delivery_failed')for(const e of matching)if(!e.cancellation)e.approvalDeliveryFailed=true;
-    void (turnSucceeded(event)?completeDecisionGeneration({threadId:event.threadId,generation}):cancelRequests({kind:'generation',threadId:event.threadId,generation},'cancelled')).catch(()=>{});
+    void (turnWorkWhole(event)?completeDecisionGeneration({threadId:event.threadId,generation}):cancelRequests({kind:'generation',threadId:event.threadId,generation},'cancelled')).catch(()=>{});
    }
    else for(const e of matching){if(event.behavior==='allow'&&e.deliveryStarted&&e.receiptAnswer?.behavior==='allow'){
     // A matching native resolution confirms delivery at every permission level.
@@ -702,9 +702,9 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
   if(retry&&!retry.rearm())return Promise.resolve({state:'failed' as const});
   return row?.queue_kind?(q&&item?q.respond(item,prior,{answerId},settlement):Promise.resolve({state:'failed' as const})):target&&transport?transport.respond(target,current,{answerId}):Promise.resolve({state:'failed' as const});
  };
- let accepted=false,deliveryFailed=false,reason='no-target';
+ let accepted=false,refused=false,deliveryFailed=false,reason='no-target';
  for(let attempt=0;attempt<2;attempt++){
-  try{const run=()=>withDeadline(item?.call.tool==='switch_skill'&&settlement.kind==='owner'?Promise.resolve(respond()):scheduleDelivery<Awaited<ReturnType<typeof respond>>>(respond),10000);const result=e&&owner(e)?await noLimitsSlot(e,run,false):await run();if(!result){if(stillVisible&&dispatched&&!stillVisible())break;return;}if(result.state==='cancelled'){reason='cancelled';break;}if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return;}if(e?.permissionReplyHold&&answer.behavior==='allow')return;if(result.state==='accepted'||result.state==='already'){accepted=true;break;}if(result.state==='failed'){reason=row?.queue_kind?'queue-failed':target?'no-open-entry':'no-target';}if(result.state==='failed'&&target){deliveryFailed=true;break;}}catch(error){if(stillVisible&&!dispatched)throw error;if(target&&(error as {terminal?:boolean})?.terminal===true){reason='terminal-throw';deliveryFailed=true;break;}reason='deadline';}
+  try{const run=()=>withDeadline(item?.call.tool==='switch_skill'&&settlement.kind==='owner'?Promise.resolve(respond()):scheduleDelivery<Awaited<ReturnType<typeof respond>>>(respond),10000);const result=e&&owner(e)?await noLimitsSlot(e,run,false):await run();if(!result){if(stillVisible&&dispatched&&!stillVisible())break;return;}if(result.state==='cancelled'){reason='cancelled';break;}if(result.state==='not-run'||result.state==='unconfirmed'){projectSkillResult(row,e,result);return;}if(e?.permissionReplyHold&&answer.behavior==='allow')return;if(result.state==='accepted'||result.state==='already'){accepted=true;refused=result.refused===true;break;}if(result.state==='failed'){reason=row?.queue_kind?'queue-failed':target?'no-open-entry':'no-target';}if(result.state==='failed'&&target){deliveryFailed=true;break;}}catch(error){if(stillVisible&&!dispatched)throw error;if(target&&(error as {terminal?:boolean})?.terminal===true){reason='terminal-throw';deliveryFailed=true;break;}reason='deadline';}
   // Native acknowledgements can arrive before the transport's promise ends.
   const receipt=row&&records.readRecord(database(),row.id);
   if(receipt?.answer_id===answerId&&receipt.delivery==='accepted'){accepted=true;break;}
@@ -727,6 +727,13 @@ async function sendInSettlement(row:records.RecordRow|undefined,e:Entry|undefine
   // a card's record carries the deny too, so nothing downstream (the outcome, the decision log, a task allowance) reads an allow
   if(row)transaction(db=>{records.updateRecord(db,row.id,{answer:JSON.stringify({behavior:'deny',message:OWNER_PERMISSION_REPLY_TOO_LARGE})});patchTerminal({...row,state:'answered'},OWNER_PERMISSION_REPLY_TOO_LARGE);});
   try{requiredHost().store.appendMessage(e.threadId,murageLine({role:'bot',kind:'text',text:OWNER_PERMISSION_REPLY_TOO_LARGE}));}catch{}
+ }
+ // #52: the engine received a rejection for the owner's Allow (request-delivery.ts `refused`). The receipt and the record say so, and
+ // the card reads as closed: never Approved, and never Denied, which only the owner does.
+ else if(accepted&&refused&&prior.behavior==='allow'){
+  const told:T.ApprovalAnswer={behavior:'deny',message:REFUSAL};
+  if(e)e.receiptAnswer=freeze(boundedProjection(told));
+  if(row)transaction(db=>{records.updateRecord(db,row.id,{answer:JSON.stringify(told)});patchTerminal({...row,state:'answered'},'unavailable');});
  }
  // 1021 Retry: a failed engine permission card is decided by settleFailed (offered or endFailed), never patched here.
  const retryClass=!accepted&&deliveryFailed&&!!row&&!!e&&!!target&&!!transport&&row.source_kind==='engine'&&!row.queue_kind&&(prior.behavior==='allow'||prior.behavior==='deny')&&!e.replyTooLargeShown&&!e.permissionReplyHold&&!e.cancelled&&!e.cancellation;
@@ -867,7 +874,7 @@ async function retryWork(id:string,e:Entry|undefined):Promise<void>{
  // Step 6: the gate's silent returns write nothing; read the row again.
  const after=records.readRecord(database(),id);if(!after)return;
  if(after.state!=='answered'){if(after.delivery==='pending')records.updateRecord(database(),id,{delivery:'none'});return;}
- if(after.delivery==='accepted'){patchRetry(after);patchTerminal(after,stored.behavior==='deny'?'Denied':'Allowed');return;}
+ if(after.delivery==='accepted'){patchRetry(after);if(JSON.parse(after.answer!).behavior===stored.behavior)patchTerminal(after,stored.behavior==='deny'?'Denied':'Allowed');return;}
  if(after.delivery==='unconfirmed'){patchRetry(after);return;}
  // MUTANT:retry-refused-settle
  if(after.delivery==='pending'&&after.answer_id===answerId){
