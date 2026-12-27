@@ -24,7 +24,7 @@ Electron main process
   servers get injected into each bot's `--mcp-config`. Same pattern as Claude
   Desktop / Cherry Studio / LibreChat.
 - **Local desktop use = `cua-driver`**. macOS packages the Rust Mach-O in app
-  Resources; Ubuntu x64 packages the certified 0.73.7 ELF plus its cursor-theme
+  Resources; Ubuntu x64 packages the certified 0.84.1 ELF plus its cursor-theme
   sidecar outside ASAR. Both remain paired with the application release. This
   applies to the Ubuntu 24.04 GNOME/Xorg beta and guarded GNOME/Wayland beta;
   remote/cloud boxes and the isolated Local VM remain separate providers.
@@ -101,7 +101,7 @@ GNOME/Wayland additionally requires WinRects v8 plus the exact Cua health-report
 Do NOT hand-roll a socket proxy. The driver ships its own stdio MCP proxy:
 
 ```
-cua-driver mcp                              # standalone (attaches to running daemon)
+cua-driver mcp --socket ~/Library/Caches/cua-driver/cua-driver.sock  # standalone (attaches to running daemon)
 cua-driver mcp --embedded --socket <path>   # embedded (host-owned daemon)
 ```
 
@@ -129,7 +129,7 @@ handled inside the binary; the host adds nothing.
 
 Driver tool surface (per `cua-driver list-tools`): start_session, click,
 double_click, right_click, drag, scroll, type_text, press_key, hotkey,
-move_cursor, get_window_state, get_desktop_state, get_accessibility_tree,
+move_cursor, get_window_state, get_desktop_state,
 list_windows, list_apps, launch_app, bring_to_front, check_permissions,
 get_screen_size, zoom. There is no screenshot tool: get_desktop_state
 returns the screenshot. AX element paths are preferred over pixel
@@ -171,7 +171,7 @@ app doesn't embed it).
 
 The selected browser handles web pages. When a site blocks automation or a
 browser tool reports a missing tab twice, the bot stops and asks the owner to
-complete the step in that browser. The Browser panel uses Take control. The
+complete the step in that browser. The Browser panel uses Take over. The
 Murage for Chrome extension uses Pause in its side panel. A disconnected
 owner browser shows its Connect or Authorize card on the first browser call.
 A failed built-in browser check offers the existing browser retry.
@@ -190,9 +190,17 @@ the owner writes there again or presses Start again. Turning a browser off or on
 changing its mode does not end it. A browser's file dialog counts as
 that browser. Murage's own window, a browser window that shows Murage's page and
 a window that cannot be identified stay closed at every level (`server/screen-bind.ts`, `screenVerdict`).
+Window lists put normal windows on the current screen first. If only a small browser bar appears, open or enlarge a browser window and list the windows again.
 Screen steps in a browser use the same consent and approvals as in any app.
 On Auto, Murage asks for consent before the first screen action
 when the bot needs that consent. The stored answer applies to later actions.
+
+## Chat during a routine
+
+An owner chat in a separate folder can start while a routine uses the bot’s own browser.
+A browser step says when the browser is busy. Try it again once the routine finishes.
+A computer, the owner’s Chrome, extra project folders and earlier waiters keep the usual order.
+If the routine is waiting for you, answer its card so it can finish and the chat can start.
 
 ## Rollout order
 

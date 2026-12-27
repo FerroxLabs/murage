@@ -217,3 +217,14 @@ it("hides only double-tilde spans as spoilers, not text between ranges written w
   const spoiler = renderToStaticMarkup(createElement(ChatMarkdown, { text: "The answer is ~~42~~." }));
   expect(spoiler).toContain("Reveal spoiler");
 });
+
+it("keeps a gap between the paragraphs of a quotation and of a list item, as between those of the message", () => {
+  const quote = renderToStaticMarkup(createElement(ChatMarkdown, { text: "> First paragraph.\n>\n> Second paragraph." }));
+  expect(quote.match(/<p dir="auto">/g)).toHaveLength(2);
+  expect(/<blockquote[^>]*class="([^"]*)"/.exec(quote)?.[1]?.split(" ")).toContain("[&amp;&gt;*+*]:mt-2");
+  for (const [mark, list] of [["-", "ul"], ["1.", "ol"]]) {
+    const item = renderToStaticMarkup(createElement(ChatMarkdown, { text: `${mark} First paragraph.\n\n   Second paragraph.` }));
+    expect(item.match(/<p dir="auto">/g)).toHaveLength(2);
+    expect(new RegExp(`<${list}[^>]*class="([^"]*)"`).exec(item)?.[1]?.split(" ")).toContain("[&amp;&gt;li&gt;p+*]:mt-2");
+  }
+});

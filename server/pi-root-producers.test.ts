@@ -6,6 +6,7 @@ vi.mock('node:fs',async original=>({...await original<typeof import('node:fs')>(
 import {mkdtempSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {expectedInventoryRoot} from './testing/platform-fixtures.ts';
 import {DATA_DIR} from './config.ts';
 import {closeDatabase,database} from './database.ts';
 import {flushCoalesced} from './atomic.ts';
@@ -33,7 +34,7 @@ function assertPublished(before:number,root?:string,present=true){
  expect(wiring.stats.publications).toBeGreaterThan(before);
  const [header,...body]=readFileSync(wiring.inventoryPath(),'utf8').split('\n');expect(header).toContain(' R ');
  const roots=JSON.parse(body.join('\n'));expect(roots.slice().sort()).toEqual(registry.snapshot().slice().sort());
- if(root)expect(roots.includes(root)).toBe(present);
+ if(root)expect(roots.includes(expectedInventoryRoot(root))).toBe(present);
 }
 const bot=()=>store.createBot({name:'Fixture'},{seedMessages:false});
 function projectGroup(botId:string){
@@ -46,17 +47,17 @@ it('producer initial bot/task/group inventory publishes all retained roots',()=>
  const b=bot(),a=folder('bot'),t=folder('task'),g=folder('group');store.patchBot(b.id,{cwd:a});store.patchTask(b.id,b.threadId,{cwd:t});
  const group=projectGroup(b.id);
  database().prepare('UPDATE project_settings SET work_roots=? WHERE group_id=?').run(JSON.stringify([{path:g}]),group.id);
- wire();assertPublished(0,a);expect(wiring.stats.publications).toBe(1);expect(registry.snapshot()).toEqual(expect.arrayContaining([a,t,g]));
+ wire();assertPublished(0,a);expect(wiring.stats.publications).toBe(1);expect(registry.snapshot()).toEqual(expect.arrayContaining([a,t,g].map(path=>expectedInventoryRoot(path))));
 });
 it('producer package addition/full reset publishes once after the whole rebuild',()=>{
  const b=bot(),a=folder('package');const imported={...structuredClone(b),id:'fixture-imported',threadId:'fixture-imported-thread',tasks:[{...b.tasks![0]!,threadId:'fixture-imported-thread',cwd:a}],composio:false,browser:false,computer:'off' as const};
  wire();const before=wiring.stats.publications;store.preparePackageAddition([imported],[]).publish();assertPublished(before,a);expect(wiring.stats.publications-before).toBe(1);
 });
-it('producer bot creation publishes bot and task owners',()=>{wire();const before=wiring.stats.publications;const b=store.createBot({name:'Created'},{seedMessages:false});assertPublished(before,b.cwd!);expect(registry.rootForOwner(`bot:${b.id}:cwd`)).toBe(b.cwd);});
+it('producer bot creation publishes bot and task owners',()=>{wire();const before=wiring.stats.publications;const b=store.createBot({name:'Created'},{seedMessages:false});assertPublished(before,b.cwd!);expect(registry.rootForOwner(`bot:${b.id}:cwd`)).toBe(expectedInventoryRoot(b.cwd!));});
 it('producer bot cwd change publishes',()=>{const b=bot();wire();const before=wiring.stats.publications;const a=folder('changed');store.patchBot(b.id,{cwd:a});assertPublished(before,a);});
 it('producer replacement task list publishes additions and removals',()=>{
  const b=bot(),a=folder('old-task'),c=folder('new-task');store.pinTaskCwd(b.id,b.threadId,a);wire();const before=wiring.stats.publications;
- store.patchBot(b.id,{tasks:[{...b.tasks![0]!,cwd:c}]});assertPublished(before,c);expect(registry.snapshot()).not.toContain(a);
+ store.patchBot(b.id,{tasks:[{...b.tasks![0]!,cwd:c}]});assertPublished(before,c);expect(registry.snapshot()).not.toContain(expectedInventoryRoot(a));
 });
 it.each(['pin','clear'] as const)('producer task cwd %s publishes',kind=>{
  const b=bot(),a=folder('pinned');if(kind==='clear')store.pinTaskCwd(b.id,b.threadId,a);wire();const before=wiring.stats.publications;

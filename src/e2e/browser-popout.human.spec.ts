@@ -162,7 +162,7 @@ async function checkLayoutCell(page: Page, {width, height, host, withBanner, zoo
   return test.step(cell, async () => {
     // Desktop page zoom reduces the number of CSS pixels in the same window.
     await page.setViewportSize({width: Math.floor(width * 100 / zoom), height: Math.floor(height * 100 / zoom)});
-    const takeControl = page.getByRole('button', {name:'Take control', exact:true});
+    const takeControl = page.getByRole('button', {name:'Take over', exact:true});
     const handBack = page.getByRole('button', {name:'Hand back', exact:true});
     await expect(takeControl).toBeEnabled();
     const takePoint = await takeControl.evaluate(button => {
@@ -171,7 +171,7 @@ async function checkLayoutCell(page: Page, {width, height, host, withBanner, zoo
       return button.contains(document.elementFromPoint(...point)) ? point : null;
     });
     const takenByPointer = takePoint !== null && await clickMeasuredPoint(takeControl, ...takePoint);
-    // Measure Hand back even when the broken layout hides Take control.
+    // Measure Hand back even when the broken layout hides Take over.
     if (!takenByPointer) await takeControl.evaluate((button: HTMLButtonElement) => button.click());
     await expect(handBack).toBeEnabled();
     await expect(page.getByRole('button', {name:'Reopen blank page', exact:true})).toHaveCount(withBanner ? 1 : 0);
@@ -263,7 +263,7 @@ test.describe('Hand back and the canvas fit the pop-out layout matrix', () => {
                   const result = await checkLayoutCell(page, {...scenario, width, height}, screenshot);
                   expect.soft(result.footerStable, `${result.cell} Hand back stays at the same point during scroll`).toBe(true);
                   expect.soft(result.scrollAreas, `${result.cell} scroll areas`).toBeLessThanOrEqual(1);
-                  expect.soft(result.takenByPointer, `${result.cell} Take control is reachable`).toBe(true);
+                  expect.soft(result.takenByPointer, `${result.cell} Take over is reachable`).toBe(true);
                   results.push({...result, pass: result.pass && result.footerStable && result.scrollAreas <= 1 && result.takenByPointer});
                 }
               }
@@ -281,7 +281,7 @@ test('the pop-out scrolls to the error and protection notice while Hand back sta
   await page.setViewportSize({width:213, height:266});
   const host = layoutHosts[2];
   await openLayoutFixture(page, {host, withBanner:true, longName:true, showError:true});
-  await page.getByRole('button', {name:'Take control', exact:true}).click();
+  await page.getByRole('button', {name:'Take over', exact:true}).click();
   const handBack = page.getByRole('button', {name:'Hand back', exact:true});
   await expect(handBack).toBeEnabled();
   const fixedBox = await handBack.boundingBox();
@@ -309,7 +309,7 @@ test('the pop-out scrolls to the error and protection notice while Hand back sta
   await page.keyboard.press('Tab');
   await expect(handBack).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('button', {name:'Take control', exact:true})).toBeEnabled();
+  await expect(page.getByRole('button', {name:'Take over', exact:true})).toBeEnabled();
   expect((await api('GET', `/api/bots/${botId}/browser`)).held).toBe(false);
 });
 
@@ -320,8 +320,8 @@ test(bridgeKind+' take in pop-out, Hand back in panel; closing retains the hold;
   await context.setExtraHTTPHeaders(headers);await page.goto(origin+'/__popout?bridge='+bridgeKind);
   const popupPromise=page.waitForEvent('popup');await page.getByRole('button',{name:'Pop out view',exact:true}).click();const popup=await popupPromise;
   await popup.setViewportSize({width:390,height:400});
-  await expect(popup.getByRole('button',{name:'Take control',exact:true})).toBeInViewport();
-  await popup.getByRole('button',{name:'Take control',exact:true}).click();
+  await expect(popup.getByRole('button',{name:'Take over',exact:true})).toBeInViewport();
+  await popup.getByRole('button',{name:'Take over',exact:true}).click();
   await expect(popup.getByRole('button',{name:'Hand back',exact:true})).toBeEnabled();
   await popup.screenshot({path:test.info().outputPath('popout-held.png')});
   await expect(popup.getByRole('button',{name:'Hand back',exact:true})).toBeInViewport({ratio:1});
@@ -329,7 +329,7 @@ test(bridgeKind+' take in pop-out, Hand back in panel; closing retains the hold;
   await page.screenshot({path:test.info().outputPath('panel-bring-back.png'),fullPage:true});
   await page.getByRole('button',{name:'Hand back',exact:true}).click();
   expect((await api('GET',`/api/bots/${botId}/browser`)).held).toBe(false);
-  await popup.getByRole('button',{name:'Take control',exact:true}).click();
+  await popup.getByRole('button',{name:'Take over',exact:true}).click();
   await expect(popup.getByRole('button',{name:'Hand back',exact:true})).toBeEnabled();
   await popup.close();
   expect((await api('GET',`/api/bots/${botId}/browser`)).held).toBe(true);
@@ -367,7 +367,7 @@ test(bridgeKind+` hand back fits without scrolling and works by keyboard at ${wi
     await route.fulfill({response, json:body});
   });
   await page.goto(origin+'/__popout?surface=browser-popout&bridge='+bridgeKind+'&bot='+botId);
-  await page.getByRole('button',{name:'Take control',exact:true}).click();
+  await page.getByRole('button',{name:'Take over',exact:true}).click();
   const handBack = page.getByRole('button',{name:'Hand back',exact:true});
   await expect(handBack).toBeEnabled();
   await page.screenshot({path:test.info().outputPath(`popout-held-${width}.png`)});
@@ -391,7 +391,7 @@ test(bridgeKind+` hand back fits without scrolling and works by keyboard at ${wi
   await page.keyboard.press('Tab');
   await expect(handBack).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(page.getByRole('button',{name:'Take control',exact:true})).toBeEnabled();
+  await expect(page.getByRole('button',{name:'Take over',exact:true})).toBeEnabled();
   expect((await api('GET',`/api/bots/${botId}/browser`)).held).toBe(false);
 });
 }
@@ -402,14 +402,14 @@ test(bridgeKind+' keeps the browser in the desktop tab at 1280×900', async ({pa
   await context.setExtraHTTPHeaders(headers);
   await page.setViewportSize({width:1280, height:900});
   await page.goto(`${origin}/__popout?bridge=${bridgeKind}`);
-  await page.getByRole('button', {name:'Take control', exact:true}).click();
+  await page.getByRole('button', {name:'Take over', exact:true}).click();
   const handBack = page.getByRole('button', {name:'Hand back', exact:true});
   await expect(handBack).toBeEnabled();
   await expect(handBack).toBeInViewport({ratio:1});
   await expect(page.getByText('Live · Human control', {exact:true})).toBeVisible();
   await page.screenshot({path:info.outputPath('desktop-tab-held.png')});
   await handBack.click();
-  await expect(page.getByRole('button', {name:'Take control', exact:true})).toBeEnabled();
+  await expect(page.getByRole('button', {name:'Take over', exact:true})).toBeEnabled();
   expect((await api('GET', `/api/bots/${botId}/browser`)).held).toBe(false);
 });
 
@@ -419,7 +419,7 @@ test(bridgeKind+' keeps the natural preview and Hand back position at 390×500 a
   await context.setExtraHTTPHeaders(headers);
   await page.setViewportSize({width:390, height:500});
   await page.goto(origin+'/__popout?surface=browser-popout&bridge='+bridgeKind+'&bot='+botId);
-  await page.getByRole('button',{name:'Take control',exact:true}).click();
+  await page.getByRole('button',{name:'Take over',exact:true}).click();
   const handBack = page.getByRole('button',{name:'Hand back',exact:true});
   const frame = page.locator('canvas').locator('..');
   const geometry = [];
@@ -436,7 +436,7 @@ test(bridgeKind+' keeps the natural preview and Hand back position at 390×500 a
   expect(geometry[1].handBack).toEqual({...geometry[0].handBack, y:geometry[0].handBack!.y + 1});
   expect(geometry[0].frame!.height).toBeCloseTo((geometry[0].frame!.width - 2) / 1.6 + 2, 1);
   await handBack.click();
-  await expect(page.getByRole('button',{name:'Take control',exact:true})).toBeEnabled();
+  await expect(page.getByRole('button',{name:'Take over',exact:true})).toBeEnabled();
 });
 
 test(bridgeKind+' a browser pop-out never restores a room or acknowledges its unseen messages', async ({page, context}) => {
@@ -458,7 +458,7 @@ test(bridgeKind+' a browser pop-out never restores a room or acknowledges its un
   }, group.id);
   await page.route('**/api/setup?peek=1', route => route.fulfill({json:{firstRun:false}}));
   await page.goto(origin + '/__popout?surface=browser-popout&bridge='+bridgeKind+'&bot=' + botId);
-  await expect(page.getByRole('button',{name:/^(Take control|Hand back)$/})).toBeEnabled();
+  await expect(page.getByRole('button',{name:/^(Take over|Hand back)$/})).toBeEnabled();
   // The main window now displays a different conversation. A room stream
   // announcement must not count as a displayed room in this window.
   await page.evaluate((groupId: string) => {
@@ -479,7 +479,7 @@ test(bridgeKind+' a refused pop-out load keeps the live view and its primary con
   await page.getByRole('button',{name:'Pop out view',exact:true}).click();
   await expect(page.getByText('Your live view is here. Try Pop out view again.',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Bring back',exact:true})).toHaveCount(0);
-  await expect(page.getByRole('button',{name:/^(Take control|Hand back)$/})).toBeEnabled();
+  await expect(page.getByRole('button',{name:/^(Take over|Hand back)$/})).toBeEnabled();
   await expect(page.getByRole('button',{name:'Pop out view',exact:true})).toBeEnabled();
 });
 

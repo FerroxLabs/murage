@@ -48,6 +48,31 @@ const flushMicrotasks = () => new Promise<void>((r) => setImmediate(r));
 
 afterEach(() => { vi.useRealTimers(); });
 
+describe("a phone paired with the demo code (DEMOPHONEBUZZ-1028)", () => {
+  it("gets no ring, no call note and nothing of the owner's; its own turn's end still reaches it", () => {
+    let stranger = false;
+    const t = setup({ world: { strangersTurn: () => stranger } });
+    t.store.setDemoPhone(B2, true);
+    expect(t.outbox.ringCall(ring)).toBe(1);
+    expect(t.outbox.noteCall({ intentId: INTENT, botId: "scout", threadId: "t1" })).toBe(1);
+    for (const kind of ["done", "approval", "question"] as const) expect(t.outbox.enqueue({ kind, botId: "scout", threadId: "t1", ...(kind === "done" ? {} : { requestId: `r-${kind}` }) })).toBe(1);
+    expect(t.rows(`binding_id='${B2}'`)).toEqual([]);
+    stranger = true;
+    expect(t.outbox.enqueue({ kind: "done", botId: "scout", threadId: "t1" })).toBe(2);
+    expect(t.rows(`binding_id='${B2}'`).map((row: any) => row.kind)).toEqual(["done"]);
+  });
+  it("counts as the owner's again once the owner pairs it, and a phone set up again starts without the mark", () => {
+    const t = setup();
+    t.store.setDemoPhone(B2, true);
+    expect(t.outbox.ringCall(ring)).toBe(1);
+    t.store.setDemoPhone(B2, false);
+    expect(t.outbox.ringCall({ ...ring, intentId: "intent-2" })).toBe(2);
+    t.store.setDemoPhone(B2, true);
+    t.store.removeDevice("d2");
+    expect([...t.store.demoPhones()]).toEqual([]);
+  });
+});
+
 describe("ringCall and noteCall", () => {
   it("rings only the phones that ring for calls: due now, never held even at the desk, expiring at the ring's end", () => {
     const t = setup({ world: { present: () => true } });

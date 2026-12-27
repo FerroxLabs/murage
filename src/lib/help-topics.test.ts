@@ -42,6 +42,7 @@ describe("help topics (H1)", () => {
   });
   it("lists the No limits turn kinds and the never-covered three in approvals", () => {
     const approvals = helpTopicBody("approvals", true);
+    expect(approvals).toContain("At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.");
     expect(approvals).toContain("routines, trigger links from other apps and work other bots hand it");
     expect(approvals).toContain("A bot that may only draft never runs at No limits");
   });

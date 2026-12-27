@@ -3,7 +3,7 @@
 import { mcpServerTablesInToml } from "../drivers/codex-mcp-names.ts";
 import { MAX_JSON_DEPTH, ReadRefused } from "../claude-code-import.ts";
 
-type Value = string | boolean | typeof OTHER | Value[] | Table;
+type Value = bigint | string | boolean | typeof OTHER | Value[] | Table;
 type Kind = "implicit" | "explicit" | "dotted" | "inline" | "array-item";
 class Table extends Map<string, Value> {
   kind: Kind;
@@ -18,7 +18,7 @@ const refuse = (): never => { throw new ReadRefused("refused"); };
 /** Validate table and assignment ownership, which the driver's tolerant scan
  * deliberately does not enforce. Only single-line strings, booleans, string
  * arrays and string tables can become MCP fields. */
-function readToml(text: string, check: () => void, keepMultiline = false): Table {
+function readToml(text: string, check: () => void, keepMultiline = false, keepIntegers = false): Table {
   const source = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   if (/[\x00-\x08\x0b-\x1f\x7f]/.test(source)) refuse();
   let at = 0;
@@ -145,7 +145,13 @@ function readToml(text: string, check: () => void, keepMultiline = false): Table
     while (at < source.length && !"\n,]}#".includes(source[at]!)) at++;
     const literal = source.slice(start, at).trim();
     if (literal === "true" || literal === "false") return literal === "true";
-    if (SCALAR.test(literal)) return OTHER;
+    if (SCALAR.test(literal)) {
+      if (keepIntegers && literal.length <= 130 && /^(?:\+?\d[\d_]*|0x[\da-fA-F_]+|0[bo][\d_]+)$/.test(literal)) {
+        const integer = BigInt(literal.replaceAll("_", ""));
+        if (integer > 0n && integer <= 0x7fffffffffffffffn) return integer;
+      }
+      return OTHER;
+    }
     return refuse();
   };
 
@@ -183,7 +189,19 @@ export function tomlTopLevelNames(text: string): string[] {
   return [...readToml(text, () => {}, true).keys()];
 }
 
-export function readTomlFuigoModel(text: string, pick: string): { model?: string; overridden: boolean; baseUrl?: string | null } {
+export function readTomlFuigoLimits(text: string, pick: string | null | undefined) {
+  const config = readToml(text, () => {}, true, true);
+  const field = (table: Value | undefined, name: Value | undefined) =>
+    table instanceof Table && typeof name === "string" ? table.get(name) : undefined;
+  const bytes = field(config.get("mcp"), "max_output_bytes");
+  const selected = pick === undefined ? field(config.get("models"), "default") : pick;
+  const model = field(config.get("model"), selected ?? undefined);
+  const provider = field(config.get("model_providers"), field(model, "model_provider"));
+  const window = field(model, "context_window") ?? field(provider, "context_window");
+  return { bytes: typeof bytes === "bigint" ? bytes : 0n, window: typeof window === "bigint" ? Number(window) : undefined };
+}
+
+export function readTomlFuigoModel(text: string, pick: string): { model?: string; overridden: boolean; baseUrl?: string | null; endpoints: boolean } {
   const config = readToml(text, () => {}, true);
   const models = config.get("model");
   const entry = models instanceof Table ? models.get(pick) : undefined;
@@ -191,7 +209,31 @@ export function readTomlFuigoModel(text: string, pick: string): { model?: string
   if (model !== undefined && typeof model !== "string") return refuse();
   const endpoints = config.get("endpoints");
   const baseUrl = endpoints instanceof Table ? endpoints.get("fuigo_api_base_url") : endpoints;
-  return { model, overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null };
+  return { model, overridden: entry !== undefined, baseUrl: typeof baseUrl === "string" || baseUrl === undefined ? baseUrl : null, endpoints: endpoints !== undefined };
+}
+
+/** What the owner's own Fuigo settings say a model runs on: "own" (their own address), the sign-in an auth provider of theirs names, or
+ *  undefined when no entry of theirs decides it (Fuigo's own rows, or an entry that only renames one). */
+export function readTomlFuigoModelAccount(text: string, pick: string): "own" | { subscription: string } | undefined {
+  const config = readToml(text, () => {}, true);
+  const table = (value: Value | undefined, name: string) => {
+    const found = value instanceof Table ? value.get(name) : undefined;
+    return found instanceof Table ? found : undefined;
+  };
+  const entry = table(config.get("model"), pick);
+  if (!entry) return undefined;
+  const provider = entry.get("model_provider"), auth = entry.get("auth_provider")
+    ?? (typeof provider === "string" ? table(config.get("model_providers"), provider)?.get("auth_provider") : undefined);
+  const subscription = typeof auth === "string" ? table(config.get("auth_provider"), auth)?.get("subscription") : undefined;
+  if (typeof subscription === "string") return { subscription };
+  return typeof provider === "string" || typeof entry.get("base_url") === "string" ? "own" : undefined;
+}
+
+/** Every name with a `[model.<name>]` entry of its own, and the host set for all of them. */
+export function readTomlFuigoEntries(text: string): { names: string[]; baseUrl?: string | null } {
+  const models = readToml(text, () => {}, true).get("model");
+  if (models !== undefined && !(models instanceof Table)) return refuse();
+  return { names: [...models?.keys() ?? []], baseUrl: readTomlFuigoModel(text, "").baseUrl };
 }
 
 export function readTomlServers(text: string, check: () => void): Map<string, Record<string, unknown> | null> {

@@ -3,10 +3,12 @@
 // secret-scan: fixture (fake owner paths such as /Users/o/tmp, a comment-only marker; no test change)
 //
 // ENGINE-CHECK-FOLDER-1018: the set-up check runs in one private folder outside the owner's home, validated before every check.
-// The system root is injected as a temp dir; Windows is a fake platform (paths, predicate and ACL reading only).
+// A temp root exercises the host filesystem. Simulated Windows ownership covers both elevation orders on every host.
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, win32 } from "node:path";
+import { dirname, join, win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import * as procs from "./procs.ts";
@@ -87,6 +89,26 @@ describe("where the check folder is", () => {
       for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     }
   });
+});
+
+it("proves the native owner and private permissions on both new levels", async () => {
+  vi.spyOn(engineCheckHost, "systemRoot").mockReturnValue(root);
+  const checkReply = vi.fn(async (_signal: AbortSignal, _cwd?: string) => "ready");
+  expect(await checkEngineReply({ instanceId: "native", checkReply })).toEqual({ result: "ready" });
+  const run = checkReply.mock.calls[0]![1]!;
+  for (const dir of [dirname(run), run]) {
+    if (process.platform === "win32") {
+      const sid = engineCheckHost.windowsUser()!.sid;
+      expect(engineCheckHost.owner(dir)).toBe(sid);
+      const acl = engineCheckHost.aclSddl(dir);
+      expect(acl).toContain(`(A;OICI;FA;;;${sid})`);
+      expect(acl).toContain("(A;OICI;FA;;;SY)");
+      expect(sddlWritersOutside(acl, [sid, "S-1-5-18"], sid)).toEqual([]);
+    } else {
+      expect(lstatSync(dir).uid).toBe(uid);
+      expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+    }
+  }
 });
 
 posixOnly("the folder is prepared and proven before every check", () => {
@@ -211,6 +233,10 @@ describe("isEngineCheckFolder", () => {
     const run = "C:\\ProgramData\\Murage\\engine-check\\S-1-5-21-1\\run";
     expect(isEngineCheckFolder(run, o)).toBe(true);
     expect(isEngineCheckFolder(`${run}\\sub`, o)).toBe(true);
+    const sibling = win32.dirname(run) + "-private";
+    expect(isEngineCheckFolder(win32.join(sibling, "run", "sub"), o)).toBe(true);
+    expect(isEngineCheckFolder(sibling, o)).toBe(false);
+    expect(isEngineCheckFolder(win32.join(sibling + "x", "run"), o)).toBe(false);
     expect(isEngineCheckFolder("C:/ProgramData/Murage/engine-check/S-1-5-21-1/run", o)).toBe(true);
     expect(isEngineCheckFolder("c:\\programdata\\murage\\engine-check\\s-1-5-21-1\\run\\x", o)).toBe(true);
     expect(isEngineCheckFolder("C:\\ProgramData\\Murage\\engine-check\\S-1-5-21-1", o)).toBe(false);
@@ -264,9 +290,11 @@ function fakeWindowsFs(seed: Record<string, FakeEntry["kind"] | { link: string }
   const entries = new Map<string, FakeEntry>();
   const put = (path: string, entry: FakeEntry) => { entries.set(key(path), entry); names.set(key(path), win32.basename(path)); };
   for (const [path, what] of Object.entries(seed)) put(path, typeof what === "string" ? { kind: what, uid: 0, mode: 0o777 } : { kind: "link", target: what.link, uid: 0, mode: 0o777 });
+  const mkdir = (path: string, mode: number) => { if (!entries.has(key(win32.dirname(path)))) throw new Error("ENOENT"); if (entries.has(key(path))) throw new Error("EEXIST"); put(path, { kind: "dir", uid: 0, mode }); };
   const fs: EngineCheckFs = {
     lstat: (path) => { const e = entries.get(key(path)); return e ? { isDirectory: () => e.kind === "dir", isSymbolicLink: () => e.kind === "link", uid: e.uid, mode: e.mode } : null; },
-    mkdir: (path, mode) => { if (!entries.has(key(win32.dirname(path)))) throw new Error("ENOENT"); if (entries.has(key(path))) throw new Error("EEXIST"); put(path, { kind: "dir", uid: 0, mode }); },
+    mkdir,
+    mkdirWindowsPrivate: vi.fn((path: string) => mkdir(path, 0o700)),
     chmod: () => undefined,
     readdir: (path) => [...entries.keys()].filter((k) => win32.dirname(k) === key(path) && k !== key(path)).map((k) => names.get(k)!),
     realpath: (path) => {
@@ -302,12 +330,92 @@ describe("Windows preparation and reuse (fake file system)", () => {
   });
   const win = (fs: EngineCheckFs, extra: Record<string, unknown> = {}) => ({ platform: "win32" as const, root: ROOT, user: SID, home: "C:\\Users\\owner", dataDir: "C:\\Users\\owner\\AppData\\Roaming\\Murage", fs, ...extra });
 
+  const group = "S-1-5-32-544";
+  const sibling = BASE + "-private";
+  const freshRun = win32.join(sibling, "run");
+  const check = (fs: EngineCheckFs, checkReply: (signal: AbortSignal, cwd?: string) => Promise<string>) =>
+    checkEngineReply({ instanceId: "check", checkReply }, undefined, () => engineCheckFolder(win(fs)));
+
+  it.each([
+    ["elevated then ordinary", BASE, false],
+    ["elevated run then ordinary", RUN, false],
+    ["foreign world-writable base", BASE, true],
+  ] as const)("reuses a private sibling after %s", async (_, foreign, writable) => {
+    const { fs, entries, key } = fakeWindowsFs({ [ROOT]: "dir", [`${ROOT}\\Murage`]: "dir", [win32.dirname(BASE)]: "dir", [BASE]: "dir", [RUN]: "dir" });
+    owners[key(foreign)] = writable ? "S-1-5-21-777" : group;
+    if (writable) acl = dir => dir === foreign ? `D:P(A;;FA;;;${SID})(A;;FA;;;WD)` : goodAcl(dir);
+    const original = entries.get(key(foreign));
+    const called = vi.fn(async (_signal: AbortSignal, _cwd?: string) => "ready");
+    for (let i = 0; i < 2; i++) {
+      expect(await check(fs, called)).toEqual({ result: "ready" });
+      expect(called.mock.calls[i]![1]).toBe(freshRun);
+      expect(isEngineCheckFolder(freshRun, { ...win(fs), realpath: fs.realpath })).toBe(true);
+      expect(entries.get(key(foreign))).toBe(original);
+      expect(fs.readdir(win32.dirname(BASE))).toEqual([SID, SID + "-private"]);
+    }
+    expect(called).toHaveBeenCalledTimes(2);
+    expect(icacls.mock.calls).toEqual([]);
+    expect(fs.mkdirWindowsPrivate).toHaveBeenCalledTimes(2);
+    expect(fs.mkdirWindowsPrivate).toHaveBeenCalledWith(sibling);
+    expect(fs.mkdirWindowsPrivate).toHaveBeenCalledWith(freshRun);
+    acl = dir => dir === freshRun ? `D:P(A;;FA;;;${SID})(A;;FA;;;WD)` : goodAcl(dir);
+    expect(await check(fs, called)).toEqual({ result: "refused", line: ENGINE_CHECK_FOLDER_FAILURE });
+    expect(called).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["elevated first", "ordinary then elevated"] as const)("creates user-owned levels when %s", async order => {
+    const { fs, key } = fakeWindowsFs({ [ROOT]: "dir" });
+    const mkdir = fs.mkdir;
+    fs.mkdir = (dir, mode) => { mkdir(dir, mode); owners[key(dir)] = group; };
+    if (order === "ordinary then elevated") {
+      // A prior ordinary launch created the base but stopped before creating run.
+      for (const dir of [`${ROOT}\\Murage`, win32.dirname(BASE), BASE]) mkdir(dir, 0o700);
+    }
+    const called = vi.fn(async (_signal: AbortSignal, _cwd?: string) => "ready");
+    expect(await check(fs, called)).toEqual({ result: "ready" });
+    expect(called.mock.calls[0]![1]).toBe(RUN);
+    for (const dir of [BASE, RUN]) expect(engineCheckHost.owner(dir)).toBe(SID);
+    expect(await check(fs, called)).toEqual({ result: "ready" });
+    expect(called.mock.calls[1]![1]).toBe(RUN);
+  });
+
+  it.each([BASE, RUN, sibling, freshRun])("never launches through a junction at %s", async link => {
+    const { fs } = fakeWindowsFs({ [ROOT]: "dir", [`${ROOT}\\Murage`]: "dir", [win32.dirname(BASE)]: "dir", [BASE]: "dir", [sibling]: "dir", [link]: { link: "C:\\Elsewhere" } });
+    if (link === sibling || link === freshRun) owners[BASE.toLowerCase()] = group;
+    const called = vi.fn(async () => "ready");
+    expect(await check(fs, called)).toEqual({ result: "refused", line: ENGINE_CHECK_FOLDER_FAILURE });
+    expect(called).not.toHaveBeenCalled();
+    expect(engineCheckHost.owner).not.toHaveBeenCalledWith(link);
+    expect(icacls.mock.calls).toEqual([]);
+  });
+
+  it("reuses a complete ordinary pair when elevated, but never a second foreign pair", async () => {
+    const { fs, key } = fakeWindowsFs({ [ROOT]: "dir" });
+    const generateText = vi.fn(async (_prompt: string, _bot?: string, _cwd?: string) => "ready");
+    const launch = () => checkEngineReply({ instanceId: "text", generateText }, undefined, () => engineCheckFolder(win(fs)));
+    expect(await launch()).toEqual({ result: "ready" });
+    const mkdir = fs.mkdir;
+    fs.mkdir = (dir, mode) => { mkdir(dir, mode); owners[key(dir)] = group; };
+    expect(await launch()).toEqual({ result: "ready" });
+    expect(generateText.mock.calls.map(call => call[2])).toEqual([RUN, RUN]);
+    owners[key(BASE)] = group;
+    expect(await launch()).toEqual({ result: "ready" });
+    expect(generateText.mock.calls[2]![2]).toBe(freshRun);
+    owners[key(freshRun)] = group;
+    expect(await launch()).toEqual({ result: "refused", line: ENGINE_CHECK_FOLDER_FAILURE });
+    expect(generateText).toHaveBeenCalledTimes(3);
+    expect(fs.readdir(win32.dirname(BASE))).toEqual([SID, SID + "-private"]);
+  });
+
   it("creates every level, puts an owner-only ACL on the base, and reuses the folder", () => {
     const { fs, entries, key } = fakeWindowsFs({ "C:\\ProgramData": "dir", "C:\\Users": "dir" });
     expect(engineCheckFolder(win(fs))).toBe(RUN);
     for (const level of [`${ROOT}\\Murage`, `${ROOT}\\Murage\\engine-check`, BASE, RUN]) expect(entries.get(key(level))?.kind).toBe("dir");
-    expect(icacls.mock.calls.find((call: unknown[]) => (call[0] as string[]).includes("/inheritance:r"))?.[0]).toEqual([BASE, "/inheritance:r", "/grant:r", `*${SID}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"]);
+    expect(fs.mkdirWindowsPrivate).toHaveBeenCalledWith(BASE);
+    expect(fs.mkdirWindowsPrivate).toHaveBeenCalledWith(RUN);
+    expect(icacls.mock.calls).toEqual([]);
     expect(engineCheckFolder(win(fs))).toBe(RUN);
+    expect(fs.mkdirWindowsPrivate).toHaveBeenCalledTimes(2);
   });
   it("refuses a link or junction at the Murage level and at the engine-check level, and launches nothing", async () => {
     for (const level of [`${ROOT}\\Murage`, `${ROOT}\\Murage\\engine-check`]) {
@@ -415,6 +523,28 @@ describe("SP02 the engine check folder on a non-English Windows and a non-ASCII 
     if (args.length !== 1) return "";
     return `${args[0]} ${listed}:(OI)(CI)(F)\n ${" ".repeat(args[0]!.length)}${system}:(OI)(CI)(F)\n\n1 Dateien erfolgreich verarbeitet, bei 0 Dateien ist ein Verarbeitungsfehler aufgetreten.\n`;
   };
+  it("reads the private grants with the empty PATH of the setup API", async () => {
+    vi.stubEnv("PATH", "");
+    vi.stubEnv("SystemRoot", "D:\\Windows");
+    vi.spyOn(engineCheckHost, "windowsUser").mockReturnValue({ name: "owner", sid: SID });
+    vi.spyOn(engineCheckHost, "owner").mockReturnValue(SID);
+    const save = icaclsAnswering("", "", () => `D:PAI(A;OICI;FA;;;${SID})(A;OICI;FA;;;SY)`);
+    const probe = vi.spyOn(childProcess, "execFileSync").mockImplementation((file, args) => {
+      if (file !== "D:\\Windows\\System32\\icacls.exe" || !Array.isArray(args)) throw new Error("ENOENT");
+      return save(args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const run = win32.join(BASE, "run");
+      const { fs } = fakeWindowsFs({ [ROOT]: "dir", [win32.join(ROOT, "Murage")]: "dir", [win32.dirname(BASE)]: "dir", [BASE]: "dir", [run]: "dir" });
+      const checkReply = vi.fn(async () => "ready");
+      const folderFor = () => engineCheckFolder({ platform: "win32", root: ROOT, home: "C:\\home", dataDir: "C:\\data", fs });
+      expect(await checkEngineReply({ instanceId: "empty-path", checkReply }, undefined, folderFor)).toEqual({ result: "ready" });
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(checkReply).toHaveBeenCalledWith(expect.any(AbortSignal), run);
+    } finally { probe.mockRestore(); syncBuiltinESMExports(); }
+  });
+
   const cases = [
     { name: "German Windows", whoami: "PC\\Joerg", listed: "PC\\Joerg", system: "NT-AUTORIT\uFFFDT\\SYSTEM" },
     { name: "non-ASCII user name", whoami: "PC\\Jörg", listed: "PC\\J\uFFFDrg", system: "NT AUTHORITY\\SYSTEM" },

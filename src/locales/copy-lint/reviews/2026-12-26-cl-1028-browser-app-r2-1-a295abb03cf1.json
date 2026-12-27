@@ -1,0 +1,225 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-browser-app-r2-copyrev",
+    "account": "claude opus subagent, fresh read-only copy seat for cl-1028-browser-app-r2: the four new lines of My Chrome (direct) and the two reworded causes in eight languages, and this reviewers list entry; wrote none of them and proposed new wording for six, which the cl-1028-browser-app-r2-copyrev2 seat reviewed"
+  },
+  "author": "cl-1028-browser-app-r2",
+  "date": "2026-12-26",
+  "base": "6703cb8fb31",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:browser.cause.debugging_off.message": {
+      "text": "Chrome hasn't let Murage in yet.",
+      "en": "Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "en:browser.cause.chrome_status_unknown.message": {
+      "text": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.notLetIn": {
+      "text": "Chrome hasn't let me in yet.",
+      "en": "Chrome hasn't let me in yet.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.pressConnect": {
+      "text": "Press Connect, then click Allow in Chrome.",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.pressConnectSwitch": {
+      "text": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.directNotIn": {
+      "text": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "en": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "de:browser.cause.debugging_off.message": {
+      "text": "Chrome hat Murage noch nicht hereingelassen.",
+      "en": "Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "de:browser.cause.chrome_status_unknown.message": {
+      "text": "Murage kann nicht feststellen, ob dein Chrome offen ist. Öffne Chrome und versuche es dann erneut.",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.notLetIn": {
+      "text": "Chrome hat mich noch nicht hereingelassen.",
+      "en": "Chrome hasn't let me in yet.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.pressConnect": {
+      "text": "Drücke auf Verbinden und klicke dann in Chrome auf Zulassen.",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.pressConnectSwitch": {
+      "text": "Drücke auf Verbinden, lege auf der Seite, die sich öffnet, den Schalter um und klicke dann in Chrome auf Zulassen.",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.directNotIn": {
+      "text": "{name} nutzt dein Chrome direkt: Chrome hat Murage noch nicht hereingelassen.",
+      "en": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "es:browser.cause.debugging_off.message": {
+      "text": "Chrome aún no le ha dado acceso a Murage.",
+      "en": "Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "es:browser.cause.chrome_status_unknown.message": {
+      "text": "Murage no puede saber si tu Chrome está abierto. Abre Chrome y vuelve a intentarlo.",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.notLetIn": {
+      "text": "Chrome aún no me ha dado acceso.",
+      "en": "Chrome hasn't let me in yet.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.pressConnect": {
+      "text": "Pulsa Conectar y luego haz clic en Permitir en Chrome.",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.pressConnectSwitch": {
+      "text": "Pulsa Conectar, activa el interruptor en la página que se abre y luego haz clic en Permitir en Chrome.",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.directNotIn": {
+      "text": "{name} usa tu Chrome directamente: Chrome aún no le ha dado acceso a Murage.",
+      "en": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "fr:browser.cause.debugging_off.message": {
+      "text": "Chrome n'a pas encore laissé entrer Murage.",
+      "en": "Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "fr:browser.cause.chrome_status_unknown.message": {
+      "text": "Murage ne peut pas savoir si ton Chrome est ouvert. Ouvre Chrome, puis réessaie.",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.notLetIn": {
+      "text": "Chrome ne m'a pas encore laissé entrer.",
+      "en": "Chrome hasn't let me in yet.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.pressConnect": {
+      "text": "Appuie sur Connecter, puis clique sur Autoriser dans Chrome.",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.pressConnectSwitch": {
+      "text": "Appuie sur Connecter, active l'interrupteur sur la page qui s'ouvre, puis clique sur Autoriser dans Chrome.",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.directNotIn": {
+      "text": "{name} utilise directement ton Chrome : Chrome n'a pas encore laissé entrer Murage.",
+      "en": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "hi:browser.cause.chrome_status_unknown.message": {
+      "text": "Murage पता नहीं लगा पा रहा कि आपका Chrome खुला है या नहीं। Chrome खोलें, फिर दोबारा कोशिश करें।",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.pressConnect": {
+      "text": "“कनेक्ट करें” दबाएँ, फिर Chrome में अनुमति दें (Allow) पर क्लिक करें।",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.pressConnectSwitch": {
+      "text": "“कनेक्ट करें” दबाएँ, खुलने वाले पेज पर स्विच चालू करें, फिर Chrome में अनुमति दें (Allow) पर क्लिक करें।",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.cause.debugging_off.message": {
+      "text": "Chrome がまだ Murage の接続を許可していません。",
+      "en": "Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "ja:browser.cause.chrome_status_unknown.message": {
+      "text": "あなたの Chrome が開いているかどうかを Murage が確認できません。Chrome を開いてから、もう一度お試しください。",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.notLetIn": {
+      "text": "Chrome がまだ私の接続を許可していません。",
+      "en": "Chrome hasn't let me in yet.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.pressConnect": {
+      "text": "［接続］を押してから、Chrome で［許可］をクリックしてください。",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.pressConnectSwitch": {
+      "text": "［接続］を押し、開いたページでスイッチをオンにしてから、Chrome で［許可］をクリックしてください。",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.directNotIn": {
+      "text": "{name} はあなたの Chrome を直接使います：Chrome がまだ Murage の接続を許可していません。",
+      "en": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.cause.debugging_off.message": {
+      "text": "O Chrome ainda não deu acesso ao Murage.",
+      "en": "Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.cause.chrome_status_unknown.message": {
+      "text": "O Murage não consegue saber se o seu Chrome está aberto. Abra o Chrome e tente novamente.",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.notLetIn": {
+      "text": "O Chrome ainda não me deu acesso.",
+      "en": "Chrome hasn't let me in yet.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.pressConnect": {
+      "text": "Toque em Conectar e depois clique em Permitir no Chrome.",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.pressConnectSwitch": {
+      "text": "Toque em Conectar, ative o botão na página que abrir e depois clique em Permitir no Chrome.",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.directNotIn": {
+      "text": "{name} usa o seu Chrome diretamente: o Chrome ainda não deu acesso ao Murage.",
+      "en": "{name} uses your Chrome, directly: Chrome hasn't let Murage in yet.",
+      "verdict": "pass"
+    },
+    "zh:browser.cause.chrome_status_unknown.message": {
+      "text": "Murage 无法判断你的 Chrome 是否已打开。请打开 Chrome，然后重试。",
+      "en": "Murage can't tell whether your Chrome is open. Open Chrome, then try again.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.pressConnect": {
+      "text": "点击“连接”，然后在 Chrome 中点击“允许”。",
+      "en": "Press Connect, then click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.pressConnectSwitch": {
+      "text": "点击“连接”，在打开的页面上打开开关，然后在 Chrome 中点击“允许”。",
+      "en": "Press Connect, turn on the switch on the page that opens, then click Allow in Chrome.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

@@ -16,10 +16,11 @@
 // value now names what it deletes, and a row whose value is benign is
 // ordinary (`null` in a rule column). A row that used to be ordinary and now
 // asks is `nowAsks(...)` in its ordinary table (section 4).
+import { posixHomes } from "./testing/posix-homes.ts";
 import { homedir } from "node:os";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import type { AlwaysAskRule } from "./always-ask.ts";
+import { ALWAYS_ASK_NO_LIMITS, type AlwaysAskRule } from "./always-ask.ts";
 import type { AutoContext } from "./auto-approve.ts";
 import { nlh0 } from "./testing/marks-nlh0.ts";
 import { expectNoLimitsOwnerOutcome, isWipeRule } from "./testing/no-limits-1019.ts";
@@ -28,8 +29,9 @@ import { expectNoLimitsOwnerOutcome, isWipeRule } from "./testing/no-limits-1019
 // makes the temp folder the folder that holds the home folders, and the
 // reader fixes the home folder when it loads. These rows mean an ordinary
 // machine, so the reader is loaded with a home outside the temp folder.
-process.env.HOME = "/home/tester";
-process.env.USERPROFILE = "/home/tester";
+const home = `${posixHomes}/tester`;
+process.env.HOME = home;
+process.env.USERPROFILE = home;
 vi.resetModules();
 const { alwaysAskCommand } = await import("./always-ask.ts");
 const { approvalHoldNote, autoVerdict } = await import("./auto-approve.ts");
@@ -431,7 +433,7 @@ const ORDINARY: Array<string | NowAsks> = [
   nowAsks("bash < setup.sh", "unreadable"),
   nowAsks("cat script.sh | bash", "unreadable"),
   nowAsks("echo cm0gLXJmIH4= | base64 -d | sh", "unreadable"),
-  "sudo -u deploy rm -rf /home/deploy/app/tmp",
+  `sudo -u deploy rm -rf ${posixHomes}/deploy/app/tmp`,
   "sudo --user deploy ls",
   "sudo -n ls /root",
   "env -i PATH=/bin ls",
@@ -1247,7 +1249,7 @@ const NO_CWD_ORDINARY: NoCwd = [
   ["find . -name '*.log' -delete", null],
   ["find /tmp/cache -delete", null],
   ["find . -type d -name node_modules -exec rm -rf {} +", "unreadable", "value-path"],
-  ["sudo -u deploy rm -rf /home/deploy/app/tmp", null],
+  [`sudo -u deploy rm -rf ${posixHomes}/deploy/app/tmp`, null],
   ["sudo --user deploy ls", null],
   ["sudo -n ls /root", null],
   ["env -i PATH=/bin ls", "unreadable", "tokenizer"],
@@ -2095,7 +2097,8 @@ describe("always ask, at every access level", () => {
       const asked = named ? "unreadable" : rule;
       expect(verdict).toMatchObject({ approve: null, source: "always-ask", rule: asked });
       // It asks; it is not blocked: the card says what the command would do.
-      expect(approvalHoldNote(verdict)).toMatch(/always asks before a command like this/);
+      // #30: "at every access level" only where that is true, a wipe
+      expect(approvalHoldNote(verdict)).toMatch(ALWAYS_ASK_NO_LIMITS[asked as keyof typeof ALWAYS_ASK_NO_LIMITS] === "wipe" ? /always asks before a command like this, at every access level/ : /Murage asks before a command like this\./);
       if (named && level === "No limits") {
         // the owner's own No limits turn reads it doubt-free and names the wipe, with its deny class (a53b36c189)
         const owner = autoVerdict(bot, "Bash", command, { ...OWNER_TURN, commandText: command });
@@ -2164,8 +2167,8 @@ describe("always ask, at every access level", () => {
 
   it("keeps the plain words: no dash-pause punctuation and no 'safe'", () => {
     for (const [command] of ASKS.filter(([command]) => !unseenOnDisk(command))) {
-      const note = approvalHoldNote(autoVerdict(NO_LIMITS, "Bash", command)) ?? "";
-      expect(note).toMatch(/always asks before a command like this/);
+      const verdict = autoVerdict(NO_LIMITS, "Bash", command), note = approvalHoldNote(verdict) ?? "";
+      expect(note).toMatch(ALWAYS_ASK_NO_LIMITS[verdict.rule as keyof typeof ALWAYS_ASK_NO_LIMITS] === "wipe" ? /always asks before a command like this, at every access level/ : /Murage asks before a command like this\./);
       expect(note).not.toMatch(/\u2014|\u2013|\bsafe\b|\bunsafe\b/i);
     }
   });

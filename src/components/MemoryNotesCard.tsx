@@ -66,13 +66,13 @@ export function MemoryNotesCard() {
       : answer.pending.includes("legacy-copy") ? t("memoryNotes.forgottenAtNextStart") : undefined;
     if (answer.rescueCopies) return [legacy ?? t("memorySettings.forgetHeld.title"), rescueText(answer.rescueCopies)].join("\n");
     if (legacy) return legacy;
-    return answer.stored && answer.pending.every(left => left === "engine-sessions") ? t("memoryNotes.forgotten") : t("memoryNotes.notFullyForgotten");
+    return answer.stored && answer.pending.every(left => left === "engine-sessions") ? t("memoryReview.forgotten") : t("memoryNotes.notFullyForgotten");
   });
   const forgetToo = (lines: AlsoLine[]) => run(async () => {
     const answer = await forgetLines(api, lines);
     if (mounted.current) setAlso(null);
     if (answer.rescueCopies) return [t("memorySettings.forgetHeld.title"), rescueText(answer.rescueCopies)].join("\n");
-    return answer.stored ? t("memoryNotes.forgotten") : t("memoryNotes.notFullyForgotten");
+    return answer.stored ? t("memoryReview.forgotten") : t("memoryNotes.notFullyForgotten");
   });
   const decide = (held: HeldSave, keep: boolean) => run(async () => {
     const answer = await decideHeld(api, keep ? "held-approve" : "held-decline", [held.heldId]);

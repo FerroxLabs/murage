@@ -12,6 +12,8 @@ A routine runs a bot once or on a schedule you choose. Open **Routines** in the 
 
 Run receipts distinguish queued, active, waiting on you, completed, missed, failed, and cancelled work. Murage must be running when a local routine becomes due.
 
+If Fuigo cannot connect to the model before work starts, it tries again automatically. If the run still fails, check the reason and any steps already taken before you press **Retry**. A manual retry starts a new run.
+
 ## One conversation per routine
 
 Each routine keeps one conversation, named after the routine. Every run happens in that same conversation, with a divider between runs, so runs no longer pile up as separate conversations. Open it to read what the routine did last time and what it is doing now.

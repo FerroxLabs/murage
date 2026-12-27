@@ -156,6 +156,10 @@ export function configureAutomationAncestryFile(path: string | undefined): void 
   }
 }
 
+/** The owner's own work, under a carried ceiling or not. Only for a hop that carries the ceiling itself (routineAuthority). */
+export const isOwnersWork = (level: CardLevel | undefined): boolean => level === "own" || level?.owners === true;
+/** A turn's level as another record kept it; anything else is nothing. */
+export const readLevel = (raw: unknown): CardLevel | undefined => isLevel(raw as CardLevel | undefined) ? raw as CardLevel : undefined;
 const isLevel = (raw: CardLevel | undefined): raw is CardLevel => raw === "own" || Boolean(raw) && ROUTINE_PERMISSION_MODES.includes(raw!.permissionMode) && ["manual", "schedule"].includes(raw!.triggerSource);
 
 function persist(threads: Map<string, Entry[]>, requests: Map<string, boolean>): void {

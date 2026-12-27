@@ -119,7 +119,7 @@ it("Signal reports a kept-file hold separately, and logs an unknown error withou
 
 function wiringFixture(fixtureDirectory?: string, pinOverride?: RuntimePin) {
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  const code = source.slice(source.indexOf("// B4 normalization"), source.indexOf("// B8 route adapter start"));
+  const code = source.slice(source.indexOf("function withWholeAnswer"), source.indexOf("const telegram: TelegramService")) + source.slice(source.indexOf("// B4 normalization"), source.indexOf("// B8 route adapter start"));
   expect(code).toContain("function makeSignal");
   const js = ts.transpileModule(code.replaceAll("import.meta.dirname", '"/fixture/server"').replaceAll("import.meta.url", '"file:///fixture/server/index.ts"'),
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
@@ -137,9 +137,9 @@ function wiringFixture(fixtureDirectory?: string, pinOverride?: RuntimePin) {
     SignalService: class { constructor(value: SignalServiceOptions) { options = value; } },
     SignalProcessHost: class { constructor(options: { onEvent: (event: HostEvent) => void }) { hostEvent = options.onEvent; return host; } },
     SignalTransport: class {}, createSignalStorageGuard: vi.fn(), verifyRuntimePin: vi.fn(),
-    DATA_DIR: "/fixture/data", join: (...parts: string[]) => parts.join("/"),
+    RUN_OUTPUT_MAX: 2000, DATA_DIR: "/fixture/data", join: (...parts: string[]) => parts.join("/"),
     signalRuntimePin: pinOverride ?? pin, bootSignalRuntime: ({ pin: p }: { pin: RuntimePin }) => ({ runtimeDir: "/fixture/runtime", fixtureDir: fixtureDirectory,
-      adapters: loadSignalAdapters(p, fixtureDirectory ?? "/missing-synthetic-evidence") }), isCloudHome: () => cloud, store: { workspaceChief: () => ({ id: "chief" }), bot: () => ({}) },
+      adapters: loadSignalAdapters(p, fixtureDirectory ?? "/missing-synthetic-evidence") }), isCloudHome: () => cloud, store: { workspaceChief: () => ({ id: "chief" }), bot: () => ({}), turnRowsBounded: vi.fn() },
     homeExecutionGate: { channelsOpen: vi.fn(() => true) }, routines,
     observeVerifiedHuman: observe, humanBindingStatus: () => ({ bindings: [{ id: "owner-binding", revision: 3, personId: null }] }),
     ownerMemoryTicket: () => "ticket", WORKSPACE_OWNER: "owner", linkHumanBinding: link, revokeHumanConnection: revoke,
@@ -182,6 +182,11 @@ it("T-WIRING: links the verified owner, fences turns, scopes results and revokes
   expect(f.routines.enqueueWebhook.mock.calls[0][0]).toMatchObject({ botId: "chief", channelOrigin: { platform: "signal", connectionId: "fixture" }, humanPrincipal: { personId: "owner" } });
   expect(f.routines.enqueueWebhook.mock.calls[0][0]).not.toHaveProperty("notOwnerAudience");
   expect(runs.result("run")).toMatchObject({ output: "reply" }); expect(runs.result("other")).toBeNull();
+  const summary = "a".repeat(2000);
+  Object.assign(f.routines.runById("run")!, { threadId: "thread", channelTurnId: "turn", output: summary });
+  f.deps.store.turnRowsBounded.mockReturnValue([{ role: "bot", kind: "text", text: summary + "last." }]);
+  expect(runs.result("run")?.output).toBe(summary + "last.");
+  expect(f.deps.store.turnRowsBounded).toHaveBeenCalledWith("thread", "turn");
   f.host.spawnToken = Symbol("respawn"); expect(f.signalBindingCurrent(f.binding)).toBe(false);
   f.ready(); expect(f.signalBindingCurrent(f.binding)).toBe(true);
   f.host.generation = 2; expect(() => runs.enqueue({ deliveryId: "note2", prompt: "wrapped" })).toThrow();
@@ -280,6 +285,7 @@ import { signalActionFailure } from "./channels/signal/action-error.ts";
     declare const DATA_DIR: string, dataWritersStopped: boolean, store: Store, routines: RoutineManager | undefined;
     declare const homeExecutionGate: { channelsOpen(channel: "signal"): boolean } | undefined;
     declare function isCloudHome(): boolean;
+    declare function withWholeAnswer(run: RoutineRun | null): RoutineRun | null;
     declare function channelLimitNotice(run: RoutineRun): string | undefined;
     declare let signal: SignalServiceContract | undefined, signalBinding: SignalBinding | undefined, signalHost: ServiceHost | undefined, signalReadyToken: symbol | undefined;
     ${wiring}

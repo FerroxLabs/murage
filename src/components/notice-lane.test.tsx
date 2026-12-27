@@ -21,7 +21,7 @@ import { createUndoHost, type UndoHost } from "@/lib/undo";
 import { UndoToastHost } from "./ui/UndoToast";
 import { UpdateStaleNotice } from "./UpdateStaleNotice";
 import { UpdateBanner } from "./UpdateBanner";
-import { TeamFeedbackToast } from "./Sidebar";
+import { TeamFeedbackToast } from "./TeamFeedbackToast";
 import { CallOverlaySlot } from "./CallControls";
 import { InstallPrompt } from "./InstallPrompt";
 import { dismissCallBudgetEnded, endCall, startCall } from "@/lib/call";

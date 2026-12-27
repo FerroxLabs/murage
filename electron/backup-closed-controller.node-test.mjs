@@ -16,7 +16,7 @@ import {closedVolumeProblem} from "./backup-closed-volume.mjs";
 import {pathToFileURL} from "node:url";
 import {createRequire,syncBuiltinESMExports} from "node:module";
 import {createHash,randomUUID} from "node:crypto";
-import {createBackupScheduleHost} from "./backup-schedule-host.mjs"; import {helpStepBacks} from "./previous-release.mjs";
+import {createBackupScheduleHost,forgetAttemptOfOlderVersion} from "./backup-schedule-host.mjs"; import {helpStepBacks} from "./previous-release.mjs";
 import {launchClosedCapture,runBackupScheduleTrigger} from "../scripts/backup-schedule-trigger.ts";
 // Closed backup is POSIX-only: win32 descriptors are refused (backup-closed-profile.mjs,
 // backup-closed-jobs.mjs). These cases need real POSIX owner uids and mode bits,
@@ -157,8 +157,9 @@ test("on Linux a due closed backup with no desktop session waits and says why in
   assert.deepEqual(await run({HOME:"/home/me"}),{status:"unavailable"});assert.equal(launches,0);
   const first=f.coordinator.status().lastClosedResult;
   assert.deepEqual(first,{status:"unavailable",reason:"capability-unavailable",at:f.now(),revision:1});
-  // Checked again while it waits: the same result is not rewritten.
-  f.setNow(f.now()+20000);await run({HOME:"/home/me"});assert.deepEqual(f.coordinator.status().lastClosedResult,first);
+  assert.equal(f.coordinator.status().lastAttempt,"closed");
+  // Checked again while it waits: every run is counted, and the same result is told again with its own time.
+  f.setNow(f.now()+20000);await run({HOME:"/home/me"});assert.deepEqual(f.coordinator.status().lastClosedResult,{...first,at:f.now()});
   assert.equal((await run({WAYLAND_DISPLAY:"wayland-0"})).status,"verified");assert.equal(launches,1);
   // Other platforms do not depend on these variables. The macOS volume check
   // reads real device ids, which on a Linux host with /tmp on its own tmpfs
@@ -299,6 +300,7 @@ async function desktop({root,installation,userData,executable,resources,provider
     backupStopCommitted:()=>false,desktopRecoveryMode:false,announceLastBackupFailure:async()=>{},createNativeClosedBackupProvider:()=>provider,closedBackupController:null,createClosedBackupController,
     closedInstallationIdentity,closedVolumeProblem,assertClosedProfileBinding,desktopShutdownStarted:false,desktopBackupTool:{currentTool:()=>({}),status:()=>({checking:false}),waitReady:async()=>{}},backupScheduleHost:null,
     dialog:{showMessageBox:async()=>({response:1}),showOpenDialog:async()=>({canceled:true})},mainWindow:null,cleanupForBackupRestart:async()=>{},backupUnavailableReason:()=>null,
+    forgetAttemptOfOlderVersion,
     createBackupScheduleHost:options=>{const host=createBackupScheduleHost({...options,...hostFixture});hosts.push(host);return host;},
     // Train 8 (37f325c1817): the ready callback stops crash-orphaned Companion sidecars before any startup route can return.
     safeStorage,safeStorageSeal:storage=>({storage}),slog:()=>{},reconcileCompanionOrphans:options=>{companionSweeps.push(options);}});

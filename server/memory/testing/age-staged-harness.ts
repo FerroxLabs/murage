@@ -5,7 +5,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { agePhase, ageStep, ftsSegments, lexicalRowidsAged, type AgeStepResult } from "../age-index.ts";
-import { openIndexWal, type IndexWal } from "../index-wal.ts";
+import { openIndexWal, type IndexWal, type IndexWalWriter } from "../index-wal.ts";
 import { POSTINGS_SCHEMA, postingFiller } from "../postings.ts";
 import { MEMW_C_BYTES, MEMW_CALL_MS, MEMW_SEGMENT_GATE, MEMW_TICK_TRUNCATE_BYTES, MEMW_W_MERGE_BYTES, MEMW_W_STEP_BYTES, StepSizer, MEMW_MERGE_PAGES } from "../memw-steps.ts";
 
@@ -132,7 +132,7 @@ export async function driveStaged(fx: Fixture, opts: { maxSteps?: number; until?
   }
   stats.wallMs = performance.now() - wall;
   for (const k of Object.values(stats.byKind)) { const s = [...k.ms].sort((a, b) => a - b); k.medianMs = s[Math.floor(s.length / 2)] ?? 0; }
-  return { stats, db, wal, authority, close: () => { try { authority.close(); } catch { /* closed */ } } };
+  return { stats, db, wal, authority, close: () => { try { if (authority.isOpen) authority.close(); } finally { (wal as IndexWalWriter).closeForQuarantine(); } } };
 }
 export const CALL_LINE_MS = MEMW_CALL_MS;
 export const SEGMENT_GATE = MEMW_SEGMENT_GATE;

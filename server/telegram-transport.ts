@@ -26,9 +26,11 @@ const chatId = (value: unknown): value is string => typeof value === "string" &&
 export type TelegramButton = { text: string; data: string };
 const button = (value: unknown): value is TelegramButton => object(value) && typeof value.text === "string" && value.text.length >= 1 && value.text.length <= 64
   && typeof value.data === "string" && value.data.length >= 1 && Buffer.byteLength(value.data) <= 64;
+/** One row of buttons under a message: an approval has up to 3 (Approve once, Allow for this task, Deny). */
+const buttonRow = (value: unknown): value is TelegramButton[] => Array.isArray(value) && value.length <= 3 && value.every(button);
 /** A question keyboard: up to 12 rows of up to 3 buttons (10 options plus action rows). */
 const keyboard = (value: unknown): value is TelegramButton[][] => Array.isArray(value) && value.length >= 1 && value.length <= 12
-  && value.every(row => Array.isArray(row) && row.length >= 1 && row.length <= 3 && row.every(button));
+  && value.every(row => buttonRow(row) && row.length >= 1);
 const MAX_BODY = 2 * 1024 * 1024;
 function guarded<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -80,7 +82,7 @@ export class TelegramTransport {
   async sendMessage(input: { chatId: string; text: string; parseMode?: "HTML"; buttons?: TelegramButton[]; keyboard?: TelegramButton[][]; topicId?: number; replyToMessageId?: number; signal?: AbortSignal }): Promise<{ chatId: string; messageId: number }> {
     if (!chatId(input.chatId) || typeof input.text !== "string" || input.text.length < 1 || input.text.length > (input.parseMode === "HTML" ? 32768 : 4096)
       || (input.parseMode !== undefined && input.parseMode !== "HTML")
-      || (input.buttons !== undefined && (!Array.isArray(input.buttons) || input.buttons.length > 2 || !input.buttons.every(button)))
+      || (input.buttons !== undefined && !buttonRow(input.buttons))
       || (input.keyboard !== undefined && (input.buttons !== undefined || !keyboard(input.keyboard)))
       || (input.topicId !== undefined && !integer(input.topicId, 1)) || (input.replyToMessageId !== undefined && !integer(input.replyToMessageId, 1))) throw new TelegramTransportError("invalid-request");
     const rows = input.keyboard ?? (input.buttons ? [input.buttons] : undefined);

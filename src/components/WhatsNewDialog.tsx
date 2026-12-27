@@ -60,6 +60,9 @@ export function whatsNewCardCount(version: string | undefined): number {
   return page ? whatsNewCards(page).length : 0;
 }
 
+/** The list card shows at most this many lines of a page that names no short ones; the rest is under Every change. */
+const MORE_SHOWN = 6;
+
 /** The tiles card's grid: as many columns as tiles, up to three. */
 const TILE_GRID: Record<number, string> = {
   1: "grid-cols-1",
@@ -150,6 +153,7 @@ export function WhatsNewCard({ index, version, releaseNotesUrl, onNext, onBack, 
   const count = cards.length, last = index === count - 1;
   const titleId = `whats-new-title-${index + 1}`;
   const { hero, tiles, more } = page;
+  const short = page.moreShort ?? (more.length > MORE_SHOWN ? more.slice(0, MORE_SHOWN) : undefined);
   if (kind === "hero") {
     return (
       <section aria-labelledby={titleId} data-whats-new-card="hero" data-whats-new-version={version} className={cn(BOX_FRAME, "whats-new-card relative max-h-[calc(100dvh-32px-2*max(var(--inset-top),var(--inset-bottom)))] w-[min(820px,calc(100vw-32px))] rounded-[22px] border border-[var(--wn-edge)] bg-[var(--wn-panel)] text-[var(--wn-ink)] shadow-[0_30px_90px_rgba(0,0,0,0.6)]")}>
@@ -226,9 +230,9 @@ export function WhatsNewCard({ index, version, releaseNotesUrl, onNext, onBack, 
       </BoxHead>
       <BoxBody tabIndex={0} role="region" aria-labelledby={titleId} className={cn("relative px-[38px] max-sm:px-5", bodyFocus)}>
       {page.moreSummary && <p data-whats-new-summary className="relative m-0 mb-4 text-[15px] leading-[1.55] text-[var(--wn-ink-body)]">{page.moreSummary}</p>}
-      <MoreList lines={page.moreShort ?? more} />
+      <MoreList lines={short ?? more} />
       {/* With short lines on the card, the full list is still here, folded until asked for. */}
-      {page.moreShort && (
+      {short && (
         <details data-whats-new-all className="relative mt-5">
           <summary className={cn("flex min-h-11 cursor-pointer items-center rounded-xl text-[13.5px] font-medium text-[var(--wn-accent-ink)] hover:text-[var(--wn-accent-ink-hover)]", focusRing)}>{page.moreAllLabel ?? "Every change"}</summary>
           <div className="pt-2"><MoreList lines={more} /></div>

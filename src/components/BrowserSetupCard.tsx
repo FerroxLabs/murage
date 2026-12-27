@@ -1,5 +1,5 @@
 import { BrowserDisclosure } from './BrowserDisclosure';
-import { t } from '@/lib/i18n';
+import { t } from '@/lib/browser-words';
 import { BrowserPreflight } from './BrowserPreflight';
 import { ChromeStoreButton } from './ChromeStoreButton';
 // SPDX-License-Identifier: AGPL-3.0-or-later

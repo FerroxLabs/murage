@@ -21,8 +21,14 @@ function checkId(id: string): string {
   return id;
 }
 
-/** One request, with every failure turned into a PublishError. */
+const UNCHANGED = "Nothing was changed.", UNSURE = "It may have gone through all the same.";
+/** The words of a lost answer once it is known that nothing of the request is left on Netlify. */
+export const withNothingLeft = (error: PublishError): PublishError => new PublishError(error.code, error.message.replace(UNSURE, UNCHANGED));
+
+/** One request, with every failure turned into a PublishError. A read that fails changed nothing; for a request that
+ * changes something, no answer or a server fault leaves open whether Netlify did it (`unconfirmed`). */
 async function call(options: Call & { path: string; method: "GET" | "POST" | "DELETE"; type?: string; body?: string | Buffer; timeoutMs?: number; allow404?: boolean }): Promise<Response | null> {
+  const outcome = options.method === "GET" ? UNCHANGED : UNSURE;
   let response: Response;
   try {
     response = await (options.fetchImpl ?? fetch)(`${NETLIFY_API}${options.path}`, {
@@ -33,7 +39,7 @@ async function call(options: Call & { path: string; method: "GET" | "POST" | "DE
       redirect: "error",
     });
   } catch {
-    throw new PublishError("host-down", "I could not reach Netlify. Nothing was changed. Check the internet connection and try again in a minute.", true);
+    throw new PublishError("host-down", `I got no answer from Netlify. ${outcome} Check the internet connection and try again in a minute.`, true);
   }
   if (response.ok) return response;
   void response.body?.cancel().catch(() => {});
@@ -43,7 +49,7 @@ async function call(options: Call & { path: string; method: "GET" | "POST" | "DE
   if (status === 404 && options.allow404) return null;
   if (status === 404) throw new PublishError("not-found", "Netlify has no site with that id. It may already be removed.");
   if (status === 422) throw new PublishError("name-taken", "That site address is already taken on Netlify. Pick a different site name.");
-  if (status >= 500) throw new PublishError("host-down", "Netlify had a problem on its side. Nothing was changed. Please try again in a minute.", true);
+  if (status >= 500) throw new PublishError("host-down", `Netlify had a problem on its side. ${outcome} Please try again in a minute.`, true);
   throw new PublishError("host-down", "Netlify refused the request. Nothing was changed.");
 }
 
@@ -59,9 +65,13 @@ const secureUrl = (body: Record<string, unknown>, fallbackName?: string): string
 
 /** A new empty site with this name (its address is https://<name>.netlify.app). */
 export async function createSite(options: Call & { name: string }): Promise<{ siteId: string; url: string }> {
-  const response = (await call({ ...options, path: "/sites", method: "POST", type: "application/json", body: JSON.stringify({ name: options.name }) }))!;
+  const unsure = (code: PublishError["code"]) => new PublishError(code, `Netlify did not confirm the new site. Nothing was published, but an empty site may have been made at https://${options.name}.netlify.app. Try again in a minute. If that address is then taken, remove the empty site on Netlify first.`, true);
+  const response = (await call({ ...options, path: "/sites", method: "POST", type: "application/json", body: JSON.stringify({ name: options.name }) }).catch(error => {
+    if (error instanceof PublishError && error.unconfirmed) throw unsure(error.code);
+    throw error;
+  }))!;
   const body = await read(response), siteId = text(body.id) ?? text(body.site_id), url = secureUrl(body, options.name);
-  if (!siteId || !url) throw new PublishError("host-down", "Netlify answered, but not in a way I understand. Nothing was published.");
+  if (!siteId || !url) throw unsure("host-down");
   return { siteId, url };
 }
 
@@ -108,9 +118,18 @@ export async function getDeploy(options: Call & { deployId: string }): Promise<{
   return { deployId: id, siteId: text(body.site_id) };
 }
 
-/** Take a whole site down. A site that is already gone counts as done. */
-export async function deleteSite(options: Call & { siteId: string }): Promise<void> {
-  await call({ ...options, path: `/sites/${encodeURIComponent(checkId(options.siteId))}`, method: "DELETE", allow404: true });
+/** Take a whole site down. False when Netlify knows no such site: it is gone, or it belongs to another Netlify account. */
+export async function deleteSite(options: Call & { siteId: string }): Promise<boolean> {
+  const site = { ...options, path: `/sites/${encodeURIComponent(checkId(options.siteId))}`, allow404: true };
+  try { return await call({ ...site, method: "DELETE" }) !== null; } catch (error) {
+    if (!(error instanceof PublishError && error.unconfirmed)) throw error;
+    // Only Netlify knows whether it is gone, so ask.
+    const left = await call({ ...site, method: "GET" }).catch(() => undefined);
+    if (left === null) return false;
+    void left?.body?.cancel().catch(() => {});
+    throw new PublishError(error.code, left ? "Netlify did not take the site down. It is still online. Please try again in a minute."
+      : "Netlify did not confirm that the site is down, so it may be gone already. Open its address to check, or try again in a minute.", true);
+  }
 }
 export async function deleteDeploy(options: Call & { deployId: string }): Promise<void> {
   await call({ ...options, path: `/deploys/${encodeURIComponent(checkId(options.deployId))}`, method: "DELETE", allow404: true });
@@ -137,6 +156,16 @@ async function readCapped(response: Response, max: number): Promise<string> {
     if (size >= max) { void reader.cancel().catch(() => {}); break; }
   }
   return Buffer.concat(chunks).subarray(0, max).toString("utf8");
+}
+
+/** True only when the address itself answers that no site is there. No answer, or any other answer, is not proof. */
+export async function siteIsGone(options: { url: string; fetchImpl?: Fetch }): Promise<boolean> {
+  if (!isPublicHttpsUrl(options.url)) return false;
+  try {
+    const response = await (options.fetchImpl ?? fetch)(options.url, { redirect: "manual", signal: AbortSignal.timeout(15_000), headers: { "user-agent": "Murage" } });
+    void response.body?.cancel().catch(() => {});
+    return response.status === 404;
+  } catch { return false; }
 }
 
 /** GET the address until it answers 200 with the page we sent. No redirects are followed. */

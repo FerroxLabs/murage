@@ -5,6 +5,13 @@ import { chmodSync, symlinkSync } from "node:fs";
 import { win32 } from "node:path";
 import { waitForExit } from "./cleanup.ts";
 
+/** Expected inventory spelling for a fixture under an absolute local directory. */
+export function expectedInventoryRoot(path: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== "win32") return path;
+  const slashes = path.replaceAll("\\", "/");
+  return /^[a-z]:/i.test(slashes) ? slashes.charAt(0).toUpperCase() + slashes.slice(1).toLowerCase() : slashes;
+}
+
 /** OS plumbing for a fixture child, without inheriting credentials or engine discovery. */
 export function fixturePlatformEnv(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const keys = new Set(["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "MURAGE_ENGINE_EXCLUSION_PATH"]);
@@ -64,4 +71,28 @@ export async function stopFixtureServer(child: ChildProcess | undefined, platfor
   } else {
     await waitForExit(child, { signal: "SIGTERM", graceMs: 8_000 });
   }
+}
+
+// Windows reports a self-SIGKILL as exit 1. Require a synchronous receipt from
+// the actual kill call so an exception, failed spawn or watchdog cannot pass.
+const receipt = "[fixture self SIGKILL]";
+export const selfKillSource = process.platform !== "win32" ? "" : `
+{
+  const { writeSync } = await import("node:fs");
+  const kill = process.kill.bind(process);
+  process.kill = (pid, signal) => {
+    if (pid === process.pid && signal === "SIGKILL") writeSync(2, ${JSON.stringify(receipt + "\n")});
+    return kill(pid, signal);
+  };
+}
+`;
+export const selfKillArgs = selfKillSource ? ["--import", "data:text/javascript," + encodeURIComponent(selfKillSource)] : [];
+
+export function wasSelfKilled(child: {
+  status: number | null; signal: NodeJS.Signals | null; stderr: string; error?: Error;
+}, platform: NodeJS.Platform = process.platform): boolean {
+  if (child.error) return false;
+  return platform === "win32"
+    ? child.status === 1 && child.signal === null && child.stderr.includes(receipt)
+    : child.status === null && child.signal === "SIGKILL";
 }

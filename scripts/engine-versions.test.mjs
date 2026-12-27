@@ -1,4 +1,5 @@
 // The engine version manifest cannot drift from the constants that actually pin each engine.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -8,7 +9,7 @@ const manifest = JSON.parse(readFileSync(new URL("scripts/engine-versions.json",
 describe("engine version manifest", () => {
   it("lists every bundled engine", () => {
     expect(Object.keys(manifest.engines).sort()).toEqual([
-      "age", "agent-browser", "chrome-headless-shell", "cloudflared", "cua-driver", "cua-driver-container",
+      "age", "agent-browser", "chrome-headless-shell", "cloudflared", "cua-driver", "cua-driver-cloud-box", "cua-driver-container",
       "electron", "electron-builder", "fuigo", "fuigo-qualified", "hermes", "restic",
     ]);
   });
@@ -45,6 +46,22 @@ it("the Windows canary script pins the bundled Fuigo", () => {
   expect([...new Set([...kit.matchAll(/published Fuigo (\d+\.\d+\.\d+)/g)].map((m) => m[1]))]).toEqual([manifest.engines.fuigo.version]);
   // Windows PowerShell 5.1 reads a script without a BOM in the ANSI code page: any other character silently changes.
   expect(kit.split("\n").filter((line) => /[^\x00-\x7f]/.test(line))).toEqual([]);
+});
+
+// The canary compares the installed fuigo.exe, which Murage signed again, with this sum of the published file without its signature. The same
+// steps as Get-StrippedSha256 in the script, on the published file itself: FUIGO_WIN32_X64_FILE names it (opt-in, 200 MB; on a Windows PC the
+// real Fuigo a test run is given is that file).
+const windowsFuigo = process.env.FUIGO_WIN32_X64_FILE ?? (process.platform === "win32" && process.arch === "x64" ? process.env.FUIGO_REAL_ENGINE_BINARY : undefined);
+it.skipIf(!windowsFuigo)("the canary's sum without the signature is the published Fuigo's", () => {
+  const kit = readFileSync(new URL("scripts/release-canary/kit-1026/win-canary-1026.ps1", root), "utf8");
+  const pinned = (name) => new RegExp(`^\\$${name} = "([0-9a-f]{64})"`, "m").exec(kit)?.[1];
+  const file = readFileSync(windowsFuigo), sum = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  expect(sum(file), "this is the published file").toBe(pinned("FuigoPublishedSha256"));
+  const header = file.readInt32LE(0x3c) + 24, certificates = header + (file.readUInt16LE(header) === 0x20b ? 112 : 96) + 4 * 8;
+  const signedAt = file.readUInt32LE(certificates);
+  expect(signedAt + file.readUInt32LE(certificates + 4), "the signature is the end of the file").toBe(file.length);
+  file.fill(0, header + 64, header + 68).fill(0, certificates, certificates + 8);
+  expect(sum(file.subarray(0, signedAt))).toBe(pinned("FuigoPublishedStrippedSha256"));
 });
 
 const asNums = (v) => v.split(".").map(Number);

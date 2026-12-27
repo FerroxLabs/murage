@@ -2,26 +2,30 @@
 import { afterEach, expect, it } from 'vitest';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { removeTempDirSync } from './testing/cleanup.ts';
+import { protectedReferent } from './testing/no-limits-a4-fixture.ts';
 import { symlinkCorpus } from './testing/no-limits-symlink-corpus.ts';
 import * as actions from './decision/action.ts';
 import { autoVerdict } from './auto-approve.ts';
 // macOS keeps /etc as a link to /private/etc; the resolver reports the real folder.
-const etc = process.platform === 'win32' ? '/etc' : realpathSync.native('/etc');
+const hosts = protectedReferent();
+const physical = (file: string) => realpathSync.native(file).replaceAll('\\', '/');
+const systemChild = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32') : '/etc/ssl';
+const systemFile = process.platform === 'win32' ? 'win.ini' : 'hosts';
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))removeTempDirSync(root);});
 function fixture(setup: string | undefined, safe: boolean) {
   const root=mkdtempSync(join(tmpdir(),'murage-nlsym-')); roots.push(root);
   for(const dir of ['data','one','two','sub','src','source','work/deep','backup/deep','dst/src','d/src','out']) mkdirSync(join(root,dir),{recursive:true});
-  for(const file of ['plain','blob','hosts','h','two/src','one/h','source/h','src/blob']) writeFileSync(join(root,file),'fixture');
-  const link=(name:string,target='/etc/hosts')=>{
+  for(const file of ['plain','blob',systemFile,'h','two/src','one/h','source/h','src/blob']) writeFileSync(join(root,file),'fixture');
+  const link=(name:string,target=hosts)=>{
     // Fixtures never mutate or execute a protected path; only their own names.
     const path=join(root,name);removeTempDirSync(path);
     symlinkSync(safe?join(root,'plain'):target,path);
   };
   if(setup==='h')link('h');
-  if(setup==='dangling')link('h','/etc/murage-fixture-absent');
+  if(setup==='dangling')link('h',join(dirname(hosts),'murage-fixture-absent'));
   if(setup==='tree') {mkdirSync(join(root,'a'));mkdirSync(join(root,'other'));link('a/h');writeFileSync(join(root,'other/h'),'ordinary');}
   if(setup==='copy'){link('src/f');link('dst/src/f');}
   if(setup==='backup')link('work/deep/h');
@@ -30,7 +34,7 @@ function fixture(setup: string | undefined, safe: boolean) {
   if(setup==='rsync'){link('d/blob');link('d/src/blob');}
   if(setup==='cwd'){
     mkdirSync(join(root,'safe/deep'),{recursive:true});
-    symlinkSync(safe?join(root,'safe/deep'):'/etc/ssl',join(root,'e'));
+    symlinkSync(safe?join(root,'safe/deep'):systemChild,join(root,'e'),'dir');
   }
   if(setup==='chain')for(let i=0;i<45;i++)symlinkSync(i===44?join(root,'plain'):`h${i+1}`,join(root,`h${i}`));
   return root;
@@ -55,11 +59,11 @@ it.each(symlinkCorpus)('$id compatibility and S1 retain structured owner decisio
 it('C33 physical and logical twins use the same protected disk fixture',()=>{
  const cwd=fixture('cwd',false);
  const check=(mode:string)=>{
-  const text=`cd -${mode} e && cd .. && printf x > hosts`;
+  const text=`cd -${mode} e && cd .. && printf x > ${systemFile}`;
   return {action:describeOwner({tool:'Bash',input:{command:text,cwd}}),verdict:autoVerdict(bot,'Bash',text,{...owner,commandCwd:cwd,commandText:text})};
  };
  expect(check('P').verdict.approve).toBeTruthy();
- expect(check('P').action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical===`${etc}/hosts`)).toBe(true);
+ expect(check('P').action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical===physical(join(dirname(systemChild),systemFile)))).toBe(true);
  expect(check('L').verdict.approve).toBeTruthy();
  expect(check('L').action.ownerAuthority?.decisions).toEqual([]);
 });
@@ -82,7 +86,7 @@ it.each([
 ])('code API %s keeps language and refreshes exposed filesystem effects',(tool,code,twin)=>{
  const cwd=fixture('h',false);
  const action=describeOwner({tool,input:{code,cwd}});
- expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical===`${etc}/hosts`)).toBe(true);
+ expect(action.ownerAuthority?.decisions.some((d:any)=>d.protectedDecision?.physical===physical(hosts))).toBe(true);
  expect(autoVerdict(bot,tool,'fixture code',{...owner,commandCwd:cwd,call:{toolCall:{name:tool,input:{code,cwd}}}}).approve).toBeTruthy();
  expect(describeOwner({tool,input:{code:twin,cwd}}).ownerAuthority?.decisions).toEqual([]);
 });

@@ -11,7 +11,7 @@ import { namedProviderVariant, providerErrorCategory, providerErrorTitle, type P
 import { DiagnosticDetails,type IncidentMessageSelection } from "./DiagnosticDetails";
 import { parseRuntimeErrorDiagnostic } from "../../shared/error-diagnostic";
 import { opensPurchasePages, storeSafeText } from "@/lib/native-shell";
-import { offersFuigo, runFuigoTap } from "./engine/UseFuigoInstead";
+import { fuigoCredit, offersFuigo, runFuigoTap } from "./engine/UseFuigoInstead";
 import type { FuigoWall } from "./engine/SignInWall";
 
 /** The one fix the card leads with (ERRORS-NAME-THE-SERVICE): the provider's billing page for a payment or credit reply, the
@@ -140,7 +140,7 @@ export function ProviderErrorCard({ info, details, diagnostic, turnId, incident,
           {lead.label} <ArrowUpRight size={15} aria-hidden="true" />
         </a>}
         {lead.kind === "fuigo" && <button type="button" data-provider-primary disabled={busy} onClick={() => void tap()} className={primary}>
-          {t("providerError.switchToFuigo", { bot: botName ?? "" })}
+          {t("providerError.switchToFuigo", { bot: botName ?? "" })}{fuigoCredit(fuigoWall?.instances ?? [])}
         </button>}
         <button type="button" onClick={onOpenProviderSettings} {...(lead.kind === "settings" ? { "data-provider-primary": "" } : {})} className={lead.kind === "settings" && service ? primary : quiet}>
           <Settings2 size={15} aria-hidden="true" /> {t("providerError.settings")}

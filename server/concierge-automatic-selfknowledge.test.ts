@@ -26,6 +26,17 @@ const QUESTIONS = [
 ];
 
 describe("1.0.24 Automatic mode self-knowledge", () => {
+  const rule = "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.";
+  it("quotes the No limits rule for routines in engine facts", () => {
+    const block = renderMurageTurn({ text: QUESTIONS[0] } as never, NO_TOOL_SURFACE, {}).text;
+    expect(block).toContain(rule);
+    expect(block).not.toContain("or public sends are refused");
+  });
+  it("quotes the No limits rule for webhooks in murage_help", () => {
+    const hit = searchHelp("Routines, webhooks and hand-offs at No limits", { limit: 5 })
+      .find(row => row.id.endsWith("#routines-webhooks-and-hand-offs-at-no-limits"));
+    expect(hit?.text).toBe(rule);
+  });
   it.each(QUESTIONS)("murage_help ranks the Automatic record first: %s", (question) => {
     expect(searchHelp(question, { limit: 5 })[0]?.id).toBe("cap:bots.automatic-mode");
   });
@@ -81,7 +92,7 @@ describe("1.0.24 Automatic mode self-knowledge", () => {
 
 // Q1024-CONCIERGE round 3: the five other stale answers. One row per question, each driven through both production routes.
 const STALE = [
-  { id: "cap:engines.bundled-fuigo", question: "Which Fuigo version does Murage bundle?", facts: ["1.0.53 is the current one", "Desktop Murage bundles"] },
+  { id: "cap:engines.bundled-fuigo", question: "Which Fuigo version does Murage bundle?", facts: ["1.0.54 is the current one", "Desktop Murage bundles"] },
   { id: "cap:memory.unreachable", question: "What happens if a bot cannot reach its memory?", facts: ["still catching up", "Nothing is lost"] },
   { id: "cap:settings.whats-new", question: "Where do I find what's new in this version?", facts: ["menu under your name", "Read the full release notes"] },
   { id: "cap:engines.connect-provider", question: "How do I connect a model provider?", facts: ["Murage starts the AI apps installed", "Continue with ChatGPT"] },

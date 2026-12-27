@@ -2,16 +2,19 @@
 // can't be reached right now" and the server log held no line saying whether
 // the broker, the token or the network failed. Every unreachable path now logs
 // one `connected apps:` line with the cause, throttled per cause.
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyManagedBrokerMessage,
+  authorizeService,
   BROKER_UNREACHABLE,
   connectorAccess,
   connectorSystemPrompt,
   primeBrokerReadiness,
   relayMcp,
+  removeAccount,
+  removeService,
   resetManagedBrokerState,
 } from "./composio.ts";
 import type { AppConfig } from "./config.ts";
@@ -27,6 +30,7 @@ beforeAll(async () => {
   broker = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://stub");
     const answer = url.pathname.endsWith("/health") ? health : dark;
+    if (answer.status === 0) return sendFlood(res);
     res.writeHead(answer.status, { "content-type": "application/json" });
     res.end(JSON.stringify(answer.body));
   });
@@ -64,6 +68,60 @@ afterEach(() => {
   resetManagedBrokerState();
   warn.mockRestore();
   vi.useRealTimers();
+});
+
+/** 60 MB with no announced size, in 1 MB pieces, only as fast as it is read; `sent` is how much left before the reader let go. */
+const flood = { sent: 0, status: 200 };
+function sendFlood(res: ServerResponse) {
+  flood.sent = 0;
+  const piece = Buffer.alloc(1024 * 1024, 32);
+  res.writeHead(flood.status, { "content-type": "application/json" });
+  const push = () => {
+    while (!res.destroyed && flood.sent < 60) { flood.sent += 1; if (!res.write(piece)) { res.once("drain", push); return; } }
+    if (!res.destroyed) res.end();
+  };
+  push();
+}
+
+describe("the size of a connected-app answer", () => {
+  it("stops reading an answer past 20 MB instead of holding all of it", async () => {
+    health = { status: 200, body: { ready: true, secret: "should-never-be-logged" } };
+    dark = { status: 0, body: {} };
+    shellFlux(`${base}/composio`);
+    await primeBrokerReadiness();
+    await expect(relayMcp(cfg(), { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "X", arguments: {} } })).rejects.toThrow("exceeded 20 MB");
+    expect(flood.sent).toBeLessThan(40);
+  });
+
+  const call = () => relayMcp(cfg(), { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "X", arguments: {} } });
+  it.each([
+    { what: "a refused tool call", status: 500, ask: call },
+    { what: "a tool call the service can't take", status: 503, ask: call },
+    { what: "a refused disconnect", status: 500, ask: () => removeService(cfg(), "gmail") },
+    { what: "a disconnect", status: 200, ask: () => removeService(cfg(), "gmail") },
+    { what: "the disconnect of one account", status: 200, ask: () => removeAccount(cfg(), "gmail", "ca_fixture1") },
+    { what: "a sign-in link", status: 200, ask: () => authorizeService(cfg(), "gmail") },
+    { what: "a refused sign-in link", status: 500, ask: () => authorizeService(cfg(), "gmail") },
+  ])("stops reading the answer to $what past 20 MB", async ({ status, ask }) => {
+    health = { status: 200, body: { ready: true, secret: "should-never-be-logged" } };
+    dark = { status: 0, body: {} };
+    flood.status = status;
+    try {
+      shellFlux(`${base}/composio`);
+      await primeBrokerReadiness();
+      await ask().then(() => undefined, () => undefined);
+      expect(flood.sent).toBeGreaterThan(5);
+      expect(flood.sent).toBeLessThan(40);
+    } finally { flood.status = 200; }
+  });
+
+  it("still passes on the words of an ordinary refusal", async () => {
+    health = { status: 200, body: { ready: true, secret: "should-never-be-logged" } };
+    dark = { status: 400, body: { message: "This account is already gone." } };
+    shellFlux(`${base}/composio`);
+    await primeBrokerReadiness();
+    await expect(removeService(cfg(), "gmail")).rejects.toThrow("This account is already gone.");
+  });
 });
 
 describe("connected apps unreachable log", () => {

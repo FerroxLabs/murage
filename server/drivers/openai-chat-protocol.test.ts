@@ -86,6 +86,35 @@ describe("streamed chat tool calls", () => {
     expect(calls.finish("tool_calls", false).map((call) => call.function.arguments)).toEqual([args]);
   });
 
+  it("joins the streamed pieces of one signed reasoning block, so the provider gets back the block it signed", () => {
+    const details = new ChatReasoningDetails();
+    const piece = (extra: object) => ({ type: "reasoning.text", index: 0, format: "f1", ...extra });
+    details.add([piece({ text: "I will " })], true);
+    details.add([piece({ text: "look." })], true);
+    details.add([piece({ signature: "sig-1" })], true);
+    details.add([piece({ text: "Next" })], true); // the signature closed the block
+    details.add([{ type: "reasoning.summary", index: 1, summary: "a" }, { type: "reasoning.summary", index: 1, summary: "b" }], true);
+    details.add([{ type: "reasoning.summary", index: 2, summary: "c" }], true);
+    details.add([{ type: "reasoning.encrypted", index: 2, data: "x" }], true);
+    details.add([{ type: "reasoning.encrypted", index: 2, data: "y" }], true);
+    expect(details.blocks).toEqual([
+      { ...piece({}), text: "I will look.", signature: "sig-1" },
+      piece({ text: "Next" }),
+      { type: "reasoning.summary", index: 1, summary: "ab" },
+      { type: "reasoning.summary", index: 2, summary: "c" },
+      { type: "reasoning.encrypted", index: 2, data: "x" }, { type: "reasoning.encrypted", index: 2, data: "y" },
+    ]);
+  });
+
+  it("reads a tool-call id longer than 256 characters, whole and streamed", () => {
+    const id = `call_${"s".repeat(900)}`;
+    for (const streaming of [true, false]) {
+      const calls = new ChatToolCalls();
+      calls.add([{ index: 0, ...completeCall, id }], streaming);
+      expect(calls.finish("tool_calls", false).map((call) => call.id)).toEqual([id]);
+    }
+  });
+
   // MAIN-RULING cause22-no-transport-caps: the old 256,000-character reasoning-details cap is deleted; the blocks are kept whole.
   it("keeps reasoning details over the old 256,000-character cap whole", () => {
     const details = new ChatReasoningDetails();

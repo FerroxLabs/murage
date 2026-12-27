@@ -45,7 +45,7 @@ const jobsEnv = (deviceId: string): Record<string, string> => ({ "x-test-bare-lo
 const askEnv = (deviceId: string): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-door-token": DOOR, "x-murage-phone-device": deviceId, "x-murage-phone-scope": "ask", "x-murage-phone-ask-gen": "1", "x-murage-paired-profile": DOOR });
 /** A paired device's chat send as the companion door forwards it: the launch proof, the registry's device id (q1026-askpush) and its
  *  class, app or browser (companion/src/routes.ts sendDeviceHeaders). */
-const phoneDoor = (deviceId: string, cls: "app" | "browser" = "app"): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": deviceId, "x-murage-send-device-class": cls });
+const phoneDoor = (deviceId: string, cls: "app" | "browser" = "app"): Record<string, string> => ({ "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-door-token": DOOR, "x-murage-paired-profile": DOOR, "x-murage-send-device": deviceId, "x-murage-send-device-class": cls });
 const jobsOn = async (device: string, botId: string): Promise<any[]> => ((await api("GET", "/api/phones/self/jobs", undefined, jobsEnv(device))).body.jobs ?? []).filter((job: any) => job.bot?.id === botId);
 const botState = async (id: string) => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === id);
 const idle = async (id: string) => { await expect.poll(async () => (await botState(id))?.busy, { timeout: 30000 }).toBe(false); };
@@ -134,7 +134,14 @@ AskTurnDevices.prototype[__m]=function(key,...__rest){if(__fs.existsSync(__dir+'
 ;{const __fs=process.getBuiltinModule('node:fs');const __dir=process.env.MURAGE_DATA_DIR+'/ask/';const __forget=ConversationDeletions.prototype.forget;
 ConversationDeletions.prototype.forget=async function(ids){if(__fs.existsSync(__dir+'hold-forget')){__fs.writeFileSync(__dir+'forget-held','');while(__fs.existsSync(__dir+'hold-forget'))await new Promise((r)=>setTimeout(r,50));}return __forget.call(this,ids);};}
 \`;
+      // PHONESHARED-1028 rows 12, 18: no real event takes a chat out of the owner's private chats while a request waits, and nobody waits 120 s in
+      // a test. A chat named in 'not-private' reads as not private; 'late-clock' holds the milliseconds the phone requests' clock runs ahead
+      // (no timer fires early: a late timer). Both replacements do nothing on a build without the function.
+      const phoneIndex = (source) => source
+        .replace(/function ownerPhoneThread\\([^)]*\\)[^{]*\\{/, (head) => head+" { const __fs=process.getBuiltinModule('node:fs'),__f=process.env.MURAGE_DATA_DIR+'/ask/not-private'; if(__fs.existsSync(__f)&&__fs.readFileSync(__f,'utf8')===threadId) return false; }")
+        .replace(/now: \\(\\) => Date\\.now\\(\\),(\\s*setTimer: \\(ms, fn\\))/, (whole, rest) => "now: () => { const __fs=process.getBuiltinModule('node:fs'),__f=process.env.MURAGE_DATA_DIR+'/ask/late-clock'; return Date.now()+(__fs.existsSync(__f)?Number(__fs.readFileSync(__f,'utf8')):0); },"+rest);
       registerHooks({ load(url, context, nextLoad) { const loaded=nextLoad(url, context);
+        if (url.endsWith('/server/index.ts')) return { ...loaded, source: phoneIndex(String(loaded.source)) };
         if (url.endsWith('/server/send-store.ts')) return { ...loaded, source: String(loaded.source)+holdCopy };
         if (url.endsWith('/server/conversation-deletion.ts')) return { ...loaded, source: String(loaded.source)+holdForget };
         return url.endsWith('/server/ask-turn-device.ts') ? { ...loaded, source: String(loaded.source)+evictSends } : loaded; } });
@@ -281,7 +288,7 @@ const setDesktopSecret = (secret: string) => { desktop = { "x-murage-surface": "
   const sendLine = (bot: { id: string; threadId: string }, text: string, headers: Record<string, string>) =>
     api("POST", `/api/bots/${bot.id}/messages`, { threadId: bot.threadId, text, sendId: `askphone-${Date.now()}-${nextSendNumber()}-padding` }, headers).then((r) => r.status);
   /** The door forwarding a send with no device named: a paired session that cannot name its device (no x-murage-send-device). */
-  const unnamedDoor: Record<string, string> = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-paired-profile": DOOR };
+  const unnamedDoor: Record<string, string> = { "x-test-bare-loopback": "1", "x-murage-companion": "1", "x-murage-companion-token": DOOR, "x-murage-door-token": DOOR, "x-murage-paired-profile": DOOR };
   /** The phone call the held turn makes: who was offered the job, or [] when the call was answered with no job on either phone. */
   const callLandsOn = async (bot: { id: string }, env: Record<string, string> | null): Promise<string[]> => {
     // no phone tools: still end the held turn, so its wait never takes the next row's any-turn release

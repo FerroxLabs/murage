@@ -87,7 +87,7 @@ function world() {
     database, forgottenForEngine,
   };
   // 1.0.27 full disk: what a chat still owes the database is settled first, by index.ts's own code on the real store
-  Object.assign(env, { isLowDisk, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
+  Object.assign(env, { isLowDisk, storeUnstoredLine: () => {}, settleOwedEndsSoon: () => {}, clearRefusedSend, noteRefusedSend, refusalNoted, refusedSends });
   // 1.0.27: a typed message asks whether an earlier engine of the chat may still be left (SendStore.startHeld); this is a desktop
   Object.assign(env, { cloudHome: false });
   for (const name of ["owedSendKey", "unconfirmedSendError", "notRecordedError", "typedStartHeld"]) {

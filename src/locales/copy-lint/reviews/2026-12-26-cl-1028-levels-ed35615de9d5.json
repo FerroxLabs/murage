@@ -1,0 +1,503 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-levels-copyrev",
+    "account": "claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them"
+  },
+  "author": "cl-1028-levels",
+  "date": "2026-12-26",
+  "base": "80c8de3d7d0f621379cd9240430413b1b3b16457",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:ux.lcopyb.level.fullHere": {
+      "text": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.full": {
+      "text": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.askDetail": {
+      "text": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.fullShort": {
+      "text": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.newChats": {
+      "text": "Level for new chats",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.openOne": {
+      "text": "{count} open chat still uses {level}",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.openMany": {
+      "text": "{count} open chats still use {level}",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.openLowerOne": {
+      "text": "{count} open chat still uses a lower level",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.openLowerMany": {
+      "text": "{count} open chats still use a lower level",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.higherKeep": {
+      "text": "Chats already at a higher level keep it.",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.apply": {
+      "text": "Apply to my open chats",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.extrasOnly": {
+      "text": "Only used when the level is Full access or No limits.",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.fullHere": {
+      "text": "Macht ohne Nachfrage weiter, auch auf diesem Computer und vor dem Kontaktieren anderer Bots. Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte, vor öffentlichen Posts und vor dem Löschen auf GitHub oder in einer Datenbank. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt. Arbeit, die ein Trigger-Link einer anderen App startet, fragt weiterhin nach. Routinen behalten ihr eigenes Level und laufen nie über diesem.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass",
+      "note": "Concern, not blocking: last sentence says 'Level' while the card uses 'Stufe' (pack has both). Optional: 'Routinen behalten ihre eigene Stufe und laufen nie über dieser.'"
+    },
+    "de:ux.lcopyb.level.full": {
+      "text": "Macht ohne Nachfrage weiter, auch vor dem Kontaktieren anderer Bots. Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte, vor öffentlichen Posts und vor dem Löschen auf GitHub oder in einer Datenbank. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt. Arbeit, die ein Trigger-Link einer anderen App startet, fragt weiterhin nach. Routinen behalten ihr eigenes Level und laufen nie über diesem.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass",
+      "note": "Concern, not blocking: last sentence says 'Level' while the card uses 'Stufe' (pack has both). Optional: 'Routinen behalten ihre eigene Stufe und laufen nie über dieser.'"
+    },
+    "de:ux.lcopyb.level.askDetail": {
+      "text": "Du genehmigst, was er tut. Schreiben im eigenen Ordner, manches Nachschlagen und alles, was du immer erlaubt hast, läuft ohne Nachfrage.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.fullShort": {
+      "text": "Macht ohne Nachfrage weiter. Fragt weiterhin vor dem Bezahlen, vor E-Mails an neue Kontakte und vor öffentlichen Posts. Hat der Durchgang nichts von außen gelesen, kann er ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen.",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.newChats": {
+      "text": "Stufe für neue Chats",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.openOne": {
+      "text": "{count} offener Chat nutzt noch {level}",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.openMany": {
+      "text": "{count} offene Chats nutzen noch {level}",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.openLowerOne": {
+      "text": "{count} offener Chat nutzt noch eine niedrigere Stufe",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.openLowerMany": {
+      "text": "{count} offene Chats nutzen noch eine niedrigere Stufe",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.higherKeep": {
+      "text": "Chats mit höherer Stufe behalten sie.",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass",
+      "note": "Minor: 'already' is left implicit. Optional: 'Chats, die schon eine höhere Stufe haben, behalten sie.'"
+    },
+    "de:ux.lcopyb.level.apply": {
+      "text": "Auf meine offenen Chats anwenden",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.extrasOnly": {
+      "text": "Gilt nur bei der Stufe „Voller Zugriff“ oder „Keine Grenzen“.",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.fullHere": {
+      "text": "Sigue adelante sin preguntar, también en este ordenador y antes de contactar con otros bots. Aun así pregunta antes de pagar, escribir un correo a alguien nuevo, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta. El trabajo iniciado por el enlace de activación de otra app sigue preguntando. Las rutinas conservan su propio nivel y nunca se ejecutan por encima de este.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.full": {
+      "text": "Sigue adelante sin preguntar, también antes de contactar con otros bots. Aun así pregunta antes de pagar, escribir un correo a alguien nuevo, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta. El trabajo iniciado por el enlace de activación de otra app sigue preguntando. Las rutinas conservan su propio nivel y nunca se ejecutan por encima de este.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.askDetail": {
+      "text": "Tú apruebas lo que hace. Escribir en su propia carpeta, algunas consultas y todo lo que elegiste permitir siempre siguen sin preguntar.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.fullShort": {
+      "text": "Sigue sin preguntar. Aun así pregunta antes de pagar, escribir un correo a alguien nuevo o publicar en público. Si el turno no ha leído nada de fuera, puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar.",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.newChats": {
+      "text": "Nivel para chats nuevos",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.openOne": {
+      "text": "{count} chat abierto aún usa {level}",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.openMany": {
+      "text": "{count} chats abiertos aún usan {level}",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.openLowerOne": {
+      "text": "{count} chat abierto aún usa un nivel inferior",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.openLowerMany": {
+      "text": "{count} chats abiertos aún usan un nivel inferior",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.higherKeep": {
+      "text": "Los chats que ya tienen un nivel más alto lo conservan.",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.apply": {
+      "text": "Aplicar a mis chats abiertos",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.extrasOnly": {
+      "text": "Solo se usa en los niveles «Acceso total» o «Sin límites».",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.fullHere": {
+      "text": "Continue sans demander, y compris sur cet ordinateur et avant de contacter d'autres bots. Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande. Le travail lancé par le lien déclencheur d'une autre app demande encore. Les routines gardent leur propre niveau et ne dépassent jamais celui-ci.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.full": {
+      "text": "Continue sans demander, y compris avant de contacter d'autres bots. Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande. Le travail lancé par le lien déclencheur d'une autre app demande encore. Les routines gardent leur propre niveau et ne dépassent jamais celui-ci.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.askDetail": {
+      "text": "Tu approuves ce qu'il fait. Écrire dans son propre dossier, certaines recherches et tout ce que tu as choisi de toujours autoriser se font sans demander.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.fullShort": {
+      "text": "Continue sans demander. Demande toujours avant de payer, d'envoyer un e-mail à un nouveau destinataire ou de publier en public. Si le tour n'a rien lu de l'extérieur, il peut supprimer des fichiers hors de son dossier et lire tes clés sans demander.",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.newChats": {
+      "text": "Niveau des nouvelles discussions",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.openOne": {
+      "text": "{count} discussion ouverte utilise encore {level}",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.openMany": {
+      "text": "{count} discussions ouvertes utilisent encore {level}",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.openLowerOne": {
+      "text": "{count} discussion ouverte utilise encore un niveau inférieur",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.openLowerMany": {
+      "text": "{count} discussions ouvertes utilisent encore un niveau inférieur",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.higherKeep": {
+      "text": "Les discussions déjà à un niveau plus élevé le gardent.",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.apply": {
+      "text": "Appliquer à mes discussions ouvertes",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.extrasOnly": {
+      "text": "Utilisé seulement aux niveaux « Accès complet » ou « Sans limites ».",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.fullHere": {
+      "text": "बिना पूछे चलता रहता है, इस कंप्यूटर पर और दूसरे बॉट से संपर्क करने से पहले भी। भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने, सार्वजनिक पोस्ट करने, या GitHub या डेटाबेस में कुछ मिटाने से पहले फिर भी पूछता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ बिना पूछे पढ़ सकता है; वरना इनके लिए पूछता है। दूसरे ऐप के ट्रिगर लिंक से शुरू हुआ काम अब भी पूछता है। रूटीन अपना स्तर खुद रखते हैं और कभी इससे ऊपर नहीं चलते।",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.full": {
+      "text": "बिना पूछे चलता रहता है, दूसरे बॉट से संपर्क करने से पहले भी। भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने, सार्वजनिक पोस्ट करने, या GitHub या डेटाबेस में कुछ मिटाने से पहले फिर भी पूछता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ बिना पूछे पढ़ सकता है; वरना इनके लिए पूछता है। दूसरे ऐप के ट्रिगर लिंक से शुरू हुआ काम अब भी पूछता है। रूटीन अपना स्तर खुद रखते हैं और कभी इससे ऊपर नहीं चलते।",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.askDetail": {
+      "text": "यह जो करता है, उसे आप मंज़ूरी देते हैं। अपने फ़ोल्डर में लिखना, कुछ खोजें और जिसे आपने हमेशा के लिए अनुमति दी है, वह बिना पूछे चलता है।",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.fullShort": {
+      "text": "बिना पूछे काम जारी रखता है। भुगतान करने, किसी नए व्यक्ति को ईमेल भेजने या सार्वजनिक पोस्ट करने से पहले फिर भी पूछता है। अगर इस टर्न में बाहर से कुछ नहीं पढ़ा गया है, तो यह अपने फ़ोल्डर के बाहर की फ़ाइलें मिटा सकता है और आपकी कुंजियाँ बिना पूछे पढ़ सकता है।",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.newChats": {
+      "text": "नई चैट का स्तर",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.openOne": {
+      "text": "{count} खुली चैट अब भी {level} पर है",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.openMany": {
+      "text": "{count} खुली चैट अब भी {level} पर हैं",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.openLowerOne": {
+      "text": "{count} खुली चैट अब भी निचले स्तर पर है",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.openLowerMany": {
+      "text": "{count} खुली चैट अब भी निचले स्तर पर हैं",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.higherKeep": {
+      "text": "जो चैट पहले से ऊँचे स्तर पर हैं, वे उसी पर रहती हैं।",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.apply": {
+      "text": "मेरी खुली चैट पर लागू करें",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.extrasOnly": {
+      "text": "यह तभी लागू होता है जब स्तर “पूर्ण पहुँच” या “कोई सीमा नहीं” हो।",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.fullHere": {
+      "text": "このコンピューター上でも、他のボットに連絡する前でも、確認なしで進めます。支払い、新しい相手へのメール、公開投稿、GitHub やデータベースでの削除の前には引き続き確認します。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は確認します。他のアプリのトリガーリンクで始まった作業は、引き続き確認します。ルーティンは自分のレベルを保ち、このレベルより上では実行されません。",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.full": {
+      "text": "他のボットに連絡する前でも、確認なしで進めます。支払い、新しい相手へのメール、公開投稿、GitHub やデータベースでの削除の前には引き続き確認します。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は確認します。他のアプリのトリガーリンクで始まった作業は、引き続き確認します。ルーティンは自分のレベルを保ち、このレベルより上では実行されません。",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.askDetail": {
+      "text": "この bot の操作はあなたが承認します。自分のフォルダへの書き込み、一部の検索、常に許可したものは、確認なしで進みます。",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.fullShort": {
+      "text": "確認せずに作業を続けます。支払い、新しい相手へのメール、公開投稿の前には引き続き確認します。そのターンで外部の内容を何も読んでいなければ、自分のフォルダ外のファイルの削除とキーの読み取りを確認なしで行えます。",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.newChats": {
+      "text": "新しいチャットのレベル",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.openOne": {
+      "text": "開いているチャット {count} 件がまだ {level} です",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.openMany": {
+      "text": "開いているチャット {count} 件がまだ {level} です",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.openLowerOne": {
+      "text": "開いているチャット {count} 件がまだ低いレベルです",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.openLowerMany": {
+      "text": "開いているチャット {count} 件がまだ低いレベルです",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.higherKeep": {
+      "text": "すでに高いレベルのチャットはそのままです。",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.apply": {
+      "text": "開いているチャットに適用",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.extrasOnly": {
+      "text": "レベルが「フルアクセス」または「制限なし」の場合にのみ使われます。",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.fullHere": {
+      "text": "Continua sem perguntar, inclusive neste computador e antes de contatar outros bots. Ainda pergunta antes de pagar, mandar e-mail para alguém novo, publicar em público ou excluir no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta. O trabalho iniciado pelo link de gatilho de outro app ainda pergunta. As rotinas mantêm o próprio nível e nunca rodam acima deste.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.full": {
+      "text": "Continua sem perguntar, inclusive antes de contatar outros bots. Ainda pergunta antes de pagar, mandar e-mail para alguém novo, publicar em público ou excluir no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta. O trabalho iniciado pelo link de gatilho de outro app ainda pergunta. As rotinas mantêm o próprio nível e nunca rodam acima deste.",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.askDetail": {
+      "text": "Você aprova o que ele faz. Escrever na própria pasta, algumas consultas e tudo o que você escolheu sempre permitir seguem sem perguntar.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.fullShort": {
+      "text": "Continua sem perguntar. Ainda pergunta antes de pagar, mandar e-mail para alguém novo ou publicar em público. Se o turno não leu nada de fora, ele pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar.",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.newChats": {
+      "text": "Nível para novos chats",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.openOne": {
+      "text": "{count} chat aberto ainda usa {level}",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.openMany": {
+      "text": "{count} chats abertos ainda usam {level}",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.openLowerOne": {
+      "text": "{count} chat aberto ainda usa um nível mais baixo",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.openLowerMany": {
+      "text": "{count} chats abertos ainda usam um nível mais baixo",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.higherKeep": {
+      "text": "Os chats que já estão em um nível mais alto continuam nele.",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.apply": {
+      "text": "Aplicar aos meus chats abertos",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.extrasOnly": {
+      "text": "Usado apenas nos níveis “Acesso total” ou “Sem limites”.",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.fullHere": {
+      "text": "无需询问就继续进行，包括在这台电脑上，以及联系其他机器人之前。付款、给新联系人发邮件、公开发帖，或在 GitHub 或数据库中删除内容前仍会询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则这些操作会询问。由其他应用的触发链接启动的工作仍会询问。例行任务保持各自的级别，运行时不会高于此级别。",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.full": {
+      "text": "无需询问就继续进行，包括联系其他机器人之前。付款、给新联系人发邮件、公开发帖，或在 GitHub 或数据库中删除内容前仍会询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则这些操作会询问。由其他应用的触发链接启动的工作仍会询问。例行任务保持各自的级别，运行时不会高于此级别。",
+      "en": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.askDetail": {
+      "text": "它做的事由你批准。在自己的文件夹中写入、部分查询，以及你选择始终允许的操作，会直接进行而不询问。",
+      "en": "You approve what it does. Writing in its own folder, some lookups and anything you chose to always allow go ahead without asking.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.fullShort": {
+      "text": "不经询问持续工作。付款、给新联系人发邮件或公开发帖前仍会询问。如果本轮没有读取任何外部内容，它可以不经询问删除其文件夹之外的文件并读取你的密钥。",
+      "en": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.newChats": {
+      "text": "新聊天的级别",
+      "en": "Level for new chats",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.openOne": {
+      "text": "还有 {count} 个打开的聊天使用 {level}",
+      "en": "{count} open chat still uses {level}",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.openMany": {
+      "text": "还有 {count} 个打开的聊天使用 {level}",
+      "en": "{count} open chats still use {level}",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.openLowerOne": {
+      "text": "还有 {count} 个打开的聊天使用较低级别",
+      "en": "{count} open chat still uses a lower level",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.openLowerMany": {
+      "text": "还有 {count} 个打开的聊天使用较低级别",
+      "en": "{count} open chats still use a lower level",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.higherKeep": {
+      "text": "级别已经更高的聊天保持不变。",
+      "en": "Chats already at a higher level keep it.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.apply": {
+      "text": "应用到我打开的聊天",
+      "en": "Apply to my open chats",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.extrasOnly": {
+      "text": "仅在“完全访问”或“无限制”级别时生效。",
+      "en": "Only used when the level is Full access or No limits.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"train9-union\",\n      \"account\": \"Mechanical check of the two reviewer lists against their parents\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-memhold-copyrev\",\n      \"account\": \"Independent read-only review of the approved SR07c handoff in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev3\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the 11 rescue and file display strings MAIN approved in q1026-copyreview2 r3, and of this reviewers list (wrote, proposed and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sr11c-copyrev\",\n      \"account\": \"Independent Opus read-only SR11c copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev\",\n      \"account\": \"fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the three trigger link texts in eight languages and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev2\",\n      \"account\": \"second fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the six No limits summaries the first seat (q1026-gg4-copyrev) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev3\",\n      \"account\": \"third fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the de and hi No limits summaries the second seat (q1026-gg4-copyrev2) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-t1fixB-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"fencecopy1-opus-copyrev\",\n      \"account\": \"claude opus 5.5, cl-rv-fencecopy1 read-only Forget-fence copy review (sendNotice.forgotten, the will-not-be-sent table); wrote none of the strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-landforget-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-landforget r4: memoryNotes.rescueFolder in English as Sean approved it (SEAN-YES H130w) and its seven translations against it, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-projfix-core r8: the six de, es, hi, ja, pt-br and zh threadsAtOnce corrections the q1026-projfix-core-copyrev seat proposed, the other ten strings, and this reviewers list; wrote, proposed and reviewed none of them before, except that the shipped fr threadsAtOnceHelp text is its own correction, which the lane applied and the q1026-projfix-core-copyrev seat then reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fix-unstick2-h204p-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-fix-unstick2 H204p: reviewed memoryRecall.murageRestartToSend in en/de/es/fr/hi/ja/pt-br/zh against each pack's murageNotStarted, engine-hook-repair-failed and restoreBlocked wording and MURAGE_RESTART_TO_SEND_LINE; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r10: this reviewers list after the merge of fix/1026-final 7bb723a765 into fix/1026-p01b-default-on (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-gg4 r6: this reviewers list after the merge of fix/1026-final af5396584f into fix/1026-gg4 (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-final-r34-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-final r34: this reviewers list after the merge of fix/1026-gg4 95ef2598fa into fix/1026-final (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-droidwin-copy-review\",\n      \"account\": \"Independent read-only review of the Droid for Windows card across eight locale catalogs\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-h48copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-h48copyrev: memoryReview.statePast (H48 Past) in eight languages, with a blind second Opus read; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-p09copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4-union\",\n      \"account\": \"builder seat q1026-mergetrain4: mechanical union of the train 3 (wip/1026-train3-1219 2960731deb, q1026-droidwin) and fix/1026-red10 ae057375e2 (q1026-h48copyrev, q1026-p09copyrev) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4\",\n      \"account\": \"Train 5 copy review for the eight incoming payment hint strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-nightlyreds-copyreview\",\n      \"account\": \"Independent read-only review of the project settings strings in eight supported locales\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev\",\n      \"account\": \"r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-cloudempty r171: the eight alwaysOn and the es and hi whileOff texts the q1026-cloudempty-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before, except that the shipped ja alwaysOn text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8b-r2-mergerev\",\n      \"account\": \"fresh read-only merge seat for the Train 8b side integration: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifypill: the fr needsYouMore and ja needsYouMore/finishedBy texts the q1026-notifypill-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifycount: this reviewers list entry pair and the five texts corrected after the first seat's fails; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-mergerev\",\n      \"account\": \"fresh read-only merge seat for q1026-notifypillrace: the reviewers list after the union of the notifypill and Train 8 rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifyfix r195 (Notify me defect fixes): the five new or changed Notify me strings in eight languages and this reviewers list entry; wrote none of them, except that the shipped ja pill.finishedJob text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the q1026-notifyfix merge of Train 8: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the Train 8 intake of the notch pill and Notify me fix lanes: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev2\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1027-cutnotice merge of dev/1027-next: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looksmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-looksmall: the quick panel failure title in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev\",\n      \"account\": \"claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-listrev\",\n      \"account\": \"claude opus subagent, third fresh read-only seat for cl-1027-looktoday: the three cl-1027-looktoday entries of this reviewers list and no other text; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-lookhealth: the nine strings the cl-1027-lookhealth-copyrev seat reworded, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int3-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the third train of 1.0.27: the reviewers list after the union of the cutnotice, looksmall, looktoday and lookhealth rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"noanswer1027-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookneeds-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookneeds: the two new Needs you lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int4-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the fourth train of 1.0.27: the reviewers list after the union of the noanswer1027 and lookneeds rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-fuigoaccounts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-fuigoaccounts: the four model source lines and the two sign-in error lines in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-signinwords-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-signinwords: the two Fuigo sign-in refusal lines in eight languages; wrote none of them; proposed the no Flux Router fix in the two pt-br lines, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

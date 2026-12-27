@@ -25,7 +25,7 @@
 // throws came straight back after the reload. Such an error now stays in the
 // panel with its own words, "Try again" re-renders only the panel, and
 // nothing reloads.
-import { Component, lazy, useRef, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { readOnline } from "@/lib/first-run";
 import { useLayerContainer } from "./LayerSlot";
 import { LayerSurface } from "./LayerSurface";
@@ -33,11 +33,19 @@ import { LayerSurface } from "./LayerSurface";
 export interface RetryableLazy<P extends object> {
   Component: (props: P) => ReactNode;
   retry: () => void;
+  /** Fetch it now, so that the first opening draws at once: a lazy that has to wait, even for a file already here, is held
+   *  back by React for up to 300 ms. Settles either way: a failure shows on opening, not here. */
+  preload: () => Promise<void>;
+  /** Its file is here: it draws at once. */
+  ready: () => boolean;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the same bound React.lazy uses
 export function retryableLazy<T extends ComponentType<any>>(load: () => Promise<{ default: T }>): RetryableLazy<ComponentProps<T>> {
-  let current = lazy(load);
+  let ready: { default: T } | undefined;
+  // React reads a lazy at once when its answer is there at once.
+  const get = () => (ready ? { then: (use: (module: { default: T }) => void) => use(ready!) } as unknown as Promise<{ default: T }> : load());
+  let current = lazy(get);
   const Component = (props: ComponentProps<T>) => {
     const Current = current as ComponentType<ComponentProps<T>>;
     return <Current {...props} />;
@@ -45,8 +53,10 @@ export function retryableLazy<T extends ComponentType<any>>(load: () => Promise<
   return {
     Component,
     retry: () => {
-      current = lazy(load);
+      current = lazy(get);
     },
+    preload: async () => { if (!ready) await load().then((module) => { ready = module; }, () => undefined); },
+    ready: () => ready !== undefined,
   };
 }
 
@@ -54,6 +64,7 @@ export const LAZY_RETRY_TEXT = "Couldn't open this. Tap to retry.";
 export const LAZY_CLOSE_TEXT = "Close";
 export const PANEL_ERROR_TEXT = "Something went wrong while showing this, so it couldn't be opened.";
 export const PANEL_ERROR_RETRY = "Try again";
+export const LOAD_FAILURE = { errorLabel: "Couldn't open this.", retryLabel: PANEL_ERROR_RETRY };
 
 /** Whether an error is a lazy chunk that could not be fetched, as each engine
  * words it, or Vite's own preload failure. Nothing else is. */
@@ -230,4 +241,18 @@ export class LazyBoundary extends Component<
       </OverlayShell>
     );
   }
+}
+
+/** A part that loads when it opens. When it cannot, a line in its place says so and offers another try. It is drawn once
+ *  its file has come, not before: a lazy drawn too early is held back by React for 300 ms, whenever the file comes. */
+export function Loaded({ part, close, children }: { part: Pick<RetryableLazy<never>, "retry" | "preload" | "ready">; close?: () => void; children: ReactNode }) {
+  const [here, setHere] = useState(part.ready);
+  useEffect(() => {
+    if (here) return;
+    let live = true;
+    void part.preload().then(() => { if (live) setHere(true); });
+    return () => { live = false; };
+  }, [here, part]);
+  if (!here) return null;
+  return <LazyBoundary inline onRetry={part.retry} onDismiss={close}><Suspense fallback={null}>{children}</Suspense></LazyBoundary>;
 }

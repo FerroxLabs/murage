@@ -377,3 +377,16 @@ it.each(["bubble", "dock"] as const)("%s: one draft keeps one send id until it i
   expect(ids).toHaveLength(5); for (const id of ids) expect(id).toMatch(DRAFT);
   expect(ids[1]).toBe(ids[0]); expect(new Set(ids).size).toBe(4);
 });
+it.each([{ isComposing: true }, { isComposing: false, keyCode: 229 }])("an Escape that drops a candidate keeps the quick chat open and its words (%j)", async signal => {
+  await mount(); await choose();
+  const input = () => container.querySelector("input");
+  const escape = async (init: KeyboardEventInit) => { await act(async () => { input()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init })); }); };
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), "こん");
+    input()!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await escape(signal);
+  expect(input()?.value).toBe("こん"); expect(bridge.setExpanded).not.toHaveBeenCalledWith(false);
+  await escape({});
+  expect(input()).toBeNull(); expect(bridge.setExpanded).toHaveBeenLastCalledWith(false);
+});

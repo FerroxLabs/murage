@@ -6,6 +6,7 @@ import { localeCode, t } from "./i18n";
 export type TaskResourceWait = {
   resource: "working-folder" | "computer" | "browser" | "shared" | "thread-slot";
   holderTitle?: string;
+  routine?: "working" | "answer";
   /** Place in line, 1 = next (SL-L). Absent from an older server. */
   position?: number;
   /** About how long until this turn starts; absent until the server has measured enough. */
@@ -36,7 +37,9 @@ export function resourceWaitLabel(wait: TaskResourceWait | undefined | null): st
   const kind = KINDS.has(wait.resource) ? wait.resource : "shared";
   const position = wait.position;
   if (kind !== "thread-slot" && typeof position === "number" && Number.isSafeInteger(position) && position >= 1) {
-    const line = t(`runtimeError.waiting.${kind as Exclude<TaskResourceWait["resource"], "thread-slot">}.inLine`, { place: place(position) });
+    let line = t(`runtimeError.waiting.${kind}.${wait.routine ? "routine" : "inLine"}`, { place: place(position) });
+    if (wait.routine === "answer") return `${line} ${t("runtimeError.waiting.answer")}`;
+    if (wait.routine === "working") line += ` ${t("runtimeError.waiting.start")}`;
     const estimate = wait.estimateMs;
     if (typeof estimate !== "number" || !Number.isFinite(estimate) || estimate <= 0 || estimate > WAIT_ESTIMATE_MAX_MS) return line;
     const minutes = Math.round(estimate / 60_000);

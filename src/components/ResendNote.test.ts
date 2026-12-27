@@ -8,7 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/state/store";
-import { groupActivityRuns } from "@/lib/activity-runs";
+import { groupTranscript } from "@/lib/activity-runs";
 import { toolBudgetLabel } from "@/lib/tool-budget-copy";
 import { t } from "@/lib/i18n";
 import { RESEND_OFFER_LINE } from "../../shared/resend-offer";
@@ -49,7 +49,7 @@ describe("the resend note", () => {
     expect(isResendNote(note)).toBe(true);
     expect(isResendNote({ ...note, memoryNote: undefined })).toBe(false);
     const step = (id: string, at: number) => ({ id, at, role: "bot", kind: "activity", tool: { name: "Read file", ok: true } }) as Message;
-    const items = groupActivityRuns([step("a", 1), step("b", 2), note, step("c", 4), step("d", 5)]);
+    const items = groupTranscript([step("a", 1), step("b", 2), note, step("c", 4), step("d", 5)]);
     const own = items.find((item) => item.kind === "message" && item.message.id === "n1");
     expect(own).toBeTruthy();
   });

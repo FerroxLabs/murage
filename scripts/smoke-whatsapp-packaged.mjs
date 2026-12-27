@@ -56,7 +56,7 @@ export async function probeWhatsApp({ server, runtime, platform, arch, electronV
         note({ message: String(message?.kind) });
         if (message.kind === "fatal") rejectProbe(Error("Packaged WhatsApp bridge refused initialization"));
         if (message.kind !== "ready" || !message.baileysVersion) return;
-        if (message.baileysVersion !== "7.0.0-rc14" || message.jimp !== true || message.platform !== platform || message.arch !== arch || message.electronVersion !== electronVersion) rejectProbe(Error("Packaged WhatsApp runtime mismatch"));
+        if (message.baileysVersion !== "7.3.0" || message.jimp !== true || message.platform !== platform || message.arch !== arch || message.electronVersion !== electronVersion) rejectProbe(Error("Packaged WhatsApp runtime mismatch"));
         else resolveProbe({ baileysVersion: message.baileysVersion, jimp: true, platform: message.platform, arch: message.arch, electronVersion: message.electronVersion });
       },
       onLifecycle: event => { note({ lifecycle: event.kind, code: event.code, signal: event.signal }); if (event.kind === "exited") exit = event; if (["exited", "spawn-error", "handshake-timeout", "key-unavailable"].includes(event.kind)) rejectProbe(Error("Packaged WhatsApp bridge exited before qualification")); },

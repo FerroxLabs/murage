@@ -19,12 +19,12 @@ allowBuilds:
 onlyBuiltDependencies:
   - electron
   - esbuild
-# Baileys declares `sharp` as a non-optional peer, but only touches it for image
-# thumbnails and falls back to jimp (pure JS). Mark it optional so pnpm's
+# Baileys only touches its `sharp` peer for image thumbnails and falls back to
+# jimp (pure JS). Keep the peer optional here (upstream does since 7.1.1) so pnpm's
 # auto-install-peers does not pull in a native, per-arch binary. See
 # lanes/whatsapp-oauth/WHATSAPP-DESIGN.md section 1.3.
 packageExtensions:
-  baileys@7.0.0-rc14:
+  baileys@7.3.0:
     peerDependenciesMeta:
       sharp:
         optional: true
@@ -33,7 +33,7 @@ packageExtensions:
 overrides:
   sharp: ">=0.35.5"
   # mermaid 12.1 still allows older dompurify. Force the patched release (GHSA-hrxw-jjj6-2g2j fixed in 3.5.0).
-  dompurify: 3.5.1
+  dompurify: 3.5.2
   # osv Highs with a fix inside the same major (1.0.4 U12). Range-scoped, so each
   # copy moves only to its own patched release. js-yaml also ships inside the
   # vendored electron-updater (it parses the update feed).
@@ -44,7 +44,7 @@ overrides:
   "fast-uri@>=3 <3.1.9": 3.1.9
   "js-yaml@>=4 <4.3.2": 4.3.2
   "source-map-js@<1.2.2": 1.2.2
-  "undici@>=7 <7.30.1": 7.30.1
+  "undici@>=7 <7.30.5": 7.30.5
   # 1.0.18 security floors. Plain-name overrides also make staged-tree-check
   # validate the packaged copy against the replacement rather than upstream's
   # old range. Jimp's zod 3 APIs are covered by the real-image regression tests.
@@ -52,7 +52,7 @@ overrides:
   adm-zip: 0.6.1
   # Remaining audit findings in the test/build graph and Mermaid math renderer.
   vitest: 4.1.12
-  katex: 0.18.7
+  katex: 0.19.1
   # 1.0.26 build-time advisory floors (electron-builder, node-gyp; not shipped).
   # scripts/build-advisory-pins.test.mjs resolves each copy from its consumer.
   # minimatch: quadratic compile <=11.0.6, escape() <=11.0.7.
@@ -62,8 +62,8 @@ overrides:
   # tar: every 7.x is affected (symlink escape, PAX framing, DoS); fixed in 8.0.2.
   # tar 8 keeps the CommonJS extract/create exports both consumers call.
   "tar@>=7 <8.0.2": 8.1.4
-  # ws: pong memory DoS <8.23.0 (GHSA-37g9-w4hg-h9qr); the direct dependency and miniflare's copy.
-  "ws@>=8 <8.23.0": 8.23.0
+  # ws: remote memory and CPU DoS <8.23.4 (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234, GHSA-w7p6-25gg-jppr); the direct dependency and miniflare's copy.
+  "ws@>=8 <8.23.4": 8.23.4
   # 1.0.27 advisory floors. domutils is shipped (mailparser > html-to-text > htmlparser2); every 3.x and 4.0.x is
   # affected. htmlparser2 only re-exports it, and server/mailbox/html-mail.test.ts holds the text a mail reads as.
   "domutils@<4.1.0": 4.1.2

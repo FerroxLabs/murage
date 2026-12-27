@@ -24,23 +24,24 @@ it('a held refusal shows Hand back and never sends a release on the owner’s be
  const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserChoice,{bot})));await click("Ava's browser");await click('Switch from now on');expect(document.querySelector('[role="alert"]')?.textContent).toContain('Hand back first');expect(mocks.api.mock.calls.some(call=>String(call[1]?.body).includes('"release"'))).toBe(false);
 });
 import {UnifiedBrowserPanel} from '../components/UnifiedBrowserPanel';
+// The tab shows no page before Chrome let Murage in; the popped-out page still waits for it.
 it('EP11/EP13 direct stays selected and checks only once per second while Allow is unanswered',async()=>{
  Object.defineProperty(document,'hidden',{value:false,configurable:true});
  vi.useFakeTimers();try{
  mocks.api.mockImplementation(async(path:string)=>path.includes('/frame?')?null:{generation:1,waitingForChrome:true,held:false,connected:false});
- const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(UnifiedBrowserPanel,{bot:{...bot,browserMode:'chrome-direct',useMyChrome:true,browserTransport:undefined}})));
+ const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(UnifiedBrowserPanel,{bot:{...bot,browserMode:'chrome-direct',useMyChrome:true,browserTransport:undefined},popout:true})));
  const frames=()=>mocks.api.mock.calls.filter(call=>call[0].includes('/frame?')).length;
  expect(frames()).toBe(1);await act(async()=>{await vi.advanceTimersByTimeAsync(999);});expect(frames()).toBe(1);await act(async()=>{await vi.advanceTimersByTimeAsync(2);});expect(frames()).toBe(2);
  expect(mocks.api.mock.calls.some(call=>call[1]?.method==='PATCH')).toBe(false);
  }finally{vi.useRealTimers();}
 });
-it.each(['browser_extension_setup_required','host_offline'])('browsermode extension Connect (%s) opens this bot’s Browser tab',async code=>{
+it.each(['browser_extension_setup_required','host_offline'])('browsermode extension not connected yet (%s): Set it up opens this bot’s Browser tab (DESIGN browser-1028 row 3)',async code=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');
- mocks.api.mockResolvedValue({opened:false});
+ mocks.api.mockResolvedValue({profiles:[],bindings:[]});
  mocks.bots=[bot];
  const node=document.createElement('div');document.body.append(node);root=createRoot(node);await act(async()=>root!.render(createElement(BrowserUnavailableRow,{botId:'a',botName:'Ava',reason:`browser-cause:${code}:0|Connect Chrome`})));
- await click('Connect');expect(localStorage.getItem('murage-computer-panel-view:a')).toBe('browser');expect(mocks.dispatch).toHaveBeenCalledWith({type:'select',id:'a'});expect(mocks.dispatch).toHaveBeenCalledWith({type:'toggleComputer',open:true});
- expect(mocks.api).not.toHaveBeenCalled();
+ await click('Set it up');expect(localStorage.getItem('murage-computer-panel-view:a')).toBe('browser');expect(mocks.dispatch).toHaveBeenCalledWith({type:'select',id:'a'});expect(mocks.dispatch).toHaveBeenCalledWith({type:'toggleComputer',open:true});
+ expect(mocks.api.mock.calls.filter(call=>call[1]?.method&&call[1].method!=='GET'),'the press only opens the tab').toEqual([]);
 });
 it('a failed old-route close offers an explicit recovery retry from chat',async()=>{
  const {BrowserUnavailableRow}=await import('../components/BrowserUnavailableRow');mocks.api.mockResolvedValue({bot});

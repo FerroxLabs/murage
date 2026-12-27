@@ -188,6 +188,7 @@ export function dispatchStatePorts(context:InternalPortContext):StatePort[]{
     port("ownerLimitContinuations",()=>new OwnerLimitContinuations(context.production("ownerLimitSnapshotCurrent"))),
     // A limit switch its engine turned down: the start-failure path reaches the way back and the next resend. Each at its index.ts initial
     // value: empty containers, the real sequencer, admission and unread-steer classes, and one symbol of this fixture.
+    port("birthStates",()=>new Map()),
     port("refusedBackups",()=>new Map()),
     port("limitCardPhoneCarry",()=>new Map<string,boolean>()),
     port("failoverPhoneCarry",()=>new Map<string,boolean>()),

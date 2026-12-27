@@ -32,6 +32,8 @@ beforePack: ./scripts/signal-packaging.mjs
 # ELECTRON_RUN_AS_NODE (the agentcal-hq pattern).
 files:
   - electron/**
+  - scripts/sidepanel-mock/fonts/Inter-Variable.ttf
+  - scripts/sidepanel-mock/fonts/OFL.txt
   - server/testing/safe-wipe.mjs
   - src/locales/en.json
   - src/locales/de.json
@@ -142,29 +144,28 @@ extraResources:
   # licence and copyright notice travel with the distribution, so they do.
   - from: third_party/models-dev
     to: licenses/models-dev
-  # Silero VAD (MIT, public/vad/silero_vad.onnx), the Instrument Serif font
-  # (SIL OFL 1.1, bundled in the renderer): each license requires its text to
+  # Silero VAD (MIT, public/vad/silero_vad.onnx), the Instrument Serif
+  # and Inter fonts (SIL OFL 1.1, bundled in the renderer): each license requires its text to
   # travel with the distribution.
   - from: third_party/silero-vad
     to: licenses/silero-vad
   - from: third_party/instrument-serif
     to: licenses/instrument-serif
+  - from: third_party/inter
+    to: licenses/inter
   # xterm.js (MIT, @xterm/xterm, bundled in the renderer): the Cloud-home engine
   # sign-in terminal. Its licence text travels with the distribution.
   - from: third_party/muse-code-sdk
     to: licenses/muse-code-sdk
   - from: third_party/xterm
     to: licenses/xterm
-  # WhatsApp channel: Baileys (MIT), its libsignal dependency (GPL-3.0, full
-  # text must travel), and the MIT Hermes Agent / OpenClaw code it adapts.
+  # WhatsApp channel: Baileys (MIT), its runtime's licence texts, and the MIT Hermes Agent / OpenClaw code it adapts.
   - from: dist-server/licenses/whatsapp
     to: licenses/whatsapp-runtime
   - from: licenses/signal-runtime
     to: licenses/signal-runtime
   - from: third_party/baileys
     to: licenses/baileys
-  - from: third_party/libsignal-node
-    to: licenses/libsignal-node
   - from: third_party/hermes-agent
     to: licenses/hermes-agent
   - from: third_party/openclaw

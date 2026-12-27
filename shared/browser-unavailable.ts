@@ -74,7 +74,7 @@ export const BROWSER_UNAVAILABLE_SUMMARY: Record<BrowserUnavailableKind, string>
   checked: "The browser check finished, and this turn has its browser.",
   unfinished: "The browser check hadn't finished, so this turn didn't use the browser. It'll try again next turn.",
   "check-failed": "The browser check didn't finish. Try again in a moment.",
-  paused: "This bot paused your browser. Open Murage for Chrome and press Resume, then ask again.",
+  paused: "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
   "timed-out": "The browser didn't start in time, so this turn ran without it. It'll try again next turn.",
   failed: "The browser couldn't start, so this turn ran without it. It'll try again next turn.",
 };

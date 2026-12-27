@@ -228,8 +228,8 @@ test.beforeAll(async () => {
     echoBot = (await api("/api/bots", "POST", { name: "Media narration bot", modelSelection: { instanceId: "echo", model: "sonnet" } })).bot;
     // The fixture image key; the fixture origin accepts only it (exact-origin proof).
     expect((await request("/api/config?secretStorage=external", "PATCH", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-    const settings = await api("/api/images/settings", "POST", { enabled: true, connectionId: "openai", model: "gpt-image-2" });
-    expect(settings.selected).toEqual({ connectionId: "openai", model: "gpt-image-2" });
+    const settings = await api("/api/images/settings", "POST", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" });
+    expect(settings.selected).toEqual({ connectionId: "openai", model: "gpt-image-2.6-flare" });
     vite = await createServer({ configFile: false, root: ROOT, envFile: false, cacheDir: join(fixture.info.dataDir, "media-publication-vite-cache"), resolve: { alias: { "@": join(ROOT, "src") } },
       plugins: [react(), tailwindcss()], server: { host: "127.0.0.1", watch: null, hmr: false, proxy: { "/api": { target: fixture.info.url } } } });
     await vite.listen(Number(process.env.MURAGE_E2E_UI_PORT) || 0);
@@ -246,7 +246,7 @@ test("one approved generation is one attachment, one receipt and one saved versi
   // loaded machine that is the slowest step of the whole run.
   const call = await holdTurn(imageBot, undefined, undefined, 30_000);
   expect(existsSync(join(fixture.info.dataDir, "image-fixture-calls.json"))).toBe(false);
-  const pending = call("generate_image", { request_id: "joined-one", prompt: "Synthetic joined fixture", connection_id: "openai", model: "gpt-image-2" });
+  const pending = call("generate_image", { request_id: "joined-one", prompt: "Synthetic joined fixture", connection_id: "openai", model: "gpt-image-2.6-flare" });
   await approveNext(imageBot, "Approve image generation");
   const result = await pending;
   expect(result.isError, result.content?.[0]?.text).not.toBe(true);
@@ -258,7 +258,7 @@ test("one approved generation is one attachment, one receipt and one saved versi
   expect(payload.artifact.url).toBe(`/api/attachments/${referenceId}`);
   // exactly one billed call, to the fixture origin, for the approved model
   const receipt = JSON.parse(imageReceipt()) as Receipt;
-  expect(receipt).toMatchObject({ calls: 1, url: "https://api.openai.com/v1/images/generations", model: "gpt-image-2" });
+  expect(receipt).toMatchObject({ calls: 1, url: "https://api.openai.com/v1/images/generations", model: "gpt-image-2.6-flare" });
 
   // One asset: one transcript attachment, one committed attachment file, one
   // retained original under the managed image root, one receipt row.
@@ -268,7 +268,7 @@ test("one approved generation is one attachment, one receipt and one saved versi
   const attachmentPath = attached[0].attachments[0].path as string;
   expect(attachmentPath.split(/[\\/]/).at(-1)).toBe(referenceId);
   // Image generation v2 adds what was delivered (the fixture PNG is 1x1).
-  expect(attached[0].text).toBe("Image created with gpt-image-2 through OpenAI. 1x1 delivered.");
+  expect(attached[0].text).toBe("Image created with gpt-image-2.6-flare through OpenAI. 1x1 delivered.");
   expect(pngsOnDisk(attachmentsDir())).toEqual([referenceId]);
   expect(sha256(readFileSync(attachmentPath))).toBe(FIXTURE_SHA);
   const managedRoot = join(dataRoot, "workspaces", imageBot.id, "generated-images", imageBot.threadId);
@@ -282,7 +282,7 @@ test("one approved generation is one attachment, one receipt and one saved versi
   // One saved result, apart from the conversation attachment and the retained original.
   const saved = await imageArtifactsOf(imageBot);
   expect(saved.map(item => item.id)).toEqual([artifactId]);
-  expect(saved[0]).toMatchObject({ kind: "image", mime: "image/png", sha256: FIXTURE_SHA, producer: "image-operation", botId: imageBot.id, threadId: imageBot.threadId, sourceConversationAvailable: true, savedState: "available", name: "Generated image (gpt-image-2)" });
+  expect(saved[0]).toMatchObject({ kind: "image", mime: "image/png", sha256: FIXTURE_SHA, producer: "image-operation", botId: imageBot.id, threadId: imageBot.threadId, sourceConversationAvailable: true, savedState: "available", name: "Generated image (gpt-image-2.6-flare)" });
   expect(await imageArtifactsOf(otherBot)).toEqual([]);
 
   // Download, open, preview and the media byte route: the same bytes every way.
@@ -331,7 +331,7 @@ test("one approved generation is one attachment, one receipt and one saved versi
   const thumbs = page.getByRole("button", { name: `Preview attached image ${referenceId}` });
   await expect(thumbs).toHaveCount(1);
   await expect(page.getByRole("button", { name: /^Preview attached image/ })).toHaveCount(1);
-  await expect(page.getByText("Image created with gpt-image-2 through OpenAI.")).toBeVisible();
+  await expect(page.getByText("Image created with gpt-image-2.6-flare through OpenAI.")).toBeVisible();
   await thumbs.click();
   await expect(lightbox(page)).toBeVisible();
   await expect(lightbox(page)).toHaveAccessibleName(`Preview ${referenceId}`);
@@ -369,11 +369,11 @@ test("one approved generation is one attachment, one receipt and one saved versi
   await expect(card).toHaveCount(1);
   await expect(card).toContainText("Saved copy");
   await card.getByRole("button", { name: "Preview", exact: true }).click();
-  const savedThumb = files.getByRole("button", { name: "Enlarge image Generated image (gpt-image-2)" });
+  const savedThumb = files.getByRole("button", { name: "Enlarge image Generated image (gpt-image-2.6-flare)" });
   await expect(savedThumb).toBeVisible();
   await savedThumb.click();
   await expect(lightboxImage(page)).toHaveAttribute("src", `data:image/png;base64,${FIXTURE_PNG.toString("base64")}`);
-  await expect(lightbox(page).getByRole("link", { name: "Download Generated image (gpt-image-2)" })).toHaveAttribute("href", `data:image/png;base64,${FIXTURE_PNG.toString("base64")}`);
+  await expect(lightbox(page).getByRole("link", { name: "Download Generated image (gpt-image-2.6-flare)" })).toHaveAttribute("href", `data:image/png;base64,${FIXTURE_PNG.toString("base64")}`);
   await page.keyboard.press("Escape");
   await expect(lightbox(page)).toHaveCount(0);
   expect(await downloadedSha(page, () => files.getByRole("button", { name: "Download saved copy", exact: true }).click())).toBe(FIXTURE_SHA);
@@ -388,7 +388,7 @@ test("a received image whose attachment cannot be written is retained, shown as 
   chmodSync(attachmentsDir(), 0o500);
   let refused: { isError?: boolean; content: Array<{ text: string }> };
   try {
-    const pending = call("generate_image", { request_id: "joined-two", prompt: "Synthetic joined fixture, second", connection_id: "openai", model: "gpt-image-2" });
+    const pending = call("generate_image", { request_id: "joined-two", prompt: "Synthetic joined fixture, second", connection_id: "openai", model: "gpt-image-2.6-flare" });
     await approveNext(imageBot, "Approve image generation");
     refused = await pending;
   } finally { chmodSync(attachmentsDir(), 0o700); }
@@ -429,7 +429,7 @@ test("a received image whose attachment cannot be written is retained, shown as 
   expect(attached).toHaveLength(2);
   expect(attached.map(message => message.id)).toContain(recovered.message_id);
   // Image generation v2 adds what was delivered (the fixture PNG is 1x1).
-  expect(attached.every(message => message.text === "Image created with gpt-image-2 through OpenAI. 1x1 delivered.")).toBe(true);
+  expect(attached.every(message => message.text === "Image created with gpt-image-2.6-flare through OpenAI. 1x1 delivered.")).toBe(true);
   expect(pngsOnDisk(attachmentsDir()).sort()).toEqual([first.referenceId, recovered.attachment_id].sort());
   const artifacts = await imageArtifactsOf(imageBot);
   expect(artifacts.map(item => item.id).sort()).toEqual([first.artifactId, recovered.artifact_id].sort());

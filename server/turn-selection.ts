@@ -12,14 +12,17 @@
 //   3. the chat's own pick: when it is refused for a reason the owner fixes in
 //      Settings (signed out, connection off, model not listed, disabled, not a
 //      chat model, wrong protocol) while the bot's selection runs, the bot's
-//      selection runs instead, with one line; the pick is never cleared;
+//      selection runs instead, with one line; the pick is never cleared. A bot
+//      whose engine is known signed out cannot help, so the pick's own reason is
+//      what the owner reads;
 //   4. the bot's selection.
 
 import type { ModelSelection } from "./contracts.ts";
 
 /** The refusals the base already turns into a 409 that the owner fixes in Settings (selectedProviderRoute). */
 export const HEALABLE_ROUTE_CODES = ["needs-sign-in", "disabled", "model", "protocol"] as const;
-export type RouteRefusalCode = typeof HEALABLE_ROUTE_CODES[number] | "plan-limit" | "unavailable" | "other";
+/** "ended": the provider has shut the model down. The turn stops with that line; it never moves to the bot's connection by itself. */
+export type RouteRefusalCode = typeof HEALABLE_ROUTE_CODES[number] | "ended" | "plan-limit" | "unavailable" | "other";
 
 export type RouteVerdict = { ok: true } | { ok: false; code: RouteRefusalCode };
 
@@ -48,6 +51,8 @@ export interface TurnSelectionDeps {
   failoverRow(rowId: string): FailoverRowView | undefined;
   /** The row file is there but can't be read now, so a row that wasn't found may still exist. */
   rowsUnreadable?(): boolean;
+  /** The last check of the engines says this one is signed out (nothing is probed here; unknown is not signed out). */
+  signedOut?(selection: ModelSelection): boolean;
   /** Is the engine this selection bills to at its limit now (limit-state.json). */
   atLimit(selection: ModelSelection, now: number): boolean;
   /** May a routine continue on this backup (owner said so for routines, own plan or own key, allowed pair). */
@@ -123,7 +128,7 @@ export function resolveTurnSelection(
   // 3. the chat's own pick, healed onto the bot's selection only for a Settings-fixable refusal
   if (own) {
     const verdict = deps.routes(own);
-    if (!verdict.ok && (HEALABLE_ROUTE_CODES as readonly string[]).includes(verdict.code) && deps.routes(bot.modelSelection).ok) {
+    if (!verdict.ok && (HEALABLE_ROUTE_CODES as readonly string[]).includes(verdict.code) && deps.routes(bot.modelSelection).ok && !deps.signedOut?.(bot.modelSelection)) {
       // a refused backup and a healed earlier pick: both explanations stay
       return { selection: clone(bot.modelSelection), ...tail, line: refusedLine !== undefined ? `${refusedLine} ${healedLine(bot.name)}` : healedLine(bot.name) };
     }

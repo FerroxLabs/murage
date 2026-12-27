@@ -193,6 +193,17 @@ describe('Flux routing changes during a browser step are not owner settings chan
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('a pin the key may not use is a card for the owner at every step, and the words never reach the bot engine', async () => {
+    const f = await checkerFixture();
+    setFluxKeyCatalog(() => ['flux-auto', 'flux-fast', 'flux-pinned-gpt-6-luna']);
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ error: { param: 'model', type: 'auth_error', message: 'key not allowed to access model' } }), { status: 403 }));
+    vi.stubGlobal('fetch', fetch);
+    await f.fill(); await f.fill();
+    expect(f.review).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2); expect(f.cards).toHaveLength(2);
+    expect(new Set(f.sources)).toEqual(new Set(['flux']));
+  });
+
   it.each(['switch', 'instance', 'stage1', 'stage2'] as const)('a real owner %s change during the check still aborts', async change => {
     const f = await checkerFixture();
     // Keep both routes on the bot engine: even a switch hidden by Flux fallback is an owner change.

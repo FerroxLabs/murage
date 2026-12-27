@@ -2245,3 +2245,9 @@ export function resetMemoryRevocationStats(): void {
 setFlipWake(wakeIfStarted);
 
 setSendFenceDeps({ drain: db => { drainRevokeMarkerBounded(db); } });
+
+// Tests only (inert outside vitest): a runner a row left working must not live into the next row, where it opens that row's database
+// and does its work first. The suite's cleanup between rows ends it; a cleanup of one directory (dir set) leaves it alone.
+registerTestHandle("flush", dir => { if (dir === undefined) stopMemoryRevocation(); });
+// (imported here so that no line above moves: migration-v2-killsuite-inventory.test.ts pins source lines)
+import { registerTestHandle } from "../test-handle-registry.ts";

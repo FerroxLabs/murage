@@ -275,12 +275,18 @@ describe('the composer wires the three pickers to one intake', () => {
 });
 
 describe('phone picker availability and lifetime', () => {
-  const androidApp = 'Mozilla/5.0 (Linux; Android 14; wv) MurageApp/1.0.0 (android)';
+  const androidApp = (version: string) => `Mozilla/5.0 (Linux; Android 14; wv) MurageApp/${version} (android)`;
   const androidBrowser = 'Mozilla/5.0 (Linux; Android 14) Chrome/121.0.0.0';
   const iosApp = 'Mozilla/5.0 (iPhone) MurageApp/1.0.0 (ios)';
 
   it.each([
-    [androidApp, ['photos', 'files', 'approval']],
+    // The Android app opens its camera for the page from 1.0.12 on; before that the row would open a file list.
+    [androidApp('1.0.0'), ['photos', 'files', 'approval']],
+    [androidApp('1.0.11'), ['photos', 'files', 'approval']],
+    [androidApp('1.0.12'), ['camera', 'photos', 'files', 'approval']],
+    [androidApp('1.0.13'), ['camera', 'photos', 'files', 'approval']],
+    [androidApp('1.1.0'), ['camera', 'photos', 'files', 'approval']],
+    [androidApp('2.0.0'), ['camera', 'photos', 'files', 'approval']],
     [androidBrowser, ['camera', 'photos', 'files', 'approval']],
     [iosApp, ['camera', 'photos', 'files', 'approval']],
   ] as const)('offers only supported pickers for %s', async (userAgent, expected) => {
@@ -291,6 +297,19 @@ describe('phone picker availability and lifetime', () => {
     const clicked = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
     act(() => { row('photos').click(); });
     expect(clicked.mock.contexts).toEqual([input('data-composer-photos-input')]);
+  });
+
+  it('opens the camera input from the Android app and sends the shot to the same intake', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(androidApp('1.0.13'));
+    mount(h(Composer, { bot: bot() }));
+    const camera = input('data-composer-camera-input');
+    await open();
+    const clicked = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    act(() => { row('camera').click(); });
+    expect(clicked.mock.contexts).toEqual([camera]);
+    const shot = new File(['shot'], 'shot.jpg', { type: 'image/jpeg' });
+    await choose(camera, [shot]);
+    expect(fixture.intake).toEqual([[shot]]);
   });
 
   it('keeps the original Camera and Photos inputs connected through rotation and accepts the pending pick', async () => {

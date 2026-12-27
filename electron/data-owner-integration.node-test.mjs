@@ -239,7 +239,7 @@ function serverLauncher({ proc, poll, track, environment = {}, portAvailable = a
     launchIdOf,
     // c27f55e312: the extracted launcher also inherits the Windows child preload.
     withHideInherit,
-    path, process:{env:environment,resourcesPath:"/fixture/resources"},restoredConnections:null,restoredHarnessEnvironment:env=>env,
+    path, process:{execPath:process.execPath,env:environment,resourcesPath:"/fixture/resources"},restoredConnections:null,restoredHarnessEnvironment:env=>env,
     app:{isPackaged:true,getVersion:()=>"1.0.0",getPath:()=>"/fixture/user-data",getAppPath:()=>"/fixture/resources/app.asar"}, companionToken:"private-companion",
     modelProviderCommitToken:"private-model-provider-commit",
     mcpCommitToken:"private-mcp-commit",

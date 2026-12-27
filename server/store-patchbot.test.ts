@@ -236,3 +236,19 @@ it("bot-only activity leaves task revisions alone, while task edits invalidate o
   expect(store.taskRevision(bot.id)).toBeGreaterThan(revision);
   expect(store.taskRevision(other.id)).toBe(otherRevision);
 });
+
+// up2-1225 #8794: the file was written, then the database refused. Changing the setting straight back must reach the file.
+// (A role field, as the description, hides the fault: its access epoch moves, which alone makes the next save differ.)
+it.each(["afterRosterSave", "checkpoint"] as const)("a setting changed back after a save that failed late (%s) is still that way after a restart", (step) => {
+  const { store, bot } = world(2);
+  store.patchBot(bot.id, { notifications: true, color: "blue" });
+  const inside = store as unknown as { afterRosterSave: () => void; turnState: { checkpoint: () => void } };
+  const refuse = () => { throw new Error("database is locked"); };
+  if (step === "checkpoint") vi.spyOn(inside.turnState, step).mockImplementationOnce(refuse);
+  else vi.spyOn(inside, step).mockImplementationOnce(refuse);
+  expect(() => store.patchBot(bot.id, { notifications: false })).toThrow(RosterPostCommitError);
+  expect(disk(bot.id).notifications).toBe(false);
+  store.patchBot(bot.id, { notifications: true });
+  expect(disk(bot.id).notifications).toBe(true);
+  expect(new Store(selection).bot(bot.id)!.notifications).toBe(true);
+});

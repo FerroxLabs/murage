@@ -8,7 +8,19 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { desktopApi, home } from "./testing/index-harness.ts";
+import { desktopApi, fixturePreloads, home, stderr } from "./testing/index-harness.ts";
+
+// Only observe admission after the busy writer has joined the line. Neither request can commit under the lock.
+fixturePreloads.push("data:text/javascript," + encodeURIComponent(`
+  import { registerHooks } from "node:module";
+  registerHooks({ load(url, context, next) {
+    const loaded = next(url, context);
+    if (!url.endsWith("/db-busy.ts")) return loaded;
+    const source = loaded.source.toString().replace("ownerLine = tail;",
+      'ownerLine = tail; if (run.name === "sendOnce") console.error("W5 admitted");');
+    return { ...loaded, source };
+  } });
+`));
 
 const dbPath = () => join(home, ".murage", "messages.db");
 /** Another writer holds the write lock for holdMs. */
@@ -30,8 +42,9 @@ it("W5 a send with a sendId and one without, under one lock, are both stored in 
   let statuses: number[];
   try {
     const a = desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "a", sendId: "sendid-order-send-01" });
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await expect.poll(() => stderr.includes("W5 admitted"), { timeout: 4_500 }).toBe(true);
     const b = desktopApi("POST", `/api/bots/${bot.id}/messages`, { text: "b" });
+    await expect.poll(() => stderr.match(/W5 admitted/g)?.length, { timeout: 4_500 }).toBe(2);
     statuses = (await Promise.all([a, b])).map(sent => sent.status);
   } finally { await lock.released; }
   const reader = new DatabaseSync(dbPath(), { readOnly: true });

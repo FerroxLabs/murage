@@ -241,7 +241,7 @@ posixOnly("q1026-proj-ui through the booted server", () => {
       expect(await partition(group.id)).toEqual([]);
       const shown = dialog()?.textContent ?? "";
       expect({ pending: shown.includes("A forget isn't finished"), named: shown.includes(place),
-        finished: shown.includes("Forgotten."), kept: readFileSync(place, "utf8") }, "H130-project")
+        finished: shown.includes("Forgotten.") || shown.includes("Forgotten wherever"), kept: readFileSync(place, "utf8") }, "H130-project")
         .toEqual({ pending: true, named: true, finished: false, kept: text });
     } finally { rmSync(place, { force: true }); }
   }, 60000);

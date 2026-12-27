@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, readFileSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { userInfo } from "node:os";
+import { versionAtLeast } from "./shell-proof.ts";
 import { type DatabaseSync, type StatementSync, openSqlite } from "./sqlite-open.ts";
 
 export type DestinationEnv = Record<string, string | undefined>;
@@ -39,11 +40,29 @@ export function inlineAuthRemote(text: string | undefined): boolean {
   try { const auth = JSON.parse(text); return !auth || typeof auth !== "object" || Object.values(auth).some(v => v && typeof v === "object" && (v as { type?: unknown }).type === "wellknown"); }
   catch { return true; }
 }
+function openCodeDatabase(env: DestinationEnv): string {
+  const { data } = destinationRoots(env);
+  const name = env.OPENCODE_DB || "opencode.db";
+  return isAbsolute(name) ? name : join(data, name);
+}
+
+/** Only the chat that failed is evidence. A different chat may have been opened with a newer CLI. */
+export function newerOpenCodeChat(env: DestinationEnv, session: string, installed: string): boolean {
+  const version = /^v?\d+\.\d+\.\d+$/;
+  if (!version.test(installed) || env.OPENCODE_DB === ":memory:") return false;
+  try {
+    const db = openSqlite(openCodeDatabase(env), { readOnly: true });
+    try {
+      const writer = db.prepare("SELECT version FROM session WHERE id = ?").get(session)?.version;
+      return typeof writer === "string" && version.test(writer) && !versionAtLeast(installed, writer);
+    } finally { db.close(); }
+  } catch { return false; }
+}
+
 /** One read-only account query per turn. No database or tables are created. */
 export function destinationAccountRemote(env: DestinationEnv): boolean {
-  const { data } = destinationRoots(env);
   if (env.OPENCODE_DB === ":memory:") return false;
-  const path = env.OPENCODE_DB ? (isAbsolute(env.OPENCODE_DB) ? env.OPENCODE_DB : join(data, env.OPENCODE_DB)) : join(data, "opencode.db");
+  const path = openCodeDatabase(env);
   try { statSync(path); } catch (error) { return !missing(error); }
   let db: DatabaseSync | undefined;
   try {
@@ -76,8 +95,7 @@ export class OpenCodeDestinationKey {
   private accountRemote(env: DestinationEnv): boolean {
     if (process.platform === "win32") return destinationAccountRemote(env);
     if (env.OPENCODE_DB === ":memory:") return false;
-    const { data } = destinationRoots(env);
-    const path = env.OPENCODE_DB ? (isAbsolute(env.OPENCODE_DB) ? env.OPENCODE_DB : join(data, env.OPENCODE_DB)) : join(data, "opencode.db");
+    const path = openCodeDatabase(env);
     let st: Stats;
     try { st = statSync(path); }
     catch (error) { this.closeAccount(path); return !missing(error); }

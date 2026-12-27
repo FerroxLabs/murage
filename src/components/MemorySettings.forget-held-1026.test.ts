@@ -4,7 +4,7 @@
 // SR22 (q1026-fix-unstick1, DESIGN-FORGETSTART-1026 rev 1 section e, words SEAN-RULED :21626): Settings > Memory shows the card an unfinished
 // forget leaves, from the server's card state (GET /api/memory/status `forget`, server/memory/forget-one.ts forgetHeldState; server witness:
 // server/memcore-door-1025-api.test.ts W-UPGRADE-STAR + C1-KILL-HELD W-RETRY), in every shipped language; Try again posts the server's pass
-// (POST /api/memory/action forget-retry) and, once nothing is held, says "Forget finished." Rendered through the real MemorySettings component
+// (POST /api/memory/action forget-retry) and, once nothing is held, explains the scope of Forget. Rendered through the real MemorySettings component
 // and the real language packs; only the server answers are fixtures.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -35,6 +35,16 @@ const { MemorySettings } = await import("./MemorySettings");
 
 const pack = (locale: string) => JSON.parse(readFileSync(join(process.cwd(), "src", "locales", `${locale}.json`), "utf8")) as Record<string, string>;
 const english = pack("en");
+const finishedCopy: Record<string, string> = {
+  "en": "Forgotten wherever the same words were found. Check the bot's notebook for other wording.",
+  "de": "Überall vergessen, wo dieselben Wörter gefunden wurden. Prüfe das Notizbuch des Bots auf andere Formulierungen.",
+  "es": "Se ha olvidado el dato donde se encontraron las mismas palabras. Revisa si aparece de otra forma en el cuaderno del bot.",
+  "fr": "L’information a été oubliée partout où les mêmes mots ont été trouvés. Vérifie si elle figure sous une autre forme dans le carnet du bot.",
+  "hi": "जहाँ भी वही शब्द मिले, वहाँ यह बात भुला दी गई है। बॉट की नोटबुक में देखें कि कहीं यही बात दूसरे शब्दों में तो नहीं लिखी है।",
+  "ja": "同じ言葉が見つかった箇所ではすべて忘れました。ボットのノートに別の言い方で残っていないか確認してください。",
+  "pt-br": "A informação foi esquecida em todos os trechos com as mesmas palavras. Confira se ela aparece de outra forma no caderno do bot.",
+  "zh": "凡是找到相同词语的地方，都已忘记这条信息。请检查机器人的笔记本里是否还有其他说法。"
+};
 const K = "memorySettings.forgetHeld.";
 // MAIN q1026-copyreview2 r3: the approved text, quoted. A backup folder is listed by name and never opened
 // (server/memory/forget-one.ts), so every language says it "may still have" the words.
@@ -58,7 +68,7 @@ const RESCUE: Record<string, [folder: string, file: string]> = {
 };
 afterEach(async () => { await setLocale("en"); });
 
-it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR22 the Settings > Memory card (%s): names the held bots and why, Try again runs the pass and says Forget finished", async (locale) => {
+it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR22 the Settings > Memory card (%s): names the held bots and why, Try again runs the pass and explains what was forgotten", async (locale) => {
   posts.length = 0; held = true;
   await setLocale(locale);
   // the pack's own text ("\u0000" for a key the pack lacks, so a missing key fails at the card, never at setup)
@@ -79,7 +89,7 @@ it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("SR22 the Settings 
     const button = [...(card?.querySelectorAll("button") ?? [])].find(entry => entry.textContent === word("retry"));
     await act(async () => { button?.click(); await new Promise(resolve => setTimeout(resolve, 50)); });
     // the page's own reads (list, people) are posts too: only the forget actions count
-    expect({ button: button !== undefined, posts: posts.filter(action => action.startsWith("forget")), finished: (container.textContent ?? "").includes(word("finished")), card: container.querySelector('section[role="alert"]') !== null },
+    expect({ button: button !== undefined, posts: posts.filter(action => action.startsWith("forget")), finished: (container.textContent ?? "").includes(finishedCopy[locale]!), card: container.querySelector('section[role="alert"]') !== null },
       `SR22 Try again (${locale})`).toEqual({ button: true, posts: ["forget-retry"], finished: true, card: false });
   } finally { await act(async () => root.unmount()); container.remove(); }
 });
@@ -102,7 +112,7 @@ it.each(["en", "de", "es", "fr", "hi", "ja", "pt-br", "zh"])("H130-status-%s nam
     await act(async () => { container.querySelector<HTMLButtonElement>('section[role="alert"] button')?.click(); });
     const after = text();
     expect({ folder: before.includes(folder ?? "\0"), file: before.includes(file ?? "\0"), stillOwed: after.includes("archive-rescue-2026"),
-      finished: container.textContent?.includes(own[K + "finished"]!),
+      finished: container.textContent?.includes(own[K + "finished"]!) || container.textContent?.includes(finishedCopy[locale]!),
       approvedFolder: before.includes(approvedFolder.replace("{date}", "2026-01-02").replace("{place}", "archive-rescue-2026")),
       approvedFile: before.includes(approvedFile.replace("{place}", "memcore.db.corrupt-1740000000000")) }, `H130-status-${locale}`)
       .toEqual({ folder: true, file: true, stillOwed: true, finished: false, approvedFolder: true, approvedFile: true });
@@ -115,12 +125,12 @@ it("H130-log-card Try again reports a busy log until the last debt clears", asyn
   document.body.append(container);
   const root = createRoot(container);
   const retry = () => container.querySelector<HTMLButtonElement>('section[role="alert"] button')?.click();
-  const finished = () => container.textContent?.includes(english[K + "finished"]!);
+  const finished = () => container.textContent?.includes(finishedCopy.en!);
   try {
     await act(async () => { root.render(createElement(MemorySettings, {})); });
     rescue = false; diskLog = true;
     await act(async () => { retry(); });
-    const busy = { finished: finished(), reason: container.textContent?.includes(english[K + "reasonOther"]!) };
+    const busy = { finished: finished() || container.textContent?.includes(english[K + "finished"]!), reason: container.textContent?.includes(english[K + "reasonOther"]!) };
     diskLog = false;
     await act(async () => { retry(); });
     expect({ busy, finished: finished() }, "H130-log-card").toEqual({ busy: { finished: false, reason: true }, finished: true });

@@ -5,7 +5,7 @@ import { PullbackFixture, BOT, THREAD } from './pullback-layers.fixture';
 import type { Action } from '../state/store';
 import type { PullbackProbe } from './pullback-layers.observer';
 import { openSidebar } from './fixtures';
-import { headerMoreButton, phoneLayout } from './chat-controls';
+import { headerMoreButton, phoneLayout, modelPickerDialog, modelSearch } from './chat-controls';
 
 let fixture: PullbackFixture;
 let coldSettings: { requested: Promise<unknown>; release: () => Promise<void> } | undefined;
@@ -505,7 +505,7 @@ for (const control of ['model', 'revoke'] as const) for (const foreign of ['none
     await settings(page);
     await page.evaluate(control => window.dispatchEvent(new CustomEvent('pullback:control', { detail: control })), control);
     const trigger = page.locator('[data-pullback-controls] [aria-haspopup="dialog"]');
-    const target = control === 'model' ? page.getByRole('textbox', { name: 'Search models', exact: true }) : page.locator('[data-pullback-controls] [role="alertdialog"] button').first();
+    const target = control === 'model' ? modelSearch(modelPickerDialog(page)) : page.locator('[data-pullback-controls] [role="alertdialog"] button').first();
     if (control === 'model') { await trigger.click(); await target.fill('keep'); }
     await target.focus();
     for (const mode of ['composing', 'prevented']) {
@@ -714,7 +714,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
   await dispatch(page, { type: 'select', id });
   await expect.poll(() => page.evaluate(() => window.pullback.state.selectedId)).toBe(id);
   await expect(page.getByRole('log', { name: group ? 'Channel Pullback channel' : 'Conversation with Pullback bot', exact: true })).toBeVisible();
-  const menuFind = !group && await phoneLayout(page);
+  const menuFind = !group;
   const opener = menuFind ? headerMoreButton(page) : page.getByRole('button', { name: 'Find in conversation', exact: true });
   await expect(opener).toBeVisible();
   const release = await hold(page, 'ChatFindBar.tsx');
@@ -723,7 +723,7 @@ for (const group of [false, true]) test(`R22-OWNERS: actual ${group ? 'group' : 
     if (menuFind) {
       const menu = page.getByRole('menu', { name: 'More header actions', exact: true });
       await expect(menu).toBeVisible();
-      await menu.getByRole('menuitemcheckbox', { name: /^Find in conversation/ }).click();
+      await menu.getByRole('menuitemcheckbox', { name: /^Find in this chat/ }).click();
     }
     const name = group ? 'group-find' : 'chat-find';
     await expect.poll(() => names(page)).toEqual([name]);

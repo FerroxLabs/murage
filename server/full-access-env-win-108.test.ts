@@ -9,6 +9,8 @@ import { envGeneration, invalidateEnvCapture, windowsCommandFile } from "./env-p
 import { gitBashPath } from "./tool-discovery.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
+// Reload procs after setup so its spawn goes through the spy.
+vi.hoisted(() => vi.resetModules());
 const launches = vi.hoisted(() => ({ calls: [] as Array<{ file: string; args: string[]; options: any; child: any }>, cleanup: "normal" }));
 vi.mock("node:child_process", async original => {
   const real = await original<typeof import("node:child_process")>();

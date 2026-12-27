@@ -3,7 +3,8 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { QuestionBadge, SnoozeChoices, SnoozedMarker } from "./ConversationSnooze";
+import { QuestionBadge, SnoozedMarker } from "./ConversationSnooze";
+import { SnoozeChoices } from "./SnoozeChoices";
 
 const now = Date.parse("2026-09-24T15:30:00-04:00");
 const clock = { timeZone: "America/New_York", locale: "en-US" };

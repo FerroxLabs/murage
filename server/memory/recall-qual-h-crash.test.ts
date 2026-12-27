@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Producer owner: recall-qual-h. Consumers: recall-fix-g (recent), recall-prod-x (recovery); MAIN integrates.
+import { selfKillExit } from "../testing/self-kill.ts";
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
@@ -71,7 +72,7 @@ async function crashAt(cut: string) {
   child.stderr!.on('data', chunk => { stderr += String(chunk); });
   const deadline = setTimeout(() => child.kill('SIGKILL'), 30_000);
   const [code, signal] = await once(child, 'exit').finally(() => clearTimeout(deadline));
-  expect({ code, signal }, stderr).toEqual({ code: null, signal: 'SIGKILL' });
+  expect({ code, signal }, stderr).toEqual(selfKillExit);
   expect(existsSync(reached), 'the intended transaction cut must be reached').toBe(true);
   const trace = JSON.parse(readFileSync(reached, 'utf8'));
   expect(trace.cut).toBe(cut);

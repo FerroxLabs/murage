@@ -396,7 +396,7 @@ interface TableFigures {counts:Record<"candidate"|"active"|"archived"|"supersede
  * upgrade runs read them afresh. */
 let lastFigures:{db:object;figures:TableFigures}|null=null;
 /** `status.learning.ceiling` (r3.4): this server-local month's ledger against the stored ceiling; `paused` is derived on every read, never stored.
- *  Paused also when two paid replies this month came back without usage (their cost is unknown, see UNSEEN_EXCESS_CALLS). */
+ *  Fully reserved interruptions alone do not pause learning. */
 export function learningCeilingStatus(db:ReturnType<typeof database>,ceiling:{input:number;output:number},at=Date.now()):LearningCeilingStatus{
   const month=learningSpendMonth(at),row=db.prepare("SELECT intent FROM memory_scope_bindings WHERE id=?").get(learningSpendLedgerId(month));
   const spend=row?JSON.parse(String(row.intent)):{};

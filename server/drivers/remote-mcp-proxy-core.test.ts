@@ -101,9 +101,12 @@ describe("failureFrame and failureText: every id is answered", () => {
 
 describe("module hygiene", () => {
   const source = readFileSync(new URL("./remote-mcp-proxy-core.ts", import.meta.url), "utf8");
-  it("imports only the busyloop marker and carries the license header", () => {
-    // MAIN RULING 2026-11-14 busyloop inventory (9b045906a8) needs its marker; proxy process already imports repo code; one import only
-    expect(source.match(/^import .*$/gm)).toEqual(['import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";']);
+  it("imports only the busyloop marker and the frame leaf, and carries the license header", () => {
+    // MAIN RULING 2026-11-14 busyloop inventory (9b045906a8) needs its marker; proxy process already imports repo code; one import only.
+    // cl-1028-wintools: plus mcp-frame.ts, itself without imports: what the release door takes is written once, for the door and for this proxy.
+    expect(source.match(/^import .*$/gm)).toEqual(['import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";',
+      'import { decodeProxyFrame, serverMayAsk, validProtocolId } from "../mcp-frame.ts";']);
+    expect(readFileSync(new URL("../mcp-frame.ts", import.meta.url), "utf8")).not.toMatch(/^import /m);
     expect(source).toContain("SPDX-License-Identifier: AGPL-3.0-or-later");
   });
 });

@@ -1,0 +1,370 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-picker-r2-copyrev",
+    "account": "claude opus 5.6 subagent, fresh read-only copy seat for cl-1028-picker-r2: the picker words of the second round and links.json; wrote none of them; its proposals for ten strings are reviewed by cl-1028-picker-r2-copyrev2"
+  },
+  "author": "claude-cl-1028-picker-r2",
+  "date": "2026-12-26",
+  "base": "306af70df379588a000f3ff1b8d12fe49d5025cf",
+  "scope": "picker words, second round",
+  "strings": {
+    "en:modelPicker.chip.cloud": {
+      "text": "runs on ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "en:modelPicker.chip.through": {
+      "text": "through {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "en:picker.status.cloud": {
+      "text": "Runs on ollama.com",
+      "en": "Runs on ollama.com",
+      "verdict": "pass"
+    },
+    "en:picker.status.through": {
+      "text": "Through {name}",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "en:picker.about.cloud": {
+      "text": "These models run on ollama.com, not on this computer.",
+      "en": "These models run on ollama.com, not on this computer.",
+      "verdict": "pass"
+    },
+    "en:picker.about.through": {
+      "text": "You reach these models through {name}.",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "en:picker.pays.cloud": {
+      "text": "runs on ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "en:picker.next.cloud": {
+      "text": "on ollama.com",
+      "en": "on ollama.com",
+      "verdict": "pass"
+    },
+    "en:picker.next.through": {
+      "text": "through {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "en:picker.stale": {
+      "text": "This list may be out of date.",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "de:modelPicker.chip.cloud": {
+      "text": "läuft auf ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "de:modelPicker.chip.through": {
+      "text": "über {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "de:picker.status.cloud": {
+      "text": "Läuft auf ollama.com",
+      "en": "Runs on ollama.com",
+      "verdict": "pass"
+    },
+    "de:picker.status.through": {
+      "text": "Über {name}",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "de:picker.about.cloud": {
+      "text": "Diese Modelle laufen auf ollama.com, nicht auf diesem Computer.",
+      "en": "These models run on ollama.com, not on this computer.",
+      "verdict": "pass"
+    },
+    "de:picker.about.through": {
+      "text": "Diese Modelle erreichst du über {name}.",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "de:picker.pays.cloud": {
+      "text": "läuft auf ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "de:picker.next.cloud": {
+      "text": "auf ollama.com",
+      "en": "on ollama.com",
+      "verdict": "pass"
+    },
+    "de:picker.next.through": {
+      "text": "über {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "de:picker.stale": {
+      "text": "Diese Liste ist vielleicht nicht aktuell.",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "es:modelPicker.chip.through": {
+      "text": "a través de {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "es:picker.status.through": {
+      "text": "A través de {name}",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "es:picker.about.through": {
+      "text": "Accedes a estos modelos a través de {name}.",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "es:picker.next.cloud": {
+      "text": "en ollama.com",
+      "en": "on ollama.com",
+      "verdict": "pass"
+    },
+    "es:picker.next.through": {
+      "text": "a través de {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "es:picker.stale": {
+      "text": "Puede que esta lista no esté al día.",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "fr:modelPicker.chip.cloud": {
+      "text": "s’exécute sur ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "fr:modelPicker.chip.through": {
+      "text": "via {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "fr:picker.status.cloud": {
+      "text": "S’exécute sur ollama.com",
+      "en": "Runs on ollama.com",
+      "verdict": "pass"
+    },
+    "fr:picker.status.through": {
+      "text": "Via {name}",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "fr:picker.about.cloud": {
+      "text": "Ces modèles s’exécutent sur ollama.com, pas sur cet ordinateur.",
+      "en": "These models run on ollama.com, not on this computer.",
+      "verdict": "pass"
+    },
+    "fr:picker.about.through": {
+      "text": "Tu accèdes à ces modèles via {name}.",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "fr:picker.pays.cloud": {
+      "text": "s’exécute sur ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "fr:picker.next.cloud": {
+      "text": "sur ollama.com",
+      "en": "on ollama.com",
+      "verdict": "pass"
+    },
+    "fr:picker.next.through": {
+      "text": "via {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "fr:picker.stale": {
+      "text": "Cette liste n’est peut-être plus à jour.",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "hi:modelPicker.chip.cloud": {
+      "text": "ollama.com पर चलता है",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "hi:modelPicker.chip.through": {
+      "text": "{name} के ज़रिए",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "hi:picker.status.cloud": {
+      "text": "ollama.com पर चलता है",
+      "en": "Runs on ollama.com",
+      "verdict": "pass"
+    },
+    "hi:picker.status.through": {
+      "text": "{name} के ज़रिए",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "hi:picker.about.cloud": {
+      "text": "ये मॉडल ollama.com पर चलते हैं, इस कंप्यूटर पर नहीं।",
+      "en": "These models run on ollama.com, not on this computer.",
+      "verdict": "pass"
+    },
+    "hi:picker.about.through": {
+      "text": "आप इन मॉडल तक {name} के ज़रिए पहुँचते हैं।",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "hi:picker.pays.cloud": {
+      "text": "ollama.com पर चलता है",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "hi:picker.next.cloud": {
+      "text": "ollama.com पर",
+      "en": "on ollama.com",
+      "verdict": "pass"
+    },
+    "hi:picker.next.through": {
+      "text": "{name} के ज़रिए",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "hi:picker.stale": {
+      "text": "यह सूची पुरानी हो सकती है।",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "ja:modelPicker.chip.through": {
+      "text": "{name}経由",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "ja:picker.status.through": {
+      "text": "{name}経由",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "ja:picker.about.through": {
+      "text": "これらのモデルは{name}経由で使います。",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "ja:picker.next.through": {
+      "text": "{name}経由",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "ja:picker.stale": {
+      "text": "この一覧は最新でない可能性があります。",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "pt-br:modelPicker.chip.cloud": {
+      "text": "roda em ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "pt-br:modelPicker.chip.through": {
+      "text": "pelo {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "pt-br:picker.status.cloud": {
+      "text": "Roda em ollama.com",
+      "en": "Runs on ollama.com",
+      "verdict": "pass"
+    },
+    "pt-br:picker.status.through": {
+      "text": "Pelo {name}",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "pt-br:picker.about.cloud": {
+      "text": "Estes modelos rodam em ollama.com, não neste computador.",
+      "en": "These models run on ollama.com, not on this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:picker.about.through": {
+      "text": "Você acessa estes modelos pelo {name}.",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "pt-br:picker.pays.cloud": {
+      "text": "roda em ollama.com",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "pt-br:picker.next.cloud": {
+      "text": "em ollama.com",
+      "en": "on ollama.com",
+      "verdict": "pass"
+    },
+    "pt-br:picker.next.through": {
+      "text": "pelo {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "pt-br:picker.stale": {
+      "text": "Esta lista pode estar desatualizada.",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    },
+    "zh:modelPicker.chip.cloud": {
+      "text": "在 ollama.com 上运行",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "zh:modelPicker.chip.through": {
+      "text": "通过 {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "zh:picker.status.cloud": {
+      "text": "在 ollama.com 上运行",
+      "en": "Runs on ollama.com",
+      "verdict": "pass"
+    },
+    "zh:picker.status.through": {
+      "text": "通过 {name}",
+      "en": "Through {name}",
+      "verdict": "pass"
+    },
+    "zh:picker.about.cloud": {
+      "text": "这些模型在 ollama.com 上运行，不在这台电脑上。",
+      "en": "These models run on ollama.com, not on this computer.",
+      "verdict": "pass"
+    },
+    "zh:picker.about.through": {
+      "text": "你通过 {name} 使用这些模型。",
+      "en": "You reach these models through {name}.",
+      "verdict": "pass"
+    },
+    "zh:picker.pays.cloud": {
+      "text": "在 ollama.com 上运行",
+      "en": "runs on ollama.com",
+      "verdict": "pass"
+    },
+    "zh:picker.next.through": {
+      "text": "通过 {name}",
+      "en": "through {name}",
+      "verdict": "pass"
+    },
+    "zh:picker.stale": {
+      "text": "此列表可能不是最新的。",
+      "en": "This list may be out of date.",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "links.json": {
+      "text": "{\n  \"de:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"de:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"de:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging.\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"de:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"de:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"de:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai.\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"de:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"de:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"de:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"de:publish.sites.add.badName\": [\n    {\n      \"token\": \"mein-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"de:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"mein-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"de:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"de:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"de:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"de:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"en:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"en:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"en:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"en:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging.\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"en:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"en:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"en:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai.\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"en:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"en:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://.\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"en:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"en:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"en:publish.sites.add.badName\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"en:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"en:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"en:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"en:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"en:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"en:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"es:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"es:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"es:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"es:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging.\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"es:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"es:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"es:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai.\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"es:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"es:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://.\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"es:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"es:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"es:publish.sites.add.badName\": [\n    {\n      \"token\": \"mi-tienda.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"es:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"mi-tienda.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"es:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"es:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"es:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"es:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"es:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"fr:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"fr:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"fr:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"fr:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging.\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"fr:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"fr:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"fr:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai.\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"fr:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"fr:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://.\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"fr:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"fr:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"fr:publish.sites.add.badName\": [\n    {\n      \"token\": \"ma-boutique.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"fr:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"ma-boutique.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"fr:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"fr:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"fr:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"fr:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"fr:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"hi:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"hi:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"hi:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"hi:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"hi:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"hi:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"hi:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"hi:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"hi:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"hi:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"hi:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"hi:publish.sites.add.badName\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"hi:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"hi:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"hi:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"hi:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"hi:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"hi:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"ja:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"ja:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"ja:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"ja:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"ja:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"ja:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"ja:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"キーはブロックされています。support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"ja:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"ja:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"ja:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"ja:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"ja:publish.sites.add.badName\": [\n    {\n      \"token\": \"my-shop.netlify.appのようなアドレス\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"ja:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"ja:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"ja:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"ja:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"ja:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"ja:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"pt-br:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"pt-br:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"pt-br:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"pt-br:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging.\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"pt-br:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"pt-br:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"pt-br:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai.\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"pt-br:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"pt-br:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://.\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"pt-br:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"pt-br:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"pt-br:publish.sites.add.badName\": [\n    {\n      \"token\": \"minha-loja.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"pt-br:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"minha-loja.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"pt-br:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"pt-br:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"pt-br:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"pt-br:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"pt-br:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"zh:bringYourAi.lead\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"zh:browser.BrowserPreflight.1\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging,开启远程调试,保持\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"zh:browser.BrowserSetupCard.10\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging,开启远程调试,保持\",\n      \"reason\": \"Chrome's own local debugging page, opened to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"zh:browserUnavailable.userChrome\": [\n    {\n      \"token\": \"chrome://inspect/#remote-debugging\",\n      \"reason\": \"Chrome's own local debugging page the owner opens to allow remote debugging; not a web destination\"\n    }\n  ],\n  \"zh:connectedApps.flux.conflict.installAlreadyClaimed\": [\n    {\n      \"token\": \"support@fluxrouter.ai,并提供安装\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"zh:connectedApps.flux.movedElsewhere\": [\n    {\n      \"token\": \"support@fluxrouter.ai,并提供安装\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"zh:connectedApps.flux.tokenBlocked\": [\n    {\n      \"token\": \"support@fluxrouter.ai。\",\n      \"reason\": \"Flux Router's support address, given when a Flux key is blocked or claimed elsewhere; no purchase step\"\n    }\n  ],\n  \"zh:mcp.add.placeholder\": [\n    {\n      \"token\": \"https://...\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"zh:mcp.reason.httpsRequired\": [\n    {\n      \"token\": \"https://\",\n      \"reason\": \"the shape of an address (https:// placeholder), not a destination\"\n    }\n  ],\n  \"zh:modelSignIn.pasteHint\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"zh:modelSignIn.pastePlaceholder\": [\n    {\n      \"token\": \"x.ai\",\n      \"reason\": \"xAI's site, where the owner signs in to Grok or makes an xAI key; no purchase step\"\n    }\n  ],\n  \"zh:publish.sites.add.badName\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"zh:publish.sites.add.placeholder\": [\n    {\n      \"token\": \"my-shop.netlify.app\",\n      \"reason\": \"an example site address in the publishing form, in this language's words; not a real destination\"\n    }\n  ],\n  \"zh:updates.downloadFromMurage\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where a manual update is downloaded; no purchase step\"\n    }\n  ],\n  \"zh:ux.cloud.ownerBanner.expired\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"zh:ux.cloud.terms.agreeOnSite\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"zh:ux.cloud.terms.siteIntro\": [\n    {\n      \"token\": \"murage.ai\",\n      \"reason\": \"Murage's own site, where the owner agrees to the terms or opens Murage to change settings; no purchase step\"\n    }\n  ],\n  \"zh:ux.lcopyb.cloud.claudeSignin\": [\n    {\n      \"token\": \"claude.ai\",\n      \"reason\": \"Anthropic's Claude site, where the owner signs in to Claude or its desktop features live; no purchase step\"\n    }\n  ],\n  \"de:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"en:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"es:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"fr:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"hi:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"ja:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"pt-br:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"zh:updates.openFailed\": [\n    {\n      \"token\": \"murage.ai/download。\",\n      \"reason\": \"Murage's own download page, named when the desktop app could not open it in the browser; a download, no purchase step\"\n    }\n  ],\n  \"de:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"de:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"de:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"de:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"de:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"en:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"en:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"en:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"en:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"en:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"es:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"es:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"es:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"es:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"es:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"fr:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"fr:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"fr:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"fr:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"fr:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"hi:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"hi:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"hi:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"hi:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"hi:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"ja:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"ja:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"ja:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"ja:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"ja:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"pt-br:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"pt-br:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"pt-br:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"pt-br:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"pt-br:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"zh:modelPicker.chip.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"zh:picker.about.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"zh:picker.next.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"zh:picker.pays.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ],\n  \"zh:picker.status.cloud\": [\n    {\n      \"token\": \"ollama.com\",\n      \"reason\": \"names the service that answers, as the Local models settings already do; not a link\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

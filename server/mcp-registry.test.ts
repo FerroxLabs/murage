@@ -409,7 +409,7 @@ describe("remote MCP registry entries (T1)", () => {
 
   it("counts remote and stdio together against the server limit", async () => {
     const { MAX_MCP_SERVERS } = await import("./mcp-registry.ts");
-    expect(MAX_MCP_SERVERS).toBe(20);
+    expect(MAX_MCP_SERVERS).toBe(100);
   });
 });
 

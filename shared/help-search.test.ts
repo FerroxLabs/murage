@@ -15,6 +15,16 @@ function botHelp(question: string, id: string): string {
   return result ? helpResultForBot(result).text ?? "" : "";
 }
 
+it.each([
+  ["Notify me where Murage reaches you", "features/voice-and-memory#where-murage-reaches-you", "General"],
+  ["Notification sounds", "features/voice-and-memory#notification-sounds", "General"],
+  ["Turn the quick panel on or off", "features/whats-new-and-tray#turn-the-quick-panel-on-or-off", "General"],
+  ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Models & engines"],
+])("shows the Settings page for %s", (query, id, page) => {
+  const match = searchHelp(query, { limit: 5 }).find(entry => entry.id === id);
+  expect(match?.where).toBe(`Settings → ${page}`);
+});
+
 describe("pairing code copy", () => {
   beforeAll(async () => {
     const dir = mkdtempSync(join(tmpdir(), "help-pairing-"));
@@ -199,6 +209,14 @@ describe("the shipped index", () => {
     // The advice about keys in arguments stays readable in full too.
     expect(HELP_INDEX.some((entry) => entry.id.startsWith("features/mcp-servers#")
       && entry.text.includes("offers to move it to an environment value."))).toBe(true);
+  });
+
+  it.each([
+    ["Flux Router and connected apps", "connected-apps#flux-router-and-connected-apps", "Settings → Models & engines"],
+    ["Notification sounds", "features/voice-and-memory#notification-sounds", "Settings → General"],
+    ["Turn the quick panel on or off", "features/whats-new-and-tray#turn-the-quick-panel-on-or-off", "Settings → General"],
+  ])("shows the Settings destination for %s", (query, id, where) => {
+    expect(searchHelp(query).find(entry => entry.id === id)?.where).toBe(where);
   });
 
   it("places the graduated browser and recorder in regular Settings with their defaults", () => {

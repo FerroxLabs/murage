@@ -38,11 +38,17 @@ export function routinesReply<R, U>(body: unknown): { routines: R[]; runs: U[] }
   return { routines: list<R>(path, reply, "routines"), runs: list<U>(path, reply, "runs") };
 }
 
-export function instancesReply<I>(body: unknown): { instances: I[]; shellEnvironment: unknown; engineNote: string | undefined; localOnlyEngines: string[] } {
+/** The order in which the server let its engine lists, and the notices about them, go (server/index.ts listOrder). */
+export interface ListOrder { run: string; n: number }
+/** Whether something later has been seen already. One without an order (an older server) is taken as it comes. */
+export const overtaken = (listed: ListOrder | undefined, seen: ListOrder | undefined): boolean => Boolean(listed && seen && listed.run === seen.run && listed.n < seen.n);
+
+export function instancesReply<I>(body: unknown): { instances: I[]; listed?: ListOrder; shellEnvironment: unknown; engineNote: string | undefined; localOnlyEngines: string[] } {
   const path = "/api/instances";
   const reply = objectBody(path, body);
   return {
     instances: list<I>(path, reply, "instances"),
+    listed: reply.listed as ListOrder | undefined,
     shellEnvironment: reply.shellEnvironment,
     engineNote: typeof reply.engineNote === "string" ? reply.engineNote : undefined,
     localOnlyEngines: localOnlyEngineNames(reply.localOnlyEngines),

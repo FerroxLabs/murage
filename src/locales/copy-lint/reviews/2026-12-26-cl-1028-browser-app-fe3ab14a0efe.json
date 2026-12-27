@@ -1,0 +1,1825 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-browser-app-copyrev",
+    "account": "claude opus subagent, fresh read-only copy seat for cl-1028-browser-app: the browser card, Browser tab, screen and attachment strings in eight languages; wrote none of them and proposed new wording for five, which the cl-1028-browser-app-copyrev2 seat reviewed"
+  },
+  "author": "cl-1028-browser-app",
+  "date": "2026-12-26",
+  "base": "8dc61e57d1f",
+  "scope": "browser card, Browser tab, screen and attachment strings",
+  "strings": {
+    "en:browserUnavailable.paused": {
+      "text": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.offline": {
+      "text": "I need your Chrome for this and can't reach it. It may be closed.",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.closed": {
+      "text": "I need your Chrome for this and it is closed.",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.allow": {
+      "text": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.choose": {
+      "text": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.setup": {
+      "text": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.stopped": {
+      "text": "My browser work in this chat is stopped.",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.paused": {
+      "text": "I'm paused in your Chrome.",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.cut": {
+      "text": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.panel": {
+      "text": "Press Resume in the Murage side panel in Chrome.",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.switching": {
+      "text": "I switch to your Chrome when this reply ends.",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.ready": {
+      "text": "I'm connected to your Chrome.",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.sendItAgain": {
+      "text": "Send it again.",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.card.onComputer": {
+      "text": "The button is in this chat on your computer.",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.choose": {
+      "text": "Choose it",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.setup": {
+      "text": "Set it up",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.switch": {
+      "text": "Switch now (stops all of {name}'s running replies)",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.pause": {
+      "text": "Pause",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "en:browser.chat.act.stop": {
+      "text": "Stop",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.uses": {
+      "text": "{name} uses your Chrome.",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.ready": {
+      "text": "{chat}: ready.",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.stopped": {
+      "text": "{chat}: stopped.",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.paused": {
+      "text": "{chat}: paused.",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.others": {
+      "text": "{name} in other chats",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.offline": {
+      "text": "I can't reach your Chrome. It may be closed.",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.directReady": {
+      "text": "{name} uses your Chrome, directly: connected.",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.directClosed": {
+      "text": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.directAllow": {
+      "text": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.clickAllow": {
+      "text": "Click Allow in Chrome.",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.shared": {
+      "text": "Its tabs there are shared by all of {name}'s chats.",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.own": {
+      "text": "{name} uses its own browser. Nothing of yours is connected.",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.noLimits": {
+      "text": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "en:browser.chat.tab.thisChat": {
+      "text": "This chat",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "en:browser.screen.label": {
+      "text": "If the browser tools can't do a step",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "en:browser.screen.ask": {
+      "text": "Use my screen, ask me first",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "en:browser.screen.use": {
+      "text": "Use my screen",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "en:browser.screen.never": {
+      "text": "Never",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "en:browser.screen.note": {
+      "text": "Murage's own window is never used.",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "en:browser.screen.takeover": {
+      "text": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "en:browser.screen.off": {
+      "text": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "en:browser.upload.attached": {
+      "text": "Attached to {site}: {files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "en:browser.upload.some": {
+      "text": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "en:browser.upload.outside": {
+      "text": "Not attached: {files} is outside the folders {name} may use.",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "en:browser.upload.notFile": {
+      "text": "Not attached: that is not a file.",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "en:browser.upload.murage": {
+      "text": "Murage's own data, keys and sign-in files are never attached.",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "en:browser.upload.extension": {
+      "text": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    },
+    "de:browserUnavailable.paused": {
+      "text": "Ich bin in deinem Chrome pausiert. Drücke im Murage-Seitenbereich in Chrome auf Fortsetzen und frage dann noch einmal.",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.offline": {
+      "text": "Ich brauche dafür dein Chrome und erreiche es nicht. Vielleicht ist es geschlossen.",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.closed": {
+      "text": "Ich brauche dafür dein Chrome und es ist geschlossen.",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.allow": {
+      "text": "Chrome wartet auf deine Erlaubnis. Klicke in Chrome auf Zulassen.",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.choose": {
+      "text": "Ich brauche dafür dein Chrome. Es ist offen, aber du hast Murage noch nicht gesagt, welches Chrome ich nutzen soll.",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.setup": {
+      "text": "Ich brauche dafür dein Chrome, und die Murage-Erweiterung ist dort noch nicht verbunden.",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.stopped": {
+      "text": "Meine Browser-Arbeit in diesem Chat ist gestoppt.",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.paused": {
+      "text": "Ich bin in deinem Chrome pausiert.",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.cut": {
+      "text": "Chrome oder Murage wurde während meines letzten Schritts geschlossen. Vielleicht ist er nicht fertig: Prüfe die Seite.",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.panel": {
+      "text": "Drücke im Murage-Seitenbereich in Chrome auf Fortsetzen.",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.switching": {
+      "text": "Ich wechsle zu deinem Chrome, wenn diese Antwort fertig ist.",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.ready": {
+      "text": "Ich bin mit deinem Chrome verbunden.",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.sendItAgain": {
+      "text": "Sende es noch einmal.",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.card.onComputer": {
+      "text": "Den Knopf findest du in diesem Chat auf deinem Computer.",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.choose": {
+      "text": "Auswählen",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.setup": {
+      "text": "Einrichten",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.switch": {
+      "text": "Jetzt wechseln (stoppt alle laufenden Antworten von {name})",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.pause": {
+      "text": "Pausieren",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "de:browser.chat.act.stop": {
+      "text": "Stoppen",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.uses": {
+      "text": "{name} nutzt dein Chrome.",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.ready": {
+      "text": "{chat}: bereit.",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.stopped": {
+      "text": "{chat}: gestoppt.",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.paused": {
+      "text": "{chat}: pausiert.",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.others": {
+      "text": "{name} in anderen Chats",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.offline": {
+      "text": "Ich erreiche dein Chrome nicht. Vielleicht ist es geschlossen.",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.directReady": {
+      "text": "{name} nutzt dein Chrome direkt: verbunden.",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.directClosed": {
+      "text": "{name} nutzt dein Chrome direkt: Dein Chrome ist geschlossen.",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.directAllow": {
+      "text": "{name} nutzt dein Chrome direkt: Chrome wartet auf deine Erlaubnis.",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.clickAllow": {
+      "text": "Klicke in Chrome auf Zulassen.",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.shared": {
+      "text": "Die Tabs dort werden von allen Chats von {name} geteilt.",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.own": {
+      "text": "{name} nutzt einen eigenen Browser. Nichts von dir ist verbunden.",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.noLimits": {
+      "text": "In diesem Chat steht {name} auf Keine Grenzen und handelt ohne Nachfrage, außer vor dem Löschen von Konten oder vielen Daten.",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "de:browser.chat.tab.thisChat": {
+      "text": "Dieser Chat",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "de:browser.screen.label": {
+      "text": "Wenn die Browser-Werkzeuge einen Schritt nicht schaffen",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "de:browser.screen.ask": {
+      "text": "Meinen Bildschirm nutzen, vorher fragen",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "de:browser.screen.use": {
+      "text": "Meinen Bildschirm nutzen",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "de:browser.screen.never": {
+      "text": "Nie",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "de:browser.screen.note": {
+      "text": "Das Fenster von Murage selbst wird nie genutzt.",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "de:browser.screen.takeover": {
+      "text": "Die Browser-Werkzeuge konnten diesen Schritt nicht ausführen, deshalb nutze ich für diese Seite deinen Bildschirm. Dort sehe ich, was du siehst, auch Tabs meiner anderen Chats.",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "de:browser.screen.off": {
+      "text": "Dieser Schritt braucht deinen Bildschirm, und du hast das für mich auf Nie gestellt. Du kannst es in meinem Tab Browser ändern.",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "de:browser.upload.attached": {
+      "text": "An {site} angehängt: {files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "de:browser.upload.some": {
+      "text": "{n} von {total} an {site} angehängt: {files}. Nicht angehängt: {missing}.",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "de:browser.upload.outside": {
+      "text": "Nicht angehängt: {files} liegt außerhalb der Ordner, die {name} nutzen darf.",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "de:browser.upload.notFile": {
+      "text": "Nicht angehängt: Das ist keine Datei.",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "de:browser.upload.murage": {
+      "text": "Daten von Murage selbst, Schlüssel und Anmeldedateien werden nie angehängt.",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "de:browser.upload.extension": {
+      "text": "Über die Chrome-Erweiterung kann ich noch keine Dateien anhängen. Hänge sie selbst auf der Seite an oder stelle mich in meinem Tab Browser auf My Chrome um.",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    },
+    "es:browserUnavailable.paused": {
+      "text": "Estoy en pausa en tu Chrome. Pulsa Reanudar en el panel lateral de Murage en Chrome y vuelve a preguntar.",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.offline": {
+      "text": "Necesito tu Chrome para esto y no puedo acceder a él. Puede que esté cerrado.",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.closed": {
+      "text": "Necesito tu Chrome para esto y está cerrado.",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.allow": {
+      "text": "Chrome está esperando tu permiso. Haz clic en Permitir en Chrome.",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.choose": {
+      "text": "Necesito tu Chrome para esto. Está abierto, pero aún no le has dicho a Murage qué Chrome debo usar.",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.setup": {
+      "text": "Necesito tu Chrome para esto, y la extensión de Murage aún no está conectada allí.",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.stopped": {
+      "text": "Mi trabajo en el navegador en este chat está detenido.",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.paused": {
+      "text": "Estoy en pausa en tu Chrome.",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.cut": {
+      "text": "Chrome o Murage se cerró durante mi último paso. Puede que no haya terminado: revisa la página.",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.panel": {
+      "text": "Pulsa Reanudar en el panel lateral de Murage en Chrome.",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.switching": {
+      "text": "Cambiaré a tu Chrome cuando termine esta respuesta.",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.ready": {
+      "text": "Tengo conexión con tu Chrome.",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.sendItAgain": {
+      "text": "Envíalo de nuevo.",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.card.onComputer": {
+      "text": "El botón está en este chat en tu ordenador.",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.choose": {
+      "text": "Elegirlo",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.setup": {
+      "text": "Configurarlo",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.switch": {
+      "text": "Cambiar ahora (detiene todas las respuestas en curso de {name})",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.pause": {
+      "text": "Pausar",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "es:browser.chat.act.stop": {
+      "text": "Detener",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.uses": {
+      "text": "{name} usa tu Chrome.",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.ready": {
+      "text": "{chat}: listo.",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.stopped": {
+      "text": "{chat}: detenido.",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.paused": {
+      "text": "{chat}: en pausa.",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.others": {
+      "text": "{name} en otros chats",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.offline": {
+      "text": "No puedo acceder a tu Chrome. Puede que esté cerrado.",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.directReady": {
+      "text": "{name} usa tu Chrome directamente: conectado.",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.directClosed": {
+      "text": "{name} usa tu Chrome directamente: tu Chrome está cerrado.",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.directAllow": {
+      "text": "{name} usa tu Chrome directamente: Chrome está esperando tu permiso.",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.clickAllow": {
+      "text": "Haz clic en Permitir en Chrome.",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.shared": {
+      "text": "Sus pestañas allí se comparten entre todos los chats de {name}.",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.own": {
+      "text": "{name} usa su propio navegador. Nada tuyo está conectado.",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.noLimits": {
+      "text": "En este chat {name} está en Sin límites. Actúa sin preguntar, salvo antes de eliminar cuentas o muchos datos.",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "es:browser.chat.tab.thisChat": {
+      "text": "Este chat",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "es:browser.screen.label": {
+      "text": "Si las herramientas del navegador no pueden hacer un paso",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "es:browser.screen.ask": {
+      "text": "Usar mi pantalla, preguntarme antes",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "es:browser.screen.use": {
+      "text": "Usar mi pantalla",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "es:browser.screen.never": {
+      "text": "Nunca",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "es:browser.screen.note": {
+      "text": "La ventana de Murage nunca se usa.",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "es:browser.screen.takeover": {
+      "text": "Las herramientas del navegador no pudieron hacer este paso, así que uso tu pantalla para esta página. Ahí veo lo que tú ves, también las pestañas de mis otros chats.",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "es:browser.screen.off": {
+      "text": "Este paso necesita tu pantalla, y elegiste Nunca para mí. Puedes cambiarlo en mi pestaña Navegador.",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "es:browser.upload.attached": {
+      "text": "Adjuntado a {site}: {files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "es:browser.upload.outside": {
+      "text": "Sin adjuntar: {files} está fuera de las carpetas que {name} puede usar.",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "es:browser.upload.notFile": {
+      "text": "Sin adjuntar: eso no es un archivo.",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "es:browser.upload.murage": {
+      "text": "Los datos de Murage, las claves y los archivos de inicio de sesión nunca se adjuntan.",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "es:browser.upload.extension": {
+      "text": "Todavía no puedo adjuntar archivos con la extensión de Chrome. Adjúntalos tú en la página o cámbiame a My Chrome en mi pestaña Navegador.",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    },
+    "fr:browserUnavailable.paused": {
+      "text": "Je suis en pause dans ton Chrome. Appuie sur Reprendre dans le panneau latéral de Murage dans Chrome, puis redemande.",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.offline": {
+      "text": "J'ai besoin de ton Chrome pour ça et je n'arrive pas à le joindre. Il est peut-être fermé.",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.closed": {
+      "text": "J'ai besoin de ton Chrome pour ça et il est fermé.",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.allow": {
+      "text": "Chrome attend ton autorisation. Clique sur Autoriser dans Chrome.",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.choose": {
+      "text": "J'ai besoin de ton Chrome pour ça. Il est ouvert, mais tu n'as pas encore dit à Murage quel Chrome je dois utiliser.",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.setup": {
+      "text": "J'ai besoin de ton Chrome pour ça, et l'extension Murage n'y est pas encore connectée.",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.stopped": {
+      "text": "Mon travail dans le navigateur pour ce chat est arrêté.",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.paused": {
+      "text": "Je suis en pause dans ton Chrome.",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.cut": {
+      "text": "Chrome ou Murage s'est fermé pendant ma dernière étape. Elle n'est peut-être pas terminée : vérifie la page.",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.panel": {
+      "text": "Appuie sur Reprendre dans le panneau latéral de Murage dans Chrome.",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.switching": {
+      "text": "Je passerai à ton Chrome quand cette réponse sera terminée.",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.ready": {
+      "text": "J'ai accès à ton Chrome.",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.sendItAgain": {
+      "text": "Renvoie-le.",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.card.onComputer": {
+      "text": "Le bouton se trouve dans ce chat sur ton ordinateur.",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.choose": {
+      "text": "Le choisir",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.setup": {
+      "text": "La configurer",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.switch": {
+      "text": "Changer maintenant (arrête toutes les réponses en cours de {name})",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.pause": {
+      "text": "Suspendre",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.act.stop": {
+      "text": "Arrêter",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.uses": {
+      "text": "{name} utilise ton Chrome.",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.ready": {
+      "text": "{chat} : prêt.",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.stopped": {
+      "text": "{chat} : arrêté.",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.paused": {
+      "text": "{chat} : en pause.",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.others": {
+      "text": "{name} dans d'autres chats",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.offline": {
+      "text": "Je n'arrive pas à joindre ton Chrome. Il est peut-être fermé.",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.directReady": {
+      "text": "{name} utilise directement ton Chrome : connecté.",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.directClosed": {
+      "text": "{name} utilise directement ton Chrome : ton Chrome est fermé.",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.directAllow": {
+      "text": "{name} utilise directement ton Chrome : Chrome attend ton autorisation.",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.clickAllow": {
+      "text": "Clique sur Autoriser dans Chrome.",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.shared": {
+      "text": "Ses onglets y sont partagés par tous les chats de {name}.",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.own": {
+      "text": "{name} utilise son propre navigateur. Rien à toi n'est connecté.",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.noLimits": {
+      "text": "Dans ce chat, {name} est sur Sans limites et agit sans demander, sauf avant de supprimer des comptes ou beaucoup de données.",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "fr:browser.chat.tab.thisChat": {
+      "text": "Ce chat",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.label": {
+      "text": "Si les outils du navigateur ne peuvent pas faire une étape",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.ask": {
+      "text": "Utiliser mon écran, me demander d'abord",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.use": {
+      "text": "Utiliser mon écran",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.never": {
+      "text": "Jamais",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.note": {
+      "text": "La fenêtre de Murage n'est jamais utilisée.",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.takeover": {
+      "text": "Les outils du navigateur n'ont pas pu faire cette étape, alors j'utilise ton écran pour cette page. J'y vois ce que tu vois, y compris les onglets de mes autres chats.",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "fr:browser.screen.off": {
+      "text": "Cette étape a besoin de ton écran, et tu as choisi Jamais pour moi. Tu peux le changer dans mon onglet Navigateur.",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "fr:browser.upload.attached": {
+      "text": "Joint à {site} : {files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "fr:browser.upload.some": {
+      "text": "{n} sur {total} joints à {site} : {files}. Non joints : {missing}.",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "fr:browser.upload.outside": {
+      "text": "Non joint : {files} se trouve hors des dossiers que {name} peut utiliser.",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "fr:browser.upload.notFile": {
+      "text": "Non joint : ce n'est pas un fichier.",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "fr:browser.upload.murage": {
+      "text": "Les données de Murage, les clés et les fichiers de connexion ne sont jamais joints.",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "fr:browser.upload.extension": {
+      "text": "Je ne peux pas encore joindre de fichiers avec l'extension Chrome. Joins-les toi-même sur la page, ou fais-moi passer à My Chrome dans mon onglet Navigateur.",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.offline": {
+      "text": "इसके लिए मुझे आपका Chrome चाहिए, पर उससे संपर्क नहीं हो रहा। हो सकता है वह बंद हो।",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.closed": {
+      "text": "इसके लिए मुझे आपका Chrome चाहिए और वह बंद है।",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.allow": {
+      "text": "Chrome आपकी अनुमति का इंतज़ार कर रहा है। Chrome में अनुमति दें (Allow) पर क्लिक करें।",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.choose": {
+      "text": "इसके लिए मुझे आपका Chrome चाहिए। वह खुला है, पर आपने Murage को अभी नहीं बताया कि मेरा Chrome कौन-सा है।",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.setup": {
+      "text": "इसके लिए मुझे आपका Chrome चाहिए, और वहाँ Murage एक्सटेंशन अभी कनेक्ट नहीं है।",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.stopped": {
+      "text": "इस चैट में मेरा ब्राउज़र का काम रुका हुआ है।",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.paused": {
+      "text": "आपके Chrome में मेरा काम अभी थमा हुआ है।",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.cut": {
+      "text": "मेरे पिछले चरण के दौरान Chrome या Murage बंद हो गया। हो सकता है वह पूरा न हुआ हो: पेज जाँचें।",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.switching": {
+      "text": "यह जवाब पूरा होने पर मैं आपके Chrome पर चला जाऊँगा।",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.ready": {
+      "text": "मैं आपके Chrome से जुड़ गया हूँ।",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.sendItAgain": {
+      "text": "इसे फिर से भेजें।",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.card.onComputer": {
+      "text": "बटन आपके कंप्यूटर पर इसी चैट में है।",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.choose": {
+      "text": "इसे चुनें",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.setup": {
+      "text": "इसे सेट अप करें",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.switch": {
+      "text": "अभी स्विच करें ({name} के सभी चल रहे जवाब रुक जाएँगे)",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.pause": {
+      "text": "कुछ देर रोकें",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.act.stop": {
+      "text": "रोकें",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.uses": {
+      "text": "{name} आपका Chrome इस्तेमाल करता है।",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.ready": {
+      "text": "{chat}: तैयार।",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.stopped": {
+      "text": "{chat}: रुका हुआ।",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.paused": {
+      "text": "{chat}: थमा हुआ।",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.others": {
+      "text": "दूसरी चैट में {name}",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.offline": {
+      "text": "आपके Chrome से संपर्क नहीं हो रहा। हो सकता है वह बंद हो।",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.directReady": {
+      "text": "{name} सीधे आपका Chrome इस्तेमाल करता है: कनेक्ट है।",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.directClosed": {
+      "text": "{name} सीधे आपका Chrome इस्तेमाल करता है: आपका Chrome बंद है।",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.directAllow": {
+      "text": "{name} सीधे आपका Chrome इस्तेमाल करता है: Chrome आपकी अनुमति का इंतज़ार कर रहा है।",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.clickAllow": {
+      "text": "Chrome में अनुमति दें (Allow) पर क्लिक करें।",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.shared": {
+      "text": "वहाँ के टैब {name} की सभी चैट में साझा हैं।",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.own": {
+      "text": "{name} अपना ब्राउज़र इस्तेमाल करता है। आपका कुछ भी कनेक्ट नहीं है।",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.noLimits": {
+      "text": "इस चैट में {name} “कोई सीमा नहीं” पर है। वह बिना पूछे काम करता है, सिवाय खाते या बहुत सारा डेटा मिटाने से पहले।",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "hi:browser.chat.tab.thisChat": {
+      "text": "यह चैट",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.label": {
+      "text": "अगर ब्राउज़र टूल कोई चरण न कर सकें",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.ask": {
+      "text": "मेरी स्क्रीन इस्तेमाल करें, पहले मुझसे पूछें",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.use": {
+      "text": "मेरी स्क्रीन इस्तेमाल करें",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.never": {
+      "text": "कभी नहीं",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.note": {
+      "text": "Murage की अपनी विंडो कभी इस्तेमाल नहीं होती।",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.takeover": {
+      "text": "ब्राउज़र टूल यह चरण नहीं कर सके, इसलिए इस पेज के लिए मैं आपकी स्क्रीन इस्तेमाल कर रहा हूँ। वहाँ मुझे वही दिखता है जो आपको दिखता है, मेरी दूसरी चैट के टैब भी।",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "hi:browser.screen.off": {
+      "text": "इस चरण के लिए आपकी स्क्रीन चाहिए, और आपने मेरे लिए इसे “कभी नहीं” पर रखा है। इसे मेरे ब्राउज़र टैब में बदला जा सकता है।",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "hi:browser.upload.attached": {
+      "text": "{site} पर अटैच किया गया: {files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "hi:browser.upload.outside": {
+      "text": "अटैच नहीं हुआ: {files} उन फ़ोल्डर के बाहर है जिन्हें {name} इस्तेमाल कर सकता है।",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "hi:browser.upload.notFile": {
+      "text": "अटैच नहीं हुआ: वह कोई फ़ाइल नहीं है।",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "hi:browser.upload.murage": {
+      "text": "Murage का अपना डेटा, कुंजियाँ और साइन-इन फ़ाइलें कभी अटैच नहीं की जातीं।",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "hi:browser.upload.extension": {
+      "text": "मैं अभी Chrome एक्सटेंशन से फ़ाइलें अटैच नहीं कर सकता। इन्हें पेज पर खुद अटैच करें, या मेरे ब्राउज़र टैब में मुझे “My Chrome” पर स्विच करें।",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    },
+    "ja:browserUnavailable.paused": {
+      "text": "あなたの Chrome での作業を一時停止しています。Chrome の Murage サイドパネルで「再開」を押してから、もう一度依頼してください。",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.offline": {
+      "text": "この作業にはあなたの Chrome が必要ですが、接続できません。閉じている可能性があります。",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.closed": {
+      "text": "この作業にはあなたの Chrome が必要ですが、閉じています。",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.allow": {
+      "text": "Chrome があなたの許可を待っています。Chrome で［許可］をクリックしてください。",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.choose": {
+      "text": "この作業にはあなたの Chrome が必要です。開いていますが、どの Chrome を使うかがまだ Murage に設定されていません。",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.setup": {
+      "text": "この作業にはあなたの Chrome が必要ですが、Murage 拡張機能がまだ接続されていません。",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.stopped": {
+      "text": "このチャットでのブラウザ作業は停止しています。",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.paused": {
+      "text": "あなたの Chrome での作業を一時停止しています。",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.cut": {
+      "text": "最後のステップの途中で Chrome または Murage が閉じました。完了していない可能性があります。ページを確認してください。",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.panel": {
+      "text": "Chrome の Murage サイドパネルで「再開」を押してください。",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.switching": {
+      "text": "この返信が終わったら、あなたの Chrome に切り替えます。",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.ready": {
+      "text": "あなたの Chrome に接続しました。",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.sendItAgain": {
+      "text": "もう一度送信してください。",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.card.onComputer": {
+      "text": "ボタンはコンピューターのこのチャットにあります。",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.choose": {
+      "text": "選択する",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.setup": {
+      "text": "設定する",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.switch": {
+      "text": "今すぐ切り替える（{name} の実行中の返信をすべて停止します）",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.pause": {
+      "text": "一時停止",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.act.stop": {
+      "text": "停止",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.uses": {
+      "text": "{name} はあなたの Chrome を使います。",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.ready": {
+      "text": "{chat}：準備完了。",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.stopped": {
+      "text": "{chat}：停止中。",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.paused": {
+      "text": "{chat}：一時停止中。",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.others": {
+      "text": "他のチャットでの {name}",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.offline": {
+      "text": "あなたの Chrome に接続できません。閉じている可能性があります。",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.directReady": {
+      "text": "{name} はあなたの Chrome を直接使います：接続済み。",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.directClosed": {
+      "text": "{name} はあなたの Chrome を直接使います：Chrome は閉じています。",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.directAllow": {
+      "text": "{name} はあなたの Chrome を直接使います：Chrome があなたの許可を待っています。",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.clickAllow": {
+      "text": "Chrome で［許可］をクリックしてください。",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.shared": {
+      "text": "そこにあるタブは {name} のすべてのチャットで共有されます。",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.own": {
+      "text": "{name} は専用のブラウザを使います。あなたのものは何も接続されていません。",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.noLimits": {
+      "text": "このチャットで {name} は「制限なし」です。アカウントや大量のデータを削除する前を除き、確認せずに操作します。",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "ja:browser.chat.tab.thisChat": {
+      "text": "このチャット",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.label": {
+      "text": "ブラウザツールでできないステップがある場合",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.ask": {
+      "text": "画面を使う（先に確認する）",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.use": {
+      "text": "画面を使う",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.never": {
+      "text": "使わない",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.note": {
+      "text": "Murage 自身のウィンドウは決して使いません。",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.takeover": {
+      "text": "ブラウザツールではこのステップができなかったため、このページではあなたの画面を使っています。画面では、私の他のチャットのタブも含め、あなたに見えているものが見えます。",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "ja:browser.screen.off": {
+      "text": "このステップにはあなたの画面が必要ですが、「使わない」に設定されています。私の［ブラウザ］タブで変更できます。",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "ja:browser.upload.attached": {
+      "text": "{site} に添付しました：{files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "ja:browser.upload.some": {
+      "text": "{site} に {total} 件中 {n} 件を添付しました：{files}。添付していないファイル：{missing}。",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "ja:browser.upload.outside": {
+      "text": "添付していません：{files} は {name} が使えるフォルダの外にあります。",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "ja:browser.upload.notFile": {
+      "text": "添付していません：それはファイルではありません。",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "ja:browser.upload.murage": {
+      "text": "Murage 自身のデータ、キー、サインイン用ファイルは決して添付しません。",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "ja:browser.upload.extension": {
+      "text": "Chrome 拡張機能ではまだファイルを添付できません。ページでご自身で添付するか、私の［ブラウザ］タブで「My Chrome」に切り替えてください。",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    },
+    "pt-br:browserUnavailable.paused": {
+      "text": "Estou em pausa no seu Chrome. Toque em Retomar no painel lateral do Murage no Chrome e peça de novo.",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.offline": {
+      "text": "Preciso do seu Chrome para isso e não consigo acessá-lo. Talvez ele esteja fechado.",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.closed": {
+      "text": "Preciso do seu Chrome para isso e ele está fechado.",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.allow": {
+      "text": "O Chrome está aguardando sua permissão. Clique em Permitir no Chrome.",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.choose": {
+      "text": "Preciso do seu Chrome para isso. Ele está aberto, mas você ainda não disse ao Murage qual Chrome devo usar.",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.setup": {
+      "text": "Preciso do seu Chrome para isso, e a extensão do Murage ainda não está conectada nele.",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.stopped": {
+      "text": "Meu trabalho no navegador neste chat está parado.",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.paused": {
+      "text": "Estou em pausa no seu Chrome.",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.cut": {
+      "text": "O Chrome ou o Murage foi fechado durante minha última etapa. Talvez ela não tenha terminado: confira a página.",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.panel": {
+      "text": "Toque em Retomar no painel lateral do Murage no Chrome.",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.switching": {
+      "text": "Vou mudar para o seu Chrome quando esta resposta terminar.",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.ready": {
+      "text": "Tenho conexão com o seu Chrome.",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.sendItAgain": {
+      "text": "Envie de novo.",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.card.onComputer": {
+      "text": "O botão está neste chat no seu computador.",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.choose": {
+      "text": "Escolher",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.setup": {
+      "text": "Configurar",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.switch": {
+      "text": "Mudar agora (interrompe todas as respostas em andamento de {name})",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.pause": {
+      "text": "Pausar",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.act.stop": {
+      "text": "Parar",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.uses": {
+      "text": "{name} usa o seu Chrome.",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.ready": {
+      "text": "{chat}: pronto.",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.stopped": {
+      "text": "{chat}: parado.",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.paused": {
+      "text": "{chat}: em pausa.",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.others": {
+      "text": "{name} em outros chats",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.offline": {
+      "text": "Não consigo acessar o seu Chrome. Talvez ele esteja fechado.",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.directReady": {
+      "text": "{name} usa o seu Chrome diretamente: conectado.",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.directClosed": {
+      "text": "{name} usa o seu Chrome diretamente: seu Chrome está fechado.",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.directAllow": {
+      "text": "{name} usa o seu Chrome diretamente: o Chrome está aguardando sua permissão.",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.clickAllow": {
+      "text": "Clique em Permitir no Chrome.",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.shared": {
+      "text": "As guias ali são compartilhadas por todos os chats de {name}.",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.own": {
+      "text": "{name} usa um navegador próprio. Nada seu está conectado.",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.noLimits": {
+      "text": "Neste chat, {name} está em Sem limites. Age sem perguntar, exceto antes de excluir contas ou muitos dados.",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.chat.tab.thisChat": {
+      "text": "Este chat",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.label": {
+      "text": "Se as ferramentas do navegador não conseguirem fazer uma etapa",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.ask": {
+      "text": "Usar minha tela, me perguntar antes",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.use": {
+      "text": "Usar minha tela",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.never": {
+      "text": "Nunca",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.note": {
+      "text": "A janela do próprio Murage nunca é usada.",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.screen.takeover": {
+      "text": "As ferramentas do navegador não conseguiram fazer esta etapa, então estou usando sua tela para esta página. Nela eu vejo o que você vê, inclusive as guias dos meus outros chats.",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.upload.attached": {
+      "text": "Anexado a {site}: {files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "pt-br:browser.upload.some": {
+      "text": "{n} de {total} anexados a {site}: {files}. Não anexados: {missing}.",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.upload.outside": {
+      "text": "Não anexado: {files} está fora das pastas que {name} pode usar.",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.upload.notFile": {
+      "text": "Não anexado: isso não é um arquivo.",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "pt-br:browser.upload.murage": {
+      "text": "Os dados do próprio Murage, chaves e arquivos de login nunca são anexados.",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "zh:browserUnavailable.paused": {
+      "text": "我在你的 Chrome 中已暂停。请在 Chrome 的 Murage 侧边栏中点击“继续”，然后再问一次。",
+      "en": "I'm paused in your Chrome. Press Resume in the Murage side panel in Chrome, then ask again.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.offline": {
+      "text": "这一步需要你的 Chrome，但我连接不上。它可能已关闭。",
+      "en": "I need your Chrome for this and can't reach it. It may be closed.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.closed": {
+      "text": "这一步需要你的 Chrome，但它已关闭。",
+      "en": "I need your Chrome for this and it is closed.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.allow": {
+      "text": "Chrome 正在等待你的授权。请在 Chrome 中点击“允许”。",
+      "en": "Chrome is waiting for your permission. Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.choose": {
+      "text": "这一步需要你的 Chrome。它已打开，但你还没有告诉 Murage 我该用哪个 Chrome。",
+      "en": "I need your Chrome for this. It is open, but you haven't told Murage yet which Chrome is mine.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.setup": {
+      "text": "这一步需要你的 Chrome，而 Murage 扩展程序还没有在那里连接。",
+      "en": "I need your Chrome for this, and the Murage extension isn't connected there yet.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.stopped": {
+      "text": "我在这个聊天中的浏览器工作已停止。",
+      "en": "My browser work in this chat is stopped.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.paused": {
+      "text": "我在你的 Chrome 中已暂停。",
+      "en": "I'm paused in your Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.cut": {
+      "text": "在我执行上一步时，Chrome 或 Murage 关闭了。这一步可能没有完成：请检查页面。",
+      "en": "Chrome or Murage closed during my last step. It may not have finished: check the page.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.panel": {
+      "text": "请在 Chrome 的 Murage 侧边栏中点击“继续”。",
+      "en": "Press Resume in the Murage side panel in Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.switching": {
+      "text": "这条回复结束后，我会切换到你的 Chrome。",
+      "en": "I switch to your Chrome when this reply ends.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.ready": {
+      "text": "我已连接到你的 Chrome。",
+      "en": "I'm connected to your Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.sendItAgain": {
+      "text": "请再发送一次。",
+      "en": "Send it again.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.card.onComputer": {
+      "text": "按钮在你电脑上的这个聊天里。",
+      "en": "The button is in this chat on your computer.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.choose": {
+      "text": "选择",
+      "en": "Choose it",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.setup": {
+      "text": "进行设置",
+      "en": "Set it up",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.switch": {
+      "text": "立即切换（会停止 {name} 所有正在进行的回复）",
+      "en": "Switch now (stops all of {name}'s running replies)",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.pause": {
+      "text": "暂停",
+      "en": "Pause",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.act.stop": {
+      "text": "停止",
+      "en": "Stop",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.uses": {
+      "text": "{name} 使用你的 Chrome。",
+      "en": "{name} uses your Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.ready": {
+      "text": "{chat}：就绪。",
+      "en": "{chat}: ready.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.stopped": {
+      "text": "{chat}：已停止。",
+      "en": "{chat}: stopped.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.paused": {
+      "text": "{chat}：已暂停。",
+      "en": "{chat}: paused.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.others": {
+      "text": "{name} 在其他聊天中",
+      "en": "{name} in other chats",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.offline": {
+      "text": "我连接不上你的 Chrome。它可能已关闭。",
+      "en": "I can't reach your Chrome. It may be closed.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.directReady": {
+      "text": "{name} 直接使用你的 Chrome：已连接。",
+      "en": "{name} uses your Chrome, directly: connected.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.directClosed": {
+      "text": "{name} 直接使用你的 Chrome：你的 Chrome 已关闭。",
+      "en": "{name} uses your Chrome, directly: your Chrome is closed.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.directAllow": {
+      "text": "{name} 直接使用你的 Chrome：Chrome 正在等待你的授权。",
+      "en": "{name} uses your Chrome, directly: Chrome is waiting for your permission.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.clickAllow": {
+      "text": "请在 Chrome 中点击“允许”。",
+      "en": "Click Allow in Chrome.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.shared": {
+      "text": "那里的标签页由 {name} 的所有聊天共用。",
+      "en": "Its tabs there are shared by all of {name}'s chats.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.own": {
+      "text": "{name} 使用自己的浏览器。没有连接你的任何内容。",
+      "en": "{name} uses its own browser. Nothing of yours is connected.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.noLimits": {
+      "text": "在这个聊天中，{name} 处于“无限制”。除了删除账号或大量数据之前，它会直接操作而不询问。",
+      "en": "In this chat {name} is at No limits. It acts without asking, except before deleting accounts or a lot of data.",
+      "verdict": "pass"
+    },
+    "zh:browser.chat.tab.thisChat": {
+      "text": "此聊天",
+      "en": "This chat",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.label": {
+      "text": "如果浏览器工具无法完成某一步",
+      "en": "If the browser tools can't do a step",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.ask": {
+      "text": "使用我的屏幕，先询问我",
+      "en": "Use my screen, ask me first",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.use": {
+      "text": "使用我的屏幕",
+      "en": "Use my screen",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.never": {
+      "text": "从不",
+      "en": "Never",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.note": {
+      "text": "绝不会使用 Murage 自己的窗口。",
+      "en": "Murage's own window is never used.",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.takeover": {
+      "text": "浏览器工具无法完成这一步，所以我在这个页面使用你的屏幕。在屏幕上，你看到什么我就看到什么，包括我其他聊天的标签页。",
+      "en": "The browser tools couldn't do this step, so I'm using your screen for this page. There I see what you see, tabs of my other chats too.",
+      "verdict": "pass"
+    },
+    "zh:browser.screen.off": {
+      "text": "这一步需要你的屏幕，而你把我的这项设置设为“从不”。你可以在我的“浏览器”标签页中更改。",
+      "en": "This step needs your screen, and you set that to Never for me. You can change it in my Browser tab.",
+      "verdict": "pass"
+    },
+    "zh:browser.upload.attached": {
+      "text": "已附加到 {site}：{files}",
+      "en": "Attached to {site}: {files}",
+      "verdict": "pass"
+    },
+    "zh:browser.upload.some": {
+      "text": "已将 {total} 个中的 {n} 个附加到 {site}：{files}。未附加：{missing}。",
+      "en": "Attached {n} of {total} to {site}: {files}. Not attached: {missing}.",
+      "verdict": "pass"
+    },
+    "zh:browser.upload.outside": {
+      "text": "未附加：{files} 不在 {name} 可以使用的文件夹中。",
+      "en": "Not attached: {files} is outside the folders {name} may use.",
+      "verdict": "pass"
+    },
+    "zh:browser.upload.notFile": {
+      "text": "未附加：那不是文件。",
+      "en": "Not attached: that is not a file.",
+      "verdict": "pass"
+    },
+    "zh:browser.upload.murage": {
+      "text": "绝不会附加 Murage 自己的数据、密钥和登录文件。",
+      "en": "Murage's own data, keys and sign-in files are never attached.",
+      "verdict": "pass"
+    },
+    "zh:browser.upload.extension": {
+      "text": "我还不能通过 Chrome 扩展附加文件。请你自己在页面上附加，或在我的“浏览器”标签页中把我切换到“My Chrome”。",
+      "en": "I can't attach files through the Chrome extension yet. Attach them on the page yourself, or switch me to My Chrome in my Browser tab.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

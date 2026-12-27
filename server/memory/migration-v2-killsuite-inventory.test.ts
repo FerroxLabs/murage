@@ -9,7 +9,7 @@
 // Open rows are an exact checked-in ratchet with owners (designs/memv2-I/KILLSUITE-OPEN.tsv), never counted as covered; a production caller
 // of a migration writer with no design row fails the extractor (there is no "unrowed" kind: plan row 2d, rows C-bg-keepall/C-bg-upgrade).
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { designRows, EXTRACTOR_QUERIES, EXTRACTOR_REVIEWED, forcedCuts, harnessSites, REVIEWED, sourceAnchor, WRITER_ALLOWLIST } from "./testing/killsuite-plan.ts";
@@ -68,7 +68,7 @@ function productionFiles(): string[] {
   const out = ["server/index.ts", "server/database.ts"];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir).sort()) {
-      const path = join(dir, name);
+      const path = posix.join(dir, name);
       if (statSync(path).isDirectory()) { if (name !== "testing") walk(path); continue; }
       if (name.endsWith(".ts") && !name.endsWith(".test.ts")) out.push(path);
     }

@@ -56,7 +56,7 @@ describe("High: Composer, Send while an intake question is open", () => {
   it("says so when the message could not be recorded as the answer, without calling the send failed", () => {
     noSwallow(source);
     // PHONE-INTAKE-NOTICE: replyAlongside reports "refused" for a failed POST; the door (surface remote) never posts
-    expect(source).toContain("void replyAlongside(bot.id, question, requestText, api, surface).then((outcome) => {");
+    expect(source).toContain("void replyAlongside(bot.id, question, requestText, (path, init) => api(path, init, undefined, undefined, active), surface).then((outcome) => {");
     expect(source).toContain('else if (outcome === "refused") setIntakeNotice(INTAKE_NOT_RECORDED);');
     expect(source).toContain('data-testid="intake-reply-notice"');
     expect(source).toMatch(/INTAKE_NOT_RECORDED = "Your message was sent\./);

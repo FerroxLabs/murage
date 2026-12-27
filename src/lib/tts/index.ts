@@ -463,9 +463,18 @@ export class Speaker {
     this.output = player;
   }
 
+  /** Told each time speech starts, whatever kind it is, before any of it can
+   *  be heard; with the text when all of it is known then (speak()). */
+  onStart(fn: (text?: string) => void): () => void {
+    this.startWatchers.add(fn);
+    return () => { this.startWatchers.delete(fn); };
+  }
+  private readonly startWatchers = new Set<(text?: string) => void>();
+
   /** Captured once per speak()/stream(): render() and every clip's play()
    *  in that utterance loop use the same player. */
-  private begin(): ClipPlayer {
+  private begin(text?: string): ClipPlayer {
+    for (const watcher of [...this.startWatchers]) watcher(text);
     this.current = this.output ?? this.html;
     return this.current;
   }
@@ -546,30 +555,31 @@ export class Speaker {
   /**
    * Speak a message. Resolves when it finishes, is interrupted, or fails —
    * never rejects, because a voice failing is a thing to show, not a thing
-   * that should take a caller's turn down with it.
+   * that should take a caller's turn down with it. True only when every word
+   * was played to its end.
    */
-  async speak(text: string, opts: SpeakOptions = {}): Promise<void> {
+  async speak(text: string, opts: SpeakOptions = {}): Promise<boolean> {
     if (!opts.budgetClosing) return this.speakOnce(text, opts);
     const done = this.speakOnce(text, opts);
     const mine = this.token;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([done, new Promise<void>(resolve => {
+      return await Promise.race([done, new Promise<boolean>(resolve => {
         timer = setTimeout(() => {
           if (this.token === mine) this.stop();
-          resolve();
+          resolve(false);
         }, 5000);
       })]);
     } finally { clearTimeout(timer); }
   }
 
-  private async speakOnce(text: string, opts: SpeakOptions): Promise<void> {
+  private async speakOnce(text: string, opts: SpeakOptions): Promise<boolean> {
     this.stop();
     const mine = this.token;
     const controller = new AbortController();
     this.request = controller;
     const live = () => this.token === mine && !controller.signal.aborted;
-    const player = this.begin();
+    const player = this.begin(text);
 
     this.set({ status: "preparing", botId: opts.botId, messageId: opts.messageId });
     let utterances: string[];
@@ -578,13 +588,13 @@ export class Speaker {
     } catch (e) {
       if (live()) this.set({ ...IDLE, botId: opts.botId, messageId: opts.messageId, error: e instanceof Error ? e.message : String(e) });
       if (this.request === controller) this.request = null;
-      return;
+      return false;
     }
-    if (!live()) return;
+    if (!live()) return false;
     if (!utterances.length) {
       this.set(IDLE);
       if (this.request === controller) this.request = null;
-      return;
+      return false;
     }
 
     // Prefetch: request utterance n+1 while n is audible. This is what buys
@@ -601,6 +611,9 @@ export class Speaker {
     // 429), and never more than PREFETCH_AHEAD are in flight.
     let next: Promise<Rendered> | null = render(utterances[0]);
     let failures = 0;
+    // what is said must be the text's own words: the server puts others in
+    // their place ("The rest is on screen.", "redacted", "link")
+    let skipped = utterances.join(" ") !== text.replace(/\s+/g, " ").trim();
     for (let i = 0; i < utterances.length; i += 1) {
       const current = next;
       if (!current) break;
@@ -609,7 +622,7 @@ export class Speaker {
       if ("error" in rendered) {
         const message = rendered.error instanceof Error ? rendered.error.message : String(rendered.error);
         failures += 1;
-        if (!live()) return;
+        if (!live()) return false;
         if (rendered.error instanceof VoiceBudgetPaused || failures >= MAX_CLIPS_FAILED_IN_A_ROW || i + 1 >= utterances.length) {
           this.fail(opts, message, mine);
           if (rendered.error instanceof VoiceBudgetPaused) opts.onBudget?.();
@@ -617,15 +630,16 @@ export class Speaker {
           // the sentence after this one may already be downloading: nobody
           // will play it, so stop it here (stop() cannot reach it any more)
           controller.abort();
-          return;
+          return false;
         }
+        skipped = true;
         // skip this clip: the rest of the reply still plays, and the next
         // clip's "speaking" state clears the message
         this.set({ status: "preparing", botId: opts.botId, messageId: opts.messageId, error: message });
         continue;
       }
       failures = 0;
-      if (!live()) return;
+      if (!live()) return false;
       this.set({ status: "speaking", botId: opts.botId, messageId: opts.messageId, caption: utterances[i], spoken: utterances.slice(0, i), queued: utterances.slice(i + 1) });
       let sounded = false;
       const outcome = await player.play(rendered.blob, live, {
@@ -641,11 +655,15 @@ export class Speaker {
         if (live()) this.set(outcome === "failed" ? { ...IDLE, botId: opts.botId, messageId: opts.messageId, error: CLIP_FAILED } : IDLE);
         if (this.request === controller) this.request = null;
         controller.abort();
-        return;
+        return false;
       }
+      // what arrived was played, but the download broke part-way
+      if ((rendered.blob instanceof Incoming && rendered.blob.failed) || this.notWhole.has(rendered.blob)) skipped = true;
     }
+    const full = live() && !skipped;
     if (live()) this.set(IDLE);
     if (this.request === controller) this.request = null;
+    return full;
   }
 
   /**
@@ -949,6 +967,9 @@ export class Speaker {
   private budgetGeneration = 0;
   private budgetHeldUntil = 0;
   private budgetLine = "";
+  /** Clips that do not say all their words: a whole clip whose download broke
+   *  part-way (see Incoming.failed), or one the server voiced with other words. */
+  private readonly notWhole = new WeakSet<Audible>();
 
   private async render(text: string, voiceId: string | undefined, signal: AbortSignal, botId: string | undefined, player: ClipPlayer, timing?: ClipTiming, preview = false, opts: SpeakOptions = {}): Promise<Audible> {
     const generation = this.budgetGeneration;
@@ -982,14 +1003,27 @@ export class Speaker {
       this.diag(`[voice-diag] ttfb client=${this.now() - askedAt}ms server=${server ?? "n/a"}ms flux=${flux ?? "n/a"}ms length=${text.length}`);
     };
     const mime = (res.headers.get("content-type") ?? "").split(";")[0].trim();
+    const reworded = res.headers.get("x-murage-reworded") !== null;
     // the native player streams whatever the type, with or without MediaSource
     if (res.body && (player.streams || streamable(mime))) {
-      return Incoming.read(res.body, mime, () => {
+      const incoming = Incoming.read(res.body, mime, () => {
         if (timing) timing.firstByteAt ??= Date.now();
         report();
       });
+      if (reworded) this.notWhole.add(incoming);
+      return incoming;
     }
-    const blob = await res.blob();
+    let blob: Blob;
+    if (res.body) {
+      // read here, so that a download that breaks part-way still plays what arrived
+      const incoming = Incoming.read(res.body, mime);
+      while (!incoming.done) await incoming.more();
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      if (incoming.failed && !incoming.chunks.length) throw new Error("no audio arrived");
+      blob = new Blob(incoming.chunks as BlobPart[], { type: mime });
+      if (incoming.failed) this.notWhole.add(blob);
+    } else blob = await res.blob();
+    if (reworded) this.notWhole.add(blob);
     if (timing) timing.firstByteAt = timing.headersAt;
     report();
     return blob;

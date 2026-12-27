@@ -15,6 +15,7 @@
 // rules enforced in the tool itself. Nested schemas are left as written.
 // Ported by content from upstream 5ef9a59e.
 type JsonObject = Record<string, unknown>;
+export const KIMI_SCHEMA_LIMIT = 12_000;
 
 /** Kimi measures parameters after expanding local references. Bound the walk
  * as well as the encoded size, including Go JSON's HTML escaping. A cycle or
@@ -207,12 +208,41 @@ function describesObject(type: unknown): boolean {
   return type === undefined || type === "object" || (Array.isArray(type) && type.includes("object"));
 }
 
+// A synthetic sibling would mask the referenced properties during expansion.
+export function completeObjectParameters(schema: JsonObject): JsonObject {
+  return schema.type === "object" && schema.properties == null && !("$ref" in schema) ? { ...schema, properties: {} } : schema;
+}
+
+// The Chat client budgets maps after scrubbing and admitting every mount.
+export function isChatClient(params: unknown): boolean {
+  return isObject(params) && isObject(params.clientInfo) && params.clientInfo.name === "murage";
+}
+
+// Proxies can feed Kimi's guard. Completion must not change its decision in either direction.
+function completeListedParameters(schema: JsonObject, limit = KIMI_SCHEMA_LIMIT): JsonObject {
+  const completed = completeObjectParameters(schema);
+  return completed !== schema && toolSchemaOverBudget(completed, limit) !== toolSchemaOverBudget(schema, limit) ? schema : completed;
+}
+
+// Proxy catalogs can bypass the stdio bridge. Keep their schemas and call limits otherwise unchanged.
+export function completeCatalogParameters(answer: unknown): unknown {
+  if (!isObject(answer) || "method" in answer || !isObject(answer.result) || !Array.isArray(answer.result.tools)) return answer;
+  const tools = answer.result.tools.map((tool: unknown) => {
+    if (!isObject(tool) || !isObject(tool.inputSchema)) return tool;
+    const inputSchema = completeListedParameters(tool.inputSchema);
+    return inputSchema === tool.inputSchema ? tool : { ...tool, inputSchema };
+  });
+  return { ...answer, result: { ...answer.result, tools } };
+}
+
 /** A strict-provider-safe version of an MCP tool's inputSchema. A schema
  * that is already safe is returned as the same object, so callers can tell
  * whether anything changed. The input is never mutated. */
-export function providerSafeInputSchema(schema: unknown): JsonObject {
+export function providerSafeInputSchema(schema: unknown, limit: number | false = KIMI_SCHEMA_LIMIT): JsonObject {
   if (!isObject(schema) || !describesObject(schema.type)) return { type: "object", properties: {} };
-  if (schema.type === "object" && ROOT_COMBINATORS.every((keyword) => !(keyword in schema))) return schema;
+  if (schema.type === "object" && ROOT_COMBINATORS.every((keyword) => !(keyword in schema))) {
+    return limit === false ? schema : completeListedParameters(schema, limit);
+  }
 
   const { properties, required } = objectShape(schema);
   const safe: JsonObject = { ...schema, type: "object", properties };
@@ -236,6 +266,7 @@ export function createToolListNormalizer(schemaBudget?: number): {
   // JSON-RPC ids may be numbers or strings, and 7 is not "7".
   const pending = new Set<string>();
   let blocked = false;
+  let chat = false;
   const idKey = (id: unknown) => `${typeof id}:${String(id)}`;
 
   return {
@@ -249,6 +280,7 @@ export function createToolListNormalizer(schemaBudget?: number): {
       } catch {
         return;
       }
+      if (isObject(frame) && frame.method === "initialize") chat = isChatClient(frame.params);
       if (isObject(frame) && frame.method === "tools/list" && (typeof frame.id === "number" || typeof frame.id === "string")) {
         pending.add(idKey(frame.id));
       }
@@ -274,7 +306,7 @@ export function createToolListNormalizer(schemaBudget?: number): {
       let changed = false;
       const tools = frame.result.tools.map((tool: unknown) => {
         if (!isObject(tool)) return tool;
-        const inputSchema = providerSafeInputSchema(tool.inputSchema);
+        const inputSchema = providerSafeInputSchema(tool.inputSchema, chat ? false : schemaBudget);
         if (inputSchema === tool.inputSchema) return tool;
         changed = true;
         return { ...tool, inputSchema };

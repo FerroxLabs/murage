@@ -17,6 +17,8 @@ export const RESTORE_UNRECOGNISED = "Not something Murage restores, so the resto
 import { notificationPreferencesSchema } from "../shared/notification-preferences.ts";
 import { hermesProfileCarry } from "../shared/hermes-profile-name.ts";
 import { settleFtsCopy } from "./settle-copy.ts";
+import { refreshApprovalTriggers } from "./decision/records.ts";
+import legacyTriggers from "./decision/approval-triggers-legacy.json" with { type: "json" };
 import { discardInboxProjection } from "./inbox.ts";
 import { validateSharingPaused } from "./sharing-restore.ts";
 import { prepareRestoredDatabase, prepareRestoredRecords, readRestoreJson, writeRestoreJsonAtomic, type RestoreIo } from "./restore-prep-core.ts";
@@ -224,6 +226,9 @@ export async function prepareInstallationRestore(archive: string, outputParent: 
         // or writes its messages (dropped with foreign keys off, so no cascade,
         // trigger or archive expression runs: H56 (2)), rebuilt on first open.
         discardInboxProjection(db);
+        // 1.0.24 and 1.0.25 stored these unversioned triggers. Match the entire set before replacing any of it.
+        const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='messages' AND name=?");
+        if (Object.entries(legacyTriggers).every(([name, sql]) => trigger.get(name)?.sql === sql)) refreshApprovalTriggers(db);
         const counts = inspectInstallationDatabase(db);
         if (inspected.manifest.database.status !== "copied" || counts.messages !== inspected.manifest.database.messages || counts.threads !== inspected.manifest.database.threads) fail("INVALID_DATABASE_MANIFEST");
         const reviewPath = join(state, RESTORE_REVIEW_FILE);

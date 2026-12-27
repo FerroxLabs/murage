@@ -34,7 +34,7 @@ import { writeFileSync } from "../../counted-fs.ts";
 import { registerBusyloopPayloadSite } from "../../../shared/flux-route.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { ModelCatalog, ModelRefreshOptions, ProviderErrorCode } from "../../contracts.ts";
 import { resolveFuigoCli } from "../../env-path.ts";
@@ -65,7 +65,7 @@ import {
   type LocalHost,
 } from "../local-inject.ts";
 import { quoteToml, readTomlConfigForEdit, removeTomlTables, tomlTables } from "./kimi.ts";
-import { readTomlFuigoModel, tomlTopLevelNames } from "../../engine-setup-readers/toml.ts";
+import { readTomlFuigoEntries, readTomlFuigoModel, tomlTopLevelNames } from "../../engine-setup-readers/toml.ts";
 import { versionAtLeast } from "../codex-hook.ts";
 import { forceHookGatesOff } from "./hook-gates.ts";
 import { applyFuigoPolicyEnv, checkFuigoPolicyAck, ensureFuigoPolicy, fuigoPolicyErrorText, fuigoPolicyFailure, fuigoPolicyFromEnv, fuigoPolicyMeta, pinFuigoPolicyEnv } from "./fuigo-policy.ts";
@@ -599,21 +599,28 @@ async function sessionOffers(id: string, env: Record<string, string | undefined>
   }
 }
 
+/** The last list each Fuigo home answered with. No answer (a refused key is not asked about again, a failed run is waited out) says nothing
+ *  about the plan and provider sign-ins that home holds, so their rows stay; the Flux connection carries the mark. */
+const lastLive = new Map<string, ModelCatalog>();
+
 async function resolveModels(
   env: Record<string, string | undefined>,
   config: AcpConfig,
   options: ModelRefreshOptions = {},
 ): Promise<ModelCatalog> {
-  const live = await liveFuigoModels(env, config, options);
+  let live = await liveFuigoModels(env, config, options);
+  const home = fuigoHome(env), answered = live.options.length > 0;
+  if (!answered && presentedFuigoKey(env)) live = lastLive.get(home) ?? live;
   // Flux Router's ids are bare and this list was asked for with a Flux key. A default with a provider in front (`chatgpt/…`) runs on another
   // sign-in, so Murage picks it by itself only where a session offers it; elsewhere it picks Flux Auto, which the key pays for.
-  let noLimitsDefault: string | undefined;
-  if (live.default.includes("/")) {
+  let noLimitsDefault = live.noLimitsDefault;
+  if (answered && live.default.includes("/")) {
     const [own, noLimits] = await Promise.all([sessionOffers(live.default, env, config, true),
       PLAN_SIGN_IN_MODEL.test(live.default) ? false : sessionOffers(live.default, env, config, false)]);
     if (own === false) live.default = STATIC_FUIGO_MODELS.default;
     else if (!noLimits) noLimitsDefault = STATIC_FUIGO_MODELS.default;
   }
+  if (answered) lastLive.set(home, { ...live, ...(noLimitsDefault ? { noLimitsDefault } : {}) });
   // H145: the live answer only adds rows. A free, failed, partial or stale `fuigo models` never hides a tier or a pin; Flux
   // itself refuses a model the plan does not include, and that refusal is one plain line (shared/flux-refusal-copy.ts).
   const known = new Set(live.options.map((option) => option.id));
@@ -640,7 +647,8 @@ async function resolveModels(
   // Local models sit alongside the cloud catalog (spec E1): live rows from the
   // detected and user-added servers are appended after the Flux tiers, which
   // keep leading the list and keep the default.
-  return { ...mergeFluxCatalog(await mergeLocalInject(catalog, env), DRIVER_KIND), ...(noLimitsDefault ? { noLimitsDefault } : {}) };
+  const otherService = namesSentElsewhere(env);
+  return { ...mergeFluxCatalog(await mergeLocalInject(catalog, env), DRIVER_KIND), ...(noLimitsDefault ? { noLimitsDefault } : {}), ...(otherService ? { otherService } : {}) };
 }
 
 /** Prefix of every `[model.*]` table Murage owns in Fuigo's config. */
@@ -716,6 +724,9 @@ export function ensureFuigoLocalModel(modelId: string, env: Record<string, strin
     writeFuigoConfig(path, `${prefix}${block}`);
   }
   env[keyEnv] = hostApiKey(host, env);
+  // Fuigo reads the table once, at its start. A kept process is taken again only while its environment is the same, so the address
+  // stands there too: after an edit the next turn starts a new one instead of going to the old address.
+  env[keyEnv.replace(/_API_KEY$/, "_ADDRESS")] = host.baseUrl;
   return slug;
 }
 
@@ -724,25 +735,63 @@ function configuredFuigoModel(pick: string, env: Record<string, string | undefin
   const home = envValueOf(env, "HOME") || envValueOf(env, "USERPROFILE") || homedir();
   const configDir = resolve(botFolderOrThrow(turn), envValueOf(env, "FUIGO_HOME") || join(home, ".fuigo"));
   const text = readTomlConfigForEdit(join(configDir, "config.toml"), home) ?? "";
-  return readTomlFuigoModel(text, pick);
+  return { ...readTomlFuigoModel(text, pick), configDir };
 }
 
-/** Whether a FUIGO_CONFIG or FUIGO_CONFIG_PATH overlay names a model or an endpoint. Throws on one that cannot be read. */
-function overlayNamesModel(env: Record<string, string | undefined>, turn: { cwd?: string }): boolean {
-  const named = (names: string[]) => names.includes("model") || names.includes("endpoints");
+/** Whether an organization's settings beside or above config.toml name a model or an endpoint. Fuigo merges managed_config.toml under it and
+ *  requirements.toml over it, from its home and from /etc/fuigo. Throws on one that cannot be read. */
+function policyNamesModel(configDir: string): boolean {
+  return [configDir, "/etc/fuigo"].some((dir) => ["managed_config.toml", "requirements.toml"].some((name) => {
+    let text: string;
+    try { text = readFileSync(join(dir, name), "utf8"); }
+    catch (error) { if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false; throw error; }
+    return namesModel(tomlTopLevelNames(text));
+  }));
+}
+const namesModel = (names: string[]) => names.includes("model") || names.includes("endpoints");
+
+/** Check the selected model, or any model or endpoint for Flux Auto, in both Fuigo overlays. Throws on one that cannot be read. */
+function overlayNamesModel(env: Record<string, string | undefined>, turn: { cwd?: string }, pick?: string): boolean {
+  const namedJson = (text: string) => {
+    const config = registerBusyloopPayloadSite("read", JSON.parse(text));
+    return pick ? Object.hasOwn(config.model ?? {}, pick) : namesModel(Object.keys(config));
+  };
   const inline = envValueOf(env, "FUIGO_CONFIG")?.trim();
-  if (inline && named(Object.keys(registerBusyloopPayloadSite("read", JSON.parse(inline))))) return true;
+  if (inline && namedJson(inline)) return true;
   const file = envValueOf(env, "FUIGO_CONFIG_PATH")?.trim();
   if (!file) return false;
   const text = readFileSync(resolve(botFolderOrThrow(turn), file), "utf8");
-  return named(/\.json$/i.test(file) ? Object.keys(registerBusyloopPayloadSite("read", JSON.parse(text))) : tomlTopLevelNames(text));
+  if (/\.json$/i.test(file)) return namedJson(text);
+  return pick ? readTomlFuigoModel(text, pick).overridden : namesModel(tomlTopLevelNames(text));
+}
+
+/** Which names do not simply go to Flux Router on the key Murage hands over (ModelCatalog.otherService). An entry of the owner's own can
+ *  name a host, a provider or a key in several ways, so any entry counts; a file named per bot folder, or one that cannot be read, counts
+ *  for every name. */
+function namesSentElsewhere(env: Record<string, string | undefined>): ModelCatalog["otherService"] {
+  try {
+    const home = envValueOf(env, "HOME") || envValueOf(env, "USERPROFILE") || homedir();
+    const dir = envValueOf(env, "FUIGO_HOME") || join(home, ".fuigo");
+    if (!isAbsolute(dir) || !isAbsolute(envValueOf(env, "FUIGO_CONFIG_PATH")?.trim() || dir) || overlayNamesModel(env, { cwd: home })) return "all";
+    const { names, baseUrl } = readTomlFuigoEntries(readTomlConfigForEdit(join(dir, "config.toml"), home) ?? "");
+    const host = envValueOf(env, "FUIGO_API_BASE_URL")?.trim() || baseUrl;
+    if (host !== undefined && !isFluxUrl(host)) return "all";
+    const own = names.filter((name) => !name.startsWith(FUIGO_LOCAL_PREFIX));
+    return own.length ? own : undefined;
+  } catch {
+    return "all";
+  }
 }
 
 /** Match the wire id from the pick's explicit Fuigo model entry. */
 function confirmsModel(pick: string, ran: string, env: Record<string, string | undefined> | undefined, turn: { cwd?: string }): boolean {
   if (pick === FLUX_AUTO_MODEL || !env) return ran === pick;
   try {
-    return (configuredFuigoModel(pick, env, turn).model ?? pick) === ran;
+    const configured = configuredFuigoModel(pick, env, turn);
+    if ((configured.model ?? pick) === ran) return true;
+    // Only the direct plan reply omits the provider prefix. Explicit model entries keep their wire id.
+    return !configured.overridden && PLAN_SIGN_IN_MODEL.test(pick) && ran !== "" && !ran.includes("/")
+      && pick.slice(pick.indexOf("/") + 1) === ran && !overlayNamesModel(env, turn, pick);
   } catch {
     return false;
   }
@@ -936,8 +985,8 @@ const support: AcpSupport = {
       && isFluxUrl(envValueOf(env, "FUIGO_API_BASE_URL")?.trim() || FLUX_OPENAI_BASE)
       && sessionModels.every(({ modelId }) => modelId !== undefined && FUIGO_BUILTIN_MODEL_IDS.has(modelId))) {
       try {
-        const { overridden, baseUrl } = configuredFuigoModel(pick, env, turn);
-        if (!overridden && !overlayNamesModel(env, turn) && (baseUrl === undefined || isFluxUrl(baseUrl))) return { launchModel: pick };
+        const { overridden, baseUrl, configDir } = configuredFuigoModel(pick, env, turn);
+        if (!overridden && !overlayNamesModel(env, turn) && !policyNamesModel(configDir) && (baseUrl === undefined || isFluxUrl(baseUrl))) return { launchModel: pick };
       } catch { /* Keep explicit verification when the owner's model configuration is unreadable. */ }
     }
     const listed = sessionModels.some((m) => m.modelId === pick);
@@ -1271,6 +1320,18 @@ const support: AcpSupport = {
     // computer. An owner who switches one back on gets Murage's card below No limits (auto-approve.ts ENGINE_PICTURE_TOOLS).
     defaultFuigoOff(env, FUIGO_PICTURE_TOOLS_OFF);
     applyFuigoParkPin(env, presentedFuigoKey(env));
+  },
+  // Without an address of its own for the model list, Fuigo 1.0.53 offers its compiled rows while Flux cannot be read, and then
+  // runs a reopened chat, or a set_model, on flux-standard instead of flux-auto. With one the list stays empty and flux-auto runs.
+  // The owner's own addresses and model entries are left as they are.
+  applyTurnEnv: (env, { requestedModel, cwd }) => {
+    if (requestedModel !== FLUX_AUTO_MODEL || envValueOf(env, "FUIGO_MODELS_BASE_URL") || envValueOf(env, "FUIGO_MODELS_LIST_URL")) return;
+    const flux = envValueOf(env, "FUIGO_API_BASE_URL")?.trim() || FLUX_OPENAI_BASE;
+    if (!isFluxUrl(flux)) return;
+    try {
+      const { overridden, endpoints, configDir } = configuredFuigoModel(FLUX_AUTO_MODEL, env, { cwd });
+      if (!overridden && !endpoints && !overlayNamesModel(env, { cwd }) && !policyNamesModel(configDir)) env.FUIGO_MODELS_BASE_URL = flux;
+    } catch { /* an owner's configuration that cannot be read stays in charge */ }
   },
   // a provider route replaces the Flux key after transformEnv: the park follows the key the turn finally presents
   finishTurnEnv: (env) => {

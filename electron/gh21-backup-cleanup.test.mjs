@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import { awaitOwnedWork, OWNED_WORK_TIMEOUT_MS } from './server-child-lifecycle.mjs';
 import { createLocalEngineLogin } from './engine-login-local.mjs';
+
+const { cuaCleanupStage, cuaStopStageMs } = createRequire(import.meta.url)("./cua-windows-runtime.cjs");
 
 // Execute the production cleanup function with only synthetic owned resources.
 // In particular, no Electron app, installed engine or user's profile is opened.
@@ -26,6 +29,7 @@ function fixture({ login, android = Promise.resolve() }) {
     SERVER_CHILD_STOP_TIMEOUT_MS: 17000, desktopStartup: Promise.resolve(), backupToolCheck: Promise.resolve(),
     backupRemoteOperations: new Set(), credentialWrites: new Set(), companionStarts: new Set(),
     stopDesktopCompanion: done, browserLifecycleCleanups: new Map(), browserHost: null,
+    cuaCleanupStage, cuaStopStageMs,
     cuaReady: Promise.resolve(), CUA_STOP_TIMEOUT_MS: 2500, stopCua: done, beginCuaShutdown() {},
     desktopDataOwner: { release }, exitedServerChildren: new Set(),
   };

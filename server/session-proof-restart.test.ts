@@ -2,6 +2,7 @@
 import {writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {expect,it} from 'vitest';
+import {selfKillSource,wasSelfKilled} from './testing/platform-fixtures.ts';
 import {proofWorld} from './session-proof-world.ts';
 for(const fault of [false,true])it(`T-RESTART real Claude: SIGKILL ${fault?'before checkpoint commit':'between turns'} keeps the native cursor`,async()=>{
  const instrumentation=`
@@ -32,6 +33,7 @@ for(const fault of [false,true])it(`T-RESTART real Claude: SIGKILL ${fault?'befo
 // MAIN RULING 1115-RECALL-GROK-Q1Q2: crash at the native event, before receipt binding or replay confirmation.
 it('Q2 real Claude: a crash at session start cannot persist a false frame bit',async()=>{
  const instrumentation=`
+  ${selfKillSource}
   const {registerHooks:crashHooks}=await import('node:module');
   crashHooks({load(url,ctx,next){const r=next(url,ctx);let s=String(r.source);
    if(url.endsWith('/server/index.ts')){
@@ -44,7 +46,7 @@ it('Q2 real Claude: a crash at session start cannot persist a false frame bit',a
  const w=await proofWorld('claude','none',instrumentation);try{
   const bot=await w.bot();
   await w.api('POST',`/api/bots/${bot.id}/messages`,{threadId:bot.threadId,text:'Crash at the first framed native event.'});
-  await expect.poll(()=>w.fixture.child.signalCode,{timeout:15000}).toBe('SIGKILL');
+  await expect.poll(()=>wasSelfKilled({status:w.fixture.child.exitCode, signal:w.fixture.child.signalCode, stderr:w.log()}),{timeout:15000}).toBe(true);
   const rows=w.read(db=>db.prepare("SELECT 1 FROM sqlite_schema WHERE name='memory_session_state'").get()
    ?db.prepare('SELECT had_frame FROM memory_session_state WHERE thread_id=?').all(bot.threadId):[]);
   expect(rows.length).toBeGreaterThan(0);expect(rows.every(row=>Number(row.had_frame)===1)).toBe(true);

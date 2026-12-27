@@ -9,6 +9,7 @@ import { probeInstances } from "@/lib/instances-probe";
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, ExternalLink, LogIn, TerminalSquare } from "lucide-react";
 import { api, useStore, type EngineInstall, type InstanceInfo } from "@/state/store";
+import type { ListOrder } from "@/state/hydrate-bodies";
 import { cn } from "@/lib/cn";
 import { EngineManagement } from "./EngineManagement";
 import { FluxKeyCard } from "./FluxKeyCard";
@@ -230,10 +231,10 @@ export function EngineSetup({
     checkGate.current = true;
     setChecking(true); setCheckError(null); setCheckMessage(null);
     try {
-      const { instances }: { instances: InstanceInfo[] } = await probeInstances("/api/instances?fresh=1", api);
+      const { instances, listed }: { instances: InstanceInfo[]; listed?: ListOrder } = await probeInstances("/api/instances?fresh=1", api);
       const current = instances.find((item) => item.instanceId === instance.instanceId);
       if (!current) throw new Error("This engine was not returned. Refresh Settings and try again.");
-      dispatch({ type: "instances", instances });
+      dispatch({ type: "instances", instances, listed });
       if (current.snapshot.state === "available" && (!authRequired || current.snapshot.authenticated === true)) onReady?.();
       setCheckMessage(checkAgainMessage(current, { signInOnly: current.snapshot.state === "available" && needsSignIn(current), installStarted: installStarted.current, cloudIntent: intent === "cloud" }));
     } catch (error) {

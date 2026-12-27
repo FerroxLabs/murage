@@ -1,7 +1,8 @@
 // Local updater files only. No publisher is registered with electron-builder.
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 
 export async function writeAppUpdate(context, resources) {
@@ -34,6 +35,8 @@ export function macFeedMinimumSystemVersion(configuration) {
   return `${Number(floor[1]) + 9}.0.0`;
 }
 
+const NOTES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'release-notes');
+
 // afterAllArtifactBuild receives final installer paths, including both Mac
 // architectures. Stapling later refreshes their hashes with regenerate-mac-feed.
 // A Windows build's zip has the Mac zip's name (Murage-<version>-x64.zip): it is
@@ -58,6 +61,9 @@ export default function writeUpdateFeeds(result) {
     const versions = new Set(files.map(file => /^Murage-(\d+\.\d+\.\d+)-/.exec(file.url)?.[1]));
     if (versions.size !== 1 || versions.has(undefined)) throw new Error('update artifacts must have one canonical version');
     const info = {version: [...versions][0], files, path: files[0].url, sha512: files[0].sha512, releaseDate: new Date().toISOString()};
+    // The update card's "What's new" lines come from the feed (electron/release-notes-text.mjs). A build without notes has none.
+    const notes = join(NOTES_DIR, `${info.version}.md`);
+    if (existsSync(notes)) info.releaseNotes = readFileSync(notes, 'utf8');
     if (feed === 'latest-mac.yml') info.minimumSystemVersion = macFeedMinimumSystemVersion(result.configuration);
     writeFileSync(join(result.outDir, feed), stringify(info));
   }

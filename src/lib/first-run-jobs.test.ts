@@ -23,6 +23,7 @@ import {
   type FirstRunJobWorld,
   type FirstRunSearchRouting,
 } from "./first-run-jobs";
+import { SETUP_FLUX_PROVED_ANSWER, SETUP_FLUX_UNPROVED_ANSWER } from "../../shared/first-run-chief";
 import { SETUP_JOB_APPS, type SetupJobApp } from "../../shared/setup";
 
 /**
@@ -374,6 +375,15 @@ describe("the status line the Chief opens with", () => {
     expect(chiefState(READY)).toBe("connected");
     expect(chiefStatusLine(READY, "qwen3:8b on Ollama"))
       .toBe("Connected. Smart routing on, and your apps are a click away when a job needs them.");
+  });
+
+  // CONNECTEDWORDS-1028: the Chief had just said "I could not reach Flux Router", and the next card said Connected.
+  it("claims no connection for a key that is saved and was never tried", () => {
+    const view = (note: string) => ({ fluxReady: true, nothingToThinkWith: false, nothingCanAnswer: false, connectedJobApps: [],
+      steps: [{ id: "flux" as const, status: "done" as const, note }] });
+    const line = (note: string) => chiefStatusLine(firstRunJobWorld(view(note), "anonymous"), "Claude Code");
+    expect(line(SETUP_FLUX_UNPROVED_ANSWER)).toBe("");
+    expect(line(SETUP_FLUX_PROVED_ANSWER)).toBe("Connected. Smart routing on, and your apps are a click away when a job needs them.");
   });
 
   it("says plainly that nothing can answer yet on a blank machine", () => {

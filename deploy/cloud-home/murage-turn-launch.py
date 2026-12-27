@@ -2556,6 +2556,8 @@ def validate_request(request, manifest_path=ENGINE_MANIFEST, manifest_uid=0, eng
     # The request's env is a proposal: engine_environment() keeps only the names this
     # engine is allowed, pins every path itself and drops the rest (never a strip list).
     env, dropped = engine_environment(engine, home, env, scratch, bot)
+    if engine == "fuigoAgent" and "-m" in args:
+        env["FUIGO_DEFAULT_MODEL"] = args[args.index("-m") + 1]
     # Fuigo's FluxRouter base names point at this image's one Flux host (or the routed turn's own base), or the turn refuses.
     dropped += check_fuigo_base_env(engine, env, render)
     # The env the engine will actually receive (the allowlist already dropped every name it may not have).
@@ -2984,6 +2986,7 @@ ENGINE_ENV_PIN = {
                    # accepted (GrokBuild r2): the proxy may try up to four addresses in series plus TLS, which can
                    # outlast 15 s; MAX_RETRIES=3 then retries that connect. FUIGO_UNCHARGED_401_PARK is not
                    # here: it is pinned per turn (FUIGO_KEYED_PIN, engine_environment).
+                   "FUIGO_MAX_MCP_OUTPUT_BYTES": "131072",
                    "FUIGO_MAX_RETRIES": "3", "FUIGO_CONNECT_TIMEOUT_SECS": "15",
                    # Compaction's wall clock held at Fuigo's own 300 s default (FUIGO-NO-SILENT-HANG r4): Fuigo reads this
                    # env first, then a remote setting, then 300 (fuigo-shell util/config/resolve/compaction.rs), so the pin
@@ -3078,6 +3081,12 @@ def engine_environment(engine, home, proposal, scratch=(), bot=None):
     if bot_opencode:
         env["OPENCODE_CONFIG_CONTENT"] = opencode_turn_config(proposal.get("OPENCODE_CONFIG_CONTENT"))
     if engine == "fuigoAgent":
+        # A routed model can have a smaller window. Keep the legacy floor in its private home.
+        limit = proposal.get("FUIGO_MAX_MCP_OUTPUT_BYTES", "").strip()
+        if re.fullmatch(r"\+?0*[0-9]{1,20}", limit):
+            value = int(limit.lstrip("+0") or "0")
+            if (20000 if scratch else int(pinned["FUIGO_MAX_MCP_OUTPUT_BYTES"])) <= value < 2**64:
+                pinned["FUIGO_MAX_MCP_OUTPUT_BYTES"] = str(value)
         # The FUIGO_ prefix scrub: Fuigo reads hundreds of FUIGO_ names, so none survives unless it is
         # an allowed name. Dropped here by prefix (not by listing), then the pins go on last.
         for key in [key for key in env if key.startswith("FUIGO_") and key not in ENGINE_ENV_ALLOW["fuigoAgent"]]:

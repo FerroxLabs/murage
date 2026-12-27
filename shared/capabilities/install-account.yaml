@@ -34,18 +34,17 @@ entries:
       - Is there an admin console for my team?
       - Enforce a policy on all my staff's bots
     answer: >
-      Not today. Each install has one owner, and each bot has its own permission level: Automatic,
-      Ask first, Auto or No limits. Automatic and No limits are set only in the desktop app.
+      Each install has one owner. Choose Ask or Auto for each bot.
+      The desktop app also offers Full access and No limits.
     limits: >
-      There is no shared admin console or policy lock. Set each bot's level in its Bot settings under
-      Permissions.
+      There is no shared admin console or policy lock.
     ask_your_bot: Ask your bot to write a setup checklist your staff follow on their own installs.
-    settings_path: Bot settings → Permissions
+    settings_path: Bot settings → Permissions → Level for new chats
     platforms: [all]
     engines: [all]
     anchors:
-      - bot-settings:permissions
-      - 'file:src/components/BotPermissionDefault.tsx#mode: "unlimited", label: "No limits"'
+      - settings-control:permissions/approvals
+      - 'file:src/lib/fold-words.ts#mode === "unlimited" ? "No limits" : mode === "full" ? "Full access" : mode === "auto" ? "Auto" : "Ask"'
     verified: 1.0.10
     doc: features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits
     internal: KB install-account-86; CANNOT-ANSWERS-109 item 5.

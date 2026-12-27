@@ -1,6 +1,7 @@
 import { fluxRouteFor, registerBusyloopPayloadSite } from "../shared/flux-route.ts";
 import { z } from "zod";
 
+import { OPENAI_IMAGE_DEFAULT } from "../shared/image-capabilities.ts";
 import { fluxKey } from "./flux-config.ts";
 import { FLUX_OPENAI_BASE } from "./flux-routing.ts";
 import { fluxCallHeaders, isFluxUrl } from "./flux-memory-headers.ts";
@@ -125,7 +126,7 @@ export const FLUX_IMAGE_ARM = "gpt-image-25-high";
 export const FLUX_IMAGE_TIER_NOT_AN_ALIAS = "flux-image";
 
 const OPENAI_IMAGE_URL = "https://api.openai.com/v1/images/generations";
-const OPENAI_IMAGE_MODEL = "gpt-image-2";
+const OPENAI_IMAGE_MODEL = OPENAI_IMAGE_DEFAULT;
 
 /**
  * Every route that could draw this avatar, best first. THE one resolver: a

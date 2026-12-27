@@ -7,6 +7,7 @@ import { afterEach, expect, it } from "vitest";
 import { denyLookup, sessionLookup } from "./deny-read.ts";
 import { commitRevoke, inheritMarks, DELETED_CHAT_CARRIED_SQL, DELETED_CHAT_REPLIES_SQL, DELETED_CHAT_TURNS_SQL } from "./revoke-commit.ts";
 import { deletedChatRepliesKeptFrom } from "./deleted-chat-reply.ts";
+import { closeTurnLineage, openTurnLineage, recordTurnReads, writeSessionLineage } from "./lineage-write.ts";
 import { LINEAGE_TURN } from "./schema.ts";
 import { setMemoryCaptureRoster } from "./capture-scope.ts";
 import type { MemoryRoster } from "./policy.ts";
@@ -184,4 +185,53 @@ it("a line another chat makes from a marked reply takes the mark and moves the f
   expect(steps(18, 22, 61), "FROM A RUN THAT HOLDS IT: the range's step and the mark's").toBe(2);
   f.db.exec("BEGIN IMMEDIATE"); commitRevoke(f.db, { kind: "line", threadId: "KEPT", messageIds: ["g22"], cause: "forget" }); f.db.exec("COMMIT");
   expect(steps(18, 22, 62), "FROM A RUN THAT HOLDS A FORGOTTEN REPLY: the forget's step and the mark's").toBe(2);
+});
+
+/** The chat KEPT belongs to a person the owner linked, not to the owner (human-principals.ts bindHumanThread's row). */
+const guest = (f: WritetimeFixture, intent = JSON.stringify({ personId: "guest", bindingId: "b-guest", revision: 1 })) => {
+  f.db.exec("PRAGMA ignore_check_constraints=ON"); // a damaged file: the table's own check refuses such a row
+  f.db.prepare("INSERT INTO memory_scope_bindings VALUES('human-thread:KEPT','s-bot','human-thread','KEPT',1,'granted',?)").run(intent);
+  f.db.exec("PRAGMA ignore_check_constraints=OFF");
+};
+for (const [who, intent] of [["a person who is not the owner", undefined], ["a person whose binding cannot be read", "{"]] as const) it(`GUESTCHATSESSION: a bot's chat with ${who}: a session begun after the marked reply ends`, () => {
+  setMemoryCaptureRoster(() => roster("bot"));
+  const f = fixture();
+  guest(f, intent);
+  source(f, "s-gone", "GONE");
+  receipt(f, "b-live", "KEPT", [20], ["s-gone"]);
+  f.sessionLineage("KEPT", "claude", "held", 15, 25).sessionLineage("KEPT", "claude", "earlier", 1, 12).sessionLineage("KEPT", "claude", "later", 22, 30);
+  expect(() => remove(f, "GONE"), "THE DELETE SUCCEEDS").not.toThrow();
+  const states = ["held", "earlier", "later"].map(session => sessionLookup(f.db, { threadId: "KEPT", driverInstance: "claude", nativeSession: session }, { audience: null }).state);
+  expect(states, "EVERY SESSION THAT REACHED THE LINE").toEqual(["withheld", "shown", "withheld"]);
+});
+
+for (const [place, kind, person, ends] of [["a room", "group", false, true], ["a bot's own chat with the owner", "bot", false, true], ["a bot's chat with somebody else", "bot", true, true]] as const) it(`LATESESSION: a session reported only after the deletion, in ${place}: ${ends ? "ends" : "stays"}`, () => {
+  setMemoryCaptureRoster(() => roster(kind));
+  const f = fixture();
+  if (person) guest(f);
+  source(f, "s-gone", "GONE"); source(f, "s-two", "TWO");
+  receipt(f, "b-live", "KEPT", [20], ["s-gone"]); receipt(f, "b-two", "KEPT", [22], ["s-two"]);
+  const session = (nativeSession: string) => ({ threadId: "KEPT", driverInstance: "claude", nativeSession });
+  const state = (name: string) => sessionLookup(f.db, session(name), { audience: null }).state;
+  const open = (turnId: string) => openTurnLineage(f.db, { threadId: "KEPT", turnId });
+  const report = (name: string, turn: ReturnType<typeof open>) => { f.db.exec("BEGIN IMMEDIATE"); expect(writeSessionLineage(f.db, session(name), turn, true), `SETUP ${name} reported`).toBe(true); f.db.exec("COMMIT"); };
+  const before = open("before");
+  report("on-time", before);
+  expect(state("on-time"), "SETUP nothing deleted yet").toBe("shown");
+  remove(f, "GONE");
+  const after = open("after");
+  report("late", before); report("fresh", after);
+  expect(state("late"), "ITS PROMPT WAS BUILT BEFORE THE DELETION").toBe(ends ? "withheld" : "shown");
+  expect(state("fresh"), "ITS PROMPT WAS BUILT AFTER IT").toBe("shown");
+  const marks = () => Number(f.db.prepare("SELECT count(*) AS n FROM memory_deny_session WHERE thread_id='KEPT' AND native_session='late'").get()!.n);
+  report("late", before);
+  expect(marks(), "ONE MARK, reported twice").toBe(ends ? 1 : 0);
+  // a running turn that read something writes the session row too (thread tools)
+  const reading = open("reading");
+  report("reading", reading);
+  remove(f, "TWO");
+  f.db.exec("DELETE FROM memory_deny_session WHERE native_session='reading'");
+  expect(recordTurnReads(f.db, reading, [])).toBe(true);
+  for (const turn of [before, after, reading]) closeTurnLineage(turn);
+  expect(state("reading"), "A RUNNING TURN'S READ").toBe(ends ? "withheld" : "shown");
 });

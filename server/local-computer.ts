@@ -89,7 +89,7 @@ function sameDriverFileIdentity(expected: unknown, actual: Record<string, string
 }
 
 /** The cua-driver release and daemon contract this build mounts (shared with the Windows decoder, CONTRACT-REQ C1). */
-export const CUA_DRIVER_VERSION = "0.73.7";
+export const CUA_DRIVER_VERSION = "0.84.1";
 export const CUA_CONTRACT_VERSION = "0.9.0";
 
 /** cua-driver (0.55.0 and later) sends telemetry and checks for updates unless told not to; upstream reads "0" and "false" as off for telemetry. */

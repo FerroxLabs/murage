@@ -48,12 +48,13 @@ const also = () => [...(card()?.querySelectorAll<HTMLElement>('[data-testid="mem
 it("W-SC2 a stored forget by id that names other lines lists each as 'Also remembered', and 'Forget these too' sends exactly those ids (section C)", async () => {
   forgetAnswer = { notes: 1, entries: 1, stored: true, done: false, pending: ["engine-sessions"], also: [{ id: "m-rex", threadId: "t-said", text: "His name is Rex." }] };
   await forgetNote("Owner's dog: Rex");
+  expect(card()?.querySelector('[role="status"]')?.textContent).toBe("Forgotten wherever the same words were found. Check the bot's notebook for other wording.");
   const listed = also(), offered = Boolean(button("Forget these too"));
   await press("Forget these too");
   await settle();
   const lines = sent.filter(body => body.action === "lines-forget");
   expect({ listed, offered, lines, after: also(), said: card()?.querySelector('[role="status"]')?.textContent })
-    .toEqual({ listed: ["Also remembered: His name is Rex."], offered: true, lines: [{ action: "lines-forget", lines: [{ id: "m-rex", threadId: "t-said" }] }], after: [], said: "Forgotten. A chat that is open right now lets go of it at its next message." });
+    .toEqual({ listed: ["Also remembered: His name is Rex."], offered: true, lines: [{ action: "lines-forget", lines: [{ id: "m-rex", threadId: "t-said" }] }], after: [], said: "Forgotten wherever the same words were found. Check the bot's notebook for other wording." });
 });
 
 it("W-SC3 a forget whose answer names no other line lists nothing and offers no 'Forget these too' (section C: no match = reply unchanged)", async () => {
@@ -94,6 +95,7 @@ it("H130-also a pending safety copy leaves the other recallable lines and their 
   forgetAnswer = { stored: false, pending: ["rescue-copy"], rescueCopies: [{ place: "memcore.db.corrupt-1740000000000" }],
     also: [{ ...line, text: "His name is Rex." }] };
   await forgetNote("Owner's dog: Rex");
+  expect(card()?.querySelector('[role="status"]')?.textContent).not.toBe("Forgotten wherever the same words were found. Check the bot's notebook for other wording.");
   const listed = also(), warning = card()?.textContent?.includes("memcore.db.corrupt-1740000000000");
   await press("Forget these too");
   await settle();

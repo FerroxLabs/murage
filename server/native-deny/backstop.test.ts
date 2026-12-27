@@ -1,3 +1,4 @@
+import { posixHomes } from "../testing/posix-homes.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
 import { mkdtempSync, writeFileSync, symlinkSync, statSync, utimesSync } from "node:fs";
 import { compileDenySpec, testTools } from "./test-support.ts";
@@ -11,7 +12,7 @@ import { GATE_MESSAGE_BYTES } from "./upstream.ts";
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) removeTempDirSync(d); });
 export function fixture(extra = {}) {
-  return createNativeDenySession({ turnId: "turn", engine: "codex", onTamper: () => {}, log: () => {}, tools: testTools, generation: 1, policyHash: sha256("policy"), spec: compileDenySpec({ refusals: [{ kind: "path", value: "/tmp/refused", reason: "owner" }, { kind: "tool", value: "web_search", reason: "off" }], selfPaths: ["/tmp/native-config"] }), cwd: "/tmp", home: "/home/alice", shell: { path: "/bin/bash", mode: "command" }, envSha256: sha256("env"), ...extra });
+  return createNativeDenySession({ turnId: "turn", engine: "codex", onTamper: () => {}, log: () => {}, tools: testTools, generation: 1, policyHash: sha256("policy"), spec: compileDenySpec({ refusals: [{ kind: "path", value: "/tmp/refused", reason: "owner" }, { kind: "tool", value: "web_search", reason: "off" }], selfPaths: ["/tmp/native-config"] }), cwd: "/tmp", home: `${posixHomes}/alice`, shell: { path: "/bin/bash", mode: "command" }, envSha256: sha256("env"), ...extra });
 }
 const call = (s: ReturnType<typeof fixture>, name: string, args: unknown) => makeNativeDenyRequest(s, name, args);
 
@@ -26,7 +27,7 @@ describe("T-BS-1 reader parity", () => {
     const s = fixture();
     expect((await decideNoLimitsNative(s, { ...call(s, "exec_command", { cmd: "echo hi" }), outside: true })).allow).toBe(true);
     for (const [name, args] of [["write_file", { path: "/etc/x" }], ["read_file", { path: "/tmp/refused/x" }], ["search", { path: "/tmp/refused" }], ["web_search", { query: "x" }], ["exec_command", { cmd: "cat /tmp/refused/x" }]] as const) expect((await decideNoLimitsNative(s, call(s, name, args))).allow).toBe(false);
-    expect((await decideNoLimitsNative(s, call(s, "write_file", { path: "/home/alice/ok" }))).allow).toBe(true);
+    expect((await decideNoLimitsNative(s, call(s, "write_file", { path: `${posixHomes}/alice/ok` }))).allow).toBe(true);
   });
   it("M25 nonempty stdin is denied, empty polling is allowed", async () => {
     const s = fixture();

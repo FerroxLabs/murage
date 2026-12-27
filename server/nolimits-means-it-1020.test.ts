@@ -7,6 +7,7 @@
 // fails on base 2fba37df6 (server/outside-scan.ts does not exist there and the hit has no `couldNotRead`). Fixture
 // strings are inert data, never executed.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
 import { nlh0 } from "./testing/marks-nlh0.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 
@@ -163,7 +164,7 @@ describe("4 the marking scan", () => {
     expect(outsideScanMarks("ls", { registry, cwd: "/work/clone" })).toEqual(["cloned folder"]);
   });
   it("TE-RUN: a session edit run by a shell or as ./ marks", () => {
-    const sessionEdits = new Set(["/w/helper.sh"]);
+    const sessionEdits = new Set([resolve("/w/helper.sh")]);
     expect(outsideScanMarks("bash helper.sh", { cwd: "/w", sessionEdits })).toContain("interpreter");
     expect(outsideScanMarks("./helper.sh", { cwd: "/w", sessionEdits })).toContain("interpreter");
     expect(outsideScanMarks("cat helper.sh", { cwd: "/w", sessionEdits })).toEqual([]);
