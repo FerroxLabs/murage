@@ -12,6 +12,7 @@ import { walMaintenanceReady } from "../wal-maintenance.ts";
 import { Store } from "../store.ts";
 import { PublishOperations, expectedFingerprint, publishAnswerAllowed, siteSlug } from "./publish-ops.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
+import { wireThread } from "../transcript-page.ts";
 
 const TOKEN = "nfp_SECRET_TOKEN_123";
 let workspace = "";
@@ -730,4 +731,101 @@ it("an update whose record could not be saved, or whose address is odd, does not
   expect(f.store.messageById(f.bot.threadId, message.id)!.card!.detail).toContain("the new version may still go live. Open https://my-shop.netlify.app to check.");
   const odd = (await lostUpload({ site: "update", lost: () => json(200, { id: "dep-2", ssl_url: "https://site.internal" }) })).told;
   expect(odd).toBe("The new version was uploaded, but Netlify gave an address I will not open. Open https://my-shop.netlify.app to check.");
+});
+
+it.each(["ask", "unlimited"] as const)("a site name with no letter an address can carry never goes to the bot's only live site (%s)", async level => {
+  const f = await fixture({ level, sites: [owned()] });
+  const job = f.operations.publish(f.actor, { folder: "site", name: "東京カフェ" });
+  const ended = job.then(() => "published", (error: { code?: string }) => error.code);
+  // below No limits the wrong update waits on a card: end the turn so the outcome is read either way
+  setTimeout(() => f.controller.abort(), 500);
+  expect(await ended).toBe("bad-name");
+  expect(f.net.calls).toEqual([]);
+  expect(f.store.messagesFor(f.bot.threadId).some(m => m.card?.tool === "publish_site")).toBe(false);
+});
+
+it("no name, or a blank one, still updates the bot's only site", async () => {
+  for (const name of [undefined, "", "  "]) {
+    const f = await fixture({ level: "unlimited", sites: [owned()] });
+    expect(await f.operations.publish(f.actor, { folder: "site", name })).toMatchObject({ status: "live" });
+    expect(f.net.calls.some(call => call === "POST https://api.netlify.com/api/v1/sites")).toBe(false);
+  }
+});
+
+it("a site id decides the site: a name no address can carry is ignored with it", async () => {
+  const f = await fixture({ level: "unlimited", sites: [owned()] });
+  expect(await f.operations.publish(f.actor, { folder: "site", name: "東京カフェ", siteId: SITE_ID })).toMatchObject({ status: "live" });
+  expect(f.net.calls.some(call => call === "POST https://api.netlify.com/api/v1/sites")).toBe(false);
+});
+
+// A sender is the owner's signed context or "" (an unsigned one); undefined is a turn that recorded none (a routine), which every reader sees.
+it.each([{ first: "owner-subject", newer: "" }, { first: "", newer: "owner-subject" }, { first: undefined, newer: "owner-subject" }, { first: undefined, newer: "" }])("a late notice keeps the readers of its own turn, and the replies of the newer turn keep theirs ($first, then $newer)", async ({ first, newer }) => {
+  const net = netlify(); const f = await fixture({ net, level: "unlimited" }); const { store, bot: { threadId } } = f;
+  const say = (role: "user" | "bot", text: string, senderSubject?: string) => store.appendMessage(threadId, { role, kind: "text", text, ...(senderSubject === undefined ? {} : { senderSubject }) });
+  const greeting = store.activePath(threadId).length;
+  say("user", "Publish my shop", first);
+  const original = net.fetchImpl.getMockImplementation()!;
+  net.fetchImpl.mockImplementation(async (input, init) => {
+    if (init?.method === "DELETE") return json(500, {});
+    if (init?.method === "POST" && String(input).endsWith("/deploys")) {
+      say("bot", "Uploading now"); say("user", "Hello", newer); say("bot", "One moment");
+      throw new TypeError("fetch failed");
+    }
+    return original(input, init);
+  });
+  await f.operations.publish(f.actor, { folder: "site", name: "my-shop" }).catch(() => {});
+  say("bot", "Hello to you");
+  const rows = store.activePath(threadId).slice(greeting);
+  const read = (viewer?: string) => {
+    const shown = new Set(wireThread(store, threadId, { messages: rows }, { viewer }).messages!.map(row => row.id));
+    return rows.filter(row => shown.has(row.id)).map(row => row.text?.includes("The site may be online") ? "NOTICE" : row.text);
+  };
+  const turnA = ["Publish my shop", "Uploading now", "NOTICE"], turnB = ["Hello", "One moment", "Hello to you"];
+  expect(read(newer)).toEqual(first === undefined ? [...turnA, ...turnB] : turnB);
+  expect(read(newer === "" ? "owner-subject" : "")).toEqual(turnA);
+  expect(read()).toEqual([...turnA, ...turnB]);
+});
+
+it("a site taken down through one bot leaves the list of every bot that had it, and no other site does", async () => {
+  for (const by of ["owner", "bot"] as const) {
+    const f = await fixture({ sites: [owned(), owned("keep-1")] }), second = f.store.createBot();
+    f.store.patchBot(second.id, { publishedSites: [owned(SITE_ID, "assigned"), owned("keep-2")] });
+    if (by === "owner") await f.operations.ownerTakeDown(f.bot.id, SITE_ID);
+    else {
+      const job = f.operations.takeDown(f.actor, { siteId: SITE_ID });
+      f.operations.resolve(f.actor.threadId, (await f.card()).card!.requestId!, "allow");
+      await job;
+    }
+    expect(f.operations.sitesFor(f.bot.id).map(site => site.siteId)).toEqual(["keep-1"]);
+    expect(f.operations.sitesFor(second.id).map(site => site.siteId)).toEqual(["keep-2"]);
+  }
+});
+
+it("a take-down that reached Netlify but lost its answer clears the site from the list", async () => {
+  const net = netlify(), original = net.fetchImpl.getMockImplementation()!;
+  let gone = false;
+  net.fetchImpl.mockImplementation(async (input, init) => {
+    if (init?.method === "DELETE") { gone = true; throw new TypeError("fetch failed"); }
+    return gone ? json(404, {}) : original(input, init);
+  });
+  const f = await fixture({ net, sites: [owned()] });
+  await f.operations.ownerTakeDown(f.bot.id, SITE_ID);
+  expect(f.operations.sitesFor(f.bot.id)).toEqual([]);
+});
+
+it("a site another Netlify account cannot see stays on every list while its address still answers", async () => {
+  for (const lost of [false, true]) for (const [status, left] of [[200, 1], [401, 1], [503, 1], [404, 0]] as const) {
+    const net = netlify();
+    net.fetchImpl.mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("https://api.netlify.com")) return new Response("", { status });
+      if (lost && init?.method === "DELETE") throw new TypeError("fetch failed");
+      return json(404, {});
+    });
+    const f = await fixture({ net, sites: [owned()] }), second = f.store.createBot();
+    f.store.patchBot(second.id, { publishedSites: [owned(SITE_ID, "assigned")] });
+    const done = f.operations.ownerTakeDown(f.bot.id, SITE_ID);
+    if (left) await expect(done).rejects.toMatchObject({ code: "not-found", message: expect.stringContaining("https://my-shop.netlify.app") });
+    else await done;
+    for (const bot of [f.bot, second]) expect(f.operations.sitesFor(bot.id), `${lost} ${status}`).toHaveLength(left);
+  }
 });

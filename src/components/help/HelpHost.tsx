@@ -27,13 +27,14 @@ import { t } from "@/lib/i18n";
 
 export type HelpKeyAction = "toggle" | "open" | null;
 interface KeyLike { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; isComposing?: boolean; defaultPrevented?: boolean }
-interface TargetLike { tagName?: string; isContentEditable?: boolean; type?: string }
+interface TargetLike { tagName?: string; isContentEditable?: boolean; type?: string; dataset?: { typing?: string } }
 
 const NOT_TYPING_INPUTS = new Set(["button", "checkbox", "radio", "submit", "reset", "range", "color", "file", "image"]);
 /** A box the owner types into: "?" there is a character, never a shortcut. */
 export function isTypingTarget(target: TargetLike | null | undefined): boolean {
   if (!target) return false;
-  if (target.isContentEditable) return true;
+  // The page of a browser the owner took (BrowserLiveView): a picture, but typing goes into it.
+  if (target.isContentEditable || target.dataset?.typing) return true;
   const tag = (target.tagName ?? "").toUpperCase();
   if (tag === "TEXTAREA" || tag === "SELECT") return true;
   return tag === "INPUT" && !NOT_TYPING_INPUTS.has((target.type ?? "text").toLowerCase());
@@ -169,10 +170,10 @@ export function HelpLauncher({ onOpen, inModal = false, docked = false }: { onOp
         aria-label={t("ux.l4a.panel.open")}
         onClick={onOpen}
         className={docked
-          ? "flex size-10 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink max-md:hidden"
+          ? "sb-ib max-md:hidden!"
           : "fixed right-0 top-1/2 z-[80] flex size-11 max-md:hidden -translate-y-1/2 items-center justify-center rounded-l-lg border border-r-0 border-hairline/50 bg-panel text-[16px] font-semibold text-ink-secondary shadow-xl hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border"}
       >
-        {docked ? <CircleHelp size={18} aria-hidden /> : "?"}
+        {docked ? <CircleHelp size={16} aria-hidden /> : "?"}
       </button>
       {inModal && (
         <button

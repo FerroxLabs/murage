@@ -115,3 +115,12 @@ describe("RoutineRunCard", () => {
     expect(hasRoutineExecutionTask(undefined, "execution-thread")).toBe(false);
   });
 });
+
+// up2-1225 #9584: the cut never leaves half of an emoji at the end of the line.
+it("shortens a run line without breaking an emoji", () => {
+  for (const pad of [0, 1]) {
+    const html = renderToStaticMarkup(createElement(RoutineRunCard, { message: message("completed", { summary: "a".repeat(pad) + "\u{1F600}".repeat(400) }) }));
+    expect(html).toContain("\u{1F600}…");
+    expect(html).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  }
+});

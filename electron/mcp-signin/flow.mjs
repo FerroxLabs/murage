@@ -125,10 +125,10 @@ export async function runSignInFlow(input, deps) {
     onListening: async (port) => {
       redirectUri = `http://127.0.0.1:${port}/callback`;
       client = own ? { clientId: own.clientId, ...(own.clientSecret ? { clientSecret: own.clientSecret } : {}) }
-        : sameIssuer ? reusableClient(stored, discovery.issuer, port) : null;
+        : sameIssuer ? reusableClient(stored, discovery, port) : null;
       if (!client) {
         if (!discovery.registrationEndpoint) { setupError = "no-registration"; throw new Error(setupError); }
-        const registered = await registerClient({ registrationEndpoint: discovery.registrationEndpoint, redirectUri, local: target.local, request });
+        const registered = await registerClient({ registrationEndpoint: discovery.registrationEndpoint, redirectUri, wantsSecret: discovery.wantsSecret, local: target.local, request });
         if (!registered.ok) { setupError = registered.error; throw new Error(setupError); }
         client = { clientId: registered.clientId, ...(registered.clientSecret ? { clientSecret: registered.clientSecret } : {}) };
       }

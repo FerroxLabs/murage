@@ -267,6 +267,36 @@ describe("the model gateway", () => {
     expect(g.calls).toHaveLength(0);
   });
 
+  const broken = (events: string) => {
+    let pulls = 0;
+    return new Response(new ReadableStream<Uint8Array>({ pull(controller) {
+      if (!pulls++ && events) controller.enqueue(new TextEncoder().encode(events)); else controller.error(new TypeError("terminated", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) }));
+    } }, { highWaterMark: 0 }), { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+  const delta = `data: ${JSON.stringify({ type: "response.output_text.delta", delta: "Hel" })}\n\n`;
+  it.each([
+    ["ChatGPT cannot be reached", "signin-chatgpt", "responses", true, () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) }); }, 502],
+    ["Grok cannot be reached", "signin-grok", "responses", true, () => { throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) }); }, 502],
+    ["ChatGPT drops before the first word", "signin-chatgpt", "chat/completions", true, () => broken(""), 502],
+    ["ChatGPT drops while an answer is collected", "signin-chatgpt", "responses", false, () => broken(delta), 502],
+    ["ChatGPT drops in the middle of an answer", "signin-chatgpt", "responses", true, () => broken(delta), "cut"],
+    ["Grok drops in the middle of an answer", "signin-grok", "responses", true, () => broken(delta), "cut"],
+  ] as const)("a network failure is an ordinary error and the turn goes on: %s", async (_name, id, route, stream, fail, expected) => {
+    const g = await gateway({ upstream: (_call, n) => n === 1 ? fail() : sse([{ type: "response.completed", response: { id: "resp_up", status: "completed", output: [] } }]) });
+    const headers = g.auth(id);
+    const ask = () => fetch(`${g.base(id)}/${route}`, { method: "POST", headers, body: JSON.stringify({ model: "gpt-5.5", stream, ...(route === "responses" ? { input: "hi" } : { messages: [{ role: "user", content: "hi" }] }) }) });
+    const first = await ask().then(async response => {
+      const text = await response.text().catch(() => null);
+      return text === null ? "cut" : response.status === 502 ? [502, JSON.parse(text).error.code] : [response.status, text];
+    }, () => "cut");
+    expect(first).toEqual(expected === "cut" ? "cut" : [502, "upstream_error"]);
+    // the same turn's next request is served: nothing ended it
+    const again = await ask();
+    expect(again.status).toBe(200);
+    await again.text();
+    expect(g.calls).toHaveLength(2);
+  });
+
   it("serves the model list from the saved catalog", async () => {
     const g = await gateway({ upstream: () => sse([]) });
     const list = await (await fetch(`${g.base()}/models`, { headers: g.auth() })).json();

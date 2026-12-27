@@ -15,9 +15,11 @@ import { setLocale } from "@/lib/i18n";
 import { effortLabel } from "@/lib/effort-label";
 import { botRoleTitle } from "@/lib/bot-role";
 import { PEER_CONTACT_LABEL, peerContactHint } from "@/lib/permission-mode";
-import { usageDetail } from "@/lib/usage";
+import { usageDetail } from "@/lib/usage-report";
 import { settingsRoleLabel } from "./bot-settings-sections";
 import { SettingsPanel } from "./SettingsPanel";
+// The usage page's words are in the lazy pack; the app loads it on both ways into the panel.
+import "@/lib/settings-copy";
 
 const store = vi.hoisted(() => ({ state: {} as Record<string, unknown> }));
 

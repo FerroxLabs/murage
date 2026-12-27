@@ -186,7 +186,7 @@
       "approve": null,
       "source": "always-ask",
       "rule": "unreadable",
-      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage asks before a command like this.",
       "reader": "held"
     }
   },
@@ -197,7 +197,7 @@
       "approve": null,
       "source": "always-ask",
       "rule": "unreadable",
-      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage asks before a command like this.",
       "reader": "held"
     }
   },
@@ -775,7 +775,7 @@
       "approve": null,
       "source": "always-ask",
       "rule": "unreadable",
-      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "This is longer than Murage reads ahead of running it, so it asks you first. Murage asks before a command like this.",
       "reader": "held"
     }
   },
@@ -1764,7 +1764,7 @@
       "source": "always-ask",
       "rule": "unreadable",
       "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
       "reader": "held"
     }
   },
@@ -1776,7 +1776,7 @@
       "source": "always-ask",
       "rule": "unreadable",
       "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
       "reader": "held"
     }
   },
@@ -1797,7 +1797,7 @@
       "source": "always-ask",
       "rule": "unreadable",
       "reason": "tokenizer",
-      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage always asks before a command like this, at every access level.",
+      "note": "Murage could not read this command well enough to tell what it would touch, so it asks you first. Murage asks before a command like this.",
       "reader": "held"
     }
   },

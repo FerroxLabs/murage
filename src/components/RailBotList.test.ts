@@ -182,14 +182,17 @@ describe("rail pins and the team count", () => {
     expect(html).toContain("Planning");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("Planning · 18");
+    // The number is in the tooltip alone.
+    expect(html).toContain('title="Expand Planning (18)"');
+    expect(html).not.toMatch(/>[^<]*18[^<]*</);
   });
 
-  it("the sidebar ranks unpinned sections, budgets the pins and omits department counts", () => {
+  it("the sidebar ranks unpinned sections, budgets the pins and names each section by its label alone", () => {
     const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
     expect(source).toContain("railBotsLimit(sectionCollapsed(PINNED_SECTION_ID) ? 0 : pinnedBots.length)");
     expect(source).toContain("rank: pins ? undefined : railRecency");
-    const header = source.slice(source.indexOf("<SidebarSectionHeader"), source.indexOf("name={sectionLabel(id)}") + 300);
-    expect(header).toContain("name={sectionLabel(id)}");
-    expect(header).not.toContain("count=");
+    const header = source.slice(source.indexOf("<SidebarSectionHeader"), source.indexOf('name={id === headId ? t("nav.yourBots") : sectionLabel(id)}') + 100);
+    // 1.0.28: the first section can be the list's own heading, "Your bots".
+    expect(header).toContain('name={id === headId ? t("nav.yourBots") : sectionLabel(id)}');
   });
 });

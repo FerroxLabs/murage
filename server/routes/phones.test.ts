@@ -12,7 +12,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, describe, expect, it } from "vitest";
 import { PhoneAuthorities } from "../phones/authority.ts";
 import { PhoneJobs, type BotOutcome } from "../phones/jobs.ts";
-import { PhoneRegistry, PhoneRevocations, initializePhones } from "../phones/registry.ts";
+import { PhoneRegistry, PhoneRevocations, initializePhones, runsWithoutCard } from "../phones/registry.ts";
 import { leaseAnswerSchema, pollSchema, targetedAnswerSchema } from "../../shared/phone-jobs-contract.ts";
 import { AskRevocations } from "../phones/ask-revocations.ts";
 import { askRevokeRoute, phoneRoute, type PhoneRouteAnswer, type PhoneRouteDeps } from "./phones.ts";
@@ -36,7 +36,9 @@ const OK_RESULT = { events: [{ id: "ev-1", title: "Standup SECRET-TITLE", start:
 
 interface Rig {
   deps: PhoneRouteDeps; jobs: PhoneJobs; registry: PhoneRegistry; revocations: PhoneRevocations; authorities: PhoneAuthorities;
-  rows: Array<{ threadId: string; text: string }>; db: DatabaseSync; advance(ms: number): void;
+  privateChat: { value: boolean }; rows: Array<{ threadId: string; text: string }>; db: DatabaseSync; advance(ms: number): void;
+  /** Operation ids handed to the notification, in order. */
+  parked: string[]; world: { noLimits: boolean };
 }
 /** One harness lifetime on a messages.db file. Building a second rig on the same file is a restart (memory is gone, the file stays). */
 function makeRig(file: string, grant: Record<string, string> = { calendar: "read", reminders: "read" }): Rig {
@@ -49,20 +51,23 @@ function makeRig(file: string, grant: Record<string, string> = { calendar: "read
   const salt = Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, "0");
   clearServiceQueueFixture('phone');
   const fixture = serviceQueueFixture(new Store(() => ({ instanceId: 'fixture', model: 'fixture' })));
-  const jobs = new PhoneJobs({
+  const parked: string[] = [];
+  const world = { noLimits: false };
+  const registry = new PhoneRegistry(db, () => t);
+  const jobs = new PhoneJobs({ marked: () => false, noLimits: () => world.noLimits, runsWithoutCard: (deviceId) => runsWithoutCard(registry.get(deviceId)),
     authorityFor: fixture.authorityFor,
     now: () => t,
     setTimer: (ms, fn) => { const id = ++n; timers.set(id, { at: t + ms, fn }); return () => { timers.delete(id); }; },
-    push: { park: () => {}, withdraw: () => {} },
+    push: { park: (job) => { parked.push(job.operationId); }, withdraw: () => {} },
     ids: () => `00000000-0000-4000-8000-${salt}${(++ids).toString(16).padStart(6, "0")}`,
     leaseToken: () => `lease${String(++ids).padStart(38, "0")}`.padEnd(43, "x"),
   });
   fixture.queue(jobs.approvalQueue());
-  const registry = new PhoneRegistry(db, () => t);
   const revocations = new PhoneRevocations(db, () => t);
   const authorities = new PhoneAuthorities();
   const rows: Array<{ threadId: string; text: string }> = [];
-  const deps: PhoneRouteDeps = { registry, revocations, jobs, authorities, grant: () => grant as never, askOffered: () => true, activity: (threadId, text) => { rows.push({ threadId, text }); } };
+  const privateChat = { value: true };
+  const deps: PhoneRouteDeps = { privateChat: () => privateChat.value, registry, revocations, jobs, authorities, grant: () => grant as never, askOffered: () => true, activity: (threadId, text) => { rows.push({ threadId, text }); } };
   const advance = (ms: number) => {
     const end = t + ms;
     for (;;) {
@@ -75,7 +80,7 @@ function makeRig(file: string, grant: Record<string, string> = { calendar: "read
     }
     t = end;
   };
-  return { deps, jobs, registry, revocations, authorities, rows, db, advance };
+  return { privateChat, deps, jobs, registry, revocations, authorities, rows, db, advance, parked, world };
 }
 
 interface Opts { body?: unknown; device?: string | null; companion?: boolean; desktop?: boolean; signal?: AbortSignal }
@@ -241,6 +246,111 @@ describe("the job routes", () => {
     expect((await ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/lease`, { body: { offerId: first.offerId } }))).body).toEqual({ active: false });
     expect((await pollOnce(rig)).jobs[0]!.offerId).not.toBe(first.offerId);
     expect((await ok(call(rig, "POST", "/api/phones/self/foreground", { body: { active: "no" } }))).status).toBe(400);
+  });
+  // An ordinary card, and a request already approved at No limits: a request reaches a phone the same way in both.
+  const allowIfSilent = (rig: Rig, silent: boolean) => {
+    if (!silent) return;
+    rig.world.noLimits = true;
+    for (const item of rig.jobs.pendingApprovals()) expect(rig.jobs.approvalQueue().answerNow(item.approvalId, { behavior: "allow" }).state).not.toBe("failed");
+  };
+  const RUNNING_APP = { ...REGISTRATION, platform: "android", appVersion: "1.0.13" };
+  const leaseOf = async (rig: Rig, operationId: string, offerId: string) => (await ok(call(rig, "POST", `/api/phones/self/jobs/${operationId}/lease`, { body: { offerId } }))).body as { active: boolean; leaseToken: string };
+  it.each([["an ordinary card", false], ["a request approved at No limits", true]] as const)("the app leaves the front during its poll: the poll ends at once, and %s goes to one notification and runs once", async (_name, silent) => {
+    const rig = makeRig(newDbFile());
+    await register(rig, A, RUNNING_APP);
+    let answered: unknown = "still waiting";
+    const poll = call(rig, "GET", "/api/phones/self/jobs").then((a) => { answered = a?.body; });
+    let otherAnswered = false;
+    const other = call(rig, "GET", "/api/phones/self/jobs", { device: B }).then((a) => { otherAnswered = true; return a; });
+    await ok(call(rig, "POST", "/api/phones/self/foreground", { body: { active: false } }));
+    await new Promise((r) => setTimeout(r, 5));
+    expect(answered).toEqual({ jobs: [] });
+    expect(otherAnswered).toBe(false);
+    await poll;
+    const job = open(rig);
+    allowIfSilent(rig, silent);
+    rig.advance(3000);
+    expect(rig.parked).toEqual([job.operationId]);
+    rig.advance(20_000);
+    expect(rig.parked).toEqual([job.operationId]);
+    const offer = (await pollOnce(rig)).jobs[0]!;
+    expect((await leaseOf(rig, job.operationId, offer.offerId)).active).toBe(true);
+    expect(await leaseOf(rig, job.operationId, offer.offerId)).toEqual({ active: false });
+    expect((await other)?.body).toEqual({ jobs: [] });
+  });
+  it.each([["an ordinary card", false], ["a request approved at No limits", true]] as const)("the app is gone and never said so: %s given to its open poll goes to one notification, and still runs once", async (_name, silent) => {
+    const rig = makeRig(newDbFile());
+    await register(rig, A, RUNNING_APP);
+    const abandoned = call(rig, "GET", "/api/phones/self/jobs");
+    const job = open(rig);
+    const given = ((await abandoned)?.body as { jobs: Array<{ offerId: string }> }).jobs[0]!;
+    allowIfSilent(rig, silent);
+    rig.advance(3000);
+    expect(rig.parked).toEqual([job.operationId]);
+    rig.advance(30_000);
+    expect(rig.parked).toEqual([job.operationId]);
+    // The answer was only slow: the number it carried still opens the one door, once.
+    expect((await leaseOf(rig, job.operationId, given.offerId)).active).toBe(true);
+    expect(await leaseOf(rig, job.operationId, given.offerId)).toEqual({ active: false });
+  });
+  it("the app is updated while its card is open: Allow on that card runs the request once", async () => {
+    const rig = makeRig(newDbFile());
+    await register(rig, A, { ...RUNNING_APP, appVersion: "1.0.12" });
+    const job = open(rig);
+    allowIfSilent(rig, true);
+    const card = (await pollOnce(rig)).jobs[0]!;
+    expect(card).not.toHaveProperty("permission");
+    await register(rig, A, RUNNING_APP);
+    // The updated app keeps its card and ignores this one.
+    const silent = (await pollOnce(rig)).jobs[0]!;
+    expect(silent).toMatchObject({ operationId: job.operationId, permission: "run" });
+    const taken = await leaseOf(rig, job.operationId, card.offerId);
+    expect(taken.active).toBe(true);
+    for (const offerId of [card.offerId, silent.offerId]) expect(await leaseOf(rig, job.operationId, offerId)).toEqual({ active: false });
+    expect((await ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/result`, { body: { leaseToken: taken.leaseToken, ok: true, result: OK_RESULT } }))).status).toBe(200);
+    expect((await job.outcome).kind).toBe("done");
+  });
+  it("a card left open over three polls: Allow and Not now work with its number, and a lowered grant still refuses it", async () => {
+    const grant: Record<string, string> = { calendar: "read" };
+    const rig = makeRig(newDbFile(), grant);
+    await register(rig);
+    const card = async () => {
+      const job = open(rig);
+      const offer = (await pollOnce(rig)).jobs[0]!;
+      for (let i = 0; i < 3; i++) { rig.advance(1000); await pollOnce(rig); }
+      const press = (verb: "lease" | "decline") => ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/${verb}`, { body: { offerId: offer.offerId } }));
+      return { job, press };
+    };
+    const no = await card();
+    expect((await no.press("decline")).status).toBe(200);
+    expect((await no.job.outcome).kind).toBe("declined");
+    const yes = await card();
+    const lease = (await yes.press("lease")).body as { active: boolean; leaseToken: string };
+    expect(lease.active).toBe(true);
+    expect((await ok(call(rig, "POST", `/api/phones/self/jobs/${yes.job.operationId}/result`, { body: { leaseToken: lease.leaseToken, ok: true, result: OK_RESULT } }))).status).toBe(200);
+    expect((await yes.job.outcome).kind).toBe("done");
+    const lowered = await card();
+    delete grant.calendar;
+    expect((await lowered.press("lease")).body).toEqual({ active: false });
+    expect((await lowered.job.outcome).kind).toBe("did_not_run");
+  });
+  it("a chat that stopped being private: a waiting request is not handed over, and an answer posts no activity row (PHONESHARED row 18)", async () => {
+    const rig = makeRig(newDbFile());
+    await register(rig);
+    const waiting = open(rig);
+    const offer = (await pollOnce(rig)).jobs[0]!;
+    rig.privateChat.value = false;
+    expect((await ok(call(rig, "POST", `/api/phones/self/jobs/${waiting.operationId}/lease`, { body: { offerId: offer.offerId } }))).body).toEqual({ active: false });
+    expect(await waiting.outcome).toMatchObject({ kind: "did_not_run" });
+    for (const stays of [true, false]) {
+      rig.privateChat.value = true; rig.rows.length = 0;
+      const job = open(rig);
+      const next = (await pollOnce(rig)).jobs[0]!;
+      const taken = (await ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/lease`, { body: { offerId: next.offerId } }))).body as { leaseToken: string };
+      rig.privateChat.value = stays;
+      expect((await ok(call(rig, "POST", `/api/phones/self/jobs/${job.operationId}/result`, { body: { leaseToken: taken.leaseToken, ok: true, result: OK_RESULT } }))).status).toBe(200);
+      expect(rig.rows).toHaveLength(stays ? 1 : 0);
+    }
   });
   it("a lease whose grant, registration or authority no longer holds is refused and the bot hears it did not run", async () => {
     const rig = makeRig(newDbFile());

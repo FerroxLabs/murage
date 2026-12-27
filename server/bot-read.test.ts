@@ -364,6 +364,9 @@ const RAW_READS: Record<string, number> = {
   // MAIN RULING INT-CONFLICT-DEFAULT 9537dc8215 / f685e86827e / 1cda27c601c:
   // Own approval presentation/terminal rows; no stored words are released by these reads.
   "channels/registered-questions.ts": 1,
+  // 1.0.28 Approve all in a chat: storeDeps hands partitionThread the one card row that the owner's window names by its display handle, to judge
+  // it as the id reads do; the card goes to the owner's own preview, never a row or its words to a bot.
+  "approve-all-thread.ts": 1,
   "decision/answer-as-send.ts": 1, "decision/implementation.ts": 12, "decision/records.ts": 3,
   // Source-only decision test doubles are scanned too; they are never production readers.
   "decision-wiring/runtime-fixture.ts": 3,
@@ -493,7 +496,8 @@ const RAW_READS: Record<string, number> = {
   "thread-summary.ts": 4,
   // 1.0.6 recall-forgotten (bb32902a5): thread_list's newestRememberedAt pages a thread's rowid, id, time and withheld stamp to find the newest
   // line the owner has not forgotten; only that time leaves, never a row or its words.
-  "thread-recall.ts": 2, "transcript-backfill.ts": 11, "transcript-seq.ts": 6,
+  // 1.0.28 step names: dropStepNamesChunk (transcript-backfill.ts) asks each row whether its step holds a name and takes it out; no word of a row leaves it.
+  "thread-recall.ts": 2, "transcript-backfill.ts": 12, "transcript-seq.ts": 6,
   // 1.0.18 D24 speech (b320b1a98): storedReplyTarget refuses anyone but the owner first, then reads the one bot reply the owner asked to
   // hear (messageById) to check it is a finished bot text line; its text goes to the owner's own speech provider, never to a bot.
   "tts/reply-target.ts": 1,

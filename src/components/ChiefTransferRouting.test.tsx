@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ dispatch: vi.fn(), api: vi.fn(), state: { bots: [] as any[], instances: [] as any[] } as any }));
 vi.mock("@/state/store", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/state/store")>()), api: mocks.api, useStore: () => ({ state: mocks.state, dispatch: mocks.dispatch }), useStoreActions: () => ({ dispatch: mocks.dispatch }) }));
 
-import { BotContextMenu, Sidebar } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
+import { BotContextMenu } from "./SidebarRowMenus";
 import { BotRoleControl } from "./BotRoleControl";
 type ChiefTransferRouting = typeof import("@/lib/chief-transfer");
 let routing: ChiefTransferRouting | undefined;
@@ -136,6 +137,7 @@ it("W19 Undo preflights the current Chief before deleting any imported routine o
   await act(async () => root.render(createElement(Sidebar, { open: true, onClose: vi.fn() })));
   await vi.waitFor(() => expect(texts()).toContain("Load fixture team"));
   await press("Load fixture team");
+  await vi.waitFor(() => expect(texts()).toContain("Undo"));
   await press("Undo");
   expect(mocks.api.mock.calls.filter(([, init]) => init?.method === "DELETE" || init?.method === "PATCH")).toEqual([]);
   expect(texts()).toContain("Choose a new Chief first. The imported Chief of Staff runs the workspace");

@@ -119,7 +119,10 @@ export const commandCodeSupport: AcpSupport = {
       throw new Error(`Command Code rejected permission mode "${COMMAND_CODE_MODE}": ${(error as Error).message}`);
     }
   },
-  buildPromptText: (turn) => (turn.system ? `${turn.system}\n\n${turn.text}` : turn.text),
+  buildPromptText: (turn) => (turn.system
+    // One user message is all this engine takes, so say which part is the person's: otherwise it answers the instructions.
+    ? `Your standing instructions, not a message to answer:\n\n${turn.system}\n\nThe message to answer:\n\n${turn.text}`
+    : turn.text),
 };
 
 export const CommandCodeAgentDriver = createAcpDriver(commandCodeSupport);

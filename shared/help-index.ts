@@ -2202,7 +2202,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Devices → The Murage phone app",
     "where": "Murage docs → Devices → The Murage phone app",
     "url": "https://murage.ai/docs/devices/phone-app#phone-tools",
-    "text": "With phone tools, your bots can use your phone when you ask them to. They can check your calendar and add events, read and add reminders, set alarms and timers, find a contact to start a text or a call, and see roughly where you are for things nearby. A bot only uses phone tools when you ask it for something. Each request shows a card on the phone, and you approve it there. Reading calendar details, contacts and reminders asks first too. A bot at No limits shows no card, and every phone tool your phone allows is open to it, your exact location included."
+    "text": "With phone tools, your bots can use your phone when you ask them to. They can check your calendar and add events, read and add reminders, set alarms and timers, find a contact to start a text or a call, and see roughly where you are for things nearby. A bot only uses phone tools when you ask it for something, and only in your private chats with it. Phone tools do not work in team chats, projects or rooms. Each request shows a card on the phone, and you approve it there. Reading calendar details, contacts and reminders asks first too. A bot at No limits shows no card, and every phone tool your phone allows is open to it, your exact location included.…"
   },
   {
     "id": "devices/phone-app#share-to-murage-and-ask-murage",
@@ -2299,7 +2299,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Approval levels: Automatic, Ask first, Auto and No limits",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
     "text": "Choose how a conversation is approved from the permission chip beside the message box. New bots start on Automatic, and the chip switches a conversation between Automatic and Ask first. The arrow beside it also offers Auto and No limits:\n- Automatic (the default for new installs): the bot reads, writes and runs things in its own folders and on your computer without asking. It still asks before a wipe, such as deleting your home folder, and before paying, messaging someone new, and posting where other people will see it. A payment that a web page, email or file may have steered is refused. An email you ask for yourself has its own rule, under Email you ask for below.…"
   },
@@ -2419,9 +2419,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "Turning on Full access or No limits",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#turning-on-full-access-or-no-limits",
-    "text": "If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under Bot settings → Permissions → Approvals.\n\nFull access and No limits can be switched on only in the desktop app. The first time for each bot you confirm a one-time warning (\"Give @bot full access?\" or \"Give @bot no limits?\", with Turn on full access or Turn on no limits). Switch back to Auto or Ask at any time."
+    "text": "If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under Bot settings → Permissions → Level for new chats.\n\nFull access and No limits can be switched on only in the desktop app. The first time for each bot you confirm a one-time warning (\"Give @bot full access?\" or \"Give @bot no limits?\", with Turn on full access or Turn on no limits). Switch back to Auto or Ask at any time."
   },
   {
     "id": "features/approvals-and-inspector#what-still-asks-under-full-access",
@@ -2429,9 +2429,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "How approval levels work (Automatic, Ask first, Auto, No limits), the stop line, Allow once, Allow for this task, Always allow, and the Always allowed list.",
     "heading": "What still asks under Full access",
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#what-still-asks-under-full-access",
-    "text": "- A turn started by a webhook asks as it would under Auto.\n- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under Bot settings → Permissions → Approvals.\n- Using or sending your keys asks, on your own Telegram, Slack and Discord messages too. An email you ask for yourself in the app is the exception.\n- Questions your bot asks you still reach you.\n\nRoutines run at their own level: see Routines."
+    "text": "- A turn started by a webhook asks as it would under Auto.\n- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under Bot settings → Permissions → Level for new chats.\n- Using or sending your keys asks, on your own Telegram, Slack and Discord messages too. An email you ask for yourself in the app is the exception.\n- Questions your bot asks you still reach you.\n\nRoutines run at their own level: see Routines."
   },
   {
     "id": "features/approvals-and-inspector#images",
@@ -2521,7 +2521,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Approvals and inspector",
     "where": "Murage docs → Features → Approvals and inspector",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#inspector",
-    "text": "Use Inspector when you need more detail than the conversation provides. It is useful for following tool calls, reconnect attempts, engine output, and long-running work."
+    "text": "In the conversation, Blocked means Murage stopped that step. If a change says Didn't finish, check what changed before trying again. Part of the work may have run.\n\nUse Inspector when you need more detail than the conversation provides. It is useful for following tool calls, reconnect attempts, engine output, and long-running work."
   },
   {
     "id": "features/approvals-and-inspector#when-a-run-disconnects",
@@ -4770,6 +4770,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "When Test passes, press Turn on for my bots. Bots that can use your own connected tools get them in your own chats: Fuigo, Claude, Codex and the other engines that mount tools. Each call asks you first unless the bot is on Full access or No limits.\n\nOnly you can use them. People who message your bots on Telegram, Slack or Discord never get your connected tools.\n\nIf a sign-in ends while a bot is working, the chat shows a Sign in card. On the computer running Murage the button signs you in and the bot carries on. On your phone the card says to finish sign-in on the computer running Murage."
   },
   {
+    "id": "features/mcp-servers#when-a-server-is-missing-from-a-reply",
+    "title": "Connected tools (MCP servers)",
+    "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
+    "heading": "When a server is missing from a reply",
+    "breadcrumb": "Murage docs → Features → Connected tools (MCP servers)",
+    "where": "Murage docs → Features → Connected tools (MCP servers)",
+    "url": "https://murage.ai/docs/features/mcp-servers#when-a-server-is-missing-from-a-reply",
+    "text": "If one of your servers fails, the bot still answers with its other tools, and the chat names the missing server and why. Murage tries it again with your next message. \"It needs a newer kind of tool connection than Murage has\" means the server only speaks MCP version 2026-07-28 or later. Use a version of it that also supports an earlier one."
+  },
+  {
     "id": "features/mcp-servers#values-a-command-server-needs",
     "title": "Connected tools (MCP servers)",
     "description": "Give your bots more tools by pasting a link, a command or the settings text a service gives you. Sign in or add a key, and what each message from Test means.",
@@ -5045,9 +5055,9 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "description": "Set up Telegram, Slack, Discord or WhatsApp to message your Chief of Staff from your phone, step by step, with pairing codes and what each one can do.",
     "heading": "Voice notes and Full access",
     "breadcrumb": "Murage docs → Features → Telegram, Slack, Discord and WhatsApp",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/messaging-apps#voice-notes-and-full-access",
-    "text": "A bot can send a voice note to these apps when you ask for one. Your own messages from these apps run at the bot's approval level, Full access and No limits included, unless you switch that off for the bot under Bot settings → Permissions → Approvals. Messages from other people always run at Ask first."
+    "text": "A bot can send a voice note to these apps when you ask for one. Your own messages from these apps run at the bot's approval level, Full access and No limits included, unless you switch that off for the bot under Bot settings → Permissions → Level for new chats. Messages from other people always run at Ask first."
   },
   {
     "id": "features/new-bot-and-team#the-menu",
@@ -5389,6 +5399,16 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "text": "In Settings → Skills press Import skill. Drop a skill's file, folder or zip on the drop zone, use Choose a file… or Choose a folder…, or paste a link to a skill on GitHub and press Import.\n\nThe skill is checked by Skill Guard first and is switched on for no bot until you choose. When it is done you see \"(name) is in your skills\" with Open it and Import another. If you already have a skill with that name, Murage asks whether to Replace it."
   },
   {
+    "id": "features/skills#skills-a-bot-starts-only-when-you-ask",
+    "title": "Skills and Skill Guard",
+    "description": "Find, import, read, edit and duplicate skills in Settings → Skills, add them to a bot, and what the Skill Guard results mean.",
+    "heading": "Skills a bot starts only when you ask",
+    "breadcrumb": "Murage docs → Features → Skills and Skill Guard",
+    "where": "Murage docs → Features → Skills and Skill Guard",
+    "url": "https://murage.ai/docs/features/skills#skills-a-bot-starts-only-when-you-ask",
+    "text": "If an imported skill's SKILL.md has disable-model-invocation: true, your bots don't start it on their own. Type / and the skill's name in the message box to run it."
+  },
+  {
     "id": "features/skills#skill-guard",
     "title": "Skills and Skill Guard",
     "description": "Find, import, read, edit and duplicate skills in Settings → Skills, add them to a bot, and what the Skill Guard results mean.",
@@ -5506,7 +5526,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#voice-through-flux",
-    "text": "Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Models & engines. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work."
+    "text": "Calls, spoken replies and voice notes speak, listen and look things up through Flux by default, using the Flux key saved under Models & engines. Your own keys (OpenAI, xAI, ElevenLabs and others) are optional and still work.\n\nOpenAI ends its speech models on 6 January 2027. From that day an OpenAI key on its own no longer speaks. With a Flux key your bots keep their voices; without one, a bot on an OpenAI voice speaks with the computer's own voice on Mac and Windows, in calls and when it reads replies aloud. Linux has no such voice, so there Murage says that spoken replies need an online voice service. Your saved voice stays for when a Flux key is added.…"
   },
   {
     "id": "features/voice-and-memory#default-voices",
@@ -5546,7 +5566,7 @@ export const HELP_INDEX: readonly HelpEntry[] = [
     "breadcrumb": "Murage docs → Features → Voice, calls, notifications and memory",
     "where": "Murage docs → Features → Voice, calls, notifications and memory",
     "url": "https://murage.ai/docs/features/voice-and-memory#calls",
-    "text": "A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.\n\nYou can talk over the bot on macOS, Windows and Linux; a spoken \"stop\" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say yes, no, or \"yes for the rest of the call\", which covers ordinary requests until you hang up. Routines, skills and using the computer are still asked each time, unless the bot is at No limits. A note of the call is left in the chat."
+    "text": "A call starts speaking on the first sentence instead of waiting for the whole answer. A fast voice layer answers straight away, does quick lookups, and hands real work to the bot's own engine, with live status while the engine works.\n\nYou can talk over the bot on macOS, Windows and Linux; a spoken \"stop\" stops it at once. Mute mutes your microphone, and Hang up ends the call. Approvals are asked out loud in plain words: say just yes or no. Anything longer decides nothing: the bot asks for a plain yes or no, and you can also use the buttons on the card in the chat. A spoken yes covers that one request, never the rest of the call.…"
   },
   {
     "id": "features/voice-and-memory#voice-notes",

@@ -66,13 +66,22 @@ export function drawerTakesEscape(event: EscapeKeyEvent, doc: Pick<Document, "qu
 /** True when this Escape is for a non-modal layer: it is Escape, no IME composition is ending, and no modal layer or
  * focus trap is open (they keep the key). The phone drawer closes on it, and the + menu on one pressed outside it. */
 export function escapePassesModals(event: EscapeKeyEvent, doc: Pick<Document, "querySelector"> | undefined): boolean {
-  if (event.key !== "Escape" || imeComposing(event)) return false;
+  return event.key === "Escape" && !imeComposing(event) && !modalIsOpen(doc);
+}
+
+/** A modal layer or a focus trap is open: it holds the keyboard, and nothing under it acts on a key. */
+function modalIsOpen(doc: Pick<Document, "querySelector"> | undefined): boolean {
   // PULLBACK-1018 Low (c): a loading or failed PAGE shell (LazyOverlay kind page: App.tsx pages, Needs you) sits under the
   // phone drawer, so the drawer keeps Escape over it. Any other layer, or any modal in the DOM, still holds the key.
   const layers = orderedLayers();
-  if (layers.length > 0 && layers.every(layer => layer.kind === "page")) return !doc?.querySelector(MODAL_WITHOUT_LAZY_SHELL);
-  if (activeTrapCount() > 0) return false;
-  return !doc?.querySelector(MODAL_ON_TOP);
+  if (layers.length > 0 && layers.every(layer => layer.kind === "page")) return !!doc?.querySelector(MODAL_WITHOUT_LAZY_SHELL);
+  return activeTrapCount() > 0 || !!doc?.querySelector(MODAL_ON_TOP);
+}
+
+/** True when a window-wide shortcut (Find, New bot, Settings, jump to a bot) may act: nobody used the key yet, no IME
+ * composition holds it, and no dialog is open over the screen it would change. */
+export function shortcutIsFree(event: EscapeKeyEvent, doc: Pick<Document, "querySelector"> | undefined): boolean {
+  return !event.defaultPrevented && !imeComposing(event) && !modalIsOpen(doc);
 }
 
 /** HEALTH-EXIT-FOLLOWUPS: the Esc a loading or failed panel overlay (data-lazy-overlay, the top layer) closes on: it

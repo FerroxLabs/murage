@@ -1,7 +1,7 @@
 import {spaceRequirement, volumeLayout, floorFor, implicatedVolumes} from "../shared/backup-space.mjs";
 import { normalizeBackupAgeDiagnostic } from "./backup-age-attestation.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, readdirSync, statfsSync } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, readdirSync, statfsSync } from "node:fs";
 import path from "node:path";
 import { readBackupIdentity } from "./backup-mode.mjs";
 import { pathWithin, samePath } from "../shared/path-identity.mjs";
@@ -11,8 +11,14 @@ import { createBackupStepLog } from "../shared/backup-progress.mjs";
 import { backupBudgetArgument, decideBackupBudget, readBackupBudgetArgument, validStoredDuration } from "../shared/backup-budget.mjs";
 import { offlineCeilingFor } from "./backup-offline-return.mjs";
 import { readSetupBackupRecord } from "../shared/setup-backup-record.mjs";
+import { compareVersions } from "../shared/rings-manifest.mjs";
 
 export const BACKUP_SCHEDULE_BINDINGS_KEY = "backupScheduleBindings";
+/** The record of the last attempt speaks only while every version that ran here keeps it. After a step back to one before 1.0.28 and
+ * forward again it ends: a press refused there left no trace. The file is written by every version once its window is up. */
+export function forgetAttemptOfOlderVersion(coordinator,{userData,appVersion}){
+  try{const last=readFileSync(path.join(userData,"last-started-version"),"utf8").trim();if(last!==appVersion&&/^\d+\.\d+\.\d+$/.test(last)&&compareVersions(last,"1.0.28")<0)coordinator.forgetAttempt();}catch{/* No version on record: nothing else ran here. */}
+}
 /** Settings L5: where the first run's backup step stands when the backup
  * host itself could not start. Nothing can be verified without it, but a
  * step the harness says is owed is still reported, so the card keeps its
@@ -179,6 +185,18 @@ export function createBackupScheduleHost(host) {
   const setupRecord=()=>{try{return readSetupBackupRecord(host.installation());}catch{return {kind:"unreadable"};}};
   /** The receipt was checked against the folder and key backups use now. */
   const receiptCurrent=(s,b)=>Boolean(s.lastVerified&&b&&s.lastVerified.installationRef===b.installationRef&&s.lastVerified.destinationRef===b.destinationRef&&s.schedule.installationRef===b.installationRef&&s.schedule.destinationRef===b.destinationRef&&s.schedule.recoveryRef===b.recoveryRef);
+  /** Are the folder, the key file and Murage's data folder still the ones of set-up? The same checks as a backup run.
+   * "unknown" when a check fails for another reason. */
+  function bindingState(b){
+    const missing=file=>{try{lstatSync(file);return false;}catch(error){if(["ENOENT","ENOTDIR"].includes(error?.code))return true;throw error;}};
+    try{
+      if(b.installationIdentity!==currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()))return "changed";
+      if(missing(b.destination))return "folder-missing";
+      if(missing(b.keyFile))return "key-missing";
+      if(!keyCurrent(b)||!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity)return "changed";
+      return "current";
+    }catch(error){return ["ENOENT","ENOTDIR"].includes(error?.code)||error?.message==="BACKUP_REFERENCE_CHANGED"?"changed":"unknown";}
+  }
   async function firstRunState(){
     const s=coordinator.status(),record=firstRunRecord(),server=setupRecord();
     let b=null,bindingsKnown=true;try{b=await read();}catch{bindingsKnown=false;}
@@ -221,8 +239,10 @@ export function createBackupScheduleHost(host) {
     if(offline)offline.stopped=true;
     host.stopCapture?.();
   }
+  /** Is the last checked backup's file in the chosen folder now, with its size? Only a look: nothing is read or decrypted. */
+  const fileState=(b,receipt)=>{try{const s=lstatSync(path.join(b.destination,receipt.jobId+".age"));return s.isFile()&&s.size===receipt.bytes?"there":"changed";}catch(error){return error?.code==="ENOENT"?"gone":"unknown";}};
   const publicStatus=async()=>{
-    const s=internalStatus();let refs;try{const b=await read();if(b)refs={installationRef:b.installationRef,destinationRef:b.destinationRef,recoveryRef:b.recoveryRef,destinationLabel:path.basename(b.destination),recoveryLabel:path.basename(b.keyFile)};}catch{lastError="BACKUP_BINDINGS_UNAVAILABLE";}
+    const s=internalStatus();let refs,binding,file,bindingError=null;try{const b=await read();if(b){binding=bindingState(b);if(s.lastVerified)file=fileState(b,s.lastVerified);refs={installationRef:b.installationRef,destinationRef:b.destinationRef,recoveryRef:b.recoveryRef,destinationLabel:path.basename(b.destination),recoveryLabel:path.basename(b.keyFile)};}}catch{binding="unknown";bindingError="BACKUP_BINDINGS_UNAVAILABLE";}
     let preUpgradeSupported=false;try{await assertUpgradeAllowed();preUpgradeSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
     let closedAppSupported=false;try{await assertClosedAllowed();closedAppSupported=true;}catch{/* Static capability refusal is not a schedule failure. */}
     const supported=host.supported(),checking=!supported&&Boolean(host.checking?.());
@@ -240,7 +260,7 @@ export function createBackupScheduleHost(host) {
     let firstRun;try{firstRun=await firstRunState();}catch{firstRun={eligible:false,completed:null,owed:false};}
     let waiting=s.waiting;
     if(waiting)try{const b=await read();if(b)waiting={...waiting,...spaceRequirement(await spaceInputs(s,b))};}catch{/* Preserve the wait when its folder is unreadable. */}
-    return {supported,firstRun,...(waiting?{waiting}:{}),...(restartBlocked?{relaunchBlocked:restartBlocked}:{}),...(heldBy?{heldBy}:{}),...(checking?{checking:true}:{}),...(unavailable?{unavailable}:{}),preUpgradeSupported,closedAppSupported,pending:running,enabled:s.enabled,restoreDeferred:s.restoreDeferred,revision:s.revision,phase:s.phase,schedule:s.schedule,lastVerified:s.lastVerified,lastClosedResult:s.lastClosedResult,...(s.reviewReason?{reviewReason:s.reviewReason}:{}),...(s.captureFailure?{captureFailure:s.captureFailure}:{}),...(s.lastSkipped?{lastSkipped:s.lastSkipped}:{}),refs,error:lastError};
+    return {supported,firstRun,...(waiting?{waiting}:{}),...(restartBlocked?{relaunchBlocked:restartBlocked}:{}),...(heldBy?{heldBy}:{}),...(checking?{checking:true}:{}),...(unavailable?{unavailable}:{}),preUpgradeSupported,closedAppSupported,pending:running,enabled:s.enabled,restoreDeferred:s.restoreDeferred,revision:s.revision,phase:s.phase,schedule:s.schedule,lastVerified:s.lastVerified,lastClosedResult:s.lastClosedResult,...(s.reviewReason?{reviewReason:s.reviewReason}:{}),...(s.captureFailure?{captureFailure:s.captureFailure}:{}),...(s.lastSkipped?{lastSkipped:s.lastSkipped}:{}),...(binding?{binding}:{}),...(file?{file}:{}),lastAttempt:s.lastAttempt,dueBy:coordinator.dueBy?.(),refs,error:bindingError??lastError};
   };
   const stopPolling=()=>{if(timer)clearInterval(timer);timer=null;};
   const start=()=>{stopPolling();let s;try{s=coordinator.status();}catch{return;}
@@ -292,6 +312,7 @@ export function createBackupScheduleHost(host) {
     upgradeRequest=(async()=>{
       const s=coordinator.status();
       if(pendingUpgrade())throw Error("BACKUP_UPGRADE_PENDING");
+      coordinator.beginAttempt?.();
       if(running)throw Error("BACKUP_BUSY");
       running=true;let intent;
       const token={cancelled:false,internalCleanup:false,committed:false,upgrade:true};operation=token;
@@ -443,13 +464,16 @@ export function createBackupScheduleHost(host) {
   }
   /** User-requested backup through the same handoff a due daily run takes.
    * Every precondition is proven before the workspace is asked to close. */
-  async function runNow(expectedRevision){
+  async function runNow(expectedRevision,refused=false){
     if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0)throw Error("INVALID_BACKUP_REQUEST");
     // 1.0.20 (Mac): Continue used to leave no trace when the start never
     // settled. Every press now logs, and so does every refusal.
     outcome("backup run-now requested");
-    try{return await runNowAdmitted(expectedRevision);}
-    catch(error){outcome(`backup run-now refused ${JSON.stringify({code:refusalCode(error)})}`);throw error;}
+    try{coordinator.beginAttempt?.();if(refused)throw Error("BACKUP_UNAVAILABLE");return await runNowAdmitted(expectedRevision);}
+    catch(error){
+      outcome(`backup run-now refused ${JSON.stringify({code:refusalCode(error)})}`);
+      throw error;
+    }
   }
   async function runNowAdmitted(expectedRevision){
     if(running)throw Error("BACKUP_BUSY");if(!host.supported())throw Error("BACKUP_UNAVAILABLE");assertRelaunchPossible();
@@ -683,12 +707,7 @@ export function createBackupScheduleHost(host) {
       if(!b)return false;
       let s;try{s=coordinator.status();}catch{return null;}
       if(!receiptCurrent(s,b))return false;
-      try{
-        if(b.installationIdentity!==currentIdentity(b.installationIdentity,b.stableIdentity?.installation,host.installation()))return false;
-        if(!keyCurrent(b))return false;
-        if(!lstatSync(b.destination).isDirectory()||realpathSync(b.destination)!==b.destination||currentIdentity(b.destinationIdentity,b.stableIdentity?.destination,b.destination)!==b.destinationIdentity)return false;
-        return true;
-      }catch(error){return ["ENOENT","ENOTDIR"].includes(error?.code)||error?.message==="BACKUP_REFERENCE_CHANGED"?false:null;}
+      const state=bindingState(b);return state==="unknown"?null:state==="current";
     },
     async latestVerifiedArtifact(){
       if(running||activePhases.has(coordinator.status().phase))throw Error("BACKUP_BUSY");

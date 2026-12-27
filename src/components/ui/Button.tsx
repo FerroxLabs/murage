@@ -60,6 +60,9 @@ export interface ButtonProps extends ComponentPropsWithRef<"button"> {
 
 export function Button({ kind = "secondary", icon, after: After, action, onClick, className, children, ...rest }: ButtonProps) {
   const { word, Icon, spin, props } = face(action, icon, onClick);
+  // The button's own words, when they are only text: they can be the longest, and they leave while it works.
+  const parts = [children].flat().filter((part) => part != null && typeof part !== "boolean");
+  const own = action && parts.every((part) => typeof part === "string" || typeof part === "number") ? parts.join("") : "";
   return (
     <button type="button" data-kind={kind} {...rest} {...props} className={cn("lk-btn", className)}>
       <span className="lk-btn-in">
@@ -69,6 +72,7 @@ export function Button({ kind = "secondary", icon, after: After, action, onClick
           {After && !word && <After aria-hidden="true" className="lk-ico lk-flip" />}
         </span>
         {action && [action.words.working, action.words.done, t("gatewayBusy.tryAgain")].map((other) => <span key={other} aria-hidden="true" className="lk-btn-size" data-word={other} />)}
+        {own && <span aria-hidden="true" className="lk-btn-size" data-own="" data-icon={icon ? "" : undefined} data-after={After ? "" : undefined} data-word={own} />}
       </span>
     </button>
   );

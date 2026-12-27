@@ -458,6 +458,28 @@ describe("H105 Settings: 'No bots yet. Your Chief arrives...' only once the rost
   }, 60_000);
 });
 
+// #10185: the app-wide keys (App.tsx) changed the screen behind an open dialog.
+describe("app-wide keys while a dialog is open (App.tsx)", () => {
+  const chord = async (key: string) => {
+    await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, cancelable: true })); });
+    await advance(10);
+    await advance(10);
+  };
+  it("Settings waits for the dialog, then opens on the same key", async () => {
+    await open([bot(1)]);
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog"); dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    const settings = () => [...document.querySelectorAll('[role="dialog"]')].filter(node => node !== dialog).length;
+    const before = settings();
+    await chord(",");
+    expect(settings(), "behind the dialog").toBe(before);
+    dialog.remove();
+    await chord(",");
+    expect(settings(), "with nothing over the app").toBeGreaterThan(before);
+  }, 60_000);
+});
+
 // Settings > Browse bots (settings/BrowseBotsPage.tsx:36, under SettingsModal.tsx:882): reached by its own address, the link Settings
 // copies for that page (settingsPageLink, SettingsBreadcrumb) pressed as a chat or help link (SettingsAddressLink.tsx ->
 // open-settings-address.ts), so it can be open before the roster answers. Settings is drawn as App.tsx:616 draws it.

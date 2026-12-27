@@ -259,7 +259,7 @@ const browserProfilesSchema = z.array(browserProfileSchema).max(20).superRefine(
 });
 const featureConfigSchema = z.object({
   botsSharedAcrossTeams: z.boolean().optional(),
-  /** 1.0.9 phone tools. Off unless explicitly true; also needs a desktop host, the launch proof and an unshared workspace (server/phones/offered.ts). */
+  /** 1.0.9 phone tools. Off unless explicitly true; also needs a desktop host and the launch proof (server/phones/offered.ts). */
   phoneTools: z.boolean().optional(),
   /** WARM W1 D1 flag `warm.s2r`: mounted Claude S2-R + Codex reuse. On unless explicitly false (Windows: explicit true only, D55; server/drivers/warm-s2r-flag.ts). */
   warmS2r: z.boolean().optional(),

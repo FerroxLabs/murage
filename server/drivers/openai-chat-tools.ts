@@ -1,3 +1,4 @@
+import { STEPS_ALREADY_RAN } from "../../shared/flux-refusal-copy.ts";
 import { configuredValueRanges, redactConfiguredValues } from "../../shared/configured-value-redaction.cjs";
 import { registerBusyloopPayloadSite } from "../../shared/flux-route.ts";
 // Tool calling for the OpenAI-chat engines (OPENAI-TOOLS-109): the pieces of the round loop that hold no runtime state of
@@ -23,7 +24,7 @@ export const MAX_TOOL_DESCRIPTION_CHARS = 1_024;
 export const TOOL_RESULT_MAX_BYTES = 50 * 1024;
 export const NATIVE_TOOL_RESULT_MAX_BYTES = 4 * 1024;
 
-export const STEPS_ALREADY_RAN = "The steps so far already ran, so ask only for what's left.";
+export { STEPS_ALREADY_RAN };
 export const STOPPED_REPEATING = `The model asked for the same tool call ${MAX_SAME_CALL_RUN} times in a row, so Murage stopped it. ${STEPS_ALREADY_RAN}`;
 export const stoppedAfter = (count: string) => `Stopped after ${count} without a final answer. ${STEPS_ALREADY_RAN}`;
 export const FENCE_AFTER_TOOLS = `Murage stopped this turn before its next step. ${STEPS_ALREADY_RAN}`;
@@ -401,6 +402,9 @@ const textOnly = (schema: unknown): boolean => {
   return type === "string" || Array.isArray(type) && type.length > 0 && type.every((kind) => kind === "string");
 };
 
+/** delegate_bot's optional last line: the hand-off reads null here as left out (agents-proxy.ts), and no file is written from it. */
+const NULL_IS_LEFT_OUT = "done_when";
+
 /** The fields of a call that hold no value although the tool's own schema asks for one: a required field that is absent, and null where
  *  text is declared, also inside lists and objects. A file tool that trusts its input would write an empty file for either. */
 export function missingFields(schema: unknown, value: unknown, path = ""): string[] {
@@ -415,7 +419,7 @@ export function missingFields(schema: unknown, value: unknown, path = ""): strin
   const required = Array.isArray(shape.required) ? shape.required.filter((field): field is string => typeof field === "string") : [];
   return [
     ...required.filter((field) => !Object.hasOwn(record, field)).map(at),
-    ...Object.keys(properties).filter((field) => Object.hasOwn(record, field)).flatMap((field) => missingFields(properties[field], record[field], at(field))),
+    ...Object.keys(properties).filter((field) => Object.hasOwn(record, field) && !(field === NULL_IS_LEFT_OUT && !path && !required.includes(field) && record[field] === null)).flatMap((field) => missingFields(properties[field], record[field], at(field))),
   ];
 }
 

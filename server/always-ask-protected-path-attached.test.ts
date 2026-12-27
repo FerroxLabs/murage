@@ -90,6 +90,8 @@ const WRAPPED: Row[] = [
   ["ionice -c3 flock / sh -c 'true'", "protected-path", true],
   ["taskset 0x1 flock / sh -c 'true'", "protected-path", true],
   ["chrt 10 flock / sh -c 'true'", "protected-path", true],
+  ["chrt -b flock / sh -c 'true'", "protected-path", true],
+  ["chrt -b -- flock / sh -c 'true'", "protected-path", true],
   ["setsid -f flock / sh -c 'true'", "protected-path", true],
   ["xargs -a /etc zorb", "protected-path"],
   ["xargs -a/home/tester zorb", "protected-path"],

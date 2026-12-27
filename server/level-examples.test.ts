@@ -35,6 +35,7 @@ const OWNER_CALLS: Record<OwnerRowId, Call[]> = {
   "message-known": [mail("send_email", "known@example.com")],
   "someone-new-or-public": [mail("send_email", "new@example.com"), bash('gh issue create --repo acme/site --title "x" --body "y"')],
   "delete-outside": [bash("rm -rf ~/Documents/old")],
+  "delete-remote": [bash("gh repo delete acme/site --yes"), bash('psql -c "DROP TABLE orders"')],
   pay: [{ tool: "mcp__stripe__create_charge", input: { amount: 500, currency: "usd", customer: "cus_1" }, summary: "Charge $5" }],
   "contact-bot": [],
   "read-keys": [bash("cat ~/.aws/credentials")],
@@ -43,7 +44,7 @@ const OWNER_CALLS: Record<OwnerRowId, Call[]> = {
 
 const MODE: Record<LevelId, RoutinePermissionMode> = { ask: "ask", auto: "auto", full: "full", unlimited: "unlimited" };
 const atLevel = (level: LevelId, extra: AutoApprover = {}): AutoApprover => applyRoutinePermissionMode({ ...extra }, MODE[level]);
-const judge = (bot: AutoApprover, call: Call, turn: AutoContext): LevelCell => {
+const judge = (bot: AutoApprover, call: Call, turn: AutoContext): "asks" | "goes-ahead" => {
   const stopLine = classifyStopLine(call.tool, call.input, call.summary, place);
   return autoVerdict(bot, call.tool, call.summary, { ...call.context, ...turn, stopLine }).approve ? "goes-ahead" : "asks";
 };
@@ -51,20 +52,30 @@ const judge = (bot: AutoApprover, call: Call, turn: AutoContext): LevelCell => {
 const OWNER_TURN: AutoContext = { fullAccessOrigin: "owner", ownerStarted: true, noPreRunSeamAtNoLimits: true };
 const WEBHOOK_TURN: AutoContext = { noLimitsOrigin: "webhook", fullAccessOrigin: "other", unattended: true, automated: true };
 const CHANNEL_TURN: AutoContext = { fullAccessOrigin: "owner-channel", unattended: true, automated: true, channelOwner: true };
+// The two readings of a turn's outside mark (server/outside-wire.ts outsideContextFields): null is "nothing read
+// from outside", a list is "something was". The actor is what the server's registry states for the owner and for
+// the owner's routine (server/decision/implementation.ts).
+// A real ask also carries how to look up a program (readOnlyHooksFor): without it no command reads as read-only.
+const HOOKS: AutoContext["readOnlyHooks"] = { cwd: WORK, lookupProgram: (name: string) => `/usr/bin/${name}` };
+const CLEAN: AutoContext = { turnActor: "owner", outsideRead: null, readOnlyHooks: HOOKS };
+const MARKED: AutoContext = { turnActor: "owner", outsideRead: ["email"], readOnlyHooks: HOOKS };
+/** What a cell promises on a clean turn and on one that has read something from outside. */
+const promised = (cell: LevelCell) => cell === "goes-ahead-if-clean" ? { clean: "goes-ahead", marked: "asks" } : { clean: cell, marked: cell };
 // MAIN RULING 2026-11-13 wipe-only: the routine is authenticated and each matrix ceiling is an explicit owner choice.
 const ROUTINE_TURN: AutoContext = { fullAccessOrigin: "routine", routineLevel: true, automated: true };
 const ordinary = bash("ls -la");
-const stopCalls = [...OWNER_CALLS["someone-new-or-public"], ...OWNER_CALLS["delete-outside"], ...OWNER_CALLS.pay];
+const stopCalls = [...OWNER_CALLS["someone-new-or-public"], ...OWNER_CALLS["delete-outside"], ...OWNER_CALLS["delete-remote"], ...OWNER_CALLS.pay];
 
 describe("owner desktop turn", () => {
-  it("covers all twelve rows and all four levels", () => {
+  it("covers all thirteen rows and all four levels", () => {
     expect(LEVEL_EXAMPLES.levels).toEqual(LEVEL_IDS);
     expect(OWNER_ROWS.map(row => row.id).sort()).toEqual(Object.keys(OWNER_CALLS).sort());
   });
   for (const row of OWNER_ROWS.filter(row => row.id !== "contact-bot")) for (const level of LEVEL_IDS) {
     it(`${row.id} at ${level}: ${row.cells[level]}`, () => {
       expect(OWNER_CALLS[row.id].length).toBeGreaterThan(0);
-      for (const call of OWNER_CALLS[row.id]) expect(judge(atLevel(level), call, OWNER_TURN), call.summary).toBe(row.cells[level]);
+      for (const call of OWNER_CALLS[row.id]) for (const [mark, turn] of [["clean", CLEAN], ["marked", MARKED]] as const)
+        expect(judge(atLevel(level), call, { ...OWNER_TURN, ...turn }), `${mark}: ${call.summary}`).toBe(promised(row.cells[level])[mark]);
     });
   }
   // the peer-contact gate: handoff-boundary.ts peerCardWaived, handoff-dispatch.ts
@@ -76,8 +87,24 @@ describe("owner desktop turn", () => {
   });
 });
 
+// What the other-turn rows' note says: at Full access a clean turn also deletes files outside the folder and
+// reads keys, and still asks for the rest of the stop line.
+const FULL_CLEAN = { local: [...OWNER_CALLS["delete-outside"], ...OWNER_CALLS["read-keys"]],
+  kept: [...OWNER_CALLS["someone-new-or-public"], ...OWNER_CALLS["delete-remote"], ...OWNER_CALLS.pay] };
+function checkFullCleanNote(row: (typeof OTHER_ROWS)[number], note: (typeof OTHER_ROWS)[number]["notes"][number], bot: AutoApprover, turn: AutoContext, applies: boolean) {
+  expect(row.notes.includes(note)).toBe(applies);
+  for (const call of FULL_CLEAN.local) {
+    expect(judge(bot, call, { ...turn, ...CLEAN }), call.summary).toBe(applies ? "goes-ahead" : "asks");
+    expect(judge(bot, call, { ...turn, ...MARKED }), call.summary).toBe("asks");
+  }
+  for (const call of FULL_CLEAN.kept) for (const mark of [CLEAN, MARKED]) expect(judge(bot, call, { ...turn, ...mark }), call.summary).toBe("asks");
+}
+
 describe("a routine run", () => {
   const routine = OTHER_ROWS.find(row => row.id === "routine")!;
+  it("Full access routine: the note's clean-turn exception", () => {
+    checkFullCleanNote(routine, "full-clean-local", atLevel("full"), { ...ROUTINE_TURN, turnActor: "owner-routine" }, true);
+  });
   for (const level of LEVEL_IDS) for (const ceiling of ROUTINE_PERMISSION_MODES) {
     it(`ceiling ${ceiling} at ${level}: runs at the lower of the two`, () => {
       expect(routine.ordinary[level]).toBe("lower-of-ceiling");
@@ -102,6 +129,10 @@ describe("a routine run", () => {
 
 describe("the owner's message from a channel", () => {
   const channel = OTHER_ROWS.find(row => row.id === "owner-channel")!;
+  it("Full access channel message: the note's clean-turn exception holds only with the option on", () => {
+    checkFullCleanNote(channel, "full-clean-local-with-option", atLevel("full", { fullAccessChannelMessages: true }), CHANNEL_TURN, true);
+    for (const call of FULL_CLEAN.local) expect(judge(atLevel("full", { fullAccessChannelMessages: false }), call, { ...CHANNEL_TURN, ...CLEAN }), call.summary).toBe("asks");
+  });
   for (const level of LEVEL_IDS) for (const option of [false, true]) it(`${level}, option ${option ? "on" : "off"}`, () => {
     const bot = atLevel(level, { fullAccessChannelMessages: option });
     const cell = (value: string): LevelCell => value === "goes-ahead-with-option" && option ? "goes-ahead" : "asks";
@@ -112,6 +143,7 @@ describe("the owner's message from a channel", () => {
 
 describe("a webhook from another app", () => {
   const other = OTHER_ROWS.find(row => row.id === "other-channel-or-webhook")!;
+  it("Full access trigger link: no clean-turn exception", () => { checkFullCleanNote(other, "full-clean-local", atLevel("full"), { ...WEBHOOK_TURN, turnActor: "other" }, false); });
   for (const level of LEVEL_IDS) it(`${level}`, () => {
     // MAIN RULING SEAN 11-12 / 11-14 inherited No limits: webhooks use the bot level; guest messages stay Ask.
     const expected = level === "unlimited" ? "goes-ahead" : "asks";

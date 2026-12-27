@@ -295,6 +295,12 @@ export const extraSinkWitnesses: Record<string, () => unknown> = {
         expect(result).toEqual({ ok: true });
         output(doneWhenBriefLine(result.ok ? result.value : undefined));
     },
+    'server/step-facts.ts': async () => {
+        const { cleanStep, commandKind, stepKind } = await import('../step-facts.ts');
+        const kept = [stepKind({ name: 'Grep', input: { pattern: key, path: '/fixture/' + key } }), commandKind([{ type: 'read', command: 'cat ' + key, path: key }]), cleanStep({ file: key + '.md', folder: 'Fixture ' + key, ended: 'done' })];
+        expect(kept).toEqual(['search', 'read', { ended: 'done' }]);
+        output(kept);
+    },
     'server/feedback-relay.ts': async () => {
         const { relayFeedback } = await import('../feedback-relay.ts');
         const bodies: unknown[] = [];

@@ -43,13 +43,27 @@ export function argumentsCutOff(text: string): boolean {
 export class ChatReasoningDetails {
   readonly blocks: Record<string, unknown>[] = [];
 
-  add(value: unknown): void {
+  /** `streaming`: the pieces of one text or summary block arrive as separate blocks and are joined again, so the replay is the
+   * block the provider signed. Encrypted and unknown blocks are never joined. */
+  add(value: unknown, streaming = false): void {
     if (value === undefined || value === null) return;
     if (!Array.isArray(value) || value.some((block) => !object(block))) {
       throw new ChatProtocolError("provider returned invalid reasoning details");
     }
     // one push per block: a spread of a very long array exceeds the engine's argument limit (RangeError), and no count is a limit here
-    for (const block of value) this.blocks.push(block);
+    for (const block of value) if (!streaming || !this.join(block)) this.blocks.push(block);
+  }
+
+  private join(piece: Record<string, unknown>): boolean {
+    const field = piece.type === "reasoning.text" ? "text" : piece.type === "reasoning.summary" ? "summary" : undefined;
+    const open = this.blocks.at(-1);
+    // a signature closes its block
+    if (!field || !open || open.type !== piece.type || open.signature) return false;
+    for (const key of ["index", "id", "format"]) if (open[key] != null && piece[key] != null && open[key] !== piece[key]) return false;
+    for (const block of [open, piece]) if (block[field] != null && typeof block[field] !== "string") return false;
+    const known = Object.fromEntries(Object.entries(piece).filter(([, value]) => value != null));
+    this.blocks[this.blocks.length - 1] = { ...open, ...known, [field]: `${open[field] ?? ""}${piece[field] ?? ""}` };
+    return true;
   }
 }
 
@@ -73,7 +87,7 @@ export class ChatToolCalls {
       const call = this.calls.get(Number(index)) ?? { id: "", type: "function", function: { name: "", arguments: "" } };
       if (!omitted(delta.type) && delta.type !== "function") throw new ChatProtocolError("unsupported tool-call type");
       if (!omitted(delta.id) && !(streaming && delta.id === "")) {
-        if (typeof delta.id !== "string" || !delta.id || delta.id.length > 256 || (call.id && call.id !== delta.id)) {
+        if (typeof delta.id !== "string" || !delta.id || (call.id && call.id !== delta.id)) {
           throw new ChatProtocolError("provider changed or omitted a tool-call ID");
         }
         call.id = delta.id;

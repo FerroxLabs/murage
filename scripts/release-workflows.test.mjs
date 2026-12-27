@@ -591,6 +591,19 @@ describe("light ci/try runs and full runs (CIOPT-1019)", () => {
   });
 });
 
+// The shared parts' widths, touch sizes and real-browser focus: the full human job runs only on full runs.
+describe("shared look parts in CI", () => {
+  it("runs look-kit.human.spec.ts on every run, under its own config, in a job required waits on", () => {
+    const ci = load("ci.yml");
+    const step = ci.jobs.quality.steps.find(step => step.run === "pnpm exec playwright test -c src/e2e/look-kit.config.ts");
+    expect(step.if).toBe("${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}");
+    expect(step["continue-on-error"]).toBeUndefined();
+    expect(step.env.MURAGE_E2E_DATA_DIR).toBe("${{ runner.temp }}/murage-e2e-scratch");
+    expect(ci.jobs.quality.if).toBe("${{ !inputs.human_files }}");
+    expect(ci.jobs.required.needs).toContain("quality");
+  });
+});
+
 describe("scoped Ubuntu human confirmation", () => {
   it.each(["human", "human-confirmation"])("installs the browser engines used by %s specs", job => {
     const install = load("ci.yml").jobs[job].steps.find(step => step.run?.startsWith("pnpm exec playwright install "));

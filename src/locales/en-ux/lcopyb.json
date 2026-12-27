@@ -18,8 +18,8 @@
   "ux.lcopyb.engines.sameApp": "Uses the same app; this account is kept separately.",
   "ux.lcopyb.level.unlimitedHere": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count. This includes clicking and typing on this computer.",
   "ux.lcopyb.level.unlimited": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. Only a likely wipe or catastrophe asks first. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links from other apps and routines use the bot's level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count.",
-  "ux.lcopyb.level.fullHere": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
-  "ux.lcopyb.level.full": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+  "ux.lcopyb.level.fullHere": "Keeps going without asking, including on this computer and before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+  "ux.lcopyb.level.full": "Keeps going without asking, including before contacting other bots. Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
   "ux.lcopyb.level.channelHint": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links from other apps and routines use the bot's level.",
   "ux.lcopyb.level.peerSkip": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. At No limits, trigger links from other apps and routines use the bot's level. Switch to Auto to be asked each time.",
   "ux.lcopyb.fullAccess.stillAsks": "Work started by another app's trigger link still asks, as it does in Auto.",
@@ -28,5 +28,16 @@
   "ux.lcopyb.connected.subtitleDesktop": "One Flux Router key connects {apps}. You can add your own connected tools too.",
   "ux.lcopyb.connected.subtitleRemote": "View your connected apps. Manage them and your connected tools in the desktop app.",
   "ux.lcopyb.connected.tabsLabel": "Connected apps and connected tools",
-  "ux.lcopyb.connected.toolsTab": "Connected tools"
+  "ux.lcopyb.connected.toolsTab": "Connected tools",
+  "ux.lcopyb.level.askDetail": "You approve what it does. Writing in its own folder, some lookups and most things you chose to always allow go ahead without asking.",
+  "ux.lcopyb.level.fullShort": "Keeps going without asking. Still asks before paying, emailing someone new or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+  "ux.lcopyb.level.newChats": "Level for new chats",
+  "ux.lcopyb.level.openOne": "{count} open chat still uses {level}",
+  "ux.lcopyb.level.openMany": "{count} open chats still use {level}",
+  "ux.lcopyb.level.openLowerOne": "{count} open chat still uses a lower level",
+  "ux.lcopyb.level.openLowerMany": "{count} open chats still use a lower level",
+  "ux.lcopyb.level.higherKeep": "Chats already at a higher level keep it.",
+  "ux.lcopyb.level.apply": "Apply to my open chats",
+  "ux.lcopyb.level.extrasOnly": "Only used when the level is Full access or No limits.",
+  "ux.lcopyb.level.openSet": "Open chats to update: {count}"
 }

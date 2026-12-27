@@ -2,20 +2,28 @@
 // The box command API is the transport boundary: the daemon stays loopback-only
 // inside the VM and Murage never exposes another inbound port.
 
-export const REMOTE_CUA_VERSION = "0.20.0";
+export const REMOTE_CUA_VERSION = "0.84.1";
 export const REMOTE_CUA_EXECUTABLE = "/opt/muragebox/cua-driver";
+/** The driver itself. REMOTE_CUA_EXECUTABLE is a two-line script in front of it that turns its usage reports and update check off:
+ * the box outlives the Murage that set it up, and an older Murage or a person in the box's terminal starts it without the switches. */
+const REMOTE_CUA_BINARY = `${REMOTE_CUA_EXECUTABLE}.bin`;
+/** Written last, once the old driver has stopped. */
+const REMOTE_CUA_READY = `/opt/muragebox/cua-${REMOTE_CUA_VERSION}-ready`;
 export const REMOTE_CUA_SOCKET = "/opt/muragebox/run/cua.sock";
 export const REMOTE_CUA_SESSION = "murage";
+/** Said once at the top of ensureRemoteCuaCommand, which runs before every other use of the driver in a box script: even a bare
+ * `status` or `stop` call sends a usage report otherwise. */
+const REMOTE_CUA_QUIET = "export CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=false";
 export const REMOTE_CDP_HELPER = "/opt/muragebox/murage-cdp.mjs";
 
 const REMOTE_CUA_WHEELS = {
   x86_64: {
-    url: "https://files.pythonhosted.org/packages/fa/d7/a43008a328a40c85e7bc706fc20235b9abedc75e28b413817655153157ff/cua_driver-0.20.0-py3-none-manylinux_2_31_x86_64.whl",
-    sha256: "f60c35696a37f37ac954935e478ae4754f220856d022036625c9400d72185961",
+    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua_driver-0.84.1-py3-none-manylinux_2_31_x86_64.whl",
+    sha256: "0fb99ccb25e56e4b890208162b24c1dc444332adad761f9fd96412202115fd53",
   },
   aarch64: {
-    url: "https://files.pythonhosted.org/packages/94/9d/1c1838b69067e83266c3d2aae02d74eef353a43dc8644884ccf03fe7f933/cua_driver-0.20.0-py3-none-manylinux_2_31_aarch64.whl",
-    sha256: "48833bc5e4c60e701fc9eefb57dbac36ec77ef3990f816fbbe85b4e954af2c77",
+    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua_driver-0.84.1-py3-none-manylinux_2_31_aarch64.whl",
+    sha256: "d7370b487875f4fa496544043cfeaa6adc62671b3e01f34a5c232d59a1a4020d",
   },
 } as const;
 
@@ -96,13 +104,14 @@ const shellQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'
  * it is healthy and intentionally does not install anything on the hot path. */
 export function ensureRemoteCuaCommand(): string {
   return [
+    REMOTE_CUA_QUIET,
     `if [ -x ${REMOTE_CUA_EXECUTABLE} ]; then`,
     `  mkdir -p ${REMOTE_CUA_SOCKET.slice(0, REMOTE_CUA_SOCKET.lastIndexOf("/"))}`,
     `  if ! ${REMOTE_CUA_EXECUTABLE} status --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1; then`,
     `    rm -f ${REMOTE_CUA_SOCKET}`,
     '    display=${DISPLAY:-$(find /tmp/.X11-unix -maxdepth 1 -name "X*" -printf ":%f\\n" 2>/dev/null | sed "s/:X/:/" | head -1)}',
     '    display=${display:-:0}',
-    `    nohup env HOME="$HOME" DISPLAY="$display" CUA_DRIVER_INSTALL_CHANNEL=python_package CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${REMOTE_CUA_EXECUTABLE} serve --socket ${REMOTE_CUA_SOCKET} --permission-mode standard > /tmp/muragebox-cua-driver.log 2>&1 &`,
+    `    nohup env HOME="$HOME" DISPLAY="$display" CUA_DRIVER_INSTALL_CHANNEL=python_package CUA_DRIVER_RS_TELEMETRY_ENABLED=0 CUA_DRIVER_RS_UPDATE_CHECK=false ${REMOTE_CUA_EXECUTABLE} serve --socket ${REMOTE_CUA_SOCKET} --permission-mode standard > /tmp/muragebox-cua-driver.log 2>&1 &`,
     `    for i in 1 2 3 4 5 6 7 8 9 10; do ${REMOTE_CUA_EXECUTABLE} status --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1 && break; sleep 0.2; done`,
     "  fi",
     "fi",
@@ -116,7 +125,7 @@ export function remoteComputerBootstrapCommand(botName: string): string {
   const helper = Buffer.from(CDP_HELPER_SOURCE).toString("base64");
   const installer = [
     "set -eu",
-    "trap 'rm -f /tmp/muragebox-cua-installing' EXIT",
+    `rm -f ${REMOTE_CUA_READY}`,
     "sudo mkdir -p /opt/muragebox/run",
     'sudo chown -R "$(id -u):$(id -g)" /opt/muragebox',
     'arch="$(uname -m)"',
@@ -124,10 +133,21 @@ export function remoteComputerBootstrapCommand(botName: string): string {
     'wheel="/tmp/cua-driver-${sha}.whl"',
     'curl -fsSL "$url" -o "$wheel"',
     'echo "$sha  $wheel" | sha256sum -c -',
-    'python3 - "$wheel" <<\'PY\'\nimport os, sys, zipfile\nwheel = sys.argv[1]\nwith zipfile.ZipFile(wheel) as archive:\n    names = [name for name in archive.namelist() if name == "cua_driver/bin/cua-driver" or name.endswith("/cua_driver/bin/cua-driver")]\n    if len(names) != 1:\n        raise SystemExit("cua-driver executable missing from wheel")\n    with archive.open(names[0]) as source, open("/opt/muragebox/cua-driver", "wb") as target:\n        target.write(source.read())\nos.chmod("/opt/muragebox/cua-driver", 0o755)\nPY',
-    `test "$(${REMOTE_CUA_EXECUTABLE} --version)" = "cua-driver ${REMOTE_CUA_VERSION}"`,
-    `touch /opt/muragebox/cua-${REMOTE_CUA_VERSION}-ready`,
+    `python3 - "$wheel" <<'PY'\nimport os, sys, zipfile\nwheel = sys.argv[1]\nwith zipfile.ZipFile(wheel) as archive:\n    names = [name for name in archive.namelist() if name == "cua_driver/bin/cua-driver" or name.endswith("/cua_driver/bin/cua-driver")]\n    if len(names) != 1:\n        raise SystemExit("cua-driver executable missing from wheel")\n    with archive.open(names[0]) as source, open("${REMOTE_CUA_BINARY}.new", "wb") as target:\n        target.write(source.read())\nos.chmod("${REMOTE_CUA_BINARY}.new", 0o755)\nPY`,
+    `test "$(${REMOTE_CUA_BINARY}.new --version)" = "cua-driver ${REMOTE_CUA_VERSION}"`,
+    // An older driver may be running from this path: a running program cannot be written over, only replaced by a rename.
+    `mv -f ${REMOTE_CUA_BINARY}.new ${REMOTE_CUA_BINARY}`,
+    `printf '%s\\n' '#!/bin/sh' '${REMOTE_CUA_QUIET}' 'exec ${REMOTE_CUA_BINARY} "$@"' > ${REMOTE_CUA_EXECUTABLE}.new`,
+    `chmod 0755 ${REMOTE_CUA_EXECUTABLE}.new`,
+    `mv -f ${REMOTE_CUA_EXECUTABLE}.new ${REMOTE_CUA_EXECUTABLE}`,
     'rm -f "$wheel"',
+    // The older driver keeps serving from memory until it is stopped.
+    `${REMOTE_CUA_EXECUTABLE} stop --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1 || true`,
+    `for i in 1 2 3 4 5 6 7 8 9 10; do ${REMOTE_CUA_EXECUTABLE} status --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1 || break; sleep 0.2; done`,
+    // Still answering: the old driver did not stop, so this is not done and the next set-up tries again.
+    `if ${REMOTE_CUA_EXECUTABLE} status --socket ${REMOTE_CUA_SOCKET} >/dev/null 2>&1; then exit 1; fi`,
+    ensureRemoteCuaCommand(),
+    `touch ${REMOTE_CUA_READY}`,
   ].join("\n");
   // The banner travels as base64, never as shell text.
   //
@@ -149,8 +169,11 @@ export function remoteComputerBootstrapCommand(botName: string): string {
     `printf %s ${shellQuote(helper)} | base64 -d | sudo tee ${REMOTE_CDP_HELPER} >/dev/null`,
     `sudo chmod 0755 ${REMOTE_CDP_HELPER}`,
     'pkill -f "^/opt/muragebox/venv/bin/python -m computer_server( |$)" >/dev/null 2>&1 || true',
-    `[ -f /opt/muragebox/cua-${REMOTE_CUA_VERSION}-ready ] || [ -f /tmp/muragebox-cua-installing ] || { touch /tmp/muragebox-cua-installing; nohup bash -c ${shellQuote(installer)} > /tmp/muragebox-cua-install.log 2>&1 & }`,
     ensureRemoteCuaCommand(),
+    // Both are asked: the ready file outlives a driver that an older Murage put back, and a box stopped halfway through an
+    // install has the new file while the old driver still runs.
+    // One installer at a time; the lock ends with its process, so a box stopped halfway installs at the next set-up.
+    `[ -f ${REMOTE_CUA_READY} ] && [ "$(${REMOTE_CUA_EXECUTABLE} --version 2>/dev/null)" = "cua-driver ${REMOTE_CUA_VERSION}" ] || { nohup flock -n -o /tmp/muragebox-cua-install.lock bash -c ${shellQuote(installer)} > /tmp/muragebox-cua-install.log 2>&1 & }`,
     `tmux has-session -t work 2>/dev/null || tmux new-session -d -s work ${shellQuote(`printf %s ${banner} | base64 -d; exec bash -i`)}`,
     "echo bootstrapped",
   ].join("\n");

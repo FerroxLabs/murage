@@ -41,13 +41,15 @@ const BROWSER_NOT_ANSWERING = "Murage's browser is not answering.";
 // After a failed connect the panel's status reads do not start another one
 // for this long, so a browser that cannot start is not relaunched every poll.
 const RECONNECT_AFTER_MS = 3000;
+/** A live view that connected shows its first picture well within this. */
+const FIRST_PICTURE_MS = 10_000;
 /** A tab left to the owner: the page was protected when the bot was moved to a new blank tab. Never attached to, read, typed into or
  * closed for the bot. Released once the browser no longer lists it. No address is kept (it can carry a sign-in token). */
 type OwnerTab = { id: string; reason: BrowserProtection };
 const OWNER_TAB_TOOLS = new Set(["agent_browser_tab_list", "agent_browser_tab_switch", "agent_browser_tab_close", "agent_browser_close"]);
 const MAX_OWNER_TABS = 20;
 const validOwnerTabs = (value: unknown): value is OwnerTab[] => Array.isArray(value) && value.length <= MAX_OWNER_TABS && value.every(t => t && typeof t.id === "string" && t.id.length <= 200 && (t.reason === "owner-input" || t.reason === "sensitive-page"));
-type Entry = Omit<BrowserStatus, "closing"> & { ownerTabs?: OwnerTab[]; botTab?: string; readDocuments?: WebDocuments; /** The last snapshot: which conversation took it, and of which page. */ looked?: { by?: string; page: SeenPage }; closing?: number; closeRefused?: boolean; closeTarget?: CloseTarget; daemonIdentity?: DaemonIdentity; botId?: string; opEpoch: number; forgetting?: number; deleted?: boolean; controlEpoch?: number; problem?: string; native?: NativeBrowser; spec?: AgentBrowserSpec; pending?: Promise<unknown>; frame?: BrowserFrame & { generation: number }; lastSeq: number; streamId?: string; connecting?: Promise<void>; retryAt?: number };
+type Entry = Omit<BrowserStatus, "closing"> & { /** When the live view connected without a picture yet. */ pictureDueSince?: number; pictureRetried?: boolean; ownerTabs?: OwnerTab[]; botTab?: string; readDocuments?: WebDocuments; /** The last snapshot: which conversation took it, and of which page. */ looked?: { by?: string; page: SeenPage }; closing?: number; closeRefused?: boolean; closeTarget?: CloseTarget; daemonIdentity?: DaemonIdentity; botId?: string; opEpoch: number; forgetting?: number; deleted?: boolean; controlEpoch?: number; problem?: string; native?: NativeBrowser; spec?: AgentBrowserSpec; pending?: Promise<unknown>; frame?: BrowserFrame & { generation: number }; lastSeq: number; streamId?: string; connecting?: Promise<void>; retryAt?: number };
 export type Trailing = { key: string; entry: Entry; op: number; run: () => Promise<BrowserStatus> };
 const transitionError = (code: string, status = 409) => Object.assign(new Error(code), { status, code });
 const boundedClose = async (native: NativeBrowser) => {
@@ -269,6 +271,11 @@ export class UnifiedBrowserController {
   async refresh(key: string, wait = false): Promise<BrowserStatus> {
     const e = this.entry(key);
     if (e.closing !== undefined || e.forgetting !== undefined) return this.status(key);
+    // Connected, yet no picture came: connect once more, as taking control does. Once only, since a second silence is not
+    // the connection's; and never to the owner's Chrome, where every attempt asks the owner.
+    if (e.connected && !e.frame && !e.pictureRetried && !e.pending && !attachedSpec(e) && e.pictureDueSince !== undefined && Date.now() - e.pictureDueSince >= FIRST_PICTURE_MS) {
+      e.pictureRetried = true; e.pictureDueSince = undefined; e.generation++; e.connected = false; e.native?.resetStream(); this.save();
+    }
     if (!e.connected && (wait || !e.connecting) && (wait || !e.retryAt || Date.now() >= e.retryAt)) {
       // An attempt a restart or a control change has overtaken reports nothing.
       const generation = e.generation;
@@ -298,7 +305,7 @@ export class UnifiedBrowserController {
     const generation = e.generation;
     const attempt = this.native(e).connect((frame) => {
       if (e.generation !== generation || frame.seq <= e.lastSeq) return;
-      e.lastSeq = frame.seq; e.frame = { ...frame, generation };
+      e.lastSeq = frame.seq; e.frame = { ...frame, generation }; e.pictureDueSince = undefined; e.pictureRetried = false;
     }, (url) => {
       if (e.generation === generation) e.url = url;
       // Where the owner went while holding control is theirs: saved storage never goes over it.
@@ -306,7 +313,7 @@ export class UnifiedBrowserController {
     }, () => {
       if (e.generation !== generation) return;
       e.connected = false; e.frame = undefined; e.generation++; this.save();
-    }).then((streamId) => { if (e.generation === generation) { if (e.streamId !== streamId) e.lastSeq = -1; e.streamId = streamId; e.connected = true; e.retryAt = undefined; try { this.onConnected(key); } catch { /* a listener never breaks the connection */ } } });
+    }).then((streamId) => { if (e.generation === generation) { if (e.streamId !== streamId) e.lastSeq = -1; e.streamId = streamId; e.connected = true; e.pictureDueSince = e.frame ? undefined : Date.now(); e.retryAt = undefined; try { this.onConnected(key); } catch { /* a listener never breaks the connection */ } } });
     // A restart drops this attempt; its end must not clear the next one.
     const tracked: Promise<void> = attempt.finally(() => { if (e.connecting === tracked) e.connecting = undefined; });
     e.connecting = tracked;
@@ -574,7 +581,7 @@ export class UnifiedBrowserController {
       return { tools: [...listHeadlessBrowserTools(result.tools), uploadToolEntry()] };
     }
     if (method !== "tools/call") throw new Error("Unsupported browser method");
-    const call = validateHeadlessBrowserCall(params.name, params.arguments ?? {});
+    const call = validateHeadlessBrowserCall(params.name, params.arguments ?? {}, noLimits());
     // Leaving a page the guard flagged by itself. Never a page the owner typed in.
     const leaving = call.name === "agent_browser_open" && typeof call.arguments.url === "string";
     // A protected page: the bot is moved to a new blank tab and the page is left to the owner. Opening an address goes on in that

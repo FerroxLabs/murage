@@ -37,9 +37,9 @@ describe("bringing open conversations up to the saved level", () => {
     expect(text).toContain("result.changed.length");
   });
 
-  it("keeps Apply to my open conversations, asks for a legacy acknowledgement first, and answers [Review conversations]", () => {
+  it("keeps Apply to my open chats, asks for a legacy acknowledgement first, and answers [Review conversations]", () => {
     const text = source();
-    expect(text).toContain("Apply to my open conversations");
+    expect(text).toContain('t("ux.lcopyb.level.apply")');
     expect(text).toContain("if (!acknowledged) { onConfirmLevel(); return; }");
     expect(text).toContain("await applyPermissionPreviewOnce(applying, async () => {");
     expect(text).toContain("if (reviewAsk > 0) void reviewRef.current();");

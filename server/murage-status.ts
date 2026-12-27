@@ -51,6 +51,10 @@ const FAILURE_WORDS: Record<FailureCode, string> = {
   auth: "it is not signed in to its provider",
   timeout: "its provider took too long to answer",
   provider_error: "its provider had an error",
+  access: "its AI service refused it over payment, a spending limit or account access",
+  tools: "its tools were not ready",
+  engine: "its engine did not start, or stopped before it finished",
+  engine_update: "its engine needs an update first",
   other: "it did not say why",
 };
 /** The one phrase for a hand-off or start whose conversation the owner deleted (a delegation receipt, a start that lost its task). */
@@ -61,6 +65,10 @@ const START_WORDS: Record<StartFailureCode, string> = {
   auth: FAILURE_WORDS.auth,
   timeout: FAILURE_WORDS.timeout,
   provider_error: FAILURE_WORDS.provider_error,
+  access: FAILURE_WORDS.access,
+  tools: FAILURE_WORDS.tools,
+  engine: FAILURE_WORDS.engine,
+  engine_update: FAILURE_WORDS.engine_update,
   not_reachable: "it cannot be reached from this conversation",
   archived: "it is archived",
   sharing_removed: "it is no longer shared with this team",

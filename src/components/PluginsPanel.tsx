@@ -269,6 +269,8 @@ export function connectedAppsNotices(input: {
   /** False until the catalog has answered: the fields are still the empty
    * defaults, which read as the old Murage service, so nothing is said. */
   fieldsKnown?: boolean;
+  /** Whether this computer could read its saved keys; false or unknown says nothing of a missing key. */
+  keysReadable?: boolean;
 }): ConnectedAppsNotice[] {
   const { configured, stale, fields } = input;
   if (input.fieldsKnown === false) return [];
@@ -279,7 +281,6 @@ export function connectedAppsNotices(input: {
   const tokenNotice = tokenErrorNotice(migration.tokenError);
 
   if (!configured) {
-    if (stale) return notices;
     if (!fields.fluxBrokerEnabled) {
       // No FluxRouter broker in this build at all: every dev run, and any
       // release where the URL constant is still empty. Offering to "enable
@@ -288,7 +289,9 @@ export function connectedAppsNotices(input: {
     } else if (!fields.fluxConfigured) {
       // No FluxRouter key and no key of the person's own: the panel is
       // locked (ConnectedAppsLock) and never reaches these notices, because
-      // it does not fetch the catalog they are derived from. Nothing to add.
+      // it does not fetch the catalog they are derived from. Only a remembered
+      // list keeps the panel open without a key, and then the key is the reason.
+      if (stale && input.keysReadable === true) notices.push({ kind: "line", tone: "warning", text: t("connectedApps.flux.tokenReconnect"), action: { id: "enable-flux", label: t("connectedApps.flux.openSettings") } });
     } else if (tokenNotice) {
       notices.push(tokenNotice);
     } else {
@@ -825,7 +828,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     pollTimers.current.clear();
   }, []);
 
-  const notices = connectedAppsNotices({ configured, stale, mode, fields: panelFields, consentDismissed, fieldsKnown: panelFieldsKnown });
+  const notices = connectedAppsNotices({ configured, stale, mode, fields: panelFields, consentDismissed, fieldsKnown: panelFieldsKnown, keysReadable: !isCredentialStoreUnreadable() });
 
   // Locked until a FluxRouter key or a Composio key of the person's own
   // exists. Decided from what GET /api/config already told the store, never
@@ -1513,9 +1516,6 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           </button>}
         </div>
 
-        {/* Two notices about the same fact is one too many: the stale banner
-            above already explains this launch, and "configure your own
-            connection service" is advice for someone who never set one up. */}
         {/* "Temporarily unavailable" was a lie for the most common way to see
             this. The managed broker's credentials only arrive from
             electron/main.mjs when `app.isPackaged`, so EVERY dev run and every

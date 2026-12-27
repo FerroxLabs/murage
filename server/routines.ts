@@ -124,7 +124,11 @@ type DispatchEntry = {
   replayAttempt: number;
   replayTimer?: ReturnType<typeof setTimeout>;
 };
+/** A run keeps its answer as a summary for lists, cards and receipts. The whole answer stands in its conversation. */
+export const RUN_OUTPUT_MAX = 2_000;
 const isOpen = (status: RoutineRunStatus) => OPEN_RUN_STATUSES.includes(status);
+/** A room goal that stopped to ask, or was paused (finishGoalRun): its team has finished its turns and only the owner is awaited. */
+export const isParkedGoal = (run: RoutineRun) => run.target === "room-goal" && run.status === "waiting" && (run.goalStatus === "needs-input" || run.goalStatus === "paused");
 /** Queued, running, waiting, or waiting on you: not settled yet. */
 export const isOpenRoutineRunStatus = (status: RoutineRunStatus): boolean => isOpen(status);
 /** Running, waiting, or waiting on you: the run owns a live turn. */
@@ -2080,7 +2084,14 @@ export class RoutineManager {
     // never started any work, so it goes back in the queue (or yields to the
     // occurrence already queued behind it). Anything else is failed as before.
     const requeued: RoutineRun[] = [];
+    let keptGoals = false;
     for (const run of this.runStore) {
+      // A live status does not always mean a live turn: a parked room goal has none, so a restart cuts nothing short. It keeps
+      // waiting, and its run limit starts again, as when a card is answered: the time Murage was closed is not the run's.
+      if (isParkedGoal(run)) {
+        if (run.timeoutMinutes != null) { run.resumedAt = this.now(); keptGoals = true; }
+        continue;
+      }
       // Fail closed: only a well-formed wait record proves the run never started.
       const seatWait = run.seatWait as unknown;
       const provenWaiting = typeof seatWait === "object" && seatWait !== null && typeof (seatWait as { kind?: unknown }).kind === "string" &&
@@ -2131,7 +2142,7 @@ export class RoutineManager {
       writeFileAtomic(prePinFile, prePin, { mode: 0o600, syncDir: true }); // durable before any routines.json write (H207)
     } else if (prePin !== undefined) syncParentDirectory(prePinFile); // a copy whose folder sync failed in an earlier start
     if (prePin !== undefined) syncParentDirectory(dirname(prePinFile)); // the events/ entry can be new too
-    if ((migratedLegacyRuns || prePin !== undefined) && recovered.length === 0 && requeued.length === 0) this.save();
+    if ((migratedLegacyRuns || keptGoals || prePin !== undefined) && recovered.length === 0 && requeued.length === 0) this.save();
     if (recovered.length > 0 || requeued.length > 0) {
       this.save();
       for (const run of requeued) this.notifyRunChanged(run);
@@ -4463,7 +4474,7 @@ export class RoutineManager {
         run.attention = undefined;
       }
     } else if (event.type === "item.completed" && event.itemType === "assistant_text") {
-      const text = redactSecretsInText(display("text")).trim().slice(0, 2_000);
+      const text = redactSecretsInText(display("text")).trim().slice(0, RUN_OUTPUT_MAX);
       if (text) run.output = text;
     } else if (event.type === "runtime.error") {
       run.error = redactSecretsInText(display("message") || ERROR_REASON_WITHHELD).slice(0, 500);
@@ -4637,6 +4648,23 @@ export class RoutineManager {
     queueMicrotask(() => void this.tick());
     return cloneRun(run);
   }
+
+  /** The owner wrote in the room where a goal had stopped to ask, or was paused. From there it is an ordinary conversation, which reports
+   * nothing back here, so the run has its answer and ends: it no longer holds the routine's next occurrences back. */
+  ownerAnsweredGoal(threadId: string, output = "You answered in the room, and the team carried on there."): void { return this.withMaintenance(() => {
+    const run = this.firstMatching(this.indexes.liveRuns, candidate => candidate.threadId === threadId && isParkedGoal(candidate));
+    if (!run) return;
+    this.commitScoped({ runs: [run] }, () => {
+      run.status = "completed";
+      run.goalStatus = "completed";
+      run.attention = undefined;
+      run.output = output;
+      run.finishedAt = this.now();
+    });
+    this.endDispatch(run.id);
+    this.emitRun(run);
+    queueMicrotask(() => void this.tick());
+  }); }
 
   /** FENCE-RACE-1018 r2: manager-wide count of scheduler dispatches, and each run's current dispatch seq (keyed by run id). */
   private dispatchSeq = 0;

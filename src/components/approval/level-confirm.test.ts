@@ -67,7 +67,7 @@ describe("the confirm card's words (3.3)", () => {
     const shown = text(renderCard());
     expect(shown).toContain("Use Full access for Nova?");
     expect(shown).toContain("Full access lets Nova run commands, edit files and work with other bots without asking.");
-    expect(shown).toContain("It still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords.");
+    expect(shown).toContain("It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask.");
     expect(shown).toContain("This also raises 3 open conversations and the routine Morning brief (its level is set to Full access).");
     expect(shown).toContain("Keep Auto");
     expect(shown).toContain("Use Full access");

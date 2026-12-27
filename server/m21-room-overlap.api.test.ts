@@ -88,7 +88,7 @@ it.skipIf(process.platform === "win32")("M21 booted room (guard): with two membe
   const a = (await call("POST", "/api/bots", { name: "Ada" })).body.bot as { id: string; threadId: string };
   const b = (await call("POST", "/api/bots", { name: "Bea" })).body.bot as { id: string; threadId: string };
   expect((await call("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).body?.selected).toEqual({ connectionId: "openai", model: "gpt-image-2" });
+  expect((await call("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).body?.selected).toEqual({ connectionId: "openai", model: "gpt-image-2.6-flare" });
   const turns: Dump[] = [];
   try {
     const made = await call("POST", "/api/groups", { name: "M21 overlap room", memberIds: [a.id, b.id], setup: { bulletin: "", defaultResponder: { kind: "everyone" } } });

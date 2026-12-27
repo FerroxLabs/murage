@@ -38,7 +38,7 @@ describe("composer approval-level menu", () => {
   it("says what Full access still stops before", () => {
     const full = item(render(true), "Full access");
     // UX-TRUST-MOMENTS-1012 section 8 row 17
-    expect(full).toContain("Still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords.");
+    expect(full).toContain("Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask.");
   });
 
   it("offers No limits with its plain description, on the desktop only", () => {

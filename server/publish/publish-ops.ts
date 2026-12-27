@@ -20,7 +20,7 @@ import type { Message, Store } from "../store.ts";
 import type { PublishCardData, PublishProgress } from "../../shared/publish-card.ts";
 import { type PublishedSite } from "../../shared/published-sites.ts";
 import { PublishError } from "./errors.ts";
-import { createSite, deleteDeploy, deleteSite, deployZip, findSiteByAddress, getDeploy, getSite, isPublicHttpsUrl, liveCheck } from "./netlify.ts";
+import { createSite, deleteDeploy, deleteSite, deployZip, findSiteByAddress, getDeploy, getSite, isPublicHttpsUrl, liveCheck, siteIsGone, withNothingLeft } from "./netlify.ts";
 import { listSite, resolveSiteFolder } from "./site-files.ts";
 import { zipStore } from "./zip.ts";
 import { murageLine } from "../murage-line.ts";
@@ -118,8 +118,14 @@ export class PublishOperations {
   private saveSite(botId: string, site: PublishedSite, includeAll?: boolean) {
     this.registry.save(botId, site, includeAll);
   }
-  private forgetSite(botId: string, siteId: string, includeAll?: boolean) {
-    this.registry.remove(botId, siteId, includeAll);
+  /** Take the site down and off every bot's list. "No such site" from Netlify proves nothing when another Netlify account is
+   * connected than the one the site is in, so then its address must be empty as well. */
+  private async removeSite(token: string, site: { siteId: string; url: string }) {
+    const fetchImpl = this.options.fetchImpl;
+    if (!await deleteSite({ token, siteId: site.siteId, fetchImpl }) && !await siteIsGone({ url: site.url, fetchImpl })) {
+      throw new PublishError("not-found", `The Netlify account that is connected now does not have this site, and ${site.url} is not confirmed as gone. Connect the account that made it, then try again. If you just removed it, try again in a minute.`);
+    }
+    this.registry.remove(site.siteId);
   }
   private owned(botId: string, siteId: string, sites = this.registry.forTurn(botId, false)): PublishedSite {
     const site = sites.find(item => item.siteId === siteId);
@@ -146,8 +152,7 @@ export class PublishOperations {
   async ownerTakeDown(botId: string, siteId: string): Promise<void> {
     if (this.busy.has(botId)) throw new PublishError("cancelled", "This bot is publishing right now. Try again when it finishes.");
     const site = this.owned(botId, siteId, this.sitesFor(botId));
-    await deleteSite({ token: this.token(), siteId: site.siteId, fetchImpl: this.options.fetchImpl });
-    this.forgetSite(botId, site.siteId);
+    await this.removeSite(this.token(), site);
   }
 
   async publish(actor: PublishActor, input: { folder?: string; name?: string; siteId?: string }): Promise<PublishResult> {
@@ -158,6 +163,9 @@ export class PublishOperations {
       const workspace = this.options.workspaceFor(actor.botId, actor.threadId);
       if (!workspace) throw new PublishError("no-folder", "This bot has no files folder to publish from.");
       const slug = siteSlug(input.name ?? "");
+      // A name was given, and nothing of it fits a web address: that is a name to replace, never "no name" (which means the bot's only site).
+      // With a site id the name decides nothing.
+      if (!slug && !input.siteId && input.name?.trim()) throw new PublishError("bad-name", "A web address can only use the letters a to z, numbers and hyphens. Give the site a name like that, such as \"my-shop\".");
       const mine = this.registry.forTurn(actor.botId, noLimits);
       // "Update my site": the same name, or no name at all when the bot has one site, goes to that site.
       let siteId = input.siteId !== undefined && input.siteId !== "" ? input.siteId : undefined;
@@ -235,6 +243,8 @@ export class PublishOperations {
         // The one rule: nothing changed only if no upload was sent, Netlify refused it, or the new site is removed again.
         const sent = deployId !== undefined || (uploading && (!known || known.unconfirmed));
         // An update that did not load already says that the new version was uploaded.
+        // The new site is gone again, so an upload nobody confirmed left nothing behind.
+        if (created && !orphaned && known?.unconfirmed) throw withNothingLeft(known);
         if (created ? !orphaned : !sent || known?.code === "not-live") throw error;
         mark.tell = true;
         const stopped = ended(), code = stopped ? "cancelled" : known?.code ?? "host-down";
@@ -276,7 +286,7 @@ export class PublishOperations {
       actor.assertActive();
       const live = this.token();
       if (input.deployId) await deleteDeploy({ token: live, deployId: input.deployId, fetchImpl });
-      else { await deleteSite({ token: live, siteId: site.siteId, fetchImpl }); this.forgetSite(actor.botId, site.siteId, noLimits); }
+      else await this.removeSite(live, site);
       const name = input.deployId ? "Removed that version" : "Site taken down";
       this.progress(actor, messageId, { step: "taken-down" });
       return { status: "taken-down", url: site.url, siteId: site.siteId, ...(input.deployId ? { deployId: input.deployId } : {}), phases: [name],
@@ -286,6 +296,8 @@ export class PublishOperations {
 
   private async shownFailures<T>(actor: PublishActor, run: (mark: { messageId?: string; approved?: boolean; tell?: boolean }) => Promise<T>): Promise<T> {
     const mark: { messageId?: string; approved?: boolean; tell?: boolean } = {};
+    // Read now: when the notice is written, somebody else's turn may be running.
+    const began = this.options.store.activeLeaf(actor.threadId) ?? undefined;
     try { return await run(mark); } catch (error) {
       const failure = error instanceof PublishError ? error : undefined;
       if (mark.approved && mark.messageId) {
@@ -296,11 +308,11 @@ export class PublishOperations {
       } else if (mark.tell && failure) {
         // Files may be public and no card says so: the chat does, also when the turn is over. A deleted chat gets no new line.
         const { store } = this.options;
-        if (store.botByThread(actor.threadId) || store.groupByThread(actor.threadId)) this.failureNotice(actor, failure.message);
+        if (store.botByThread(actor.threadId) || store.groupByThread(actor.threadId)) this.failureNotice(actor, failure.message, began);
       } else if (failure?.code === "reconnect") {
-        this.failureNotice(actor, CONNECT_TEXT);
+        this.failureNotice(actor, CONNECT_TEXT, began);
       } else if (!mark.messageId && failure && SHOWN_WITHOUT_APPROVAL.has(failure.code)) {
-        this.failureNotice(actor, failure.message);
+        this.failureNotice(actor, failure.message, began);
       }
       throw error;
     }
@@ -313,9 +325,16 @@ export class PublishOperations {
       store.patchMessage(actor.threadId, messageId, { card: { ...card, publish: { ...card.publish, progress } } });
   }
 
-  private failureNotice(actor: PublishActor, text: string) {
-    const from = this.options.speaker?.(actor.threadId, actor.botId);
-    this.options.store.appendMessage(actor.threadId, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }));
+  /** A row belongs to the readers of the row it follows (store.ts withTurnSender). So the notice goes behind the newest row with its own
+   * turn's sender: a newer turn of somebody else keeps the end of the chat, and the replies it still writes keep that turn's readers. */
+  private failureNotice(actor: PublishActor, text: string, began: string | undefined) {
+    const { store } = this.options, { threadId } = actor;
+    const from = this.options.speaker?.(threadId, actor.botId);
+    const row = (id: string | null | undefined) => id ? store.messageById(threadId, id) : undefined;
+    const sender = row(began)?.senderSubject;
+    let last = row(store.activeLeaf(threadId));
+    while (last && last.senderSubject !== sender) last = row(last.parentId);
+    store.insertMessageAfter(threadId, last?.id ?? began, murageLine({ role: "bot", kind: "text", ...(from ? { from } : {}), text }));
   }
 
   /** The bot a connect card was raised for. */

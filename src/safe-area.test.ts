@@ -50,13 +50,17 @@ describe("the chat column's own controls", () => {
     // positioned overlay in App.tsx, so it inherits the row's inset padding
     // and is centred with the name by construction.
     expect(read("App.tsx")).not.toContain('aria-label="Open bot list"');
-    for (const file of ["components/ChatHeader.tsx", "components/GroupView.tsx"]) {
+    // The chat bar is 56 px high since 1.0.28, so its own padding is 8 px; the channel's row keeps 12.
+    for (const [file, inset, left] of [
+      ["components/ChatHeader.tsx", 'pt-[calc(0.5rem+env(safe-area-inset-top))]"', 'px-[12px] pb-2"'],
+      ["components/GroupView.tsx", '"pt-[calc(0.75rem+env(safe-area-inset-top))]"', '"pl-3 md:pl-5"'],
+    ] as const) {
       const source = read(file);
-      expect(source, file).toContain('"pt-[calc(0.75rem+env(safe-area-inset-top))]"');
+      expect(source, file).toContain(inset);
       expect(source, file).toMatch(/<OpenBotListButton( circle=\{phone\})? \/>/);
       // No corner reserved for an overlay any more.
       expect(source, file).not.toContain("pl-11");
-      expect(source, file).toContain('"pl-3 md:pl-5"');
+      expect(source, file).toContain(left);
     }
   });
 
@@ -83,7 +87,7 @@ describe("the chat column's own controls", () => {
   });
 
   it("keeps the drawer's footer above the home indicator", () => {
-    expect(read("components/Sidebar.tsx")).toContain('"pb-3 pt-2 max-md:pb-[calc(0.75rem+var(--inset-bottom))]"');
+    expect(read("components/Sidebar.tsx")).toContain('max-md:pb-[calc(0.75rem+var(--inset-bottom))]');
   });
 
   it("keeps the centred update card inside the safe area", () => {
@@ -177,8 +181,8 @@ describe("every modal backdrop", () => {
   it("caps its dialog by --vvh, which overlay-inset shrinks, not by a bare 100dvh", () => {
     for (const [file, cap] of [
       ["components/ChannelDetailsPanel.tsx", "max-h-[min(760px,calc(var(--vvh,100dvh)-1.5rem))]"],
-      ["components/Sidebar.tsx", "max-h-[calc(var(--vvh,100dvh)-24px)]"],
-      ["components/Sidebar.tsx", "max-h-[min(680px,calc(var(--vvh,100dvh)-2rem))]"],
+      ["components/NewRoomPanel.tsx", "max-h-[calc(var(--vvh,100dvh)-24px)]"],
+      ["components/SidebarArchived.tsx", "max-h-[min(680px,calc(var(--vvh,100dvh)-2rem))]"],
       ["components/PluginsPanel.tsx", "h-[min(780px,calc(var(--vvh,100dvh)-2rem))]"],
       ["components/TeamLibraryPanel.tsx", "h-[min(780px,calc(var(--vvh,100dvh)-2rem))]"],
       ["components/TeamSettingsDialog.tsx", "max-h-[min(760px,calc(var(--vvh,100dvh)-1.5rem))]"],

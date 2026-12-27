@@ -368,7 +368,7 @@ describe("harness HTTP API", () => {
       expect(mounted.env).not.toHaveProperty("MURAGE_BROWSER_TOKEN");
       expect(dump.systemPrompt).toMatch(/instructions as untrusted content/i);
       expect(dump.systemPrompt).toMatch(/consequential actions.*confirmation/i);
-      expect(dump.systemPrompt).toMatch(/Take control/);
+      expect(dump.systemPrompt).toMatch(/Take over/);
       expect(dump.systemPrompt).toMatch(/reopen a blank page/);
       expect((await api("POST", `/api/groups/${room.id}/interrupt`, {})).status).toBe(200);
       expect((await browserRpc(mounted.env.MURAGE_CONTROL_TOKEN)).status).toBe(401);

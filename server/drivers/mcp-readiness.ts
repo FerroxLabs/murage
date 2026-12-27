@@ -162,6 +162,11 @@ export function toolsStillLoadingNotice(names: string[]): string {
   return `[Murage: the tools for ${list} were still loading when this turn started. If they are there when you need them, use them as usual. If you need them and they are not there, tell the user once that ${list} ${names.length > 1 ? "are" : "is"} still loading, and do the rest of the task.]`;
 }
 
+/** The owner's own servers that this turn goes without, each with its reason. Murage starts every server anew for each turn. */
+export function ownerServersDownNotice(down: ReadonlyArray<{ name: string; why: string }>): string {
+  return `[Murage: the tools for ${joinLabels(down.map(({ name, why }) => `${name} (${why})`))} are missing from this turn, and Murage tries again with the next message. If this task needs them, tell the user which one is missing and why. If it does not, do it as usual.]`;
+}
+
 /** The routine outcome for a run whose task needed tools that were not there. */
 export function toolsUnavailableRunError(labels: string[]): string {
   if (!labels.length) return "The tools this run needed were not ready when it started.";

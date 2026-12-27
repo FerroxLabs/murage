@@ -155,16 +155,13 @@ extraResources:
     to: licenses/muse-code-sdk
   - from: third_party/xterm
     to: licenses/xterm
-  # WhatsApp channel: Baileys (MIT), its libsignal dependency (GPL-3.0, full
-  # text must travel), and the MIT Hermes Agent / OpenClaw code it adapts.
+  # WhatsApp channel: Baileys (MIT), its runtime's licence texts, and the MIT Hermes Agent / OpenClaw code it adapts.
   - from: dist-server/licenses/whatsapp
     to: licenses/whatsapp-runtime
   - from: licenses/signal-runtime
     to: licenses/signal-runtime
   - from: third_party/baileys
     to: licenses/baileys
-  - from: third_party/libsignal-node
-    to: licenses/libsignal-node
   - from: third_party/hermes-agent
     to: licenses/hermes-agent
   - from: third_party/openclaw

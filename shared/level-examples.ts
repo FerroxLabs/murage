@@ -7,6 +7,9 @@
 // (`ux.l1.level.*`); the reader lane's level-examples test (L1b, test 6)
 // evaluates every cell through autoVerdict, so the table cannot drift.
 //
+// "goes-ahead-if-clean" is Full access on a turn the owner is behind: it goes ahead only when the turn has read
+// nothing from outside (server/auto-approve.ts localDelete and ownerPrivateRead), otherwise it asks.
+//
 // Sources: rows 1, 3, 4, 6 auto-mode; row 2 own-workspace; row 5 the
 // destructive and prompt guards lifted by fullAccessCovers; rows 7 to 9 the
 // stop line, lifted only by No limits on a covered owner turn; row 10 the
@@ -16,7 +19,7 @@
 export const LEVEL_IDS = ["ask", "auto", "full", "unlimited"] as const;
 export type LevelId = (typeof LEVEL_IDS)[number];
 
-export type LevelCell = "asks" | "goes-ahead";
+export type LevelCell = "asks" | "goes-ahead" | "goes-ahead-if-clean";
 
 export type OwnerRowId =
   | "read-given"
@@ -27,6 +30,7 @@ export type OwnerRowId =
   | "message-known"
   | "someone-new-or-public"
   | "delete-outside"
+  | "delete-remote"
   | "pay"
   | "contact-bot"
   | "read-keys"
@@ -51,10 +55,11 @@ export const OWNER_ROWS: readonly OwnerExampleRow[] = [
   row("destructive-inside-or-input", "asks", "asks", "goes-ahead", "goes-ahead"),
   row("message-known", "asks", "goes-ahead", "goes-ahead", "goes-ahead"),
   row("someone-new-or-public", "asks", "asks", "asks", "goes-ahead"),
-  row("delete-outside", "asks", "asks", "asks", "goes-ahead"),
+  row("delete-outside", "asks", "asks", "goes-ahead-if-clean", "goes-ahead"),
+  row("delete-remote", "asks", "asks", "asks", "goes-ahead"),
   row("pay", "asks", "asks", "asks", "goes-ahead"),
   row("contact-bot", "asks", "asks", "goes-ahead", "goes-ahead", "peer-contact-ask-first"),
-  row("read-keys", "asks", "asks", "asks", "goes-ahead"),
+  row("read-keys", "asks", "asks", "goes-ahead-if-clean", "goes-ahead"),
   row("wipe-command", "asks", "asks", "asks", "asks"),
 ];
 
@@ -73,19 +78,21 @@ export interface OtherExampleRow {
   /** someone new, a public post, a delete outside, a payment */
   stopLine: Readonly<Record<LevelId, OtherCell>>;
   /** row notes the client words: a routine's payments are never allowed for it;
-   * reads and its own folder still go on an unattended turn */
-  notes: readonly ("never-for-payment" | "reads-and-own-folder-go")[];
+   * reads and its own folder still go on an unattended turn; at Full access a
+   * clean turn also deletes outside the folder and reads keys (for channel
+   * messages only with the option on) */
+  notes: readonly ("never-for-payment" | "reads-and-own-folder-go" | "full-clean-local" | "full-clean-local-with-option")[];
 }
 
 const every = (cell: OtherCell): Record<LevelId, OtherCell> => ({ ask: cell, auto: cell, full: cell, unlimited: cell });
 
 export const OTHER_ROWS: readonly OtherExampleRow[] = [
-  { id: "routine", ordinary: every("lower-of-ceiling"), stopLine: { ...every("asks-unless-routine-grant"), unlimited: "lower-of-ceiling" }, notes: ["never-for-payment"] },
+  { id: "routine", ordinary: every("lower-of-ceiling"), stopLine: { ...every("asks-unless-routine-grant"), unlimited: "lower-of-ceiling" }, notes: ["never-for-payment", "full-clean-local"] },
   {
     id: "owner-channel",
     ordinary: { ask: "asks", auto: "asks", full: "goes-ahead-with-option", unlimited: "goes-ahead-with-option" },
     stopLine: { ask: "asks", auto: "asks", full: "asks", unlimited: "goes-ahead-with-option" },
-    notes: [],
+    notes: ["full-clean-local-with-option"],
   },
   { id: "other-channel-or-webhook", ordinary: { ...every("asks"), unlimited: "goes-ahead" }, stopLine: { ...every("asks"), unlimited: "goes-ahead" }, notes: ["reads-and-own-folder-go"] },
   { id: "guest-channel", ordinary: every("asks"), stopLine: every("asks"), notes: ["reads-and-own-folder-go"] },

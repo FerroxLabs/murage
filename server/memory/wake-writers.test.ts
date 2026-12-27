@@ -78,6 +78,7 @@ const WRITABLE_OPENERS: Record<string, { opens: string | string[]; sites?: numbe
   "flux-forget-carry.ts": { opens: "the folder becoming live at a restore or Undo: carries its owed Flux forget rows (flux_mem_forget_msg)" },
   "memcore/restore-forgets.ts": { opens: "the two folders of a restore or Undo, offline: reads hidden line ids and carries forget ids, phrases and call rows into the folder becoming live; H211 (b2) S4: the Undo of a separate installation writes a fresh Forget stamp into the original it claims (two sites)", sites: 6 },
   "highlevel/thread-marks-restore.ts": { opens: "a restore candidate, not the live file" },
+  "phones/shared-mark.ts": { opens: "the folder becoming live at a restore or Undo, before it moves: the computer's shared mark, never the live file" },
   "memory/lineage-warm-surface.ts": { opens: "a test-only seam" },
   "settle-copy.ts": { opens: "a private copy", sites: 2 },
   "memory/age-index.ts": { opens: "the memory index file" },

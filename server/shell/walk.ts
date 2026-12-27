@@ -992,6 +992,8 @@ interface WrapperSpec {
   scripts?: Set<string>;
   /** positional words before the command (timeout's duration, su's user) */
   positional?: number;
+  /** that word is a number and may be left out (`chrt`'s priority): any other word is already the command */
+  positionalNumber?: boolean;
   /** `NAME=value` words before the command are the wrapper's (env, sudo) */
   assignments?: boolean;
   /** `-5` style numbers are options (nice) */
@@ -1077,7 +1079,7 @@ const WRAPPERS: Record<string, WrapperSpec> = {
   nsenter: spec("-a --all -m -u -i -n -p -U -C -T --preserve-credentials", "-t --target -r --root -w --wd -S -G", { cwd: new Set(["-w", "--wd"]) }),
   flock: spec("-s -x -u -n -o -c -E --shared --exclusive --unlock --nonblock --close --conflict-exit-code", "-w --timeout -E", { scripts: new Set(["-c", "--command"]), positional: 1 }),
   taskset: spec("-a --all-tasks -p --pid", "-c --cpu-list", { positional: 1 }),
-  chrt: spec("-f -r -b -o -i -d -a -p -R --fifo --rr --batch --other --idle --deadline --all-tasks --pid --reset-on-fork", "-T -P -D", { positional: 1 }),
+  chrt: spec("-f -r -b -o -i -d -a -p -R --fifo --rr --batch --other --idle --deadline --all-tasks --pid --reset-on-fork", "-T -P -D", { positional: 1, positionalNumber: true }),
   "systemd-run": spec("--scope --user --system --pty -P --pipe -p --wait --collect --no-block -q --quiet -G", "--unit --description --slice --property --uid --gid --nice --setenv --working-directory -E -p", { cwd: new Set(["--working-directory"]) }),
   strace: spec("-f -ff -v -x -xx -c -C -i -q -qq -r -t -tt -ttt -T -y -yy -z -Z", "-e -o -p -s -P -u -E -b -a -O -S -X", { positional: 0 }),
   ltrace: spec("-f -i -r -t -tt -ttt -T -S -C -w", "-e -o -p -s -u -A -n -x -l"),
@@ -1552,7 +1554,7 @@ function unwrap(words: Word[], ctx: WalkContext): Unwrapped {
         continue;
       }
       if (wrapper.assignments && ASSIGNMENT.test(text)) { i++; continue; }
-      if ((wrapper.positional ?? 0) > positional) {
+      if ((wrapper.positional ?? 0) > positional && (!wrapper.positionalNumber || /^\d+$/.test(text))) {
         if (positional === 0 && wrapper.userPositional) user = word;
         if (positional === 0 && wrapper.rootUnless) root = word;
         positional++;

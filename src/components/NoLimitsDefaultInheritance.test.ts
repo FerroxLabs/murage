@@ -17,13 +17,13 @@ const selected=(bot:Profile)=>{
 for(const [name,bot,label]of [
  ['old Ask',{autoApprove:false},'No limits'],
  ['old Auto',{autoApprove:true,fullAccess:false},'No limits'],
- ['explicit Ask',{autoApprove:false,permissionExplicit:true},'Ask first'],
+ ['explicit Ask',{autoApprove:false,permissionExplicit:true},'Ask'],
  ['explicit Auto',{autoApprove:true,permissionExplicit:true},'Auto'],
  ['legacy Full',{autoApprove:true,fullAccess:true},'No limits'],
- ['revised Ask',{autoApprove:false,permissionRev:2},'Ask first'],
+ ['revised Ask',{autoApprove:false,permissionRev:2},'Ask'],
  ['reset to inherit',{autoApprove:false,permissionExplicit:false,permissionRev:2},'No limits'],
- ['draft',{autoApprove:false,draftOnly:true},'Ask first'],
- ['draft with stored No limits',{autoApprove:true,fullAccess:true,noLimits:true,draftOnly:true},'Ask first'],
+ ['draft',{autoApprove:false,draftOnly:true},'Ask'],
+ ['draft with stored No limits',{autoApprove:true,fullAccess:true,noLimits:true,draftOnly:true},'Ask'],
 ]as const)it(`R3 F7 Settings shows ${name} as ${label}`,()=>{
  const original={...bot};expect(selected(effective(bot,[chief],'auto'))).toEqual([label]);expect(bot).toEqual(original);
 });
@@ -35,7 +35,7 @@ it('R3 F7 the owner can choose Ask below the inherited displayed level',()=>{
 });
 it('R3 F7 the new-bot No limits choice also resolves the Settings level',()=>{
  expect(selected(effective({autoApprove:false},[],'no-limits'))).toEqual(['No limits']);
- expect(selected(effective({autoApprove:false},[],'auto'))).toEqual(['Ask first']);
+ expect(selected(effective({autoApprove:false},[],'auto'))).toEqual(['Ask']);
 });
 it('R3 F7 Settings routes the effective profile through both display and level changes',()=>{
  const source=settingsPanelSource();

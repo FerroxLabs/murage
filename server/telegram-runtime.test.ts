@@ -85,3 +85,17 @@ it("routes a paired private Telegram delivery through durable routines, event bu
     expect(readFileSync(join(root, "telegram", "123.json"), "utf8")).not.toContain(pairing.code);
   } finally { service.stop(); manager.stop(); vi.restoreAllMocks(); vi.useRealTimers(); removeTempDirSync(root); }
 });
+
+it("a project message's delivery receipt holds no place under the channel's task limit", () => {
+  const root = mkdtempSync(join(tmpdir(), "murage-telegram-project-limit-"));
+  const manager = new RoutineManager({ file: join(root, "routines.json"), botState: () => "ready",
+    createTask: () => ({ threadId: "thread" }), startTurn: async () => {}, interruptTurn: async () => {} });
+  try {
+    for (const id of [1, 2, 3, 4]) manager.enqueueWebhook({ webhookId: "telegram:123", telegramConnectionId: "123", webhookName: "Telegram project routing",
+      botId: "target-bot", runOn: "ember", receivedAt: Date.now(), deliveryId: `telegram:123:${id}`, prompt: "work", notOwnerAudience: true,
+      telegramProject: { audience: "audience", target: { groupId: "group", threadId: "thread" } },
+      humanPrincipal: { personId: "workspace-owner", bindingId: "local", revision: 1 } });
+    expect(manager.listRuns().map(run => run.status)).toEqual(["completed", "completed", "completed", "completed"]);
+    expect(manager.activeWebhookRunCount("telegram:123")).toBe(0);
+  } finally { manager.stop(); removeTempDirSync(root); }
+});

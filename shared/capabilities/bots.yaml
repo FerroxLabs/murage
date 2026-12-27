@@ -65,13 +65,13 @@ entries:
       or public sends are refused after an outside read, from someone else or from a routine.
       Ask first is under the desktop message box, Auto and No limits in Advanced.
       An update keeps every bot's level.
-    settings_path: Bot settings → Permissions → Approvals
+    settings_path: Bot settings → Permissions → Level for new chats
     platforms: [mac, windows, linux]
     engines: [all]
     anchors:
       - settings-control:permissions/approvals
       - file:src/components/AutomaticModeNotice.tsx#Automatic is now the default.
-      - 'file:src/components/BotPermissionDefault.tsx#{ mode: "ask", label: "Ask first" }'
+      - 'file:src/lib/fold-words.ts#mode === "auto" ? "Auto" : "Ask"'
       - 'file:server/turn-policy.ts#if ((outside || actor === "owner-routine") && sends.length)'
     verified: 1.0.26
     since: 1.0.24

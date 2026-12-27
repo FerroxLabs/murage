@@ -425,6 +425,7 @@ const SINK_FILES: Record<string, string> = {
   "server/memory/authority.ts": "S15 authority", "server/memory/bring-in.ts": "S15 bring-in",
   "server/memory/reveal-capture.ts": "S15 reveal", "server/memory/identity.ts": "S15 identity",
   "server/auto-approve.ts": "S16 exact-grant execution policy", "server/done-when.ts": "S16 done-when policy",
+  "server/step-facts.ts": "S16 step facts policy: a text the redaction would change is not kept",
   "server/engine-reply-check.ts": "S17 engine setup-check",
   "server/approval-text.ts": "S01 approval display", "server/approval-grant-request.ts": "S01 approval display",
   "server/routine-requests.ts": "S03 routine cards", "server/routine-detail-line.ts": "S03 routine details",

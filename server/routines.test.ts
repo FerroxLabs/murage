@@ -2887,3 +2887,69 @@ it("a one-time moment that passed within 10 minutes is offered as run now, and a
   }
   expect(routineOnceInPastRefusal({ schedule: { type: "once", at: now - 10 * 60_000 - 1 }, runNow: true }, now)).toMatchObject({ code: "once_in_past" });
 });
+
+// up2-1225 #8081: a room goal that stopped to ask, or was paused, has no turn a restart could cut short.
+describe("a room goal waiting on the owner across a restart", () => {
+  const parked = async (status: "needs-input" | "paused", timeoutMinutes?: number) => {
+    const h = harness();
+    const routine = h.manager.create({
+      name: "Weekly plan", prompt: "Plan the week", target: "room-goal", botId: "chief-1", groupId: "room-1",
+      schedule: { type: "daily", time: "23:59", weekdays: [1] }, ...(timeoutMinutes ? { timeoutMinutes } : {}),
+    });
+    const run = h.manager.runNow(routine.id)!;
+    await h.manager.tick();
+    h.manager.finishGoalRun(run.id, status, "Which day suits you?");
+    return { h, run };
+  };
+
+  it.each(["needs-input", "paused"] as const)("keeps a %s goal waiting, without a failure alert, through two restarts", async (status) => {
+    const { h, run } = await parked(status);
+    for (let restart = 0; restart < 2; restart++) {
+      const back = new RoutineManager(h.options);
+      expect(back.listRuns().find((item) => item.id === run.id)).toMatchObject({ status: "waiting", goalStatus: status, attention: "Which day suits you?" });
+      expect(back.listRuns().find((item) => item.id === run.id)?.finishedAt).toBeUndefined();
+      expect(h.failed).toEqual([]);
+      if (restart === 1) expect(await back.cancelRun(run.id)).toMatchObject({ status: "cancelled", goalStatus: "stopped" });
+    }
+  });
+
+  it("does not count the time Murage was closed toward the run limit", async () => {
+    const { h, run } = await parked("needs-input", 30);
+    h.setNow(h.nowValue() + 8 * 60 * 60_000);
+    const back = new RoutineManager(h.options);
+    await back.tick();
+    expect(back.listRuns().find((item) => item.id === run.id)).toMatchObject({ status: "waiting" });
+    expect(h.failed).toEqual([]);
+    h.setNow(h.nowValue() + 30 * 60_000);
+    await back.tick();
+    expect(back.listRuns().find((item) => item.id === run.id)).toMatchObject({ status: "failed", goalStatus: "limit-reached" });
+  });
+
+  it("ends when the owner answers in the room, so the next occurrence runs, also after a restart", async () => {
+    const { h, run } = await parked("needs-input");
+    const back = new RoutineManager(h.options), threadId = back.runById(run.id)!.threadId!;
+    back.ownerAnsweredGoal("another-thread");
+    expect(back.runById(run.id)?.status).toBe("waiting");
+    back.ownerAnsweredGoal(threadId);
+    expect(back.runById(run.id)).toMatchObject({ status: "completed", goalStatus: "completed", finishedAt: h.nowValue() });
+    expect(back.runById(run.id)?.attention).toBeUndefined();
+    const again = new RoutineManager(h.options);
+    expect(again.runById(run.id)?.status).toBe("completed");
+    const next = again.runNow(run.routineId)!;
+    await again.tick();
+    expect(again.runById(next.id)?.status).toBe("running");
+    again.ownerAnsweredGoal(again.runById(next.id)!.threadId!); // a team at work is not ended by a message
+    expect(again.runById(next.id)?.status).toBe("running");
+    expect(h.failed).toEqual([]);
+  });
+
+  it("still fails a room goal whose team was working, or waiting on an approval inside a turn", async () => {
+    const h = harness();
+    const create = (groupId: string) => h.manager.create({ name: groupId, prompt: "Work", target: "room-goal", botId: "chief-1", groupId, schedule: { type: "daily", time: "23:59", weekdays: [1] } });
+    const working = h.manager.runNow(create("room-1").id)!, approval = h.manager.runNow(create("room-2").id)!;
+    await h.manager.tick();
+    h.manager.cardOpened(h.manager.runById(approval.id)!.threadId!, "card-1", "Allow this?");
+    const back = new RoutineManager(h.options);
+    for (const id of [working.id, approval.id]) expect(back.runById(id)).toMatchObject({ status: "failed", goalStatus: "failed", error: "Murage restarted while this routine was running" });
+  });
+});

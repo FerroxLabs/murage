@@ -4,7 +4,7 @@
 // The few ways a failed or retried turn is described to a bot. A provider's own failure text (a path, a response body, a key's name) stays with
 // the owner; a bot is told one of these and nothing else.
 
-export const FAILURE_CODES = ["rate_limit", "auth", "timeout", "provider_error", "other"] as const;
+export const FAILURE_CODES = ["rate_limit", "auth", "timeout", "provider_error", "access", "tools", "engine", "engine_update", "other"] as const;
 export type FailureCode = (typeof FAILURE_CODES)[number];
 
 /** Sorts a provider's failure text into a code. The text itself goes no further. */

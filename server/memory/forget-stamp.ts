@@ -8,6 +8,7 @@
 // marks (forgotten-phrases.ts), so 1.0.25 carries and ignores it by name; no table, view or trigger is made here.
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { clearStepDetails } from "../step-detail.ts";
 import { beginWrite, endWrite, undoWrite } from "../write-tx.ts";
 import { MEMORY_OPEN_HOLD_MESSAGE_DISK, memoryHeldForDisk } from "./open-set-aside.ts";
 
@@ -99,11 +100,14 @@ function admittedDrained(ms: number): Promise<boolean> {
 /** S3 writing: every live Forget runs inside this. The new stamp is durable before `run`'s first delete (a throw refuses the Forget with
  *  nothing deleted); then A2 waits for the admitted automatic retries; `announce` gets the value THIS Forget wrote, once, at the end.
  *  1.0.27: refused whole while a full disk holds memory: the open could not finish the lists an older version searched with, so words blanked in
- *  a saved line would stay in them (database.ts recallPurgeInOpen). The next start with room finishes them, and the Forget goes through. */
+ *  a saved line would stay in them (database.ts recallPurgeInOpen). The next start with room finishes them, and the Forget goes through.
+ *  The kept step details go with every Forget, whatever it answers (an answer does not say what was already deleted): before its first
+ *  delete, and once more at the end for a step that finished meanwhile. */
 export async function withForgetStamp<T>(db: () => DatabaseSync, run: () => Promise<T> | T, announce: (stamp: string) => void): Promise<T> {
   inFlight++;
   let stamp: string | undefined;
   try {
+    clearStepDetails();
     try {
       const target = db();
       if (memoryHeldForDisk()) throw Object.assign(new Error(MEMORY_OPEN_HOLD_MESSAGE_DISK), { status: 409, code: "MEMORY_HELD" });
@@ -116,6 +120,7 @@ export async function withForgetStamp<T>(db: () => DatabaseSync, run: () => Prom
     if (!await admittedDrained(FORGET_ADMITTED_WAIT_MS)) throw Object.assign(new Error("MEMORY_FORGET_NOT_STARTED: the server is not ready"), { status: 503 });
     return await run();
   } finally {
+    clearStepDetails();
     inFlight--;
     if (stamp !== undefined) { try { announce(stamp); } catch { /* the event is a nudge; the GET answers the same value */ } }
   }

@@ -133,3 +133,16 @@ it.each([false, true])('H145 H1: lapsed Standard shows one plain line (completio
   expect(app.container.textContent).toContain('Keep these exact words');
   expect(fixture.dispatch).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'editMessage' }));
 });
+
+it('a refused key after a step has run still says, on its card, to ask only for what is left', async () => {
+  const row = (name: string) => ({ id: 'refusal', at: 2, role: 'bot', kind: 'activity', tool: { name, ok: false, busy: { engine: 'Flux', reason: 'keyBlocked' } } }) as Bot['messages'][number];
+  const line = 'error: This Flux Router key is blocked. Contact support@fluxrouter.ai. Your message is kept.';
+  for (const [name, said] of [[`${line} The steps so far already ran, so ask only for what's left.`, 1], [line, 0]] as const) {
+    bot.messages = [bot.messages[0]!, row(name)];
+    const app = mount(h(ChatView, { bot }));
+    await settle();
+    expect(app.container.querySelector('[data-gateway-busy="keyBlocked"]')).not.toBeNull();
+    expect((app.container.textContent ?? '').split("so ask only for what's left").length - 1).toBe(said);
+    cleanup();
+  }
+});

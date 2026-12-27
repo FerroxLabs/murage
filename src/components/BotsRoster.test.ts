@@ -74,7 +74,7 @@ describe("Level review disclosure", () => {
   it("shows the Full access disclosure before first-time consent is recorded", () => {
     const out = html({ target: "full", levelReview: [review("x", { acknowledgeFullAccess: true })] });
     expect(out).toContain("will not ask before running commands");
-    expect(out).toContain("still asks before deleting anything outside its folder");
+    expect(out).toContain("It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask.");
     expect(out).toContain("First time at Full access for this bot.");
   });
   it("names no Full access disclosure when every bot already consented", () => {

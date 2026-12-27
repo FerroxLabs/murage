@@ -97,6 +97,7 @@ export const CHILD_IO_SITES = Object.freeze({
  "server/drivers/remote-mcp-proxy.replay.ts": ["OWNED_NODE"],
  "server/drivers/warm-pool.ts": ["ENGINE_EXCLUDED"],
  "server/drivers/win-process-table.ts": ["ENGINE_EXCLUDED"],
+ "server/earlier-engines.ts": ["ENGINE_EXCLUDED"],
  "server/engine-fs.ts": ["ENGINE_EXCLUDED"],
  "server/engine-reply-check.ts": ["ENGINE_EXCLUDED"],
  "server/env-path.ts": ["ENGINE_EXCLUDED"],

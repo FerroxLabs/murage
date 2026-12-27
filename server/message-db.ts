@@ -1,4 +1,5 @@
 import { markProjectDerivedStale } from "./project-tables.ts";
+import { dropStepDetails } from "./step-detail.ts";
 import { noteProjectForget } from "./project-forget.ts";
 import { deleteFolderTrustActivity } from "./folder-trust-activity.ts";
 import { routineMessageAnchor } from "./routine-message-links.ts";
@@ -2101,6 +2102,7 @@ export function forgetSpansInMessages(spansOf: ForgetSpans, threadIds: readonly 
 export const forgetWordsInMessages = (words: readonly string[], threadIds: readonly string[] | null, peers: MentionPeers, titles: Parameters<typeof forgetSpansInMessages>[3] = [], botId: string | null = null) => forgetSpansInMessages(text => wordSpans(text, words), threadIds, peers, titles, botId);
 
 export function deleteThread(threadId: string): void {
+  dropStepDetails(threadId);
   transaction(database => {
     // deleting the conversation is one revoke of the whole thread (its lineage rows stay: the marker walks out of them). The capture
     // commits it (capture.ts captureThreadDeletion), whatever memory captured; a second commit here doubled every deletion's mark walk.
@@ -2394,8 +2396,10 @@ export function searchMessagesWithMeta(
   const hits = rows.map((row) => {
     const haystack = row.kind === "activity" ? (row.tool_name ?? "") : (row.text ?? "");
     const hitAt = Math.max(0, haystack.toLowerCase().indexOf(needle));
-    const start = Math.max(0, hitAt - 60);
-    const end = Math.min(haystack.length, hitAt + needle.length + 90);
+    // Never between the two halves of an emoji.
+    const whole = (at: number, step: 1 | -1) => /[\uD800-\uDBFF]/.test(haystack[at - 1] ?? "") && /[\uDC00-\uDFFF]/.test(haystack[at] ?? "") ? at + step : at;
+    const start = whole(Math.max(0, hitAt - 60), -1);
+    const end = whole(Math.min(haystack.length, hitAt + needle.length + 90), 1);
     const head = start > 0 ? "…" : "";
     const body = haystack.slice(start, end).replace(/\s+/g, " ").trim();
     const snippet = head + body + (end < haystack.length ? "…" : "");

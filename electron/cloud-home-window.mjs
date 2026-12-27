@@ -217,6 +217,7 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
   const readAsset = createDistReader(distDir);
   const windows = new Map();
   const downloadSessions = new WeakSet();
+  const servedPartitions = new Set();
   const refusedResponse = () => new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   const activeListeners = new Set();
   /** True while this home's Cloud window is open. Going not-live never closes one: it may be in the middle of a task. */
@@ -268,8 +269,12 @@ export function installCloudHome({ liveGate = null, packaged = true, protocol, s
         onStepUp: client ? (id, request, sessionId) => client.stepUpRetry(id, request.path, request, sessionId) : undefined,
         warn,
       });
+      // Registered once per home: the session outlives its window and refuses a second handler for a scheme it already serves.
       // Served while Cloud is on, or while THIS window is still open (a task in it keeps working after Cloud goes not-live).
-      ses.protocol.handle(CLOUD_HOME_SCHEME, (request) => (active() || windowOpen(homeId) ? handler(request) : refusedResponse()));
+      if (!servedPartitions.has(partition)) {
+        ses.protocol.handle(CLOUD_HOME_SCHEME, (request) => (active() || windowOpen(homeId) ? handler(request) : refusedResponse()));
+        servedPartitions.add(partition);
+      }
       // E5: microphone (audio only) and notifications for THIS home's own Cloud window, top frame only. Pop-outs share
       // this session but are never the owned window, so they are refused.
       let ownedContents = null;

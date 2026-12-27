@@ -40,6 +40,12 @@ describe("human specs that need a harness of their own run on it", () => {
     expect(steps).toContain('node scripts/run-isolated-human-specs.mjs --shard="$HUMAN_SHARD"');
   });
 
+  // Its page has its own Vite server, and two of its cases are wrong under the seeded config's phone project.
+  it("the shared parts' spec keeps its own config, also on a full run", () => {
+    expect(isolatedConfigFor("look-kit.human.spec.ts")).toBe("src/e2e/look-kit.config.ts");
+    expect(read("playwright.config.ts")).toContain('"**/look-kit.human.spec.ts"');
+  });
+
   // A scoped confirmation names files by hand: the isolated ones must still
   // run on their own configs, or the shared config's testIgnore drops them
   // and the job passes without them.

@@ -14,7 +14,7 @@ describe("FullAccessWarning", () => {
   it("names what Full access stops asking about, and what it still stops before", () => {
     const markup = render(false);
     expect(markup).toContain("will not ask before running commands, editing files or contacting other bots");
-    expect(markup).toContain("still asks before deleting anything outside its folder, paying for anything, messaging someone new or posting in public, and reading your keys and passwords");
+    expect(markup).toContain("It still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask.");
     expect(markup).toContain("Work started by another app&#x27;s trigger link still asks");
     // routines follow a level of their own now (server/routine-permissions.ts)
     expect(markup).not.toContain("routines still ask");

@@ -19,7 +19,7 @@
 import { homedir } from "node:os";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import type { AlwaysAskRule } from "./always-ask.ts";
+import { ALWAYS_ASK_NO_LIMITS, type AlwaysAskRule } from "./always-ask.ts";
 import type { AutoContext } from "./auto-approve.ts";
 import { nlh0 } from "./testing/marks-nlh0.ts";
 import { expectNoLimitsOwnerOutcome, isWipeRule } from "./testing/no-limits-1019.ts";
@@ -2095,7 +2095,8 @@ describe("always ask, at every access level", () => {
       const asked = named ? "unreadable" : rule;
       expect(verdict).toMatchObject({ approve: null, source: "always-ask", rule: asked });
       // It asks; it is not blocked: the card says what the command would do.
-      expect(approvalHoldNote(verdict)).toMatch(/always asks before a command like this/);
+      // #30: "at every access level" only where that is true, a wipe
+      expect(approvalHoldNote(verdict)).toMatch(ALWAYS_ASK_NO_LIMITS[asked as keyof typeof ALWAYS_ASK_NO_LIMITS] === "wipe" ? /always asks before a command like this, at every access level/ : /Murage asks before a command like this\./);
       if (named && level === "No limits") {
         // the owner's own No limits turn reads it doubt-free and names the wipe, with its deny class (a53b36c189)
         const owner = autoVerdict(bot, "Bash", command, { ...OWNER_TURN, commandText: command });
@@ -2164,8 +2165,8 @@ describe("always ask, at every access level", () => {
 
   it("keeps the plain words: no dash-pause punctuation and no 'safe'", () => {
     for (const [command] of ASKS.filter(([command]) => !unseenOnDisk(command))) {
-      const note = approvalHoldNote(autoVerdict(NO_LIMITS, "Bash", command)) ?? "";
-      expect(note).toMatch(/always asks before a command like this/);
+      const verdict = autoVerdict(NO_LIMITS, "Bash", command), note = approvalHoldNote(verdict) ?? "";
+      expect(note).toMatch(ALWAYS_ASK_NO_LIMITS[verdict.rule as keyof typeof ALWAYS_ASK_NO_LIMITS] === "wipe" ? /always asks before a command like this, at every access level/ : /Murage asks before a command like this\./);
       expect(note).not.toMatch(/\u2014|\u2013|\bsafe\b|\bunsafe\b/i);
     }
   });

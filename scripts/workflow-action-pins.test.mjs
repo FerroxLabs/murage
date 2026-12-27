@@ -114,6 +114,19 @@ describe("workflow action pins", () => {
   });
 });
 
+// A checkout without `persist-credentials: false` leaves the job's token in .git/config, where every later step and dependency
+// script can read it. No job here pushes with git: releases go through gh, which gets its token by name.
+it.each(workflows)('%s keeps no token in the checkout', file => {
+  const kept = [];
+  for (const [jobId, job] of Object.entries(readYaml(file).jobs)) {
+    for (const { step } of expandSteps(job.steps ?? [], jobId)) {
+      if (step.uses?.startsWith('actions/checkout@') && step.with?.['persist-credentials'] !== false) kept.push(jobId);
+      expect(step.run ?? '', `${file}: ${jobId}`).not.toMatch(/\bgit\s+(?:-\S+\s+)*push\b/);
+    }
+  }
+  expect(kept).toEqual([]);
+});
+
 it('Windows jobs bootstrap Node, a writable pnpm store and pinned PowerShell before their first command', () => {
   for (const file of ['ci.yml', 'package-win.yml']) {
     const workflow = parse(readFileSync(join(root, '.github/workflows', file), 'utf8'));

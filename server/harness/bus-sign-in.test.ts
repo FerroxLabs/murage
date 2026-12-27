@@ -5,6 +5,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { SIGN_IN_REJECTED_REASON, instanceAuthFailed, resetKeyRejectionsForTests, withInstanceMark } from "../key-rejections.ts";
 import { EventBus } from "./bus.ts";
 import type { ProviderInstance, RuntimeEvent, RuntimeEventListener } from "../contracts.ts";
+import { providerEngineProtocol } from "../../shared/provider-engine.ts";
+import type { PublicProviderConnection } from "../../shared/provider-connections.ts";
+import { pickerModels, type PickerEngine } from "../../src/lib/provider-model-picker.ts";
 
 beforeEach(() => resetKeyRejectionsForTests());
 
@@ -81,6 +84,23 @@ it.each(['keyRefused', 'keyAccess', 'keyNotFound', 'accessUnknown', 'keyBudget',
   emit({ provider: 'claudeAgent', type: 'runtime.error', message: 'API Error: 401 Unauthorized', providerError: { kind: 'authentication', httpStatus: 401 }, fluxDecision: { reason, action: 'STOP', wait: '-' } });
   expect(instanceAuthFailed('flux-key')).toBe(reason === 'keyRevoked');
   bus.detachAll();
+});
+
+// FLUXKEYWORDS: a refused Flux key speaks of the Flux connection only. The engine keeps its own sign-in and its own models, and Flux stays
+// in the picker beside them, on every engine that has both.
+describe.each(["codex", "claudeAgent", "fuigoAgent", "geminiAgent", "opencodeGo", "grokAgent"])("%s, signed in with its own account", (kind) => {
+  it.each(["keyExpired", "keyBlocked", "keyNotAccepted", "keyRefused"] as const)("keeps its models when Flux answers %s", (reason) => {
+    const bus = new EventBus(() => {}), id = `both-${kind}`, { instance, emit } = fakeInstance(id, { driverKind: kind });
+    bus.attach([instance]);
+    emit({ provider: kind, type: "runtime.error", message: "unexpected status 401 Unauthorized: This key has expired.", providerError: { kind: "authentication", httpStatus: 401 }, fluxDecision: { reason, action: "STOP", wait: "-" } });
+    expect(instanceAuthFailed(id)).toBe(false);
+    const engine = { instanceId: id, driverKind: kind, displayName: kind, enabled: true, snapshot: withInstanceMark(id, { state: "available", authenticated: true, version: null } as never), models: { default: "own-model", options: [{ id: "own-model", label: "Own model" }] } } as unknown as PickerEngine;
+    const flux = { id: "flux-1", preset: "flux", label: "Flux Router", enabled: true, configured: true, revision: "r1", baseUrl: "https://api.fluxrouter.ai/v1", protocol: "openai", state: "catalog-ready", catalog: { connectionId: "flux-1", fetchedAt: 1, stale: false, assurance: "catalog-only", models: [] } } as unknown as PublicProviderConnection;
+    const rows = pickerModels(engine, [flux]).map(row => [row.selection.connectionId, row.selection.model]);
+    expect(rows).toContainEqual([undefined, "own-model"]);
+    if (providerEngineProtocol(kind, "flux", "openai")) expect(rows).toContainEqual(["flux-1", "flux-auto"]);
+    bus.detachAll();
+  });
 });
 
 // SC08 (SWEEP-1210 configs): every engine that signs in with an account, under the driver kind production attaches.

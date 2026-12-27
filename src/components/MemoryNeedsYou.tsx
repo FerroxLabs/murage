@@ -18,6 +18,7 @@ import {
   reasonSentence, restoreItems, subjectCount, takeExpandRequest, withoutItems,
   type ItemResult, type PinChoice, type ReviewItem, type ReviewSubject,
 } from "@/lib/memory-review";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 const BUTTON = `min-h-11 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover ${FOCUS}`;
@@ -76,7 +77,7 @@ function Row({ item, view, on }: { item: ReviewItem; view: ViewProps; on: Handle
     {editing
       ? <label className="block space-y-1 text-[13px]">{t("memoryNeeds.editLabel", { name: view.subject.name })}
           <textarea autoFocus rows={3} maxLength={4096} className="w-full min-w-0 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus"
-            value={view.editing?.draft ?? ""} onChange={event => on.draft(event.target.value)} onKeyDown={event => { if (event.key === "Escape") on.cancel(); }} />
+            value={view.editing?.draft ?? ""} onChange={event => on.draft(event.target.value)} onKeyDown={event => { if (escapeCancels(event)) on.cancel(); }} />
         </label>
       : <p className="whitespace-pre-wrap break-words text-[13px]" data-testid="memory-waiting-text">{item.text}</p>}
     <p className="text-[12px] text-ink-secondary">{editing ? t("memoryNeeds.was", { text: item.text }) : reasonSentence(item, view.subject.name, view.now)}</p>
@@ -106,8 +107,10 @@ export function MemoryNeedsYouView(view: ViewProps) {
   const rows = expanded ? shown : shown.slice(0, INLINE_ROWS);
   const oneByOne = rows.filter(item => item.rank < 2), everyday = rows.filter(item => item.rank >= 2);
   const grouped = expanded && view.tab === "waiting";
+  // Nothing waiting, nothing in Later, nothing to report: no box. An error, a list still being read or rows on screen keep it.
+  const nothing = !view.loading && !view.error && !view.items.length && counts.waiting === 0 && counts.later === 0;
   return <>
-    <section aria-label={t("memoryNeeds.title")} data-testid="memory-needs-you" className="rounded-xl border border-hairline/50 bg-panel">
+    {!nothing && <section aria-label={t("memoryNeeds.title")} data-testid="memory-needs-you" className="rounded-xl border border-hairline/50 bg-panel">
       <header className="sticky top-0 z-10 space-y-3 rounded-t-xl border-b border-hairline/40 bg-panel p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
@@ -137,7 +140,7 @@ export function MemoryNeedsYouView(view: ViewProps) {
         {!rows.length && view.loading && counts.waiting > 0 && <div aria-hidden="true" className="h-24" />}
         {!rows.length && !view.loading && (view.tab === "later" || counts.later > 0) && <p className="py-3 text-[13px] text-ink-secondary">{view.tab === "later" ? t("memoryNeeds.emptyLater") : t("memoryNeeds.inLater", { count: counts.later })}</p>}
       </div>
-    </section>
+    </section>}
     <div className="fixed inset-x-4 bottom-4 z-50 mx-auto max-w-md" role="status" aria-live="polite">
       {view.toast && <div className="flex items-center justify-between gap-3 rounded-xl border border-hairline bg-card px-4 py-3 text-[13px] shadow-xl">
         <span className="min-w-0 break-words">{view.toast.message}</span>

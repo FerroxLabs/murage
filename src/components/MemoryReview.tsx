@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type Ref } from "react";
 import type { MemoryRecord } from "../../shared/memory";
 import { managedInContinuity } from "@/lib/continuity";
 import { localeCode, t } from "../lib/i18n";
@@ -63,9 +63,9 @@ export function candidateApproval(record: MemoryRecord, correction: MemoryCorrec
 export const memoryInputClass = "w-full min-w-0 rounded-lg border border-hairline/50 bg-inset px-3 py-2 text-[13px] text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 export const memoryButtonClass = "min-h-10 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
 
-export function MemoryReview({ inspection, audiences, busy = false, onAction, onClose }: {
+export function MemoryReview({ inspection, audiences, busy = false, onAction, onClose, sectionRef }: {
   inspection: MemoryInspection; audiences: MemoryAudience[]; busy?: boolean;
-  onAction: (action: MemoryAction, success: string) => Promise<void>; onClose: () => void;
+  onAction: (action: MemoryAction, success: string) => Promise<void>; onClose: () => void; sectionRef?: Ref<HTMLElement>;
 }) {
   const { record, evidence, lineage } = inspection;
   const [correction, setCorrection] = useState(record.text);
@@ -78,7 +78,7 @@ export function MemoryReview({ inspection, audiences, busy = false, onAction, on
   const proposal = record.state === "candidate" ? inspection.correction ?? null : null;
   const approval = candidateApproval(record, proposal, pinChoice);
   const choosePin = proposal?.status === "current" && proposal.target?.ownerPinned === true;
-  return <section aria-label={t("memoryReview.detailsTitle")} className="space-y-4 rounded-xl border border-hairline/50 bg-panel p-4" data-memory-detail-id={record.id}>
+  return <section ref={sectionRef} tabIndex={-1} aria-label={t("memoryReview.detailsTitle")} className="space-y-4 rounded-xl border border-hairline/50 bg-panel p-4" data-memory-detail-id={record.id}>
     <div className="flex items-center justify-between gap-3"><h3 className="text-[15px] font-medium">{t("memoryReview.detailsTitle")}</h3><button className={memoryButtonClass} onClick={onClose}>{t("memoryReview.closeDetails")}</button></div>
     <p className="text-[12px] text-ink-secondary">{audience} · {memoryRecordStateLabel(record)} · {memoryRecordOriginLabel(record)} · <time dateTime={new Date(record.validFrom).toISOString()}>{new Date(record.validFrom).toLocaleString()}</time></p>
     {record.assertion === "unverified-import" && <p className="text-[12px] text-ink-secondary">{t("memoryReview.importedNote")}</p>}

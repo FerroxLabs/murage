@@ -27,6 +27,7 @@ const tools = [
   { name: "replace", inputSchema: { type: "object", properties: { path: text, old: text, new: text }, required: ["path", "old", "new"] } },
   { name: "edit_all", inputSchema: { type: "object", properties: { path: text, edits: { type: "array", items: { type: "object", properties: { old: text, new: text }, required: ["old", "new"] } } }, required: ["path", "edits"] } },
   { name: "save", inputSchema: { type: "object", properties: { path: text, content: text, mode: { type: ["string", "null"] }, note: { type: "string", default: null }, tag: { type: "string", nullable: true } }, required: ["path"] } },
+  { name: "delegate_bot", inputSchema: { type: "object", properties: { bot_id: text, message: text, reason: text, done_when: { type: "string", maxLength: 280 } }, required: ["bot_id", "message"] } },
   { name: "locked", inputSchema: { type: "object", properties: { path: text }, required: ["path", process.env.FILES_API_TOKEN ?? "none"] } },
 ];
 let buf = "";
@@ -329,6 +330,20 @@ describe("a file call whose arguments did not arrive whole under a normal end", 
     expect((await run(await make())).completed.ok).toBe(true);
     expect(ran()).toEqual(["save", "replace"]);
     expect(onDisk()).toBe("\n");
+  });
+
+  // CUTREST-1028: the hand-off reads null in its optional done_when as left out (agents-proxy.ts); every other text in it stays strict.
+  it("a hand-off whose optional done_when is null runs at once", async () => {
+    script = [() => sse(callFrames("delegate_bot", JSON.stringify({ bot_id: "bot-2", message: "check the report", done_when: null })), end("tool_calls")), () => said("ok")];
+    expect((await run(await make())).completed.ok).toBe(true);
+    expect(ran()).toEqual(["delegate_bot"]);
+  });
+
+  it("a hand-off whose message is null does not run", async () => {
+    script = [() => sse(callFrames("delegate_bot", JSON.stringify({ bot_id: "bot-2", message: null, done_when: null })), end("tool_calls")), () => said("ok")];
+    await run(await make());
+    expect(ran()).toEqual([]);
+    expect(JSON.parse(bodies[1]!.messages.at(-1).content).result).toMatch(/without "message",/);
   });
 
   it("a field name from the tool's own list that holds a mounted secret never reaches the provider", async () => {

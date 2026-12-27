@@ -18,6 +18,10 @@ In **Settings → Skills** press Import skill. Drop a skill's file, folder or zi
 
 The skill is checked by Skill Guard first and is switched on for no bot until you choose. When it is done you see "(name) is in your skills" with Open it and Import another. If you already have a skill with that name, Murage asks whether to Replace it.
 
+## Skills a bot starts only when you ask
+
+If an imported skill's `SKILL.md` has `disable-model-invocation: true`, your bots don't start it on their own. Type `/` and the skill's name in the message box to run it.
+
 ## Skill Guard
 
 Skill Guard checks every skill before a bot can use it: on import, on install, on every switch-on, after every edit, and again at startup for skills already switched on. A skill comes out one of three ways:

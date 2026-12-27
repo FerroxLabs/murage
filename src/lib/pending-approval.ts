@@ -107,6 +107,18 @@ export function callQuestions(messages: Message[]): Message[] {
 /** Routine cards can carry every instruction the user asked for (up to
  * 20,000 characters). Calls should announce the concise, visible title and
  * let the user review those details on screen instead of reading them all. */
+const UNNAMED_TOOL = "use a tool";
+/** Whether the spoken prompt can say which request it is. Without a name a
+ *  voice can say, only the button allows it. */
+export function namedAloud(pending: Pending): boolean {
+  if (isSkillApproval(pending)) return true;
+  if (isRoutineApproval(pending)) {
+    const title = pending.message.card?.title ?? "";
+    return /[\p{L}\p{N}]/u.test(title) && !/“[^\p{L}\p{N}]*”/u.test(title);
+  }
+  return Boolean(spokenGrantRows(pending.message.card?.grantRequest?.rows ?? [])) || spokenToolAction(pending.tool, pending.detail) !== UNNAMED_TOOL;
+}
+
 /** What a tool approval asks for, as a person would say it. Engines name
  *  the same action many ways (Grok's web search arrives as tool "other",
  *  detail "Agents_web_search"); none of those names is ever read aloud. */
@@ -121,7 +133,7 @@ export function spokenToolAction(tool: string, detail: string): string {
   if (known) return known;
   const words = (text: string) => text.replace(/^mcp__[^_]+__/, "").replace(/^agents?_/i, "").replace(/[_-]+/g, " ").trim();
   const name = words(tool.toLowerCase() === "other" ? detail : tool).toLowerCase();
-  return name && name.length <= 40 && /^[\w .]+$/.test(name) ? `use ${name}` : "use a tool";
+  return name && name.length <= 40 && /^[\w .]+$/.test(name) ? `use ${name}` : UNNAMED_TOOL;
 }
 
 /** The action in plain words when it is one Murage recognises, else null
@@ -170,7 +182,7 @@ export function spokenApprovalPrompt(pending: Pending, requester: string, firstP
     return `${requester} asks: ${title}${/[.!?]$/.test(title) ? "" : "."} Review the skill on screen. Should I ${updating ? "update" : "enable"} it?`;
   }
   if (isHostConsentApproval(pending)) {
-    return `${requester} wants to use this computer: your screen, mouse and keyboard. Should I allow it for this bot from now on?`;
+    return `${requester} wants to use this computer: your screen, mouse and keyboard, from now on. To allow that, use the button on its card in the chat. You can say no to deny it.`;
   }
   if (!isRoutineRequest) {
     // A13-FIX-DESIGN C5: a request whose card lists its operations is read
@@ -189,8 +201,6 @@ export function spokenApprovalPrompt(pending: Pending, requester: string, firstP
 export const QUEUE_OFFER = "Say next for the next request, read them to hear every request, or say a number to pick one.";
 /** Said for a yes or no that does not name ONE presented request. */
 export const QUEUE_WHICH = "Which request? Say its number, or say next.";
-/** Said for a yes that would reach past the presented request ("yes to all"). */
-export const QUEUE_ONE_AT_A_TIME = "I answer one request at a time. Say yes or no to this one, or say next.";
 
 /** One request as a call reads it in the list (Rule 83c): who asks, for which
  * routine, and what. It asks nothing, so no yes can answer it. */

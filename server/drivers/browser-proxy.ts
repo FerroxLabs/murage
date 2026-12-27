@@ -406,12 +406,12 @@ async function requestTakeover(reason: string, request: HostRequest, waitMs = TA
       const page = await observed(request, "snapshot");
       const lead = sawHold
         ? "The user has finished and handed control back. Here is the page as it is now: continue from it, and never repeat what they did."
-        : "The user dismissed the request without taking control. Carry on yourself if you can, or ask them in chat.";
+        : "The user dismissed the request without taking over. Carry on yourself if you can, or ask them in chat.";
       return { content: [{ type: "text", text: `${lead}\n\n${page.content[0]?.type === "text" ? page.content[0].text : ""}` }] };
     }
   }
   if (requestId) await control.expireHelp(requestId);
-  return textResult("Nobody took control within the wait window. Tell the user in chat what you need, then try again when they are ready.", true);
+  return textResult("Nobody took over within the wait window. Tell the user in chat what you need, then try again when they are ready.", true);
 }
 
 const BROWSER_CONTROL_REFUSAL =

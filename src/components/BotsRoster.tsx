@@ -1,9 +1,10 @@
 // Settings v10 A9-bots (roster): the Bots list with its bulk bar (level, Archive) and the Move all review. The body is
 // presentational so the rows and the reviews can be checked without the store; BotsRosterLive.tsx is the container. Every bot is drawn, active and archived, in one list.
 import { ConfirmClearsAppChoices } from "@/components/settings/ConfirmClearsAppChoices";
-import { FULL_ACCESS_ASKS_UNLESS_ALLOWED, FULL_ACCESS_STOP_LINE, FULL_ACCESS_WARNING } from "@/components/FullAccessWarning";
+import { FULL_ACCESS_ASKS_UNLESS_ALLOWED, FULL_ACCESS_WARNING } from "@/components/FullAccessWarning";
 import { LOCAL_COMPUTER_AUTO_WARNING, LOCAL_COMPUTER_FULL_ACCESS_WARNING } from "@/components/LocalComputerAutoWarning";
 import { levelName } from "@/lib/fold-words";
+import { t } from "@/lib/i18n";
 import { moveAllReview, type BulkLevelReview, type MoveAllOutcome } from "@/lib/bots-bulk";
 import type { Bot } from "@/state/store";
 import { permissionModeOf, type PermissionMode } from "@/lib/permission-mode";
@@ -92,7 +93,7 @@ function LevelReview({ review, target, setAuto, onToggleSetAuto, onConfirmLevel,
   return (
     <div role="dialog" aria-modal="true" aria-label={`Review before ${levelName(target)}`} data-box-exempt="inline review that replaces part of the Bots roster section, not a box over the page">
       <h2 className="text-[15px] font-semibold">{`Review before ${levelName(target)}`}</h2>
-      {changing.some((item) => item.acks.acknowledgeFullAccess) ? <p data-level-review-note="full-access">{`${FULL_ACCESS_WARNING} ${FULL_ACCESS_STOP_LINE} ${FULL_ACCESS_ASKS_UNLESS_ALLOWED}`}</p> : null}
+      {changing.some((item) => item.acks.acknowledgeFullAccess) ? <p data-level-review-note="full-access">{`${FULL_ACCESS_WARNING} ${t("ux.l1.confirm.fullStill")} ${FULL_ACCESS_ASKS_UNLESS_ALLOWED}`}</p> : null}
       <ul>
         {changing.map((item) => (
           <li key={item.botId}>

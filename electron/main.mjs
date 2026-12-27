@@ -57,7 +57,7 @@ import { createEngineLoginRelay, registerEngineLoginIpc } from "./cloud-home-eng
 import { createNotificationAuthorization } from "./notification-authorization.mjs";
 import { createApprovalNotifications, createWindowsBanners } from "./approval-notification.mjs";
 import { BACKUP_MODE_ARGUMENT, BACKUP_TOOL_STUCK_AFTER, createBackupModeController, createBackupToolCapability, createResticToolCapability, prepareBackupRestart } from "./backup-mode.mjs";
-import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest } from "./backup-schedule-host.mjs";
+import { BACKUP_SCHEDULE_BINDINGS_KEY, createBackupScheduleHost, firstRunWithoutHost, setUpBackupsRequest, forgetAttemptOfOlderVersion } from "./backup-schedule-host.mjs";
 import { BACKUP_UNAVAILABLE_SENTENCES, backupUnavailableCode, captureFailureSentence, describeCaptureError } from "../shared/backup-capture-failure.mjs";
 import { pathWithin } from "../shared/path-identity.mjs";
 import { cloudNoticeStore, createRecoveryKeyFlow, defaultRecoveryKeyFolder, hostCloudFolder, recoveryKeyAutomaticExclusions, recoveryKeyFolderStore, settleRecoveryKeyRequest } from "./backup-recovery-key.mjs";
@@ -1056,7 +1056,7 @@ ipcMain.handle("backup-schedule:set-up",(_event,...args)=>{
   const request=setUpBackupsRequest(args);if(!request)throw new Error("INVALID_BACKUP_REQUEST");
   return settleRecoveryKeyRequest(()=>backupScheduleHost.setUpBackups(request));
 });
-ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing()||backupRecoveryKeys.isPending())throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0]);});
+ipcMain.handle("backup-schedule:run-now",(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost)throw new Error("BACKUP_UNAVAILABLE");return backupScheduleHost.runNow(args[0],backupMode.isPreparing()||backupRecoveryKeys.isPending());});
 ipcMain.handle("backup-schedule:clear-review",async(_event,...args)=>{if(args.length!==1||!Number.isSafeInteger(args[0])||args[0]<0)throw new Error("INVALID_BACKUP_REQUEST");if(!backupScheduleHost||backupMode.isPreparing())throw new Error("BACKUP_UNAVAILABLE");const cleared=await backupScheduleHost.clearReview(args[0]);void announceLastBackupFailure().catch(()=>{});return cleared;});
 // How the first run's backup step ends: "verified" (re-checked here) or "off".
 // Without a backup host only "off" can be chosen, as a request to the harness.
@@ -4042,6 +4042,15 @@ function showDesktopRecovery(reasonCode = "STARTUP_FAILED", descriptor = {}) {
     runSeparate: runSeparateDesktopRecovery,
     runEncryptedSeparate: runEncryptedSeparateDesktopRecovery,
     retainedDestination: () => retainedSeparateDirectory,
+    // A backup made here counts: from its start the Backups page can't call the older one the newest good answer. Its own coordinator,
+    // because this page also opens after a start that never got as far as the schedule host. It never stops the backup itself.
+    noteBackup: async () => {
+      if (!desktopDataDir) return;
+      try {
+        const { BackupCoordinator } = await import(pathToFileURL(path.join(process.resourcesPath, "server", "backup-coordinator.js")).href);
+        new BackupCoordinator({ stateDirectory: closedControlDirectory(desktopDataDir) }).voidAttempt();
+      } catch (error) { slog(`backup attempt not noted: ${error?.code ?? "unknown"}`); }
+    },
     run: runDesktopRecovery,
     encryptedAvailable: () => Boolean(desktopDataOwner && desktopBackupTool.currentTool()),
     verifyEncrypted: requireDesktopBackupTool,
@@ -5862,6 +5871,7 @@ async function initializeBackupScheduleHost(){
   // Every path into review commits here. Told on the next turn, after any note
   // the same step writes; Backup mode and closed runs are told after they reopen.
   const coordinator=new BackupCoordinator({stateDirectory,restoreWindow:()=>restoreWindowOpenOnDisk(installation),onCommitted:state=>{sentinelHost?.backupCommitted(state);if(backupStopCommitted(state)&&!desktopRecoveryMode)setImmediate(()=>{void announceLastBackupFailure().catch(()=>{});});}});
+  forgetAttemptOfOlderVersion(coordinator,{userData:app.getPath("userData"),appVersion:app.getVersion()});
   closedTrace("coordinator ready");
   const provider=createNativeClosedBackupProvider({home:app.getPath("home")});
   closedBackupController=createClosedBackupController({

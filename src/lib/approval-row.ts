@@ -68,6 +68,10 @@ export function rowLine(card: OptionCardData | undefined | null, bot: string | u
 /** Reasons a row gets no note for: it is answered, gone or not an approval, so "one at a time" would say nothing. */
 const NO_NOTE = new Set(["ok", "not-open", "not-approval"]);
 
+/** Today, 1.0.28: a request the server keeps out of Approve all (it pays, sends, deletes, wipes, is held or nobody was
+ *  there) is read before it is answered. Every other row keeps its one-click answer. */
+export const needsOneLook = (item: Pick<InboxItem, "bulk">): boolean => item.bulk !== undefined && !NO_NOTE.has(item.bulk);
+
 /** The grey line under an approval row: "{kind} · {bot} · waiting since {time}", and when Approve all is on screen
  *  and leaves this row out, " · one at a time: {reason}". */
 export function rowMeta(input: { kind: BulkKind; bot?: string; time: string; bulk?: string; note: boolean }): string {

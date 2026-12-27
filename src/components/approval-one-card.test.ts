@@ -61,25 +61,13 @@ const pending = (card: Record<string, unknown> = {}): Pending => pendingOf(messa
 const panel = (p: Pending) => renderToStaticMarkup(createElement(PendingApprovalPanel, { pending: p, who: "Sable", bot: BOT, threadId: "t1" }));
 const actions = (p: Pending) => renderToStaticMarkup(createElement(PendingApprovalActions, { pending: p, threadId: "t1", bot: BOT, onCancelTurn: () => undefined }));
 
-describe("(1) the waiting chat card is one line", () => {
-  it("says who is waiting, with Answer, and no detail body, no held box, no buttons", () => {
-    const html = renderToStaticMarkup(createElement(ApprovalCard, { bot: BOT, message: message({ held: HELD, why: WHY }) }));
-    expect(html).toContain("Sable is waiting for you.");
-    expect(html).toContain("data-approval-answer");
-    expect(html).toMatch(/aria-label="Answer: Sable wants to [^"]+"/);
-    expect(html).toMatch(/>Answer</);
-    expect(html).not.toContain(COMMAND_HTML);
-    expect(html).not.toContain(HELD);
-    expect(html).not.toContain(WHY_TEXT);
-    expect(html).not.toContain("Show details");
-    expect(html).not.toContain("Waiting for your answer below");
-    expect(html).not.toMatch(/>(Run|Don&#x27;t run|Cancel turn)</);
-    expect(count(html, "<button")).toBe(1);
-  });
-  it("a routine card waiting reads the same one line, never the old pointer", () => {
-    const html = renderToStaticMarkup(createElement(ApprovalCard, { bot: BOT, message: message({ tool: "schedule_routine", routineRequest: { version: 1, requestId: "req-1", botId: "b1", threadId: "t1", createdAt: 1, operation: { action: "create", routine: { name: "Backlog" } } } }) }));
-    expect(html).toContain("Sable is waiting for you.");
-    expect(html).not.toContain("Waiting for your confirmation below");
+describe("(1) one box while a card waits (1.0.28, spec/STEPS.md)", () => {
+  it.each([["a command", {}], ["a routine", { tool: "schedule_routine", routineRequest: { version: 1, requestId: "req-1", botId: "b1", threadId: "t1" } }]])("the chat draws nothing of %s the panel holds: no bar, no Answer, no second box", (_name, card) => {
+    const html = renderToStaticMarkup(createElement(ApprovalCard, { bot: BOT, message: message({ held: HELD, why: WHY, ...card }) }));
+    expect(html).toBe("");
+    // the panel is that one box: it says who wants what, and carries the buttons
+    expect(panel(pending({ held: HELD, why: WHY }))).toContain("Sable wants to ");
+    expect(actions(pending())).toMatch(/Cancel turn/);
   });
 });
 
@@ -173,11 +161,10 @@ describe("(4) the phone bar and its one Details sheet", () => {
   });
 });
 
-describe("(5) Answer focuses the panel's region, never a button", () => {
-  it("the region takes focus and carries the marker; the chat button calls focusApprovalPanel", () => {
+describe("(5) focus lands on the panel's region, never a button", () => {
+  it("the region takes focus and carries the marker", () => {
     const html = panel(pending());
     expect(html).toMatch(new RegExp(`<div role="region" aria-label="Pending approval" tabindex="-1" ${APPROVAL_PANEL_ATTR}="panel"`));
-    expect(read("./ApprovalCard.tsx")).toContain("onClick={() => focusApprovalPanel(message.card?.requestId)}");
   });
   it("focusApprovalPanel focuses the element marked as the panel", () => {
     const focus = vi.fn();
@@ -205,7 +192,7 @@ describe("(6) the composer hides the textarea while a card waits", () => {
     expect(composer).toContain("hidden={Boolean(approval)}");
     // TODAY's compact Tell box adds a class after it (its selector holds parentheses), so match to the end of the line
     expect(composer).toMatch(/data-composer-controls className=\{cn\([^\n]*approval && "hidden"[^\n]*\)\}>/);
-    expect(composer).toContain("phoneComposer && !locked && !approval && (");
+    expect(composer).toContain("const plus = !compact && phoneComposer && !locked && !approval;");
     expect(composer).not.toContain("Answer the approval above to continue");
     expect(composer).not.toContain("Answer the requests above to continue");
   });
@@ -279,8 +266,8 @@ class FakeEl {
   }
 }
 
-describe("(7) Astra r1: Answer, the sheet's keyboard, the sheet's reason, the settled record", () => {
-  it("M1: Answer selects its own request first, then focuses the panel showing it", () => {
+describe("(7) Astra r1: the named request, the sheet's keyboard, the sheet's reason, the settled record", () => {
+  it("M1: a named request selects its own request first, then focuses the panel showing it", () => {
     const order: string[] = [];
     const off = onSelectApprovalRequest((id) => order.push(`select:${id}`));
     const seen: string[] = [];

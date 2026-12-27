@@ -2001,7 +2001,7 @@ it("T-ALL-RETURNS inventory publishing delegates after authorization", async () 
   for (const route of routes) for (const revoked of [false, true]) {
     const f = fixture(), sink = consumingResponseRecorder();
     const bot = { id: "B", threadId: "T", name: "Fixture", publishedSites: [] };
-    const store = { bot: () => bot };
+    const store = { bot: () => bot, activeLeaf: () => null };
     const remote = vi.fn(() => { throw new Error("validation must not publish"); });
     const publishOperations = new PublishOperations({ store: store as unknown as import("./store.ts").Store,
       token: () => "fixture", workspaceFor: () => undefined, waiting: () => {}, fetchImpl: remote });
@@ -2813,7 +2813,7 @@ it("T-ALL-RETURNS inventory phone delegate opens an authorized job", async () =>
     const registry = new PhoneRegistry(f.f.db, () => 1000), authorities = new PhoneAuthorities();
     expect(registry.put("11111111-1111-4111-8111-111111111111", registration).ok).toBe(true);
     authorities.mint({ threadId: "T", turnId: f.turn.turnId, generation: f.turn.turnId, origin: "desktop", botId: "B" });
-    const jobs=new PhoneJobs({authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID().replaceAll("-","").padEnd(43,"x"),
+    const jobs=new PhoneJobs({ marked: () => false,authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID().replaceAll("-","").padEnd(43,"x"),
       setTimer:(ms,fn)=>{const timer=setTimeout(fn,ms);timer.unref?.();return()=>clearTimeout(timer);},push:{park:()=>{},withdraw:()=>{}}});
     fixtureCleanup.push(()=>jobs.shutdown());
     const observations=fixtureObservers(["phoneJobs.request","store.markPhoneUsed"]);
@@ -2859,7 +2859,7 @@ it("T-ALL-RETURNS phone delegate refuses a substituted approval factory", async 
   const f = fixture();
   initializePhones(f.f.db);
   const phoneRegistryOnce = new PhoneRegistry(f.f.db, Date.now), phoneAuthorities = new PhoneAuthorities();
-  const jobs=new PhoneJobs({authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID(),
+  const jobs=new PhoneJobs({ marked: () => false,authorityFor:producerAuthorityFor,now:Date.now,ids:()=>crypto.randomUUID(),leaseToken:()=>crypto.randomUUID(),
     setTimer:()=>()=>{},push:{park:()=>{},withdraw:()=>{}}});
   fixtureCleanup.push(()=>jobs.shutdown());
   const own=Reflect.get(jobs,"createApprovalSource");

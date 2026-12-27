@@ -98,6 +98,7 @@ import {
 } from "./connected-app-health.ts";
 import { handOverInitialTools } from "./connector-cache-harness.ts";
 import { INITIAL_GENERATION, INITIAL_TOOLS_ASK_HARNESS } from "./connector-cache.ts";
+import { readBoundedBytes } from "./bounded-body.ts";
 import { catalogApp, knownApps, loadCatalog, type CatalogApp, type CatalogBackend, type CatalogView } from "./app-catalog.ts";
 
 export interface ConnectedAccountSummary {
@@ -702,7 +703,7 @@ export function setBrokerEventSink(sink: ((event: BrokerEvent) => void) | null):
 
 async function responseCode(response: Response): Promise<string | undefined> {
   try {
-    const body = (await response.clone().json()) as { code?: unknown } | null;
+    const body = (await readAppJson(response.clone())) as { code?: unknown } | null;
     return typeof body?.code === "string" ? body.code : undefined;
   } catch (error) {
     if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
@@ -719,13 +720,11 @@ async function responseCode(response: Response): Promise<string | undefined> {
  * it wrote the product's name a way nothing else on screen writes it. Reported
  * live, pressing an app row during the first run.
  *
- * It also has to stay honest about the OTHER way in. Somebody running their
- * own connected-apps key is a real and supported case, so the sentence still
- * says a key of their own will do, without naming whose key it is: the
- * catalog is named by example, everywhere a person can read it.
+ * It names one way in. A connected-apps key of one's own can no longer be
+ * entered anywhere in the app, so it is not offered here.
  */
 export const BROKER_UNAVAILABLE =
-  "Connected apps need Flux Router. Connect Flux Router and your apps come with it, Gmail, Slack, Notion and GitHub among them. Your own connected-apps key works too, if you have one.";
+  "Connected apps need Flux Router. Connect Flux Router and your apps come with it, Gmail, Slack, Notion and GitHub among them.";
 
 /** What a connector call says while connected apps cannot be reached at the
  * moment (a dropped connection, the service restarting) and a sign-in exists.
@@ -930,7 +929,7 @@ export async function refreshFluxAccountStatus(cfg: AppConfig): Promise<void> {
     try {
       const response = await brokerRequest(cfg, "/v1/me", { signal: AbortSignal.timeout(8_000) });
       if (!response.ok) { void response.body?.cancel().catch(() => {}); fail(response.status === 401, response.headers.get("retry-after")); return; }
-      const body = fluxMeSchema.safeParse(await response.json());
+      const body = fluxMeSchema.safeParse(await readAppJson(response));
       if (!body.success) { fail(false); return; }
       fluxAccountStatusFailure = null;
       fluxAccountStatus = { url: broker.url, token: broker.token, at: Date.now(), freeRunsRemainingToday: body.data.freeRunsRemainingToday ?? null };
@@ -1188,6 +1187,13 @@ function brokerBackoffResponse(url?: string): Response | null {
   }) : null;
 }
 
+/** The most one answer from the connected-apps service may hold. */
+export const APP_REPLY_MAX_BYTES = 20 * 1024 * 1024;
+const readAppReply = (response: Response) =>
+  readBoundedBytes(response, APP_REPLY_MAX_BYTES, () => new Error("Connected-app response exceeded 20 MB"));
+const readAppText = async (response: Response) => new TextDecoder().decode(await readAppReply(response));
+const readAppJson = async (response: Response): Promise<unknown> => JSON.parse(await readAppText(response));
+
 export async function brokerRequest(cfg: AppConfig, path: string, init?: RequestInit): Promise<Response> {
   const read = (init?.method ?? "GET").toUpperCase() === "GET";
   // Inventory owns generation-aware sharing, so its mandatory post-probe
@@ -1200,7 +1206,7 @@ export async function brokerRequest(cfg: AppConfig, path: string, init?: Request
       // Share bytes, not a tee'd stream: cancelling one cloned response otherwise
       // waits forever for the unread original branch (catalog HTTP failures).
       return { status: response.status, statusText: response.statusText,
-        headers: Array.from(response.headers), bytes: new Uint8Array(await response.arrayBuffer()) };
+        headers: Array.from(response.headers), bytes: await readAppReply(response) };
     });
     return new Response([204, 205, 304].includes(held.status) ? null : held.bytes.slice(),
       { status: held.status, statusText: held.statusText, headers: held.headers });
@@ -1232,7 +1238,7 @@ async function brokerRequestUpstream(cfg: AppConfig, path: string, init?: Reques
 }
 
 async function responseError(res: Response, fallback: string) {
-  const raw = await res.text().catch(error => {
+  const raw = await readAppText(res).catch(error => {
     if ((error as { code?: string })?.code === "MEMORY_CONTEXT_REVOKED") throw error;
     return "";
   });
@@ -1768,10 +1774,7 @@ async function dispatchMcpUpstream(
       return { status: 200, bytes: new TextEncoder().encode(JSON.stringify(answer)), contentType: "application/json", brokerFailure: true, delivery: refusal!, upstreamStatus: response.status, retryAfter: response.headers.get("retry-after") ?? undefined };
     }
   }
-  const declared = Number(response.headers.get("content-length") ?? "0");
-  if (declared > 20 * 1024 * 1024) throw new Error("Connected-app response exceeded 20 MB");
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > 20 * 1024 * 1024) throw new Error("Connected-app response exceeded 20 MB");
+  const bytes = await readAppReply(response);
   assertCurrent();
   if (broker && response.ok && options.observe !== false) await observeAppAnswer(cfg, payload, bytes, options.noRetry === true);
   if (cacheKey && cachePolicy && response.status === 200) rememberToolResponse(cacheKey, cachePolicy.ttlMs, response.headers.get("content-type"), bytes);
@@ -2035,7 +2038,7 @@ const FLUX_PRE_SEND_CODES = new Set(["apps_unavailable", "composio_unavailable",
 /** What the broker's error body says about whether anything was dispatched. */
 async function dispatchEvidence(response: Response): Promise<{ dispatched?: boolean; code?: string }> {
   try {
-    const body = (await response.clone().json()) as { dispatched?: unknown; code?: unknown } | null;
+    const body = (await readAppJson(response.clone())) as { dispatched?: unknown; code?: unknown } | null;
     return {
       ...(body?.dispatched === false ? { dispatched: false } : {}),
       ...(typeof body?.code === "string" ? { code: body.code } : {}),
@@ -2839,7 +2842,7 @@ async function fetchConnectedInventory(cfg: AppConfig): Promise<{ services: Reco
     const sourceOwner = authoritative ? inventoryFingerprint(broker) : null;
     const response = await brokerRequestUpstream(cfg, "/v1/connectors/connected", undefined, broker);
     if (!response.ok) await throwStatusFailure(response, "managed inventory");
-    const body = connectorServicesResponseSchema.parse(await response.json());
+    const body = connectorServicesResponseSchema.parse(await readAppJson(response));
     // A 200 without a services map is not an inventory: it must never read as "nothing connected" (bot calls free/busy r1).
     if (!body.services) throw new Error("Connected-app inventory answer had no services list");
     const services = Object.fromEntries(
@@ -2896,7 +2899,7 @@ function statesDiffer(owner: string, states: StatusStates): boolean {
 async function fetchConnectionStatus(cfg: AppConfig, slugs: string[]): Promise<StatusStates> {
   const response = await brokerRequest(cfg, `/v1/connectors?${new URLSearchParams({ services: slugs.join(",") })}`);
   if (!response.ok) await throwStatusFailure(response, "managed");
-  const body = connectorServicesResponseSchema.parse(await response.json());
+  const body = connectorServicesResponseSchema.parse(await readAppJson(response));
   return body.services ?? {};
 }
 
@@ -2904,7 +2907,7 @@ async function fetchConnectionStatus(cfg: AppConfig, slugs: string[]): Promise<S
 export async function removeService(cfg: AppConfig, slug: string) {
   const response = await brokerRequest(cfg, `/v1/connectors/${encodeURIComponent(slug)}`, { method: "DELETE" });
   if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-  const answer = removalResponseSchema.parse(await response.json());
+  const answer = removalResponseSchema.parse(await readAppJson(response));
   const owner = inventoryOwner(cfg);
   if (owner) clearNeedsReconnect(owner, slug);
   invalidateConnected(cfg, { drop: true });
@@ -2921,7 +2924,7 @@ export async function removeAccount(cfg: AppConfig, slug: string, accountId: str
     { method: "DELETE" },
   );
   if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-  const answer = removalResponseSchema.parse(await response.json());
+  const answer = removalResponseSchema.parse(await readAppJson(response));
   const owner = inventoryOwner(cfg);
   const mark = owner ? healthMark(owner, slug) : undefined;
   if (owner && mark?.accounts) {
@@ -2992,7 +2995,7 @@ export async function authorizeService(cfg: AppConfig, slug: string, requestedAl
     response = await post(`${alias.slice(0, 60)} ${n}`);
   }
   if (!response.ok) await throwBrokerError(response, `Connected apps: HTTP ${response.status}`);
-  const body = authUrlResponseSchema.parse(await response.json());
+  const body = authUrlResponseSchema.parse(await readAppJson(response));
   const url = trustedAuthUrl(body.url, slug);
   if (owner && replaces.length) updateMark(owner, slug, { replaces });
   invalidateConnected(cfg);

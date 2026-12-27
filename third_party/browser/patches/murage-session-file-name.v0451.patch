@@ -1,0 +1,353 @@
+diff --git a/cli/src/native/actions.rs b/cli/src/native/actions.rs
+index a4eb778..f59798e 100644
+--- a/cli/src/native/actions.rs
++++ b/cli/src/native/actions.rs
+@@ -8266,43 +8266,59 @@ async fn try_auto_restore_state(state: &mut DaemonState) {
+             return;
+         }
+     };
+-    if let Some(path) = state::find_auto_state_file(&session_name) {
+-        if let Some(result) = load_state_path_for_engine(state, &path).await {
+-            match result {
+-                Ok(skipped) => {
+-                    state.restore_status = "loaded".to_string();
+-                    state.restore_status_detail = None;
+-                    state.restore_skipped_origins = skipped;
+-                    state.restore_loaded_path = Some(path.clone());
+-                    state.restore_load_failed = false;
+-                    state.restore_validation_pending = state.restore_check_url.is_some()
+-                        || state.restore_check_text.is_some()
+-                        || state.restore_check_fn.is_some();
+-                }
+-                Err(err) => {
+-                    state.restore_status = "load_failed".to_string();
+-                    state.restore_status_detail = Some(err);
+-                    state.restore_loaded_path = Some(path);
+-                    state.restore_load_failed = true;
+-                    state.restore_validation_pending = false;
+-                }
++    let found = match state::find_state_file_by_ownership(&session_name, true) {
++        Ok(None) => {
++            state::find_state_file_by_ownership(&session_name, false).map(|path| (None, path))
++        }
++        found => found.map(|path| (path, None)),
++    };
++    match found {
++        Ok((Some(path), _)) => match load_state_path_for_engine(state, &path)
++            .await
++            .unwrap_or_else(|| Err("No open page to load the saved state into".to_string()))
++        {
++            Ok(skipped) => {
++                state.restore_status = "loaded".to_string();
++                state.restore_status_detail = None;
++                state.restore_skipped_origins = skipped;
++                state.restore_loaded_path = Some(path.clone());
++                state.restore_load_failed = false;
++                state.restore_validation_pending = state.restore_check_url.is_some()
++                    || state.restore_check_text.is_some()
++                    || state.restore_check_fn.is_some();
++            }
++            Err(err) => {
++                state.restore_status = "load_failed".to_string();
++                state.restore_status_detail = Some(err);
++                state.restore_loaded_path = Some(path);
++                state.restore_load_failed = true;
++                state.restore_validation_pending = false;
+             }
++        },
++        Ok((None, Some(path))) => {
++            state.restore_status = "skipped_ambiguous".to_string();
++            state.restore_status_detail = Some(format!(
++                "Skipped legacy state file {} with ambiguous ownership; use `agent-browser state load <path>` after confirming its owner.",
++                path
++            ));
++            state.restore_loaded_path = None;
++            state.restore_load_failed = false;
++            state.restore_validation_pending = false;
++        }
++        Ok((None, None)) => {
++            state.restore_status = "missing".to_string();
++            state.restore_status_detail = None;
++            state.restore_loaded_path = None;
++            state.restore_load_failed = false;
++            state.restore_validation_pending = false;
++        }
++        Err(err) => {
++            state.restore_status = "load_failed".to_string();
++            state.restore_status_detail = Some(err);
++            state.restore_loaded_path = None;
++            state.restore_load_failed = true;
++            state.restore_validation_pending = false;
+         }
+-    } else if let Some(path) = state::find_ambiguous_auto_state_file(&session_name) {
+-        state.restore_status = "skipped_ambiguous".to_string();
+-        state.restore_status_detail = Some(format!(
+-            "Skipped legacy state file {} with ambiguous ownership; use `agent-browser state load <path>` after confirming its owner.",
+-            path
+-        ));
+-        state.restore_loaded_path = None;
+-        state.restore_load_failed = false;
+-        state.restore_validation_pending = false;
+-    } else {
+-        state.restore_status = "missing".to_string();
+-        state.restore_status_detail = None;
+-        state.restore_loaded_path = None;
+-        state.restore_load_failed = false;
+-        state.restore_validation_pending = false;
+     }
+ }
+ 
+@@ -30566,6 +30582,61 @@ pub(crate) mod tests {
+         assert_eq!(fs::read_to_string(&ambiguous).unwrap(), "original");
+     }
+ 
++    /// Murage patch: keeps the saved session file name.
++    #[cfg(unix)]
++    #[tokio::test]
++    #[allow(clippy::await_holding_lock)]
++    async fn test_saved_session_file_name_restore_and_save() {
++        for (case, status, saved) in [
++            ("none", "missing", "no_browser"),
++            ("link", "load_failed", "skipped_restore_failed"),
++            ("folder", "load_failed", "skipped_restore_failed"),
++            ("file", "load_failed", "skipped_restore_failed"),
++            ("no page", "load_failed", "skipped_restore_failed"),
++        ] {
++            let (_env, mut state, _, original) = isolated_home_restore_session("murage-one");
++            state.restore_save = "auto".to_string();
++            let sessions = state::get_sessions_dir();
++            fs::remove_dir_all(&sessions).unwrap();
++            fs::create_dir_all(&sessions).unwrap();
++            let own = sessions.join("murage-one-murage-one.json");
++            match case {
++                "link" => std::os::unix::fs::symlink(&own, &own).unwrap(),
++                "folder" => {
++                    fs::remove_dir(&sessions).unwrap();
++                    fs::write(&sessions, "not a directory").unwrap();
++                }
++                "file" => fs::create_dir(&own).unwrap(),
++                "no page" => fs::write(&own, &original).unwrap(),
++                _ => {}
++            }
++            for _ in 0..2 {
++                try_auto_restore_state(&mut state).await;
++                assert_eq!(state.restore_status, status, "{case}");
++                assert_eq!(state.restore_load_failed, saved != "no_browser", "{case}");
++                assert_eq!(
++                    state.restore_status_detail.is_some(),
++                    saved != "no_browser",
++                    "{case}"
++                );
++            }
++            assert_eq!(
++                auto_save_restore_state(&mut state).await,
++                Ok(None),
++                "{case}"
++            );
++            assert_eq!(state.restore_save_status, saved, "{case}");
++            state.last_autosave_attempt = None;
++            maybe_autosave_restore_state(&mut state, 0).await;
++            let closed = handle_close(&mut state).await.unwrap();
++            assert_eq!(closed["restoreStatus"], status, "{case}");
++            assert_eq!(closed["saveStatus"], saved, "{case}");
++            if case == "no page" {
++                assert_eq!(fs::read(&own).unwrap(), original);
++            }
++        }
++    }
++
+     /// A daemon built without a restore key or policy from the environment,
+     /// and the guard that keeps it so.
+     fn unconfigured_restore_session() -> (EnvGuard<'static>, DaemonState) {
+diff --git a/cli/src/native/state.rs b/cli/src/native/state.rs
+index 64395e5..c94a59e 100644
+--- a/cli/src/native/state.rs
++++ b/cli/src/native/state.rs
+@@ -1109,6 +1109,7 @@ fn decrypt_data(data: &[u8], key_str: &str) -> Result<Vec<u8>, String> {
+     Ok(plaintext)
+ }
+ 
++/// Murage patch: keeps the saved session file name.
+ pub(crate) fn state_base_name(session_name: &str, session_id: &str) -> Result<String, String> {
+     if !is_valid_session_name(session_name) {
+         return Err(session_name_error(session_name));
+@@ -1116,6 +1117,9 @@ pub(crate) fn state_base_name(session_name: &str, session_id: &str) -> Result<St
+     if !is_valid_session_name(session_id) {
+         return Err(format!("Invalid state session ID: {}", session_id));
+     }
++    if session_name == session_id {
++        return Ok(format!("{}-{}", session_name, session_id));
++    }
+     Ok(format!("v2@.{}.{}", session_name, session_id))
+ }
+ 
+@@ -1142,6 +1146,9 @@ fn state_file_owner(fname: &str, name: &str) -> Option<bool> {
+         let (owner, rest) = stem.split_at(index);
+         let id = &rest[1..];
+         if is_valid_session_name(owner) && is_valid_session_name(id) {
++            if owner == id {
++                return (owner == name).then_some(true);
++            }
+             owners.insert(owner);
+         }
+     }
+@@ -1196,43 +1203,58 @@ fn matching_state_files(
+     Ok((files, skipped))
+ }
+ 
+-fn find_state_file_by_ownership(session_name: &str, definite: bool) -> Option<String> {
++/// Murage patch: keeps the saved session file name.
++pub(crate) fn find_state_file_by_ownership(
++    session_name: &str,
++    definite: bool,
++) -> Result<Option<String>, String> {
+     if !is_valid_session_name(session_name) {
+-        return None;
++        return Ok(None);
+     }
+ 
+     let dir = get_sessions_dir();
+-    let entries = fs::read_dir(&dir).ok()?;
+-    let mut best_path: Option<(PathBuf, std::time::SystemTime)> = None;
+-
+-    for entry in entries.flatten() {
+-        let path = entry.path();
++    let unreadable =
++        |e: std::io::Error| format!("Failed to read sessions dir {}: {}", dir.display(), e);
++    let entries = match fs::read_dir(&dir) {
++        Ok(entries) => entries,
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
++        Err(e) => return Err(unreadable(e)),
++    };
++    let mut found = Vec::new();
++    for entry in entries {
++        let entry = entry.map_err(unreadable)?;
+         let fname = entry.file_name().to_string_lossy().to_string();
+-        if !(fname.ends_with(".json") || fname.ends_with(".json.enc")) {
+-            continue;
+-        }
+-        if state_file_owner(&fname, session_name) != Some(definite) {
+-            continue;
++        if (fname.ends_with(".json") || fname.ends_with(".json.enc"))
++            && state_file_owner(&fname, session_name) == Some(definite)
++        {
++            found.push(entry.path());
+         }
+-        let Ok(metadata) = fs::metadata(&path) else {
+-            continue;
+-        };
+-        let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
+-        if best_path.as_ref().is_none_or(|(_, m)| modified > *m) {
+-            best_path = Some((path, modified));
++    }
++
++    if found.len() > 1 {
++        let mut dated = Vec::new();
++        for path in found {
++            let modified = fs::metadata(&path)
++                .and_then(|m| m.modified())
++                .map_err(|e| format!("Failed to read the age of {}: {}", path.display(), e))?;
++            dated.push((modified, path));
+         }
++        dated.sort();
++        found = dated.into_iter().map(|(_, path)| path).collect();
+     }
+-    best_path.map(|(p, _)| p.to_string_lossy().to_string())
++    Ok(found.pop().map(|path| path.to_string_lossy().to_string()))
+ }
+ 
+ /// Find the newest unambiguously owned active state file for `session_name`.
++#[cfg(test)]
+ pub fn find_auto_state_file(session_name: &str) -> Option<String> {
+-    find_state_file_by_ownership(session_name, true)
++    find_state_file_by_ownership(session_name, true).unwrap_or(None)
+ }
+ 
+ /// Find the newest active legacy state file whose ownership is ambiguous for `session_name`.
++#[cfg(test)]
+ pub fn find_ambiguous_auto_state_file(session_name: &str) -> Option<String> {
+-    find_state_file_by_ownership(session_name, false)
++    find_state_file_by_ownership(session_name, false).unwrap_or(None)
+ }
+ 
+ /// Dispatch a state management command from its JSON payload.
+@@ -1488,6 +1510,79 @@ mod tests {
+         }
+     }
+ 
++    // Murage patch: keeps the saved session file name.
++    #[cfg(not(windows))]
++    #[test]
++    fn test_saved_session_file_name() {
++        let guard = crate::test_utils::EnvGuard::new(&[
++            "HOME",
++            "AGENT_BROWSER_NAMESPACE",
++            "AGENT_BROWSER_ENCRYPTION_KEY",
++        ]);
++        let dir = tempfile::tempdir().unwrap();
++        guard.set("HOME", dir.path().to_str().unwrap());
++        guard.remove("AGENT_BROWSER_NAMESPACE");
++        guard.set("AGENT_BROWSER_ENCRYPTION_KEY", "fixture-key");
++        let sessions = get_sessions_dir();
++        fs::create_dir_all(&sessions).unwrap();
++        let hex = "0123456789abcdef0123456789abcdef";
++        let names = [
++            format!("murage-{hex}"),
++            format!("murage-uc-{hex}"),
++            "auth".to_string(),
++            "auth-admin".to_string(),
++            "auth-auth".to_string(),
++        ];
++        let file = |name: &str| sessions.join(format!("{name}-{name}.json.enc"));
++
++        for name in &names {
++            assert_eq!(find_auto_state_file(name), None, "{name}");
++            write_state_fixture(&file(name));
++            let found = find_auto_state_file(name).map(PathBuf::from);
++            assert_eq!(found, Some(file(name)), "{name}");
++            assert_eq!(find_ambiguous_auto_state_file(name), None, "{name}");
++
++            let (candidate, target) = auto_state_paths(name, name).unwrap();
++            assert_eq!(target, file(name));
++            let candidate = PathBuf::from(format!("{}.enc", candidate.display()));
++            write_state_fixture(&candidate);
++            promote_auto_state_candidate(candidate.to_str().unwrap(), &target).unwrap();
++            assert_eq!(fs::read_dir(sessions.join(".tmp")).unwrap().count(), 0);
++        }
++        for (i, name) in names.iter().enumerate() {
++            let cleared = state_clear(None, Some(name), false).unwrap();
++            assert_eq!(cleared, json!({ "deleted": 1 }), "{name}");
++            assert!(!file(name).exists());
++            assert!(names[i + 1..].iter().all(|other| file(other).exists()));
++        }
++    }
++
++    // Murage patch: keeps the saved session file name.
++    #[cfg(unix)]
++    #[test]
++    fn test_saved_session_file_name_lookup() {
++        let guard = crate::test_utils::EnvGuard::new(&["HOME", "AGENT_BROWSER_NAMESPACE"]);
++        let dir = tempfile::tempdir().unwrap();
++        guard.set("HOME", dir.path().to_str().unwrap());
++        guard.remove("AGENT_BROWSER_NAMESPACE");
++        let find = |name| find_state_file_by_ownership(name, true);
++        assert_eq!(find("auth"), Ok(None));
++
++        let sessions = get_sessions_dir();
++        fs::create_dir_all(&sessions).unwrap();
++        let own = sessions.join("auth-auth.json");
++        std::os::unix::fs::symlink(&own, &own).unwrap();
++        assert!(fs::metadata(&own).is_err());
++        assert_eq!(find("auth"), Ok(Some(own.to_string_lossy().to_string())));
++        assert_eq!(find("other"), Ok(None));
++        write_state_fixture(&sessions.join("v2@.auth.auth.json"));
++        assert!(find("auth").is_err());
++
++        fs::remove_dir_all(&sessions).unwrap();
++        fs::write(&sessions, "not a directory").unwrap();
++        assert!(find("auth").is_err());
++    }
++
+     #[cfg(not(windows))]
+     #[test]
+     fn test_named_clear_keeps_ambiguous_legacy_files_and_reports_them() {

@@ -58,7 +58,7 @@ function serve(state: State): Served {
   return {
     engine, open, closed,
     summary: state === "na" ? { status: 200, body: { status: "waiting", view: null, backgroundChecksRetired: true } } : state === "offline" ? { status: 500, body: {} } : { status: 200, body: { status: "ready", view, digest: null } },
-    backup: { supported: true, enabled: true, pending: false, revision: 1, phase: "idle", schedule: { enabled: true, catchupMs: 12 * HOUR }, lastVerified: { verifiedAt: now - (state === "act" || state === "full" ? 90 : state === "look" ? 30 : 3) * HOUR, bytes: 1 } },
+    backup: { supported: true, enabled: true, pending: false, revision: 1, phase: "idle", refs: { installationRef: "i", destinationRef: "d", recoveryRef: "r" }, binding: "current", file: "there", lastAttempt: "succeeded", dueBy: now + (state === "act" || state === "full" ? -HOUR : 9 * HOUR), lastSkipped: { count: 0, items: [], bots: {} }, schedule: { enabled: true, catchupMs: 12 * HOUR, installationRef: "i", destinationRef: "d", recoveryRef: "r" }, lastVerified: { installationRef: "i", destinationRef: "d", verifiedAt: now - (state === "act" || state === "full" ? 90 : state === "look" ? 30 : 3) * HOUR, bytes: 1 } },
   };
 }
 
@@ -214,7 +214,7 @@ test("a press answers at once and moves nothing: Check again, and Try again that
 
 test("a backup that needs a look on a Mac is the headline, with the Backups page's reason and the way there", async ({ page }) => {
   const served = serve("na");
-  served.backup = { ...served.backup, lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - HOUR, revision: 1 } };
+  served.backup = { ...served.backup, lastAttempt: "closed", lastClosedResult: { status: "unavailable", reason: "capability-unavailable", at: Date.now() - HOUR, revision: 1 } };
   await open(page, "na", { served });
   await expect(level(page)).toHaveAttribute("data-health-level", "watch");
   await expect(level(page).getByRole("heading")).toHaveText("Backups need a look");

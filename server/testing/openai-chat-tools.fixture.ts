@@ -756,6 +756,22 @@ function toolRoundLoop(name: DriverName) {
     expect(answers(events)).toEqual(["done after the long reasoning"]);
   }, 120_000);
 
+  it("3g-JOIN. signed reasoning that streamed in pieces goes back to the model as the one block the provider signed", async () => {
+    const instance = await make(name);
+    answer(instance, () => ({ behavior: "deny" }));
+    const piece = (extra: object) => frame({ choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", index: 0, ...extra }] } }] });
+    script = [
+      () => sse([piece({ text: "I will " }), piece({ text: "look." }), piece({ signature: "sig-1" }),
+        frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: "c_1", type: "function", function: { name: "fake_echo", arguments: "{}" } }] } }] }),
+        frame({ choices: [{ delta: {}, finish_reason: "tool_calls" }] }), DONE]),
+      () => textReply("done after the signed reasoning"),
+    ];
+    const { completed } = await run(instance, { threadId: threadId(), text: "go", integrations: { custom: { fake: mount(newLog()) } } }, true);
+    expect(completed.ok).toBe(true);
+    const replay = (bodies[1]!.messages as Array<Record<string, any>>).find((message) => message.role === "assistant" && Array.isArray(message.reasoning_details));
+    expect(replay?.reasoning_details).toEqual([{ type: "reasoning.text", index: 0, text: "I will look.", signature: "sig-1" }]);
+  });
+
   // MAIN-RULING groupB-left (3) (openai-chat-protocol.ts slotOf): an id-only (Gemini-style) call was placed after Math.max(...slots), one argument per
   // slot, so a reply already holding 300,000 indexed calls threw a RangeError and the reply could not be read. 299,999 indexed calls plus one id-only call
   // drive the slot map past the argument limit by count with one placement (no per-call scan on the old code). Restated per MAIN-RULING 2026-11-23T02:48:33Z

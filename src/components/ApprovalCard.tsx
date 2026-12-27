@@ -15,8 +15,7 @@ import { cn } from "@/lib/cn";
 import { SkillRequestPreview } from "@/components/SkillRequestPreview";
 import { ApprovalDetailBody } from "@/components/ApprovalDetailBody";
 import { CollapsibleText } from "@/components/CollapsibleText";
-import { approvalTitle, isAcpPermissionKind, isPendingApprovalMessage, knownToolAction, pendingOf, toolLabel, whyLine } from "@/lib/pending-approval";
-import { focusApprovalPanel } from "@/lib/approval-focus";
+import { isAcpPermissionKind, isPendingApprovalMessage, knownToolAction, toolLabel, whyLine } from "@/lib/pending-approval";
 import { plainApproval, usePlainApprovalReady } from "@/lib/plain-approval";
 import { delegationToolKind } from "../../shared/delegation-tool";
 import { t } from "@/lib/i18n";
@@ -103,6 +102,17 @@ const KIND_SPEC: Record<BrowserCardKind, KindSpec> = {
   link: { title: "browserExt.l3.link.title", body: "browserExt.l3.link.body", footer: "l3",
     buttons: [["allow", "browserExt.l3.link.confirm"], ["deny", "browserExt.l3.deny"]] },
 };
+
+/** A permission the composer's panel holds: the chat keeps no row for it, unless there is no composer (ApprovalWaitingRow). A
+ * Murage for Chrome card stays in the chat. */
+export function heldAtComposer(message: Message): boolean {
+  return isPendingApprovalMessage(message) && !browserCardData(message.card);
+}
+/** The request whose box a jump to `messageId` lands on, if that message is one the composer holds. */
+export function heldRequestOf(messages: readonly Message[], messageId: string | null | undefined): string | undefined {
+  const message = messageId ? messages.find((one) => one.id === messageId) : undefined;
+  return message && heldAtComposer(message) ? message.card?.requestId : undefined;
+}
 
 /** The `browser` object when a card carries a well-formed one. Anything else is today's generic card. */
 export function browserCardData(card: unknown): BrowserCardData | undefined {
@@ -307,9 +317,9 @@ export function ApprovalCard({
   if (card.botReviewId) return card.answered ? <p>Bot review complete.</p> : <BotReviewSheet botIds={[card.botReviewId]} />;
   const browser = browserCardData(card);
   if (browser) return <BrowserApprovalBody message={message} data={browser} onAnswer={onAnswer} />;
-  // APPROVAL-ONE-CARD: while the composer panel holds the card, the chat
-  // keeps one line. The panel is the one place to answer it.
-  if (isPendingApprovalMessage(message)) return <ApprovalWaitingRow bot={bot} message={message} />;
+  // One box (spec/STEPS.md): while the composer panel holds the card the chat draws nothing of it. The steps line, or the working
+  // row before the first step, says "Waiting for you"; the settled card is the record.
+  if (heldAtComposer(message)) return null;
   if (card.libraryAdd) return (
     <div className="w-full max-w-[840px] rounded-2xl border border-hairline/30 bg-card p-4">
       <h3 className="text-[15px] font-semibold text-ink">{card.title}</h3>
@@ -444,30 +454,6 @@ export function ApprovalCard({
           </>
         ) : null}
       </div>
-    </div>
-  );
-}
-
-/** The chat's one line while a card waits: who is waiting, and Answer, which
- * moves focus to the composer panel's region (never to a button, so Enter can
- * never approve by accident). The button names the card's title. */
-function ApprovalWaitingRow({ bot, message }: { bot?: Bot; message: Message }) {
-  usePlainApprovalReady();
-  const who = bot?.name ?? message.from?.name ?? t("ux.l1.outcome.botFallback");
-  const title = approvalTitle(pendingOf(message), who);
-  return (
-    <div data-approval-waiting={message.card?.requestId} className="flex w-full max-w-[840px] items-center gap-2.5 rounded-xl border border-accent/40 bg-card py-1.5 pl-3.5 pr-1.5 text-[14px]">
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-accent" />
-      <span role="status" className="min-w-0 flex-1 text-ink">{t("ux.l1.card.waiting", { bot: who })}</span>
-      <button
-        type="button"
-        data-approval-answer
-        aria-label={t("ux.l1.card.answerLabel", { title })}
-        onClick={() => focusApprovalPanel(message.card?.requestId)}
-        className="inline-flex min-h-11 shrink-0 items-center rounded-lg border border-accent/40 px-3 text-[14px] text-accent hover:bg-accent/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-      >
-        {t("ux.l1.card.answer")}
-      </button>
     </div>
   );
 }

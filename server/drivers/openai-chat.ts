@@ -1,8 +1,8 @@
 import { addCacheUsage, requestUsage, type CacheUsage } from "../../shared/prompt-cache-usage.ts";
 import { registerBusyloopPayloadSite, fluxRouteFor } from "../../shared/flux-route.ts";
 import { inspectFluxResponse, fluxResponseDecision, refusalResetAt } from "./flux-busyloop-readers.ts";
-import { isTerminal, keyRejectedMark, type Decision } from "../../shared/flux-busyloop.ts";
-import { FLUX_REFUSAL_LINES } from "../../shared/flux-refusal-copy.ts";
+import { isKeyRefusal, isTerminal, keyRejectedMark, type Decision } from "../../shared/flux-busyloop.ts";
+import { FLUX_REFUSAL_LINES, fluxRefusalLine } from "../../shared/flux-refusal-copy.ts";
 import { guardEngineRelease } from '../decision/provider-release.ts';
 import { RequestTransport } from './request-transport.ts';
 import { withRequestDelivery } from "./request-delivery.ts";
@@ -47,6 +47,8 @@ import { httpTextOnlyTurn } from "./http-text-only.ts";
 import { createTodoBlockFilter, extractTodoBlocks } from "../../shared/todo-block.ts";
 import { argumentsCutOff, ChatProtocolError, ChatReasoningDetails, ChatToolCalls, endedAtLimit, endedBeforeDone, object, type ChatToolCall } from "./openai-chat-protocol.ts";
 import { buildMcpServers, piMountRecords } from "./mcp-mounts.ts";
+import { mountsUnusedLine } from "./cli-mount-relay.ts";
+import { unavailableLabels } from "./mcp-readiness.ts";
 import { ChatMcpError, mountSecrets, openChatMcpServers, type ChatMcpSession } from "./chat-mcp-client.ts";
 import { ProviderStopUnconfirmedError, stopBudget } from "./child-teardown.ts";
 import { acpStopReasonMessage, engineClosedLine } from "./stop-copy.ts";
@@ -62,6 +64,7 @@ import {
   STEPS_ALREADY_RAN, TEXT_ONLY_NOTICE, CLOUD_HOME_TOOLS_NOTICE, TextOnlyModels, TOOL_CALLS_TO_HELPER, TOOL_INTERRUPTED, TOOL_RESULT_MAX_BYTES,
   type ChatToolCatalog,
 } from "./openai-chat-tools.ts";
+import { stepCalled, stepReturned } from "../step-detail.ts";
 import { authorizeFluxDispatch, reportFlux402 } from "../flux-start-gate.ts";
 
 /** The tool names these engines advertise (OPENAI-TOOLS-109 s1.3): Pi's direct `${server}_${tool}` form, so persona and how-to
@@ -420,7 +423,7 @@ class ProviderHttpError extends Error {
     const memoryRefusal = options.fromRouter && status === 409 ? fluxMemoryCodeOf(rawBody) : undefined;
     // H95: Flux refused with no reason (often an upstream provider's 401 passed through): never blame the key.
     const fluxNoReason = decision?.action === "STOP" && decision.reason === "keyRefused" && !why;
-    super(memoryRate ? FLUX_MEMORY_RATE_LIMIT_LINE : memoryRefusal ? fluxMemoryRefusalLine(memoryRefusal) : fluxNoReason ? FLUX_REFUSAL_LINES.keyRefused! : decision?.reason === "modelRetired" ? FLUX_REFUSAL_LINES.modelRetired! : why ? `${providerHttpMessage(status)} The provider says: ${why}` : providerHttpMessage(status));
+    super(memoryRate ? FLUX_MEMORY_RATE_LIMIT_LINE : memoryRefusal ? fluxMemoryRefusalLine(memoryRefusal) : fluxNoReason ? FLUX_REFUSAL_LINES.keyRefused! : decision && isKeyRefusal(decision.reason) ? fluxRefusalLine(decision.reason, process.env.MURAGE_CLOUD_ROLE === "home")! : decision?.reason === "modelRetired" ? FLUX_REFUSAL_LINES.modelRetired! : why ? `${providerHttpMessage(status)} The provider says: ${why}` : providerHttpMessage(status));
     this.name = "ProviderHttpError";
     if (memoryRate) this.memoryRateLimit = memoryRate;
     if (memoryRefusal) this.memoryRefusal = memoryRefusal;
@@ -1090,24 +1093,53 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
      * something bad. */
     const consumeLine = (rawLine: string, atEof = false): boolean => {
       const line = rawLine.trim();
+      // a blank line ends the event
+      if (!line) { foldHeld(); return false; }
       // comments (": keep-alive") and event/id/retry fields carry no payload
       if (!line.startsWith("data:")) return false;
       const data = line.slice(5).trim();
       if (!data) return false;
       if (data === "[DONE]") {
+        foldHeld();
         dataFrames++;
         sawDone = true;
         return true;
       }
       dataFrames++;
-      let chunk: CompletionJson;
-      try {
-        chunk = registerBusyloopPayloadSite("read", JSON.parse(data)) as CompletionJson;
-      } catch {
-        if (!atEof) unreadableFrames++;
-        else cutTail = true;
+      const chunk = readFrame(data);
+      if (held.length > 0) {
+        // Some servers send no blank line between events: a whole chunk (or error) of its own means what is held was damaged.
+        if (!(chunk && typeof chunk === "object" && ("choices" in chunk || "error" in chunk))) { held.push(data); heldCut = atEof; return false; }
+        foldHeld();
+      } else if (chunk === undefined) {
+        held.push(data);
+        heldCut = atEof;
         return false;
       }
+      return foldChunk(chunk);
+    };
+    /** Data lines that are not JSON on their own, kept until their event ends. */
+    let held: string[] = [];
+    /** The connection ended inside the last kept line. */
+    let heldCut = false;
+    const readFrame = (data: string): CompletionJson | undefined => {
+      try { return registerBusyloopPayloadSite("read", JSON.parse(data)) as CompletionJson; } catch { return undefined; }
+    };
+    /** The event ended: its data lines are one JSON, joined with a newline (the SSE rule) and read once, so a large event costs its own
+     * size. When they are not, each line counts for itself. */
+    const foldHeld = () => {
+      if (held.length === 0) return;
+      const lines = held;
+      held = [];
+      const whole = lines.length > 1 ? readFrame(lines.join("\n")) : undefined;
+      if (whole !== undefined) { foldChunk(whole); return; }
+      for (const [index, line] of lines.entries()) {
+        const chunk = readFrame(line);
+        if (chunk === undefined) { if (heldCut && index === lines.length - 1) cutTail = true; else unreadableFrames++; }
+        else foldChunk(chunk);
+      }
+    };
+    const foldChunk = (chunk: CompletionJson): false => {
       if (!chunk || typeof chunk !== "object" || Array.isArray(chunk)) {
         unreadableFrames++;
         return false;
@@ -1154,7 +1186,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       }
       try {
         toolCalls.add(delta?.tool_calls, true);
-        reasoningDetails.add(delta?.reasoning_details);
+        reasoningDetails.add(delta?.reasoning_details, true);
       } catch (error) {
         throw failure("The model server sent a tool call Murage could not read, so nothing ran.", `tool call refused: ${asError(error).message}`, "invalid_body", error);
       }
@@ -1214,6 +1246,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
           body = dataFrames === 0 ? body + tail : appendBounded(body, tail, RAW_BODY_MAX);
           buffer += tail;
           if (buffer) consumeLine(buffer, true);
+          foldHeld();
           buffer = "";
           break;
         }
@@ -1460,6 +1493,11 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       }
       for (const steer of state.steers.splice(0)) steer.resolve("rejected");
       for (const { steer } of state.staged.splice(0)) steer.resolve("uncertain");
+      if (completed.type === "turn.completed" && completed.ok && completed.stopReason !== "cancelled") {
+        // As on every other engine (cli-mount-relay.ts reportUnavailable): the owner's own server with its reason, Murage's tools by their name.
+        const gone = sessions.filter(({ lost }) => lost).map(({ server, lost }) => Object.hasOwn(turn.integrations?.custom ?? {}, server) ? `${server.slice(0, 64)} (${lost})` : server);
+        if (gone.length) notice(mountsUnusedLine(new Intl.ListFormat("en").format(unavailableLabels(gone))));
+      }
       for (const session of sessions) session.close();
       active.delete(threadId);
       // Lease mode (M5): the lease's refusal is the turn's one terminal; the driver emits none.
@@ -1524,9 +1562,12 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
         // s3: one mount per turn; every child is tracked from its spawn, before any await can lose it.
         let catalog: ChatToolCatalog = { definitions: [], routes: new Map(), dropped: [] };
         if (servers) {
-          const opened = await openChatMcpServers(servers, { cwd: turn.cwd, signal: abort.signal, ownerTurn: turn.hostPowerOwnerTurn === true, onSpawn: (_server, teardown) => mcpTeardowns.track(threadId, turnId, teardown) });
+          const opened = await openChatMcpServers(servers, { cwd: turn.cwd, signal: abort.signal, ownerTurn: turn.hostPowerOwnerTurn === true, turn, onSpawn: (_server, teardown) => mcpTeardowns.track(threadId, turnId, teardown) });
           sessions = opened.sessions;
-          for (const server of opened.failed) notice(`The ${server.slice(0, 64)} tools could not start, so this turn runs without them.`);
+          for (const server of opened.failed) {
+            const why = opened.why?.get(server);
+            notice(`The ${server.slice(0, 64)} tools could not start${why ? ` (${why})` : ""}, so this turn runs without them.`);
+          }
           if (abort.signal.aborted) { cancelled(); return; }
           catalog = chatToolCatalog(sessions, secrets);
           for (const { server, why } of catalog.dropped) notice(`The ${server.slice(0, 64)} tools were left out of this turn because ${why}.`);
@@ -1905,6 +1946,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     // s6.5: a narrowed call replaces the arguments that run, and the item shows it.
     let runArgs = decision.updatedInput ?? input;
     const preview = scrub(runArgs);
+    stepCalled({ threadId, turnId, itemId: call.id }, { tool: `${route.server}__${route.tool}`, input: preview });
     emit({
       ...base(threadId, turnId),
       type: "item.started",
@@ -1915,15 +1957,20 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
       toolIdentity: { namespace: "mcp", name: `${route.server}__${route.tool}` },
       input: Buffer.byteLength(JSON.stringify(preview)) <= 16 * 1024 ? preview : boundedToolInput(preview),
     });
+    // the step has its row by now, so the row is closed with what is known: it was refused and never ran
+    const refusedAfterStart = () => {
+      emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId: call.id, ok: false, denied: true, detail: PERMISSION_DENIED });
+      return { content: JSON.stringify({ ok: false, result: PERMISSION_DENIED }), denied: true, ran: false, name };
+    };
     let ok = false;
     let result: string;
     try {
       // s8: structured content blocks are scrubbed on their parsed values before the client serializes them
       while((turn.permissionNow?.()??turn).noLimits===true&&!guardEngineRelease({threadId,turnId,requestId,providerInstanceId:options.input.instanceId},decision.updatedInput)){
-        if(state.abort.signal.aborted||!await answerTransport.reopenAfterDelivery(threadId,requestId))return {content:JSON.stringify({ok:false,result:PERMISSION_DENIED}),denied:true,ran:false,name};
+        if(state.abort.signal.aborted||!await answerTransport.reopenAfterDelivery(threadId,requestId))return refusedAfterStart();
         decision=await new Promise<Decision>(resolve=>state.pending.set(requestId,resolve));
         answerTransport.confirm(threadId,requestId,Promise.resolve(true));
-        if(decision.behavior!=='allow')return {content:JSON.stringify({ok:false,result:PERMISSION_DENIED}),denied:true,ran:false,name};
+        if(decision.behavior!=='allow')return refusedAfterStart();
         runArgs=decision.updatedInput??input;
       }
       const answer = await route.session.callTool(route.tool, runArgs, { signal: state.abort.signal, scrub });
@@ -1937,6 +1984,7 @@ export function createOpenAIChatRuntime<Config>(options: RuntimeOptions<Config>)
     } catch (error) {
       result = state.abort.signal.aborted ? TOOL_INTERRUPTED : error instanceof ChatMcpError ? error.message : "MCP request failed; inspect the configured integration";
     }
+    stepReturned({ threadId, turnId, itemId: call.id }, result);
     emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId: call.id, ok, result, ...(ok ? {} : { detail: result.slice(0, 300) }) });
     return { content: JSON.stringify({ ok, result }), denied: false, ran: true, name };
   };

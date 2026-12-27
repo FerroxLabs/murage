@@ -10,8 +10,8 @@
 // 1.0.15 COMPOSER-QUEUE-COMPACT: a queued line takes one line, not half the
 // screen. Two or more waiting lines fold behind one count row; opened, each
 // is one line with an ellipsis and its attachments as a small chip; a tap on
-// a line shows all of it. The whole stack stays inside a
-// quarter of the view with its own scroll, in the column's normal flow, so it
+// a line shows all of it. It lies in the composer's one scrolling area
+// (Composer.tsx), in normal flow, so it
 // never lays over the transcript or the approval panel. A refused line never
 // folds: it is waiting for the person, not for a turn.
 import { useEffect, useState } from "react";
@@ -66,7 +66,7 @@ export function QueuedComposerMessages({
   const saved = waiting.find((item) => item.saved)?.saved;
   return (
     <div
-      className="mb-2 flex max-h-[25dvh] w-full flex-col gap-1.5 overflow-y-auto overscroll-contain px-1"
+      className="mb-2 flex w-full flex-col gap-1.5 px-1"
       aria-label="Queued messages"
       data-queued-stack
     >

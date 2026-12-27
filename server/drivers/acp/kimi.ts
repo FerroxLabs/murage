@@ -9,8 +9,7 @@ import { budgetMcpServers } from "../../mcp-tool-schema.ts";
 // loadSession:true (session/load resume works), mcpCapabilities http+sse,
 // and a full session/new → session/prompt roundtrip streams
 // agent_thought_chunk + agent_message_chunk and settles with end_turn.
-import { writeFileSync } from "../../counted-fs.ts";
-import { constants as fsConstants, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { constants as fsConstants, mkdirSync, readFileSync } from "node:fs";
 import { open, lstat, opendir, type FileHandle } from "node:fs/promises";
 import type { Dir, Stats } from "node:fs";
 import { homedir } from "node:os";
@@ -18,7 +17,7 @@ import { join } from "node:path";
 
 import type { ModelCatalog } from "../../contracts.ts";
 import { decodeInjectId, hostApiKey, localContextWindow, localHost, mergeLocalInject, type LocalHost } from "../local-inject.ts";
-import { displayConfigPath, NativeConfigRefusal } from "../native-config-file.ts";
+import { keepNativeConfigPrivate, readNativeConfigText, writeNativeConfigPrivate } from "../native-config-file.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { engineReach } from "../../flux-engine-reach.ts";
 
@@ -545,12 +544,7 @@ export function removeTomlTables(
 
 /** Read a TOML config Murage is about to edit; unreadable means refuse, not "empty". */
 export function readTomlConfigForEdit(path: string, home: string): string | null {
-  if (!existsSync(path)) return null;
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    throw new NativeConfigRefusal(displayConfigPath(path, home), "unreadable", (error as NodeJS.ErrnoException).code ?? "read failed");
-  }
+  return readNativeConfigText(path, home);
 }
 
 /** Spec A3: drop the provider and model aliases written for a removed server. */
@@ -563,7 +557,7 @@ export function removeKimiLocalHost(host: LocalHost, env: Record<string, string 
     (name) => name === `providers.${host.id}` || name.startsWith(`models.${host.id}/`),
   );
   if (!removed) return "absent";
-  writeFileSync(path, next);
+  writeNativeConfigPrivate(path, next, env.HOME || env.USERPROFILE || homedir());
   return "removed";
 }
 
@@ -585,12 +579,8 @@ export function ensureKimiInjectAlias(
   const dataRoot = kimiDataRoot(env);
   mkdirSync(dataRoot, { recursive: true });
   const path = join(dataRoot, "config.toml");
-  let text = "";
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    text = "";
-  }
+  const home = env.HOME || env.USERPROFILE || homedir();
+  let text = readNativeConfigText(path, home) ?? "";
   const original = text;
 
   const providerHeading = `[providers.${inject.host}]`;
@@ -631,9 +621,11 @@ export function ensureKimiInjectAlias(
   if (blocks.length) {
     const prefix = text && !text.endsWith("\n") ? `${text}\n\n` : text ? `${text}\n` : "";
     const contents = `${prefix}${blocks.join("\n")}`;
-    writeFileSync(path, contents);
+    writeNativeConfigPrivate(path, contents, home);
   } else if (text !== original) {
-    writeFileSync(path, text);
+    writeNativeConfigPrivate(path, text, home);
+  } else {
+    keepNativeConfigPrivate(path);
   }
   return alias;
 }

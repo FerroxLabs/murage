@@ -11,7 +11,7 @@ import tailwindcss from "./scoped-tailwind";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LOOK_WIDTHS, noSidewaysScroll, noUnderlinedActions, onePrimary, touchTargets } from "./look-rules.ts";
+import { LOOK_WIDTHS, noSidewaysScroll, noUnderlinedActions, onePrimary, answersApart, touchTargets } from "./look-rules.ts";
 
 let fixture: { info: { url: string; dataDir: string }; close(): Promise<void> }, vite: ViteDevServer, origin: string;
 const bots = new Map<string, string>();
@@ -187,6 +187,7 @@ for (const width of [320, ...LOOK_WIDTHS]) {
     const { main } = await open(page, width, { asks: BUSY.slice(0, 5) }, { language: "de" });
     await expect(rows(main)).toHaveCount(5);
     await expect(main.getByText("Hier passiert nichts, bis du es sagst.")).toBeVisible();
+    await answersApart(rows(main).first().getByRole("group").filter({ has: page.locator("[data-needs-quick]") }), width >= 900);
     await checkLook(page, main);
     await noCutText(main);
     await main.locator("[data-box-body]").evaluate(el => el.scrollTo(0, 0));

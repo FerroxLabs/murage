@@ -155,6 +155,16 @@ describe("message-db", () => {
     expect(thread.activeLeafId).toBeNull();
   });
 
+  it("a result line never holds half an emoji, wherever the cut falls", () => {
+    for (let shift = 0; shift < 2; shift++) insertMessage("t-emoji", msg(`e${shift}`, `${"a".repeat(shift)}${"\u{1F600}".repeat(80)}needle${"b".repeat(shift)}${"\u{1F600}".repeat(80)}`));
+    const hits = searchMessages("needle", 40, "t-emoji");
+    expect(hits).toHaveLength(2);
+    for (const hit of hits) {
+      expect(hit.snippet).not.toMatch(/\p{Cs}/u);
+      expect(hit.snippet).toMatch(/^\u2026.*needle.*\u2026$/u);
+    }
+  });
+
   it("search is case-insensitive, escapes LIKE wildcards, and snips long text", () => {
     insertMessage("t5", msg("m1", "Deploy with `railway up --service workers` and verify the heartbeat"));
     insertMessage("t5", msg("m2", "totally unrelated"));

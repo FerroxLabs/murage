@@ -285,7 +285,7 @@ exports[`R10h complete provider allow/frame/transport structure is inventoried 1
   "claude-bash-hook.ts": [
     "relayClaudeBash>recover :: finish('allow')",
     "relayClaudeBash>recover :: wipe?'deny':'allow'",
-    "relayClaudeBash :: socket.write(JSON.stringify({ t: 'ask', id, tool: 'Bash', input }) + '\\n')",
+    "relayClaudeBash :: socket.write(JSON.stringify({ t: 'ask', id, tool: 'Bash', input, ...(itemId ? { itemId } : {}) }) + '\\n')",
     "relayClaudeBash :: answer.behavior!=='allow'",
     "relayClaudeBash :: answer.behavior === 'allow'",
     "relayClaudeBash :: answer.behavior === 'allow' ? 'allow' : 'deny'",

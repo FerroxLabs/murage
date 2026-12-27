@@ -56,7 +56,7 @@ import { awaitCliTreeStopped, describeSpawnFailure, engineJob, engineExecutableM
 import { programFolderOrThrow } from "../bot-folder.ts";
 import { hostPowerPlatform } from "../host-power.ts";
 import { probeFolder } from "../probe-folder.ts";
-import { redactSecretsInText } from "../redact.ts";
+import { redactSecretsForCard, redactSecretsInText } from "../redact.ts";
 import { answersFromMessage, fromCodex, type QuestionAnswer, type QuestionSpec } from "../question-normalize.ts";
 import { AskStopRefusal, ASK_STOP_NOTE, ASK_STOP_PROMPT, ASK_STOP_REASON, askStopUnavailableLine, replyCarriesAskStopNote } from "./ask-stop.ts";
 import { notOwnersEngineLine, notOwnersTurn } from "./outsider-turn.ts";
@@ -66,6 +66,7 @@ import { providerCloseDeadlineMs } from "./child-teardown.ts";
 import { createStopGate, GateStopped, type GateEntry, type StopGate } from "./stop-gate.ts";
 import { appendTurnText } from "./bounded-lines.ts";
 import { signInNeededLine } from "../engine-signin-recipe.ts";
+import { stepCalled, stepReturned } from "../step-detail.ts";
 import { engineNotClosedSentence, sendRefusedNotClosedSentence } from "../direct-late-close.ts";
 
 const DRIVER_KIND = "museCode";
@@ -236,7 +237,7 @@ export function museInitialCatalog(model: string | undefined): ModelCatalog {
 
 export interface MuseChoice { choiceId: string; label?: string; decision: string; scope?: string }
 export interface MuseSubject {
-  kind?: string; access?: string; command?: string; path?: string; host?: string; target?: string; toolName?: string; workspaceRoot?: string;
+  kind?: string; access?: string; command?: string; path?: string; host?: string; port?: number; target?: string; toolName?: string; workspaceRoot?: string;
 }
 interface MuseApproval {
   approvalId: string;
@@ -321,12 +322,14 @@ export function museToolStart(item: MuseItem): { title: string; summary?: string
   return { title, ...(summary ? { summary } : {}), ...(args ? { input: args } : item.commandText !== undefined ? { input: { command: item.commandText } } : {}) };
 }
 
-export function museToolOutput(item: MuseItem): { ok: boolean; result?: string; detail?: string } {
+export function museToolOutput(item: MuseItem): { ok: boolean; result?: string; detail?: string; refused?: "unknown" } {
   const ok = item.status === "completed" && (item.exitCode === undefined || item.exitCode === 0);
   const text = item.visibleOutput ?? item.result?.summary ?? item.text ?? item.summary?.join("\n") ?? item.fallbackText ?? "";
   const result = text ? redactSecretsInText(text.slice(0, MAX_TOOL_OUTPUT)) : undefined;
   const detail = item.status !== "completed" ? redactSecretsInText(item.failureReason || `Muse reported ${item.status}.`) : undefined;
-  return { ok, ...(result ? { result } : {}), ...(detail ? { detail } : {}) };
+  // any other end (a call declined or stopped) is not known to be a failure (step-facts.ts stepEnd)
+  const unclear = item.status !== "completed" && item.status !== "failed";
+  return { ok, ...(result ? { result } : {}), ...(detail ? { detail } : {}), ...(unclear ? { refused: "unknown" as const } : {}) };
 }
 
 /** Muse's questions as card questions, keyed by Muse's own ids. */
@@ -1146,12 +1149,17 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
       const args = parseArgs(approval.rawArgs);
       const filePath = subject.kind === "fileAccess" && subject.path ? resolvePath(subject.workspaceRoot ?? state.cwd ?? process.cwd(), subject.path) : undefined;
       const operationInput=shell!==undefined?{command:shell,...(active.permissionNow?.().noLimits?{cwd:state.cwd}:{})}:active.permissionNow?.().noLimits&&filePath?{...(args??subject),path:filePath,cwd:state.cwd}:args??subject;
+      // Whole, as Muse sent it: Approve all and the card show exactly what runs. For anything but a command or a file, the arguments say what it does.
+      const host = subject.host && subject.port !== undefined ? `${subject.host}:${subject.port}` : subject.host;
+      const target = shell ?? subject.path ?? host ?? subject.target;
+      const called = shell !== undefined || subject.kind === "fileAccess" ? "" : args ? JSON.stringify(redactSecretsForCard(args)) : redactSecretsInText(approval.rawArgs ?? "");
       state.pending.set(approval.approvalId,{host:state.host!,active,kind:'approval',sessionId:approval.sessionId,approval,operationInput});
       emit({
         type: "request.opened", threadId: state.threadId, turnId: active.turnId, requestId: approval.approvalId, requestType: "permission",
         executionCwd: state.cwd,
         tool: shell !== undefined ? "shell" : tool,
-        summary: redactSecretsInText(oneLine(shell ?? subject.path ?? subject.host ?? subject.target ?? approval.toolName ?? `${ENGINE} asks to continue`, 500)),
+        summary: redactSecretsInText(target ?? approval.toolName ?? `${ENGINE} asks to continue`),
+        ...(called && called !== "{}" ? { toolInput: target === undefined ? called : `${redactSecretsInText(target)}\n${called}` } : {}),
         toolCall: {name:shell!==undefined?"shell":tool,input:operationInput},
         ...(subject.kind ? { toolKind: subject.kind === "shell" ? "execute" : subject.kind === "fileAccess" ? (subject.access === "read" ? "read" : "edit") : subject.kind } : {}),
         ...(filePath ? { filePaths: [filePath] } : {}),
@@ -1190,9 +1198,14 @@ export const MuseCodeDriver: ProviderDriver<MuseConfig> = {
           } else if (item.kind === "reasoning") {
             if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "reasoning" });
           } else if (TOOL_KINDS.has(item.kind)) {
-            if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", origin: "engine", ...museToolStart(item) });
+            const at = { threadId, turnId: active.turnId, itemId: item.itemId }, start = museToolStart(item);
+            // a helper is titled with its task, which is no name
+            if (!seen) stepCalled(at, item.kind === "subagent" ? undefined : { tool: start.title, input: start.input });
+            if (!seen) emit({ type: "item.started", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", origin: "engine", ...start });
             if (!isRunning(item.status) && (!seen || isRunning(seen.status))) {
-              emit({ type: "item.completed", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", ...museToolOutput(item) });
+              const answer = museToolOutput(item);
+              stepReturned(at, answer.result);
+              emit({ type: "item.completed", threadId, turnId: active.turnId, itemId: item.itemId, itemType: "tool", ...answer });
             }
             if (item.status === "completed") active.postureBarrier?.boundary();
             if (active.posture === "ask" && museChangeItem(item)) haltForAskStop(state, active);

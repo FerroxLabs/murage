@@ -31,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ inputs.ref || github.ref }}
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
@@ -216,7 +217,7 @@ jobs:
             actual=$(sha256sum "$res/cloudflared/cloudflared.exe" | cut -d' ' -f1)
             [ "$actual" = "$expected" ] || {
               echo "::error::packaged cloudflared hash is $actual"; fail=1; }
-            "$res/cloudflared/cloudflared.exe" version | grep -Fq "cloudflared version 2026.12.0 " || {
+            "$res/cloudflared/cloudflared.exe" version | grep -Fq "cloudflared version 2026.12.2 " || {
               echo "::error::packaged cloudflared has the wrong version"; fail=1; }
           fi
           [ -f "$res/app-update.yml" ] || { echo "::error::missing $res/app-update.yml"; fail=1; }
@@ -331,6 +332,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ inputs.ref || github.ref }}
           sparse-checkout: |
             ci

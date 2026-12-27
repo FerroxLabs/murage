@@ -116,7 +116,12 @@ export function LearnAboutMe({ desktop, memoryActive, request, initialReview, in
       const answer = await request({ action: "forget", kind: "record", id: line.recordId });
       patch(line.n, { busy: false, status: "forgotten", forgetNotice: rescueNotice(answer) });
     }
-    catch (error) { patch(line.n, { busy: false, error: lamErrorText(error) }); }
+    catch (error) {
+      const words = lamErrorText(error);
+      // This code comes after the memory itself is gone: only a bot's notebook is left to clean, so the words, Kept and Undo go too.
+      const forgotten = /MEMORY_NOTEBOOK_NOT_CLEANED/.test(error instanceof Error ? error.message : "");
+      patch(line.n, { busy: false, ...(forgotten ? { status: "forgotten", forgetNotice: words } : { error: words }) });
+    }
   };
   const edit = (line: LamReviewLine, draft: string) => patch(line.n, { draft, ...(line.sent === undefined ? { actionId: newActionId() } : {}) });
   const copy = () => { void navigator.clipboard?.writeText(LAM_EXPORT_PROMPT).then(() => setCopied(true), () => {}); };

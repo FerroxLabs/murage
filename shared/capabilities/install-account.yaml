@@ -45,7 +45,7 @@ entries:
     engines: [all]
     anchors:
       - bot-settings:permissions
-      - 'file:src/components/BotPermissionDefault.tsx#mode: "unlimited", label: "No limits"'
+      - 'file:src/lib/fold-words.ts#return mode === "unlimited" ? "No limits"'
     verified: 1.0.10
     doc: features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits
     internal: KB install-account-86; CANNOT-ANSWERS-109 item 5.

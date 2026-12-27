@@ -21,7 +21,8 @@ function makeRig() {
   let tokens = 0;
   clearServiceQueueFixture('phone');
   const fixture = serviceQueueFixture(new Store(() => ({ instanceId: 'fixture', model: 'fixture' })));
-  const j = new PhoneJobs({
+  const world = { marked: false, noLimits: false, runs: true };
+  const j = new PhoneJobs({ marked: () => world.marked, noLimits: () => world.noLimits, runsWithoutCard: () => world.runs,
     authorityFor: fixture.authorityFor,
     now: () => t,
     setTimer: (ms, fn) => { const id = ++n; timers.set(id, { at: t + ms, fn }); return () => { timers.delete(id); }; },
@@ -45,7 +46,9 @@ function makeRig() {
     }
     t = end;
   };
-  return { j, advance, parked, withdrawn, infos, pendingTimers: () => timers.size };
+  /** Moves the clock and fires nothing: a timer that runs late. */
+  const clock = (ms: number) => { t += ms; };
+  return { j, world, advance, clock, parked, withdrawn, infos, pendingTimers: () => timers.size };
 }
 let rig = makeRig();
 const jobs = () => (rig = makeRig()).j;
@@ -420,23 +423,21 @@ describe("interruptions (Astra AS8)", () => {
     rig.advance(45000);
     expect((await outcome).kind).toBe("may_have_run");
   });
-  it("lost foreground-off then reopen: a fresh poll re-offers with offerId B, lease(A) is inactive and the job stays OFFERED, lease(B) is active", async () => {
+  it("lost foreground-off then reopen: a fresh poll and a targeted read offer the same number, and an earlier card's press on that phone counts once", async () => {
     const j = jobs(); const { operationId } = j.request(req());
     const A = await first(j);
     const B = await first(j);
-    expect(B.operationId).toBe(operationId);
-    expect(B.offerId).not.toBe(A.offerId);
-    expect(j.lease("d1", operationId, A.offerId, () => true)).toEqual({ active: false });
-    expect((j.byOperation("d1", operationId) as any).jobs[0].operationId).toBe(operationId); // still offerable
     const C = (j.byOperation("d1", operationId) as any).jobs[0];
-    expect(j.lease("d1", operationId, B.offerId, () => true)).toEqual({ active: false }); // targeted read re-offered again, B is dead too
-    expect(lease(j, operationId, C.offerId).active).toBe(true);
+    expect([B.operationId, C.operationId]).toEqual([operationId, operationId]);
+    expect([B.offerId, C.offerId]).toEqual([A.offerId, A.offerId]);
+    expect(lease(j, operationId, A.offerId).active).toBe(true);
+    expect(lease(j, operationId, A.offerId)).toEqual({ active: false });
   });
-  it("a targeted read while OFFERED re-offers with a new offerId", async () => {
+  it("a targeted read while OFFERED keeps the offerId of the open card", async () => {
     const j = jobs(); const { operationId } = j.request(req());
     const A = await first(j);
     const t = j.byOperation("d1", operationId) as any;
-    expect(t.jobs[0].offerId).not.toBe(A.offerId);
+    expect(t.jobs[0].offerId).toBe(A.offerId);
   });
   it("requeue never touches a LEASED job", async () => {
     const j = jobs(); const { operationId } = j.request(req());
@@ -472,5 +473,340 @@ describe("S14 additions", () => {
     expect(j.detail("d1", operationId)).toMatchObject({ action: "calendar.read", capability: "calendar", phoneName: "Sean's iPhone", state: "QUEUED" });
     expect(j.detail("d2", operationId)).toBeNull();
     expect(j.detail("d1", "nope")).toBeNull();
+  });
+});
+
+describe("a card stays open while the phone keeps polling", () => {
+  /** The phone's own loop: it shows the first offer and ignores every later one of the same job. */
+  const openCard = async (over: Record<string, unknown> = {}) => {
+    const j = jobs(); const { operationId, outcome } = j.request(req(over));
+    const card = await first(j);
+    for (let i = 0; i < 3; i++) { rig.advance(1000); expect((await first(j)).operationId).toBe(operationId); }
+    return { j, operationId, outcome, card };
+  };
+  const desktopAllow = (j: PhoneJobs) => {
+    const [pending] = j.pendingApprovals();
+    expect(j.approvalQueue().answerNow(pending!.approvalId, { behavior: "allow" }).state).not.toBe("failed");
+  };
+  const nothingOffered = async (j: PhoneJobs) => { const ac = new AbortController(); ac.abort(); expect(await j.poll("d1", ac.signal)).toEqual([]); };
+
+  it("Allow with the first number after three polls runs, once", async () => {
+    const { j, operationId, outcome, card } = await openCard();
+    const a = lease(j, operationId, card.offerId);
+    expect(a.active).toBe(true);
+    expect(lease(j, operationId, card.offerId)).toEqual({ active: false });
+    expect(j.result("d1", operationId, { leaseToken: token(a), ok: true, result: OK_RESULT })).toBe(200);
+    expect((await outcome).kind).toBe("done");
+  });
+  it("Not now with the first number after three polls declines, and the request does not come back", async () => {
+    const { j, operationId, outcome, card } = await openCard();
+    expect(j.decline("d1", operationId, card.offerId)).toBe(true);
+    expect((await outcome).kind).toBe("declined");
+    await nothingOffered(j);
+  });
+  it("Allow just inside the 120 s runs; at 120 s the number is refused", async () => {
+    const inside = await openCard();
+    rig.advance(REQUEST_DEADLINE_MS - 3001);
+    expect(lease(inside.j, inside.operationId, inside.card.offerId).active).toBe(true);
+    const late = await openCard();
+    rig.advance(REQUEST_DEADLINE_MS - 3000);
+    expect(lease(late.j, late.operationId, late.card.offerId)).toEqual({ active: false });
+    expect(late.j.decline("d1", late.operationId, late.card.offerId)).toBe(false);
+    expect((await late.outcome).kind).toBe("did_not_run");
+  });
+  it("a desktop Allow while the card is open: Allow on the phone still runs, once", async () => {
+    const { j, operationId, card } = await openCard();
+    desktopAllow(j);
+    expect((await first(j)).permission).toBe("run");
+    expect(lease(j, operationId, card.offerId).active).toBe(true);
+    expect(lease(j, operationId, card.offerId)).toEqual({ active: false });
+  });
+  it("a desktop Allow while the card is open: Not now on the phone still declines, and the request does not come back", async () => {
+    const { j, operationId, outcome, card } = await openCard();
+    desktopAllow(j);
+    expect((await first(j)).permission).toBe("run");
+    expect(j.decline("d1", operationId, card.offerId)).toBe(true);
+    expect((await outcome).kind).toBe("declined");
+    await nothingOffered(j);
+  });
+  it.each<[string, (j: PhoneJobs) => PhoneJobs, string]>([
+    ["the phone left and came back", (j) => { j.requeue("d1"); return j; }, "d1"],
+    ["the computer restarted", (j) => { j.shutdown(); return jobs(); }, "d1"],
+    ["another phone answers", (j) => j, "d2"],
+    ["the phone was removed", (j) => { j.revokeFor({ deviceId: "d1" }); return j; }, "d1"],
+    ["the phone no longer reports the capability", (j) => { j.revokeFor({ deviceId: "d1", capabilities: ["calendar"] }); return j; }, "d1"],
+    ["the turn ended", (j) => { j.turnEnded("g1"); return j; }, "d1"],
+  ])("still refused with the first number: %s", async (_name, change, deviceId) => {
+    const { j, operationId, card } = await openCard();
+    const after = change(j);
+    if (_name === "the phone left and came back") expect((await first(after)).offerId).not.toBe(card.offerId);
+    expect(after.decline(deviceId, operationId, card.offerId)).toBe(false);
+    expect(lease(after, operationId, card.offerId, deviceId)).toEqual({ active: false });
+  });
+});
+
+describe("two requests waiting, and a timer that runs late (PHONESHARED rows 25, 26)", () => {
+  it("the second request's notification opens it while the first card is open; both can be answered and each runs once", async () => {
+    const j = jobs(); const a = j.request(req()); const b = j.request(req());
+    const cardA = await first(j);
+    expect(cardA.operationId).toBe(a.operationId);
+    const opened = j.byEventRef("d1", j.eventRefFor(b.operationId)) as { jobs: Array<{ operationId: string; offerId: string }> };
+    expect(opened.jobs?.map((o) => o.operationId)).toEqual([b.operationId]);
+    const lb = lease(j, b.operationId, opened.jobs[0]!.offerId);
+    expect(lb.active).toBe(true);
+    // one in flight per phone: nothing is offered while the second runs
+    expect(j.byOperation("d1", a.operationId)).toEqual({ handled: true, reason: "unknown" });
+    expect(j.result("d1", b.operationId, { leaseToken: token(lb), ok: true, result: OK_RESULT })).toBe(200);
+    expect((await first(j)).offerId).toBe(cardA.offerId);
+    const la = lease(j, a.operationId, cardA.offerId);
+    expect(la.active).toBe(true);
+    expect(j.result("d1", a.operationId, { leaseToken: token(la), ok: true, result: OK_RESULT })).toBe(200);
+    expect([(await a.outcome).kind, (await b.outcome).kind]).toEqual(["done", "done"]);
+    expect(lease(j, a.operationId, cardA.offerId)).toEqual({ active: false });
+    expect(lease(j, b.operationId, opened.jobs[0]!.offerId)).toEqual({ active: false });
+  });
+  it("both handed over at once: each runs once and answers its own bot, neither is offered again, and a third waits for both", async () => {
+    const j = jobs(); const a = j.request(req()); const b = j.request(req({ authority: authority({ botId: "b2", threadId: "t2", generation: "g2" }) }));
+    const cardA = await first(j);
+    const cardB = (j.byEventRef("d1", j.eventRefFor(b.operationId)) as { jobs: Array<typeof cardA> }).jobs[0]!;
+    // the notification shows the request it came from, not the one whose card is open
+    expect([cardA.bot.id, cardB.bot.id]).toEqual(["b1", "b2"]);
+    const la = lease(j, a.operationId, cardA.offerId), lb = lease(j, b.operationId, cardB.offerId);
+    expect([la.active, lb.active]).toEqual([true, true]);
+    const c = j.request(req());
+    const nothing = async () => { const ac = new AbortController(); ac.abort(); return j.poll("d1", ac.signal); };
+    for (const op of [a, b]) expect(j.byOperation("d1", op.operationId)).toMatchObject({ leased: true });
+    expect([lease(j, a.operationId, cardA.offerId), lease(j, b.operationId, cardB.offerId)]).toEqual([{ active: false }, { active: false }]);
+    expect(await nothing()).toEqual([]);
+    // one request's token never answers the other
+    expect(j.result("d1", a.operationId, { leaseToken: token(lb), ok: true, result: OK_RESULT })).toBe(409);
+    expect(j.result("d1", b.operationId, { leaseToken: token(lb), ok: true, result: OK_RESULT })).toBe(200);
+    expect(await nothing()).toEqual([]);
+    expect(await settled(a.outcome)).toBe("pending");
+    expect(j.result("d1", a.operationId, { leaseToken: token(la), ok: true, result: OK_RESULT })).toBe(200);
+    expect([(await a.outcome).kind, (await b.outcome).kind]).toEqual(["done", "done"]);
+    for (const [op, lt] of [[a, la], [b, lb]] as const) expect(j.result("d1", op.operationId, { leaseToken: token(lt), ok: true, result: OK_RESULT })).toBe(409);
+    expect((await first(j)).operationId).toBe(c.operationId);
+  });
+  it.each<[string, (j: PhoneJobs, op: string, offerId: string) => Promise<unknown>, unknown]>([
+    ["a poll", async (j) => { const ac = new AbortController(); ac.abort(); return j.poll("d1", ac.signal); }, []],
+    ["a notification opened", async (j, op) => j.byEventRef("d1", j.eventRefFor(op)), { handled: true, reason: "ended" }],
+    ["a targeted read", async (j, op) => j.byOperation("d1", op), { handled: true, reason: "ended" }],
+    ["the hand-over", async (j, op, offerId) => lease(j, op, offerId), { active: false }],
+    ["Not now", async (j, op, offerId) => j.decline("d1", op, offerId), false],
+  ])("past 120 s with the timer not fired, %s shows and hands over nothing, and the late timer ends nothing twice", async (_name, act, want) => {
+    const j = jobs(); const { operationId, outcome } = j.request(req());
+    const card = await first(j);
+    rig.clock(REQUEST_DEADLINE_MS);
+    expect(await act(j, operationId, card.offerId)).toEqual(want);
+    expect(await settled(outcome)).toMatchObject({ kind: "did_not_run", reason: "timeout" });
+    rig.advance(0);
+    expect(rig.pendingTimers()).toBe(0);
+  });
+  it("only running out of time carries the reason: not a refusal, a stop or a lost right", async () => {
+    const outcomeOf = async (act: (j: PhoneJobs, op: string, offerId: string) => void) => {
+      const j = jobs(); const { operationId, outcome } = j.request(req());
+      act(j, operationId, (await first(j)).offerId);
+      return outcome;
+    };
+    expect(await outcomeOf(() => rig.advance(REQUEST_DEADLINE_MS))).toMatchObject({ kind: "did_not_run", reason: "timeout" });
+    expect(await outcomeOf((j, op, offer) => { lease(j, op, offer); rig.advance(45000); })).toMatchObject({ kind: "may_have_run", reason: "timeout" });
+    for (const act of [
+      (j: PhoneJobs, op: string, offer: string) => { j.decline("d1", op, offer); },
+      (j: PhoneJobs) => { j.turnEnded("g1"); },
+      (j: PhoneJobs, op: string, offer: string) => { j.lease("d1", op, offer, () => false); },
+      (j: PhoneJobs, op: string, offer: string) => { lease(j, op, offer); j.revokeFor({ deviceId: "d1" }); },
+    ]) expect(await outcomeOf(act)).not.toHaveProperty("reason");
+  });
+});
+
+describe("may the phone skip its card? (PHONESHARED rows 2, 4, 5, 6, 7, 9)", () => {
+  const pending = (j: PhoneJobs) => j.pendingApprovals()[0]!;
+  const allow = (j: PhoneJobs) => { expect(j.approvalQueue().answerNow(pending(j).approvalId, { behavior: "allow" }).state).not.toBe("failed"); };
+  /** A request approved while the bot is on No limits (a raise answers the open card by itself), or by the owner on the desktop. */
+  const approved = async (by: "no-limits" | "desktop") => {
+    const j = jobs(); const { operationId, outcome } = j.request(req());
+    rig.world.noLimits = by === "no-limits";
+    allow(j);
+    return { j, operationId, outcome };
+  };
+  it.each(["no-limits", "desktop"] as const)("unmarked, approved by %s: silent, and it runs", async (by) => {
+    const { j, operationId } = await approved(by);
+    const offer = await first(j);
+    expect(offer.permission).toBe("run");
+    expect(lease(j, operationId, offer.offerId).active).toBe(true);
+  });
+  it.each(["no-limits", "desktop"] as const)("marked, approved by %s: always the card, and a notification", async (by) => {
+    const { j, operationId } = await approved(by);
+    rig.world.marked = true;
+    rig.advance(3000);
+    expect(rig.parked).toEqual([operationId]);
+    const offer = await first(j);
+    expect(offer).not.toHaveProperty("permission");
+    expect(j.byOperation("d1", operationId)).not.toHaveProperty("jobs.0.permission");
+    expect(lease(j, operationId, offer.offerId).active).toBe(true);
+  });
+  it.each<[string, () => void]>([
+    ["the level is lowered", () => { rig.world.noLimits = false; }],
+    ["the computer becomes marked", () => { rig.world.marked = true; }],
+  ])("a silent offer, then %s before the hand-over: not handed over, and the card shows next", async (_name, change) => {
+    const { j, operationId, outcome } = await approved("no-limits");
+    const silent = await first(j);
+    expect(silent.permission).toBe("run");
+    change();
+    expect(lease(j, operationId, silent.offerId)).toEqual({ active: false });
+    expect(await settled(outcome)).toBe("pending");
+    const card = await first(j);
+    expect(card.operationId).toBe(operationId);
+    expect(card).not.toHaveProperty("permission");
+    expect(card.offerId).not.toBe(silent.offerId);
+    expect(lease(j, operationId, silent.offerId)).toEqual({ active: false });
+    expect(lease(j, operationId, card.offerId).active).toBe(true);
+  });
+  it("a desktop press stands when the bot was never on No limits, and a marked computer still sends it as a card", async () => {
+    const { j, operationId } = await approved("desktop");
+    const silent = await first(j);
+    rig.world.marked = true;
+    expect(lease(j, operationId, silent.offerId)).toEqual({ active: false });
+    expect(await first(j)).not.toHaveProperty("permission");
+  });
+  it("a card open on the phone turns silent and back into a card: its number still counts, and the silent one does not", async () => {
+    const j = jobs(); const { operationId } = j.request(req());
+    const card = await first(j);
+    rig.world.noLimits = true; allow(j);
+    const silent = await first(j);
+    expect(silent.permission).toBe("run");
+    expect(silent.offerId).not.toBe(card.offerId);
+    rig.world.noLimits = false;
+    expect((await first(j)).offerId).toBe(card.offerId);
+    expect(lease(j, operationId, silent.offerId)).toEqual({ active: false });
+    expect(lease(j, operationId, card.offerId).active).toBe(true);
+  });
+  it.each<[string, () => void]>([
+    ["the computer becomes marked", () => { rig.world.marked = true; }],
+    ["the level is lowered", () => { rig.world.noLimits = false; }],
+  ])("a silent request already waiting with the app closed, then %s: no second notification, and the card shows", async (_name, change) => {
+    const { j, operationId } = await approved("no-limits");
+    rig.advance(20000);
+    expect(rig.parked).toEqual([operationId]);
+    change();
+    rig.advance(5000);
+    expect(rig.parked).toEqual([operationId]);
+    rig.advance(20000);
+    expect(rig.parked).toEqual([operationId]);
+    expect(await first(j)).not.toHaveProperty("permission");
+  });
+  it("a silent request with the app closed sends one notification, and nothing is left ticking when it ends", async () => {
+    const { operationId, outcome } = await approved("no-limits");
+    rig.advance(REQUEST_DEADLINE_MS);
+    expect(await outcome).toMatchObject({ kind: "did_not_run", reason: "timeout" });
+    expect([rig.parked, rig.pendingTimers()]).toEqual([[operationId], 0]);
+  });
+  it("when the mark cannot be read, the card shows", async () => {
+    const { j } = await approved("no-limits");
+    Object.defineProperty(rig.world, "marked", { get() { throw new Error("unreadable"); } });
+    expect(await first(j)).not.toHaveProperty("permission");
+  });
+});
+
+describe("PHONERUN-1028: a request nobody has to press for still reaches the phone", () => {
+  const allow = (j: PhoneJobs) => { expect(j.approvalQueue().answerNow(j.pendingApprovals()[0]!.approvalId, { behavior: "allow" }).state).not.toBe("failed"); };
+  it.each(["no-limits", "desktop"] as const)("an app that knows only cards, approved by %s: the card, and it runs after a press", async (by) => {
+    const j = jobs(); rig.world.runs = false; rig.world.noLimits = by === "no-limits";
+    const { operationId, outcome } = j.request(req());
+    allow(j);
+    const offer = await first(j);
+    expect(offer).not.toHaveProperty("permission");
+    const held = lease(j, operationId, offer.offerId);
+    expect(held.active).toBe(true);
+    expect(j.result("d1", operationId, { leaseToken: token(held), ok: true, result: OK_RESULT })).toBe(200);
+    expect((await outcome).kind).toBe("done");
+  });
+  it("the app is updated while the request waits: it runs without the card", async () => {
+    const j = jobs(); rig.world.runs = false; rig.world.noLimits = true;
+    j.request(req()); allow(j);
+    expect(await first(j)).not.toHaveProperty("permission");
+    rig.world.runs = true;
+    expect((await first(j)).permission).toBe("run");
+  });
+  it("an app version that cannot be read: the card", async () => {
+    const j = jobs(); rig.world.noLimits = true;
+    Object.defineProperty(rig.world, "runs", { get() { throw new Error("unreadable"); } });
+    j.request(req()); allow(j);
+    expect(await first(j)).not.toHaveProperty("permission");
+  });
+  it("Murage closed on the phone: one notification, then it runs without a card when opened", async () => {
+    const j = jobs(); rig.world.noLimits = true;
+    const { operationId } = j.request(req()); allow(j);
+    rig.advance(30_000);
+    expect(rig.parked).toEqual([operationId]);
+    expect((await first(j)).permission).toBe("run");
+  });
+  it("Murage open on the phone: no notification", async () => {
+    const j = jobs(); rig.world.noLimits = true;
+    const polling = j.poll("d1", live());
+    j.request(req()); allow(j);
+    await polling;
+    // The app in front asks again a second after every answer.
+    for (let i = 0; i < 30; i++) { rig.advance(1000); await first(j); }
+    expect(rig.parked).toEqual([]);
+  });
+  it.each([["a card", false], ["a request that needs no press", true]] as const)("%s given to the poll of an app that then went away without a word: one notification, and it still runs once", async (_name, silent) => {
+    const j = jobs(); rig.world.noLimits = silent;
+    const { operationId } = j.request(req()); if (silent) allow(j);
+    const card = await first(j);
+    expect(card.permission).toBe(silent ? "run" : undefined);
+    rig.advance(1000); await first(j);
+    expect(rig.parked).toEqual([]);
+    rig.advance(30_000);
+    expect(rig.parked).toEqual([operationId]);
+    // Back for one poll, and away again: the owner was told already.
+    expect((await first(j)).offerId).toBe(card.offerId);
+    rig.advance(30_000);
+    expect(rig.parked).toEqual([operationId]);
+    expect(lease(j, operationId, card.offerId).active).toBe(true);
+    expect(lease(j, operationId, card.offerId)).toEqual({ active: false });
+    // Taken after all: nothing is left to open. (A pressed card's notification goes with its answer.)
+    if (silent) expect(rig.withdrawn).toEqual([operationId]);
+  });
+  it.each([["cancelled", true], ["left waiting", false]] as const)("asked while the poll of an app that went away is given an earlier request, which is then %s: each gets its own notification", async (_name, cancelled) => {
+    const j = jobs();
+    const a = j.request(req()); const held = lease(j, a.operationId, (await first(j)).offerId);
+    const open = j.poll("d1", live());
+    const b = j.request(req({ authority: authority({ generation: "g2" }) }));
+    expect(j.result("d1", a.operationId, { leaseToken: token(held), ok: true, result: OK_RESULT })).toBe(200);
+    // The app is gone without a word: its poll is still open here, and is given B.
+    const c = j.request(req());
+    expect((await open).map((offer) => offer.operationId)).toEqual([b.operationId]);
+    if (cancelled) j.turnEnded("g2");
+    rig.advance(3000);
+    expect([...rig.parked].sort()).toEqual(cancelled ? [c.operationId] : [b.operationId, c.operationId]);
+    rig.advance(30_000);
+    expect(rig.parked).toHaveLength(cancelled ? 1 : 2);
+    // Opened from its own notification, it still runs once.
+    const answer = j.byOperation("d1", c.operationId) as { jobs: Array<{ offerId: string }> };
+    expect(lease(j, c.operationId, answer.jobs[0]!.offerId).active).toBe(true);
+    expect(lease(j, c.operationId, answer.jobs[0]!.offerId)).toEqual({ active: false });
+  });
+  it("approved on the computer while an open poll is given an earlier request: its own notification still goes out", async () => {
+    const j = jobs(); rig.world.noLimits = true;
+    const a = j.request(req()); const held = lease(j, a.operationId, (await first(j)).offerId);
+    const open = j.poll("d1", live());
+    const b = j.request(req()); const c = j.request(req());
+    expect(j.result("d1", a.operationId, { leaseToken: token(held), ok: true, result: OK_RESULT })).toBe(200);
+    const item = j.pendingApprovals().find((pending) => pending.ref === c.operationId)!;
+    expect(j.approvalQueue().answerNow(item.approvalId, { behavior: "allow" }).state).not.toBe("failed");
+    expect((await open).map((offer) => offer.operationId)).toEqual([b.operationId]);
+    rig.advance(3000);
+    expect([...rig.parked].sort()).toEqual([b.operationId, c.operationId]);
+  });
+  it("an app that polls again while its given-up poll is still open: the request goes to the new one", async () => {
+    const j = jobs();
+    const givenUp = j.poll("d1", live()); const alive = j.poll("d1", live());
+    const { operationId } = j.request(req());
+    rig.advance(1000);
+    const got = await Promise.race([alive, new Promise<"pending">((r) => setTimeout(() => r("pending"), 5))]);
+    expect(got).toMatchObject([{ operationId }]);
+    expect(await givenUp).toEqual([]);
   });
 });

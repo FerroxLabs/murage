@@ -54,6 +54,9 @@ const STANDALONE_SOCKET = path.join(
   app.getPath("home"),
   "Library/Caches/cua-driver/cua-driver.sock",
 );
+// The owner's own CuaDriver.app may be newer than the pinned driver. From 0.85.0 a bare `mcp` serves only a short tool set; with the
+// socket named, every version serves all of its tools (`--legacy-mcp` is no use here: 0.73.7 refuses it).
+const STANDALONE_MCP_ARGS = ["mcp", "--socket", STANDALONE_SOCKET];
 const HOST_BUNDLE_ID = "com.murage.app";
 // cua-driver (0.55.0 and later) sends product telemetry by default and checks GitHub for updates at
 // startup; both stay off for every driver process we start or embed.
@@ -360,7 +363,7 @@ async function attachStandalone(signal) {
     status: "ready",
     socketPath: STANDALONE_SOCKET,
     mcpCommand: driver,
-    mcpArgs: ["mcp"],
+    mcpArgs: STANDALONE_MCP_ARGS,
     mcpEnv: { ...CUA_ENV },
   };
 }
@@ -543,7 +546,7 @@ async function initializeMacCua(signal, grant) {
       status: "ready",
       socketPath: STANDALONE_SOCKET,
       mcpCommand: binary,
-      mcpArgs: ["mcp"],
+      mcpArgs: STANDALONE_MCP_ARGS,
       mcpEnv: { ...CUA_ENV },
     };
   } else {

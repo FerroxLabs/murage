@@ -8,7 +8,9 @@ import { activeTrapCount, openLayers } from '../lib/focus-trap';
 import { LazyOverlay } from './LazyOverlay';
 import { LayerSurface } from './LayerSurface';
 import { useLayerContainer } from './LayerSlot';
-import { Sidebar, NewRoomPanel, ArchivedBotsPanel, ArchivedChannelsPanel } from './Sidebar';
+import { Sidebar } from './Sidebar';
+import { NewRoomPanel } from './NewRoomPanel';
+import { ArchivedBotsPanel, ArchivedChannelsPanel } from './SidebarArchived';
 import { RenameChannelDialog, MakeProjectDialog } from './GroupView';
 import { NewTeamDialog } from './NewTeamDialog';
 import { ChannelDetailsPanel } from './ChannelDetailsPanel';
@@ -110,6 +112,7 @@ it('R3b Sidebar export preserves the New or share opener after its menu unmounts
   const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
   expect(opener).not.toBeNull();
   act(() => { opener.focus(); opener.click(); });
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
   const item = Array.from(document.querySelectorAll('button')).find(node => node.textContent?.trim() === 'Export bots…')!;
   act(() => { item.focus(); item.click(); });
   expect(openLayers()[0].name).toBe('team-export');
@@ -127,6 +130,7 @@ it('R5-M7: actual Sidebar Hire, opened from the vanishing chooser, starts in the
   const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
   const returned = vi.fn(); opener.addEventListener('focus', returned);
   act(() => { opener.focus(); opener.click(); });
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
   const newBot = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options button')).find(node => node.textContent?.trim() === 'New Bot')!;
   act(() => { newBot.focus(); newBot.click(); });
   let entry: HTMLButtonElement | undefined;
@@ -157,12 +161,12 @@ async function openCreateMenuUnderEmptyPalette(view: 'menu' | 'chat') {
   mount(h('div', null, h(Sidebar, { open: true, onClose: vi.fn() }), h(CommandPaletteHost, { palette: chunk })));
   const opener = document.querySelector<HTMLButtonElement>('[aria-label="New or share"]')!;
   act(() => { opener.focus(); opener.click(); });
+  await vi.waitFor(() => expect(document.querySelector('#sidebar-create-options button')).not.toBeNull());
   await settle();
   if (view === 'chat') {
     const newChat = Array.from(document.querySelectorAll<HTMLButtonElement>('#sidebar-create-options button')).find(node => node.textContent?.trim() === 'New chat')!;
     act(() => { newChat.focus(); newChat.click(); });
-    await settle();
-    expect(document.querySelector('[data-testid="new-chat-panel"]')).not.toBeNull();
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="new-chat-panel"]')).not.toBeNull());
   }
   const target = view === 'chat'
     ? document.querySelector<HTMLInputElement>('[data-testid="new-chat-panel"] input')!

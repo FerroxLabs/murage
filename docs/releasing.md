@@ -20,14 +20,13 @@ commit. Release has no push trigger: a commit landing on `main` never starts a
 signed build by itself.
 
 The **Actions → Release → Run workflow** button starts every release, rerun
-and recovery, and is the only way to publish immediately. It
+and recovery. It
 builds macOS (arm64 + x64, signed, notarized, stapled), Windows, and Ubuntu
 from a single pinned commit, verifies every artifact the way a user would
 receive it, assembles a complete draft on
 [murage-releases](https://github.com/FerroxLabs/murage-releases) with
-generated notes, and — if you ticked **publish** — flips it live. Leave
-publish unticked to review the draft notes first, then publish from the
-GitHub UI.
+generated notes. Leave **publish** unticked: a release goes out from that
+reviewed draft, as [Day 0](#day-0-publish) describes, never from the GitHub UI.
 
 The workflow refuses a version that is already published. Release runs
 require that the version is bumped on the ref you select. A release is also rejected if any installer, stable
@@ -57,9 +56,10 @@ run for review: download and unzip it to inspect `release-version.patch`. The
 `open-pr` job performs the branch/PR handoff automatically; reviewers review
 and merge the linked PR. Do not apply the patch again to an existing PR.
 
-Preparation uses only `GITHUB_TOKEN`. Only Release's `assemble` job may mutate
-releases or release assets through an API, `gh release`, or electron-builder
-publishing, and only that job may use `RELEASES_PAT`. Other jobs may call release
+Preparation uses only `GITHUB_TOKEN`. In the workflows, only Release's `assemble`
+job and its `publish` job, which waits for approval on the `publish` environment,
+may mutate releases or release assets through an API, `gh release`, or
+electron-builder publishing, and only those two may use `RELEASES_PAT`. Other jobs may call release
 APIs only with GET, using `GITHUB_TOKEN` or no token and `contents: read`.
 After the Signal prerequisite and version checks, `assemble` creates, verifies
 and deletes a uniquely named
@@ -243,10 +243,17 @@ membership is local only.
 
 ### Day 0: publish
 
-1. Run **Release** with `publish=true` (as before). The release goes out as a
-   prerelease. The same `assemble` job then runs `ring-publish-internal`: it
-   checks that the release is published, not a draft, still a prerelease, and
-   that `latest.yml`, `latest-mac.yml` and `latest-linux.yml` are uploaded
+1. Run **Release** with `publish` unticked. It leaves a verified draft. Run the
+   five real-engine canaries on the draft's own signed packages
+   (`scripts/release-canary/real-engine-canary.mjs`). Nothing goes public before
+   Sean's written yes for this version. With that yes, publish the draft with
+   the maintainers' release kit, which checks the receipts first and makes the
+   release a prerelease. A run with `publish=true` stops at the publish
+   step: its packages are new, so no receipt can exist for them yet. That stop
+   is intended; never work around it.
+   Then run **Release** with `ring_op=publish-internal` and `ring_version=<v>`.
+   It checks that the release is published, not a draft, still a prerelease,
+   and that `latest.yml`, `latest-mac.yml` and `latest-linux.yml` are uploaded
    with digests. Then it names the version for `internal` only.
 2. On Sean's Mac and the owner's Windows PC: Settings > Updates > Check for
    updates, install through the normal Update button. Run the bannergate on
@@ -316,16 +323,21 @@ queues, and a cancelled halt shows as cancelled, not as done.
   `ring_args="ring=<internal|beta|all> previous=<last good version>"`.
   `previous` must be a promoted release (published, not a prerelease, with
   its three update feeds); anything else is refused before signing. This halts that ring and every wider one: halting beta also halts all.
-  Each halted ring holding the bad version is pinned to `previous`. If GitHub
+  Each halted ring holding the bad version is pinned to `previous`. A ring that
+  already holds a newer version is left as it is. If every named ring holds a
+  newer version, the op is refused and changes nothing. If GitHub
   latest is already the bad version (after day 2), the same run pins GitHub
   latest back to `previous` and turns the bad release into a prerelease
   again. Clients that have not installed get nothing new, and a staged
-  download is discarded at install time.
+  download is discarded at install time. If the run fails, run the same halt
+  again: it checks GitHub latest and the bad release's prerelease flag
+  separately and writes only what is still missing.
 - **Resume:** `ring_op=resume`, `ring_args="ring=<ring>"`. This clears that
   ring's halt. Resume never advances; a fix ships as a new release through
   day 0.
 - **Pin latest only:** `ring_op=pin-latest`, `ring_version=<bad v>`,
-  `ring_args="previous=<good v>"`.
+  `ring_args="previous=<good v>"`. It is refused when GitHub latest is already
+  newer than the bad version.
 - Installs already on a bad version are never downgraded automatically
   (memory schema refuses older apps). Use a kill switch now, and a
   fix-forward release through day 0.
@@ -347,6 +359,10 @@ GitHub raw cache.
 
 ### Daily resign
 
+If a build download elsewhere is unreachable, `halt`, `kill`, `pin-latest` and
+`resign` still run: only builds and the ops that offer a version check those
+downloads first.
+
 A daily schedule (06:17 UTC) runs `ring_op=resign`: seq+1, same content, a
 new 72 h expiry. If it fails for 3 days, manifests expire. Ring-aware clients
 then fall back to GitHub latest, and kills stay in force. A red scheduled
@@ -361,6 +377,38 @@ the file is missing or malformed. A fresh install never accepts a manifest
 older than its own build. The file is a build output and is git-ignored, so the
 Windows provenance gate still sees a clean tree. A build fails if `raw.githubusercontent.com` gives
 anything but the manifest or a 404 for both files.
+
+## Release tools
+
+Run these from a checkout of the repository. They need no signing key and change nothing on GitHub or in a git
+repository; they only write the local files you name. What they cannot read or do not know is listed as open.
+
+### Compare the failures of two CI runs
+
+`node scripts/release-red-compare.mjs <run> <older run> [--logs <dir>] [--json <file>]` lists the tests that failed only
+in the new run, in both, and only in the older one. It reads GitHub through your signed-in `gh`. A log that is not a
+GitHub job log (a rate-limit answer, an error page, an empty file) is refused, never counted as a run without failures
+and never kept. When a log could not be read, a run has not finished, or a job is missing, skipped or cut off in either
+run, or a red job names no failed test, the command says so and exits 1: the list is then not complete. A run of another workflow than `ci.yml`, an empty job list, or two jobs of one name, stops it.
+
+### List what a cut holds
+
+`node scripts/release-cut.mjs <version> --previous <last release> [--tip <ref>] [--repo <git dir>] [--out cut.json]`
+lists the commits since the last release, and every `fix/` and `wip/` branch of this version with a change that is not on
+the tip. A branch that shows no change of its own is listed apart, never as in. It makes no tag and no branch. Bump the
+version in `package.json` before the cut, and run it in the repository the fixes are pushed to: where no such branch
+exists, it stops.
+
+### The page before the yes
+
+`node scripts/release-yes-page.mjs` writes one page from a checkout of the cut commit: what is in, what was promised but
+is missing, what the public copy leaves out, the tests expected and run on each system, the failures old and new, the
+installed-app runs, the real-engine receipts, and the open points. Anything it was not given, or that belongs to another
+commit, is an open point on the page, never a pass. The options are at the top of the script. The public commit must be in
+the checkout (`git fetch`) and hold only files of the cut, each unchanged; for any other commit no page is made. A file it
+lacks is an open point unless the `--left-out` list names it. A test list (`ci/*.txt`) that is not the committed one stops
+the command. Give the open points file even when you know of none
+(`# none known`).
 
 ## One-time setup: four secrets
 

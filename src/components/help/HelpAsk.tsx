@@ -23,6 +23,7 @@ import { en, type LocaleKey } from "@/locales";
 
 import { fixtureAskCopy } from "./help-ask-fixture-copy";
 import { BOX_FRAME, BoxHead, BoxBody, BoxFoot } from "../ui/BoxShell";
+import { enterSaves } from "@/lib/composer-enter";
 // The historical fixture uses its pinned copy; current Help copy and sender
 // contracts remain owned by A3. Production does not mount this component.
 const hx = (key: string, params?: Record<string, string | number>): string => {
@@ -593,7 +594,7 @@ export default function HelpAsk({ screenTitle, onOpenChat }: HelpAskProps) {
       ) : (
         <form className="flex flex-col gap-2.5" onSubmit={(event) => { event.preventDefault(); if (valid) send(chief.id, chief.threadId, words, askText(words, screenTitle)); }}>
           <p className={line}>{hx("ux.l4b.answers", { name })}</p>
-          <textarea autoFocus ref={input} onKeyDown={event => { if (event.key !== "Enter" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return; if (event.nativeEvent.isComposing) return; event.preventDefault(); if (event.repeat || enterHeld.current || !valid) return; enterHeld.current = true; send(chief.id, chief.threadId, words, askText(words, screenTitle)); }} aria-label={hx("ux.l4b.label")} placeholder={hx("ux.l4b.placeholder")} value={question} rows={3}
+          <textarea autoFocus ref={input} onKeyDown={event => { if (!enterSaves(event) || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return; event.preventDefault(); if (event.repeat || enterHeld.current || !valid) return; enterHeld.current = true; send(chief.id, chief.threadId, words, askText(words, screenTitle)); }} aria-label={hx("ux.l4b.label")} placeholder={hx("ux.l4b.placeholder")} value={question} rows={3}
             onChange={(event) => setQuestion(event.target.value)}
             className="w-full resize-y rounded-lg border border-hairline/60 bg-app px-3 py-2 text-[14px] text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border" />
           <p className="text-[12px] text-ink-secondary">{Array.from(words).length}/400</p>

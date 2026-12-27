@@ -1,0 +1,495 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-memfiles-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes"
+  },
+  "author": "cl-1028-memfiles",
+  "date": "2026-12-26",
+  "base": "8f20cb9d04",
+  "scope": "MEMFILESSMALL-1028 F1: file row kind words",
+  "strings": {
+    "en:workspacePane.kind.document": {
+      "text": "Document",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.pdf": {
+      "text": "PDF file",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.webPage": {
+      "text": "Web page",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.picture": {
+      "text": "Picture",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.spreadsheet": {
+      "text": "Spreadsheet",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.presentation": {
+      "text": "Presentation",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.sound": {
+      "text": "Sound",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.video": {
+      "text": "Video",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.archive": {
+      "text": "Archive",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.text": {
+      "text": "Text",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.code": {
+      "text": "Code",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "en:workspacePane.kind.file": {
+      "text": "File",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.document": {
+      "text": "Dokument",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.pdf": {
+      "text": "PDF-Datei",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.webPage": {
+      "text": "Webseite",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.picture": {
+      "text": "Bild",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.spreadsheet": {
+      "text": "Tabelle",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.presentation": {
+      "text": "Präsentation",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.sound": {
+      "text": "Audio",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.video": {
+      "text": "Videodatei",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.archive": {
+      "text": "Archiv",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.text": {
+      "text": "Textdatei",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.code": {
+      "text": "Quelltext",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "de:workspacePane.kind.file": {
+      "text": "Datei",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.document": {
+      "text": "Documento",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.pdf": {
+      "text": "Archivo PDF",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.webPage": {
+      "text": "Página web",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.picture": {
+      "text": "Imagen",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.spreadsheet": {
+      "text": "Hoja de cálculo",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.presentation": {
+      "text": "Presentación",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.sound": {
+      "text": "Audio",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.video": {
+      "text": "Vídeo",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.archive": {
+      "text": "Archivo comprimido",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.text": {
+      "text": "Texto",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.code": {
+      "text": "Código",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "es:workspacePane.kind.file": {
+      "text": "Archivo",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.document": {
+      "text": "Document texte",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.pdf": {
+      "text": "Fichier PDF",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.webPage": {
+      "text": "Page web",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.picture": {
+      "text": "Image",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.spreadsheet": {
+      "text": "Tableur",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.presentation": {
+      "text": "Présentation",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.sound": {
+      "text": "Audio",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.video": {
+      "text": "Vidéo",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.archive": {
+      "text": "Archive compressée",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.text": {
+      "text": "Texte",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.code": {
+      "text": "Code source",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.kind.file": {
+      "text": "Fichier",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.document": {
+      "text": "दस्तावेज़",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.pdf": {
+      "text": "PDF फ़ाइल",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.webPage": {
+      "text": "वेब पेज",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.picture": {
+      "text": "तस्वीर",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.spreadsheet": {
+      "text": "स्प्रेडशीट",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.presentation": {
+      "text": "प्रस्तुति",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.sound": {
+      "text": "ऑडियो",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.video": {
+      "text": "वीडियो",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.archive": {
+      "text": "आर्काइव",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.text": {
+      "text": "टेक्स्ट",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.code": {
+      "text": "कोड",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.kind.file": {
+      "text": "फ़ाइल",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.document": {
+      "text": "ドキュメント",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.pdf": {
+      "text": "PDFファイル",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.webPage": {
+      "text": "ウェブページ",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.picture": {
+      "text": "画像",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.spreadsheet": {
+      "text": "スプレッドシート",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.presentation": {
+      "text": "プレゼンテーション",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.sound": {
+      "text": "音声",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.video": {
+      "text": "動画",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.archive": {
+      "text": "アーカイブ",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.text": {
+      "text": "テキスト",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.code": {
+      "text": "コード",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.kind.file": {
+      "text": "ファイル",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.document": {
+      "text": "Documento",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.pdf": {
+      "text": "Arquivo PDF",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.webPage": {
+      "text": "Página da web",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.picture": {
+      "text": "Imagem",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.spreadsheet": {
+      "text": "Planilha",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.presentation": {
+      "text": "Apresentação",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.sound": {
+      "text": "Áudio",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.video": {
+      "text": "Vídeo",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.archive": {
+      "text": "Arquivo compactado",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.text": {
+      "text": "Texto",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.code": {
+      "text": "Código",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.kind.file": {
+      "text": "Arquivo",
+      "en": "File",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.document": {
+      "text": "文档",
+      "en": "Document",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.pdf": {
+      "text": "PDF 文件",
+      "en": "PDF file",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.webPage": {
+      "text": "网页",
+      "en": "Web page",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.picture": {
+      "text": "图片",
+      "en": "Picture",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.spreadsheet": {
+      "text": "电子表格",
+      "en": "Spreadsheet",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.presentation": {
+      "text": "演示文稿",
+      "en": "Presentation",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.sound": {
+      "text": "音频",
+      "en": "Sound",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.video": {
+      "text": "视频",
+      "en": "Video",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.archive": {
+      "text": "压缩包",
+      "en": "Archive",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.text": {
+      "text": "文本",
+      "en": "Text",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.code": {
+      "text": "代码",
+      "en": "Code",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.kind.file": {
+      "text": "文件",
+      "en": "File",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

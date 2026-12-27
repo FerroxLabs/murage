@@ -36,7 +36,7 @@ function neutralLine(line: string, engine: string): string {
     const end = afterTime === undefined ? text.length - afterEngine.length : text.lastIndexOf(afterEngine);
     if (end > beforeEngine.length) return prefix + beforeEngine + engine + text.slice(end);
   }
-  const match = /^(.{1,160})( (?:is (?:still )?at its (?:own )?limit\b|finished without a reply, an image or a tool result|closed(?: \([^)]*\))? before it finished its reply|stopped because (?:a connected app|this conversation's memory|Murage closed)|is hidden in Settings, so it did not take over|is no longer set up, so it did not take over|cannot run right now, so it did not take over|is busy right now\. Your message is kept|keeps turning this request down\. Your message is kept).*)$/s.exec(text);
+  const match = /^(.{1,160})( (?:is (?:still )?at its (?:own )?limit\b|finished without a reply, an image or a tool result|closed(?: \([^)]*\))? before it (?:finished its reply|got your message)|stopped because (?:a connected app|this conversation's memory|Murage closed)|is hidden in Settings, so it did not take over|is no longer set up, so it did not take over|cannot run right now, so it did not take over|is busy right now\. Your message is kept|keeps turning this request down\. Your message is kept).*)$/s.exec(text);
   return match && !Object.values(LOCAL_ENGINE_LABELS).includes(match[1]) ? prefix + engine + match[2] : line;
 }
 

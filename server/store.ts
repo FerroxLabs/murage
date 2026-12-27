@@ -74,6 +74,8 @@ import { freeSpaceStep, MEMORY_OPEN_HOLD, memoryHeldForDisk, setsMemoryAside } f
 import { MEMORY_SCHEMA_VERSION } from "./memory/schema.ts";
 import { DELETION_HELD_CODE, DELETION_HELD_DISK_MESSAGE, DELETION_HELD_MESSAGE } from "../shared/deletion-held.ts";
 import { database, databaseGeneration, transaction } from "./database.ts";
+import { isDatabaseBusy } from "./db-busy.ts";
+import { recordBotShared } from "./phones/shared-mark.ts";
 import { forgottenForEngine } from "./forget-refs.ts";
 import { scrubSetAsideAtStart } from "./memory/set-aside.ts";
 import { highLevelThreadMarked, markHighLevelThread, type HighLevelThreadMarkState } from "./highlevel/thread-marks.ts";
@@ -467,15 +469,19 @@ export interface Message {
    * something — the UI offers setup instead of a retry that cannot work. */
   /** `summary` is a short read of what the call was for — the only thing that
    * tells two chips apart on engines that route every tool through a wrapper. */
-  tool?: { name: string; /** F2: the hand-off status chip's ledger link (server/handoff-status.ts). */ handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a continuation line, shown with Tool calls off. */ continuation?: boolean; action?: ReturnType<typeof import("./reply-action-guard.ts").toolAction>; ok?: boolean; /** An engine notice shown in the conversation; never an action or a tool outcome. */ notice?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; /** 1.0.18: a Fuigo / Flux refusal that is not a limit (limit-continuation.ts gatewayBusy): the one card's copy. */ busy?: import("./limit-continuation.ts").GatewayBusyFacts; localFailure?: LocalSetupFailure; /** The engine a local failure is about (an engine-folder failure), for the localized line. */ localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number;
+  tool?: { name: string; /** F2: the hand-off status chip's ledger link (server/handoff-status.ts). */ handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a continuation line, shown with Tool calls off. */ continuation?: boolean; action?: ReturnType<typeof import("./reply-action-guard.ts").toolAction>; ok?: boolean; /** An engine notice shown in the conversation; never an action or a tool outcome. */ notice?: boolean; /** Something is kept behind the step (step-detail.ts): its row opens. */ kept?: boolean; spoken?: string; summary?: string; setup?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; /** 1.0.18: a Fuigo / Flux refusal that is not a limit (limit-continuation.ts gatewayBusy): the one card's copy. */ busy?: import("./limit-continuation.ts").GatewayBusyFacts; localFailure?: LocalSetupFailure; /** The engine a local failure is about (an engine-folder failure), for the localized line. */ localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number;
     /** 1.0.18 U6 E15: the turn ended with this step still open, so it has no recorded end ("No result"). A late real completion replaces the tool and clears it. */
     unrecorded?: boolean;
     /** The engine never ran this step (shared/message-visibility.ts NotRunStep): always shown, and the file it named. */
     notRun?: true; notRunFile?: string;
+    /** The step was refused before it ran: the driver said so (contracts.ts item.completed). Absent when nobody knows. */
+    denied?: true;
     /** An image made without an approval card (server/image-approval.ts): what was asked for and the whole prompt, shown folded like the card's. */
     imageRecord?: { summary: string; prompt: string };
     /** U4 S3: a hand-off row's "done when" line (server/done-when.ts), shown muted under the chip. */
-    doneWhen?: string };
+    doneWhen?: string;
+    /** What kind of step it was, when it ended and how (step-facts.ts). Absent on older rows, and each field when nobody stated it. */
+    step?: import("../shared/step-facts.ts").StepFacts };
   /** user messages sent INTO a running turn (capabilities.queueing): the
    * model saw it mid-turn, so the transcript marks it — a reader should
    * know the reply above it may already account for this line */
@@ -1453,6 +1459,7 @@ const COLORS: EmberColor[] = [
   "coral",
 ];
 
+import { dropStepDetails } from "./step-detail.ts";
 import { sectionKey, isWorkspaceChief, isIndividualAssistant, canReach, type ReachableBot } from "../shared/reach.ts";
 export { sectionKey, isWorkspaceChief, isIndividualAssistant, canReach };
 export type { ReachableBot };
@@ -1722,6 +1729,12 @@ function threadStateBytes(state: ThreadState): number {
 
 /** One held message's share of threadStateBytes. */
 const messageBytes = (m: Message): number => 512 + (m.text?.length ?? 0) * 2 + (m.png?.length ?? 0);
+
+/** The computer's shared mark before a deletion; when it cannot be saved the owner reads why the bot stays (a busy file keeps its own answer). */
+function markBeforeDelete(): void {
+  try { recordBotShared(database()); }
+  catch (cause) { if (isDatabaseBusy(cause)) throw cause; throw new Error("Murage couldn't save this. Free up some disk space and try again.", { cause }); }
+}
 
 /** bots.json never carries runtime activity: `busy`/`activity` are transient
  * per bot and per task, so every writer (ordinary saves and the package
@@ -2586,6 +2599,8 @@ export class Store {
       if(mode === "memory")this.lastReconciledRosterKey=key;
       this.afterRosterSave(bots, normalized, audienceUnchanged);
     } catch (error) {
+      // What the file holds is no longer what the last whole save wrote: the next save writes, even when it goes back to that text.
+      this.lastRosterKey = this.lastReconciledRosterKey = undefined;
       if (committed && !(error instanceof RosterPostCommitError)) throw new RosterPostCommitError(error, normalized);
       throw error;
     }
@@ -3213,12 +3228,14 @@ export class Store {
       // matches it and the deletion stands. Only while groups.json still has the room does the registry keep it too, and
       // the proof THIS attempt wrote is withdrawn (same rule as deleteBot): memory never disagrees with disk and boot
       // repair never deletes a live room's rows. An unreadable file counts as still having it.
-      if (!groupsFileLists(id)) { options.committed?.(); throw error; }
+      if (!groupsFileLists(id)) { for (const threadId of groupThreadIds) dropStepDetails(threadId); options.committed?.(); throw error; }
       this.groups = priorGroups;
       this.refreshPendingThreads(groupThreadIds);
       try { transaction((db) => { for (const key of recorded) withdrawOwnerDeletion(db, key); withdrawFluxForget(db, fluxAttempt); }); } catch (e) { console.error("store: could not withdraw deletion record", e); }
       throw error;
     }
+    // from here the room is gone, whatever fails below
+    for (const threadId of groupThreadIds) dropStepDetails(threadId);
     options.committed?.();
     // Cross-store order (SPEC-P section 2): the JSON save above first, the
     // messages.db rows second, one transaction. A crash between them leaves
@@ -4202,13 +4219,13 @@ export class Store {
   /** 1.0.18 U6 E15 (pass 1, turn end): the open tool rows of exactly this turn (turn index, never a time window or the whole
    * thread) are marked `unrecorded`, so they stop spinning forever. Rows of another turn, engine notices and settled rows are
    * left as they are. Idempotent. Returns how many rows were marked. */
-  markTurnToolsUnrecorded(threadId: string, turnId: string): number {
+  markTurnToolsUnrecorded(threadId: string, turnId: string, stepOf?: (messageId: string) => import("../shared/step-facts.ts").StepFacts): number {
     let marked = 0;
     for (const row of this.turnRowsBounded(threadId, turnId)) {
       const tool = row.tool;
       if (row.role !== "bot" || row.kind !== "activity" || row.turnId !== turnId || !tool) continue;
       if (tool.ok !== undefined || tool.notice || tool.unrecorded) continue;
-      if (this.patchMessagePoint(threadId, row.id, { tool: { ...tool, unrecorded: true } })) marked += 1;
+      if (this.patchMessagePoint(threadId, row.id, { tool: { ...tool, unrecorded: true, ...(row.murageLine ? {} : { step: stepOf?.(row.id) ?? { ...tool.step, ended: "unfinished" as const } }) } })) marked += 1;
     }
     return marked;
   }
@@ -5391,6 +5408,9 @@ export class Store {
     const bot = this.bot(id);
     if (!bot) return false;
     this.assertCanDelete([bot.threadId, ...(bot.tasks ?? []).map((t) => t.threadId)], id);
+    // The computer's own mark, before the only thing that can take a bot's mark away (phones/shared-mark.ts). An earlier write may have failed
+    // or never happened (the start's, a team repair's): if it cannot be written now, the bot stays, and with it the mark.
+    if (bot.partitionedAt !== undefined) markBeforeDelete();
     // Before any change: if the launcher still holds this bot's state the error propagates and the bot stays.
     this.releaseBotState?.(id);
     // SR07 H2: the set-aside place first, before any change of the deletion (the seats below, the deletion record): a place that cannot commit
@@ -5429,6 +5449,8 @@ export class Store {
       }
       console.error("store: bot roster replaced; finishing bot deletion after a roster error");
     }
+    // from here the bot is gone, whatever fails below
+    for (const threadId of botThreadIds) dropStepDetails(threadId);
     options.committed?.();
     this.bots = nextBots;
     try { this.emailDeletion?.commit(id, options.emailConfirm); } catch (e) { console.error("store: email removal intent stays for boot", e); }
@@ -5507,6 +5529,9 @@ export class Store {
       patch = { ...patch, ...(activeFollows ? { resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined } : {}), ...(tasks ? { tasks: tasks.map(task => task.modelSelection === undefined ? withoutEffortSent({ ...task, resumeCursors: {}, resumePolicies: undefined, replayPending: undefined, effortTouch: undefined }) : task) } : {}) };
     }
     const partitionedAt = bot.partitionedAt ?? patch.partitionedAt ?? (patch.sharedWith && patch.sharedWith.mode !== "none" ? Date.now() : undefined);
+    // The computer's own mark, before the save that first marks a bot (phones/shared-mark.ts): it outlives the bot. If it cannot be written,
+    // the bot is not shared.
+    if (partitionedAt !== undefined && bot.partitionedAt === undefined) recordBotShared(database());
     const formerName = bot.name;
     const continuityChanged = (bot.continuity === true || patch.continuity === true) && ["continuity", "continuityOptions", "modelSelection"].some(key => Object.hasOwn(patch, key) && JSON.stringify(bot[key as keyof BotRecord]) !== JSON.stringify(patch[key as keyof BotRecord]));
     const continuityGeneration = bot.continuityGeneration ?? 0;

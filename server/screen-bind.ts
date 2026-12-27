@@ -5,7 +5,7 @@
 import { browserEngineDown, browserStartFailed } from "./browser-engine-error.ts";
 import { BROWSER_TAB_CLOSED } from "./browser-lock.ts";
 
-// get_accessibility_tree is not here: at the pinned driver it takes no window or pid (0.73.7 input schema: session only) and
+// get_accessibility_tree is not here: 0.84.1 no longer serves it, and in older drivers it takes no window or pid and
 // answers for the whole desktop, so like get_desktop_state it is X (design: a tool with no window argument moves to X).
 const WINDOW_TOOLS = ["click", "double_click", "right_click", "drag", "scroll", "set_value", "invoke_menu", "get_window_state",
   "zoom", "bring_to_front", "set_window_frame"] as const;
@@ -137,13 +137,13 @@ const windowTarget = (value: unknown): value is { kind: "window"; window_id: num
 export function judgeWithoutRead(name: string, args: Record<string, unknown>, turn: ScreenTurn): ScreenVerdict | "read" {
   const kind = screenClass(name);
   if (kind === "never") return "unknown";
-  // Before the free tools: move_cursor with scope "desktop" moves the real OS pointer (0.73.7 schema).
+  // Before the free tools: move_cursor with scope "desktop" moves the real OS pointer (0.84.1 schema).
   if (args.scope !== undefined && args.scope !== "window") return "unknown";
-  // coordinate_frame "desktop" with a pid or window id means the same as scope "desktop" (0.73.7 schema).
+  // coordinate_frame "desktop" with a pid or window id means the same as scope "desktop" (0.84.1 schema).
   if (args.coordinate_frame !== undefined && args.coordinate_frame !== "window") return "unknown";
-  // start_session's capture_scope is a session-wide frame (0.73.7 schema, deprecated); only "window" may be stored.
+  // start_session's capture_scope is a session-wide frame (0.73.7 schema, gone in 0.84.1); only "window" may be stored.
   if (args.capture_scope !== undefined && args.capture_scope !== "window") return "unknown";
-  // get_window_state's screenshot_out_file makes the driver write a file at a path the bot names (0.73.7 schema).
+  // get_window_state's screenshot_out_file makes the driver write a file at a path the bot names (0.84.1 schema).
   if (args.screenshot_out_file !== undefined) return "unknown";
   if (kind === "free" || kind === "list") return args.target === undefined ? "send" : "unknown";
   if (args.target !== undefined && !windowTarget(args.target)) return "unknown";
@@ -157,7 +157,7 @@ export function judgeWithoutRead(name: string, args: Record<string, unknown>, tu
     const urls = args.urls === undefined ? [] : Array.isArray(args.urls) ? args.urls : [args.urls];
     // Only a web address is a browser's; any other scheme (murage:, file:) would open whatever app the system names for it.
     if (named.some(value => /:\/\//u.test(value)) || urls.some(url => !/^https?:\/\//iu.test(String(url)))) return "unknown";
-    // The driver matches a launch name against any unambiguous part of an app's display name (pinned 0.73.7), so a part of a browser's name is a browser.
+    // The driver matches a launch name against any unambiguous part of an app's display name (pinned 0.84.1), so a part of a browser's name is a browser.
     const part = text(args.name)?.toLowerCase();
     const kinds = named.map(windowKind);
     if (part && "murage".includes(part)) kinds.push("murage");
@@ -199,7 +199,7 @@ export function judgeWithRead(name: string, args: Record<string, unknown>, rows:
   return screenVerdict(turn, foremost(owned.map(item => shownKind(item.identity, item.title))));
 }
 
-// The fields the pinned driver (0.73.7) answers in a window or app row: its list_windows and list_apps output schemas, plus the flat
+// The fields the pinned driver (0.84.1) answers in a window or app row: its list_windows and list_apps output schemas, plus the flat
 // x, y, width and height. Any other field may carry another window's title, so it is left out of the bot's list.
 const ROW_FIELDS = new Set(["pid", "window_id", "app_name", "bundle_id", "name", "title", "kind", "bounds", "x", "y", "width", "height",
   "z_index", "layer", "is_on_screen", "minimized", "on_current_space", "current_space_id", "space_ids", "active", "running", "last_used", "launch_path"]);
@@ -218,7 +218,7 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
     return (row: Record<string, unknown>, at: number) => screenVerdict(turn, kinds[at] === "unknown" && list === "windows" && Number.isInteger(row?.pid)
       ? foremost(kinds.filter((_, other) => rows[other]?.pid === row.pid)) : kinds[at]!) === "send";
   };
-  // The real list_apps row carries that app's own windows (0.73.7), so a browser window under a plainly named process is dropped there too.
+  // The real list_apps row carries that app's own windows (0.84.1), so a browser window under a plainly named process is dropped there too.
   const plainRows = (list: string, rows: Record<string, unknown>[]): Record<string, unknown>[] => rows.filter(keep(list, rows)).map(row => Object.fromEntries(Object.entries(row)
     .filter(([key, value]) => key === "windows" ? Array.isArray(value) : ROW_FIELDS.has(key) && holdsNoText(value))
     .map(([key, value]) => [key, key === "windows" ? plainRows(key, value as Record<string, unknown>[]) : value])));
@@ -235,7 +235,7 @@ export function listedRows(result: unknown, turn: ScreenTurn): unknown | null {
   };
   const structured = reply.structuredContent === undefined ? undefined : filterList(reply.structuredContent);
   if (reply.structuredContent !== undefined && structured === null) return null;
-  // The real driver (0.73.7) answers its list in structuredContent and one plain sentence naming every window title as text.
+  // The real driver (0.84.1) answers its list in structuredContent and one plain sentence naming every window title as text.
   // Then the filtered list is the whole answer, as text too: the driver's own words are never read and never handed on.
   if (structured !== undefined && !Array.isArray(structured)) return { content: [{ type: "text", text: JSON.stringify(structured) }], structuredContent: structured };
   const content: unknown[] = [];

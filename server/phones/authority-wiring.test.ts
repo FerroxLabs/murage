@@ -91,8 +91,8 @@ describe("phone authority wiring in server/index.ts", () => {
     const at = lineOf("const runIt = async (entry?: typeof PHONE_IDLE_ENTRY)");
     const text = lines.slice(at, at + 14).join("\n");
     expect(text).toContain("const offeredNow = entry === PHONE_IDLE_ENTRY && phonesOfferedNow();");
-    expect(text).toContain("directThread: offeredNow && phoneDirectThread(");
-    expect(text).not.toMatch(/directThread: phoneDirectThread\(/);
+    expect(text).toContain("directThread: offeredNow && ownerPhoneThread(");
+    expect(text).not.toMatch(/directThread: ownerPhoneThread\(/);
     expect(bodyOf("function phonesOfferedNow(")).toMatch(/features\?\.phoneTools !== true\) return false/);
   });
 
@@ -166,5 +166,10 @@ it("MAIN binding is unique, precedes mounts, and checks the stored profile and o
   expect(binding).toContain("hasNoLimits(effective) && noLimitsAppliesTo(origin,");
   expect(binding).toContain("effective : store.bot(bot.id) ?? live");
   expect(binding).not.toContain("fullAccessOrigin ===");
-  expect(start).toBeLessThan(source.indexOf("serviceNoLimits(dispatchClaimId, threadId, bot.id) && phonesOfferedNow()"));
+  const phoneStart = source.indexOf("const phoneStart = phoneOwnerTurn && ownerOwnStart(ownerStartFacts)");
+  expect(start).toBeLessThan(phoneStart);
+  // the mount asks again, so a missing check here shows in no turn: pinned by its text (PHONESHARED section 2)
+  const both = source.slice(phoneStart, source.indexOf(";", phoneStart));
+  for (const need of ["!opts?.chainNotOwner", "!opts?.notOwnerAudience", "opts.chainRootThreadId === threadId", "turnSender === profileSubject", "phonesOfferedNow()", "ownerPhoneThread(bot.id, threadId)"]) expect(both).toContain(need);
+  expect(phoneStart).toBeLessThan(source.indexOf("const noLimitsPhone = phoneStart && serviceNoLimits(dispatchClaimId, threadId, bot.id);"));
 });

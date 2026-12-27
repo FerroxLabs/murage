@@ -296,10 +296,19 @@ it("a call history that opens again lets the bot go without a restart", async ()
     const made = await fetch(own.info.url + "/api/bots", { method: "POST", headers: as, body: JSON.stringify({ name: "Unread history fixture", modelSelection: { instanceId: "verification", model: "fixture" } }) });
     const { bot } = await made.json() as { bot: { id: string } };
     const go = () => fetch(`${own.info.url}/api/bots/${bot.id}`, { method: "DELETE", headers: as });
+    const archive = (hidden: boolean) => fetch(`${own.info.url}/api/bots/${bot.id}`, { method: "PATCH", headers: as, body: JSON.stringify({ hidden }) });
     const first = await go();
     expect(first.status).toBe(409);
-    expect((await first.json() as { error: string }).error).toContain("call history");
+    const kept = await archive(true);
+    expect(kept.status).toBe(409);
+    // both name the file and what to do next
+    for (const [answer, outcome] of [[first, "nothing was deleted"], [kept, "this bot was not archived"]] as const) {
+      const { error } = await answer.json() as { error: string };
+      for (const part of ["call history", "phone-calls.db", outcome, "Restart Murage and try again", "restore a backup"]) expect(error).toContain(part);
+    }
     for (const end of ["", "-wal", "-shm"]) rmSync(join(own.info.dataDir, `phone-calls.db${end}`), { force: true });
+    // Archive opens it again too, without a restart
+    expect((await archive(true)).status).toBe(200);
     expect((await go()).status).toBe(200);
   } finally { await own.close(); }
 }, 120_000);

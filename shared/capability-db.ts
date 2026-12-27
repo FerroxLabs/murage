@@ -22,7 +22,7 @@ export interface CapabilityEntry extends HelpEntry {
 }
 
 /** sha256 over every entry's id and rev. The release asserts the packaged server carries this value. */
-export const CAPABILITY_DB_REV = "8707aacfe011b16dab0629e3ba1ee2e6f884fa4cf481b2b60c83910c18faf44a";
+export const CAPABILITY_DB_REV = "5ffc113b7d5f81c2b5e3538959a4c162880c2310643915e0c941c3518bbfaa79";
 
 export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
   {
@@ -231,7 +231,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
     "description": "Murage can do this.",
     "heading": "What does Automatic mean in Murage? / Is Automatic the default for new bots? / How do I make my bot ask me before every action? / Switch a bot to Ask first / What permission levels can I pick? / What permission levels can I pick, and what are they called? / Will my bots stop asking permission after I upgrade? / What does Murage always ask me about even in Automatic?",
     "breadcrumb": "Murage capabilities",
-    "where": "Bot settings → Permissions → Approvals",
+    "where": "Bot settings → Permissions → Level for new chats",
     "url": "https://murage.ai/docs/features/approvals-and-inspector#approval-levels-automatic-ask-first-auto-and-no-limits",
     "text": "Bots start on Automatic and work without asking. At every level Murage asks before a wipe it can recognize, such as deleting your home folder, a system folder or a whole disk, and refuses payments it recognizes after an outside read or from someone else. Murage's browser hands you final pay buttons it recognizes, except on your No limits turn before any outside read. Otherwise, below No limits it asks before spending money, messaging someone new or posting where other people will see it. An email you ask for can go to someone new without a card. At No limits, sends you ask for in your chat run even after an outside read. Elsewhere, new-recipient or public sends are refused after an outside read, from someone else or from a routine. Ask first is under the desktop message box, Auto and No limits in Advanced. An update keeps every bot's level.",
     "capability": "bots.automatic-mode",
@@ -248,7 +248,7 @@ export const CAPABILITY_ENTRIES: readonly CapabilityEntry[] = [
       "all"
     ],
     "applies": "Applies to Mac, Windows, Linux; every engine.",
-    "rev": "2c63bfcc1e0b37763510f2a17b3ad9f36cd07ed1138d90495ce66257b9c53d45"
+    "rev": "8b4512f6f37ed96f8e7c8daa327799aaa6534f6e303f75265cd8ffe617129727"
   },
   {
     "id": "cap:engines.continue-with-chatgpt-grok",

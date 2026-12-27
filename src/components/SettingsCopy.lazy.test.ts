@@ -45,7 +45,8 @@ describe("the lazy English Settings pack", () => {
   it("is reached only through the Settings chunk and the picker dialog", () => {
     // EngineSetup.tsx loads it with a dynamic import() before it draws a route line on a first-paint screen (No Engines,
     // a chat's error card, the set-up link; murage-releases#17), so it stays out of the first paint (first-paint.test.ts).
-    expect(importersOf(/(?:from|import)\s*\(?\s*["'][^"']*\bsettings-copy(?:\.ts)?["']/)).toEqual(["components/EngineSetup.tsx", "components/ModelPickerDialog.tsx", "components/SettingsModal.tsx", "components/settings/rows/BotRows.tsx", "components/settings/rows/GeneralRows.tsx"]);
+    // The bot's settings and its computer beside the chat are chunks of their own, loaded when one opens (1.0.28).
+    expect(importersOf(/(?:from|import)\s*\(?\s*["'][^"']*\bsettings-copy(?:\.ts)?["']/)).toEqual(["components/BotSidePanel.tsx", "components/ComputerPanel.tsx", "components/EngineSetup.tsx", "components/ModelPickerDialog.tsx", "components/SettingsModal.tsx", "components/UnifiedBrowserPanel.tsx", "components/settings/rows/BotRows.tsx", "components/settings/rows/GeneralRows.tsx"]);
   });
 
   it("holds only strings, none of them a key en.json already has", () => {

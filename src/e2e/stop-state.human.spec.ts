@@ -114,9 +114,8 @@ test("Stop on a running Claude chat turn shows the normal stopped state, not an 
   expect(response.status()).toBe(202);
   expect(response.request().postDataJSON().threadId).toBe(botThreadId);
   await engineHolds(text);
-  // A running chat shows Stop twice: the header chip and the composer button
-  // (both labelled "Stop this turn"). Press the composer's, as in the smoke.
-  await expect(page.getByTitle("Stop this turn", { exact: true })).toBeVisible();
+  // A running chat shows one Stop, in the message box.
+  await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toHaveCount(1);
   const stop = page.getByTitle("Stop", { exact: true });
   await expect(stop).toHaveAccessibleName("Stop this turn");
   await page.screenshot({ path: evidencePath(info, "chat-running") });
@@ -166,7 +165,7 @@ test("a host stop shows why the turn ended in a 1:1 thread with Tool calls off",
   expect(response.status()).toBe(202);
   expect(response.request().postDataJSON().threadId).toBe(hostThreadId);
   await engineHolds(text);
-  await expect(page.getByTitle("Stop this turn", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop this turn", exact: true })).toBeVisible();
   // The host stop: the person points the bot at this computer and switches
   // it off again while the turn runs. Nobody presses Stop.
   await api("PATCH", `/api/bots/${botId}`, { computer: "local" });

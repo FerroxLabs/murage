@@ -113,7 +113,7 @@ import { skillRecorderEnabled } from "@/lib/feature-flags";
 import { desktopBridgePresent, desktopSurfaceHeaders, ensureDesktopSurfaceSecret, openLiveEvents, responderIsOurs, type LiveFramePosition } from "@/lib/live-events";
 import { newSendId } from "@/lib/send-id";
 import { setSlowSignal } from "@/lib/connectivity";
-import { heldForgetStamp, learnForgetStamp, loadForgetStamp, type ForgetStampAnswer } from "../lib/forget-stamp";
+import { heldForgetStamp, learnForgetStamp, learnServerRun, loadForgetStamp, type ForgetStampAnswer } from "../lib/forget-stamp";
 import { ForgetStampHeld, forgetStampUnanswered, isForgetStampHeld, isForgetStampUnanswered, busyRetriesFor, busyRetryDelayMs, createOutbox, createSendDelivery, isHelpOrResend, listedSendIds, sendActionRequest, terminalSendReceipt, deliverEdit, isDatabaseBusyAnswer, retryWhileBusy, venuePostBody, type OutboxDraft, type OutboxEntry, type VenuePostPick } from "./send-delivery";
 import { currentDraft, resumeDrafts, setDraftSubject, claimKeptLines, draftJournal, hasKeptFailure, keepFailedWords, keptOwnerAccount, keptSendAllowed, matchesKeptAccount, noteRefusedChips, publishFailedSends, releaseRecoveredSend, retireKeptLine, retireUnheldRetryItems, setDraftOwnerCheck, setDraftSendLookup, settleDraftSend, subscribeFailedSends, withDraftLock, type DraftSendLookupResult, type KeptSendWords } from "@/lib/drafts";
 import { manualSignOutPending } from "@/lib/remote-sign-out";
@@ -473,7 +473,7 @@ export interface Message {
   /** activity messages: tool name + outcome. `spoken` is the server's
    * narration of the same chip ("reading a file"), used by call mode. */
   /** `setup` marks an error fixed by installing something, not by retrying. */
-  tool?: { name: string; ok?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** The engine never ran this step; always shown (shared/message-visibility.ts). */ notRun?: true; notRunFile?: string; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string };
+  tool?: { name: string; ok?: boolean; /** refused before it ran, as the server stored it */ denied?: true; /** What kind of step it was, when it ended and how. */ step?: import("../../shared/step-facts").StepFacts; /** Something is kept behind the step (server/step-detail.ts): its row opens. */ kept?: boolean; spoken?: string; summary?: string; setup?: boolean; handoff?: { id: string; state: string; to: string; detail?: string; /** H27: set once lines were lent; opens them (DelegationPack.tsx). */ pack?: string }; /** F2 S1: a "Continued from/in" or not-shared line; shown with Tool calls off. */ continuation?: boolean; authRequired?: boolean; claudeUpdate?: boolean; errorDetails?: string; errorKind?: string; providerError?: ProviderErrorInfo; busy?: { engine: string; reason: Exclude<import("../../shared/flux-busyloop").Reason, "other"> | "repeated"; resetsAt?: number; waitSeconds?: number; shortReason?: string; retryAt?: number }; localFailure?: LocalSetupFailure; localFailureEngine?: string; localFailureEngineKind?: string; diagnostic?: RuntimeErrorDiagnostic; /** Full access approvals collapsed into one line: each step, newest last (bounded), and how many in all. */ steps?: string[]; stepCount?: number; /** 1.0.18 U6 E15: the turn ended with this step still open ("No result"). */ unrecorded?: boolean; /** The engine never ran this step; always shown (shared/message-visibility.ts). */ notRun?: true; notRunFile?: string; /** An image made without an approval card: what was asked for and the whole prompt. */ imageRecord?: { summary: string; prompt: string }; /** U4 S3: a hand-off's "done when" line. */ doneWhen?: string; /** The engine's or the app's own notice, not a tool call. */ notice?: boolean };
   /** user messages sent into a running turn — the model saw it mid-turn */
   steered?: boolean;
   /** a steered message the bot has not confirmed yet; cleared when it does */
@@ -1338,6 +1338,8 @@ export interface AppState {
   skillRecorderStart?: number;
   /** The Needs you page's tab; "decisions" (the Needs you umbrella) unless a door or a link asked for another. */
   needsYouTab?: import("../../shared/inbox").InboxView;
+  /** The item Needs you was opened on; gone with the next way in that names none. */
+  needsYouItem?: string;
   /** Today was chosen by the launch, not by the person. It holds only until the setup view answers: while first run
    *  owns the main view the launch landing gives way to the Chief's chat (cancelTodayLanding). */
   todayLanding?: boolean;
@@ -1754,7 +1756,8 @@ export type Action =
   | { type: "showRoutines" }
   /** UX 1.0.13 shell doors (HANDOFF-1013-UX-L2A.md, shell contract). */
   | { type: "showToday" }
-  | { type: "showNeedsYou"; tab?: import("../../shared/inbox").InboxView }
+  /** `item`: the one Inbox item to open there, by its id. */
+  | { type: "showNeedsYou"; tab?: import("../../shared/inbox").InboxView; item?: string }
   | { type: "setNeedsYouTab"; tab: import("../../shared/inbox").InboxView }
   | { type: "showHealth" }
   /** The launch landed on Today, but first run owns the main view: back to the chat (the Chief's), once. */
@@ -2073,7 +2076,8 @@ export type Action =
   | { type: "sidebarSectionOrder"; order: string[] }
   | { type: "setModel"; botId: string; threadId?: string; selection: ModelSelection }
   | { type: "updateTask"; botId: string; threadId: string; patch: Partial<Pick<Task,"modelSelection"|"autoApprove"|"fullAccess"|"noLimits"|"cwd"|"unread"|"title">> & {link?:string|null;acknowledgeLocalAuto?:boolean;acknowledgeFullAccess?:boolean;acknowledgeNoLimits?:boolean} }
-  | { type: "interrupt"; botId: string; threadId?: string; queueIds?: string[] }
+  /** `turnStartedAt`: the turn the press was made on; the server leaves a later one alone. */
+  | { type: "interrupt"; botId: string; threadId?: string; queueIds?: string[]; turnStartedAt?: number }
   | { type: "connected"; value: boolean }
   | { type: "signedOut" }
   | { type: "error"; message: string | null }
@@ -3743,7 +3747,7 @@ function reduceState(state: AppState, action: Action): AppState {
     case "cancelTodayLanding":
       return state.activeView === "today" && state.todayLanding ? { ...state, activeView: "chat", todayLanding: false } : state;
     case "showNeedsYou":
-      return { ...state, activeView: "needs-you", needsYouTab: action.tab ?? "decisions", ...SHELL_OVERLAYS_CLOSED };
+      return { ...state, activeView: "needs-you", needsYouTab: action.tab ?? "decisions", needsYouItem: action.item, ...SHELL_OVERLAYS_CLOSED };
     case "setNeedsYouTab":
       return state.needsYouTab === action.tab ? state : { ...state, needsYouTab: action.tab };
     case "showHealth":
@@ -6579,7 +6583,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           replyController.stop();
           api(`/api/bots/${action.botId}/interrupt`, {
             method: "POST",
-            body: JSON.stringify({ threadId: action.threadId ?? stateRef.current.bots.find(bot => bot.id === action.botId)?.threadId, queueIds: action.queueIds }),
+            body: JSON.stringify({ threadId: action.threadId ?? stateRef.current.bots.find(bot => bot.id === action.botId)?.threadId, queueIds: action.queueIds, turnStartedAt: action.turnStartedAt }),
           }).catch(showError);
           break;
         // tasks: the server answers with the bot AND the live transcript,
@@ -6622,7 +6626,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 if (r.bot.threadDelta) rawDispatch({ type: "threadDeltaApplied", ...fromAnswer(r.bot), bot: r.bot, intent });
                 else dispatch({ type: "taskSwitched", ...fromAnswer(r.bot), bot: r.bot, intent });
               }
-              void api(`/api/bots/${action.botId}/read`,{method:"POST",body:JSON.stringify({threadId:action.threadId})}).catch(showError);
+              // Read is what the person has in front of them: a conversation chosen in another bot's settings is not, and
+              // neither is one left before its answer came (another switch, or a new or deleted conversation, since).
+              const stillOn = switchSeq[action.botId] === seq && (stateRef.current.pageIntent?.[action.botId] ?? 0) <= intent;
+              if (stillOn && stateRef.current.selectedId === action.botId && stateRef.current.activeView === "chat")
+                void api(`/api/bots/${action.botId}/read`,{method:"POST",body:JSON.stringify({threadId:action.threadId})}).catch(showError);
             })
             .catch((error: unknown) => {
               // The switch did not happen: the conversation that was on screen comes back.
@@ -7505,7 +7513,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         onOpen: () => { attentionGen = ++attentionStreamGeneration; forwardAttentionResync(attentionGen); rawDispatch({ type: "connected", value: true }); requestMemoryWake("RECONNECT"); refreshOwed(); deleteControl.current.kick(); },
         onError: () => { chatsGenUnproven(); replyController.disconnect(); streamProof.live = false; rawDispatch({ type: "connected", value: false }); },
         onHello: (resumed, chatsGen) => { chatsGenHello(chatsGen); streamProof.live = resumed; },
-        onConnection: identity => replyController.hello(identity.connectionId, identity.bootId),
+        onConnection: identity => { learnServerRun(identity.bootId); replyController.hello(identity.connectionId, identity.bootId); },
         onCaughtUp: () => { syncReplyContext(hydrated); replyController.caughtUp(); },
         onSnapshotRequired: () => {
           forwardAttentionResync(attentionGen);

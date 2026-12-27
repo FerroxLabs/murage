@@ -5,6 +5,7 @@ import { dropSessionProofSchema, ensureSessionProofSchema } from './session-proo
 import { existsSync, lstatSync, readdirSync, unlinkSync } from "node:fs";
 import { mergeDestinationHighLevelMarks, missingHighLevelMarks } from "../highlevel/thread-marks-restore.ts";
 import { join } from "node:path";
+import { carrySharedMark, missingSharedMark } from "../phones/shared-mark.ts";
 import { type DatabaseSync, openSqlite } from "../sqlite-open.ts";
 import { dropRecallViewSchema, ensureRecallViewSchema, ensureExternalRecallEpoch } from './recall-view-schema.ts';
 import { migrateMemorySchema, validateMemorySchema } from "./schema.ts";
@@ -41,6 +42,7 @@ export function mergeOriginalMemoryDeletions(original: string, candidate: string
   const review=readRestoreReview(candidate);
   if(review?.version!==1||review.status!=="review-required"||!Array.isArray(review.modifications))throw new Error("INVALID_RESTORE_MEMORY_REVIEW");
   const marksRetained=mergeDestinationHighLevelMarks(original,candidate);
+  const sharedMark=carrySharedMark(original,candidate);
   const result=mergeDestinationMemoryDeletions(original,candidate);
   // the memory core's forgets of the original travel too (memcore/restore-forgets.ts); a carry that cannot finish stops before selection
   let core: ReturnType<typeof carryCoreForgets>;
@@ -51,6 +53,7 @@ export function mergeOriginalMemoryDeletions(original: string, candidate: string
   detachRestoredLedgerAccounts(candidate);
   const modifications=[...review.modifications,{component:"messages.db",action:`Current original memory ledger: ${result.history}; ${result.merged} tombstones retained before selection`},
     ...(marksRetained?[{component:"messages.db",action:`${marksRetained} permanent HighLevel conversation marks retained before selection`}]:[]),
+    ...(sharedMark?[{component:"messages.db",action:"The record that a bot was shared on this computer retained before selection"}]:[]),
     ...(core.phrases||core.owed||core.notes||core.records?[{component:"memcore.db",action:`Memory core: ${core.phrases} forgotten phrases, ${core.owed} unfinished forgets, ${core.notes} forgotten notes and ${core.records} forgotten older memories of the original installation kept forgotten before selection`}]:[]),
     ...(ledger.merged?[{component:"connected-app-ledger.db",action:`${ledger.merged} connected app records from the original installation kept, still marked as possibly sent`}]:[])];
   writeFileAtomic(join(candidate,RESTORE_REVIEW_FILE),JSON.stringify({...review,modifications})+"\n",{mode:0o600});
@@ -886,7 +889,7 @@ export function memoryLedgerWatermark(dir: string): string | null {
  * other way (only those the original lacks: with none, the original is not written), and applied there (applyMemoryTombstones: the words leave memory, disclosures citing them are revoked, index entries are
  * owed for removal). Nothing else of the original changes: not its identity, its memory mode or anything it holds that was not forgotten.
  * MC63 (rv-restoreforget1 task 6): the other ledgers a restore carries travel back the same way, so an Undo never re-runs or forgets an
- * outcome: the permanent HighLevel conversation marks (messages.db) and the connected-app actions whose outcome is not known
+ * outcome: the permanent HighLevel conversation marks and the computer's shared mark (messages.db) and the connected-app actions whose outcome is not known
  * (connected-app-ledger.db), again only what the original lacks.
  * Both installations are stopped and held under the restore lease. Refused, with nothing moved, when the ledgers cannot be carried:
  * - RESTORE_ROLLBACK_FAILED (path messages.db or connected-app-ledger.db) for a moment's failure: a file busy for longer than its tries, an
@@ -966,7 +969,10 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     }
     memory=null; marks=0;
   }
-  if(!ledgerRowCount(memory)&&!marks&&!records)return {carried:0,history:unreadable?"original-ledger-unreadable":"original-holds-ledger"};
+  // the computer's shared mark (phones/shared-mark.ts); an original too damaged to read already counts as marked, so it never stops an Undo here
+  let sharedMark=false;
+  try { sharedMark=restoredReadable&&missingSharedMark(restored,original); } catch(error) { refuse(error); }
+  if(!ledgerRowCount(memory)&&!marks&&!records&&!sharedMark)return {carried:0,history:unreadable?"original-ledger-unreadable":"original-holds-ledger"};
   let db: DatabaseSync | undefined, path="messages.db";
   try {
     // an original this start does not hold (the folder a separate installation's Undo hands the next start to) was only read so far; it
@@ -1001,6 +1007,7 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     }
     // a conversation HighLevel already handled stays marked, so its backstop never runs for it again
     if(marks)mergeDestinationHighLevelMarks(restored,original);
+    if(sharedMark)carrySharedMark(restored,original);
     // an app action whose outcome is not known keeps blocking its repeat, for whichever account the original has: a record made in the
     // copy after the restore names the copy's account, which the original never had (MC63 notes round 2 task 1)
     path="connected-app-ledger.db";
@@ -1008,7 +1015,7 @@ export function carryRestoredMemoryDeletions(restored: string, original: string,
     return {carried,history:"restored-ledger-carried"};
   } catch(error) {
     if(db?.isTransaction){try{undoWrite(db, "undo_memory_carry");}catch{/* rolled back */}}
-    console.error(`[memory] Undo restore: the Forgets, HighLevel marks or connected-app records made in the restored copy could not be carried into the original (${error instanceof Error ? error.message : String(error)}); nothing was moved. Close anything else using Murage's data folder, then undo again`);
+    console.error(`[memory] Undo restore: the Forgets, permanent marks or connected-app records made in the restored copy could not be carried into the original (${error instanceof Error ? error.message : String(error)}); nothing was moved. Close anything else using Murage's data folder, then undo again`);
     return refuse(error,path);
   } finally {
     try{db?.close();}catch{/* closed */}

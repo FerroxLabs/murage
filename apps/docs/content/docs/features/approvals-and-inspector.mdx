@@ -27,7 +27,7 @@ Choose how a conversation is approved from the permission chip beside the messag
 
 If you used Murage before 1.0.24, nothing changed: every bot keeps the level it had, and you will not see the first-run notice.
 
-The chip changes the level for this conversation. To set the level new conversations start at, open **Bot settings → Permissions → Approvals**. (Bot settings opens from the Bot settings button in the conversation header.)
+The chip changes the level for this conversation. To set the level new conversations start at, open **Bot settings → Permissions → Level for new chats**. (Bot settings opens from the Bot settings button in the conversation header.)
 
 ## Full access and the stop line
 
@@ -97,14 +97,14 @@ These run commands without a card too. Murage refuses a command it recognizes as
 
 ### Turning on Full access or No limits
 
-If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under **Bot settings → Permissions → Approvals**.
+If a bot of yours was at No limits before 1.0.13, you accept the new terms once in the desktop app, and it applies to every bot. Until you do, your bots keep asking as they did. A bot at No limits shows a Review button under **Bot settings → Permissions → Level for new chats**.
 
 Full access and No limits can be switched on only in the desktop app. The first time for each bot you confirm a one-time warning ("Give @bot full access?" or "Give @bot no limits?", with Turn on full access or Turn on no limits). Switch back to Auto or Ask at any time.
 
 ## What still asks under Full access
 
 - A turn started by a webhook asks as it would under Auto.
-- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under **Bot settings → Permissions → Approvals**.
+- Setup requests, such as installing skills, proposing routines or trusting folders, ask unless you switch on that option under **Bot settings → Permissions → Level for new chats**.
 - Using or sending your keys asks, on your own Telegram, Slack and Discord messages too. An email you ask for yourself in the app is the exception.
 - Questions your bot asks you still reach you.
 
@@ -151,6 +151,8 @@ Only your own desktop app and paired devices can answer an approval card. A mess
 Auto does not treat deleting inside a bot's own folders and temporary files as dangerous. Text a command writes into a file, and scripts handed to Python or Node, are judged by what they actually delete, not by words that happen to appear in them. Stopping other programs still asks.
 
 ## Inspector
+
+In the conversation, **Blocked** means Murage stopped that step. If a change says **Didn't finish**, check what changed before trying again. Part of the work may have run.
 
 Use **Inspector** when you need more detail than the conversation provides. It is useful for following tool calls, reconnect attempts, engine output, and long-running work.
 

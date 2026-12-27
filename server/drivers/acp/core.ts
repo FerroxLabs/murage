@@ -47,7 +47,7 @@ import { SessionModelControls, type AcpModelSelection } from "./session-model-co
 import { markBudgetReached } from "../../voice/voice-routes.ts";
 import { fluxKey } from "../../flux-config.ts";
 import { botFolderOrThrow, programFolderOrThrow } from "../../bot-folder.ts";
-import { openCodeToolLimitStore, readToolLimit, reduceCatalog, nativeCount, nativeExtras, applyCatalogRestrictions, effectivePermission, openCodeToolId, REQUIRED_CONTROLS, type ToolMount, type Restriction, type LimitRecord, type Reduction } from "./opencode-tool-budget.ts";
+import { openCodeToolLimitStore, readToolLimit, reduceCatalog, nativeCount, nativeExtras, applyCatalogRestrictions, effectivePermission, openCodeToolId, requiredControls, type ToolMount, type Restriction, type LimitRecord, type Reduction } from "./opencode-tool-budget.ts";
 import { OpenCodeQuiet, parseOpenCodeFailure } from "./opencode-quiet.ts";
 import { FuigoResumeTurn, FuigoPolicyError, FUIGO_SESSION_POLICY_CONFLICT_LINE } from "./fuigo-policy.ts";
 import { fluxDestination, fluxDestinationUnknownRefusal, FLUX_DESTINATION_ALIAS_REFUSAL, FLUX_DESTINATION_UNKNOWN_REFUSAL } from "../../flux-destination.ts";
@@ -67,7 +67,7 @@ import { ENGINE_COMPACTED_RECOVERY, renderDriverReplay, textForNativeSession } f
 import { refusalHttpStatus, fluxHourlyResetsAt, fluxRefusalCode, fluxRefusalFields, fluxRefusalFieldsKeeping, fluxRefusalFinal, type FluxRefusalCode } from "../../flux-refusal.ts";
 import { anyMountHoldsStandIn, anyMountIncomplete, clearMountsIncomplete, connectorMountRefOfEnv } from "../turn-credentials.ts";
 import { acpMcpGateLine, acpMcpGateWorthLogging, acpMcpServerDetail, type AcpMcpGateFacts, type AcpMcpServerDetail } from "../mcp-readiness.ts";
-import { MCP_REQUIRED_WAIT_MS, mcpBoundStartingWaitMs, mcpReconnectWaitMs, mcpRecoveryMs, mcpWaitChipTitle, toolsMayBeLoadingNotice, toolsUnavailableNotice, unavailableLabels } from "../mcp-readiness.ts";
+import { MCP_REQUIRED_WAIT_MS, mcpBoundStartingWaitMs, mcpReconnectWaitMs, mcpRecoveryMs, mcpWaitChipTitle, ownerServersDownNotice, toolsMayBeLoadingNotice, toolsUnavailableNotice, unavailableLabels } from "../mcp-readiness.ts";
 import { boundedEnvMs } from "../env-ms.ts";
 import { FUIGO_TOOL_SURFACE, NEUTRAL_TOOL_SURFACE, recallLine, renderMurageTurn } from "../../murage-tool-surface.ts";
 // Generic ACP (Agent Client Protocol) driver core — one JSON-RPC-2.0-over-
@@ -119,6 +119,7 @@ import {
 } from "../../../shared/folder-trust.ts";
 import { hostStoppedActivityName } from "../../../shared/host-stop.ts";
 import { resolveToolIdentity, resolveToolLabel, toolFailureText } from "../../../shared/tool-activity.ts";
+import { stepKind } from "../../step-facts.ts";
 import { notRunStep } from "../../../shared/message-visibility.ts";
 import { normalizeAgentPlan } from "../../../shared/agent-plan.ts";
 import { approvalSummary } from "../../../shared/approval-summary.ts";
@@ -145,7 +146,8 @@ import { createFuigoFailureObservations, failureKind } from "./failure-diagnosti
 import { withCliMemoryLearning } from "../cli-memory-learning.ts";
 import { composeClose, fencedOf, fencedSubmit, isMemoryRefusal, refusalFor, releaseNativeAnswer, type CloseResult, type FencedRefusal, type RefusalOwner } from "../engine-input.ts";
 import { emitEngineWire } from "../engine-wire.ts";
-import { FUIGO_SIGN_IN_SENTENCES, fuigoSignInOf } from "../../../shared/fuigo-sign-in.ts";
+import { FUIGO_SIGN_IN_SENTENCES } from "../../../shared/fuigo-sign-in.ts";
+import { fuigoSignInFor } from "../../fuigo-sign-in-model.ts";
 import { populateFuigoAutomaticTurnHome, populateFuigoNoLimitsTurnHome } from "./fuigo-no-limits.ts";
 import { DIAGNOSTIC_RPC_METHODS, parseRuntimeErrorDiagnostic } from "../../../shared/error-diagnostic.ts";
 import { enginePathFromEnv, noteEnginePath } from "../../outside-scan.ts";
@@ -254,6 +256,8 @@ import { withProviderSaid } from "../../provider-said.ts";
 import { toolFilePaths } from "../../own-workspace-approval.ts";
 import type { ExecEnv, McpMountRecord } from "../../../shared/mount-identity.ts";
 import { envValueOf, execEnvHanded, execEnvNow, handedEngineEnv, type HandedEnv } from "../../engine-env.ts";
+import { stepCalled, stepReturned } from "../../step-detail.ts";
+import { acpStepCall } from "../../step-detail-fields.ts";
 import { shellDialectOf } from "../../shell/pwsh.ts";
 
 /** Built-in ACP tool kinds that name what they do. None of them is a call
@@ -345,6 +349,11 @@ export interface AcpOutsideHooks {
   /** NL-WIN-1018 D3c: whether the turn is already marked. Absent (driver tests): unknown, which a frame that needs a clean turn reads as marked. */
   marked?(threadId: string): boolean;
 }
+/** What kind of look at files an ACP call is: by the engine's stamped tool or its title, and its kind. */
+const acpStepKind = (call: { title?: unknown; kind?: unknown; rawInput?: unknown; _meta?: unknown }) => {
+  const stamp = acpStampedIdentity(call);
+  return stepKind({ name: stamp?.name ?? call.title, namespace: stamp?.namespace, kind: call.kind, input: call.rawInput });
+};
 let acpOutsideHooks: AcpOutsideHooks | null = null;
 export function setAcpOutsideHooks(hooks: AcpOutsideHooks | null): void { acpOutsideHooks = hooks; }
 /** The turns (their hooks) already told that one engine line was fitted: once per turn. */
@@ -1428,14 +1437,19 @@ export class EngineStderrCapture {
   redactedEnd(max: number): string {
     return engineStderrRedacted(this.text, this.truncated).trim().slice(-max).trim();
   }
+  /** `redactedEnd` for a card or an error: nothing from a capture cut at its cap (the rule `lastWords` has). */
+  cardEnd(max: number): string {
+    return this.truncated ? "" : this.redactedEnd(max);
+  }
   /** The quoted reason for an engine's exit line, or undefined when stderr said nothing since the mark. Only words the
    * masked WHOLE capture also ends with are quoted. A capture cut at its cap quotes none: what the cut removed may be
    * what a rule needs to mask the text before it. */
   lastWords(): string | undefined {
     if (this.truncated) return acpEngineExitStderrText(acpEngineStderrCapture("", true));
-    const whole = maskedEngineText(acpEngineStderrCapture(this.text, false), "keep");
+    // Through the same masking as every other sink first: a value split by a control character is one value.
+    const whole = maskedEngineText(engineStderrRedacted(this.text, false, redactSecretsInText), "keep");
     if (this.start === 0) return fitEngineText(whole, "tail");
-    const recent = maskedEngineText(acpEngineStderrCapture(this.text.slice(this.start), false), "keep");
+    const recent = maskedEngineText(engineStderrRedacted(this.text.slice(this.start), false, redactSecretsInText), "keep");
     return fitEngineText(sharedEnding(whole, recent), "tail");
   }
 }
@@ -1453,7 +1467,7 @@ const STDERR_CONTROL_CREDENTIAL = new RegExp(
 );
 const STDERR_CREDENTIAL_CONTROLS = new RegExp(STDERR_CREDENTIAL_CONTROL, "g");
 
-function redactControlSeparatedStderrCredentials(text: string): string {
+function redactControlSeparatedStderrCredentials(text: string, mask: (text: string) => string): string {
   return text.replace(STDERR_CONTROL_CREDENTIAL, (match, boundary: string, header: string, value: string) => {
     const joinedHeader = header.replace(STDERR_CREDENTIAL_CONTROLS, "");
     const joined = joinedHeader + value.replace(STDERR_CREDENTIAL_CONTROLS, "");
@@ -1461,7 +1475,7 @@ function redactControlSeparatedStderrCredentials(text: string): string {
     // Let the shared rules decide which names/prefixes and lengths qualify.
     // Joining the entire value before masking also covers a control in its
     // middle: masking just its first fragment would orphan the remaining one.
-    const redacted = redactEngineDiagnosticCredentials(joined);
+    const redacted = mask(joined);
     if (redacted === joined) return match;
     // Keep formatting outside the masked value, including tabs around '='.
     // A prefix rule such as sk- masks the entire token, including its header.
@@ -1469,12 +1483,14 @@ function redactControlSeparatedStderrCredentials(text: string): string {
   });
 }
 
-/** A finished prefix capture (`EngineStderrCapture`, or an exec buffer kept from its start), redacted whole. */
-export function engineStderrRedacted(captured: string, truncated: boolean): string {
-  const capture = redactControlSeparatedStderrCredentials(acpEngineStderrCapture(captured, truncated));
+/** A finished prefix capture (`EngineStderrCapture`, or an exec buffer kept from its start), redacted whole.
+ * `mask`: the diagnostic pass also writes `token=…` as `token …`, which breaks a link in two. A caller that takes links
+ * out afterwards (`lastWords`) passes the plain pass, so each link is still whole when it is taken out. */
+export function engineStderrRedacted(captured: string, truncated: boolean, mask: (text: string) => string = redactEngineDiagnosticCredentials): string {
+  const capture = redactControlSeparatedStderrCredentials(acpEngineStderrCapture(captured, truncated), mask);
   // Mask with the control boundary present, delete leftover controls, then
   // mask credentials exposed by that deletion. Strip VT exactly once here.
-  return redactEngineDiagnosticCredentials(redactEngineDiagnosticCredentials(stripVTControlCharacters(capture))
+  return mask(mask(stripVTControlCharacters(capture))
     .replace(INVISIBLE_CONTROLS, (controls) => controls.replace(/[^\t\r\n]/g, "")));
 }
 
@@ -2278,15 +2294,22 @@ const FOLDER_TRUST_TOOL = "folder_trust";
 /** A hosted tool row (Fuigo `_meta.backend`) whose attempt the engine threw
  * away mid-call: no completion will come for it. Neutral words, not an error. */
 const HOSTED_ROW_INTERRUPTED = "Interrupted when the reply restarted.";
+/** Conversations whose engine closed while a step of the reply was still running (key: `leftStepKey`). Nothing stops that step, and
+ * Fuigo's own record then says it was cancelled and never ran, so the bot is told otherwise once, in front of its next prompt. */
+const leftSteps = new Set<string>();
+const leftStepKey = (turn: { threadId: string; warmIdentity?: { botId: string } }): string => JSON.stringify([turn.threadId, turn.warmIdentity?.botId ?? ""]);
+const LEFT_STEP_LINE = "A step it had started may still be running, or may have finished.";
+const LEFT_STEP_NOTE = "Note from Murage: an earlier reply of yours here broke off because the engine closed while a step was still running. That step was not cancelled, whatever the record above says: it may still be running, or it may have finished. Check what it did before you go on, and do not run it again unless the user asks for that.";
 /** Keep a turn's set of running tool calls in step with the agent's
  * `tool_call` / `tool_call_update` notifications: a call is running from
  * the first update that is not terminal until one that is. A `tool_call`
  * without a status is pending (ACP's default); a `tool_call_update` without
  * one leaves the call as it was. */
-function trackRunningTool(running: Set<string>, update: { toolCallId?: unknown; status?: unknown }, defaultStatus?: "pending"): void {
+function trackRunningTool(running: Set<string>, started: Set<string>, update: { toolCallId?: unknown; status?: unknown }, defaultStatus?: "pending"): void {
   if (typeof update.toolCallId !== "string" || !update.toolCallId) return;
   const status = update.status ?? defaultStatus;
-  if (status === "completed" || status === "failed") running.delete(update.toolCallId);
+  if (status === "in_progress") started.add(update.toolCallId);
+  if (status === "completed" || status === "failed") { running.delete(update.toolCallId); started.delete(update.toolCallId); }
   else if (status === "pending" || status === "in_progress") running.add(update.toolCallId);
 }
 /** ACP v1 names it `elicitation/create`; the Rust crate that some agents
@@ -3827,20 +3850,22 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         trackPendingCatalogs();
         let catalogSetupHandedBack = false;
         try {
-        /** A change the engine reports on an Ask turn: failed means its read-only switch refused it (the note is due);
-         *  completed means the switch did not hold, so the turn is stopped at once, before anything else runs. */
-        const noteAskStopTool = (u: { toolCallId?: unknown; kind?: unknown; status?: unknown }) => {
+        /** Calls Murage itself answered "no" to, with a card or without one. */
+        const refusedCalls = new Set<string>();
+        /** A failed change warrants the Ask note but cannot establish whether the call ran. */
+        const noteAskStopTool = (u: { toolCallId?: unknown; kind?: unknown; status?: unknown }): boolean => {
           const id = typeof u.toolCallId === "string" ? u.toolCallId : undefined;
           if (id && typeof u.kind === "string") askStopKinds.set(id, u.kind);
           const kind = typeof u.kind === "string" ? u.kind : id ? askStopKinds.get(id) : undefined;
-          if (!askStopChangeKind(kind)) return;
-          if (u.status === "failed") askStopRefused = true;
-          else if (u.status === "completed" && !state.settled && !state.cancelRequested) {
+          if (!askStopChangeKind(kind)) return false;
+          if (u.status === "failed") return askStopRefused = true;
+          if (u.status === "completed" && !state.settled && !state.cancelRequested) {
             askStopRefused = true;
             console.warn(`${ENGINE} ask stop: a ${kind} ran on an Ask turn; stopping the turn`);
             appendNative(threadId, { dir: "in", source: SOURCE, msg: { askStop: "ran", kind } });
             interrupt();
           }
+          return false;
         };
         // c22 s3: pass through only with no provider route (candidate) and no Flux env on the engine: none applied, and an engine
         // whose host is known not to be Flux ("unknown" gets Flux env below); fail closed, any doubt keeps the relay
@@ -4013,7 +4038,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           const marker = envMap[MCP_LISTED_FILE_ENV] ? readMcpCatalog(envMap[MCP_LISTED_FILE_ENV]) : undefined;
           const mount: ToolMount = { name: server.name, role, resources: marker?.resources ?? "unknown",
             ...(marker?.complete ? { tools: marker.tools } : {}),
-            ...(role === "agents" ? { required: envMap.MURAGE_PROJECT_ROLE === "proposal" ? ["project_propose"] : REQUIRED_CONTROLS.filter(name => name !== "project_propose") } : {}) };
+            ...(role === "agents" ? { required: envMap.MURAGE_PROJECT_ROLE === "proposal" ? ["project_propose"] : requiredControls(envMap.MURAGE_TOOLS_HIDDEN) } : {}) };
           if (marker?.complete) { threadCatalogs.set(key, structuredClone(mount)); if (threadCatalogs.size > 2048) threadCatalogs.delete(threadCatalogs.keys().next().value!); }
           return mount;
         });
@@ -4074,7 +4099,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const keepRelay = () => { if (!ownerPass) return; ownerPass = false; mounted = boundMounted = true; rotateCatalogGeneration(); };
         // `producedItem`: the turn emitted something a person can see (a reply,
         // an image, a tool result). An end_turn without one is a lost turn.
-        const state = { settled: false, finished: false, failed: false, promptSent: false, cancelRequested: false, stopRequested: false, /** Stop All reached this turn: latched apart from `disposed`, so a dispose landing after it cannot turn the asked Stop into an engine closing */ stopAsked: false, /** a Flux refusal that sending again cannot fix, seen in the engine's own retry notice: the retry was cancelled (1.0.18 f) */ fluxRefusal: undefined as { decision?: Decision; code?: FluxRefusalCode; text: string; httpStatus?: number; /** the hourly gate's reset, from its notice's retry_after only */ resetsAt?: number; /** Flux's explicit wait (explicitFluxWait) */ waitSeconds?: number; notice?: unknown } | undefined, /** engine retries already allowed for a Flux hold (one, after its Retry-After) */ fluxHoldRetries: 0, text: "", /** the messageId of the last streamed text chunk (C7) */ textMessageId: null as string | null, /** the text streamed so far under textMessageId only (C7): a replay re-sends one message, not the turn */ messageText: "", producedItem: false, toolsUnavailable: [] as string[], mcpReadiness: undefined as "unknown" | undefined,
+        const state = { settled: false, finished: false, failed: false, /** the process ended by itself, and the chat has a line that says so */ engineEnded: false, promptSent: false, cancelRequested: false, stopRequested: false, /** Stop All reached this turn: latched apart from `disposed`, so a dispose landing after it cannot turn the asked Stop into an engine closing */ stopAsked: false, /** a Flux refusal that sending again cannot fix, seen in the engine's own retry notice: the retry was cancelled (1.0.18 f) */ fluxRefusal: undefined as { decision?: Decision; code?: FluxRefusalCode; text: string; httpStatus?: number; /** the hourly gate's reset, from its notice's retry_after only */ resetsAt?: number; /** Flux's explicit wait (explicitFluxWait) */ waitSeconds?: number; notice?: unknown } | undefined, /** engine retries already allowed for a Flux hold (one, after its Retry-After) */ fluxHoldRetries: 0, text: "", /** the messageId of the last streamed text chunk (C7) */ textMessageId: null as string | null, /** the text streamed so far under textMessageId only (C7): a replay re-sends one message, not the turn */ messageText: "", producedItem: false, toolsUnavailable: [] as string[], mcpReadiness: undefined as "unknown" | undefined,
           /** Who denied the newest permission ask this turn delivered (cleared by a delivered allow). An engine that then
            *  ends the prompt `cancelled` without Murage asking it to stopped because of that deny, not a Stop. */
           deniedBy: undefined as "user" | "timeout" | "system" | undefined };
@@ -4100,6 +4125,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         // tool such as `sleep` or a quiet build sends nothing while it runs,
         // so the prompt's silence guard waits for these as it does for asks.
         const runningTools = new Set<string>();
+        /** Those the engine said are under way. One it only announced, or that waits for the owner's answer, has not started. */
+        const startedTools = new Set<string>();
         // FUIGO-NO-SILENT-HANG (fuigo-silence.ts): a Fuigo turn's silence watch, from the prompt write to settle, and the
         // engine requests Murage has not answered yet (Murage-side work: the watch waits for the answer).
         let fuigoWatch: FuigoSilenceWatch | null = null;
@@ -4338,14 +4365,14 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         };
         let folderTrusted: FolderTrustDecision | "skipped" | null = automaticConfiguration ? "reject" : turn.folderTrust?.decision ?? null;
         // A private home cannot use Fuigo's own sign-ins (shared/fuigo-sign-in.ts): said at once, before an engine starts.
-        const refusePrivateHomeSignIn = () => {
-          const signIn = fuigoSignInOf(resolvedModel);
+        const refusePrivateHomeSignIn = (sourceHome: string) => {
+          const signIn = fuigoSignInFor(resolvedModel, sourceHome);
           if (signIn) throw new Error(FUIGO_SIGN_IN_SENTENCES[signIn]);
         };
         // Every automatic process is isolated from prior grants, including the picked positive.
         if (automaticConfiguration && !providerBinding && process.env.MURAGE_CLOUD_ROLE !== "home") {
           const sourceHome = await answerFromTrustFs(new Map(), () => fuigoHomeFromEnv(env)); // the canonical HOME: off the serving thread (1.0.24 S03)
-          refusePrivateHomeSignIn();
+          refusePrivateHomeSignIn(sourceHome);
           const isolated = isolatedFuigoConfigurationHome({ sourceHome });
           releaseIsolatedHome = isolated.release;
           if (launchTrustPermission === true) populateFuigoNoLimitsTurnHome(sourceHome, isolated.home);
@@ -4365,7 +4392,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           && process.env.MURAGE_CLOUD_ROLE !== "home" && turn.folderTrust.upstreamDeclined !== true;
         if (forgottenTrustHome) {
           const sourceHome = await answerFromTrustFs(new Map(), () => fuigoHomeFromEnv(env)); // off the serving thread (1.0.24 S03)
-          refusePrivateHomeSignIn();
+          refusePrivateHomeSignIn(sourceHome);
           const isolated = isolatedFuigoConfigurationHome({ sourceHome });
           releaseIsolatedHome = isolated.release;
           try { fillForgottenTrustHome(sourceHome, isolated.home); } catch (error) { isolated.release(); releaseIsolatedHome = undefined; throw error; }
@@ -5115,8 +5142,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const decidedAt = observation && folderTrustChosen(name) ? choiceDecidedAt(observation.choiceKey) : null;
             const told = observation !== undefined && decidedAt !== null && savedChoiceSentSince(observation.keyDigest, decidedAt);
             if (observation) recordActivity(threadId, observation.kind, observation.revision.slice(0, 128), observation.keyDigest, observation.kind, observation.reason ?? "none", undefined, { instanceId: observation.instanceId, generation: observation.generation, destination: observation.destination });
-            if (told) trustCaptureNotice(threadId, turnId, name);
-            else publishFolderTrustNotice(name);
+            if (!told) publishFolderTrustNotice(name); // one capture line per line in the chat: a line not shown writes none
           }
         };
 
@@ -5738,6 +5764,11 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               if (hermes.errors.length > errors) emit({ ...base(threadId, turnId), type: "runtime.error", message: "Hermes permission could not be bound to the approved action; Murage rejected it." });
             }
+            if (typeof sentToolCall.toolCallId === "string") {
+              const answered = response.result?.outcome;
+              const allowed = answered?.outcome === "selected" && /^allow/.test(String(options.find(o => o.optionId === answered.optionId)?.kind));
+              if (allowed || state.cancelRequested || state.settled) refusedCalls.delete(sentToolCall.toolCallId); else refusedCalls.add(sentToolCall.toolCallId);
+            }
             try {
               const sent = NotModelRequest("ACP permission verdict answers the engine's pending tool RPC.", send(response, (error, accepted) => {
                 if (error || accepted === false) { retireAllow?.(); if (hermes) tripTool(); }
@@ -5910,7 +5941,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 else NotModelRequest("ACP permission cancellation answers an outstanding request after Stop.", writeAcpResponse(child?.stdin, frame, () => {}));
               }
               traceClose("permission.wait", requestId, "engine_stopped");
-              if (delivery || state.failed) {
+              // An engine that ended by itself has its own line; a card nobody answered adds none (it would also stand after the row Try again needs last).
+              if (delivery || (state.failed && !state.engineEnded)) {
                 const itemId = `approval-undelivered-${requestId}`;
                 emit({ ...base(threadId, turnId), type: "item.started", itemId, itemType: "tool", origin: "murage", toolKind: "notice", title: "The engine stopped before approval delivery could be confirmed." });
                 emit({ ...base(threadId, turnId), type: "item.completed", itemId, itemType: "tool", ok: false });
@@ -6279,7 +6311,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             if (!attempts.has(row.startMs) && (start !== undefined || row.epoch !== streamEpoch)) continue;
             hostedRows.delete(id);
             interruptedRows.add(id);
-            runningTools.delete(id);
+            runningTools.delete(id); startedTools.delete(id);
             traceToolClose(id, "interrupted");
             toolNames.delete(id);
             state.producedItem = true; modelOutput = true;
@@ -6360,7 +6392,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           // Astra r4/r6: read only on a turn that reaches Flux (the same test as the Flux Memory headers): a saved connection
           // that is not Flux, or a local model, keeps the engine's retries whatever words its notice holds.
           const decision = fluxRoutedTurn && !state.cancelRequested && !state.fluxRefusal && sessionId ? acpRefusal(registerBusyloopPayloadSite("classify", u)) : undefined;
-          const code = fluxRoutedTurn && !state.cancelRequested && !state.fluxRefusal && sessionId ? acpRefusalCode(u) : undefined;
+          // A 503 is Flux being away: a final code it carries is not final.
+          const code = fluxRoutedTurn && !state.cancelRequested && !state.fluxRefusal && sessionId && acpRefusalHttpStatus(u) !== 503 ? acpRefusalCode(u) : undefined;
           // Astra r4: Fuigo sends one retry notice on both rails (session/update and its own notification), so a hold is
           // counted once per engine attempt, not once per notice. A notice with no attempt number counts on its own.
           const freshHold = (decision?.action === "RETRY_ONCE" || code === "hold") && (typeof u.attempt !== "number" || !fluxHoldAttempts.has(u.attempt));
@@ -6758,7 +6791,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 if (retryDiscard && backend && typeof startMs === "number" && typeof u.toolCallId === "string"
                   && u.status !== "completed" && u.status !== "failed") hostedRows.set(u.toolCallId, { startMs, epoch: streamEpoch });
               }
-              trackRunningTool(runningTools, u, "pending");
+              trackRunningTool(runningTools, startedTools, u, "pending");
               // Engines that route every call through a wrapper ("use a tool")
               // put the real tool in the arguments. Name that, not the wrapper.
               const label = resolveToolLabel(u.title, u.rawInput);
@@ -6791,12 +6824,15 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 judgeAcpCall(facts, !askedFirst || changed, id);
               }
               if (displayUpdate === null) break;
+              stepCalled({ threadId, turnId, itemId: u.toolCallId }, acpStepCall(u._meta?.["fuigo/tool"], u.rawInput));
+              const kind = acpStepKind(u);
               emit({
                 ...base(threadId, turnId),
                 type: "item.started",
                 itemType: "tool",
                 origin: "engine",
                 itemId: u.toolCallId,
+                ...(kind ? { stepKind: kind } : {}),
                 title: label.name,
                 summary: label.summary,
                 input: u.rawInput,
@@ -6835,9 +6871,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               // a row a discard already closed as interrupted stays closed
               if (typeof u.toolCallId === "string" && interruptedRows.has(u.toolCallId)) break;
-              if (askStop()) noteAskStopTool(u);
+              const failedAtAsk = askStop() && noteAskStopTool(u);
               if (u.status === "completed" || u.status === "failed") hostedRows.delete(u.toolCallId);
-              trackRunningTool(runningTools, u);
+              trackRunningTool(runningTools, startedTools, u);
               if (displayUpdate === null) {
                 if (u.status === "completed" || u.status === "failed") toolNames.delete(u.toolCallId);
                 break;
@@ -6852,6 +6888,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 // cut off before the engine announced it: the step still needs its row
                 if (cut.notRun && !toolRows.has(u.toolCallId)) { toolRows.add(u.toolCallId); emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", origin: "engine", itemId: u.toolCallId, title: resolveToolLabel(u.title, u.rawInput).name }); }
                 state.producedItem = true; modelOutput = true;
+                stepReturned({ threadId, turnId, itemId: u.toolCallId }, u.rawOutput ?? u.content);
+                const saidNo = refusedCalls.delete(u.toolCallId);
                 emit({
                   ...base(threadId, turnId),
                   type: "item.completed",
@@ -6860,6 +6898,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                   ok: u.status !== "failed",
                   result: u.rawOutput ?? u.content,
                   detail,
+                  // some engines say what a call is only in an update after the start
+                  ...((kind) => kind ? { stepKind: kind } : {})(acpStepKind(callFacts.get(u.toolCallId) ?? u)),
+                  ...(saidNo ? { refused: "murage" as const, ...(u.status === "failed" ? { denied: true as const } : {}) }
+                    : failedAtAsk ? { refused: "unknown" as const } : {}),
                   ...(u.status === "failed" ? cut : {}),
                 });
                 // Only the chip was ever read out of this update. An image in
@@ -7140,11 +7182,16 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             // OpenCode quotes only its closed categories, never its stderr.
             const detail = DRIVER_KIND === "opencodeGo" ? acpEngineExitStderrText(captured) : target.stderr.lastWords();
-            const note = support.exitNote?.(captured);
+            const closed = support.exitNote?.(captured) ?? engineClosedLine(ENGINE, code, undefined, detail || undefined, promptWrites > 0);
+            const leftStep = startedTools.size > 0;
+            if (leftStep) leftSteps.add(leftStepKey(turn));
+            // The text so far is saved ahead of the error line: the chat offers Try again only on its last row.
+            flushAssistantText();
+            state.engineEnded = true;
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
-              message: note ?? engineClosedLine(ENGINE, code, undefined, detail || undefined),
+              message: leftStep ? `${closed}${/[.!?]$/.test(closed) ? "" : "."} ${LEFT_STEP_LINE}` : closed,
               ...(promptWrites === 0 ? { nothingSent: true as const } : {}),
             });
             settle(false, "exit_before_result");
@@ -7993,7 +8040,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               }
               if (expired || stopped()) throw new Error('posture restart stopped');
               teardown?.detach(); proc=null; child=null; sessionId=null; reused=false;
-              state.promptSent=false; runningTools.clear(); loadIssued=false; loadAnswered=false;
+              state.promptSent=false; runningTools.clear(); startedTools.clear(); loadIssued=false; loadAnswered=false;
               appliedPosture=undefined; posturePending=Promise.resolve(); postureIdle=true; postureContinuation=false;
               const wanted=askStop(), wantedPermission={...(turn.permissionNow?.() ?? turn)};
               await support.askStop?.apply?.({env,config:turnConfig,turn,askLevel:wanted});
@@ -9070,7 +9117,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             const failedNotice = requiredMissing?.length ? toolsUnavailableNotice(requiredMissing) : null;
             const looseNotice = absentRequired.length ? toolsMayBeLoadingNotice(unavailableLabels(absentRequired))
               : requiredMissing === null && mcpOutcome === "timeout" && requiredMcpNames.length ? toolsMayBeLoadingNotice(unavailableLabels(requiredMcpNames)) : null;
-            const loadingNotice = turn.engineCommand ? null : [failedNotice, looseNotice].filter(Boolean).join("\n\n") || null;
+            const down = mountRelay?.ownerServersDown() ?? [];
+            const loadingNotice = turn.engineCommand ? null : [failedNotice, looseNotice, down.length ? ownerServersDownNotice(down) : null].filter(Boolean).join("\n\n") || null;
             if (!turn.engineCommand && (absentRequired.length || (requiredMissing === null && mcpOutcome === "timeout" && requiredMcpNames.length))) state.mcpReadiness = "unknown";
             requireCommandSession();
             // The exact load can still be replaced by the late effort fallback below.
@@ -9209,6 +9257,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               return;
             }
             if (readsMentions(support.driverKind)) text = turnMentions(turn, text);
+            const leftStep = !turn.engineCommand && leftSteps.has(leftStepKey(turn));
+            if (leftStep) text = `${LEFT_STEP_NOTE}\n\n${text}`;
             mountRelay?.promptStarted();
             const promptIdleMs = acpPromptIdleTimeoutMs();
             // H1-SENDLOCK: after beforeSubmit and the halt check above (Stop keeps its order), a learning turn's session/prompt frame is
@@ -9239,6 +9289,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             }
             // The writer flipped promptSent with the prompt bytes; what used to precede the write follows it in the same tick (no inbound line between).
             if (state.promptSent) {
+              if (leftStep) leftSteps.delete(leftStepKey(turn));
               if (mounted && kept) logMountedDispatch();
               if (compactionCarried !== undefined) recoveryCarried = compactionCarried;
               if (sessionId) quiet?.start(sessionId);

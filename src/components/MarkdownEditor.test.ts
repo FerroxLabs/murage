@@ -1,6 +1,6 @@
 // F4-T4: the Markdown editor surface. Named `.test.ts` like every component
 // test here (node environment, no jsdom): the controller is driven with a
-// real headless Tiptap 3.31.3 editor, and markup goes through
+// real headless Tiptap 3.35.3 editor, and markup goes through
 // `renderToStaticMarkup`. Assertions observe the bytes a save would write,
 // the draft store contents and editor update events, not labels alone.
 import { readFileSync } from "node:fs";
@@ -617,6 +617,30 @@ describe("recovered drafts and closing (fix round 1)", () => {
     expect(controller.getSnapshot().view).toMatchObject({ heldDraftAt: null, recoveredDraftAt: expect.any(Number), draftStatus: "preserved" });
     expect(editor.getMarkdown()).toBe("CRASHED WORK");
     await controller.dispose();
+    expect(memory.records()).toMatchObject([{ content: "CRASHED WORK\n" }]);
+  });
+
+  it("keeps a stored draft when the document is closed while it is still being read (UI-08)", async () => {
+    const read = readCorpus("rich-basic.md");
+    const memory = createMemoryDraftBackend();
+    await createMarkdownDraftStore(memory).preserve({ scope: read.scope, relativePath: read.relativePath },
+      { baseRevision: rev("r0"), content: "CRASHED WORK\n", draftRevision: 1, writer: "crashed-session" });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const drafts = createMarkdownDraftStore({
+      async transact(plan, options) {
+        if (!options.write) await gate;
+        return memory.transact(plan, options);
+      },
+    });
+    const { controller } = setup(read, { drafts });
+    void controller.restoreDraft();
+    const { editor } = attachHeadlessEditor(controller);
+    typeAtEndOfFirstBlock(editor, " new typing");
+    const closing = controller.dispose();
+    release();
+    await closing;
+    await settle();
     expect(memory.records()).toMatchObject([{ content: "CRASHED WORK\n" }]);
   });
 

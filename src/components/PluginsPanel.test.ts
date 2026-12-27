@@ -156,7 +156,9 @@ describe("pending OAuth recovery", () => {
     expect(confirmed).toEqual(["work"]);
     expect(invalid).toEqual(["Enter a label for the account, such as work or personal."]);
     let stopped = false;
-    findElement(form("work"), (el) => el.type === "input")!.props.onKeyDown({ key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+    for (const nativeEvent of [{ isComposing: true }, { keyCode: 229 }]) findElement(form("work"), (el) => el.type === "input")!.props.onKeyDown({ key: "Escape", nativeEvent, preventDefault() {}, stopPropagation() { stopped = true; } });
+    expect([cancelled, stopped], "an input method's Escape drops its candidate, not the form").toEqual([0, false]);
+    findElement(form("work"), (el) => el.type === "input")!.props.onKeyDown({ key: "Escape", nativeEvent: {}, preventDefault() {}, stopPropagation() { stopped = true; } });
     expect(cancelled).toBe(1);
     expect(stopped).toBe(true);
     // The dialog's type size, field length and wording.
@@ -323,8 +325,8 @@ describe("the connected-apps call to action", () => {
   });
 
   it("stays quiet while the panel is showing a remembered inventory", () => {
-    // The stale banner above already explains this launch; a second notice
-    // about the same fact is one too many.
+    // No key is reported and nobody has said whether the saved keys could be
+    // read: the page does not blame a missing key (murage #29).
     expect(notices({ configured: false, stale: true }, fields({ fluxBrokerEnabled: true }))).toEqual([]);
   });
 

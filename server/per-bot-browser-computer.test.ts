@@ -614,8 +614,8 @@ it.skipIf(browserEngineRefusesHost)("tells a bot the truth about its browser, an
     expect(bare).not.toMatch(/In this conversation you can[^\n]*built-in browser/u);
     expect(bare).toMatch(/You do NOT have, this turn:[^\n]*browser/u);
     // and the browser safety prompt rides with the mount, never without it
-    expect(browsing).toMatch(/Take control/u);
-    expect(bare).not.toMatch(/Take control/u);
+    expect(browsing).toMatch(/Take over/u);
+    expect(bare).not.toMatch(/Take over/u);
 
     // COMPUTER — a gap, recorded rather than asserted as correct. The primer's
     // own rule 3 is "ABSENCE IS A FACT … each capability the bot does NOT have

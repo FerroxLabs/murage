@@ -11,7 +11,9 @@ export interface ProviderModel {
   connectionId: string; preset: ProviderPreset; id: string; label: string; enabled: boolean; chatEligible: boolean;
   capabilities: { chat: boolean; vision?: boolean; tools?: boolean; reasoning?: boolean };
   outputModalities: string[]; contextWindow?: number;
-  pricing?: { inputPerMillion?: number; outputPerMillion?: number; source: string; updatedAt: number };
+  pricing?: { inputPerMillion?: number; outputPerMillion?: number; source: string; updatedAt: number;
+    /** The dearer rate the maker charges once a request passes this many input tokens. */
+    longPrompt?: { overInputTokens: number; inputPerMillion: number; outputPerMillion: number } };
 }
 /** `payment` is the provider's HTTP 402 (ERRORS-NAME-THE-SERVICE): before 1.0.18 it fell into `unavailable` and the card said
  * "try again later" to an account that needed payment. */

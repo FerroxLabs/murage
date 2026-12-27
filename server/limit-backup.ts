@@ -53,11 +53,16 @@ export function limitBackupAllowed(from: ModelSelection, fromFacts: BillingFacts
   return !(a && b && a === b);
 }
 
+/** Does this model need the engine's own login? A custom row (a local or own model) does not. */
+export function needsEngineLogin(models: ModelCatalog, model: string): boolean {
+  return models.options.find(option => option.id === model)?.custom !== true;
+}
+
 /** The picker's rule for an engine's own row (src/lib/provider-model-picker.ts pickerModels), asked of the list and sign-in state the picker
  * is given: the engine is there, the model is on its list, and the engine is not signed out. A custom row (a local model) needs no sign-in. */
 export function engineRowUsable(engine: { snapshot: ProviderSnapshot; models: ModelCatalog }, model: string): boolean {
-  const row = engine.models.options.find(option => option.id === model);
-  return engine.snapshot.state === "available" && row !== undefined && (engine.snapshot.authenticated !== false || row.custom === true);
+  return engine.snapshot.state === "available" && engine.models.options.some(option => option.id === model)
+    && (engine.snapshot.authenticated !== false || !needsEngineLogin(engine.models, model));
 }
 
 /** A routine may continue on this backup: "also for routines", and own plan or own key. */

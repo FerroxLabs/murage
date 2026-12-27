@@ -35,7 +35,7 @@ const LOCAL_KINDS: ReadonlySet<string> = new Set(["read", "edit", "delete", "mov
 const SHELL_NAMES: ReadonlySet<string> = new Set(["bash", "commandexecution", "shell", "run_terminal_command", "run_terminal_cmd"]);
 /** 1.0.19 O1: the engine's own stamp namespaces (Fuigo; Grok Build's three map to these, grok.ts toolStamp). A tool stamped
  *  with one is the engine's builtin, never an outside server. */
-const ENGINE_OWN_NAMESPACES: ReadonlySet<string> = new Set(["fuigo_build", "fuigo_build_concise", "fuigo_build_hashline"]);
+export const ENGINE_OWN_NAMESPACES: ReadonlySet<string> = new Set(["fuigo_build", "fuigo_build_concise", "fuigo_build_hashline"]);
 /** O1: the builtin's canonical stamp kind (fuigo-tools ToolKind, snake_case) as an ACP kind, or the source it marks. */
 const ENGINE_OWN_KINDS: Readonly<Record<string, string | OutsideSource>> = {
   read: "read", list_dir: "search", list: "search", search: "search", lsp: "read", memory_search: "read", memory_get: "read",

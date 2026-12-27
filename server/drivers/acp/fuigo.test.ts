@@ -1,3 +1,4 @@
+import { BLOCKED_SAID, EXPIRED_SAID, FLUX_KEY_ANSWERS, FUIGO_401, FUIGO_JANUARY } from "../../testing/flux-key-refusals.ts";
 import { fixtureEngineFence } from "../../testing/mcp-admission-fixture.ts";
 import { fencedTurnInput } from "../engine-input.ts";
 import { steerBusyDesk } from "../../project-card-executor.ts";
@@ -949,6 +950,22 @@ describe("fuigo model pick over the wire", () => {
     { name: "TOML file without either", strict: false, env: () => ({ FUIGO_CONFIG_PATH: overlayFile("overlay.toml", '[session]\ntitle_policy = "engine"\n') }) },
   ])("reads the Fuigo configuration overlay before a cold Flux Auto prompt ($name)", async ({ strict, env }) => {
     const rec = await runTurn({ model: "flux-auto", environment: { ...env(), FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: !strict });
+    expect(lines("set-model.log")).toHaveLength(strict ? 1 : 0);
+    expect(orderOf().includes("prompt")).toBe(!strict);
+  });
+
+  it.each([
+    { file: "managed_config.toml", text: '[model."flux-auto"]\nmodel = "fixture-alias"\n', strict: true },
+    { file: "requirements.toml", text: '[model."flux-auto"]\nmodel = "fixture-alias"\n', strict: true },
+    { file: "managed_config.toml", text: '[endpoints]\nfuigo_api_base_url = "http://127.0.0.1/v1"\n', strict: true },
+    { file: "requirements.toml", text: "[model", strict: true },
+    { file: "managed_config.toml", text: '[session]\ntitle_policy = "engine"\n', strict: false },
+  ])("reads the organization's $file beside config.toml before a cold Flux Auto prompt (strict: $strict)", async ({ file, text, strict }) => {
+    const configDir = join(home, "policy-settings");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, file), text);
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_HOME: configDir, FUIGO_FAKE_NEW_LISTED: "[]", FUIGO_FAKE_SET_MODEL_REFUSAL: STANDARD } });
     expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: !strict });
     expect(lines("set-model.log")).toHaveLength(strict ? 1 : 0);
     expect(orderOf().includes("prompt")).toBe(!strict);
@@ -2699,6 +2716,40 @@ describe("1.0.18 (f): a Flux refusal in Fuigo's own retry notice is sent exactly
     expect(rec.events.filter((e) => e.type === "turn.completed")).toHaveLength(1);
   });
 
+  // FLUXKEYWORDS: January's answers as Fuigo really passes them on: no code, only Flux's sentence.
+  it.each(["1.0.53", "1.0.54"].flatMap(version => ([["januaryExpired", "keyExpired"], ["januaryBlocked", "keyBlocked"]] as const).map(([name, reason]) => [name, version, reason] as const)))("%s through Fuigo %s is named", async (name, version, reason) => {
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_REFUSAL: JSON.stringify({ error: FUIGO_JANUARY(FLUX_KEY_ANSWERS[name].body.error.message, version) }) } });
+    const errors = rec.events.filter((e) => e.type === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ fluxDecision: { reason, action: "STOP", wait: "-" } });
+  });
+  // FLUXKEYWORDS: the two notices Fuigo 1.0.53 sends for one failed attempt; only the second carries Flux's sentence.
+  const authError = (http_status: number, reason: string, attempt = 1) => { const n = retrying(reason, attempt); return { ...n, params: { ...n.params, update: { ...n.params.update, upstream: { http_status, type: "auth_error", codes: ["auth_error"] } } } }; };
+  it("a blocked key's 500 is cancelled at the first notice that names it, and the turn says so", async () => {
+    const rec = await turn([authError(500, "Server error; retrying request"), authError(500, `API error (status 500 Internal Server Error): auth_error: ${BLOCKED_SAID}`)]);
+    expect(log("prompts.log")).toHaveLength(1);
+    expect(log("cancels.log")).toHaveLength(1);
+    expect(rec.events.find((e) => e.type === "runtime.error")).toMatchObject({ fluxDecision: { reason: "keyBlocked", action: "STOP", wait: "-" } });
+    expect(rec.events.filter((e) => e.type === "turn.completed")).toHaveLength(1);
+  });
+  it("a 500 that only mentions a blocked key keeps the engine's one retry", async () => {
+    const rec = await turn([authError(500, `API error (status 500 Internal Server Error): auth_error: The model wrote: ${BLOCKED_SAID}`), reply]);
+    expect(log("cancels.log")).toHaveLength(0);
+    expect(rec.events.find((e) => e.type === "runtime.error")).toBeUndefined();
+  });
+  it.each([
+    ["expired", { message: FUIGO_401(EXPIRED_SAID), error_kind: "auth", upstream: { http_status: 401, type: "auth_error", codes: ["auth_error"] } }, "keyExpired"],
+    ["blocked at 401 (Fuigo drops the code)", { message: FUIGO_401(BLOCKED_SAID), error_kind: "auth", upstream: { http_status: 401, type: "auth_error", code: "other", codes: ["other", "auth_error"] } }, "keyBlocked"],
+    ["January code in the body", { http_status: 401, body: FLUX_KEY_ANSWERS.januaryExpired.body }, "keyExpired"],
+    ["Flux's whole answer as the message", { http_status: 401, message: JSON.stringify(FLUX_KEY_ANSWERS.expired.body) }, "keyExpired"],
+    ["another reason at 401", { message: FUIGO_401("None"), error_kind: "auth", upstream: { http_status: 401, type: "auth_error", codes: ["auth_error"] } }, "keyRefused"],
+  ])("a 401 that ends the prompt names the key: %s", async (_name, data, reason) => {
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_REFUSAL: JSON.stringify({ error: { code: -32000, message: "Internal error", data } }) } });
+    const errors = rec.events.filter((e) => e.type === "runtime.error");
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ fluxDecision: { reason, action: "STOP", wait: "-" } });
+  });
+
   it("a hold gets one engine retry after its wait: nothing is cancelled at the first notice", async () => {
     const once = await turn([retrying(HOLD, 1), reply]);
     expect(log("cancels.log")).toHaveLength(0);
@@ -2816,6 +2867,16 @@ describe("busyloop typed upstream contract (synthetic)", () => {
 
 
 describe("busyloop typed retry notices (synthetic)", () => {
+  it.each(["credit_exhausted", "free_cap_reached", "hourly_burn_limit"])("a 503 that carries %s leaves Fuigo its own retry", async state => {
+    const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([
+      { jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "fake-fuigo-session", update: {
+        sessionUpdate: "retry_state", type: "retrying", attempt: 1, upstream: { state, http_status: 503 }, reason: "Flux is restarting.",
+      } } },
+      { jsonrpc: "2.0", method: "session/update", params: { sessionId: "fake-fuigo-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answered after the retry" } } } },
+    ]) } });
+    expect(rec.events.find(e => e.type === "runtime.error")).toBeUndefined();
+    expect(rec.events.find(e => e.type === "turn.completed")).toMatchObject({ ok: true });
+  });
   it.each(["retrying", "exhausted", "failed"])("%s preserves upstream state before conflicting reason text", async type => {
     const rec = await runTurn({ model: "flux-auto", environment: { FUIGO_FAKE_SCRIPT: JSON.stringify([
       { jsonrpc: "2.0", method: "_fuigo/session_notification", params: { sessionId: "fake-fuigo-session", update: {

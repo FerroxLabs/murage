@@ -86,15 +86,15 @@ export function SidebarYouMenu({
         }}
         onClick={() => setOpen((value) => !value)}
         className={cn(
-          "flex min-h-10 w-full min-w-0 items-center rounded-lg py-1.5 text-left transition-colors hover:bg-raised/60 max-md:min-h-11",
+          "flex min-h-9 w-full min-w-0 items-center rounded-[9px] text-left transition-colors hover:bg-[var(--tile)] max-md:min-h-11",
           "focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus",
-          rail ? "justify-center px-2" : "gap-2.5 px-2.5",
+          rail ? "justify-center px-1" : "gap-2 px-1.5",
           open && "bg-raised",
         )}
       >
-        <InitialsAvatar initials={initials} size={28} />
-        {!rail && <span className="min-w-0 flex-1 truncate text-[14px] text-ink">{name}</span>}
-        {!rail && <ChevronUp size={15} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform", !open && "rotate-180")} />}
+        <InitialsAvatar initials={initials} size={26} />
+        {!rail && <span className="min-w-0 truncate text-[13.5px] font-medium text-ink">{name}</span>}
+        {!rail && <ChevronUp size={14} aria-hidden="true" className={cn("shrink-0 text-ink-secondary transition-transform", !open && "rotate-180")} />}
       </button>
       {/* Focus goes back to your name before the item runs, so whatever it
           opens (Settings, What's new) hands focus back there when it closes. */}

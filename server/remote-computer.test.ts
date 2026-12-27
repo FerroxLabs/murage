@@ -11,14 +11,14 @@ import {
 } from "./remote-computer.ts";
 
 describe("remote Cua computer setup", () => {
-  it("installs one exact checksummed 0.20.0 driver and disables telemetry", () => {
+  it("installs one exact checksummed 0.84.1 driver and disables telemetry", () => {
     const command = remoteComputerBootstrapCommand("Test Bot");
-    expect(REMOTE_CUA_VERSION).toBe("0.20.0");
-    expect(command).toContain("cua_driver-0.20.0-py3-none-manylinux_2_31_x86_64.whl");
-    expect(command).toContain("cua_driver-0.20.0-py3-none-manylinux_2_31_aarch64.whl");
-    expect(command).toContain("f60c35696a37f37ac954935e478ae4754f220856d022036625c9400d72185961");
-    expect(command).toContain("48833bc5e4c60e701fc9eefb57dbac36ec77ef3990f816fbbe85b4e954af2c77");
-    expect(command).toContain(`test "$(${REMOTE_CUA_EXECUTABLE} --version)" = "cua-driver 0.20.0"`);
+    expect(REMOTE_CUA_VERSION).toBe("0.84.1");
+    expect(command).toContain("cua_driver-0.84.1-py3-none-manylinux_2_31_x86_64.whl");
+    expect(command).toContain("cua_driver-0.84.1-py3-none-manylinux_2_31_aarch64.whl");
+    expect(command).toContain("0fb99ccb25e56e4b890208162b24c1dc444332adad761f9fd96412202115fd53");
+    expect(command).toContain("d7370b487875f4fa496544043cfeaa6adc62671b3e01f34a5c232d59a1a4020d");
+    expect(command).toContain(`test "$(${REMOTE_CUA_EXECUTABLE}.bin.new --version)" = "cua-driver 0.84.1"`);
     expect(command).toContain("sha256sum -c -");
     expect(command).toContain("CUA_DRIVER_RS_TELEMETRY_ENABLED=0");
     expect(command).not.toContain("uv pip install");

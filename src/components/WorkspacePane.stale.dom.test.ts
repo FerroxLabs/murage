@@ -103,3 +103,25 @@ it("Save this version refused as changed-while-read names Save, never the pane R
   const shown = [...root.querySelectorAll('[role="alert"]')].map(node => node.textContent);
   expect(shown).toEqual([SAVE_LINE]);
 });
+
+it("a removed file with an unsaved draft says the draft is shown, not what Murage last read", async () => {
+  const gone: Answer = { status: 200, body: { ...(listOk.body as object), entries: [] } };
+  const fetchImpl = async (input: string) => {
+    const answer = input.includes("/read") ? readOk("Draft one") : gone;
+    return { ok: true, status: answer.status, statusText: "", json: async () => answer.body };
+  };
+  const actions: WorkspacePaneAction[] = [{ type: "show" }, { type: "open", scope, relativePath: "notes.md", mode: "edit" }];
+  const clean = actions.reduce(workspacePaneReducer, initialWorkspacePaneState);
+  const dirty = workspacePaneReducer(clean, { type: "setDirty", id: clean.tabs[0]!.id, dirty: true });
+  const missingLine = async (pane: typeof clean) => {
+    const view = mount(createElement(WorkspacePaneSurface, { scope, pane, dispatch: () => {}, labelForScope: () => "Research bot", api: (path: string, init?: RequestInit) => workspaceApi(path, init, fetchImpl), narrow: false, probeMs: 30 }));
+    for (let i = 0; i < 100 && !view.container.querySelector('[data-testid="workspace-document-missing"]'); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    const line = view.container.querySelector('[data-testid="workspace-document-missing"]')?.textContent;
+    view.unmount();
+    return line;
+  };
+  expect(await missingLine(clean)).toContain("What you see here is what Murage last read.");
+  const draft = await missingLine(dirty);
+  expect(draft).toContain("What you see here is your unsaved draft.");
+  expect(draft).not.toContain("last read");
+});

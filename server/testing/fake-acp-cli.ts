@@ -420,6 +420,7 @@ import { logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from 
 import { fakeReviewByTool, fakeReviewReply, fakeReviewToolArgs } from "./fake-review.ts";
 import { replayWebRead, replayCommands } from "./fake-web-read.ts";
 import { callFirstCustomTool, customToolReply, customToolServer } from "./fake-custom-tool.ts";
+import { playEngineEnd } from "./fake-engine-end.ts";
 import { fixtureRequested } from "./fixture-request.ts";
 import { yesterdayAnswer, yesterdaySearchInput, yesterdayTopicOf } from "./owner-day-tool-fixture.ts";
 
@@ -1992,7 +1993,7 @@ function handle(msg: any) {
         writeMainDump(process.env.FAKE_ACP_DUMP, JSON.stringify(dumpState, null, 2));
       }
       const initDelay = Number(process.env.FAKE_ACP_INIT_DELAY_MS) || 0;
-      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1 } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
+      const answer = () => result(msg.id, { protocolVersion: 1, authMethods, ...(process.env.FAKE_ACP_AGENT_VERSION ? { agentInfo: { name: "fixture", version: process.env.FAKE_ACP_AGENT_VERSION } } : {}), ...(mode.startsWith("fuigo-retry:disc-") || process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { agentCapabilities: { _meta: { "fuigo/capabilities": { retryDiscard: { version: 1 } } } } } : {}), ...(process.env.FAKE_ACP_PROMPT_SCOPE === "1" ? { agentCapabilities: { _meta: { "fuigo/promptScope": 1, ...(process.env.FAKE_ACP_RETRY_DISCARD === "1" ? { "fuigo/capabilities": { retryDiscard: { version: 1 } } } : {}) } } } : {}), ...(initCapture ? { agentCapabilities: initCapture.agentCapabilities } : {}), _meta: { modelState: { currentModelId: "fake-acp-model" }, ...fakeAgentVersion() } });
       if (initDelay > 0) setTimeout(answer, initDelay); else answer();
       break;
     }
@@ -2404,6 +2405,19 @@ function handle(msg: any) {
           }, 400);
           break;
         }
+      }
+      // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the engine ends by itself in the middle of this prompt
+      if (process.env.FAKE_ENGINE_END_DIR) {
+        const say = (update: Record<string, unknown>) => out({ jsonrpc: "2.0", method: "session/update", params: { sessionId: msg.params?.sessionId, update } });
+        const chunk = (text: string) => say({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+        const toolCall = { toolCallId: "tc-end", title: "sleep 45", kind: "execute", rawInput: { command: "sleep 45" } };
+        if (playEngineEnd(promptTextOf(msg), {
+          text: chunk,
+          tool: () => say({ sessionUpdate: "tool_call", status: "in_progress", ...toolCall }),
+          card: () => out({ jsonrpc: "2.0", id: 9790, method: "session/request_permission", params: { sessionId: msg.params?.sessionId, toolCall,
+            options: [{ optionId: "allow-once", kind: "allow_once" }, { optionId: "reject", kind: "reject_once" }] } }),
+          finish: () => { chunk(" And the rest."); result(msg.id, { stopReason: "end_turn" }); },
+        })) return;
       }
       if (r3Root) {
         void (async () => {

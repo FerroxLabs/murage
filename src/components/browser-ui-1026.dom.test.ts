@@ -26,6 +26,8 @@ const { ComputerDestinationGrid } = await import("./ComputerPanel");
 const { BrowserExtensionPanel } = await import("./BrowserExtensionPanel");
 const { BrowserChoice } = await import("./BrowserChoice");
 const { BrowserUnavailableRow } = await import("./BrowserUnavailableRow");
+const { BrowserRecoveryAction } = await import("./BrowserRecoveryAction");
+const { selectComputerPanelView, useComputerPanelView } = await import("@/lib/computer-panel-view");
 const { BrowserSetupCard } = await import("./BrowserSetupCard");
 const { BrowserPreflight } = await import("./BrowserPreflight");
 const { useStore } = await import("@/state/store");
@@ -876,5 +878,19 @@ describe("a chosen browser that waits", () => {
     const line = document.querySelector('[data-testid="browser-unavailable-row"]');
     expect(line?.textContent).toContain(text); expect(line?.textContent).not.toMatch(/couldn't start|isn't connected|checking the browser/);
     expect([...line!.querySelectorAll("button")].map(b => b.textContent)).toEqual(["Switch now (stops the turn)"]);
+  });
+});
+
+describe("a recovery that leads to the Browser opens the Browser (1.0.28)", () => {
+  it.each([
+    ["BrowserRecoveryAction.tsx", () => h(BrowserRecoveryAction, { botId: "b1", code: "handoff" })],
+    ["BrowserUnavailableRow.tsx", () => h(BrowserUnavailableRow, { reason: codedBrowserReason("browser_extension_setup_required", "raw", 0), botName: "Sable", botId: "b1" })],
+  ])("%s, also when the bar had the Computer chosen", async (_file, card) => {
+    const View = () => h("i", { "data-view": "" }, useComputerPanelView("b1"));
+    const { container } = mount(h("div", null, h(View), card()));
+    act(() => selectComputerPanelView("b1", "computer"));
+    await act(async () => { container.querySelector("button")!.click(); });
+    expect(forced.dispatch).toHaveBeenCalledWith({ type: "toggleComputer", open: true });
+    expect(container.querySelector("[data-view]")!.textContent).toBe("browser");
   });
 });

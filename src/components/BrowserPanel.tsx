@@ -441,7 +441,7 @@ export function LegacyBrowserPanel({
           // The person may already be typing into the native page. Keep the
           // agent gated even though the durable lease endpoint failed; a
           // subsequent Take control click retries the server transition.
-          setError("Browser control could not be confirmed. The bot stays paused here. Retry Take control.");
+          setError("Browser control could not be confirmed. The bot stays paused here. Retry Take over.");
         } else if (result.failed === "durable-release") {
           setError("Control could not be handed back. The bot stays paused here. Retry Hand back.");
         } else if (result.failed === "native-release") {
@@ -746,7 +746,7 @@ export function LegacyBrowserPanel({
           )}
         >
           <Hand size={14} aria-hidden="true" />
-          {control.held ? "Hand back" : "Take control"}
+          {control.held ? "Hand back" : "Take over"}
         </button>
       </div>
 

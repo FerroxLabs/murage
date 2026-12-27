@@ -1,3 +1,4 @@
+import { BLOCKED_LINE, BLOCKED_SAID, CODEX_JANUARY, EXPIRED_SAID, FLUX_KEY_ANSWERS } from "../testing/flux-key-refusals.ts";
 import { createHash } from "node:crypto";
 import { setOwnWebSearchProviderProbe } from "../../shared/own-servers.ts";
 import { assertConsumingMountAdmission } from "./mcp-mounts.ts";
@@ -513,6 +514,59 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(readFileSync(calls,"utf8").trim().split("\n").filter(l=>l.endsWith("turn/start"))).toHaveLength(1);
   });
 
+  // FLUXKEYWORDS: the notices Codex 0.167.0 sends while it repeats a refused request on its own.
+  const FLUX_ROUTE = { connectionId: "fixture", revision: "1", preset: "flux", protocol: "responses", baseUrl: "https://api.fluxrouter.ai/v1", apiKey: "fixture-key-check", model: "fixture-model" } as const;
+  const notices = async (threadId: string, said: Array<Record<string, unknown>>, keyInfo?: () => Response) => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: unknown) => { asked.push(String(url)); if (!keyInfo) throw new Error("no network"); return keyInfo(); });
+    (await import("../flux-key-health.ts")).resetFluxKeyHealthForTests();
+    try {
+      await create({ mode: "flux-notices", environment: { FAKE_CODEX_NOTICES: JSON.stringify(said) } });
+      await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId, text: "hi", model: "fixture-model", providerRoute: { ...FLUX_ROUTE } });
+      await recorder.until(e => e.type === "turn.completed");
+      return { asked, errors: recorder.events.filter(e => e.type === "runtime.error") as Array<{ message?: string; fluxDecision?: unknown }> };
+    } finally { vi.unstubAllGlobals(); }
+  };
+  it.each([["expired", EXPIRED_SAID, "keyExpired"], ["blocked", BLOCKED_SAID, "keyBlocked"]])("a key that is %s stops Codex at its first retry notice", async (name, said, reason) => {
+    const text = `unexpected status 401 Unauthorized: ${said}, url: https://api.fluxrouter.ai/v1/responses`;
+    const retry = (n: number) => ({ error: { message: `Reconnecting... ${n}/2`, codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 401 } }, additionalDetails: text }, willRetry: true });
+    const { errors, asked } = await notices(`t-codex-key-${name}`, [retry(1), retry(2), { error: { message: text, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } }, willRetry: false }]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ fluxDecision: { reason, action: "STOP", wait: "-" } });
+    expect(asked).toEqual([]);
+  });
+  it.each([["januaryExpired", "keyExpired"], ["januaryBlocked", "keyBlocked"]] as const)("%s, as Codex 0.177.3 passes it on, stops Codex at its first retry notice", async (name, reason) => {
+    const { errors, asked } = await notices(`t-codex-${name}`, CODEX_JANUARY(FLUX_KEY_ANSWERS[name].body.error.message));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ fluxDecision: { reason, action: "STOP", wait: "-" } });
+    expect(asked).toEqual([]);
+  });
+  const HIDDEN = "We’re currently experiencing high demand, which may cause temporary errors.";
+  const hidden = [1, 2].map(n => ({ error: { message: `Reconnecting... ${n}/2`, codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: HIDDEN }, willRetry: true }));
+  const last = { error: { message: HIDDEN, codexErrorInfo: "internalServerError" }, willRetry: false };
+  it("a blocked key behind Codex's own 'high demand' words is read from Flux once and stops the repeats", async () => {
+    const { errors, asked } = await notices("t-codex-hidden-blocked", [...hidden, last], () => Response.json({ info: { blocked: true } }));
+    expect(asked).toEqual(["https://api.fluxrouter.ai/key/info"]);
+    expect(errors.at(-1)).toMatchObject({ message: BLOCKED_LINE, fluxDecision: { reason: "keyBlocked", action: "STOP", wait: "-" } });
+    expect(errors.some(e => e.message === HIDDEN)).toBe(false);
+  });
+  it("the look-up of the key is dropped when the turn ends before Flux answers", async () => {
+    let lookup: AbortSignal | undefined;
+    vi.stubGlobal("fetch", (_url: unknown, init?: RequestInit) => new Promise((_done, fail) => { lookup = init!.signal!; lookup.addEventListener("abort", () => fail(lookup!.reason)); }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    (await import("../flux-key-health.ts")).resetFluxKeyHealthForTests();
+    await create({ mode: "flux-notices", environment: { FAKE_CODEX_NOTICES: JSON.stringify([...hidden, last]) } });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "t-codex-lookup-ends", text: "hi", model: "fixture-model", providerRoute: { ...FLUX_ROUTE } });
+    await recorder.until(e => e.type === "turn.completed");
+    expect(lookup?.aborted).toBe(true);
+  });
+  it.each([["a working key", () => Response.json({ info: { blocked: false } })], ["no answer about the key", undefined]] as const)("with %s Codex's own repeats and words stay", async (_name, keyInfo) => {
+    const { errors, asked } = await notices("t-codex-hidden-busy", [...hidden, last], keyInfo);
+    expect(asked).toHaveLength(1);
+    expect(errors.at(-1)?.message).toBe(HIDDEN);
+    expect(errors.some(e => e.fluxDecision)).toBe(false);
+  });
+
   it("R1 custom OpenAI responses URL stops the reviewer turn/start refusal", async () => {
     process.env.FAKE_CODEX_RETRY_SCALE = "0.001";
     const calls = join(scratch, "r1-calls.log");
@@ -557,6 +611,21 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(recorder.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: false }]);
     expect(recorder.events.findIndex(e => e.type === "runtime.error")).toBeLessThan(recorder.events.findIndex(e => e.type === "turn.completed"));
     expect(recorder.events.some(e => e.type === "turn.retrying")).toBe(false);
+  });
+
+  // CRASHTEXT-1028: a secret that lies across the 400-character cut is no longer whole after the cut, so nothing later can recognise it.
+  it.each(["terminal-error", "terminal-error-duplicate"])("masks a secret in a provider error before it shortens the line (%s)", async (mode) => {
+    const secret = ["sk", "proj", "Fixture0".repeat(6)].join("-");
+    process.env.FAKE_CODEX_LIMIT_TEXT = `${"x".repeat(379)} ${secret} was refused`;
+    onTestFinished(() => { delete process.env.FAKE_CODEX_LIMIT_TEXT; });
+    await create({ mode });
+    await instance.adapter.sendTurn({ cwd: fixtureBotFolder(), threadId: "secret-at-the-cut", text: "hi" });
+    await recorder.until(e => e.type === "turn.completed");
+    const lines = recorder.events.filter(e => e.type === "runtime.error").map(e => e.message);
+    expect(lines, "one line, however often Codex says it").toHaveLength(1);
+    expect(lines[0]).toMatch(/^x{379} /);
+    expect(lines[0]!.length).toBeLessThanOrEqual(400);
+    expect(lines[0], "no part of the secret").not.toContain("Fixture0");
   });
 
   // MAIN-RULING cause22-no-transport-caps: the old hold of 256 early updates / 32 MiB that ended the turn is deleted.
@@ -1617,9 +1686,12 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(started).toMatchObject({ sessionId: "codex-thread-9" });
     await recorder.until((e) => e.type === "turn.completed");
 
-    const methods = JSON.parse(readFileSync(dump, "utf8")).calls.map((c: { method: string }) => c.method);
+    const calls = JSON.parse(readFileSync(dump, "utf8")).calls as Array<{ method: string; params: any }>;
+    const methods = calls.map((c) => c.method);
     expect(methods).toContain("thread/resume");
     expect(methods).not.toContain("thread/start");
+    // a long chat's earlier turns are not sent back: Murage reads none of them from this answer
+    expect(calls.find((c) => c.method === "thread/resume")!.params).toMatchObject({ threadId: "codex-thread-9", excludeTurns: true });
   });
 
   it("falls back to a fresh thread when resume fails", async () => {
@@ -1678,7 +1750,7 @@ describe("CodexDriver turns (fake app-server)", () => {
       await instance.adapter.sendTurn({ threadId: "t-cloud-resume", text: "again", cwd: scratch, resumeCursor: "codex-thread-9", warmIdentity: { botId: "bot-atlas", audience: "owner" } });
       await recorder.until((e) => e.type === "turn.completed");
       const resumed = JSON.parse(readFileSync(dump, "utf8")).calls.find((c: { method: string }) => c.method === "thread/resume");
-      expect(resumed.params).toEqual({ threadId: "codex-thread-9", sandbox: "workspace-write", approvalPolicy: "on-request" });
+      expect(resumed.params).toEqual({ threadId: "codex-thread-9", excludeTurns: true, sandbox: "workspace-write", approvalPolicy: "on-request" });
       // CARDS-WAIT-CODEX-1013: not on a Cloud home yet, row CARDS-WAIT-CODEX-CLOUD
       expect(JSON.parse(readFileSync(dump, "utf8")).argv.join(" ")).not.toContain("code_mode");
       const first = spawned.at(-1)!;
@@ -2949,7 +3021,7 @@ describe("CodexDriver turns (fake app-server)", () => {
         const done = await recorder.until((e) => e.type === "turn.completed");
         expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
         expect(recorder.events.some((e) => e.type === "turn.retrying")).toBe(false);
-        expect(errorsOf()).toEqual(["Codex Test closed (exit code 1) before it finished its reply"]);
+        expect(errorsOf()).toEqual(["Codex Test closed (exit code 1) before it got your message"]);
         expect(existsSync(gate)).toBe(true);
         expect(launches()).toBe("1");
       } finally {

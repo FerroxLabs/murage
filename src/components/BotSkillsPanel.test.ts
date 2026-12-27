@@ -813,6 +813,8 @@ describe("Settings v10 B6: In every message rows lead", () => {
     expect(indexTag(skills[2]!, index)).toBe("In every message");
     expect(indexTag(skills[1]!, index)).toBe("Looked up when needed");
     expect(indexTag(skills[0]!, index)).toBeNull();
+    // marked "only when I ask": it is neither offered nor looked up
+    expect(indexTag({ ...skills[1]!, manualOnly: true }, index)).toBeNull();
   });
 
   it("with no preview (it did not load) keeps the order and claims nothing about any row", () => {

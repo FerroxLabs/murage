@@ -159,6 +159,8 @@ export const OWNER_VOICE_ROUTES = [
 const SUGGESTED_NEXT_ROUTE = { method: "GET", path: /^\/api\/threads\/[\w-]+\/suggested-next$/ } as const;
 const PHONE_OWNER_ROUTES = [
   SUGGESTED_NEXT_ROUTE,
+  // What one step was asked and answered: the harness answers only the owner, in his own conversation (index.ts ownerOnlyTranscript).
+  { method: "GET", path: /^\/api\/threads\/[\w-]+\/steps\/[\w-]+\/detail$/ },
   { method: "GET", path: /^\/api\/room-shares\/[\w-]+$/ },
   { method: "POST", path: /^\/api\/room-shares\/[\w-]+\/(?:share|decline)$/ },
   { method: "POST", path: /^\/api\/groups\/[\w-]+\/room-shares$/ },

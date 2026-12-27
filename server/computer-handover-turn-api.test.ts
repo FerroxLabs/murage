@@ -191,7 +191,7 @@ it.runIf(LOCAL_MOUNTS)("a blocked web page on Auto stays in the mounted browser"
   const turn = await runTurn(bot, "read the menu page on Auto");
   expect(turn.servers.computer, "Auto did not mount this computer").toBeDefined();
   expect(turn.servers.browser, "the browser did not mount").toBeDefined();
-  expect(turn.system, "a blocked web page must stay in the mounted browser").toMatch(/tab_gone twice.*a captcha page, a bot check or a 403.*stop and ask the owner to do that step in the browser.*Take control/);
+  expect(turn.system, "a blocked web page must stay in the mounted browser").toMatch(/tab_gone twice.*a captcha page, a bot check or a 403.*stop and ask the owner to do that step in the browser.*Take over/);
   expect(turn.system).not.toContain("Switching to the computer:");
   expect(await routeLineOf(bot), "a mounted browser got a rung-3 admission line").toBeUndefined();
 }, 60_000);
@@ -273,6 +273,6 @@ it.runIf(LOCAL_MOUNTS)("a blocked web page on this computer asks for browser tak
   const turn = await runTurn(bot, "read the menu page");
   expect(turn.servers.computer, "this computer did not mount").toBeDefined();
   expect(turn.servers.browser, "the browser did not mount").toBeDefined();
-  expect(turn.system).toMatch(/tab_gone twice.*a captcha page, a bot check or a 403.*stop and ask the owner to do that step in the browser.*Take control/);
+  expect(turn.system).toMatch(/tab_gone twice.*a captcha page, a bot check or a 403.*stop and ask the owner to do that step in the browser.*Take over/);
   expect(turn.system).not.toContain("Switching to the computer:");
 }, 60_000);

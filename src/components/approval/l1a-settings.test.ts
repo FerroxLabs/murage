@@ -31,6 +31,16 @@ import { RememberedApprovals, listedGrants } from "@/components/RememberedApprov
 import { PermissionModeMenu } from "@/components/PermissionModeMenu";
 import { LevelExamples } from "./LevelExamples";
 import { OWNER_ROWS } from "../../../shared/level-examples";
+import en from "@/locales/en.json";
+import enLevel from "@/locales/en-ux/l1.json";
+import enCopy from "@/locales/en-ux/lcopyb.json";
+import de from "@/locales/de.json";
+import es from "@/locales/es.json";
+import fr from "@/locales/fr.json";
+import hi from "@/locales/hi.json";
+import ja from "@/locales/ja.json";
+import ptBr from "@/locales/pt-br.json";
+import zh from "@/locales/zh.json";
 
 const BOT = {
   id: "b1", name: "Nova", taskAllowanceCount: 3,
@@ -79,7 +89,7 @@ describe("3.1, 3.2 and 3.4: the level menu", () => {
   it("describes Auto and Full access by what still asks", () => {
     const html = menu(true);
     expect(html).toContain("Asks before paying, emailing someone new, posting in public, or deleting outside its folder.");
-    expect(html).toContain("Still asks before paying, emailing someone new, posting in public, deleting outside its folder, or reading your keys and passwords.");
+    expect(html).toContain("Still asks before paying, emailing someone new, posting in public, or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask.");
   });
   it("renders the table from LEVEL_EXAMPLES with the line under it", () => {
     const html = renderToStaticMarkup(createElement(LevelExamples, { current: "auto" }));
@@ -99,5 +109,33 @@ describe("3.1, 3.2 and 3.4: the level menu", () => {
     expect(html).not.toMatch(/aria-disabled="true"[^>]*data-level-option="auto"/);
     expect(html).toContain("Set this on your computer.");
     expect(html).toContain("Full access and No limits are set on your computer, where you can see what they change.");
+  });
+});
+
+// What the server does at Full access is judged in server/level-examples.test.ts; the words here follow those cells.
+describe("the Full access claims say what the level does", () => {
+  const rowCells = (html: string, id: string) => { const row = html.slice(html.indexOf(`data-level-row="${id}"`)); return row.slice(0, row.indexOf("</tr>")); };
+  it("words the two rows that depend on what the turn has read, and notes the other ways in", () => {
+    const html = renderToStaticMarkup(createElement(LevelExamples, { current: "full", only: "full" }));
+    for (const id of ["delete-outside", "read-keys"]) expect(rowCells(html, id)).toContain("Goes ahead if nothing from outside was read");
+    expect(rowCells(html, "delete-remote")).toContain(">Asks<");
+    expect(html).toContain("At Full access, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking.");
+    expect(html).toContain("With that switch on at Full access, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking.");
+    expect(renderToStaticMarkup(createElement(LevelExamples, { current: "auto", only: "auto" }))).not.toContain("a turn that has read nothing from outside");
+  });
+  it("uses the level card's own sentences in all eight languages", () => {
+    const all: [string, Record<string, unknown>, Record<string, unknown>][] = [
+      ["en", { ...en, ...enLevel }, { ...en, ...enCopy }],
+      ...Object.entries({ de, es, fr, hi, ja, "pt-br": ptBr, zh }).map(([id, words]) => [id, words, words] as [string, Record<string, unknown>, Record<string, unknown>]),
+    ];
+    for (const [id, level, card] of all) {
+      const [, stillAsks, cleanTurn, ...rest] = String(card["ux.lcopyb.level.full"]).split(/(?<=[.。।])\s*/);
+      for (const key of ["ux.l1.level.fullDetail", "ux.l1.confirm.fullStill"]) {
+        expect(String(level[key]).toLowerCase(), `${id} ${key}`).toContain(stillAsks!.toLowerCase());
+        expect(String(level[key]), `${id} ${key}`).toContain(cleanTurn!);
+        // Japanese says "otherwise it asks" in a sentence of its own
+        if (id === "ja") expect(String(level[key]), `${id} ${key}`).toContain(rest[0]!);
+      }
+    }
   });
 });

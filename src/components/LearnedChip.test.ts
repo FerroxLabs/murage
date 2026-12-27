@@ -197,7 +197,8 @@ describe("the component source", () => {
   it("has no modal, no toast and no timer that hides a change", () => {
     expect(source).not.toMatch(/role="(?:alert)?dialog"|aria-modal|createPortal|<dialog|window\.confirm|alert\(/);
     expect(source).toContain("onKeyDown");
-    expect(source).toContain("Escape");
+    // The sheet and the edit box each leave on Escape; ImeGuard.dom.test.ts presses it.
+    expect(source.match(/onKeyDown=\{event => \{ if \(escapeCancels\(event\)/g)).toHaveLength(2);
   });
 });
 

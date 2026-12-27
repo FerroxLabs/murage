@@ -10,6 +10,7 @@ import { deliveryMessage } from "../attention-ui/AttentionCard";
 import { cleanAttentionText, type FloatBot } from "../attention-ui/bridge";
 import { useAttentionItems } from "../attention-ui/useAttentionItems";
 import { usePanelClickGuard } from "../attention-ui/usePanelClickGuard";
+import { escapeCancels } from "@/lib/composer-enter";
 import "../attention-ui/attention-panel.css";
 import "./float.css";
 
@@ -143,7 +144,7 @@ export function FloatPanel({ kind }: { kind: "bubble" | "dock" }) {
     aria-label={t(kind === "bubble" ? "float.bubble" : "float.dock")}
     onContextMenu={event => { event.preventDefault(); void expand(null); }}
     onKeyDown={event => {
-      if (event.key === "Escape") { event.preventDefault(); void collapse(); }
+      if (escapeCancels(event)) { event.preventDefault(); void collapse(); }
       if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); void expand(null); }
     }}>
     <div className="float-strip">{bots?.map(bot => <BotButton key={bot.key} bot={bot} size={kind === "bubble" ? 48 : 44} disabled={refreshing} onClick={() => void expand(bot)} />)}</div>

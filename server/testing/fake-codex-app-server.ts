@@ -87,6 +87,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync, unlinkSync } f
 import { join } from "node:path";
 import { writeFileAtomic } from "../atomic.ts";
 import { callMountedTool, openMountedSession, logProposalTurn, proposalFrom, proposalReply, proposeThroughMcp } from "./fake-mcp-propose.ts";
+import { playEngineEnd } from "./fake-engine-end.ts";
 import { fakeReviewReply } from "./fake-review.ts";
 import { replayWebRead, replayCommands } from "./fake-web-read.ts";
 import { callFirstCustomTool, customToolReply, customToolServer } from "./fake-custom-tool.ts";
@@ -386,7 +387,7 @@ if (mode === "late-output") {
 }
 
 const finishTurn = () => {
-  if (!process.env.FAKE_CODEX_SEARCH_FIRST) notify("item/completed", { item: { id: "i1", type: "commandExecution", status: "completed", exitCode: 0, aggregatedOutput: "" } });
+  if (!process.env.FAKE_CODEX_SEARCH_FIRST) notify("item/completed", { item: { id: "i1", type: "commandExecution", status: "completed", exitCode: 0, aggregatedOutput: process.env.FAKE_CODEX_OUTPUT ?? "" } });
   if (process.env.FAKE_CODEX_NO_WEB_SEARCH !== "1") notify("item/completed", { item: { id: "w1", type: "webSearch", status: "completed" } });
   if (mode === "stream") {
     // token deltas, then the whole message — the driver must not double-emit
@@ -540,12 +541,21 @@ const fakeSessionStart = async () => {
   if (process.env.FAKE_CODEX_SESSION_LOG) appendFileSync(process.env.FAKE_CODEX_SESSION_LOG, `${process.pid} SessionStart\n`);
   await runFakeHooks("SessionStart", { source: "startup" });
 };
-type FakeCall = { replayGate?: string; hookId?: string; helper?: boolean; hookTurnId?: string; concurrent?: boolean; delayMs?: number; runAnyway?: boolean; kind: string; id: string; command?: string; cwd?: string; patch?: string; server?: string; tool?: string; input?: unknown; name?: string; hook?: boolean; escalate?: boolean; failOutput?: string };
+type FakeCall = { gate?: string; item?: Record<string, unknown>; end?: Record<string, unknown>; replayGate?: string; hookId?: string; helper?: boolean; hookTurnId?: string; concurrent?: boolean; delayMs?: number; runAnyway?: boolean; kind: string; id: string; command?: string; cwd?: string; patch?: string; server?: string; tool?: string; input?: unknown; name?: string; hook?: boolean; escalate?: boolean; failOutput?: string };
 const hookNameOf = (call: FakeCall) => call.kind === "shell" ? "Bash" : call.kind === "mcp" ? `mcp__${call.server}__${call.tool}` : call.kind === "other" ? String(call.name) : call.kind;
 const hookInputOf = (call: FakeCall): unknown => call.kind === "shell" ? { command: call.command } : call.kind === "apply_patch" ? { command: call.patch } : call.kind === "mcp" ? (call.input ?? {}) : (call.input ?? {});
 /** One tool call: the hook first (when it is live and the call is not marked to skip it), then item/started and item/completed.
  *  A denied or blocked call never starts. Returns whether it ran. */
 const playFakeCall = async (call: FakeCall): Promise<boolean> => {
+  // kind "item": the app-server item as Codex sends it, started and then completed (`end` merged in, once the `gate` file exists); no hook, no ask
+  if (call.kind === "item") {
+    notify("item/started", { item: { id: call.id, ...call.item } });
+    if (call.gate) await waitForGate(call.gate, 60_000);
+    // `aggregatedOutputRepeat` [text, times]: an output too long to pass in a setting
+    const { aggregatedOutputRepeat: long, ...end } = (call.end ?? {}) as Record<string, unknown> & { aggregatedOutputRepeat?: [string, number] };
+    if (call.end) notify("item/completed", { item: { id: call.id, ...call.item, ...end, ...(long ? { aggregatedOutput: long[0].repeat(long[1]) } : {}) } });
+    return true;
+  }
   const callTurn = call.helper ? 'helper-turn' : nativeTurnId;
   const toolNotify = (method: string, params: Record<string, unknown>) => call.helper
     ? out({ jsonrpc: "2.0", method, params: { threadId: "hook-helper", turnId: callTurn, ...params } }) : notify(method, params);
@@ -944,6 +954,16 @@ process.stdin.on("data", (chunk) => {
           else {out({jsonrpc:"2.0",id:msg.id,result:turnResult()});notify("error",error);notify("turn/completed",{turn:{status:"failed",error}});}
           break;
         }
+        // flux-notices: FAKE_CODEX_NOTICES lists the engine's own error notices in order (each held FAKE_CODEX_NOTICE_MS), then the failed turn
+        if (mode === "flux-notices") {
+          out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
+          const notices = JSON.parse(process.env.FAKE_CODEX_NOTICES ?? "[]"), gap = Number(process.env.FAKE_CODEX_NOTICE_MS ?? 400);
+          notices.forEach((params: any, at: number) => setTimeout(() => {
+            notify("error", params);
+            if (at === notices.length - 1) notify("turn/completed", { turn: { status: "failed", error: params.error } });
+          }, at * gap));
+          break;
+        }
         if (mode === "transient-503") {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "provider returned 503: upstream capacity exceeded" } });
           break;
@@ -986,7 +1006,7 @@ process.stdin.on("data", (chunk) => {
         }
         if (mode === "terminal-error" || mode === "terminal-error-duplicate") {
           out({ jsonrpc: "2.0", id: msg.id, result: turnResult() });
-          const message = "Provider rejected the request";
+          const message = process.env.FAKE_CODEX_LIMIT_TEXT ?? "Provider rejected the request";
           if (mode === "terminal-error-duplicate") notify("error", { message });
           notify("turn/completed", { turn: { status: "failed", error: { message } } });
           break;
@@ -1024,6 +1044,15 @@ process.stdin.on("data", (chunk) => {
         void fakeSessionStart();
         // Bounded-ingress fixtures (A4), keyed on the prompt text.
         const promptText = String(msg.params?.input?.[0]?.text ?? "");
+        // FAKE_ENGINE_END_DIR (fake-engine-end.ts): the turn stays open with its text block unfinished ("text"), or finished with a command running ("tool")
+        let endBlock = "";
+        const completeEndBlock = (text: string) => notify("item/completed", { item: { id: "m-end", type: "agentMessage", text } });
+        const endTool = () => { completeEndBlock(endBlock); notify("item/started", { item: { id: "i-end", type: "commandExecution", command: "sleep 45" } }); };
+        if (playEngineEnd(promptText, {
+          text: (text) => { endBlock = text; notify("item/agentMessage/delta", { itemId: "m-end", delta: text }); },
+          tool: endTool, card: endTool,
+          finish: () => { completeEndBlock(`${endBlock} And the rest.`); notify("turn/completed", { turn: { status: "completed" } }); },
+        })) break;
         // lane review: a review run answers with its verdict (fake-review.ts)
         const reviewText = fakeReviewReply(promptText);
         if (reviewText !== null) {

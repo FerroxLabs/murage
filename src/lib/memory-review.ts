@@ -105,6 +105,7 @@ export function errorSentence(error: unknown): string {
   if (error instanceof TypeError || /failed to fetch|network|load failed/i.test(text)) return w("error.reconnect");
   if (/MEMORY_IMPORT_INDEX_BUILDING/.test(text)) return indexBuildingSentence();
   if (/MEMORY_VERSION_CONFLICT|MEMORY_NOT_FOUND/.test(text)) return w("error.conflict");
+  if (/MEMORY_NOTEBOOK_NOT_CLEANED/.test(text)) return w("error.notebookNotCleaned");
   if (/MEMORY_ACTION_REUSED/.test(text)) return w("error.reused");
   if (/MEMORY_LATER_FULL/.test(text)) return w("error.laterFull");
   if (/MEMORY_UNDO_UNAVAILABLE/.test(text)) return w("error.undoUnavailable");

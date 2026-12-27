@@ -44,7 +44,7 @@ import { OLD_OWNER_HANDOFF_GROUP } from "./pending-delegations-schema.ts";
 import { isDispatchToken, type HandoffDispatchToken } from "./handoff-capability.ts";
 import { sweepAddedOrphans } from "./added-table-lifecycle.ts";
 import { writeRequestStatus } from "./room-request-status.ts";
-import type { MurageStatus } from "./murage-status.ts";
+import { status, type MurageStatus } from "./murage-status.ts";
 import { forgetHeldRequest, forgetHeldSql, forgetRefsScope, forgetRefsTable, recordForgetRefs } from "./forget-refs.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
@@ -363,7 +363,8 @@ function withTx<T>(db: DatabaseSync, operation: () => T): T {
       db.exec(nested ? `RELEASE ${point}` : "COMMIT");
       return result;
     } catch (error) {
-      db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK");
+      // SQLite ended the whole transaction itself (a full disk): nothing is left to roll back, and the caller must see that first error
+      if (db.isTransaction) db.exec(nested ? `ROLLBACK TO ${point}; RELEASE ${point}` : "ROLLBACK");
       throw error;
     }
   });
@@ -1632,6 +1633,22 @@ function closeIfForgetHeld(db: DatabaseSync, id: string): boolean {
   // through the ordinary completion (Astra fencebuild3 High 5/7): a waiting parent is woken, an owner send's chip is made and held
   if (!isTerminalRoomRequestState(row.state as RoomRequestState)) completeRequest(db, id, { state: "cancelled", now: Date.now(), outcomeNote: FORGET_HELD_NOTE }, forgetCompletionHooks, { continuation: true });
   return true;
+}
+
+/** An owner send that was taken out of its queue and never became its line: closed, never queued again. It may have been refused already (the refusal's
+ * line and this close are two writes), so only the owner sends its words again. For a start, and for a step back to a version whose start would send it. */
+export function closeClaimedOwnerSend(db: DatabaseSync, id: string, hooks: CompletionHooks = {}): void {
+  if (closeIfForgetHeld(db, id)) return;
+  completeRequest(db, id, { state: "failed", now: Date.now(), outcomeNote: "could not start", ending: status("delegated_turn_could_not_start", { why: "setup" }) }, hooks);
+}
+/** Before a step back: every claimed owner send without its line is closed by the same rule the start uses. No chip is made here: the older start makes one
+ * for a closed send that owes its words. One with its line stays as it is: every version's start completes it. All of them or none. */
+export function closeClaimedOwnerSendsForStepBack(db: DatabaseSync): void {
+  withTx(db, () => {
+    const claimed = db.prepare(`SELECT id FROM room_requests r WHERE state='running' AND verb='owner_send' AND NOT EXISTS
+      (SELECT 1 FROM messages m WHERE m.thread_id=COALESCE(r.target_thread_id, r.root_thread_id) AND m.role='user' AND json_extract(m.json,'$.requestId')=r.id)`).all();
+    for (const row of claimed) closeClaimedOwnerSend(db, String(row.id));
+  });
 }
 
 /** A dispatched request whose turn could not start after all (the arbiter

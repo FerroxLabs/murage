@@ -6,16 +6,18 @@
 // where the switch never ended: two paused tasks in two older chats with no sites, more stopped ones, no profile stored yet.
 // Declared fakes, none of them the thing under test: the fake Claude CLI, the native-messaging registration, the extension's answers.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 import { runNativeHost, readHostConfig, FrameDecoder, encodeFrame } from "../electron/browser-extension-host.mjs";
+import { dataDirLeasePaths } from "../electron/data-dir-lease.mjs";
+import { makePrivateTestSubdirectory, writePrivateTestFile } from "./testing/private-test-dir.ts";
 
 // The broker socket must stay under the 100-byte Unix limit: a short runtime root outside the fixture's data dir.
-const runtimeRoot = mkdtempSync(join(tmpdir(), "bpsw-"));
+const runtimeRoot = mkdtempSync(join(process.platform === "win32" ? tmpdir() : realpathSync("/tmp"), "bpsw-"));
 const gate = join(runtimeRoot, "let-go");
 const HELD = "HOLD-THIS-TURN";
 const instrumentation = `
@@ -110,7 +112,7 @@ beforeAll(async () => {
   headers = { "x-murage-surface": "desktop", "x-murage-surface-secret": (await api("GET", "/api/desktop-secret")).body.secret };
   model = (await api("GET", "/api/instances")).body.instances.find((instance: any) => instance.instanceId === "verification").models.options[0].id;
   expect((await api("PATCH", "/api/config", { features: { browser: true } })).status).toBe(200);
-  const workspaceId = createHash("sha256").update(fixture.info.dataDir).digest("hex").slice(0, 24);
+  const workspaceId = createHash("sha256").update(dataDirLeasePaths(fixture.info.dataDir).canonicalDataDir).digest("hex").slice(0, 24);
   for (const n of [0, 1]) {
     const { bot } = (await api("POST", "/api/bots", { name: `Switch fixture ${n}`, modelSelection: { instanceId: "verification", model } })).body;
     expect((await api("PATCH", `/api/bots/${bot.id}`, { composio: false })).status).toBe(200);
@@ -134,8 +136,8 @@ beforeAll(async () => {
     for (const old of ["old1", "old2", "old3"]) chromeTasks.set(`${old}_${n}`, { generation: 5, state: "stopped", tabs: [] });
   }
   const folder = join(fixture.info.dataDir, "browser-extension"), file = join(folder, "state.json");
-  mkdirSync(folder, { recursive: true, mode: 0o700 }); chmodSync(folder, 0o700);
-  writeFileSync(file, JSON.stringify({ version: 2, bindings: records }), { mode: 0o600 });
+  makePrivateTestSubdirectory(folder); if (process.platform !== "win32") chmodSync(folder, 0o700);
+  writePrivateTestFile(file, JSON.stringify({ version: 2, bindings: records }));
   expect((await api("POST", `/api/bots/${bots[0]!.id}/browser-extension`, { action: "connect" })).status).toBe(200);
   await vi.waitFor(() => expect(readdirSync(runtimeRoot, { recursive: true, encoding: "utf8" }).some((n) => n.endsWith("native-host.json"))).toBe(true), { timeout: 15_000 });
   chrome = connectChrome();

@@ -39,7 +39,8 @@ export function TodayQuickAnswer({ request, labelledBy, onSettled, onSaid }: Tod
     return () => controller.abort();
     // `version` changes when the card does; onSaid is a fresh closure each render, so it is not a dependency.
   }, [threadId, messageId, version]);
-  if (!card) return null;
+  // The row's own Review opens the whole request; here it only says what is asked.
+  if (!card || request.review) return null;
   // q1026-carried-b H58: a bot's own-settings change shows its writer card (fields, Allow / Don't allow), never a one-click answer.
   if (isOwnWriteCard(card)) return <OwnWriteCard threadId={threadId} message={{ id: messageId, card } as Message} onSettled={onSettled} />;
   return <InboxQuickAnswer threadId={threadId} card={card} botName={request.botName} labelledBy={labelledBy} onSettled={onSettled} />;

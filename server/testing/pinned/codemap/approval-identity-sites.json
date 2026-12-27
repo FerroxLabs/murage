@@ -3093,9 +3093,9 @@
     {
       "tag": "P10",
       "file": "server/drivers/muse-code.ts",
-      "line": 1121,
-      "source": "        summary: redactSecretsInText(oneLine(shell ?? subject.path ?? subject.host ?? subject.target ?? approval.toolName ?? `${ENGINE} asks to continue`, 500)),",
-      "hash": "5079f1221ef1b7d27e8dfb6ef8103190e231f6769365c4e178a26942509d6925",
+      "line": 1158,
+      "source": "        summary: redactSecretsInText(target ?? approval.toolName ?? `${ENGINE} asks to continue`),",
+      "hash": "10643b9472527eba0040a0ebb363e6c144d6b816268110147cd99526bcf03215",
       "disposition": "S5 migration: native engine envelope or policy routing; route identity through the shared constructor; arguments remain payload."
     },
     {
@@ -4053,9 +4053,9 @@
     {
       "tag": "P4",
       "file": "server/drivers/pi.ts",
-      "line": 727,
-      "source": "    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool.slice(0, 300)}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCal",
-      "hash": "b9c2bc43fe01192c5982a07ae69dbdff3dec54b9fdbecc01286c0918cb69af41",
+      "line": 757,
+      "source": "    return { tool: name, summary: phoneAskLine(name, input, phoneTurn) ?? `${mcpTool}${note}`, ...(boundedToolInput(input) ? { toolInput: boundedToolInput(input) } : {}), toolCall: { name, inp",
+      "hash": "32c1bbd570b427571cd9bb9afda65bd99a154120c10520d2e20beb6d86f0b312",
       "disposition": "Borrow audit q1026-green2 (no non-owner use of an owner approval): Pi gate ask for a mounted MCP tool: identity mcp/<mount>__<tool>. The mount must match exactly one F4 record by exact engineName (pi.ts:719-721), else unproven. The diff only adds phoneTurn to the summary"
     },
     {
@@ -4153,6 +4153,22 @@
       "source": "    if (call?.engine !== \"acp\" || resolved.kind !== \"engine\" || !resolved.byKind || commandArgument(resolved.input) !== undefined) return false;",
       "hash": "6c4097458cc377a5657dd684a4a46b5f16ffa5f6e42709c47b24cecf18a0e3ba",
       "disposition": "Read q1026-linuxnew4 (57d578ddeb8, project folder approvals on ACP drivers): projectFileApproval refuses the project folder allow when the ask is not a plain ACP file tool or carries a command. Only narrows: every outcome of this check returns false (the file asks as before) or falls through to the folder checks below it, and a turn that is not the owner's returned false before it (project-work-profile.ts:59)."
+    },
+    {
+      "tag": "P10",
+      "file": "server/step-facts.ts",
+      "line": 57,
+      "source": "  if (typeof (input.tool_name ?? input.toolName) === \"string\") return undefined;",
+      "hash": "1aef6a7ebca9879f3dcfc6de67912d6f7db04fbfc12c0510aa9d3e978815a09c",
+      "disposition": "Display only: what a stored step row names (file or folder). A call that wraps another tool names nothing; no approval, grant or routing reads the result."
+    },
+    {
+      "tag": "P10",
+      "file": "server/drivers/antigravity.ts",
+      "line": 1202,
+      "source": "                const denied = relay ? relay.decision(key) === \"deny\" : askHookRefused && !(ANTIGRAVITY_ASK_READS as readonly string[]).includes(String(payload.tool_name ?? \"\"));",
+      "hash": "ed2de1fe001787eb22853040ac8d321532ac1b6778d231f514a3eee1e3ccff63",
+      "disposition": "Display only: whether a step's row says it was refused before it ran. The Ask hook lets no tool but a read run, so a failed read is not said to be refused; no approval, grant or routing reads the result."
     }
   ]
 }

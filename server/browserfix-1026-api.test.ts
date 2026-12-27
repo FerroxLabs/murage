@@ -815,7 +815,7 @@ it.each(["owner", "room", "owner with screen"])("browsermode direct %s: the firs
       expect(web.body).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining("do web pages with the agent_browser tools") }] });
       expect(hostCalls().slice(before), "the connected web step made zero cua-driver calls").toEqual([]);
     }
-    expect(dump()?.systemPrompt, "blocked pages use browser takeover on owner and room turns").toContain("do that step in the browser (use Take control)");
+    expect(dump()?.systemPrompt, "blocked pages use browser takeover on owner and room turns").toContain("do that step in the browser (use Take over)");
     expect(contacts, "the admitted turn actually reached the owner's CDP socket").toBe(1);
     expect(await notesOf(threadId), "the slow step after Connect adds no second browser card").toEqual(notes);
   } finally {

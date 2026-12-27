@@ -152,6 +152,7 @@ export function pickerRowTitle(row: Pick<PickerModel, "selection"|"pricing">): s
   return [
     `Input $${row.pricing.inputPerMillion ?? 'unknown'}/M`,
     `Output $${row.pricing.outputPerMillion ?? 'unknown'}/M`,
+    ...(row.pricing.longPrompt ? [`Over ${row.pricing.longPrompt.overInputTokens.toLocaleString('en-US')} prompt tokens: input $${row.pricing.longPrompt.inputPerMillion}/M, output $${row.pricing.longPrompt.outputPerMillion}/M`] : []),
     dollarOfTokens(row.pricing),
     row.pricing.source,
     new Date(row.pricing.updatedAt).toLocaleDateString(),

@@ -8,7 +8,7 @@ import { DATA_DIR } from "./config.ts";
 import { ownedPath, WorkspaceTreeError, type RootSnapshot } from "./data-roots.ts";
 import { taskWorkspacePath } from "./workspace.ts";
 import { linkMoves, ownLinkTail, readLinkIdentity, sameLinkIdentity, removeLinkChecked, relinkDirectoryChecked, LinkIdentityError, NotALinkError, type LinkIdentity, removeLinkWithRetry } from "./link-removal.ts";
-import { skillAvailableForAudience, listSkills, snapshotProceduralSkill, assertSkillProcedureEvidence, type SkillProcedureContext, type SkillProcedureEvidence, fitSkillIndex, skillIndexOmissionNotice, nativeLinkPointsToSkill, onSkillsSwitchedOff, sweepBotSkills, LinkedSkillFileError } from "./skills.ts";
+import { skillAvailableForAudience, listSkills, snapshotProceduralSkill, assertSkillProcedureEvidence, type SkillProcedureContext, type SkillProcedureEvidence, fitSkillIndex, manualOnlySkill, skillIndexOmissionNotice, nativeLinkPointsToSkill, onSkillsSwitchedOff, sweepBotSkills, LinkedSkillFileError } from "./skills.ts";
 import { skillFileText, skillsForAudience, skillsForBot, type BundledSkill, type LiveUserScope } from "./skill-library.ts";
 import type { InstalledPlaybook } from "./store.ts";
 
@@ -296,13 +296,18 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
   // does not refuse the turn when no link is left behind: the index below
   // names each pinned SKILL.md by its exact path, and the caller tells the
   // user which skills it affected. A link it could not remove refuses it.
+  // A skill marked "only when I ask" stays pinned for the owner's /name; the engine is neither told of it nor given a link.
+  const offered=bundle.imported.filter(skill=>{
+    const file=bundle.files.find(file=>file.path===`skills/${skill.name}/SKILL.md`);
+    return !file||!manualOnlySkill(Buffer.from(file.bytes,"base64").toString("utf8"));
+  });
   const unlinked:string[]=[];
   if(native){
-    const pinned=new Set(bundle.imported.map(skill=>skill.name));
+    const pinned=new Set(offered.map(skill=>skill.name));
     sweepRelinks(desk,threadId,root);
     for(const dir of [".claude/skills",".agents/skills",".grok/skills"]){
       const directory=join(desk,dir),dirTag=dir.split("/")[0]!.slice(1);
-      if(!bundle.imported.length){if(!existsSync(directory))continue;try{ownedDirectory(directory);}catch{continue;}}
+      if(!offered.length){if(!existsSync(directory))continue;try{ownedDirectory(directory);}catch{continue;}}
       else ownedDirectory(directory);
       for(const name of readdirSync(directory)){
         if(pinned.has(name))continue;
@@ -311,7 +316,7 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
         if(ownLinkTail(identity.text,{threadId,name,target})!=="ours")continue;
         replaceOwnLink(desk,threadId,dirTag,name,link,target,identity,false);
       }
-      for(const skill of bundle.imported){
+      for(const skill of offered){
         const link=join(directory,skill.name),target=join(root,"skills",skill.name);
         let identity:LinkIdentity|undefined;
         try{const stat=lstatSync(link,{throwIfNoEntry:false});if(stat)identity=readLinkIdentity(link);}catch(error){foreignFailure(error);}
@@ -326,7 +331,7 @@ export function preparePinnedProcedures(botId:string,threadId:string,pin:Procedu
   }
   // A skill that does not fit the index is counted in a notice, not dropped
   // without a word (upstream #2060).
-  const candidates=bundle.imported.map(skill=>`- ${skill.name}: ${skill.description} Read ${JSON.stringify(join(root,"skills",skill.name,"SKILL.md"))}.`);
+  const candidates=offered.map(skill=>`- ${skill.name}: ${skill.description} Read ${JSON.stringify(join(root,"skills",skill.name,"SKILL.md"))}.`);
   const lines=fitSkillIndex(candidates,(kept,omitted)=>importedSkillsPrompt(kept,omitted));
   // `ownerRoot`: the folder holding the owner's own skills, for the owner turn's engine to read (index.ts grantedDirs).
   return {catalogue:bundle.catalogue.map(skill=>({...skill,directory:at(skill.directory)})),playbooks:bundle.playbooks,

@@ -82,6 +82,7 @@ export class PushOutbox {
   private readonly warn: (hook: string, error: unknown) => void;
   private readonly onExhausted: (row: PushEventRow) => void;
   private running: Promise<{ attempted: number }> | null = null;
+  private again = false;
   /** Rows held from their claim to their send's completion, by run() and sendNow() alike (5.5, F60). Lost with the process; boot
    *  ends every ringing intent (T7b) before either path starts. */
   private readonly inFlight = new Set<string>();
@@ -158,8 +159,9 @@ export class PushOutbox {
   }
 
   /** A phone job is parked (S15): one push, to the one phone chosen for the job. No presence hold, since a job is always for the phone, and no
-   *  content: the row carries the operation id as its request id so resolve() can withdraw it. Returns the rows queued (0 or 1). */
-  enqueueDeviceJob(n: { bindingId: string; botId: string; threadId: string; operationId: string; expiresAt: number }): number {
+   *  content: the row carries the operation id as its request id so resolve() can withdraw it, and the job's own event reference, which is what the
+   *  phone asks for when the owner opens the notification. Returns the rows queued (0 or 1). */
+  enqueueDeviceJob(n: { bindingId: string; botId: string; threadId: string; operationId: string; eventRef: string; expiresAt: number }): number {
     const { store, world } = this;
     if (!world.visible(n.threadId)) return 0;
     if (world.deviceJobCapable && !world.deviceJobCapable(n.bindingId)) return 0;
@@ -168,7 +170,7 @@ export class PushOutbox {
     if (!binding || !secret) return 0;
     const now = this.now();
     store.insertEvent({
-      eventRef: this.randomRef(), bindingId: binding.bindingId, kind: "device-job", category: "device-job", botId: n.botId, threadId: n.threadId,
+      eventRef: n.eventRef, bindingId: binding.bindingId, kind: "device-job", category: "device-job", botId: n.botId, threadId: n.threadId,
       requestId: n.operationId, messageId: null, collapseKey: collapseKey(secret, n.operationId), threadGroup: threadGroup(secret, n.botId),
       revision: store.nextRevision(n.threadId, n.operationId), timeSensitive: false, resolvedBy: null, createdAt: now, expiresAt: n.expiresAt,
       holdUntil: now, state: "pending", attempts: 0, nextAttemptAt: now, phoneUsed: this.phoneUsed(n.threadId),
@@ -295,9 +297,22 @@ export class PushOutbox {
     return { badge: this.world.badge(), items };
   }
 
+  /** One flush at a time. One asked for while another runs may be about a row that run did not read, so it runs once more afterwards. */
   flush(): Promise<{ attempted: number }> {
-    this.running ??= this.run().finally(() => { this.running = null; });
+    if (this.running) this.again = true;
+    else this.running = this.runAll();
     return this.running;
+  }
+
+  private async runAll(): Promise<{ attempted: number }> {
+    let attempted = 0;
+    try {
+      do {
+        this.again = false;
+        attempted += (await this.run()).attempted;
+      } while (this.again);
+    } finally { this.running = null; }
+    return { attempted };
   }
 
   private async run(): Promise<{ attempted: number }> {

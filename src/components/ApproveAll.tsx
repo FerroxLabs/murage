@@ -51,7 +51,9 @@ export function useApproveAllSurface(key: string | number = 0): [ApproveAllSurfa
 /** What the person saw when they pressed (designs/APPROVALS-SIMPLE-1018-gotit-design.md, Opus r2 High): the interaction
  *  it belongs to, the list generation, and a copy of the on-screen ok rows, taken at the click before any await. A press
  *  approves exactly this set or nothing. */
-export interface PressSnapshot { id: number; gen: string; ready: readonly string[]; screen?: PreviewScreen }
+export interface PressSnapshot { id: number; gen: string; ready: readonly string[]; screen?: PreviewScreen;
+  /** a chat press: the requests it answers, those of `ready` that were on the list when it was shown */
+  asks?: readonly string[] }
 export function pressSnapshot(now: { gen: string; ready: readonly string[]; screen?: PreviewScreen }, id: number): PressSnapshot {
   // the screen's query too (RESIDUALS-1018-B row 6): the preview reads the page the press was made over
   return { id, gen: now.gen, ready: [...now.ready], ...(now.screen ? { screen: { ...now.screen } } : {}) };
@@ -245,10 +247,16 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   const label = chat ? t("approveAll.buttonAll")
     : counts.rest === 0 ? t("approveAll.button", { n: counts.ok })
     : approveAllLabel(counts, { approve: ok => t("approveAll.approveCount", { ok }), look: rest => t("approveAll.needLook", { rest }) });
+  // A chat press answers the requests its list was shown with; one that arrives after that waits for the next press. The
+  // list counts as shown anew when a press has ended or said why it could not go on.
+  const shownWith = useRef<readonly string[] | null>(null);
+  if (chat) shownWith.current = !surface.show || !counts.visible ? null : shownWith.current ?? [...ready];
   if (!surface.show) return null;
   if (!counts.visible && (step.at === "idle" || step.at === "caution")) return null;
 
-  const closeWith = (line: string) => { setStep({ at: "note", line }); onChanged?.(); };
+  const closeWith = (line: string) => { shownWith.current = null; setStep({ at: "note", line }); onChanged?.(); };
+  const asShown = (press: PressSnapshot): PressSnapshot =>
+    chat && shownWith.current ? { ...press, asks: press.ready.filter((key) => shownWith.current!.includes(key)) } : press;
   /** Apply the bound cards. Every post (and the phone's one signed retry) first checks the list has not moved. `notes` is
    *  what a chat press adds under the result line (the cards that wait for their own Allow, a press-again nudge). */
   const apply = async (preview: ApproveAllPreview, cards: EligibleCard[], press: PressSnapshot, names: string[], notes = "") => {
@@ -283,6 +291,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
       if (message && code !== "cancelled") setError(message);
       setStep({ at: "idle" });
     } finally {
+      shownWith.current = null;
       gate.done();
     }
   };
@@ -292,7 +301,9 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // the preview against what was asked (a protocol error is the failed-preview line, never "changed"), then the next
   // window. Windows without eligible cards are read only; a batch exists only for the window that has some.
   const runThread = async (press: PressSnapshot, ticket: number) => {
-    const asked = threadWindows(press.ready.map((key) => requestIdOfKey(threadId!, key)).filter((id): id is string => id !== null));
+    const asks = press.asks ?? press.ready;
+    const arrived = asks.length < press.ready.length;
+    const asked = threadWindows(asks.map((key) => requestIdOfKey(threadId!, key)).filter((id): id is string => id !== null));
     let excluded = 0;
     let closed = 0;
     for (let at = 0; at < asked.length; at += 1) {
@@ -313,12 +324,12 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
       if (bound.at === "empty") { excluded += bound.excluded; closed += bound.closed; continue; }
       const windowsRemain = at < asked.length - 1;
       const asPreview = threadAsPreview(preview, windowsRemain);
-      const notes = threadResultNotes(excluded + bound.excluded, bound.later > 0 || windowsRemain);
+      const notes = threadResultNotes(excluded + bound.excluded, bound.later > 0 || windowsRemain || arrived);
       if (surface.app === "phone") { setStep({ at: "sheet", preview: asPreview, cards: bound.cards, press, notes }); return; }
       await apply(asPreview, bound.cards, press, [...new Set(bound.cards.map((card) => botName(card.botId)))], notes);
       return;
     }
-    closeWith(noEligibleOutcome({ excluded, closed }) === "eachOwn" ? t("approveAll.eachOwn") : t("approveAll.none"));
+    closeWith(arrived ? t("approveAll.changed") : noEligibleOutcome({ excluded, closed }) === "eachOwn" ? t("approveAll.eachOwn") : t("approveAll.none"));
   };
 
   // Single flight (review H2): a second press while a preview loads does nothing, and a preview (or its failure) that
@@ -326,6 +337,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // `press` was taken at the click; nothing below reads the rows on screen again except to check they have not moved.
   const run = async (press: PressSnapshot) => {
     if (!stillPressed(press, live.current)) { if (live.current.mounted) closeWith(t("approveAll.changed")); return; }
+    if (press.asks?.length === 0) { closeWith(t("approveAll.changed")); return; }
     const ticket = gate.begin();
     if (ticket === null) return;
     setError(null);
@@ -432,7 +444,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   // row that arrives during the save is never approved; a moved list says so and applies nothing.
   const gotIt = async (dontShow: boolean) => {
     if (stepNow.current.at !== "caution") return; // a second Got it while this one saves does nothing
-    const snap = pressSnapshot(live.current, act());
+    const snap = asShown(pressSnapshot(live.current, act()));
     const saving: Step = { at: "saving", n: snap.ready.length };
     stepNow.current = saving;
     setError(null);
@@ -445,7 +457,7 @@ export function ApproveAllButton({ ready, listed, threadId, counts: displayedCou
   const press = () => {
     const id = act();
     // T12 D1: on the desktop's own list the caution is folded into the review panel's footer
-    if (surface.cautionDismissed || (surface.app === "desktop" && !chat)) void run(pressSnapshot(live.current, id));
+    if (surface.cautionDismissed || (surface.app === "desktop" && !chat)) void run(asShown(pressSnapshot(live.current, id)));
     else setStep({ at: "caution" });
   };
   const cancel = () => { act(); setError(null); setStep({ at: "idle" }); };
@@ -598,10 +610,11 @@ export function ApproveAllReview({ rv, mode, line, perCard, botName, botOf, onTo
                     const wants = t("ux.l2b.door.wants", { bot: name, wants: card.wants ? lowerFirst(card.wants) : t(`ux.l2b.door.wantsKind.${["command", "edit", "app"].includes(card.kindLine) ? card.kindLine : "other"}` as LocaleKey) });
                     return <li key={`${card.threadId}:${card.requestId}`} data-request-id={card.requestId} data-gone={gone ? "true" : undefined} className="flex items-start gap-2 break-words">
                       {box([card.requestId], wants, gone)}
-                      <span className={gone ? "text-ink-secondary" : "text-ink"}>
+                      <span className={`min-w-0 ${gone ? "text-ink-secondary" : "text-ink"}`}>
                         {wants}{rv.fresh.has(card.requestId) && <span data-testid="approve-all-new" className="ml-2 text-[12px] text-accent">{t("approveAll.review.new")}</span>}
                         <span className="block text-[12px] text-ink-secondary">{kindWords(card.kindLine)}</span>
-                        {[detail.tool, detail.subtitle, detail.summary].filter(Boolean).map((text) => <span key={text} className="block text-[12px] text-ink-secondary">{text}</span>)}
+                        {/* as it will run: every blank and line break takes its own room, also at the end of a line */}
+                        {[detail.tool, detail.subtitle, detail.summary].filter(Boolean).map((text) => <span key={text} className="block whitespace-break-spaces text-[12px] text-ink-secondary">{text}</span>)}
                         {detail.held && <span data-testid="approve-all-held" className="block text-[12px] text-ink-secondary">{localizeOutsideNote(detail.held)}</span>}
                         {gone && <span data-testid="approve-all-gone" className="block text-[12px] text-ink-secondary">{t("approveAll.review.gone")}</span>}
                         {perCard?.has(card.requestId) && <span data-testid="approve-all-result" className="block text-[12px] font-medium text-ink">{perCard.get(card.requestId)}</span>}

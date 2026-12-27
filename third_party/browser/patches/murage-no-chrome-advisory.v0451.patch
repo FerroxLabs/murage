@@ -1,0 +1,45 @@
+diff --git a/cli/src/browser_security.rs b/cli/src/browser_security.rs
+index bdb22bce..3be7d7c2 100644
+--- a/cli/src/browser_security.rs
++++ b/cli/src/browser_security.rs
+@@ -45,7 +45,9 @@ fn refresh_in_flight() -> &'static AtomicBool {
+ /// A missing or stale feed starts a background refresh and reports `Pending`,
+ /// so no command waits on the network for this check.
+ pub(crate) async fn outdated_warning(product: &str) -> OutdatedCheck {
+-    if cfg!(test) {
++    // Murage patch: the advisory fetches a Google feed for every daemon. The embedding app pins and audits
++    // its own Chrome, so the engine makes no such request unless AGENT_BROWSER_CHROME_ADVISORY=1 opts in.
++    if cfg!(test) || !advisory_enabled(std::env::var_os("AGENT_BROWSER_CHROME_ADVISORY").as_deref()) {
+         return OutdatedCheck::Decided(None);
+     }
+     let lower = product.to_ascii_lowercase();
+@@ -65,6 +67,11 @@ pub(crate) async fn outdated_warning(product: &str) -> OutdatedCheck {
+     OutdatedCheck::Decided(warning_from_feed(installed, &feed))
+ }
+ 
++/// Murage patch: only an explicit "1" turns the advisory fetch on.
++fn advisory_enabled(value: Option<&std::ffi::OsStr>) -> bool {
++    value.is_some_and(|v| v == "1")
++}
++
+ /// The cached feed body while its last successful fetch is younger than
+ /// [`FEED_TTL`].
+ fn cached_feed() -> Option<String> {
+@@ -223,6 +230,17 @@ fn warning_from_feed(installed: Version, feed: &str) -> Option<String> {
+ 
+ #[cfg(test)]
+ mod tests {
++    // Murage patch: the launch-time advisory fetch is opt-in.
++    #[test]
++    fn advisory_fetch_is_off_unless_explicitly_enabled() {
++        use std::ffi::OsStr;
++        assert!(!super::advisory_enabled(None));
++        for off in ["", "0", "true", "yes", " 1"] {
++            assert!(!super::advisory_enabled(Some(OsStr::new(off))), "{off:?}");
++        }
++        assert!(super::advisory_enabled(Some(OsStr::new("1"))));
++    }
++
+     use super::*;
+     use serde_json::json;
+ 

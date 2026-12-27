@@ -7,6 +7,7 @@ import { nextRename } from "@/lib/rename";
 import { possessive } from "@/lib/possessive";
 import { cn } from "@/lib/cn";
 import { BOT_PROFILE_LIMITS } from "../../shared/bot-profile";
+import { enterSaves, escapeCancels } from "@/lib/composer-enter";
 
 export function RenameTitle({
   value,
@@ -66,12 +67,12 @@ export function RenameTitle({
         onBlur={() => finish(true)}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          if (enterSaves(event)) {
             event.preventDefault();
             event.stopPropagation();
             finish(true);
           }
-          if (event.key === "Escape") {
+          if (escapeCancels(event)) {
             event.preventDefault();
             event.stopPropagation();
             finish(false);

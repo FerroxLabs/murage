@@ -9,7 +9,8 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { decryptEngineData, encryptEngineData, prepareBrowserRestore, restoreScript } from "./browser-restore-store.ts";
+import { decryptEngineData, encryptEngineData, newestEngineState, prepareBrowserRestore, restoreScript } from "./browser-restore-store.ts";
+import { browserSessionId, userChromeSessionId } from "./browser-engine.ts";
 import { ownedCloseCli } from "./browser-owned-close.ts";
 import { createNativeBrowser } from "./browser-native-relay.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
@@ -49,6 +50,20 @@ describe("the saved session is split before the engine starts", () => {
     expect(sealed.length).toBe(12 + 5 + 16);
     expect(decryptEngineData(sealed, KEY).toString()).toBe("hello");
     expect(() => decryptEngineData(sealed, "b".repeat(64))).toThrow();
+  });
+
+  // Both engines name the file `<session>-<session>` (0.45.1 through
+  // third_party/browser/patches/murage-session-file-name.v0451.patch).
+  it("no session Murage names finds another one's file", () => {
+    const names = ["a", "b"].flatMap(realm => ["bot-1", "bot-1-2", "guest"].flatMap(id => [
+      browserSessionId(id, "", realm), browserSessionId(id, "work", `${realm}${id}`), browserSessionId(id, "guest", realm), userChromeSessionId(id, realm)]));
+    names.push("guest-ui-canary");
+    expect(new Set(names).size).toBe(names.length);
+    for (const name of names) expect(name).toMatch(/^(?:murage-[0-9a-f]{32}|murage-uc-[0-9a-f]{32}|guest-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|guest-ui-canary)$/u);
+    for (const owner of names) {
+      const home = temp(), file = writeEngineState(home, many(1), `${owner}-${owner}.json.enc`);
+      for (const name of names) expect(newestEngineState(sessions(home), name)).toBe(name === owner ? file : undefined);
+    }
   });
 
   it("leaves the engine only the cookies to restore at launch, and keeps every origin's storage", () => {

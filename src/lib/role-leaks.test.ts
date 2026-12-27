@@ -87,20 +87,21 @@ describe("the org chart has one reader", () => {
     // cannot come back by someone re-reading the raw flag for convenience.
     const sidebar = readFileSync(join(root, "components/Sidebar.tsx"), "utf8").replace(/\r\n/g, "\n");
 
-    // The accent row belongs to the Chief alone. The row tone moved into its
-    // own module with the selected-row edge; the sidebar still hands it the
-    // role from botRole(), never the raw flag.
-    const rowTone = readFileSync(join(root, "lib/sidebar-row-tone.ts"), "utf8").replace(/\r\n/g, "\n");
-    expect(sidebar).toContain("sidebarBotRowTone(botRole(bot), selected)");
-    expect(rowTone).toContain('if (role === "chief") {\n    return selected ?');
+    // A row wears its role as an icon and never as a tint (1.0.28): the icon
+    // and its words come from botRole(), never the raw flag.
+    expect(sidebar).toContain("const role = botRole(bot);");
+    expect(sidebar).toContain('{role !== "member" && <span title={BOT_ROLE_BADGE[role]}');
+    const rowTone = readFileSync(join(root, "lib/sidebar-row-tone.ts"), "utf8");
+    expect(rowTone).not.toMatch(/chief|leader/);
     // The menu is named for the role held, not for the field.
-    expect(sidebar).toContain("`Remove ${BOT_ROLE_TITLE[role]}`");
-    expect(sidebar).toContain('"Make Team leader"');
+    const menus = readFileSync(join(root, "components/SidebarRowMenus.tsx"), "utf8").replace(/\r\n/g, "\n");
+    expect(menus).toContain("`Remove ${BOT_ROLE_TITLE[role]}`");
+    expect(menus).toContain('"Make Team leader"');
     // And it sends a whole role, not one flag of three.
-    expect(sidebar).toContain('botRolePatch("member")');
-    expect(sidebar).toContain('botRolePatch("leader")');
+    expect(menus).toContain('botRolePatch("member")');
+    expect(menus).toContain('botRolePatch("leader")');
     // A leader's blocked-archive reason names the leader's team.
-    expect(sidebar).toContain("Choose another lead for ${bot.section?.trim() || \"this team\"} first");
+    expect(menus).toContain("Choose another lead for ${bot.section?.trim() || \"this team\"} first");
   });
 
   it("puts the teams a person arranged above the chats bots opened themselves", () => {

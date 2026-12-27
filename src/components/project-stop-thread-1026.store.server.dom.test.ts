@@ -168,13 +168,15 @@ posixOnly("q1026-stopthread: one project thread's Stop, Inject and busy line are
     await openPage(id);
     await remote("POST", `/api/groups/${id}/messages`, { text: "One more thing", threadId: open, responderId: bots.wren, sendId: `stopthread-inject-${open}` });
     await settle(() => Boolean(button("Inject queued message now")));
+    // 1.0.28: a turn runs in this thread, so Stop is there too, whatever waits behind it.
+    const stopBeside = Boolean(button("Stop this turn"));
     const pressed = await press("Inject queued message now");
     await settle(async () => queued(open) === 0 && (await working(id)).includes(open));
     const after = await working(id);
     finish("finch"); finish("wren");
     await settle(async () => !(await working(id)).length);
-    expect({ pressed, posted: interrupts, after, other: await answers(other), open: await answers(open) }).toEqual({
-      pressed: true, posted: [{ threadId: open, queueIds: [expect.any(String)] }], after: [other, open].sort(), other: ["Answer from finch"], open: ["Answer from wren"],
+    expect({ stopBeside, pressed, posted: interrupts, after, other: await answers(other), open: await answers(open) }).toEqual({
+      stopBeside: true, pressed: true, posted: [{ threadId: open, queueIds: [expect.any(String)] }], after: [other, open].sort(), other: ["Answer from finch"], open: ["Answer from wren"],
     });
   }, 60000);
 

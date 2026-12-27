@@ -3339,7 +3339,6 @@
 41	src/components/remote-control-mounts.dom.test.ts	0.0
 41	src/components/store-refusal-copy-1026.dom.test.ts	0.0
 41	src/components/today/today-answered-rows.dom.test.ts	1.4
-41	src/lib/call-grant.test.ts	0.0
 41	src/lib/modal-window.test.ts	0.0
 41	src/lib/today-day.test.ts	0.0
 41	src/state/store.teach-card.dom.test.ts	0.0

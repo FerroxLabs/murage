@@ -16,7 +16,7 @@
 //                refusal row, no card, nothing run, first mark the phone call's.
 //  P-PHONE ask twice     r15 (ASTRA precheck High): after an allowed held read ran, a second phone read in the same turn is held on
 //                its own card again (the apply grant sits beside the turn's own; it never replaces it).
-//  P-PHONE ask deadline  r15 (ASTRA precheck High): once the hold's apply deadline ends it, the phone can no longer lease its job.
+//  P-PHONE ask deadline  r15 (ASTRA precheck High): once the phone's own deadline ends the hold, the phone can no longer lease its job.
 //  P-PHONE ask stop      r16 (ASTRA 4a18e997d9 High): an owner Stop while the allowed read is applying (the phone already leased its
 //                job) ends the hold 'unknown' and the job with it: the phone's late result is refused and the bot never gets it.
 //  P-PHONE ask refused stop  r16 (class sweep, SITES.md): the same Stop after the payment's refusal row shows (this fixture's Stop
@@ -99,6 +99,14 @@ const pay = { tool: 'mcp__murage_connectors__APPS_MULTI_EXECUTE_TOOL', ask: true
   input: { tools: [{ tool_slug: 'STRIPE_CREATE_PAYMENT_INTENT', account: 'fixture-account', arguments: { customer: 'cus_fixture', amount: 100, currency: 'usd' } }], sync_response_to_workbench: false } };
 const calendar = { tool: 'mcp__phoneJobs__phone_calendar_read', via: 'phoneJobs', input: { start: '2026-10-26T09:00:00Z', end: '2026-10-26T17:00:00Z' } };
 
+// The phone requests' clock (index.ts new PhoneJobs) runs ahead by the milliseconds in 'phone-clock'. A missing anchor fails the boot.
+const PHONE_CLOCK = `
+      { const { registerHooks } = await import('node:module');
+        registerHooks({ load(url, context, next) { const loaded = next(url, context); if (!url.endsWith('/server/index.ts')) return loaded;
+          const source = String(loaded.source), clock = /now: \\(\\) => Date\\.now\\(\\),(\\s*setTimer: \\(ms, fn\\))/;
+          if (!clock.test(source)) throw Error('phone clock anchor missing');
+          return { ...loaded, source: source.replace(clock, (_whole, rest) => "now: () => { const fs = process.getBuiltinModule('node:fs'), file = process.env.MURAGE_DATA_DIR + '/phone-clock'; return Date.now() + (fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) : 0); }," + rest) }; } }); }
+`;
 posixOnly('askcardport r14: a phone read at Ask marks the turn as at Full', () => {
   // A fresh server per boot: a completed phone read leaves outside content in the fixture's shared folder, so a later turn there starts
   // marked (turn-start:cwd) and would be refused for that reason, not for its own phone read.
@@ -264,10 +272,11 @@ ${BROKER}
     } finally { await v.stop(); await allowed?.catch(() => undefined); }
   }, 120000);
 
-  // ASTRA precheck High (index.ts prepareOwnWrite cancel): the hold's apply deadline (own-write-holds.ts OWN_WRITE_APPLY_MS) ends the
-  // hold; the phone job it opened must end with it, so a phone that answers late cannot lease and run it.
-  it('P-PHONE ask deadline: after the hold deadline ends an allowed read, the phone cannot lease its job', async () => {
-    await fixture.close(); await boot();
+  // ASTRA precheck High: the hold and the phone job it opened end together, so a phone that answers late cannot lease and run it.
+  // PHONESHARED-1028: what ends an allowed phone read is the phone's own 120 s (phones/jobs.ts), no longer the 30 s for Murage's own changes
+  // (own-write-holds.ts OWN_WRITE_APPLY_MS). Nobody waits 120 s here: the phone requests' clock is moved, no timer fires early.
+  it('P-PHONE ask deadline: after the phone deadline ends an allowed read, the phone cannot lease its job', async () => {
+    await fixture.close(); await boot(PHONE_CLOCK);
     const t = seeded['P-PHONE ask deadline']!.threadId;
     const v = await start('P-PHONE ask deadline', [[calendar]]);
     let allowed: Promise<unknown> | undefined;
@@ -277,6 +286,10 @@ ${BROKER}
       allowed = api('POST', `/api/threads/${t}/respond`, { threadId: t, requestId: own.requestId, behavior: 'allow', stateRevision: own.writer.stateRevision });
       let offer: any;
       await v.poll(async () => { offer = (await phone('GET', '/api/phones/self/jobs')).body.jobs?.[0]; return Boolean(offer); }, 25000);
+      await v.snap();
+      expect(['approved', 'applying'], 'the hold is open as long as its request').toContain(v.ownCards()[0].card.writer.state);
+      writeFileSync(join(fixture.info.dataDir, 'phone-clock'), '120000');
+      expect((await phone('GET', '/api/phones/self/jobs/' + offer.operationId)).body).toEqual({ handled: true, reason: 'ended' });
       await v.poll(() => !['waiting', 'approved', 'applying'].includes(v.ownCards()[0]?.card.writer?.state), 60000);
       const lease = (await phone('POST', `/api/phones/self/jobs/${offer.operationId}/lease`, { offerId: offer.offerId })).body;
       expect({ hold: v.ownCards()[0].card.writer.state, leased: Boolean(lease.leaseToken) }, JSON.stringify(lease)).toEqual({ hold: 'unknown', leased: false });

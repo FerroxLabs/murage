@@ -96,7 +96,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(JSON.parse(result[0])).toEqual({ jsonrpc: "2.0", id: 1, result: { tools: [] }, data: JSON.parse(input).data });
     expect(JSON.parse(await readFile(argsFile, "utf8")).join(" ")).toBe(
       `-H ssh://production-vps exec -i -u cua -e HOME=/home/cua -e DISPLAY=:1 ` +
-        `-e CUA_DRIVER_INSTALL_CHANNEL=python_package -e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${vpsContainerName("bridge-test")} ` +
+        `-e CUA_DRIVER_INSTALL_CHANNEL=python_package -e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 -e CUA_DRIVER_RS_UPDATE_CHECK=false ${vpsContainerName("bridge-test")} ` +
         "/usr/local/libexec/murage/cua-driver mcp --socket /run/user/1000/murage-cua.sock",
     );
   });

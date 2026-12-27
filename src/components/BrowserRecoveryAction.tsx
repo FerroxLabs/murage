@@ -3,7 +3,7 @@ import { api, useStore } from '@/state/store';
 import { t } from '@/lib/i18n';
 import { browseMode, startStoppedChat, switchBrowserNow } from './BrowsesWith';
 import { browserOwnerFields } from '@/lib/browser-owner-request';
-import { writeComputerPanelView } from '@/lib/computer-panel-view';
+import { selectComputerPanelView } from '@/lib/computer-panel-view';
 import { browserFailure, switchWaits } from '../../shared/browser-choice-eligibility';
 export function BrowserRecoveryAction({botId,code,threadId}:{botId:string;code:string;/** The chat or room this line stands in. */threadId?:string}){
  const {state,dispatch}=useStore();const [pending,setPending]=useState(false),[error,setError]=useState('');
@@ -21,7 +21,7 @@ export function BrowserRecoveryAction({botId,code,threadId}:{botId:string;code:s
     if(code==='builtin_page_locked'&&!status.held)status=await act('take');
     await act(code==='builtin_page_locked'?'reopen':'restart');
    }else if(code==='chrome_closed'||code==='host_offline'||code==='allow_not_given'||code==='debugging_off')await api(`/api/bots/${encodeURIComponent(botId)}/browser-choice/open-chrome`,{method:'POST',body:'{}'});
-   else{writeComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}
+   else{selectComputerPanelView(botId,'browser');dispatch({type:'select',id:botId});dispatch({type:'toggleComputer',open:true});}
   }catch(error){setError(error instanceof Error?error.message:String(error));}finally{setPending(false);}
  };
  if(!botId)return <span>{t(failure.actionKey)}</span>;

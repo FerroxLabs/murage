@@ -19,6 +19,7 @@ import type { Decision } from "../../shared/flux-busyloop.ts";
 import { FLUX_SERVICE_HOLD_COPY } from "../../shared/provider-error.ts";
 import { FLUX_REFUSAL_CODES, type FluxRefusalCode } from "../flux-refusal.ts";
 import { gatewayBusy, gatewayBusyLine } from "../limit-continuation.ts";
+import { BLOCKED_LINE, EXPIRED_LINE, FLUX_KEY_ANSWERS } from "../testing/flux-key-refusals.ts";
 const KEY_BUDGET_FIXTURE = JSON.parse(readFileSync(new URL("../__fixtures__/flux-refusals/prod-00000000/12-402-key_budget_reached.json", import.meta.url), "utf8")) as { body: unknown };
 const boundFixture = await import("../testing/bound-openai-fixture.ts").catch(() => null);
 const createOpenAIChatRuntime = (options: Parameters<typeof unboundRuntime>[0], ownerTurn = false) => {
@@ -697,6 +698,45 @@ describe("createOpenAIChatRuntime stream contract", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  // FLUXKEYWORDS: an expired or blocked Flux key, today's answers and January's, is sent once and says what is wrong.
+  it.each([
+    ["expired", FLUX_KEY_ANSWERS.expired, "keyExpired", EXPIRED_LINE],
+    ["blocked", FLUX_KEY_ANSWERS.blocked, "keyBlocked", BLOCKED_LINE],
+    ["expired in January", FLUX_KEY_ANSWERS.januaryExpired, "keyExpired", EXPIRED_LINE],
+    ["blocked in January", FLUX_KEY_ANSWERS.januaryBlocked, "keyBlocked", BLOCKED_LINE],
+    ["blocked in January, header only", { ...FLUX_KEY_ANSWERS.januaryBlocked, body: { error: { message: "Refused" } } }, "keyBlocked", BLOCKED_LINE],
+  ] as const)("a key Flux refuses (%s) is one send and its own line", async (_name, answer, reason, line) => {
+    const { keyRejected, resetKeyRejectionsForTests } = await import("../key-rejections.ts");
+    resetKeyRejectionsForTests(); // each row starts with a key nobody refused
+    const refusal = () => new Response(JSON.stringify(answer.body), { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
+    const { completed, events } = await runTurn(`t-flux-key-${reason}`, [refusal, refusal, refusal], { retryScale: 0.001, apiUrl: FLUX_URL });
+    expect(completed).toMatchObject({ ok: false });
+    const error = events.find((event) => event.type === "runtime.error") as { message?: string } | undefined;
+    expect(error).toMatchObject({ message: line, fluxDecision: { reason, action: "STOP", wait: "-" } });
+    expect(shownLine(error as RuntimeEvent)).toBe(line);
+    expect(events.some((event) => event.type === "turn.retrying")).toBe(false);
+    expect(calls).toBe(1);
+    // it speaks of the Flux connection: the engine is not shown signed out for it
+    expect(keyRejected(FLUX_URL, SECRET)).toBe(false);
+    resetKeyRejectionsForTests();
+  });
+  it.each(["key_expired", "key_blocked", "key_revoked"])("a 503 that carries %s is sent again, and the key is not marked", async (code) => {
+    const { keyRejected, resetKeyRejectionsForTests } = await import("../key-rejections.ts");
+    resetKeyRejectionsForTests();
+    const away = () => new Response(JSON.stringify({ error: { message: "Flux is restarting.", type: "auth_error", code } }), { status: 503, headers: { "content-type": "application/json", "X-Flux-Error": code } });
+    const { completed, events } = await runTurn(`t-flux-503-${code}`, [away, () => sse([contentFrame("recovered", "stop"), DONE])], { retryScale: 0.001, apiUrl: FLUX_URL });
+    expect(completed).toMatchObject({ ok: true });
+    expect(calls).toBe(2);
+    expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+    expect(keyRejected(FLUX_URL, SECRET)).toBe(false);
+  });
+  it("the same words from another provider keep its retry and its card", async () => {
+    const refusal = () => new Response(JSON.stringify(FLUX_KEY_ANSWERS.blocked.body), { status: 500, headers: { "content-type": "application/json" } });
+    const { events } = await runTurn("t-not-flux-key", [refusal, () => sse([contentFrame("recovered", "stop"), DONE])], { retryScale: 0.001 });
+    expect(calls).toBe(2);
+    expect(events.some((event) => event.type === "runtime.error")).toBe(false);
+  });
+
   it("1.0.18 (f, Astra r5): a header-only Flux hold retries exactly once and reaches the error as the hold", async () => {
     const hold = () => new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429, headers: { "content-type": "application/json", "x-flux-hold-reason": "concurrency" } });
     const { completed, events } = await runTurn("t-flux-hold-header", [hold, hold, hold], { retryScale: 0.001, apiUrl: FLUX_URL });
@@ -798,6 +838,49 @@ describe("createOpenAIChatRuntime stream contract", () => {
     expect(completed).toMatchObject({ ok: false, stopReason: "incomplete" });
     expect(replies(events)).toEqual(["before after"]);
     expect(errors(events)).toEqual(["Part of this answer arrived damaged, so some of it may be missing."]);
+    expect(errorDetails(events)).toEqual(["TestProvider stream contained 1 unreadable frame"]);
+  });
+
+  it("reads an event whose JSON is spread over several data lines", async () => {
+    const spread = (value: unknown) => `${JSON.stringify(value, null, 1).split("\n").map((line) => `data: ${line}`).join("\n")}\n\n`;
+    const { completed, events } = await runTurn("t-multi-line-event", [() => sse([
+      spread({ choices: [{ delta: { content: "one " } }] }),
+      contentFrame("two "),
+      spread({ choices: [{ delta: { content: "three" }, finish_reason: "stop" }] }),
+      DONE,
+    ])]);
+    expect(completed, JSON.stringify(errorDetails(events))).toMatchObject({ ok: true });
+    expect(replies(events)).toEqual(["one two three"]);
+    expect(errors(events)).toEqual([]);
+  });
+
+  it("reads twice as many data lines of one event with twice the work, not four times", async () => {
+    const work = async (rows: number) => {
+      const event = JSON.stringify({ choices: [{ delta: { content: "large" }, finish_reason: "stop" }], rows: Array.from({ length: rows }, (_, n) => ({ cells: [n] })) }, null, 1);
+      const body = `${event.split("\n").map((line) => `data: ${line}`).join("\n")}\n\n`;
+      const parse = vi.spyOn(JSON, "parse");
+      try {
+        const { completed, events } = await runTurn(`t-large-event-${rows}`, [() => sse([body, DONE])]);
+        expect(completed, JSON.stringify(errorDetails(events))).toMatchObject({ ok: true });
+        expect(replies(events)).toEqual(["large"]);
+        return parse.mock.calls.reduce((sum, [text]) => sum + String(text).length, 0);
+      } finally { parse.mockRestore(); }
+    };
+    const small = await work(500), large = await work(1000);
+    expect(large / small).toBeLessThan(2.5);
+  }, 20_000);
+
+  it("an event cut off by the end of the stream is reported, and the words before it stay", async () => {
+    const { completed, events } = await runTurn("t-cut-spread-event", [() => sse([contentFrame("before"), "data: {\ndata: \"choices\": [\ndata: {\"delta\""])]);
+    expect(completed).toMatchObject({ ok: false });
+    expect(replies(events)).toEqual(["before"]);
+  });
+
+  it("a damaged event does not swallow the ones after it when the server sends no blank lines", async () => {
+    const line = (text: string) => contentFrame(text).replace(/\n\n$/, "\n");
+    const { completed, events } = await runTurn("t-damaged-single-newline", [() => sse([line("before "), "data: {not json\n", line("after"), DONE])]);
+    expect(completed).toMatchObject({ ok: false, stopReason: "incomplete" });
+    expect(replies(events)).toEqual(["before after"]);
     expect(errorDetails(events)).toEqual(["TestProvider stream contained 1 unreadable frame"]);
   });
 
