@@ -119,7 +119,10 @@ async function main() {
   need(got.length === 1 && await sum(got[0], "sha512", "base64") === want, "the downloaded setup is not the signed file of this version; Restart was not pressed");
   sha256 = await sum(got[0], "sha256", "hex"); log(`its sha256 is ${sha256}`);
   if (feed) need(feed.sent.installer > 0, "the setup did not come from the local pages"); else need(existsSync(join(data, "rings-cache.json")), "the app did not read the signed list of the real feed");
-  const old = win("procs").filter(p => !p.background).map(p => p.pid); t = Date.now(); await press(it, "Restart to update", byText("Restart to update"));
+  const old = win("procs").filter(p => !p.background).map(p => p.pid); t = Date.now(); const windowUp = await until("the update window", () => it.run(byText("Restart to update")), 10).catch(() => null);
+  // While another notice is up the window waits; the lit round button then installs with one press (Sidebar.tsx, status "downloaded").
+  if (!windowUp) { log("no update window within 10 s, using the lit round button as a person would"); shot("no-window"); }
+  await (windowUp ? press(it, "Restart to update", byText("Restart to update")) : press(it, "lit update button", badge));
 
   // it must close, install and come back by itself
   const back = await until(`the app comes back by itself as ${leg.to}`, () => { const p = win("procs").find(p => p.main && !old.includes(p.pid)); const f = p && win("facts"); if (p && f.version?.startsWith(leg.to)) return p; throw new Error(`${p ? `running, version ${f.version}` : "no new main process"}`); }, 420, 2000);
