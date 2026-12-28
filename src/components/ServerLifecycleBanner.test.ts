@@ -23,7 +23,8 @@ describe("what the app says when its engine is not running", () => {
     const notice = serverLifecycleNotice({ state: "restarting", since: 1, attempt: 1 });
     expect(notice?.tone).toBe("working");
     // The actual question a person has while their bots stop mid-sentence.
-    expect(notice?.text).toContain("pick up where they left off");
+    expect(notice?.text).toContain("Some work may stay stopped. Check your chats after the restart.");
+    expect(notice?.text).not.toContain("pick up where they left off");
     expect(notice?.text, "they installed Murage, not a server").toContain("Murage");
     expect(notice?.text.toLowerCase(), "no plumbing words").not.toContain("server child");
   });

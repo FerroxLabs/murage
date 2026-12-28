@@ -28,6 +28,8 @@ export interface AskRouteBot {
 }
 
 export interface AskTargetsDeps {
+  /** The sender context of the request (index.ts transcriptSender): "" is a phone with no proof that it is the owner's. */
+  senderSubject?: string;
   /** shareAskOffered for this host right now. */
   offered(): boolean;
   revocations: Pick<AskRevocations, "refuses">;
@@ -54,6 +56,7 @@ export function phoneAskTargets(caller: { deviceId: string; generation: number }
   if (!deps.offered()) return { status: 404, body: { error: "no such route" } };
   if (!caller) return { status: 403, body: { error: "This route is for the phone's own runner." } };
   if (deps.revocations.refuses(caller.deviceId, caller.generation)) return { status: 403, body: { error: "revoked", code: "revoked" } };
+  if (deps.senderSubject === "") return UNPROVEN;
   const allowed = (botId: string, threadId: string) => phoneTarget(
     { deviceId: caller.deviceId, generation: caller.generation, botId, threadId },
     { offered: deps.offered, revocations: deps.revocations as AskRevocations, bot: (id) => { const b = deps.bot(id); return b ? { hidden: b.sidebarHidden === true } : null; }, direct: deps.direct },

@@ -124,10 +124,11 @@ const PROTECTED_WHAT: Record<ProtectedClass, string> = {
   volume: "This points a program Murage does not know as read-only at a whole disk or volume.",
 };
 
-/** The sentence a held card shows: what it would do, and why it asks. */
+/** The sentence a held card shows: what it would do, and why it asks. #30: "at every access level" is said of a wipe only;
+ * the other rules (ALWAYS_ASK_NO_LIMITS "run") do not stop the owner's own turn at Full access or No limits. */
 export function alwaysAskNote(hit: AlwaysAskHit): string {
   const fix = hit.unseenWhy ? ` ${UNSEEN_FIX[hit.unseenWhy]}` : "";
-  return `${hit.what} Murage always asks before a command like this, at every access level.${fix}`;
+  return `${hit.what} ${ALWAYS_ASK_NO_LIMITS[hit.rule] === "wipe" ? "Murage always asks before a command like this, at every access level." : "Murage asks before a command like this."}${fix}`;
 }
 
 /** 1.0.9 (R10): the one line a card adds for each reader limit on an unseen
@@ -145,7 +146,7 @@ const UNSEEN_FIX: Record<UnseenWhy, string> = {
   "tilde-escape": "Full access and No limits run a script unasked when ~ is written plainly, with no backslash: ~/Documents.",
   "no-home": "Full access and No limits run a script unasked when ~ stands for a home folder Murage knows; the full path works too.",
   "relayed": "A script on a computer Murage reaches through the Cloud asks, because Murage checks the file on the computer that runs it.",
-  "windows": "On Windows, Murage asks before a script it cannot read runs, at every access level; on Mac and Linux, Full access and No limits run it unasked.",
+  "windows": "On Windows, Murage asks before a script it cannot read runs; on Mac and Linux, Full access and No limits run it unasked.",
   "windows-path": "On Windows, Full access and No limits run a script unasked when its path starts with its drive (C:/Users/me/tool.mjs) or is relative (./tool.mjs), with ~ only in cd ~/...",
   "windows-link": "On Windows, Full access and No limits run a script unasked when it is an ordinary file, not a Git Bash link or socket file.",
 };

@@ -217,18 +217,8 @@ export interface SetupAgentReading {
    * fail. An engine no bot uses is left to Settings and never pushed.
    */
   usedBy?: readonly SetupEngineUser[];
-  /**
-   * The local model this engine is actually pointed at, named the way its
-   * owner names it, and the server it is running on.
-   *
-   * WHY THE CARD CANNOT JUST USE `name`. The generic connection's display
-   * name is "OpenAI-compatible (OpenRouter / Groq)", which is an engine id
-   * and two cloud vendors. Said to somebody whose model is on their own hard
-   * disk it is wrong twice over, and it was the Chief's opening line. Anyone
-   * who installed a local model will recognise the model, so the model is
-   * what gets said.
-   */
-  localModel?: { model: string; host: string };
+  /** The model reached through a loopback server. Only a confirmed place says where it runs. */
+  localModel?: { id?: string; model: string; host: string; place?: "here" | "elsewhere" };
 }
 
 /**
@@ -321,10 +311,8 @@ export interface SetupLiveState {
   bundledEngine: SetupEngineReading;
   /** The Chief's OWN engine — its `modelSelection.instanceId`. "" = none. */
   chiefInstanceId: string;
-  /** The local model the Chief's own turns run on, on THIS computer, read
-   *  from the Chief's own selection (server/setup.ts `chiefLocalModelOf`).
-   *  Absent whenever that is not certain. */
-  chiefLocalModel?: { model: string; host: string };
+  /** The Chief's own loopback selection, independent of the engine default. */
+  chiefLocalModel?: SetupAgentReading["localModel"];
   /** Engines that have actually produced a settled reply in the Chief's own
    *  threads. A per-task engine that answered is in here too, which is why
    *  the brain step compares it against the bot's own selection. */
@@ -892,9 +880,9 @@ export interface SetupView {
    * never supplied by a request.
    */
   chiefInstanceId?: string;
-  /** The local model the Chief's own turns run on, on this computer. Only
-   *  this may back the "I am using it now" line. */
-  chiefLocalModel?: { model: string; host: string };
+  chiefUsesFlux?: boolean;
+  /** The Chief's own loopback selection, independent of the engine default. */
+  chiefLocalModel?: SetupAgentReading["localModel"];
   /** The engine Murage ships, as this machine can run it. Reported whatever
    *  the Chief is currently on, so the agents card can name the included
    *  option and say plainly when it is not available here. */
@@ -1006,7 +994,7 @@ export function setupView(state: SetupState, live: SetupLiveState): SetupView {
     startedAt: state.startedAt,
     ...(state.chiefBotId ? { chiefBotId: state.chiefBotId } : {}),
     ownerName: live.ownerName,
-    ...(live.chiefInstanceId ? { chiefInstanceId: live.chiefInstanceId } : {}),
+    ...(live.chiefInstanceId ? { chiefInstanceId: live.chiefInstanceId, chiefUsesFlux: live.chiefUsesFlux } : {}),
     ...(live.chiefLocalModel ? { chiefLocalModel: live.chiefLocalModel } : {}),
     engine: live.bundledEngine,
     agents: live.agents,

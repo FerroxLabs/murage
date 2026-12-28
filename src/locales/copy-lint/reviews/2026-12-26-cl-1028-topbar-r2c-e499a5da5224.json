@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-topbar-r2-copyrev3",
+    "account": "claude opus subagent, third fresh read-only copy seat for cl-1028-topbar-r2: the three bot settings panel strings in eight languages; wrote none of them, and proposed the two German replacement texts that the cl-1028-topbar-r2-copyrev4 seat reviewed"
+  },
+  "author": "cl-1028-topbar-r2 builder",
+  "date": "2026-12-26",
+  "base": "53ef3b7d52e9ddddd198e32b4b24aa3b00ffb96c",
+  "scope": "bot settings panel",
+  "strings": {
+    "en:chatHeader.allSettings": {
+      "text": "All of {name}'s settings",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "en:botSide.intro": {
+      "text": "Quick settings for the bot in this chat.",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "en:botSide.allDetail": {
+      "text": "Email, skills, teams and more",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    },
+    "de:chatHeader.allSettings": {
+      "text": "Alle Einstellungen von {name}",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "es:chatHeader.allSettings": {
+      "text": "Todos los ajustes de {name}",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "es:botSide.intro": {
+      "text": "Ajustes rápidos del bot de este chat.",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "es:botSide.allDetail": {
+      "text": "Correo, habilidades, equipos y más",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    },
+    "fr:chatHeader.allSettings": {
+      "text": "Tous les réglages de {name}",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "fr:botSide.intro": {
+      "text": "Réglages rapides du bot de ce chat.",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "fr:botSide.allDetail": {
+      "text": "E-mail, compétences, équipes et plus",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    },
+    "hi:chatHeader.allSettings": {
+      "text": "{name} की सभी सेटिंग्स",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "hi:botSide.intro": {
+      "text": "इस चैट के बॉट की झटपट सेटिंग्स।",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "hi:botSide.allDetail": {
+      "text": "ईमेल, स्किल, टीमें और बाकी सब",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    },
+    "ja:chatHeader.allSettings": {
+      "text": "{name} のすべての設定",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "ja:botSide.intro": {
+      "text": "このチャットのボットの設定をすばやく変えられます。",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "ja:botSide.allDetail": {
+      "text": "メール、スキル、チームなど",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    },
+    "pt-br:chatHeader.allSettings": {
+      "text": "Todas as configurações de {name}",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "pt-br:botSide.intro": {
+      "text": "Configurações rápidas do bot desta conversa.",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "pt-br:botSide.allDetail": {
+      "text": "E-mail, habilidades, equipes e mais",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    },
+    "zh:chatHeader.allSettings": {
+      "text": "{name} 的全部设置",
+      "en": "All of {name}'s settings",
+      "verdict": "pass"
+    },
+    "zh:botSide.intro": {
+      "text": "此聊天中机器人的快捷设置。",
+      "en": "Quick settings for the bot in this chat.",
+      "verdict": "pass"
+    },
+    "zh:botSide.allDetail": {
+      "text": "邮箱、技能、团队等",
+      "en": "Email, skills, teams and more",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

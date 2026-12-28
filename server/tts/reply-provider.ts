@@ -5,20 +5,27 @@ import type { VoiceEndpoint } from "../voice/voice-routes.ts";
 import * as flux from "./flux-speech.ts";
 import * as xai from "./xai-speech.ts";
 import * as eleven from "./elevenlabs.ts";
+import { synthesizeSystem, systemVoicesAvailable } from "./system-voices.ts";
+import { synthesizeWindows, windowsVoicesAvailable } from "./windows-voices.ts";
+import { isShutDownModel } from "../../shared/model-shutdowns.ts";
 import { compileSpeechSource } from "./speech-source.ts";
 import { SpeechRefusal, type ReplyState, type SpeechAccount } from "./reply-state.ts";
 import type { SpeechPolicy } from "./speech-policy.ts";
 
 type Provider = "flux" | "xai" | "elevenlabs" | "system";
 export interface ReplyVoiceTarget { voice?: string; voiceProvider?: Provider }
-export interface ReplyPlan extends SpeechAccount { readonly provider: "flux" | "openai" | "xai" | "elevenlabs"; readonly available: true }
+export interface ReplyPlan extends SpeechAccount { readonly provider: "flux" | "openai" | "xai" | "elevenlabs" | "system"; readonly available: true }
 export interface PreparedReply { readonly plan: ReplyPlan; readonly text: string }
 export interface ReplyProviderDeps {
   config(): Pick<AppConfig, "tts">;
   speech(): readonly VoiceEndpoint[];
   xai(): xai.XaiSpeechEndpoint | null;
   state: ReplyState;
+  /** The computer's own voice, or null where it has none (Linux). Read from this machine unless a test stands in for it. */
+  computer?(): ((text: string) => Promise<eleven.Clip>) | null;
 }
+const computerVoice = () => windowsVoicesAvailable() ? (text: string) => synthesizeWindows(text, undefined)
+  : systemVoicesAvailable() ? (text: string) => synthesizeSystem(text, undefined) : null;
 const digest = (parts: readonly string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 export class ReplyProvider {
   private readonly invoke = new WeakMap<ReplyPlan, (text: string, policy: SpeechPolicy) => Promise<eleven.Clip>>();
@@ -58,9 +65,17 @@ export class ReplyProvider {
       if (!selected?.key.trim() || selected.via !== "flux" && selected.via !== "openai") throw new SpeechRefusal(409, "hosted_voice_required");
       const endpoint = Object.freeze({ ...selected });
       const selectedVoice = voice;
-      key = endpoint.key.trim(); binding = endpoint.via as "flux" | "openai";
-      identity = [binding, endpoint.baseUrl, endpoint.model, selectedVoice];
-      invoke = (text, policy) => flux.synthesizeClip(text, selectedVoice, endpoint, true, fetch, undefined, policy);
+      if (endpoint.via === "openai" && isShutDownModel(endpoint.model)) {
+        // OpenAI has ended the voices this key used (shared/model-shutdowns.ts): the computer speaks, free, and nothing is sent.
+        const speak = (this.deps.computer ?? computerVoice)();
+        if (!speak) throw new SpeechRefusal(409, "hosted_voice_required");
+        key = "computer"; binding = "system"; identity = [binding];
+        invoke = text => speak(text);
+      } else {
+        key = endpoint.key.trim(); binding = endpoint.via as "flux" | "openai";
+        identity = [binding, endpoint.baseUrl, endpoint.model, selectedVoice];
+        invoke = (text, policy) => flux.synthesizeClip(text, selectedVoice, endpoint, true, fetch, undefined, policy);
+      }
     }
     // Only the opaque random account id leaves this module. A credential fingerprint
     // recognizes the same configured binding across aliases, renames and restarts.

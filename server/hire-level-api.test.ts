@@ -1,14 +1,14 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SWEEP-1210 SC04 (MAIN-RULING :21186): a bot the first-run Hire adds (POST /api/setup/hire) starts at the level the owner's own new
-// bot takes (the Store resolver, index.ts), and the hire card says "each one starts in Automatic" only when that level is Full access.
+// bot takes (the Store resolver, index.ts), and the hire card says "each one starts in Full access" only when that level is Full access.
 // Real server over HTTP, fresh install (F33 seeds config.json on the first boot). Owners: fix + witness = q1026-fix-configs1.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FAKE_ENGINE_NAME, launchVerificationServer, verificationInstances, type VerificationServer } from "../scripts/control-murage.ts";
 // the hire card's promise, written out so this witness runs on a tree without the SC04 fix
-const HIRE_AUTOMATIC_CLAUSE = ", and each one starts in Automatic";
+const HIRE_FULL_CLAUSE = ", and each one starts in Full access";
 
 type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
 
@@ -64,13 +64,13 @@ describe("SC04 fresh install, owner's new-bot level untouched (F33: Full access)
   beforeAll(async () => { server = await freshInstall(); }, 60_000);
   afterAll(async () => { await server?.fixture.close(); });
 
-  it("every hired bot starts at Full access, and the card promises Automatic", async () => {
+  it("every hired bot starts at Full access, and the card promises Full access", async () => {
     const card = await hireCard(server.api);
     const bots = await hire(server.api, [{ profileId: "starter-solo-business", key: "draft-partner" }, { profileId: "starter-business-team", key: "review-partner" }]);
     for (const bot of bots) expect(level(bot), bot.name).toEqual(FULL);
     // the level its turns run at: the bot's own task carries it too (Store.projectBotForTask reads the task)
     for (const bot of bots) expect(level(bot.tasks.find((task: any) => task.threadId === bot.threadId)), `${bot.name} task`).toEqual(FULL);
-    expect(card.subtitle).toContain(HIRE_AUTOMATIC_CLAUSE);
+    expect(card.subtitle).toContain(HIRE_FULL_CLAUSE);
   }, 60_000);
 
   it("control (ruling :21186 (2)): the same shipped package through the package route stays on Ask", async () => {
@@ -91,9 +91,9 @@ describe("SC04 the owner's new-bot level set to Ask", () => {
   beforeAll(async () => { server = await freshInstall({ permissionLevel: "ask" }); }, 60_000);
   afterAll(async () => { await server?.fixture.close(); });
 
-  it("hired bots start on Ask, and the card does not say Automatic", async () => {
+  it("hired bots start on Ask, and the card does not say Full access", async () => {
     const card = await hireCard(server.api);
-    expect(card.subtitle).not.toContain(HIRE_AUTOMATIC_CLAUSE);
+    expect(card.subtitle).not.toContain(HIRE_FULL_CLAUSE);
     expect(card.subtitle).toMatch(/what most people ask for first\.$/);
     const bots = await hire(server.api, [{ profileId: "starter-solo-business", key: "draft-partner" }]);
     for (const bot of bots) expect(level(bot), bot.name).toEqual(ASK);
@@ -107,27 +107,27 @@ async function hireCardNow(api: Api): Promise<{ subtitle: string }> {
 }
 
 // ASTRA pre-check fcb028122f + e700c73093 (High): the clause was decided once, when the card was appended, so a card already in the
-// thread kept promising Automatic after the owner moved new bots to Ask (and the reverse). One row per trigger: the owner's level change
+// thread kept promising Full access after the owner moved new bots to Ask (and the reverse). One row per trigger: the owner's level change
 // through PATCH /api/config with no setup read after it, and a level that changed while Murage was closed (restart, upgrade) on the next
 // setup read.
 describe("SC04 the new-bot level changes after the hire card is shown", () => {
-  it("PATCH /api/config Full access -> Ask: the shown card drops the Automatic promise, and the hire starts on Ask", async () => {
+  it("PATCH /api/config Full access -> Ask: the shown card drops the Full access promise, and the hire starts on Ask", async () => {
     const server = await freshInstall();
     try {
-      expect((await hireCard(server.api)).subtitle, "the card was shown at Full access").toContain(HIRE_AUTOMATIC_CLAUSE);
+      expect((await hireCard(server.api)).subtitle, "the card was shown at Full access").toContain(HIRE_FULL_CLAUSE);
       expect((await server.api("PATCH", "/api/config", { newBots: { permissionLevel: "ask" } })).status).toBe(200);
-      expect((await hireCardNow(server.api)).subtitle).not.toContain(HIRE_AUTOMATIC_CLAUSE);
+      expect((await hireCardNow(server.api)).subtitle).not.toContain(HIRE_FULL_CLAUSE);
       const bots = await hire(server.api, [{ profileId: "starter-solo-business", key: "draft-partner" }]);
       for (const bot of bots) expect(level(bot), bot.name).toEqual(ASK);
     } finally { await server.fixture.close(); }
   }, 90_000);
 
-  it("PATCH /api/config Ask -> Full access: the shown card gains the Automatic promise, and the hire starts at Full access", async () => {
+  it("PATCH /api/config Ask -> Full access: the shown card gains the Full access promise, and the hire starts at Full access", async () => {
     const server = await freshInstall({ permissionLevel: "ask" });
     try {
-      expect((await hireCard(server.api)).subtitle, "the card was shown at Ask").not.toContain(HIRE_AUTOMATIC_CLAUSE);
+      expect((await hireCard(server.api)).subtitle, "the card was shown at Ask").not.toContain(HIRE_FULL_CLAUSE);
       expect((await server.api("PATCH", "/api/config", { newBots: { permissionLevel: "full" } })).status).toBe(200);
-      expect((await hireCardNow(server.api)).subtitle).toContain(HIRE_AUTOMATIC_CLAUSE);
+      expect((await hireCardNow(server.api)).subtitle).toContain(HIRE_FULL_CLAUSE);
       const bots = await hire(server.api, [{ profileId: "starter-solo-business", key: "draft-partner" }]);
       for (const bot of bots) expect(level(bot), bot.name).toEqual(FULL);
     } finally { await server.fixture.close(); }
@@ -136,12 +136,12 @@ describe("SC04 the new-bot level changes after the hire card is shown", () => {
   it("restart with the level changed on disk (Full access -> Ask): the next setup read drops the promise", async () => {
     const server = await freshInstall();
     try {
-      expect((await hireCard(server.api)).subtitle, "the card was shown at Full access").toContain(HIRE_AUTOMATIC_CLAUSE);
+      expect((await hireCard(server.api)).subtitle, "the card was shown at Full access").toContain(HIRE_FULL_CLAUSE);
       const config = join(server.fixture.info.dataDir, "config.json");
       writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), newBots: { permissionLevel: "ask" } }, null, 2));
       await server.restart();
       expect((await server.api("GET", "/api/setup")).status).toBe(200);
-      expect((await hireCardNow(server.api)).subtitle).not.toContain(HIRE_AUTOMATIC_CLAUSE);
+      expect((await hireCardNow(server.api)).subtitle).not.toContain(HIRE_FULL_CLAUSE);
     } finally { await server.fixture.close(); }
   }, 90_000);
 });

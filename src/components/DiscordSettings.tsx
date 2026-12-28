@@ -1,3 +1,4 @@
+import { useFrameDraft } from "@/lib/settings-drafts";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { HowThisWorks, InAdvanced, SetInAdvancedButton, SetupArea } from "./SettingsPrimitives";
@@ -78,6 +79,7 @@ export function DiscordSettings({ mode, arrivalAnchor }: { mode?: SettingsMode; 
   const [status, setStatus] = useState<DiscordStatus | null>(null);
   const [botToken, setBotToken] = useState("");
   const [identity, setIdentity] = useState({ applicationId: "", ownerUserId: "" });
+  useFrameDraft(Boolean(botToken) || identity.applicationId !== (status?.applicationId ?? "") || identity.ownerUserId !== (status?.ownerUserId ?? ""));
   const [pair, setPair] = useState<Pair | null>(null), [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState(false), [notice, setNotice] = useState<string | null>(null);

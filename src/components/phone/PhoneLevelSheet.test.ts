@@ -23,7 +23,9 @@ const sheet = (current: "ask" | "auto" | "full" | "unlimited" = "ask") =>
 describe("PhoneLevelSheet", () => {
   it("is a sheet of four levels where only Ask and Auto can be picked", () => {
     const html = sheet();
-    expect(html).toContain(">Level for Nova</h2>");
+    expect(html).toContain(">Approvals for this chat</h2>");
+    expect(html).toContain('aria-label="Level for Nova"');
+    expect(html).toContain("New chats with Nova start at Ask first.");
     expect(html).toContain('role="radiogroup"');
     expect(html.match(/role="radio"/g)).toHaveLength(4);
     for (const mode of ["ask", "auto"]) expect(html).toMatch(new RegExp(`role="radio" aria-checked="(true|false)" data-phone-level="${mode}"`));
@@ -44,14 +46,15 @@ describe("PhoneLevelSheet", () => {
     expect(phoneLevelPick("auto")).toBe("auto");
     expect(phoneLevelPick("full")).toBeNull();
     expect(phoneLevelPick("unlimited")).toBeNull();
-    expect(read("./PhoneLevelSheet.tsx")).toContain("onClick={() => { const pick = phoneLevelPick(entry.mode); if (pick) onPick(pick); }}");
+    expect(read("./PhoneLevelSheet.tsx")).toMatch(/onPick=\{\(mode\) => \{\s*const pick = phoneLevelPick\(mode\);\s*if \(pick\) onPick\(pick\);/);
   });
 
   it("keeps the engine's own notes beside the choices", () => {
     const html = renderToStaticMarkup(createElement(PhoneLevelSheet, { botName: "Nova", current: "ask", engineCannotAsk: "Cline", engineOwnApprovals: "OpenClaw", onPick: vi.fn(), onClose: vi.fn() }));
     expect(html).toContain("data-phone-level-engine");
     expect(html).toContain("OpenClaw");
-    expect(html.match(/Cline/g)?.length).toBe(2);
+    for (const mode of ["ask", "auto"]) expect(html.split(`data-phone-level="${mode}"`)[1]!.split("</button>")[0]).toContain("Cline");
+    expect(html.match(/Cline/g)).toHaveLength(2);
   });
 
   it("shows the level in force even when it is one the phone cannot set", () => {
@@ -106,4 +109,13 @@ describe("Needs you on a phone", () => {
     expect(inbox).toContain("const nextId = doorIds[doorIds.indexOf(item.id) + 1];");
     expect(inbox).toContain("onNext={nextId ? () => openRow(nextId) : undefined}");
   });
+});
+
+it("09 phone shows the reason on each locked level and offers Compare the levels", () => {
+  const html = sheet("full");
+  for (const mode of ["full", "unlimited"]) {
+    const row = html.split(`data-phone-level="${mode}"`)[1]!.split("</button>")[0];
+    expect(row).toContain("Set this on your computer.");
+  }
+  expect(html).toContain("Compare the levels");
 });

@@ -42,7 +42,7 @@ export function gate(): { promise: Promise<void>; open: () => void } {
 function isCheck(args: unknown[]): boolean {
   const argv = args[1];
   const last = Array.isArray(argv) ? argv[argv.length - 1] : undefined;
-  return typeof last === "string" && (CHECK_SCRIPTS.has(last) || last.startsWith("$ErrorActionPreference='Stop'; $pairs="));
+  return typeof last === "string" && (CHECK_SCRIPTS.has(last) || /^\$ErrorActionPreference='Stop'; \$nonce='[a-f0-9]{32}'; \$q=/.test(last));
 }
 
 export function withExecCheckSpy<T extends Record<string, unknown>>(real: T): T {

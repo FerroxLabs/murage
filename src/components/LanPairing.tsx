@@ -2,44 +2,31 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { t } from "@/lib/i18n";
 import type { PhoneSetupController } from "./PhoneSetupFlow";
+import { Button } from "./ui/Button";
+import { Notice } from "./ui/Notice";
 
-/** Pairing over the local network is plain HTTP, so it is a choice (audit C6).
- * One component for the three moments: the warning before it is turned on, the
- * switch-off row while it is on, and the one-time note an install that never
- * chose gets when phones are already paired. */
-export function LanPairing({ c, className = "" }: { c: PhoneSetupController; className?: string }) {
+/** Pairing over the local network is plain HTTP, so it is a choice (audit C6). */
+export function LanPairing({ c, className }: { c: PhoneSetupController; className?: string }) {
   const lan = c.state?.lanPairing;
-  if (!lan) return null;
-  const button = "rounded-lg border border-hairline/50 px-3 py-1.5 text-[12.5px] text-ink hover:bg-control disabled:opacity-40";
-  if (c.lanPrompt) {
-    return (
-      <div role="alertdialog" data-box-exempt="inline confirm inside the phone setup page" aria-label={t("phone.lan.turnOn")} className={`rounded-lg border border-hairline/50 px-3 py-3 text-left ${className}`}>
-        <p className="text-[12.5px] leading-relaxed text-ink">{t("phone.lan.warning")}</p>
-        <div className="mt-3 flex gap-2">
-          <button disabled={c.busy} onClick={c.confirmLan} className="rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-white hover:opacity-90 disabled:opacity-40">{t("phone.lan.turnOn")}</button>
-          <button disabled={c.busy} onClick={c.dismissLan} className={button}>{t("phone.lan.notNow")}</button>
+  if (!lan || (!c.lanPrompt && !lan.on && lan.note !== "narrowed")) return null;
+  const turnOff = () => void c.act((companion) => companion.lanPairing(false));
+  return (
+    <div className={className} role={c.lanPrompt ? "alertdialog" : undefined}
+      data-box-exempt="inline confirm inside the phone setup page" aria-label={c.lanPrompt ? t("phone.lan.turnOn") : undefined}>
+      <Notice tone="warn" title={c.lanPrompt ? t("phone.lan.warning") : lan.on ? t("phone.lan.on") : t("phone.lan.narrowed")}>
+        <div className="mt-2 flex flex-wrap gap-2 max-[520px]:[&_button]:min-h-11">
+          {lan.on && !c.lanPrompt ? (
+            <Button disabled={c.busy} onClick={turnOff}>{t("phone.lan.turnOff")}</Button>
+          ) : (
+            <>
+              <Button disabled={c.busy} onClick={c.confirmLan}>{t("phone.lan.turnOn")}</Button>
+              <Button kind="quiet" disabled={c.busy} onClick={c.lanPrompt ? c.dismissLan : turnOff}>
+                {c.lanPrompt ? t("phone.lan.notNow") : t("phone.lan.keepOff")}
+              </Button>
+            </>
+          )}
         </div>
-      </div>
-    );
-  }
-  if (lan.on) {
-    return (
-      <div className={`flex items-center justify-between gap-3 text-left ${className}`}>
-        <p className="text-[11.5px] leading-relaxed text-ink-secondary">{t("phone.lan.on")}</p>
-        <button disabled={c.busy} onClick={() => void c.act((companion) => companion.lanPairing(false))} className={button}>{t("phone.lan.turnOff")}</button>
-      </div>
-    );
-  }
-  if (lan.note === "narrowed") {
-    return (
-      <div role="status" className={`rounded-lg border border-hairline/50 px-3 py-3 text-left ${className}`}>
-        <p className="text-[12.5px] leading-relaxed text-ink">{t("phone.lan.narrowed")}</p>
-        <div className="mt-3 flex gap-2">
-          <button disabled={c.busy} onClick={c.confirmLan} className={button}>{t("phone.lan.turnOn")}</button>
-          <button disabled={c.busy} onClick={() => void c.act((companion) => companion.lanPairing(false))} className={button}>{t("phone.lan.keepOff")}</button>
-        </div>
-      </div>
-    );
-  }
-  return null;
+      </Notice>
+    </div>
+  );
 }

@@ -1,5 +1,6 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { PHONE_COPY } from "./phone-copy";
 import { describe, expect, it } from "vitest";
 
 import { approvalSummary } from "./approval-summary.ts";
@@ -215,5 +216,15 @@ describe("anything else", () => {
   });
   it("model prose that is not a request shape is left to the card's own wording", () => {
     expect(plainApproval("other", "Agents_web_search")).toBeUndefined();
+  });
+});
+
+describe("phone tools", () => {
+  it("every phone action reads in the phone's own words, never by its internal name", () => {
+    for (const [action, say] of Object.entries(PHONE_COPY.say)) expect(plainApproval(action, "iPhone")).toEqual({ action: say, lines: ["On: iPhone"] });
+  });
+  it("a tool from elsewhere that borrows the name, with its own input, is not given the phone's words", () => {
+    expect(plainApproval("alarms.timer", '{"seconds":60}')?.action).not.toBe(PHONE_COPY.say["alarms.timer"]);
+    expect(plainApproval("mcp__other__alarms.timer", "iPhone")?.action).not.toBe(PHONE_COPY.say["alarms.timer"]);
   });
 });

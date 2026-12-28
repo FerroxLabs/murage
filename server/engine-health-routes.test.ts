@@ -223,3 +223,9 @@ describe("Health's Switch on, on the server", () => {
     expect(block).toContain("dropEngineHealthMemo(engineHealthMemo);");
   });
 });
+
+it("DAYFIX13b Health names Claude without replacing an account name", () => {
+  const instance = { ...claude, driverKind: "claudeAgent", displayName: "claudeAgent" };
+  expect(engineRow(instance).label).toBe("Claude");
+  expect(engineRow({ ...instance, displayName: "Writing" }).label).toBe("Writing");
+});

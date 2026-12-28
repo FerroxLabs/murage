@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeDatabase, database } from "../database.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
-import { walMaintenanceReady } from "../wal-maintenance.ts";
+import { stopWalMaintenance, walMaintenanceReady } from "../wal-maintenance.ts";
 
 const until = async (done: () => boolean, ms = 10_000) => {
   const end = Date.now() + ms;
@@ -43,5 +43,6 @@ it.each([10, 1000])("a start that purges an old recall view of %i terms leaves n
   expect(await until(() => walMaintenanceReady())).toBe(true);
   expect(hasWord()).toBe(false);
   closeDatabase();
+  expect(await stopWalMaintenance()).toBe(true);
   expect(hasWord()).toBe(false);
 });

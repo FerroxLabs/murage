@@ -135,6 +135,8 @@ export function callFirstCustomTool(engine: string, name: string, launch: Custom
     let settled = false;
     let tools: string[] = [];
     let tool: string | undefined;
+    // FAKE_CUSTOM_TOOL_REPEAT=N: N calls in turn on this one connection, one log line each.
+    let calls = 0;
     const finish = (outcome: Omit<CustomToolOutcome, "tools">) => {
       if (settled) return;
       settled = true;
@@ -173,9 +175,12 @@ export function callFirstCustomTool(engine: string, name: string, launch: Custom
           tool = first.name;
           const args = first.inputSchema?.properties && "text" in first.inputSchema.properties ? { text: `hello from ${engine}` } : {};
           send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: first.name, arguments: args } });
-        } else if (message.id === 3) {
-          if (message.error) return finish({ text: message.error.message ?? "tools/call failed", isError: true });
-          finish({ text: textOf(message.result), isError: message.result?.isError === true });
+        } else if (typeof message.id === "number" && message.id >= 3) {
+          const answered = message.error ? { text: message.error.message ?? "tools/call failed", isError: true }
+            : { text: textOf(message.result), isError: message.result?.isError === true };
+          if (++calls >= (Number(process.env.FAKE_CUSTOM_TOOL_REPEAT) || 1)) return finish(answered);
+          done({ tools, ...(tool ? { tool } : {}), ...answered });
+          send({ jsonrpc: "2.0", id: message.id + 1, method: "tools/call", params: { name: tool, arguments: {} } });
         }
       }
     });

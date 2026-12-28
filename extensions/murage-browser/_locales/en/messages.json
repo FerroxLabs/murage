@@ -80,7 +80,7 @@
     "message": "Murage is not connected"
   },
   "spBotLine": {
-    "message": "$BOT$ in \"$CONVERSATION$\"",
+    "message": "$BOT$ in $CONVERSATION$",
     "placeholders": {
       "bot": {
         "content": "$1"
@@ -105,12 +105,6 @@
   "spStateYourTurn": {
     "message": "Your turn"
   },
-  "spModeStep": {
-    "message": "Asks each step"
-  },
-  "spModeTask": {
-    "message": "Asks once per task"
-  },
   "spModeFull": {
     "message": "Full permissive"
   },
@@ -133,7 +127,7 @@
     "message": "Share this tab"
   },
   "btnUnshare": {
-    "message": "Unshare"
+    "message": "Remove"
   },
   "spTaskTitle": {
     "message": "This task"
@@ -247,22 +241,6 @@
   "spModeTitle": {
     "message": "Approval mode"
   },
-  "spHintStep": {
-    "message": "$BOT$ asks before each action that changes a site.",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
-  "spHintTask": {
-    "message": "One card per site, then $BOT$ works through the task.",
-    "placeholders": {
-      "bot": {
-        "content": "$1"
-      }
-    }
-  },
   "spHintFull": {
     "message": "No cards for ordinary actions. Anything only you can do still comes back to you."
   },
@@ -275,7 +253,7 @@
     }
   },
   "spUnshareAria": {
-    "message": "Unshare $SITE$",
+    "message": "Remove $SITE$",
     "placeholders": {
       "site": {
         "content": "$1"
@@ -301,18 +279,10 @@
     "message": "Connect to Murage"
   },
   "spSetupBody": {
-    "message": "Murage has to set up this browser before it can connect. In the Murage app, open a bot's browser panel, choose Use my Chrome, then press Set up my browser. Then press Check connection here."
+    "message": "Open Murage on this computer. In a bot's Browser tab choose My Chrome + extension, then press Authorize connection."
   },
   "spCheckConnection": {
     "message": "Check connection"
-  },
-  "spProfile": {
-    "message": "Chrome profile: $PROFILE$",
-    "placeholders": {
-      "profile": {
-        "content": "$1"
-      }
-    }
   },
   "spBodyWorking": {
     "message": "Working in the tabs you shared."
@@ -321,7 +291,12 @@
     "message": "Tabs stay private until you resume."
   },
   "spBodyStopped": {
-    "message": "This task was stopped. Ask the bot to start again in a new conversation."
+    "message": "This task is stopped. Open Murage and press Start again in $BOT$'s chat.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
   },
   "spBodyReconnect": {
     "message": "Waiting for Murage to reconnect this bot."
@@ -339,13 +314,13 @@
     "message": "Resume this bot in Murage before sharing tabs."
   },
   "spErrTabOwned": {
-    "message": "Another bot already owns this tab."
+    "message": "Another task already uses this tab."
   },
   "spErrUnknownBinding": {
     "message": "Start a browser task in Murage first."
   },
   "spErrBindingStopped": {
-    "message": "This task was stopped. Ask the bot to start again in a new conversation."
+    "message": "This task is stopped. Open Murage and press Start again in the bot's chat."
   },
   "spErrGeneric": {
     "message": "The browser action could not finish. Check the connection and try again."
@@ -394,9 +369,6 @@
   "spPhaseWaiting": {
     "message": "Waiting for you"
   },
-  "btnNewTask": {
-    "message": "Start a new task"
-  },
   "spRecoveryReshare": {
     "message": "Murage for Chrome started fresh. Share your tabs again to continue."
   },
@@ -436,5 +408,79 @@
         "content": "$1"
       }
     }
+  },
+  "spReady": {
+    "message": "$BOT$ is ready",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyReady": {
+    "message": "Nothing is running. Ask $BOT$ in Murage.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spFinished": {
+    "message": "$BOT$ just finished",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spBodyFinished": {
+    "message": "Nothing is running now."
+  },
+  "spIdle": {
+    "message": "No bot is using this Chrome right now. Ask a bot in Murage; it shows up here."
+  },
+  "spShareWhen": {
+    "message": "Share a tab while $BOT$'s task is running.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowStep": {
+    "message": "$BOT$ asks each step.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spNowTask": {
+    "message": "$BOT$ asks once per task.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spPickStep": {
+    "message": "Ask each step instead"
+  },
+  "spPickTask": {
+    "message": "Ask once per task instead"
+  },
+  "spNoLimits": {
+    "message": "$BOT$ is at No limits here. It acts without asking, except before deleting accounts or a lot of data.",
+    "placeholders": {
+      "bot": {
+        "content": "$1"
+      }
+    }
+  },
+  "spErrShareChanged": {
+    "message": "That tab was not shared. Press Share again."
+  },
+  "spMore": {
+    "message": "More"
   }
 }

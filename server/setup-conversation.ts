@@ -16,6 +16,7 @@
 //      state on every read. Nothing here measures anything.
 
 import {
+  HIRE_FULL_CLAUSE,
   type SetupCardVariant,
   setupCardKey,
 } from "../shared/setup-card.ts";
@@ -202,12 +203,12 @@ export const SETUP_CARD_COPY: Record<SetupCardVariant, { title: string; subtitle
       + "or keep an eye on one thing and speak up when it changes.",
   },
   notify: {
-    title: "How would you like to be notified?",
-    subtitle: "Pick how your team reaches you when a job finishes or needs a word.",
+    title: "Notifications",
+    subtitle: "You can change notifications in Settings.",
   },
   hire: {
     title: "Hire your first teammates",
-    subtitle: "These three cover what most people ask for first, and each one starts in Automatic.",
+    subtitle: `These three cover what most people ask for first${HIRE_FULL_CLAUSE}.`,
   },
   "move-grok": {
     title: "Move from Grok Bot",

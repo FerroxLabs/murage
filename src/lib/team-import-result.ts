@@ -89,3 +89,11 @@ export function teamImportSkillSummary(result: {
     disabled: result.skillErrors.length - unavailable,
   };
 }
+
+/** The undo of an import, its deletions: rooms, and only when every room went, routines. A room the server refuses to delete throws here, and
+ * the team still has all its routines. One that is already gone (404, a second Undo) is done. */
+export async function undoRoomsThenRoutines(result: Pick<TeamImportResult, "importedGroupIds" | "importedRoutineIds">, removeRoom: (id: string) => Promise<unknown>, removeRoutine: (id: string) => Promise<unknown>): Promise<void> {
+  const gone = (error: unknown) => { if ((error as { status?: unknown } | null)?.status !== 404) throw error; };
+  await Promise.all(result.importedGroupIds.map((id) => removeRoom(id).catch(gone)));
+  await Promise.all(result.importedRoutineIds.map((id) => removeRoutine(id).catch(gone)));
+}

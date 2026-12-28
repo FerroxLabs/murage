@@ -87,7 +87,7 @@ export function createAttentionWindowHost({ actions, transportFor, readItems, op
     const text = message(value);
     if (text === null || typeof effect !== "function") return refused("args");
     const result = await effect(text, sendId);
-    return result?.ok === false ? refused(["arrived", "delivery-unknown"].includes(result.reason) ? result.reason : "refused") : { ok: true };
+    return result?.ok === false ? refused(["arrived", "held", "taken-back", "gone", "delivery-unknown"].includes(result.reason) ? result.reason : "refused") : { ok: true };
   };
   return {
     invalidateWindow,

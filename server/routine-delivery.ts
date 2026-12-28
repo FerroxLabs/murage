@@ -16,12 +16,11 @@
 //
 // Cost per run: one indexed lookup of the card, one bounded Files query (LIMIT, the run's own window). Never a scan of a chat,
 // the routine's conversation or the Files history.
-import type { RoutineRunCardData } from "../shared/routine-run.ts";
+import { routineResultId, type RoutineRunCardData } from "../shared/routine-run.ts";
 import type { Message } from "./store.ts";
 import { routineRunCard, type RoutineRun } from "./routines.ts";
 
-export const ROUTINE_RESULT_PREFIX = "rrun-";
-export function routineResultId(runId: string): string { return `${ROUTINE_RESULT_PREFIX}${runId}`; }
+export { ROUTINE_RESULT_PREFIX, routineResultId } from "../shared/routine-run.ts";
 
 /** The most saved files one result card carries; the rest are in Files. */
 export const ROUTINE_RESULT_FILES_MAX = 12;
@@ -56,12 +55,14 @@ export interface RoutineDeliveryDeps {
   recordDelivery(runId: string, threadId: string): void;
   /** The chat may carry the run's report (index.ts routineFullReport), read at every write. False: the status line and the link only. */
   fullReport(run: RoutineRun, threadId: string): boolean;
+  /** The row of the run's own conversation its report is, for an owner's own run; the card names it, never its words as written. */
+  reportRow?(run: RoutineRun): string | undefined;
 }
 
 /** MAIN-RULING :35078 Q1 (H53c): an owner bot run's card in a chat other people can read keeps the status line and the link; its report
  * (summary, error) stays on the owner's own surfaces. */
 export function statusOnlyCard(card: RoutineRunCardData): RoutineRunCardData {
-  const { summary: _summary, error: _error, ...status } = card;
+  const { summary: _summary, summaryFrom: _from, error: _error, ...status } = card;
   return status;
 }
 
@@ -138,6 +139,8 @@ export function deliverRoutineRun(run: RoutineRun, deps: RoutineDeliveryDeps, fi
   if (run.delivery.threadId?.trim() !== target.threadId) deps.recordDelivery(run.id, target.threadId);
   const full = deps.fullReport(run, target.threadId);
   const card: RoutineRunCardData = full ? routineRunCard(run) : statusOnlyCard(routineRunCard(run));
+  const summaryFrom = full && final && run.status === "completed" && card.summary ? deps.reportRow?.(run) : undefined;
+  if (summaryFrom) card.summaryFrom = summaryFrom;
   const nextStep = final ? routineNextStep(run) : undefined;
   if (nextStep) card.nextStep = nextStep;
   const end = (run.finishedAt ?? run.startedAt ?? 0) + ROUTINE_RESULT_FILES_AFTER_MS;

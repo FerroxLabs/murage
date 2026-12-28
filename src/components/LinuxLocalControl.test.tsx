@@ -10,7 +10,7 @@ import { LinuxLocalControl } from "./LinuxLocalControl";
 
 const capabilities = {
   host: { platform: "linux", label: "Linux", homeDir: "/home/owner", session: "x11" },
-  localComputer: { available: true, enabled: true, status: "ready", driverSource: "bundled" },
+  localComputer: { available: true, enabled: true, status: "ready", driverSource: "bundled", driverVersion: undefined as string | undefined },
 };
 vi.mock("./DesktopCapabilities", () => ({ useDesktopCapabilities: () => ({ capabilities, ready: true }) }));
 
@@ -66,4 +66,20 @@ for (const [name, fetchImpl] of rows) {
 it("W-C6 order: disable is called before the sweep request is issued", async () => {
   await clickDisable(rows[0][1]);
   expect(events[0]).toBe("disable");
+});
+
+it("Windows card names only the running driver", async () => {
+  host = document.createElement("div");
+  root = createRoot(host);
+  capabilities.host.platform = "win32";
+  try {
+    for (const version of ["0.87.0", "0.73.7", undefined]) {
+      capabilities.localComputer.driverVersion = version;
+      await act(async () => root!.render(<LinuxLocalControl />));
+      expect.soft(host.textContent?.match(/Cua Driver [0-9.]+/g) ?? []).toEqual(version ? [`Cua Driver ${version}`] : []);
+    }
+  } finally {
+    capabilities.host.platform = "linux";
+    capabilities.localComputer.driverVersion = undefined;
+  }
 });

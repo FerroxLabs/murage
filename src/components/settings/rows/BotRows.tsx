@@ -1,5 +1,6 @@
 import { NoLimitsFollowers } from "../../NoLimitsFollowers";
-import { effortLabel } from "@/lib/effort-label";
+import { effortChoices } from "@/lib/effort-label";
+import { sw } from "@/lib/settings-words";
 import { useState, } from "react";
 import { api, useStore, type ConfigStatus } from "@/state/store";
 import { Card, Switch } from "../../SettingsPrimitives";
@@ -30,8 +31,7 @@ export function NewBotEffortRow() {
       <label className="flex items-center justify-between gap-4 text-[14px] text-ink">
         Effort for new bots
         <select data-setting-control="new-bot-effort-heading" value={current} onChange={(event) => void change(event.target.value)} className="rounded-md bg-inset px-2 py-1.5 text-[13px] text-ink">
-          <option value="">Engine default</option>
-          {NEW_BOT_EFFORTS.map((level) => <option key={level} value={level}>{effortLabel(level)}</option>)}
+          {effortChoices(sw("picker.effort.default"), NEW_BOT_EFFORTS).map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
         </select>
       </label>
       {error ? <p role="alert" className="mt-2 text-[12px] text-danger">{error}</p> : null}
@@ -45,13 +45,13 @@ export function ToolCallsRow() {
   return (
     <Card
       title="Tool calls"
-      subtitle="Show each tool a bot runs in the transcript. Off by default; the mascot already shows that work is happening."
+      subtitle="Each reply has one line that says what the bot did. Click it to see the steps."
     >
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="text-[14px] font-medium text-ink">Show tool calls</div>
           <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">
-            Named chips for Bash, search, and other tools. Errors and bot-to-bot messages still appear.
+            Open the list of steps by itself, give the reason when a step fails, and show the timeline above the chat.
           </div>
         </div>
         <Switch

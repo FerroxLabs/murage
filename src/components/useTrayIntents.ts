@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useEffect, useRef } from "react";
 import { openNotificationTarget, useStore } from "@/state/store";
 import { openInboxLink } from "@/lib/open-inbox-link";
@@ -18,22 +19,26 @@ export function useTrayIntents() {
   const latest = useRef(state);
   latest.current = state;
   useEffect(() => window.muragebox?.tray?.onOpen((target: TrayOpenTarget) => {
-    const current = latest.current;
     if (target?.kind === "connector" && id(target.reconnectIncidentId) && id(target.threadId)) {
-      openNotificationTarget(dispatch, target, current);
+      openNotificationTarget(dispatch, target, latest.current);
     } else if (target?.kind === "approval" && id(target.threadId) && id(target.messageId)) {
-      void openInboxLink({ threadId: target.threadId, messageId: target.messageId }, current, dispatch).catch(() => {
-        if (id(target.botId)) openNotificationTarget(dispatch, { botId: target.botId, threadId: target.threadId }, current);
+      leaveSettingsPage(() => {
+        const current = latest.current;
+        void openInboxLink({ threadId: target.threadId, messageId: target.messageId }, current, dispatch).catch(() => {
+          if (id(target.botId)) openNotificationTarget(dispatch, { botId: target.botId, threadId: target.threadId }, current);
+        });
       });
     } else if (target?.kind === "conversation" && id(target.botId) && id(target.threadId)) {
-      openNotificationTarget(dispatch, { botId: target.botId, threadId: target.threadId }, current);
-    } else if (target?.kind === "compose" && id(target.botId) && current.bots.some(bot => bot.id === target.botId)) {
-      dispatch({ type: "select", id: target.botId });
-      // N12/N13: Dictate or Call from the pill, the edge dock or the bubble; the bot's own mic or call button answers once on screen.
-      if (target.voice === "call") requestCall(target.botId);
-      else if (target.voice === "dictate") requestDictation(target.botId);
-      // after the chat for that bot has rendered
-      requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: { botId: target.botId } }))));
+      openNotificationTarget(dispatch, { botId: target.botId, threadId: target.threadId }, latest.current);
+    } else if (target?.kind === "compose" && id(target.botId) && latest.current.bots.some(bot => bot.id === target.botId)) {
+      leaveSettingsPage(() => {
+        dispatch({ type: "select", id: target.botId });
+        // N12/N13: Dictate or Call from the pill, the edge dock or the bubble; the bot's own mic or call button answers once on screen.
+        if (target.voice === "call") requestCall(target.botId);
+        else if (target.voice === "dictate") requestDictation(target.botId);
+        // after the chat for that bot has rendered
+        requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT, { detail: { botId: target.botId } }))));
+      });
     }
   }), [dispatch]);
 }

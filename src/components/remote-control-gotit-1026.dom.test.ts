@@ -30,7 +30,7 @@ vi.mock("@/state/store", async (original) => ({ ...(await original<Record<string
   return { paused: { ...route.paused }, paired: route.paired, actions: route.actions, seenAt: route.seenAt };
 } }));
 // Needs you's and the Connections card's unrelated children are stubbed.
-vi.mock("@/components/Inbox", () => ({ Inbox: () => null }));
+vi.mock("@/components/Inbox", () => ({ Inbox: ({ foot }: { foot: React.ReactNode }) => foot }));
 vi.mock("@/components/Files", () => ({ openFiles: () => {} }));
 vi.mock("@/components/OpenBotListButton", () => ({ OpenBotListButton: () => null }));
 vi.mock("@/components/shell/lane-slots", () => ({ OtherWorkspacesStrip: () => null }));

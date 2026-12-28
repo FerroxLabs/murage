@@ -11,7 +11,7 @@ import { useOutsideStoreFixture } from "./testing/outside-store-fixture.ts";
 // - every history read is paid for BEFORE it is made: a session's expansion in the receipt listing, the evidence of a record, and a
 //   structural rule that a reader on the turn path spends what it is given (Astra P1-2);
 // - a receipt group appended to thousands of times is read from `judgedUpTo` without walking the chunks before it (Astra P1-3).
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,8 +61,7 @@ function access() {
 
 beforeEach(() => {
   closeDatabase();
-  removeTempDirSync(DATA_DIR);
-  mkdirSync(DATA_DIR, { recursive: true });
+  removeTempDirSync(DATA_DIR, { keepRoot: true });
   ensureDirs();
   setMemoryMode("active");
   reconcileMemoryRoster(roster);

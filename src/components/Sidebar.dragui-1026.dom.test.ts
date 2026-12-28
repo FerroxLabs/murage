@@ -89,9 +89,9 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
       expect(section(team).getAttribute('data-collapsed')).toBe(String(collapsed));
       expect(head.querySelector('button[aria-expanded]')!.getAttribute('aria-expanded')).toBe(String(!collapsed));
     }
-    // Collapsed only: a count chip of the section's rows (MAIN-RULING 2026-12-22T16:06:48Z); the open section has none.
-    expect(header('Beta').querySelector('.sb-count')?.textContent).toBe('2');
-    expect(header('Alpha').querySelector('.sb-count')).toBeNull();
+    // Collapsed only: how many rows it holds. The 1.0.28 design lock draws no chip, so the tooltip says it.
+    expect(header('Beta').querySelector('[aria-expanded]')!.getAttribute('title')).toContain('Expand Beta (2)');
+    expect(header('Alpha').querySelector('[aria-expanded]')!.getAttribute('title')).not.toContain('(');
   });
 
   it('A2: a section drag carries a named drag image, marks its source and draws an absolute drop line', async () => {
@@ -226,26 +226,26 @@ describe('UI-SIDEBAR-PILLS-1222 Scope A on the real Sidebar', () => {
     expect(more.closest('.sb-item')).toBe(item);
     const slot = row.querySelector<HTMLElement>('.sb-status');
     expect(slot?.closest('.sb-item')).toBe(item);
-    expect(slot?.querySelector('[data-sidebar-mark="waiting"]')?.classList.contains('sb-status__dot')).toBe(true);
+    // 1.0.28: waiting says so in words
+    expect(slot?.querySelector('[data-sidebar-mark="waiting"]')?.textContent).toBe('Needs you');
     // the words stay in the row's accessible name
     expect(row.querySelector('[data-sidebar-select]')?.getAttribute('aria-label')).toMatch(/Alpha bot 1/);
   });
 
-  it('Rows: a project row puts its kind on a badge on the avatar corner, not in the name line, and drops the permanent pr-12', async () => {
+  it('Rows: a project row says its kind in words on its second line, not in the name line, and drops the permanent pr-12', async () => {
     fixture.state = { ...fixture.state, groups: [{ id: 'g1', name: 'Fixture plan', memberIds: ['a1', 'b1'], channelProject: { goal: 'fixture' }, createdAt: 1 }] };
     await open();
     const row = document.querySelector<HTMLElement>('button[title="Fixture plan"]')!;
     expect(row).not.toBeNull();
-    // the name line holds the name only; the kind sits on a badge on the avatar corner
+    // the name line holds the name only; the kind starts the second line (1.0.28 design lock)
     const name = [...row.querySelectorAll('span.truncate')].find(el => el.textContent === 'Fixture plan')!;
     expect(name.parentElement!.querySelector('svg')).toBeNull();
-    const badge = row.querySelector<HTMLElement>('.sb-row__kind');
-    expect(badge?.getAttribute('data-sb-kind')).toBe('project');
-    expect(badge?.querySelector('svg')).not.toBeNull();
+    expect(row.getAttribute('data-sb-kind')).toBe('project');
+    expect(row.querySelector('.sb-row__line')?.textContent).toMatch(/^Project · /);
     expect(row.className).not.toMatch(/\bpr-12\b/);
     const more = document.querySelector<HTMLElement>('button[aria-label="More actions for Fixture plan"]')!;
     expect(more.closest('.sb-item')).toBe(row.parentElement);
-    // stacked member faces wear the ring
+    // two member faces are stacked
     expect(row.querySelector('.sb-stack')?.childElementCount).toBe(2);
     expect(row.querySelector('.sb-status')).not.toBeNull();
   });

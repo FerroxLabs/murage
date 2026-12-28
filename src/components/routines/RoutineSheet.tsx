@@ -1,53 +1,85 @@
 // Copyright 2026 Ferrox Labs
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// UX L5B: the routine sheet (Desktop.dc.html ~784-797) and the All routines
-// list. Open, run, pause, change and delete a routine where you see it. Only
-// existing routes: POST /api/routines/:id/run, PATCH /api/routines/:id
-// (enabled), DELETE /api/routines/:id. Delete asks first (checklist item 7:
-// a card that asks before anything that cannot be taken back); the server
-// Undo for routines is its own design-first item.
 
 import { useCalendarLayer, type CalendarLayerProps } from "@/components/CalendarLayer";
 import { LayerSurface } from "@/components/LayerSurface";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, FileText, Pause, Play, Search, Trash2, X } from "lucide-react";
-import { BotAvatar } from "@/components/Avatar";
-import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "@/components/ui/BoxShell";
+import { useRef, useState, type RefObject } from "react";
+import { CalendarDays, Check, ChevronRight, CircleAlert, FileText, Pause, Play, Trash2 } from "lucide-react";
+import { BotAvatar } from "../Avatar";
+import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "../ui/BoxShell";
+import { Button } from "../ui/Button";
+import { Badge } from "../ui/Badge";
+import { Card } from "../ui/Card";
+import { FormRow } from "../ui/FormRow";
+import { Row, Rows } from "../ui/Row";
+import { Sheet } from "../ui/Sheet";
+import { routineErrorText } from "@/lib/routine-error";
+import { startOfDay } from "@/lib/routine-calendar";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
 import type { Routine, RoutineRun } from "@/lib/routines";
 import {
   occurrenceWords,
-  routineListModel,
   routineNeedsLook,
   routineOffLabel,
   routineSheetModel,
   runStatusWords,
   scheduleWords,
 } from "@/lib/routine-sheet-model";
-import { api, useStore, type Bot, type Group } from "@/state/store";
+import { api, useStore, type Bot } from "@/state/store";
 
-const ROW_BUTTON = "flex min-h-11 w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-raised/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
-const QUIET_BUTTON = "flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-[12px] text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-40";
-const PRIMARY_BUTTON = "flex min-h-11 items-center gap-1.5 rounded-lg bg-accent px-4 text-[12px] font-semibold text-white hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus disabled:opacity-50";
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="grid grid-cols-[96px_1fr] items-start gap-3">
-      <div className="pt-0.5 text-[11px] font-medium uppercase tracking-wider text-ink-secondary">{label}</div>
-      <div className="min-w-0 text-[12.5px] text-ink">{children}</div>
+export function DeleteRoutine({ routine, onClose, onDeleted }: {
+  routine: Routine; onClose: () => void; onDeleted: () => void;
+}) {
+  const { dispatch } = useStore();
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState("");
+  const ref = useRef<HTMLDivElement>(null);
+  const layer = useCalendarLayer(ref, "routine-delete", () => { if (!working) onClose(); });
+  const remove = async () => {
+    if (working) return;
+    setWorking(true);
+    try {
+      await api(`/api/routines/${encodeURIComponent(routine.id)}`, { method: "DELETE" });
+      dispatch({ type: "routineDeleted", routineId: routine.id });
+      onDeleted();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+      setWorking(false);
+    }
+  };
+  return <LayerSurface handle={layer}>
+    <div className="overlay-inset fixed inset-0 flex items-center justify-center bg-black/50 p-3">
+      <div ref={ref} tabIndex={-1} role="alertdialog" aria-modal="true" aria-label={t("ux.l5b.delete")}
+        aria-describedby="routine-delete-question" className={cn(BOX_FRAME, "lk-dialog max-h-[85dvh] w-full max-w-[440px]")}>
+        <BoxHead className="lk-dialog-head"><h2 className="lk-dialog-title">{t("ux.l5b.delete")}</h2></BoxHead>
+        <BoxBody className="lk-dialog-body">
+          <p id="routine-delete-question">{t("ux.l5b.deleteAsk", { name: routine.name })}</p>
+          {error && <p role="alert" className="text-danger">{error}</p>}
+        </BoxBody>
+        <BoxFoot className="lk-dialog-foot">
+          <Button kind="quiet" disabled={working} onClick={onClose}>{t("ux.l5b.deleteKeep")}</Button>
+          <Button kind="danger" disabled={working} onClick={remove}>{t("ux.l5b.delete")}</Button>
+        </BoxFoot>
+      </div>
     </div>
-  );
+  </LayerSurface>;
 }
 
-export function RoutineSheet({ lifecycle,
+function missingAssignment(routine: Routine, hasBot: boolean, hasRoom: boolean) {
+  if (routine.target === "room-goal" && !hasRoom) return t("ux.face-g1b.noChannel");
+  return hasBot ? null : t("ux.face-g1b.noBot");
+}
+
+export function RoutineSheet({ lifecycle, page,
   routine,
   canEdit,
   onClose,
   onEdit,
   onOpenRun,
 }: {
+  page?: RefObject<HTMLElement | null>;
   routine: Routine;
   /** The desktop app: change, pause and delete. Elsewhere Run now only. */
   canEdit: boolean;
@@ -63,10 +95,7 @@ export function RoutineSheet({ lifecycle,
   const now = Date.now();
   const model = routineSheetModel(routine, state.routineRuns, state.bots, state.groups, now);
   const modalRef = useRef<HTMLDivElement>(null);
-  const layer = useCalendarLayer(modalRef, "routine-sheet", onClose, lifecycle);
-  const keepRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (askDelete && layer?.active) keepRef.current?.focus(); }, [askDelete, layer]);
-
+  const layer = useCalendarLayer(page ?? modalRef, "routine-sheet", onClose, lifecycle, "[data-routine-sheet] button");
   const call = async (path: string, init: { method: string; body?: unknown }, after?: (response: { routine?: Routine; run?: RoutineRun }) => void) => {
     if (working) return;
     setWorking(true);
@@ -98,154 +127,132 @@ export function RoutineSheet({ lifecycle,
         : t("ux.l5b.paused.toast", { name: routine.name }));
     });
   };
-  const confirmDelete = () => {
-    if (!canEdit) return;
-    void call(`/api/routines/${encodeURIComponent(routine.id)}`, { method: "DELETE" }, () => {
-      dispatch({ type: "routineDeleted", routineId: routine.id });
-      onClose();
-    });
-  };
-
-  const who: Bot | null = state.bots.find((candidate) => candidate.id === routine.botId) ?? null;
-  return <LayerSurface handle={layer}><div className="overlay-inset fixed inset-0 flex items-end justify-center bg-black/50 p-0 backdrop-blur-[2px] md:items-center md:p-3" data-phone-bottom-sheet onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={routine.name} data-routine-sheet={routine.id} className={cn(BOX_FRAME, "max-h-[85dvh] w-full max-w-[520px] rounded-t-2xl md:max-h-[calc(var(--vvh,100dvh)-1.5rem)] md:rounded-2xl border border-hairline/60 bg-panel shadow-2xl")}>
-        <BoxHead className="items-start justify-start gap-3 border-b border-hairline/40 px-5 py-4">
-          <div className="min-w-0 flex-1">
-            <div className="text-[18px] font-semibold text-ink">{routine.name}</div>
-            {model.needsLook && <div className="mt-1 flex items-center gap-1.5 text-[11.5px] text-danger"><CircleAlert size={12} aria-hidden />{t("ux.l5b.needsLook")}</div>}
-          </div>
-          <button type="button" onClick={onClose} className="flex size-11 items-center justify-center rounded-full text-ink-secondary hover:bg-raised hover:text-ink" aria-label={t("ux.l5b.close")}><X size={17} /></button>
-        </BoxHead>
-        <BoxBody className="space-y-4 px-5 py-4">
-          <Field label={t("ux.l5b.who.label")}>
-            {who ? <span className="flex items-center gap-2"><BotAvatar bot={who} state="idle" size={24} animated={false} />{who.name}</span> : null}
-          </Field>
-          <Field label={t("ux.l5b.when.label")}>
-            <span className="flex flex-wrap items-center gap-2">
-              <span>{model.offLabel ? `${model.whenText} · ${model.offLabel}` : model.whenText}</span>
-              {canEdit && !appEvent && <button type="button" onClick={() => onEdit(routine)} className="min-h-11 rounded-lg px-2 text-[12px] font-medium text-accent hover:bg-accent/10">{t("ux.l5b.change")}</button>}
-            </span>
-          </Field>
-          {model.level.text && <Field label={t("ux.l5b.level.label")}>{model.level.text}</Field>}
-          <Field label={t("ux.l5b.reports.label")}>{model.reportsTo}</Field>
-          {/* Shown on every surface, Run now only or not: the server sends a phone or
-              browser only the routines of bots it may see, and the sheet reads that. */}
-          {model.instructions && <Field label={t("ux.l5b.instructions.label")}><div data-routine-instructions className="whitespace-pre-wrap break-words leading-relaxed">{model.instructions}</div></Field>}
-          {model.attachments.length > 0 && (
-            <Field label={t("ux.l5b.files.label")}>
-              <ul className="flex flex-wrap gap-2">{model.attachments.map((attachment) => (
-                <li key={attachment.id} className="flex max-w-[260px] items-center gap-1.5 rounded-lg border border-hairline/50 bg-inset px-2.5 py-1.5 text-[12px]"><FileText size={13} aria-hidden className="shrink-0 text-accent" /><span className="min-w-0 truncate">{attachment.name}</span></li>
-              ))}</ul>
-            </Field>
-          )}
-          <Field label={t("ux.l5b.limit.label")}>{model.runLimitText}</Field>
-          <Field label={t("ux.l5b.runs.label")}>
-            {model.lastRuns.length === 0
-              ? <span className="text-ink-secondary">{model.nextAt === null ? t("ux.l5b.runs.noneNoNext") : t("ux.l5b.runs.none", { when: occurrenceWords(model.nextAt, now) })}</span>
-              : <ul className="space-y-1">{model.lastRuns.map((run) => {
-                  const at = run.startedAt ?? run.scheduledFor;
-                  const when = occurrenceWords(at, now);
-                  return (
-                    <li key={run.id}>
-                      <button type="button" data-routine-run-mark={run.id} onClick={() => onOpenRun(run)} aria-label={t("ux.l5b.runs.open", { when })} className="flex min-h-11 w-full items-center justify-between gap-3 rounded-lg px-2 text-left hover:bg-raised/60">
-                        <span className="truncate">{when}</span>
-                        <span className={cn("shrink-0 text-[11.5px]", run.status === "failed" || run.status === "missed" ? "text-danger" : "text-ink-secondary")}>{run.status === "queued" && run.error?.startsWith("Waiting for") ? run.error : runStatusWords(run.status)}</span>
-                      </button>
-                    </li>
-                  );
-                })}</ul>}
-          </Field>
-          {model.carriesLastReport && <p className="text-[12px] text-ink-secondary">{t("routines.carryLastReport")}</p>}
-          {model.healthNotes.map((note) => <p key={note.text} data-routine-health className={cn("flex items-start gap-2 text-[11.5px] leading-relaxed", note.tone === "danger" ? "text-danger" : "text-ink-secondary")}><CircleAlert size={13} aria-hidden className="mt-0.5 shrink-0" />{note.text}</p>)}
-          {!canEdit && <p className="text-[12px] text-ink-secondary">{t("ux.l5b.desktopOnly")}</p>}
-          {notice && <p role="status" className="rounded-lg bg-success/10 px-3 py-2 text-[11.5px] text-success">{notice}</p>}
-          {error && <p role="alert" className="rounded-lg bg-danger/10 px-3 py-2 text-[11.5px] text-danger">{error}</p>}
-          {askDelete && (
-            <div role="alertdialog" data-box-exempt="inline delete confirm inside the sheet body" aria-label={t("ux.l5b.delete")} className="rounded-xl border border-danger/30 bg-danger/5 p-3">
-              <p className="text-[12px] text-ink">{t("ux.l5b.deleteAsk", { name: routine.name })}</p>
-              <div className="mt-2 flex justify-end gap-2">
-                <button type="button" ref={keepRef} onClick={() => setAskDelete(false)} className={QUIET_BUTTON}>{t("ux.l5b.deleteKeep")}</button>
-                <button type="button" disabled={working} onClick={confirmDelete} className="flex min-h-11 items-center gap-1.5 rounded-lg bg-danger px-4 text-[12px] font-semibold text-white hover:brightness-110 disabled:opacity-50"><Trash2 size={13} aria-hidden />{t("ux.l5b.delete")}</button>
-              </div>
-            </div>
-          )}
-        </BoxBody>
-        <BoxFoot className="flex-wrap justify-end gap-1 border-t border-hairline/40 px-4 py-3">
-          {canEdit && <button type="button" disabled={working} onClick={() => setAskDelete(true)} className={cn(QUIET_BUTTON, "hover:bg-danger/10 hover:text-danger")}><Trash2 size={13} aria-hidden />{t("ux.l5b.delete")}</button>}
-          {canEdit && !appEvent && <button type="button" onClick={() => onEdit(routine)} className={QUIET_BUTTON}>{t("ux.l5b.edit")}</button>}
-          {canEdit && <button type="button" disabled={working} onClick={togglePause} className={QUIET_BUTTON}>{routine.enabled ? <Pause size={13} aria-hidden /> : <Play size={13} aria-hidden />}{routine.enabled ? t("ux.l5b.pause") : t("ux.l5b.resume")}</button>}
-          {!appEvent && <button type="button" disabled={working || model.busy} onClick={runNow} className={PRIMARY_BUTTON}><Play size={13} aria-hidden />{t("ux.l5b.runNow")}</button>}
-        </BoxFoot>
-      </div>
-    </div></LayerSurface>;
+  const who: Bot | undefined = state.bots.find(candidate => candidate.id === routine.botId);
+  const missing = state.hydrated && missingAssignment(routine, !!who, state.groups.some(group => group.id === routine.groupId));
+  const stopped = !routine.enabled && model.needsLook && !model.busy;
+  const badge = <Badge tone={stopped ? "bad" : routine.enabled ? "ok" : undefined}>
+    {stopped ? t("ux.l5b.run.cancelled") : model.offLabel ?? t("ux.face-g1b.on")}
+  </Badge>;
+  const actions = <>
+    {canEdit && <Button kind="quiet" className="mr-auto" icon={Trash2} disabled={working} onClick={() => setAskDelete(true)}>{t("ux.l5b.delete")}</Button>}
+    {canEdit && !appEvent && <Button disabled={working} onClick={() => onEdit(routine)}>{t("ux.l5b.edit")}</Button>}
+    {canEdit && (routine.enabled || !missing) && <Button disabled={working} onClick={togglePause} icon={routine.enabled ? Pause : Play}>{routine.enabled ? t("ux.l5b.pause") : t("ux.face-g1b.turnOn")}</Button>}
+    {!appEvent && !missing && <Button kind="primary" icon={Play} disabled={working || model.busy} onClick={runNow}>{t("ux.l5b.runNow")}</Button>}
+  </>;
+  const sheet = <div ref={modalRef} data-routine-sheet={routine.id} className="contents">
+    <Sheet managedFocus title={routine.name} lead={<CalendarDays size={18} />} badge={badge} actions={actions} onClose={onClose}>
+      {missing && <p role="status" className="text-warning">{missing}</p>}
+      <dl className="mb-4">
+        <FormRow readOnly label={t("ux.l5b.who.label")}>
+          {who && <span className="flex items-center gap-2"><BotAvatar bot={who} state="idle" size={20} animated={false} />{who.name}</span>}
+        </FormRow>
+        <FormRow readOnly label={t("ux.l5b.when.label")}>
+          <span className="flex flex-wrap items-center gap-2">{model.whenText}
+            {canEdit && !appEvent && <Button disabled={working} onClick={() => onEdit(routine)}>{t("ux.l5b.change")}</Button>}
+          </span>
+        </FormRow>
+        {model.level.text && <FormRow readOnly label={t("ux.l5b.level.label")}>{model.level.text}</FormRow>}
+        <FormRow readOnly label={t("ux.l5b.reports.label")}>{model.reportsTo}</FormRow>
+        <FormRow readOnly label={t("ux.face-g1b.limit")}>{model.runLimitText}</FormRow>
+      </dl>
+      {model.instructions && <div className="mb-4">
+        <h3 className="mb-1 text-[13px] font-medium">{who && routine.target === "bot" ? t("ux.face-g1b.instructions", { bot: who.name }) : t("ux.l5b.instructions.label")}</h3>
+        <p data-routine-instructions className="whitespace-pre-wrap break-words text-ink">{model.instructions}</p>
+      </div>}
+      {model.attachments.length > 0 && <div>
+        <h3>{t("ux.l5b.files.label")}</h3>
+        <ul>{model.attachments.map(file => <li key={file.id} className="flex items-center gap-2 break-all"><FileText size={14} />{file.name}</li>)}</ul>
+      </div>}
+      <Card title={t("ux.l5b.runs.label")}>
+        {model.lastRuns.length === 0
+          ? <p className="px-4 pb-4 text-ink-secondary">{model.nextAt === null ? t("ux.l5b.runs.noneNoNext") : t("ux.l5b.runs.none", { when: occurrenceWords(model.nextAt, now) })}</p>
+          : <Rows>{model.lastRuns.map(run => {
+            const when = occurrenceWords(run.startedAt ?? run.scheduledFor, now);
+            const status = runStatusWords(run.status);
+            const ok = run.status === "completed";
+            return <Row key={run.id} title={when}
+              lead={<span className="grid size-7 place-items-center rounded-lg bg-inset" aria-label={status} role="img">
+                {ok ? <Check size={16} className="text-success" /> : <CircleAlert size={16} className="text-warning" />}
+              </span>}
+              meta={run.attention ?? routineErrorText(run.error) ?? run.output?.trim().slice(0, 180) ?? status}
+              actions={<Button data-routine-run-mark={run.id} aria-label={t("ux.l5b.runs.open", { when })} onClick={() => onOpenRun(run)}>{t("ux.face-g1b.open")}</Button>} />;
+          })}</Rows>}
+      </Card>
+      {model.needsLook && <p className="text-danger">{t("ux.l5b.needsLook")}</p>}
+      {model.carriesLastReport && <p>{t("routines.carryLastReport")}</p>}
+      {model.healthNotes.map(note => <p key={note.text} data-routine-health className={note.tone === "danger" ? "text-danger" : "text-ink-secondary"}>{note.text}</p>)}
+      {!canEdit && <p>{t("ux.l5b.desktopOnly")}</p>}
+      {notice && <p role="status" className="text-success">{notice}</p>}
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {canEdit && askDelete && <DeleteRoutine routine={routine} onClose={() => setAskDelete(false)} onDeleted={onClose} />}
+    </Sheet>
+  </div>;
+  return page ? sheet : <LayerSurface handle={layer}>{sheet}</LayerSurface>;
 }
 
-export function RoutineListSheet({ lifecycle,
-  onClose,
-  onOpen,
-  onNew,
-  canCreate,
-}: {
-  onClose: () => void;
-  onOpen: (routine: Routine) => void;
-  onNew: () => void;
-  canCreate: boolean;
-} & CalendarLayerProps) {
-  const { state } = useStore();
-  const [filter, setFilter] = useState("");
+export function RoutineList({ routines, filter, botFilter, canEdit, onOpen, onOpenRoom }: {
+  routines: Routine[]; filter: string; botFilter: string; canEdit: boolean;
+  onOpen: (routine: Routine) => void; onOpenRoom: (id: string) => void;
+}) {
+  const { state, dispatch } = useStore();
+  const [working, setWorking] = useState("");
+  const [error, setError] = useState("");
   const now = Date.now();
-  const model = useMemo(() => routineListModel(state.routines, state.routineRuns, state.bots, { filter, now }), [state.routines, state.routineRuns, state.bots, filter, now]);
-  const modalRef = useRef<HTMLDivElement>(null);
-  const layer = useCalendarLayer(modalRef, "routine-list", onClose, lifecycle);
-  const groups: Group[] = state.groups;
-
-  return <LayerSurface handle={layer}><div className="overlay-inset fixed inset-0 flex items-center justify-center bg-black/50 p-3" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div ref={modalRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("ux.l5b.list.title")} data-routine-list className={cn(BOX_FRAME, "max-h-[calc(var(--vvh,100dvh)-1.5rem)] w-full max-w-[560px] rounded-2xl border border-hairline/60 bg-panel shadow-2xl")}>
-        <BoxHead className="border-b border-hairline/40 px-5 py-4">
-          <div>
-            <div className="text-[16px] font-semibold text-ink">{t("ux.l5b.list.title")}</div>
-            {model.total > 0 && <div className="mt-0.5 text-[11.5px] text-ink-secondary">{t("ux.l5b.list.count", { count: model.total })}</div>}
-          </div>
-          <button type="button" onClick={onClose} aria-label={t("ux.l5b.close")} className="flex size-11 items-center justify-center rounded-full text-ink-secondary hover:bg-raised"><X size={17} /></button>
-        </BoxHead>
-        <BoxBody className="space-y-3 p-3">
-          {model.large && (
-            <label className="flex min-h-11 items-center gap-2 rounded-lg border border-hairline/50 bg-inset px-3">
-              <Search size={14} aria-hidden className="text-ink-secondary" />
-              <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={t("ux.l5b.list.filter")} aria-label={t("ux.l5b.list.filter")} className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none" />
-            </label>
-          )}
-          {/* H105: "No routines yet" only once /api/routines has answered (store.tsx routinesLoaded) */}
-          {model.total === 0 && state.routinesLoaded === true && <p className="px-3 py-2 text-[12.5px] text-ink-secondary">{t("ux.l5b.list.empty")}</p>}
-          {model.total > 0 && model.sections.length === 0 && <p className="px-3 py-2 text-[12.5px] text-ink-secondary">{t("ux.l5b.list.noMatch")}</p>}
-          {model.sections.map((section) => (
-            <section key={section.key} aria-label={section.title || t("ux.l5b.list.title")}>
-              {section.title && <h3 className={cn("px-3 pb-1 text-[11px] font-medium uppercase tracking-wider", section.key === "failed" ? "text-danger" : "text-ink-secondary")}>{section.title}</h3>}
-              <ul>{section.routines.map((routine) => {
-                const bot = state.bots.find((candidate) => candidate.id === routine.botId);
-                const room = routine.target === "room-goal" ? groups.find((group) => group.id === routine.groupId) : undefined;
-                const look = routineNeedsLook(routine, state.routineRuns);
-                return (
-                  <li key={routine.id}>
-                    <button type="button" data-routine-row={routine.id} onClick={() => onOpen(routine)} className={ROW_BUTTON}>
-                      {bot && <BotAvatar bot={bot} state={routine.enabled ? "idle" : "sleeping"} size={32} animated={false} />}
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[12.5px] font-medium text-ink">{routine.name}</span>
-                        <span className="block truncate text-[11px] text-ink-secondary">{[room?.name ?? bot?.name, scheduleWords(routine.schedule, now), routineOffLabel(routine, state.routineRuns) ?? ""].filter(Boolean).join(" · ")}</span>
-                      </span>
-                      {look && <span className="flex shrink-0 items-center gap-1 text-[11px] text-danger"><CircleAlert size={12} aria-hidden />{t("ux.l5b.needsLook")}</span>}
-                    </button>
-                  </li>
-                );
-              })}</ul>
-            </section>
-          ))}
-        </BoxBody>
-        {canCreate && (
-          <BoxFoot className="justify-end border-t border-hairline/40 px-4 py-3">
-            <button type="button" onClick={onNew} className={PRIMARY_BUTTON}>{t("ux.l5b.new.button")}</button>
-          </BoxFoot>
-        )}
-      </div>
-    </div></LayerSurface>;
+  const turnOn = async (routine: Routine) => {
+    if (!canEdit || working) return;
+    setWorking(routine.id);
+    setError("");
+    try {
+      const result = await api(`/api/routines/${encodeURIComponent(routine.id)}`, { method: "PATCH", body: JSON.stringify({ enabled: true }) });
+      dispatch({ type: "routinePatched", routine: result.routine });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally { setWorking(""); }
+  };
+  const sections = [
+    { label: t("ux.face-g1b.on"), rows: [] as Routine[] },
+    { label: t("ux.l5b.when.paused"), rows: [] as Routine[] },
+    { label: t("ux.face-g1b.problem"), rows: [] as Routine[] },
+  ];
+  const needle = filter.trim().toLocaleLowerCase();
+  for (const routine of routines) {
+    if (botFilter !== "all" && routine.botId !== botFilter) continue;
+    const bot = state.bots.find(candidate => candidate.id === routine.botId);
+    if (needle && ![routine.name, bot?.name].some(name => name?.toLocaleLowerCase().includes(needle))) continue;
+    const issue = routineNeedsLook(routine, state.routineRuns);
+    sections[issue ? 2 : routine.enabled ? 0 : 1]!.rows.push(routine);
+  }
+  return <div data-routine-list>
+    {error && <p role="alert" className="text-danger">{error}</p>}
+    {!state.routines.length && state.routinesLoaded && <p>{t("ux.l5b.list.empty")}</p>}
+    {state.routines.length > 0 && sections.every(section => !section.rows.length) && <p>{t("ux.l5b.list.noMatch")}</p>}
+    {sections.some(section => section.rows.length) && <Card>
+      {sections.map(({ label, rows }, index) => rows.length > 0 && <section key={label} aria-label={label}>
+        <h2 className="px-5 pt-4 text-[12px] font-semibold text-ink-secondary">{label}</h2>
+        <Rows>{rows.map(routine => {
+          const bot = state.bots.find(candidate => candidate.id === routine.botId);
+          const room = routine.target === "room-goal" ? state.groups.find(group => group.id === routine.groupId) : undefined;
+          const missing = missingAssignment(routine, !!bot, !!room);
+          const last = routineSheetModel(routine, state.routineRuns, state.bots, state.groups, now).lastRuns[0];
+          const issue = index === 2;
+          const done = last?.status === "completed" && startOfDay(last.finishedAt ?? last.scheduledFor) === startOfDay(now);
+          const reason = issue && (last?.attention ?? routineErrorText(last?.error) ?? t("ux.l5b.needsLook"));
+          const off = routineOffLabel(routine, state.routineRuns);
+          const canEnable = canEdit && !missing && off === t("ux.l5b.when.paused");
+          const when = routine.nextRunAt && new Date(routine.nextRunAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          const status = issue && (last?.attention || !routine.enabled) ? <Badge tone="bad">{last?.attention ? t("ux.l5b.run.waiting") : t("ux.l5b.run.cancelled")}</Badge>
+            : off ? <Badge>{off}</Badge> : done ? <Badge tone="ok">{t("ux.face-g1b.done")}</Badge>
+              : when ? t("ux.face-g1b.rowNext", { time: when }) : issue ? t("ux.face-g1b.on") : null;
+          return <Row key={routine.id} title={routine.name} onOpen={() => onOpen(routine)}
+            lead={bot && <BotAvatar bot={bot} state={off ? "sleeping" : "idle"} size={36} animated={false} />}
+            meta={[state.hydrated && missing, room?.name ?? bot?.name, scheduleWords(routine.schedule, now), reason].filter(Boolean).join(" · ")}
+            trail={<span className="flex items-center gap-2">{status}<ChevronRight className="lk-ico" aria-hidden /></span>}
+            actions={(room || canEnable) && <>
+              {room && <Button onClick={() => onOpenRoom(room.id)}>Channel</Button>}
+              {canEnable && <Button disabled={!!working} onClick={() => turnOn(routine)}>{t("ux.face-g1b.turnOn")}</Button>}
+            </>} />;
+        })}</Rows>
+      </section>)}
+    </Card>}
+  </div>;
 }

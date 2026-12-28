@@ -144,6 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
@@ -346,6 +347,13 @@ jobs:
           CHROME_NO_SANDBOX: "1"
           T30A_OUT: ${{ runner.temp }}/presence-variants
         run: pnpm test:scripts
+      - name: Shared look parts in a real browser
+        # Widths, touch sizes and keyboard focus of src/components/ui. Own page and own Vite, no harness, so it runs on
+        # every run; the human job runs only on full runs.
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        env:
+          MURAGE_E2E_DATA_DIR: ${{ runner.temp }}/murage-e2e-scratch
+        run: pnpm exec playwright test -c src/e2e/look-kit.config.ts
       - name: macOS backup and offline deliverable Node tests
         # The readers use textutil/sips and the generated-code boundary uses Seatbelt.
         if: runner.os == 'macOS'
@@ -412,6 +420,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
       - uses: ./.github/actions/setup-pnpm
@@ -437,20 +447,10 @@ jobs:
       # 30 leaves room for the other jobs, a Mac run and a signed build.
       max-parallel: 30
       matrix:
+        # Expand by shard first so Windows starts alongside Ubuntu. Front-load the large single files
+        # and the last finishers of runs 51949764016 and 52042277752. Scoped confirmations keep shard 1.
+        vitest_shard: ${{ fromJSON(inputs.vitest_file && '[1]' || '[1,44,46,18,19,9,7,2,6,11,14,48,22,57,53,52,55,60,59,3,4,5,8,10,12,13,15,16,17,20,21,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,45,47,49,50,51,54,56,58]') }}
         os: ${{ fromJSON(inputs.windows_only && '["windows-latest"]' || !(github.event_name != 'workflow_dispatch' || inputs.full || endsWith(github.ref_name, '-full')) && '["ubuntu-24.04","windows-latest"]' || '["macos-latest","ubuntu-24.04","windows-latest"]') }}
-        # Scoped dispatch keeps its existing single selected-file confirmation;
-        # ordinary CI uses bounded shards: 1.0.0's suite outgrew three
-        # (every 20-minute shard was cancelled mid-run, CI 37727970532) and
-        # 1.0.2's outgrew six (CI 38854980345: Windows 1, 3, 5, 6, macOS 6 and
-        # ubuntu 1 cancelled at the cap; about 324 shard-minutes on Windows,
-        # 205 on macOS and ubuntu). Tests over 60 s and wall-clock budget
-        # tests are tagged out of these shards and run in nightly.yml. Windows
-        # takes 60, balanced by measured time (ci/windows-plan.tsv, --plan windows, MAIN-RULING r215): twelve hash shards
-        # on two self-hosted PCs were cancelled at the 60-minute cap (CI 51310567903). ubuntu takes 24, balanced
-        # the same way (ci/ubuntu-plan.tsv): ten hash shards took up to 275 minutes. macOS runs only the Mac-specific gate files here
-        # (ci/mac-tests.txt, MAIN-RULING r202: the full Mac gate measured about 29 h serial, 73 shards): five shards,
-        # each at most 35 min with setup by the times in ci/mac-full-plan.tsv; with three, one came to 44 min. mac-full.yml runs the full Mac Vitest gate, once, on the release candidate.
-        vitest_shard: ${{ fromJSON(inputs.vitest_file && '[1]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60]') }}
         exclude:
           - { os: macos-latest, vitest_shard: 6 }
           - { os: macos-latest, vitest_shard: 7 }
@@ -543,20 +543,15 @@ jobs:
           - { os: ubuntu-24.04, vitest_shard: 58 }
           - { os: ubuntu-24.04, vitest_shard: 59 }
           - { os: ubuntu-24.04, vitest_shard: 60 }
-    # Always GitHub-hosted: the measured Windows shards start together, and one self-hosted PC runs them one after another
+    # Always GitHub-hosted: one self-hosted PC runs the shards one after another
     # (MAIN-RULING r215). Never reads MURAGE_WIN_RUNNER.
     runs-on: ${{ matrix.os }}
-    # Windows runners are the slowest per shard: a 20-minute cap cancelled
-    # shard 3 mid-run (CI 36317693740) before any failure text was printed.
-    # 1.0.2 outgrew 30/45 too (CI 38718877034 and its base 38682984430: 16 of
-    # 18 shards cut off before Vitest printed its failure summary). A cap
-    # that cancels a shard hides every failure in it, so it sits well above
-    # the slowest measured shard: about 20 min on ubuntu and, by the plan of
-    # ci/windows-plan.tsv, about 44 on Windows (setup included). macOS keeps 45
-    # for its Mac-specific shards (scripts/ci-mac-split.test.mjs holds them to it).
+    # Keep the existing caps. ci-windows-plan and ci-mac-split check the plans against the time budgets.
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 330 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
       - name: Validate scoped CI confirmation input
@@ -570,7 +565,8 @@ jobs:
         shell: bash
         run: |
           r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
-          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25" ||
+            git fetch --no-tags --no-write-fetch-head --depth=1 https://github.com/FerroxLabs/murage.git "$r25" # a private copy: no token is kept here
           mkdir -p .r25
           git archive "$r25" | tar -x -C .r25
           echo '/.r25/' >> .git/info/exclude
@@ -590,6 +586,8 @@ jobs:
       # The model, Electron, backup fixtures, server bundle and native helpers
       # every Vitest run needs; nightly.yml runs the same steps.
       - uses: ./.github/actions/vitest-runtime
+        with:
+          shard: ${{ matrix.vitest_shard }}
       - name: Put pinned restic 0.16.4 on PATH (Linux)
         # The restic cases in server/cloud-home/backup-excludes.test.ts run restic from PATH and skip without it.
         # MURAGE_TEST_REQUIRE_RESTIC=1 makes them fail instead. The pin is the v0.16.4 SHA256SUMS line for this
@@ -680,6 +678,8 @@ jobs:
           RUNNER_OS_NAME: ${{ matrix.os }}
           PLAN: ${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'ubuntu-24.04' && 'ubuntu' || '' }}
           SHARD: ${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 5 || 24 }}
+          # The small Mac runner starts Node with a 2 GB heap, and a long file ran out of it mid-run; Linux and Windows get 4 GB by default.
+          NODE_OPTIONS: ${{ matrix.os == 'macos-latest' && '--max-old-space-size=4096' || '' }}
         run: |
           case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
           # The real Windows backup round trip runs as a standard user in its own step below, never in an elevated shard.
@@ -688,6 +688,10 @@ jobs:
           args=(); while IFS= read -r arg; do args+=("${arg%$'\r'}"); done < "$RUNNER_TEMP/vitest-args.txt"
           test "${#args[@]}" -gt 0 || { echo "::error::no GATE files selected for $os shard $SHARD"; exit 1; }
           echo "GATE files for $os, shard $SHARD: ${#args[@]} arguments"
+          # Keep the smaller Mac runners and the high-memory learning suite serial.
+          if [[ "$os" != mac && " ${args[*]} " != *" server/memory/learning-send-boundary.test.ts "* ]]; then
+            args+=(--fileParallelism --maxWorkers=3)
+          fi
           node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-gate.json" --reporter=./scripts/ci-file-start-reporter.mjs "${args[@]}"
       - name: Run the root-only placeholder-launcher test as root
         # server/cloud-home/placeholder-launcher-root.test.ts is left out of the shard run above and runs here as root: the launcher
@@ -864,25 +868,13 @@ jobs:
         run: pnpm exec vitest run server/host-power.test.ts server/procs.test.ts scripts/build-murage-cage.test.mjs scripts/power-seccomp.test.mjs
 
   human:
-    # Full runs only (main, pull_request, RC dispatch with full=true, or a ci/try branch ending -full): 36-75 min x 6 shards.
+    # One worker per harness. Run 51949764016 cut part 2 at 100 minutes during its isolated cases.
     if: ${{ !inputs.windows_only && !inputs.human_files && (github.event_name != 'workflow_dispatch' || inputs.full || endsWith(github.ref_name, '-full')) }}
-    name: human specs ${{ matrix.human_shard }}/6 (Ubuntu)
-    # One worker per process (the harness owns one store), so the suite is
-    # split across runners instead: about 920 desktop+mobile tests need close
-    # to an hour in one job and every run hit the cap. Playwright shards by
-    # file and project, balanced by test count, not time, and the slow specs
-    # cluster; four shards measured 38 minutes on the slowest while specs were
-    # failing and retrying. Each shard spends about 8 minutes installing and
-    # building before its first spec, and 1.0.0's shard 4 (267 tests) then
-    # needs about 25, so the cap was 45; 1.0.2's shards 3 and 6 reached it
-    # (CI 38718877034) while failing specs burned their retries, and were
-    # cancelled before Playwright printed its summary, so the cap is 60.
-    # Each shard boots its own harness.
-    # `required` sees one aggregate result: success only if every shard passed.
+    name: human specs ${{ matrix.human_shard }}/8 (Ubuntu)
     strategy:
       fail-fast: false
       matrix:
-        human_shard: [1, 2, 3, 4, 5, 6]
+        human_shard: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     steps:
@@ -917,7 +909,7 @@ jobs:
       - name: Run human specs
         env:
           MURAGE_E2E_DATA_DIR: ${{ runner.temp }}/murage-e2e-scratch
-          HUMAN_SHARD: ${{ matrix.human_shard }}/6
+          HUMAN_SHARD: ${{ matrix.human_shard }}/8
           # One worker on the 16 GB public runner: its default 4 GB heap ran out mid-shard (SIGABRT, run 41071979931).
           NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm test:human --shard="$HUMAN_SHARD"
@@ -926,7 +918,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           MURAGE_E2E_DATA_DIR: ${{ runner.temp }}/murage-e2e-scratch
-          HUMAN_SHARD: ${{ matrix.human_shard }}/6
+          HUMAN_SHARD: ${{ matrix.human_shard }}/8
         run: node scripts/run-isolated-human-specs.mjs --shard="$HUMAN_SHARD"
       - name: Upload human spec traces on failure
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1040,7 +1032,7 @@ jobs:
       - name: Run the H100 downgrade gate (controls + as shipped)
         shell: bash
         run: node node_modules/vitest/vitest.mjs run server/downgrade-1025-gate.test.ts -t 'H100 control|as shipped'
-      # The release right before this one: the step back Settings > About & updates offers (electron/previous-release.mjs). The shipped
+      # The release before that, still in the Help menu. The shipped
       # 1.0.26 tree is the public commit behind the v1.0.26 tag; a checkout without it (a fork, a private copy) fetches it.
       - name: Run the H100 downgrade gate v1.0.26
         shell: bash
@@ -1053,6 +1045,19 @@ jobs:
           mkdir "$old"
           git archive "$r26" server shared src scripts electron native testing package.json bot-library skills-library library skills tsconfig.json | tar -x -C "$old"
           DOWNGRADE_1026_OLD_BUILD="$old" node node_modules/vitest/vitest.mjs run server/downgrade-1026-gate.test.ts
+      # The release right before this one: the step back Settings > About & updates offers (electron/previous-release.mjs). The shipped
+      # 1.0.27 tree is the public commit behind the v1.0.27 tag; a checkout without it (a fork, a private copy) fetches it.
+      - name: Run the H100 downgrade gate v1.0.27
+        shell: bash
+        run: |
+          r27=6429acab367b161db0e38cc9e6e39353e06580bd
+          old=.downgrade-1027-old-ci
+          get() { git fetch --no-tags --no-write-fetch-head --depth=1 "$1" "$r27"; }
+          git cat-file -e "$r27^{commit}" 2>/dev/null || get origin || get https://github.com/FerroxLabs/murage.git || {
+            echo "::error::The shipped 1.0.27 source ($r27) could not be fetched, so the step back to 1.0.27 was not tested."; exit 1; }
+          mkdir "$old"
+          git archive "$r27" server shared src scripts electron native testing package.json bot-library skills-library library skills tsconfig.json | tar -x -C "$old"
+          DOWNGRADE_1027_OLD_BUILD="$old" node node_modules/vitest/vitest.mjs run server/downgrade-1027-gate.test.ts
 
   extended:
     # EXTENDED tests (ci/extended-tests.txt): Linux only, visible, never blocking. Job-level continue-on-error keeps
@@ -1107,7 +1112,7 @@ jobs:
           node scripts/ci-test-tiers.mjs list --tier extended --shard "$SHARD" --skip server/cloud-home/app-health.test.ts > "$RUNNER_TEMP/vitest-args.txt"
           args=(); while IFS= read -r arg; do args+=("$arg"); done < "$RUNNER_TEMP/vitest-args.txt"
           test "${#args[@]}" -gt 0 || { echo "::error::no EXTENDED files selected for shard $SHARD"; exit 1; }
-          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' "${args[@]}"
+          node node_modules/vitest/vitest.mjs run --tags-filter='!nightly && !perf-budget' --fileParallelism --maxWorkers=3 "${args[@]}"
       - name: Run the root-only app-health test as root
         # One shard carries it. Same node and vitest as the shard run: sudo -E keeps the environment, and PATH is
         # passed through because sudo resets it.

@@ -140,6 +140,9 @@ jobs:
         run: |
           node -e 'const fs=require("node:fs"); const pin=JSON.parse(fs.readFileSync("server/channels/signal/runtime-pin.json","utf8")); if(pin.g0===undefined)throw Error("Signal pin.g0 is required"); const enabled=pin.g0!==null; fs.appendFileSync(process.env.GITHUB_OUTPUT,`enabled=${enabled}\n`); console.log(enabled ? "Signal required: reviewed pin and all five post-G0 gates must pass" : "Signal omitted: pin.g0 is null; activation remains blocked")'
       - name: Release asset CHECK - public releases and anonymous pinned assets
+        # The ops that stop or keep a release (halt, kill, pin-latest, the daily resign) build and offer nothing new, so
+        # a download outage elsewhere must not hold them up. Every build, and every op that offers a version, checks.
+        if: ${{ !contains(fromJSON('["halt","kill","pin-latest","resign"]'), steps.mode.outputs.ring_op) }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/check-release-assets.mjs
@@ -642,7 +645,7 @@ jobs:
             test "$(lipo -archs "$cloudflared")" = "$expected_arch" || {
               echo "::error::$cloudflared is not the expected $expected_arch executable"; exit 1; }
             if [ "$(uname -m)" = "$expected_arch" ]; then
-              "$cloudflared" version | grep -Fq "cloudflared version 2026.12.0 " || {
+              "$cloudflared" version | grep -Fq "cloudflared version 2026.12.2 " || {
                 echo "::error::$cloudflared has the wrong version"; exit 1; }
             fi
           done
@@ -1225,7 +1228,7 @@ jobs:
           expected=$(node --input-type=module -e "import { CLOUDFLARED_ASSETS } from './scripts/prepare-cloudflared.mjs'; console.log(CLOUDFLARED_ASSETS['win32-x64'].binarySha256)")
           actual=$(sha256sum "$res/cloudflared/cloudflared.exe" | cut -d' ' -f1)
           [ "$actual" = "$expected" ] || { echo "::error::cloudflared hash is $actual"; exit 1; }
-          "$res/cloudflared/cloudflared.exe" version | grep -Fq "cloudflared version 2026.12.0 " || {
+          "$res/cloudflared/cloudflared.exe" version | grep -Fq "cloudflared version 2026.12.2 " || {
             echo "::error::cloudflared has the wrong version"; exit 1; }
           [ -f "$res/app-update.yml" ] || { echo "::error::missing app-update.yml"; exit 1; }
           grep -Eq '^owner: FerroxLabs$' "$res/app-update.yml" || { echo "::error::wrong update owner"; exit 1; }

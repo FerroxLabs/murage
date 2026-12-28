@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { monthCountingStart, monthUsageRows, usageCsv, botUsage, freshTokens, cachedInput, costCaption, formatTaskTokens, formatTokens, formatUsd, isMidTurn, sumUsage, usageChip, usageDetail, usageReport } from "./usage";
+import { monthCountingStart, monthUsageRows, usageCsv, botUsage, freshTokens, cachedInput, formatTaskTokens, formatTokens, formatUsd, sumUsage, usageChip } from "./usage";
+import { costCaption, isMidTurn, usageDetail, usageReport } from "./usage-report";
 
 describe("usage formatting", () => {
   it("formats token counts compactly", () => {

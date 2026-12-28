@@ -33,7 +33,7 @@ esac
 # TLS that equal the md5 Google Cloud Storage publishes for the same object.
 declare -A node_sha256=([x86_64]=fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6 [aarch64]=6ad1325edbdb5649c379b75a237147a666c95d4f9ae8d340fef2d1575d289ad2)
 declare -A caddy_sha256=([x86_64]=527fbf917c39189a1e3b31d34fa955601680b2d5c8055d2a87b8b9588dec7bb9 [aarch64]=52d42ae12b3462097e9868da6dfed3c9648ae12edd3b3638102312af84cb6904)
-declare -A cloudflared_sha256_by_arch=([x86_64]=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef [aarch64]=113022beb797eb4bb1fa4a32f451aac7ea013dbfad1a55ee22b59c424bf2d373)
+declare -A cloudflared_sha256_by_arch=([x86_64]=758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2 [aarch64]=4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947)
 declare -A docker_sha256_by_arch=([x86_64]=4f798b3ee1e0140eab5bf30b0edc4e84f4cdb53255a429dc3bbae9524845d640 [aarch64]=e6b53725a73763ab3f988c73f8772eaed429754c1a579db5ff11f21990fd1817)
 declare -A claude_sha256_by_arch=([x86_64]=604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e [aarch64]=452dddff140b5caf00a5410333a3d6db82c73ea2dec74b1541fae18e97d47dca)
 declare -A codex_sha256_by_arch=([x86_64]=bd983f2a0525cef736287e86eccc741b51867252eea891ecc2967ad6c83e191a [aarch64]=88db59695c8cf9637ae9ac9978e037d969d11c1d862f7e26847af44803746080)
@@ -200,11 +200,11 @@ tar -xzf "$stage/caddy.tar.gz" -C "$stage" caddy
 install -o root -g root -m 0755 "$stage/caddy" /usr/local/bin/caddy
 install -d /usr/local/share/licenses/caddy
 curl -fsSL https://raw.githubusercontent.com/caddyserver/caddy/v2.11.4/LICENSE -o /usr/local/share/licenses/caddy/LICENSE
-# cloudflared 2026.12.0: the SAME version and digest the desktop app pins in
+# cloudflared 2026.12.2: the SAME version and digest the desktop app pins in
 # scripts/prepare-cloudflared.mjs and third_party/cloudflared/README.md (Linux x64
 # release asset, which is the executable itself). A mismatch is fatal (set -e).
 # The home dials out with it; no inbound port is ever opened.
-cloudflared_version=2026.12.0
+cloudflared_version=2026.12.2
 cloudflared_sha256=${cloudflared_sha256_by_arch[$machine]}
 curl -fsSL "https://github.com/cloudflare/cloudflared/releases/download/$cloudflared_version/cloudflared-linux-$cloudflared_arch" -o "$stage/cloudflared"
 printf '%s  %s\n' "$cloudflared_sha256" "$stage/cloudflared" | sha256sum -c -

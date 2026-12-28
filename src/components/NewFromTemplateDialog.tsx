@@ -4,10 +4,26 @@
 // "New Bot" and "New Team": one box each. Say what it should do and the
 // best templates come up; or browse one topic at a time; or start blank.
 // Clicking a template shows what it comes with before anything is made.
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useFocusTrap } from "@/lib/focus-trap";
 import { LayerSurface } from "@/components/LayerSurface";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { enterSaves } from "@/lib/composer-enter";
+import { cn } from "@/lib/cn";
+import { HIRE_NAME_MAX, HIRE_SENTENCE_MAX, hireProfile, hireReady, suggestHireName } from "@/lib/hire-defaults";
+import { botRole } from "@/lib/bot-role";
+import { levelName } from "@/lib/fold-words";
+import { permissionModeOf } from "@/lib/permission-mode";
+import { useDesktopSurface } from "@/lib/use-surface";
+import { failureText } from "./FirstRunChrome";
+import { Button, IconButton } from "./ui/Button";
+import { Card, CardSubhead } from "./ui/Card";
+import { Checkbox } from "./ui/Checkbox";
+import { Chip } from "./ui/Chip";
+import { Field } from "./ui/Field";
+import { Lead, Row, Rows } from "./ui/Row";
+import "./ui/look-more.css";
+import { BookOpen, Bot as BotIcon, ChevronLeft, FolderOpen, Pencil, Search, Users, X } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LibraryArt } from "./LibraryArt";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
@@ -18,7 +34,7 @@ import { api, useStore, type Bot, type Group, type InstanceInfo } from "@/state/
 import { fromAnswer } from "@/state/answer-tag";
 import { retryableLazy } from "./LazyBoundary";
 import type { TeamImportResult } from "./TeamLibraryPanel";
-import { t } from "@/lib/i18n";
+import { localeCode, t } from "@/lib/i18n";
 import { ImportGuardFindings, guardBlockedNote, guardScanFromError, type GuardScan } from "./ImportGuardFindings";
 import { ImportScanProgress } from "./ImportScanProgress";
 import { isCheckStopped, useImportScan, withScanId } from "@/lib/importScan";
@@ -98,15 +114,46 @@ export function templateImportUrl(manifest: unknown, reviewed: unknown, acknowle
 
 type Screen = { kind: "choose" } | { kind: "hermes" } | { kind: "preview"; entry: TemplateEntry; preview: PendingTeamImport | null; error: string };
 
-export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, onHire, onOpenFile, onCreated }: {
+function hireLevel(name: string, level: string) {
+  switch (localeCode()) {
+    case "es": return `${name} empieza con ${level}. Puedes cambiarlo en los ajustes del bot.`;
+    case "fr": return `${name} commence au niveau ${level}. Tu peux le changer dans les réglages du bot.`;
+    case "hi": return `${name} की शुरुआत ${level} से होती है। आप इसे बॉट की सेटिंग में बदल सकते हैं।`;
+    case "ja": return `${name} は「${level}」で始まります。ボットの設定で変更できます。`;
+    case "pt-BR": return `${name} começa com ${level}. Você pode mudar isso nas configurações do bot.`;
+    case "zh": return `${name} 的初始级别为“${level}”。你可以在机器人设置中更改。`;
+    default: {
+      const [before, after] = t("ux.face-g1a.level").split("{level}");
+      return <>{before.replaceAll("{name}", () => name)}<strong className="font-medium text-ink">{level}</strong>{after.replaceAll("{name}", () => name)}</>;
+    }
+  }
+}
+
+interface CreationProps {
   kind: TemplateKind;
   onClose(): void;
   onBlank(): void;
-  /** UX-L6A part 2: hire in one sentence, its own entry beside Start blank (bots only). */
-  onHire?(): void;
   onOpenFile(): void;
   onCreated(result: TeamImportResult): void;
-} & { layerLifecycle?: LoadedLayerProps }) {
+}
+
+export function NewFromTemplateDialog({ layerLifecycle, ...props }: CreationProps & { layerLifecycle?: LoadedLayerProps }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const layer = useFocusTrap(dialogRef, true, { name: "new-from-template-dialog", kind: "dialog", initialFocus: "#hire-bot-job", onEscape: props.onClose, returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
+  // The phone drawer is translated. Keep the sheet in the visual viewport.
+  return <LayerSurface handle={layer}><div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 in-[[data-skin=light]]:bg-black/30" onMouseDown={(event) => event.target === event.currentTarget && props.onClose()}>
+    <CreationWindow {...props} dialogRef={dialogRef} className="max-h-[min(720px,calc(var(--vvh,100dvh)-32px))] w-[min(640px,calc(100vw-32px))] max-md:h-[var(--vvh,100dvh)] max-md:max-h-none max-md:w-full max-md:rounded-none max-md:border-x-0" />
+  </div></LayerSurface>;
+}
+
+function Divider({ children }: { children: string }) {
+  return <h3 className="flex items-center gap-3 text-xs font-semibold text-ink-secondary after:h-px after:flex-1 after:bg-[var(--lk-line-soft)]">{children}</h3>;
+}
+
+export function CreationWindow({ dialogRef, className, kind, onClose, onBlank, onOpenFile, onCreated }: CreationProps & {
+  dialogRef: React.RefObject<HTMLDivElement | null>;
+  className: string;
+}) {
   const { state, dispatch } = useStore();
   const [catalog, setCatalog] = useState<TemplateEntry[] | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -124,11 +171,69 @@ export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, 
   // Only the template opened last may fill the preview.
   const opened = useRef(0);
   const [guardAcknowledged, setGuardAcknowledged] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const [allMatches, setAllMatches] = useState(false);
   const [showAllTopics, setShowAllTopics] = useState(false);
   const generation = useRef(0);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const layer = useFocusTrap(dialogRef, true, { name: "new-from-template-dialog", kind: "dialog", initialFocus: "input", onEscape: closeDialog, returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
-  const noun = kind === "bot" ? "bot" : "team";
+  const bot = kind === "bot";
+  const typed = !!query.trim();
+  const owner = useDesktopSurface() === true || Boolean(state.config?.profile?.subject);
+  const taken = useMemo(() => state.bots.map(b => b.name), [state.bots]);
+  const [name, setName] = useState(() => suggestHireName(taken));
+  const profile = hireProfile(query, name, taken);
+  const [pending, setPending] = useState(false);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+
+  // Match the server's birth rule, including the Chief's No limits override.
+  const chief = state.bots.find(b => botRole(b) === "chief");
+  const chiefMode = chief && permissionModeOf(chief);
+  const chosen = state.config?.newBots?.permissionLevel;
+  const explicit = chief?.permissionExplicit ?? (chief?.permissionRev ?? 0) > 0;
+  const mode = chosen === "no-limits" || chiefMode === "unlimited" ? "unlimited"
+    : chosen ?? (chiefMode && (explicit || chief?.autoApprove) ? chiefMode : "full");
+  const ready = bot ? hireReady(query) : typed && !chief?.hidden && !!chief?.threadId;
+  const submit = () => {
+    if (!ready || pending || browsing) return;
+    leaveSettingsPage(send);
+  };
+  const send = () => {
+    setPending(true);
+    setError("");
+    const failed = (cause: unknown) => {
+      if (!live.current) return false;
+      setPending(false);
+      setError(failureText(cause, t(bot ? "ux.l6a.hire.failed" : "ux.face-g1a.failed")));
+      return true;
+    };
+    if (bot) {
+      dispatch({ type: "newBot", profile, onSettled: error => {
+        if (!live.current) return;
+        if (error === null) onClose();
+        else failed(error);
+      } });
+    } else if (chief) {
+      dispatch({
+        type: "send", botId: chief.id, threadId: chief.threadId, noSteer: true,
+        text: t("ux.face-g1a.request", { job: query.trim() }),
+        onError: failed,
+        onReceipt: ({ failure, cancelled }) => {
+          if (!live.current || (!failure && !cancelled)) return;
+          setPending(false);
+          setError(t(cancelled || failure === "removed" ? "ux.face-g1a.cancelled" : "ux.face-g1a.unfinished"));
+        },
+        onSent: () => {
+          if (!live.current) return;
+          dispatch({ type: "select", id: chief.id });
+          onClose();
+        },
+      });
+    }
+  };
+  const browse = () => {
+    dispatch({ type: "showTeamLibrary", view: bot ? "bots" : "teams" });
+    onClose();
+  };
 
   useEffect(() => {
     void (async () => {
@@ -136,7 +241,7 @@ export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, 
         const response = (await api("/api/team-library/catalog")) as { teams: TemplateEntry[] };
         setCatalog(templatesOfKind(response.teams ?? [], kind));
       } catch (cause) {
-        setLoadError(cause instanceof Error ? cause.message : "Templates couldn't be loaded.");
+        setLoadError(failureText(cause, t("ux.face-g1a.catalogError")));
       }
     })();
   }, [kind]);
@@ -144,12 +249,12 @@ export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, 
 
   // Best matches: the catalogue's own ranking for the sentence typed.
   useEffect(() => {
+    const mine = ++generation.current;
     const words = query.trim();
     if (!words) {
       setRanked(null);
       return;
     }
-    const mine = ++generation.current;
     const timer = setTimeout(() => void (async () => {
       try {
         const response = (await api(`/api/library/search?${new URLSearchParams({ q: words, limit: "40" })}`)) as { teams: Array<{ slug: string }> };
@@ -169,6 +274,7 @@ export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, 
   const open = async (entry: TemplateEntry) => {
     const mine = ++opened.current;
     setGuard(null); setGuardAcknowledged(false);
+    setError("");
     setScreen({ kind: "preview", entry, preview: null, error: "" });
     try {
       const preview = teamImportPreview(await api(`/api/team-library/teams/${encodeURIComponent(entry.slug)}`));
@@ -177,7 +283,7 @@ export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, 
       setScreen({ kind: "preview", entry, preview, error: "" });
     } catch (cause) {
       if (mine !== opened.current) return;
-      setScreen({ kind: "preview", entry, preview: null, error: cause instanceof Error ? cause.message : "This template couldn't be read." });
+      setScreen({ kind: "preview", entry, preview: null, error: failureText(cause, t("ux.face-g1a.previewError")) });
     }
   };
 
@@ -209,148 +315,161 @@ export function NewFromTemplateDialog({ layerLifecycle, kind, onClose, onBlank, 
       if (isCheckStopped(cause)) return;
       const refused = guardScanFromError(cause);
       if (refused) { setGuard({ ...refused, manifest: preview.manifest }); setGuardAcknowledged(false); }
-      else setError(cause instanceof Error ? cause.message : `This ${noun} couldn't be made.`);
+      else setError(failureText(cause, t(bot ? "ux.face-g1a.botError" : "ux.face-g1a.teamError")));
       setCreating(false);
     }
   };
 
-  const Row = ({ entry }: { entry: TemplateEntry }) => (
-    <li>
-      <button type="button" onClick={() => void open(entry)} className="flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-control">
-        <LibraryArt slug={entry.slug} name={entry.name} team={entry.members > 1} size={256} className="size-12" fallback={null} />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[13.5px] font-medium text-ink">{entry.name}</div>
-          <div className="truncate text-[12px] text-ink-secondary">{plainSummary(entry.summary)}</div>
-        </div>
-        {alreadyHave(entry, state.bots) && <span className="shrink-0 text-[11.5px] text-ink-secondary">You have this</span>}
-        <ChevronRight size={14} className="shrink-0 text-ink-secondary" aria-hidden="true" />
-      </button>
-    </li>
-  );
+  const title = (topic || browsing) && screen.kind === "choose" ? t("ux.face-g1a.libraryTitle") : t(bot ? "nav.newBot" : "ux.face-g1a.team");
+  const label = t(bot ? "ux.face-g1a.ask" : "ux.face-g1a.askTeam");
+  const blank = t(bot ? "ux.face-g1a.blank" : "ux.face-g1a.pick");
+  const topicsLabel = t(bot ? "ux.face-g1a.readyBot" : "ux.face-g1a.readyTeam");
+  const results = topic ? inTopic : allMatches ? matches : matches.slice(0, 3);
+  const rows = <Rows>{results.map(entry => (
+    <Row key={entry.slug} title={entry.name}
+      lead={<LibraryArt slug={entry.slug} name={entry.name} team={!bot} size={256} className="size-8" fallback={<Lead icon={bot ? BotIcon : Users} />} />}
+      meta={[entry.category, plainSummary(entry.summary)].filter(Boolean).join(" · ")}
+      trail={alreadyHave(entry, state.bots) && t("ux.face-g1a.have")}
+      onOpen={pending ? undefined : () => void open(entry)}
+      actions={<Button className="lk-small min-h-8 max-sm:min-h-11" disabled={pending} onClick={() => void open(entry)}>{t("ux.face-g1a.preview")}</Button>}
+    />
+  ))}</Rows>;
 
-  const title = kind === "bot" ? "New Bot" : "New Team";
-  // Portalled: the phone's sidebar drawer is translated, which makes it the
-  // containing block of any `fixed` descendant, so rendered inside it this
-  // overlay was laid out against the drawer instead of the screen. Below md
-  // the panel is a full-width sheet inside the safe area (overlay-inset) and
-  // the visual viewport (--vvh), like SettingsModal.
-  return <LayerSurface handle={layer}><div className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/40" onMouseDown={(event) => event.target === event.currentTarget && closeDialog()}>
-      <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="new-from-template-title" className={`${BOX_FRAME} max-h-[min(720px,calc(var(--vvh,100dvh)-32px))] w-[min(560px,calc(100vw-32px))] rounded-2xl border border-hairline bg-panel shadow-2xl max-md:h-[var(--vvh,100dvh)] max-md:max-h-none max-md:w-full max-md:rounded-none max-md:border-x-0`}>
-        <BoxHead className="border-b border-hairline/40 px-5 py-3">
-          <h2 id="new-from-template-title" className="text-[17px] font-semibold text-ink">{title}</h2>
-          <button type="button" aria-label="Close" onClick={closeDialog} className="flex size-9 items-center justify-center rounded-lg hover:bg-control max-md:size-11"><X size={17} /></button>
-        </BoxHead>
-        <BoxBody className="px-5 py-4">
-          {screen.kind === "hermes" ? (
-            <Suspense fallback={<p className="text-[12px] text-ink-secondary">Loading…</p>}>
-              <HermesImport onBack={() => setScreen({ kind: "choose" })} onDone={onClose} />
-            </Suspense>
-          ) : screen.kind === "preview" ? (
+  return (
+    <div ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="new-from-template-title" data-hire-bot={bot ? "" : undefined} className={cn(BOX_FRAME, "lk-dialog", className)}>
+      <BoxHead className="lk-dialog-head px-5 pt-4">
+        <h2 id="new-from-template-title" className="lk-dialog-title">{title}</h2>
+        <IconButton icon={X} name={t("ux.l6a.hire.close")} onClick={closeDialog} className="max-md:size-11" />
+      </BoxHead>
+      <BoxBody className="lk-dialog-body px-5 pb-5">
+        {screen.kind === "hermes" ? (
+          <Suspense fallback={<p className="text-[12px] text-ink-secondary">Loading…</p>}>
+            <HermesImport onBack={() => setScreen({ kind: "choose" })} onDone={onClose} />
+          </Suspense>
+        ) : screen.kind === "preview" ? (
+          <div>
+            <Button autoFocus kind="quiet" icon={ChevronLeft} onClick={() => { opened.current++; setScreen({ kind: "choose" }); setError(""); }} disabled={creating}>{t("ux.face-g1a.back")}</Button>
+            <LibraryArt slug={screen.entry.slug} name={screen.entry.name} team={screen.entry.members > 1} size={512} className="mt-3 size-36 rounded-2xl" fallback={null} />
+            <h3 className="mt-2 text-[16px] font-medium text-ink">{screen.entry.name}</h3>
+            <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{plainSummary(screen.preview?.description || screen.entry.summary)}</p>
+            {screen.error && <div role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{screen.error}</div>}
+            {!screen.preview && !screen.error && <p className="mt-3 text-[12px] text-ink-secondary">Loading…</p>}
+            {screen.preview && (
+              <ul className="mt-3 space-y-1.5 text-[12.5px] text-ink">
+                {kind === "team" && <li><span className="text-ink-secondary">Bots: </span>{screen.preview.members.map((member) => member.name).join(", ")}</li>}
+                {screen.entry.skills.length > 0 && <li><span className="text-ink-secondary">Comes with </span>{screen.entry.skills.length} {screen.entry.skills.length === 1 ? "skill" : "skills"}</li>}
+                {screen.preview.routines > 0 && <li><span className="text-ink-secondary">Routines: </span>{screen.preview.routines}</li>}
+                {screen.preview.apps.length > 0 && <li><span className="text-ink-secondary">Needs </span>{screen.preview.apps.map((app) => app.label + (app.optional ? " (optional)" : "")).join(", ")}</li>}
+              </ul>
+            )}
+            {alreadyHave(screen.entry, state.bots) && <p className="mt-3 text-[12px] text-ink-secondary">You already have this. Creating it again makes a second copy.</p>}
+            {error && <div role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</div>}
+            {creating && <ImportScanProgress progress={check.progress} />}
+            {guard && (
+              <section aria-label={t("importGuard.listLabel")} className="mt-3 rounded-lg bg-inset px-3 py-2 text-[12px]">
+                <p role={guard.status === 422 ? "alert" : undefined} className={guard.status === 422 ? "text-danger" : "text-ink-secondary"}>
+                  {guard.status === 422 ? guardBlockedNote(guard.scan) : t("importGuard.reviewNote")}
+                </p>
+                <ImportGuardFindings scan={guard.scan} />
+                {guard.status === 409 && (
+                  <Checkbox checked={guardAcknowledged} onChange={setGuardAcknowledged} label={t("importGuard.acknowledge")} />
+                )}
+              </section>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-4">
             <div>
-              <button type="button" onClick={() => { setScreen({ kind: "choose" }); setError(""); }} disabled={creating} className="-ml-1.5 flex items-center gap-1 rounded px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-control hover:text-ink">
-                <ChevronLeft size={14} aria-hidden="true" />
-                Back
-              </button>
-              <LibraryArt slug={screen.entry.slug} name={screen.entry.name} team={screen.entry.members > 1} size={512} className="mt-3 size-36 rounded-2xl" fallback={null} />
-              <h3 className="mt-2 text-[16px] font-medium text-ink">{screen.entry.name}</h3>
-              <p className="mt-1 text-[13px] leading-relaxed text-ink-secondary">{plainSummary(screen.preview?.description || screen.entry.summary)}</p>
-              {screen.error && <div role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{screen.error}</div>}
-              {!screen.preview && !screen.error && <p className="mt-3 text-[12px] text-ink-secondary">Loading…</p>}
-              {screen.preview && (
-                <ul className="mt-3 space-y-1.5 text-[12.5px] text-ink">
-                  {kind === "team" && <li><span className="text-ink-secondary">Bots: </span>{screen.preview.members.map((member) => member.name).join(", ")}</li>}
-                  {screen.entry.skills.length > 0 && <li><span className="text-ink-secondary">Comes with </span>{screen.entry.skills.length} {screen.entry.skills.length === 1 ? "skill" : "skills"}</li>}
-                  {screen.preview.routines > 0 && <li><span className="text-ink-secondary">Routines: </span>{screen.preview.routines}</li>}
-                  {screen.preview.apps.length > 0 && <li><span className="text-ink-secondary">Needs </span>{screen.preview.apps.map((app) => app.label + (app.optional ? " (optional)" : "")).join(", ")}</li>}
-                </ul>
-              )}
-              {alreadyHave(screen.entry, state.bots) && <p className="mt-3 text-[12px] text-ink-secondary">You already have this. Creating it again makes a second copy.</p>}
-              {error && <div role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{error}</div>}
-              {creating && <ImportScanProgress progress={check.progress} />}
-              {guard && (
-                <section aria-label={t("importGuard.listLabel")} className="mt-3 rounded-lg bg-inset px-3 py-2 text-[12px]">
-                  <p role={guard.status === 422 ? "alert" : undefined} className={guard.status === 422 ? "text-danger" : "text-ink-secondary"}>
-                    {guard.status === 422 ? guardBlockedNote(guard.scan) : t("importGuard.reviewNote")}
-                  </p>
-                  <ImportGuardFindings scan={guard.scan} />
-                  {guard.status === 409 && (
-                    <label className="mt-3 flex items-start gap-2">
-                      <input type="checkbox" checked={guardAcknowledged} onChange={(event) => setGuardAcknowledged(event.target.checked)} />
-                      {t("importGuard.acknowledge")}
-                    </label>
-                  )}
-                </section>
-              )}
+              <label htmlFor="hire-bot-job" className="mb-1.5 block text-[13px] font-medium">{label}</label>
+              <Field icon={Search} className="h-12 text-[15px]" id="hire-bot-job" label={label}
+                value={query} maxLength={HIRE_SENTENCE_MAX} readOnly={pending}
+                placeholder={t(bot ? "ux.l6a.hire.placeholder" : "ux.face-g1a.example")}
+                aria-describedby={typed && bot && owner ? "hire-bot-level hire-bot-short" : "hire-bot-short"}
+                onChange={event => { setQuery(event.target.value); setTopic(""); setBrowsing(false); setAllMatches(false); setError(""); setRanked(null); }}
+                onKeyDown={event => { if (enterSaves(event)) { event.preventDefault(); submit(); } }}
+              />
+              <p id="hire-bot-short" className="lk-meta mt-1.5 empty:hidden" role="status">
+                {!typed ? t(bot ? "ux.face-g1a.help" : "ux.face-g1a.teamHelp")
+                  : bot ? !ready && t("ux.l6a.hire.tooShort")
+                  : pending ? t("ux.face-g1a.sending")
+                  : ready && chief ? t("ux.face-g1a.chief", { name: chief.name }) : t("ux.face-g1a.noChief")}
+              </p>
             </div>
-          ) : (
-            <div>
-              <label htmlFor="new-from-template-query" className="text-[13px] font-medium text-ink">What should it do?</label>
-              <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-hairline/50 bg-inset px-3">
-                <Search size={14} className="text-ink-secondary" aria-hidden="true" />
-                <input
-                  id="new-from-template-query"
-                  value={query}
-                  onChange={(event) => { setQuery(event.target.value); setTopic(""); }}
-                  placeholder={kind === "bot" ? "e.g. chase unpaid invoices and follow up with clients" : "e.g. run my sales pipeline"}
-                  className="min-h-11 min-w-0 flex-1 bg-transparent text-[13.5px] text-ink placeholder:text-ink-secondary focus:outline-none"
-                />
-              </div>
-              {loadError && <div role="alert" className="mt-3 rounded-lg bg-danger/10 px-3 py-2 text-[12px] text-danger">{loadError}</div>}
-
-              {query.trim() ? (
-                <>
-                  <h3 className="mt-4 px-2 text-[11.5px] font-medium uppercase tracking-wide text-ink-secondary">Best matches</h3>
-                  {ranked === null ? (
-                    <p className="mt-1 px-2 text-[12px] text-ink-secondary">Looking…</p>
-                  ) : matches.length ? (
-                    <ul className="mt-1">{matches.slice(0, 5).map((entry) => <Row key={entry.slug} entry={entry} />)}</ul>
-                  ) : (
-                    <p className="mt-1 px-2 text-[12px] leading-relaxed text-ink-secondary">{kind === "bot" ? "No template fits that yet. Start blank, then add the skills it needs from its Skills page." : "No team template fits that yet. Pick from your bots, or try other words."}</p>
-                  )}
-                </>
-              ) : topic ? (
-                <>
-                  <button type="button" onClick={() => setTopic("")} className="mt-3 -ml-1.5 flex items-center gap-1 rounded px-1.5 py-1 text-[12px] text-ink-secondary hover:bg-control hover:text-ink">
-                    <ChevronLeft size={14} aria-hidden="true" />
-                    All topics
-                  </button>
-                  <h3 className="mt-1 px-2 text-[13px] font-medium text-ink">{topic}</h3>
-                  <ul className="mt-1">{inTopic.map((entry) => <Row key={entry.slug} entry={entry} />)}</ul>
-                </>
-              ) : (
-                <div className="mt-4">
-                  <div className="px-2 text-[12px] text-ink-secondary">or browse:</div>
-                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 px-2">
-                    {(showAllTopics ? topics : topics.slice(0, 8)).map((item) => (
-                      <button key={item.name} type="button" onClick={() => setTopic(item.name)} className="text-[13px] text-ink hover:text-accent">
-                        {item.name} <span className="text-ink-secondary">{item.count}</span>
-                      </button>
-                    ))}
-                    {!showAllTopics && topics.length > 8 && (
-                      <button type="button" onClick={() => setShowAllTopics(true)} className="text-[13px] text-ink-secondary hover:text-ink">more…</button>
-                    )}
-                  </div>
-                  {!catalog && !loadError && <p className="mt-2 px-2 text-[12px] text-ink-secondary">Loading templates…</p>}
+            {loadError && <p role="alert" className="text-danger">{loadError}</p>}
+            {error && <p role="alert" className="text-danger">{error}</p>}
+            {browsing && !topic && <Button kind="quiet" icon={ChevronLeft} onClick={() => setBrowsing(false)}>{t("ux.face-g1a.back")}</Button>}
+            {typed && !browsing ? (
+              <>
+                {ranked === null && <span className="sr-only" role="status">{t("ux.face-g1a.looking")}</span>}
+                {(bot || results.length > 0) && <Card className="bg-transparent [&_.lk-row]:min-h-14">
+                  {results.length > 0 && <>
+                    <CardSubhead>{t(bot ? "ux.face-g1a.matches" : "ux.face-g1a.teamMatches")}</CardSubhead>
+                    {rows}
+                    {matches.length > 3 && <Button kind="quiet" disabled={pending} onClick={() => setAllMatches(!allMatches)}>
+                      {t(allMatches ? "ux.face-g1a.fewer" : "ux.face-g1a.showAll")}
+                    </Button>}
+                  </>}
+                  {bot && <>
+                    <CardSubhead>{t(results.length ? "ux.face-g1a.orCustom" : "ux.face-g1a.custom")}</CardSubhead>
+                    <div className="grid items-end gap-4 px-5 pb-2 sm:grid-cols-[200px_1fr]">
+                      <div>
+                        <label htmlFor="hire-bot-name" className="mb-1.5 block text-[13px] font-medium">{t("ux.l6a.hire.nameLabel")}</label>
+                        <Field id="hire-bot-name" label={t("ux.l6a.hire.nameLabel")} value={name} maxLength={HIRE_NAME_MAX} readOnly={pending} onChange={event => setName(event.target.value)} />
+                      </div>
+                      {owner && <p id="hire-bot-level" className="lk-meta wrap-anywhere pb-2">{hireLevel(profile.name, levelName(mode))}</p>}
+                    </div>
+                  </>}
+                </Card>}
+                {!pending && <Button kind="quiet" icon={BookOpen} onClick={() => setBrowsing(true)}>{t("ux.face-g1a.library")}</Button>}
+              </>
+            ) : topic ? (
+              <>
+                <Button kind="quiet" icon={ChevronLeft} onClick={() => setTopic("")}>{t("ux.face-g1a.topics")}</Button>
+                <Card title={topic}>{rows}</Card>
+              </>
+            ) : (
+              <>
+                <Divider>{topicsLabel}</Divider>
+                <div className="flex flex-wrap gap-2">
+                  {(showAllTopics ? topics : topics.slice(0, 8)).map(item =>
+                    <Chip className="min-h-8 max-sm:min-h-11" key={item.name} onClick={() => setTopic(item.name)}>
+                      {item.name} <span className="text-ink-secondary">{item.count}</span>
+                    </Chip>)}
+                  {!showAllTopics && topics.length > 8 && <Chip className="min-h-8 max-sm:min-h-11" onClick={() => setShowAllTopics(true)}>{t("ux.face-g1a.more")}</Chip>}
+                  {catalog && <Chip className="min-h-8 max-sm:min-h-11" onClick={browse}>{t("ux.face-g1a.all", { count: catalog.length })}</Chip>}
+                  {!catalog && !loadError && <span className="lk-meta">{t("ux.face-g1a.loading")}</span>}
                 </div>
-              )}
-            </div>
-          )}
-        </BoxBody>
-        {screen.kind === "preview" && (
-          <BoxFoot className="justify-start border-t border-hairline/40 px-5 py-3">
-            <button type="button" disabled={!screen.preview || creating || guard?.status === 422 || (guard?.status === 409 && !guardAcknowledged)} onClick={() => screen.preview && void create(screen.entry, screen.preview)} className="rounded-lg bg-accent px-4 py-2 text-[13px] font-medium text-white disabled:opacity-50">
-              {creating ? "Creating…" : "Create"}
-            </button>
-          </BoxFoot>
+                <Divider>{t("ux.face-g1a.ways")}</Divider>
+                <div className="[&>ul]:grid [&>ul]:grid-cols-1 sm:[&>ul]:grid-cols-3 [&>ul]:gap-2.5 [&_.lk-row]:h-full [&_.lk-row]:min-h-14 [&_.lk-row]:gap-2.5 [&_.lk-row]:px-3 [&_.lk-row]:py-2 [&_.lk-row-trail]:hidden [&_.lk-row-meta]:line-clamp-none [&_.lk-row-title>button]:line-clamp-none">
+                  <Rows tiles>
+                    <Row wrap lead={<Lead icon={bot ? Pencil : Users} />} title={blank} meta={t(bot ? "ux.face-g1a.blankHelp" : "ux.face-g1a.pickHelp")} onOpen={() => leaveSettingsPage(onBlank)} trail={<></>} />
+                    <Row wrap lead={<Lead icon={FolderOpen} />} title={t("ux.face-g1a.file")} meta={t(bot ? "ux.face-g1a.botFile" : "ux.face-g1a.teamFile")} onOpen={onOpenFile} trail={<></>} />
+                    <Row wrap lead={<Lead icon={BookOpen} />} title={t("ux.face-g1a.library")} meta={t(bot ? "ux.face-g1a.allBots" : "ux.face-g1a.allTeams")} onOpen={browse} trail={<></>} />
+                  </Rows>
+                </div>
+                {bot && hermesDetected(state.instances) && <Button kind="quiet" onClick={() => setScreen({ kind: "hermes" })}>{t("ux.face-g1a.hermes")}</Button>}
+              </>
+            )}
+          </div>
         )}
-        {screen.kind === "choose" && (
-          <BoxFoot className="flex-wrap gap-x-4 gap-y-2 border-t border-hairline/40 px-5 py-3 text-[12.5px]">
-            {kind === "bot" && hermesDetected(state.instances) && <button type="button" onClick={() => setScreen({ kind: "hermes" })} className="text-ink-secondary hover:text-ink">Import from Hermes…</button>}
-            <button type="button" onClick={onOpenFile} className="text-ink-secondary hover:text-ink">Open a file…</button>
-            {kind === "bot" && onHire && <button type="button" onClick={onHire} className="text-ink-secondary hover:text-ink">{t("ux.l6a.hire.entry")} →</button>}
-            <button type="button" onClick={onBlank} className="text-ink-secondary hover:text-ink">{kind === "bot" ? "Start blank" : "Pick from my bots"} →</button>
-          </BoxFoot>
-        )}
-      </div>
-    </div></LayerSurface>;
+      </BoxBody>
+      {screen.kind === "preview" && (
+        <BoxFoot className="lk-dialog-foot">
+          <Button kind="primary" disabled={!screen.preview || creating || guard?.status === 422 || (guard?.status === 409 && !guardAcknowledged)} onClick={() => { const { entry, preview } = screen; if (preview) leaveSettingsPage(() => void create(entry, preview)); }}>
+            {t(creating ? "ux.face-g1a.creating" : "ux.face-g1a.create")}
+          </Button>
+        </BoxFoot>
+      )}
+      {screen.kind === "choose" && (
+        <BoxFoot className="lk-dialog-foot">
+          {((typed && !browsing) || topic) && <Button kind="quiet" className="mr-auto" disabled={pending} onClick={() => leaveSettingsPage(onBlank)}>{blank}</Button>}
+          <Button kind="quiet" onClick={closeDialog}>{t(pending && !bot ? "ux.l6a.hire.close" : "ux.l6a.hire.cancel")}</Button>
+          <Button kind="primary" disabled={!ready || pending || browsing} onClick={submit}>
+            {pending ? t(bot ? "ux.l6a.hire.going" : "ux.face-g1a.building")
+              : !bot ? t("ux.face-g1a.build") : typed ? t("ux.face-g1a.hire", { name: profile.name }) : t("ux.l6a.hire.go")}
+          </Button>
+        </BoxFoot>
+      )}
+    </div>
+  );
 }

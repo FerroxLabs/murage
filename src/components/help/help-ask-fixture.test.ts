@@ -4,10 +4,11 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "nod
 import { resolve, join } from "node:path";
 import { runInNewContext } from "node:vm";
 
+// Give esbuild a name for the kit CSS alongside the in-memory script.
 async function bundle(mode: string) {
   return (await build({ entryPoints: ["src/components/help/help-ask-port.ts"], bundle: true,
-    write: false, format: "iife", globalName: "port", platform: "browser",
-    define: { "import.meta.env.MODE": JSON.stringify(mode) }, minify: true })).outputFiles[0].text;
+    write: false, outfile: "ask.js", format: "iife", globalName: "port", platform: "browser",
+    define: { "import.meta.env.MODE": JSON.stringify(mode) }, minify: true })).outputFiles.find(file => file.path.endsWith("ask.js"))!.text;
 }
 describe("Help fixture production boundary", () => {
   it("erases the driver from production, with a positive fixture control", async () => {
@@ -217,8 +218,8 @@ describe("L13-5 callback completion evidence", () => {
 
 it("only the fixture Help panel contains the mounted Ask driver", async () => {
   const panel = async (mode: string) => (await build({ entryPoints: ["src/components/help/HelpPanel.tsx"],
-    bundle: true, write: false, format: "iife", platform: "browser", minify: true,
-    define: { "import.meta.env.MODE": JSON.stringify(mode) } })).outputFiles[0].text;
+    bundle: true, write: false, outfile: "ask.js", format: "iife", platform: "browser", minify: true,
+    define: { "import.meta.env.MODE": JSON.stringify(mode) } })).outputFiles.find(file => file.path.endsWith("ask.js"))!.text;
   expect(await panel("help-fixture")).toContain("HELP_ASK_FIXTURE_ONLY");
   expect(await panel("production")).not.toContain("HELP_ASK_FIXTURE_ONLY");
 });

@@ -79,6 +79,12 @@ describe("descriptor validation", () => {
     expect(within("C:\\Users\\Owner\\Data", "c:\\users\\owner\\data\\health", "win32")).toBe(true);
     expect(within("/Users/Owner/Data", "/users/owner/data/x", "darwin")).toBe(true);
     expect(within("/home/a", "/home/ab", "linux")).toBe(false);
+    for (const [os, parent, sep] of [["linux", "/home/a", "/"], ["darwin", "/Users/a", "/"], ["win32", "C:\\a", "\\"]] as const) {
+      expect(within(parent, `${parent}${sep}..notes${sep}x`, os), os).toBe(true);
+      expect(within(parent, `${parent}${sep}...`, os), os).toBe(true);
+      expect(within(parent, `${parent}${sep}..${sep}b`, os), os).toBe(false);
+      expect(within(`${parent}${sep}b`, parent, os), os).toBe(false);
+    }
   });
 });
 

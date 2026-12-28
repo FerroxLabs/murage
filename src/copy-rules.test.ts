@@ -19,6 +19,7 @@ import { join, sep } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { fileURLToPath } from "node:url";
+import { PRICE_APPROVED_KEYS, SAFE_APPROVED_KEYS } from "../scripts/copy-lint.mjs";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -142,12 +143,15 @@ function hits(files: string[], rules: Rule[], allow: Record<string, string> = {}
   return found;
 }
 
-function catalogueHits(file: string, rules: Rule[], allowKeys: Set<string> = new Set()): string[] {
+function catalogueHits(file: string, rules: Rule[], priceKeys?: Set<string>): string[] {
   const catalogue = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   const found: string[] = [];
   for (const [key, value] of Object.entries(catalogue)) {
-    if (typeof value !== "string" || allowKeys.has(key)) continue;
-    for (const rule of rules) if (rule.pattern.test(value)) found.push(`${rel(file)}: ${key}: ${rule.name}`);
+    if (typeof value !== "string") continue;
+    for (const rule of rules) {
+      if (rule === PRICE && priceKeys?.has(key)) continue;
+      if (rule.pattern.test(value)) found.push(`${rel(file)}: ${key}: ${rule.name}`);
+    }
   }
   return found;
 }
@@ -203,9 +207,13 @@ const MODEL_FACING_TEXT: Array<{ file: string; starts: string }> = [
   { file: "server/drivers/acp/core.ts", starts: "The user denied this operation." },
 ];
 
-// Frozen schema diagnostics, never displayed (none today). Each exception is
+// Frozen schema diagnostics and codes, never displayed. Each exception is
 // exact (file and text) and never applies to JSX copy.
-const INTERNAL_SCHEMA_DIAGNOSTICS: Array<{ file: string; text: string }> = [];
+// 1.0.28: two fixed codes the code only compares, never displayed.
+const INTERNAL_SCHEMA_DIAGNOSTICS: Array<{ file: string; text: string }> = [
+  { file: "server/drivers/openai-chat-protocol.ts", text: "safety" }, // a provider's own word for an answer its filter ended
+  { file: "shared/rings-manifest.mjs", text: "kill-safety" }, // a reason code in the signed release manifest
+];
 
 // Desktop files whose strings never reach a person: a model reads them, or
 // they are storage keys and reason codes. Each needs its reason.
@@ -280,11 +288,13 @@ const PRICE_KNOWN: Array<{ file: string; text: string; why: string }> = [
   // Public provider pricing-page URLs cited as the source of a Gemini 4 rate; a link in the model catalogue pricing column, not our own price talk.
   { file: "src/lib/model-metadata.ts", text: "https://aistudio.google.com/docs/pricing#", why: "public provider pricing-page citation in the model catalogue pricing column" },
   { file: "src/lib/model-metadata.ts", text: "https://cloud.google.com/model-garden/pricing?hl=en_GB", why: "public provider pricing-page citation in the model catalogue pricing column" },
-  { file: "src/lib/provider-model-picker.ts", text: "Price unavailable", why: "model catalogue pricing column" },
-  { file: "src/lib/usage.ts", text: "equivalent: on your subscription, not billed", why: "Usage page cost column caption, left for the owner in 0.1.60 fix3" },
-  { file: "src/lib/usage.ts", text: "billed to your API key", why: "Usage page cost column caption, left for the owner in 0.1.60 fix3" },
+  { file: "src/lib/provider-model-picker-dialog.ts", text: "Price unavailable", why: "model catalogue pricing column" },
+  { file: "src/lib/usage-report.ts", text: "equivalent: on your subscription, not billed", why: "Usage page cost column caption, left for the owner in 0.1.60 fix3" },
+  { file: "src/lib/usage-report.ts", text: "billed to your API key", why: "Usage page cost column caption, left for the owner in 0.1.60 fix3" },
   { file: "src/components/BrowserActivityLog.tsx", text: "free", why: "the activity log's internal decision key `free` means no approval was needed; the owner sees \"no approval needed\", never a price" },
   { file: "src/components/BrowserActivityLog.tsx", text: "browserExt.decision.free", why: "the activity log's internal decision key `free` means no approval was needed; the owner sees \"no approval needed\", never a price" },
+  { file: "src/components/ImageSettings.tsx", text: "imageSettings.rule.free", why: "the words' key for a model with free-form sizes, never shown" },
+  { file: "src/lib/outside-note.ts", text: "I couldn't verify owner authority for this payment. Nothing was paid. Ask again in a new chat.", why: "the server's exact line for a payment that did not happen, matched to translate it" },
   { file: "src/components/today/MonthCard.tsx", text: "/api/spend", why: "the meter's route path, never shown" },
   { file: "src/components/today/MonthCard.tsx", text: "spend:", why: "the Needs you row id, never shown" },
   { file: "src/lib/settings-search.ts", text: "spend", why: "a search synonym the ranker matches against what a person types (cost, spend, usage), never shown (SETTINGS-SEARCH-RANKER-1019 R2)" },
@@ -292,7 +302,10 @@ const PRICE_KNOWN: Array<{ file: string; text: string; why: string }> = [
 // 1.0.12: providerError.payment.summary no longer names HTTP 402 (the code sits in the card's details fold).
 // VOICE-402-CALL rev 4.1 §6.3 explicitly requires this billing boundary.
 // locale-copy.test.ts pins the exact approved sentence.
-const PRICE_KNOWN_KEYS = new Set<string>(["settings.fluxSpendLimits"]);
+// 1.0.28: the star ask's lines are the owner's own words (scripts/copy-lint.mjs PRICE_APPROVED_KEYS). payNewChat reports a payment that did not
+// happen, in the server's exact words; signInResumePlan says why a message was not sent again. Both passed the independent copy reviews of
+// 2026-12-19 (train5-payment-hint) and 2026-12-27 (workspace-guidance).
+const PRICE_KNOWN_KEYS = new Set<string>(["settings.fluxSpendLimits", ...PRICE_APPROVED_KEYS, "noLimits.v1.payNewChat", "memoryRecall.signInResumePlan"]);
 // UX-L2C monthly meter (1.0.19): the feature is Flux's own billed figure against the owner's limit, so these lines name
 // what Flux billed. Copy per designs/UX-L2C-METER-FLUX-1018.md, MurageMain 11-04. Each key is exact; a new one is caught.
 // MAIN RULING INT-CONFLICT-DEFAULT 10ebc7cfb31c / dc1038b388: the pause renderer's independent 2386b0e417fb copy review approves these exact account-meter explanations; all other copy and negative fixtures stay scanned.
@@ -401,7 +414,9 @@ describe("product copy rules", () => {
       // and the help panel's words for each screen, which ride the help chunk
       ...catalogueHits(join(dir, "en-help/screens.json"), RULES),
     ];
-    expect(found).toEqual([]);
+    // The English keys the owner approved word for word (scripts/copy-lint.mjs, SEAN-YES H130w) may hold that one word; every other rule still reads them.
+    const approved = new Set([...SAFE_APPROVED_KEYS].map(key => `src/locales/en.json: ${key}: ${SAFE.name}`));
+    expect(found.filter(hit => !approved.has(hit))).toEqual([]);
   });
 
   // 0.1.60 audit M1: every pairing refusal reached the phone's sign-in page
@@ -416,6 +431,17 @@ describe("product copy rules", () => {
   it("the server hands the window no em dash and no safe", () => {
     const files = [...walk(join(ROOT, "server")), ...walk(join(ROOT, "shared"))];
     expect(hits(files, [EM_DASH, SAFE], MODEL_FACING)).toEqual([]);
+  });
+
+  it("price exceptions still report raw errors in every approved catalogue entry", () => {
+    const dir = mkdtempSync(join(tmpdir(), "catalogue-"));
+    try {
+      const file = join(dir, "en.json");
+      for (const keys of [PRICE_KNOWN_KEYS, PRICE_KNOWN_UX_KEYS]) {
+        writeFileSync(file, JSON.stringify(Object.fromEntries([...keys].map(key => [key, "Price unavailable (HTTP 500)"]))));
+        expect.soft(catalogueHits(file, [PRICE, RAW_ERROR], keys)).toEqual([...keys].map(key => `${rel(file)}: ${key}: a raw error code`));
+      }
+    } finally { removeTempDirSync(dir); }
   });
 
   it("the renderer never talks price and shows no raw error code, beyond the reviewed exceptions", () => {

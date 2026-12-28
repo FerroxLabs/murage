@@ -22,7 +22,12 @@ import {
 import { saveSectionContext } from "@/lib/section-context-client";
 import { api, useStore, type Bot } from "@/state/store";
 import { fromAnswer } from "@/state/answer-tag";
-import { BotPickerList } from "./BotPickerList";
+import { Search, X } from "lucide-react";
+import { t } from "@/lib/i18n";
+import { BotAvatar } from "./Avatar";
+import { Checkbox, Checkboxes } from "./ui/Checkbox";
+import { Button, IconButton } from "./ui/Button";
+import { Field, Select, TextArea } from "./ui/Field";
 import { BOX_FRAME, BoxBody, BoxFoot, BoxHead } from "./ui/BoxShell";
 
 export interface NewTeamDraftState {
@@ -61,6 +66,9 @@ export interface NewTeamDialogBodyProps {
 export function NewTeamDialogBody({ dialogRef,
   bots, existing, canLead, draft, busy, error, onName, onToggle, onLead, onInstructions, onCreate, onClose,
 }: NewTeamDialogBodyProps) {
+  const [search, setSearch] = useState("");
+  const filter = bots.length > 8 ? search.trim().toLowerCase() : "";
+  const visible = filter ? bots.filter(bot => bot.name.toLowerCase().includes(filter)) : bots;
   const chosen = bots.filter((bot) => draft.picked.has(bot.id));
   const problem = newTeamProblem({ name: draft.name, botIds: [...draft.picked] }, bots, existing);
   const lead = draft.lead ?? defaultTeamLead([...draft.picked], bots);
@@ -75,90 +83,87 @@ export function NewTeamDialogBody({ dialogRef,
       aria-modal="true"
       aria-labelledby="new-team-title"
       aria-describedby="new-team-help"
-      className={cn(BOX_FRAME, "max-h-[calc(var(--vvh,100dvh)-24px)] w-[380px] max-w-[calc(100vw-24px)] rounded-2xl border border-hairline/50 bg-card shadow-2xl")}
+      className={cn(BOX_FRAME, "max-h-[calc(var(--vvh,100dvh)-24px)] lk-dialog w-[640px] max-w-[calc(100vw-24px)]")}
     >
-      <BoxHead className="block border-b border-hairline/40 px-4 pb-3 pt-4">
-      <div id="new-team-title" className="text-[15px] font-semibold text-ink">New Team</div>
-      <p id="new-team-help" className="mt-1 text-[12.5px] leading-relaxed text-ink-secondary">
-        A team is a group of bots that work together. It gets its own heading in the sidebar.
-      </p>
+      <BoxHead className="lk-dialog-head">
+        <h2 id="new-team-title" className="lk-dialog-title">{t("ux.face-g1a.team")}</h2>
+        <IconButton icon={X} name={t("ux.l6a.hire.close")} disabled={busy} onClick={onClose} />
       </BoxHead>
-      <BoxBody className="px-4 pt-3">
-      <input
-        aria-label="Team name"
-        maxLength={TEAM_NAME_MAX}
-        value={draft.name}
-        onChange={(e) => onName(e.target.value)}
-        onKeyDown={(e) => {
-          if (imeComposing(e.nativeEvent)) return;
-          if (e.key === "Enter" && !disabled) onCreate();
-        }}
-        placeholder="Team name (for example, Operations)"
-        className="mb-3 w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink placeholder:text-ink-secondary focus:outline-none"
-      />
-      <div className="mb-1 text-[12px] font-medium text-ink-secondary">Bots in this team</div>
-      <BotPickerList
-        bots={bots}
-        picked={draft.picked}
-        onToggle={onToggle}
-        emptyHint="Create a bot first. Teams are made of bots."
-        detail={newTeamBotDetail}
-        bounded={false}
-      />
-      {chosen.length > 0 && (
-        <label className="mt-3 block">
-          <span className="mb-1 block text-[12px] font-medium text-ink-secondary">Team lead (optional)</span>
-          <select
-            aria-label="Team lead"
-            value={lead}
-            onChange={(e) => onLead(e.target.value)}
-            className="w-full rounded-lg bg-raised/70 px-3 py-2 text-[14px] text-ink focus:outline-none"
-          >
-            <option value="">No lead</option>
-            {chosen.map((bot) => (
-              <option key={bot.id} value={bot.id} disabled={cannotLead.includes(bot)}>
-                {cannotLead.includes(bot) ? `${bot.name} (can't lead yet)` : bot.name}
-              </option>
-            ))}
-          </select>
-          {cannotLead.length > 0 && (
-            <span className="mt-1 block text-[12px] leading-relaxed text-ink-secondary">
-              {cannotLead.map((bot) => bot.name).join(", ")} can't lead yet. {LEADERSHIP_BLOCKED_HINT}.
-            </span>
-          )}
-        </label>
-      )}
-      <label className="mt-3 block">
-        <span className="mb-1 block text-[12px] font-medium text-ink-secondary">Team instructions (optional)</span>
-        <textarea
-          aria-label="Team instructions"
-          value={draft.instructions}
-          onChange={(e) => onInstructions(e.target.value)}
-          rows={3}
-          placeholder="What should every bot on this team know?"
-          className="w-full resize-y rounded-lg bg-raised/70 px-3 py-2 text-[14px] leading-relaxed text-ink placeholder:text-ink-secondary focus:outline-none"
+      <BoxBody className="lk-dialog-body">
+        <p id="new-team-help" className="lk-meta">{t("ux.face-g1a.teamIntro")}</p>
+        <Field
+          label={t("ux.face-g1a.teamName")}
+          disabled={busy}
+          maxLength={TEAM_NAME_MAX}
+          value={draft.name}
+          onChange={(e) => onName(e.target.value)}
+          onKeyDown={(e) => {
+            if (imeComposing(e.nativeEvent)) return;
+            if (e.key === "Enter" && !disabled) onCreate();
+          }}
+          placeholder={t("ux.face-g1a.teamExample")}
         />
-      </label>
-      <div role="status" aria-live="polite" className={cn("mt-2 min-h-[1.25rem] text-[12.5px] leading-relaxed", error ? "text-danger" : "text-ink-secondary")}>
-        {error ?? problem ?? ""}
-      </div>
+        <h3 className="lk-meta pt-2">{t("ux.face-g1a.bots")}</h3>
+        {bots.length > 8 && <Field icon={Search} label={t("ux.face-g1a.find")} placeholder={t("ux.face-g1a.find")}
+          value={search} onChange={event => setSearch(event.target.value)} />}
+        {filter && !visible.length && <p className="lk-meta" role="status">{t("ux.face-g1a.noBots")}</p>}
+        <Checkboxes label={t("ux.face-g1a.bots")}>
+          {bots.length === 0 && <p className="lk-meta px-2">{t("ux.face-g1a.empty")}</p>}
+          {visible.map(bot => (
+            <Checkbox key={bot.id} label={bot.name} lead={<BotAvatar bot={bot} state="happy" size={28} />}
+              meta={newTeamBotDetail(bot, draft.picked.has(bot.id))}
+              data-bot-picker-row={bot.id} checked={draft.picked.has(bot.id)} disabled={busy}
+              onChange={() => onToggle(bot.id)}
+              onKeyDown={event => {
+                if (event.key === "Enter" && !imeComposing(event.nativeEvent)) {
+                  event.preventDefault();
+                  onToggle(bot.id);
+                }
+              }}
+            />
+          ))}
+        </Checkboxes>
+        {chosen.length > 0 && (
+          <label className="mt-3 block">
+            <span className="mb-1 block text-[12px] font-medium text-ink-secondary">{t("ux.face-g1a.leadOptional")}</span>
+            <Select
+              label={t("ux.face-g1a.lead")} disabled={busy}
+              value={lead}
+              onChange={(e) => onLead(e.target.value)}
+            >
+              <option value="">{t("ux.face-g1a.noLead")}</option>
+              {chosen.map((bot) => (
+                <option key={bot.id} value={bot.id} disabled={cannotLead.includes(bot)}>
+                  {cannotLead.includes(bot) ? `${bot.name} (can't lead yet)` : bot.name}
+                </option>
+              ))}
+            </Select>
+            {cannotLead.length > 0 && (
+              <span className="mt-1 block text-[12px] leading-relaxed text-ink-secondary">
+                {cannotLead.map((bot) => bot.name).join(", ")} can't lead yet. {LEADERSHIP_BLOCKED_HINT}.
+              </span>
+            )}
+          </label>
+        )}
+        <label className="mt-3 block">
+          <span className="mb-1 block text-[12px] font-medium text-ink-secondary">{t("ux.face-g1a.instructionsOptional")}</span>
+          <TextArea
+            label={t("ux.face-g1a.instructions")} disabled={busy}
+            value={draft.instructions}
+            onChange={(e) => onInstructions(e.target.value)}
+            rows={3}
+            placeholder={t("ux.face-g1a.instructionHint")}
+          />
+        </label>
+        <div role="status" aria-live="polite" className={cn("mt-2 min-h-[1.25rem] text-[12.5px] leading-relaxed", error ? "text-danger" : "text-ink-secondary")}>
+          {error ?? problem ?? ""}
+        </div>
       </BoxBody>
-      <BoxFoot className="justify-start border-t border-hairline/40 px-4 py-3">
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-lg px-3 py-2 text-[14px] text-ink-secondary hover:bg-raised/70 hover:text-ink"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={onCreate}
-          disabled={disabled}
-          className="flex-1 rounded-lg bg-accent py-2 text-[14px] font-medium text-white hover:brightness-110 disabled:opacity-40"
-        >
-          {busy ? "Creating…" : `Create Team${chosen.length ? ` · ${chosen.length} ${chosen.length === 1 ? "bot" : "bots"}` : ""}`}
-        </button>
+      <BoxFoot className="lk-dialog-foot">
+        <Button kind="quiet" onClick={onClose} disabled={busy}>{t("ux.l6a.hire.cancel")}</Button>
+        <Button kind="primary" onClick={onCreate} disabled={disabled}>
+          {busy ? t("ux.face-g1a.creating") : chosen.length > 1 ? t("ux.face-g1a.many", { count: chosen.length }) : t(chosen.length ? "ux.face-g1a.one" : "ux.face-g1a.createTeam")}
+        </Button>
       </BoxFoot>
     </div>
   );
@@ -216,7 +221,7 @@ export function NewTeamDialog({ layerLifecycle, onClose, onDone }: { layerLifecy
   const dialogRef = useRef<HTMLDivElement>(null);
   const layer = useFocusTrap(dialogRef, true, { name: "new-team", kind: "dialog", initialFocus: "input", onEscape: () => { if (!busyRef.current) onClose(); }, returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   return <LayerSurface handle={layer}><div
-      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/40"
+      className="overlay-inset fixed inset-x-0 top-0 flex h-[var(--vvh,100dvh)] items-center justify-center bg-black/50 in-[[data-skin=light]]:bg-black/30"
       onMouseDown={(e) => e.target === e.currentTarget && !busyRef.current && onClose()}
     >
       <NewTeamDialogBody

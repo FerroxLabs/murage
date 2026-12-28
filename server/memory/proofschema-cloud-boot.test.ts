@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Owners: cl-psclouda owns these Cloud witnesses; fprod4-sqlite-build4-par owns boot validation;
 // trainred-proofschema owns proof installation; the memory lane owns the reclaim transaction.
+import { selfKillArgs, wasSelfKilled } from "../testing/platform-fixtures.ts";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -94,8 +95,8 @@ for (const cut of ["before-commit", "after-commit"] as const) it(`a Cloud reclai
     runReclaimStep(db);
     throw new Error("crash boundary was not reached");
   `;
-  const crashed = spawnSync(process.execPath, ["--input-type=module", "-e", source, file, cut], { encoding: "utf8", windowsHide: true });
-  expect(crashed.signal, crashed.stderr).toBe("SIGKILL");
+  const crashed = spawnSync(process.execPath, [...selfKillArgs, "--input-type=module", "-e", source, file, cut], { encoding: "utf8", windowsHide: true });
+  expect(wasSelfKilled(crashed), crashed.stderr).toBe(true);
   const recovered = new DatabaseSync(file);
   try {
     expect(present(recovered, "memory_session_roots")).toBe(cut === "before-commit");

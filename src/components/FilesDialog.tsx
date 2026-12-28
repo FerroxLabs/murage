@@ -1,3 +1,5 @@
+import { settingsCover } from "@/lib/settings-frame";
+import { leaveSettingsPage } from "@/lib/settings-leave";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { LoadedLayerProps } from "./LazyOverlay";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
@@ -18,7 +20,12 @@ export function FilesDialog({ layerLifecycle, onClose: requestedClose, ...initia
   const layer = useNativeDialogLayer(dialog, { name: "files-native", returnFocusTo: layerLifecycle?.opener, lease: layerLifecycle?.lease });
   const onClose = () => layer.dismiss(requestedClose);
   useLayoutEffect(() => { layer.show(); }, []);
-  const source = async (artifact: Artifact) => {
+  const source = (artifact: Artifact) => {
+    const covered = settingsCover(state);
+    if (covered) onClose(); // first: a question about settings cannot be reached under this window
+    leaveSettingsPage(() => void openSource(artifact, covered ? (message) => dispatch({ type: "error", message }) : setError));
+  };
+  const openSource = async (artifact: Artifact, fail: (message: string) => void) => {
     if (gate.current) return; gate.current = true; setError(undefined);
     try {
       const bot = state.bots.find(bot => bot.id === artifact.botId);
@@ -35,7 +42,7 @@ export function FilesDialog({ layerLifecycle, onClose: requestedClose, ...initia
         dispatch({ type: "taskSwitched", ...fromAnswer(result.bot), bot: result.bot, intent }); dispatch({ type: "select", id: bot.id });
       }
       onClose();
-    } catch (reason) { setError(reason instanceof Error ? reason.message : t("source.openError")); } finally { gate.current = false; }
+    } catch (reason) { fail(reason instanceof Error ? reason.message : t("source.openError")); } finally { gate.current = false; }
   };
   const native = artifactNativeAction();
   // Open beside chat (F4-T3): the pane names the file by the browsed
@@ -47,9 +54,11 @@ export function FilesDialog({ layerLifecycle, onClose: requestedClose, ...initia
     onClose();
   };
   const showPane = (scope: WorkspaceScopeRef) => {
-    dispatch({ type: "workspacePane", action: { type: "show" } });
-    if (scope.botId !== state.selectedId) dispatch({ type: "select", id: scope.botId });
-    onClose();
+    onClose(); // first: a question about settings cannot be reached under this window
+    leaveSettingsPage(() => {
+      dispatch({ type: "workspacePane", action: { type: "show" } });
+      if (scope.botId !== state.selectedId) dispatch({ type: "select", id: scope.botId });
+    });
   };
   // The folder shown belongs to whichever conversation Files is browsing now,
   // not the one it was opened from, so Show folder can never open another
@@ -57,7 +66,7 @@ export function FilesDialog({ layerLifecycle, onClose: requestedClose, ...initia
   const reveal = window.muragebox?.revealWorkspace ? (botId: string, threadId: string) => window.muragebox!.revealWorkspace!(botId, threadId) : undefined;
   return <dialog ref={dialog} data-box-content="Files" aria-label={t("files.title")} onCancel={event => { event.preventDefault(); onClose(); }} onClose={onClose} className={`${BOX_DIALOG} m-auto h-[min(900px,calc(0.92*var(--vvh,100dvh)))] w-[min(1050px,calc(100vw-24px))] rounded-2xl border border-hairline bg-panel p-0 text-ink shadow-2xl backdrop:bg-black/60`}>
     {error && <p role="alert" className="shrink-0 px-4 pt-3 text-[13px] text-danger">{error}</p>}
-    <Files bots={state.bots} initialBotId={initial.botId} initialThreadId={initial.threadId} initialArtifactId={initial.artifactId} onClose={onClose} onSource={artifact => { void source(artifact); }}
+    <Files bots={state.bots} initialBotId={initial.botId} initialThreadId={initial.threadId} initialArtifactId={initial.artifactId} onClose={onClose} onSource={source}
       onRevealFolder={reveal ? scope => { void reveal(scope.botId, scope.threadId).catch(() => setError(t("files.workingFolderError"))); } : undefined}
       onOpenInPane={openInPane} onShowPane={showPane}
       onNativeAction={native ? async (artifact, action) => { try { await native(artifact, action); } catch (reason) { setError(reason instanceof Error ? reason.message : t("files.nativeActionError")); } } : undefined} />

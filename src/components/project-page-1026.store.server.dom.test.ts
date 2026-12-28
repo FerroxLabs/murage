@@ -246,7 +246,7 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
     expect({ held, thread: (await roomOf("tap-project")).threadId }, "the owner's message in Main, on the server").toEqual({ held: ["Look through the sources and tell me what is there"], thread: main });
   }, 60000);
 
-  it("P08 suggestions start off; one member's switch turns them on and back off from Project settings", async () => {
+  it("P08 suggestions start on; one member's switch turns them off and back on from Project settings", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
     vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
     const { bots } = await remote("GET", "/api/bots");
@@ -269,17 +269,17 @@ posixOnly("q1026-proj-ui through the real store and the booted server", () => {
       return [lead, teammate].map(({ id: botId }) => current.find((bot: { id: string }) => bot.id === botId)?.suggestNextSteps);
     };
     await openMembers();
-    expect([rowSwitch(lead.name), rowSwitch(teammate.name)].map((item) => item?.getAttribute("aria-checked"))).toEqual(["false", "false"]);
-    await press(rowSwitch(lead.name));
-    await settle(() => rowSwitch(lead.name)?.getAttribute("aria-checked") === "true");
-    expect(await saved()).toEqual([true, undefined]);
-    await press(button("Close settings"));
-    await openMembers();
-    expect(rowSwitch(lead.name)?.getAttribute("aria-checked")).toBe("true");
-    expect(rowSwitch(teammate.name)?.getAttribute("aria-checked")).toBe("false");
+    expect([rowSwitch(lead.name), rowSwitch(teammate.name)].map((item) => item?.getAttribute("aria-checked"))).toEqual(["true", "true"]);
     await press(rowSwitch(lead.name));
     await settle(() => rowSwitch(lead.name)?.getAttribute("aria-checked") === "false");
     expect(await saved()).toEqual([false, undefined]);
+    await press(button("Close settings"));
+    await openMembers();
+    expect(rowSwitch(lead.name)?.getAttribute("aria-checked")).toBe("false");
+    expect(rowSwitch(teammate.name)?.getAttribute("aria-checked")).toBe("true");
+    await press(rowSwitch(lead.name));
+    await settle(() => rowSwitch(lead.name)?.getAttribute("aria-checked") === "true");
+    expect(await saved()).toEqual([true, undefined]);
   }, 60000);
 
   it("S7 ⋯ > Rename on a thread renames that thread on the server", async () => {

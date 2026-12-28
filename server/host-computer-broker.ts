@@ -5,7 +5,8 @@ import { startHeadlessEngine, type EngineClient } from "./drivers/headless-brows
 import { currentUpstreamAccounting } from "./memory/upstream-reader.ts";
 import { devCuaDriverExited, pinDevCuaDriver } from "../shared/cua-dev-stuck.mjs";
 import { verifyExeIdentity } from "../shared/cua-driver-identity.mjs";
-import { WINDOWS_DRIVER_SHA256 } from "../shared/cua-driver-windows-pins.mjs";
+import { win32 } from "node:path";
+import { WINDOWS_DRIVER_SHA256, WINDOWS_PREVIOUS } from "../shared/cua-driver-windows-pins.mjs";
 
 export type HostComputerSpec = { command: string; args: string[]; env: Record<string, string>; platform?: string; generation?: string; devAttachedSocket?: string };
 /** DESIGN 1022-cua-windows D6 b: before each NEW MCP child of a win32 descriptor, the exe is hashed through one fd and
@@ -14,7 +15,8 @@ export type HostComputerSpec = { command: string; args: string[]; env: Record<st
  * read the file now, e.g. a scanner holds it: that one call fails, retryable, nothing is stopped). */
 export type SpawnVerifier = (command: string) => Promise<"ok" | "integrity" | "busy">;
 const verifyWindowsDriver: SpawnVerifier = async (command) => {
-  const answer = await verifyExeIdentity(command, WINDOWS_DRIVER_SHA256, undefined, { exclusive: false });
+  const pin = win32.basename(win32.dirname(command)) === "cua-previous-win32-x64" ? WINDOWS_PREVIOUS.driver : WINDOWS_DRIVER_SHA256;
+  const answer = await verifyExeIdentity(command, pin, undefined, { exclusive: false });
   if (answer.ok) return "ok";
   return answer.reason === "busy" || answer.reason === "unreadable" ? "busy" : "integrity";
 };

@@ -142,7 +142,7 @@ describe("q1026-ownerholdfix, real path: a member bot never reads the owner's st
     await roomTurn("Fixture owner room line: run the step.", true);
     // setup: the owner's room reply is stored owner-masked with its words (the room held only the owner's own bot)
     const stored = withDb(db => (db.prepare("SELECT json FROM messages WHERE thread_id=?").all(room.threadId) as { json: string }[]).map(r => JSON.parse(String(r.json))))
-      .find(m => m.role === "bot" && String(m.text ?? "").includes(said));
+      .find(m => m.role === "bot" && String(m.ownerText?.text ?? m.text ?? "").includes(said));
     expect(stored?.ownerMasked, JSON.stringify(stored ?? null).slice(0, 400)).toBe(true);
     // MAIN-RULING :33425 (3): a STORED checkpoint (memory/consolidate.ts:359 quotes the reply as working notes, with no audience at write
     // time) is on disk before the server restarts; the reader rule judges it at read time, after the restart, as any old record on disk
@@ -224,10 +224,13 @@ describe("q1026-ownerholdfix, real path: a member bot never reads the owner's st
     };
     await roomTurn("Fixture owner pin line: run the step.", true);
     const stored = withDb(db => (db.prepare("SELECT json FROM messages WHERE thread_id=?").all(room.threadId) as { json: string }[]).map(r => JSON.parse(String(r.json))))
-      .find(m => m.role === "bot" && String(m.text ?? "").includes(said));
+      .find(m => m.role === "bot" && String(m.ownerText?.text ?? m.text ?? "").includes(said));
     // setup: stored owner-masked with its words, then 16 owner lines and 16 answers push it past the 30-line window
     expect(stored?.ownerMasked, JSON.stringify(stored ?? null).slice(0, 400)).toBe(true);
     for (let i = 0; i < 16; i++) await roomTurn(`Fixture owner filler line ${i}.`, true);
+    const released = withDb(db => storedRow(db, room.threadId, stored.id));
+    expect(released.ownerMasked).toBe(true);
+    expect(released.text).toContain(said);
     expect((await api("PATCH", `/api/groups/${room.id}`, { pinnedMessageId: stored.id })).status).toBe(200);
     const pinned = await roomTurn("Fixture caller pin line nobody proved: what is pinned?", false, { responderId: pinMember.id, sendId: randomUUID() });
     expect(pinned.includes(said), pinned.slice(0, 600)).toBe(false);

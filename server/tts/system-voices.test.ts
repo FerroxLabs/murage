@@ -8,7 +8,7 @@ import { writeFile } from "node:fs/promises";
 
 import { describe, expect, it } from "vitest";
 
-import { synthesizeSystem, type Runner } from "./system-voices.ts";
+import { listSystemVoices, synthesizeSystem, type Runner } from "./system-voices.ts";
 
 describe("synthesizeSystem", () => {
   it("passes the text after `--`, so text that looks like an option is spoken", async () => {
@@ -48,4 +48,21 @@ describe("synthesizeSystem", () => {
     expect(ran).toBe(false);
     expect(audio.bytes.byteLength).toBe(0);
   });
+});
+
+/** `say -v ?` as macOS prints it: the name column is 20 wide, so a longer name leaves a single space. */
+const LIST = `Voices of this system
+Albert              en_US    # Hello! My name is Albert.
+Bad News            en_US    # Hello! My name is Bad News.
+Grandma (English (UK)) en_GB    # Hello! My name is Grandma.
+Eddy (Chinese (China mainland)) zh_CN    # Hello! # My name is Eddy.
+Majed               ar_001   # Hello! My name is Majed.
+Fiona               en-scotland # Hello! My name is Fiona.
+`;
+
+it("lists every built-in Mac voice, also one whose name is longer than its column", async () => {
+  const voices = await listSystemVoices(async () => ({ stdout: LIST }));
+  expect(voices.map(voice => voice.id)).toEqual(["Albert", "Bad News", "Grandma (English (UK))", "Eddy (Chinese (China mainland))", "Majed", "Fiona"]);
+  expect(voices[2]).toEqual({ id: "Grandma (English (UK))", label: "Grandma (English (UK))", description: "en_GB: Hello! My name is Grandma." });
+  expect(voices[3]!.description).toBe("zh_CN: Hello! # My name is Eddy.");
 });

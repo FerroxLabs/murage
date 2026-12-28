@@ -8,6 +8,8 @@
 // button was pressed once. Loaded on its own, so the first paint stays as is.
 
 import { useEffect, useState } from "react";
+import { Notice } from "../ui/Notice";
+import { Button } from "../ui/Button";
 import { BellRing } from "lucide-react";
 import { t } from "@/lib/i18n";
 import { callNative, nativeAvailable } from "@/lib/native-shell";
@@ -54,20 +56,13 @@ export function PhoneAlertsCard() {
     else setFailed(true);
   };
   return (
-    <section aria-labelledby="phone-alerts-title" data-phone-alerts-card className="flex flex-col gap-3 rounded-xl border border-hairline/50 bg-panel p-4 md:hidden">
-      <div className="flex items-start gap-3">
-        <BellRing size={20} aria-hidden="true" className="mt-0.5 shrink-0 text-accent-text" />
-        <div className="min-w-0 flex-1">
-          <h2 id="phone-alerts-title" className="text-[15px] font-semibold text-ink">{t("ux.l7.alerts.title")}</h2>
-          <p className="mt-0.5 text-[13px] text-ink-secondary">{t(failed ? "phoneNotifications.retry" : "ux.l7.alerts.sub")}</p>
-        </div>
-      </div>
-      <div className="flex justify-end gap-2">
-        <button type="button" data-phone-alerts-later onClick={done}
-          className="min-h-11 rounded-lg px-4 text-[14px] text-ink-secondary hover:bg-raised focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">{t("ux.l7.alerts.later")}</button>
-        <button type="button" data-phone-alerts-on disabled={busy} onClick={() => void turnOn()}
-          className="min-h-11 rounded-lg bg-accent px-4 text-[14px] font-medium text-accent-ink hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">{t("ux.l7.alerts.on")}</button>
-      </div>
+    <section aria-labelledby="phone-alerts-title" data-phone-alerts-card className="md:hidden">
+      <Notice icon={BellRing} title={<span id="phone-alerts-title">{t("ux.l7.alerts.title")}</span>}
+        text={t(failed ? "phoneNotifications.retry" : "ux.l7.alerts.sub")}
+        action={<div className="flex flex-wrap gap-2">
+          <Button kind="quiet" data-phone-alerts-later onClick={done}>{t("ux.l7.alerts.later")}</Button>
+          <Button data-phone-alerts-on disabled={busy} onClick={() => void turnOn()}>{t("ux.l7.alerts.on")}</Button>
+        </div>} />
     </section>
   );
 }

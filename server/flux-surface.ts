@@ -21,7 +21,7 @@ import type { DriverKind, ModelCatalog } from "./contracts.ts";
 import { fluxConfigured } from "./flux-config.ts";
 import { FLUX_SURFACE, type FluxSurfaceKind, fluxMechanismFor } from "./flux-routing.ts";
 import { openCodeFluxRouted } from "./opencode-config.ts";
-import { isRetiredFluxModel } from "../shared/flux-models.ts";
+import { fluxModelId, isRetiredFluxModel } from "../shared/flux-models.ts";
 
 /** Which Flux wire surface an engine speaks.
  *
@@ -82,22 +82,8 @@ export function fluxCatalogId(driverKind: DriverKind, model: string): string {
   return PROVIDER_QUALIFIED.has(driverKind) ? `${FLUX_PROVIDER_ID}${SEP}${model}` : model;
 }
 
-/** The bare Flux model behind a picker id, or null when the id is not ours.
- *  `ollama::flux-auto` is a local Ollama model that happens to be named
- *  flux-auto — not Flux Router — so only the `flux::` provider qualifies. */
-export function fluxModelId(id: string | null | undefined): string | null {
-  if (!id) return null;
-  // OpenCode's own slug for a Flux tier: `flux/<flux-*>`.
-  if (id.startsWith(`${FLUX_PROVIDER_ID}/`)) {
-    const slug = id.slice(FLUX_PROVIDER_ID.length + 1);
-    return slug.startsWith(FLUX_MODEL_PREFIX) ? slug : null;
-  }
-  const sep = id.indexOf(SEP);
-  if (sep === -1) return id.startsWith(FLUX_MODEL_PREFIX) ? id : null;
-  if (id.slice(0, sep) !== FLUX_PROVIDER_ID) return null;
-  const model = id.slice(sep + SEP.length);
-  return model.startsWith(FLUX_MODEL_PREFIX) ? model : null;
-}
+/** One reading of a Flux id for the server and the picker (shared/flux-models.ts). */
+export { fluxModelId };
 
 export function isFluxModel(id: string | null | undefined): boolean {
   return fluxModelId(id) !== null;

@@ -1,6 +1,13 @@
 // Display-only reference inspired by upstream #946; no global key listener.
 // Each entry corresponds to the named handler in the current Murage source.
 import { t } from "@/lib/i18n";
+import { COARSE_POINTER_QUERY } from "./media-query";
+import { currentSendKey, newlineKeyName } from "./send-key";
+
+function composerSendKey() {
+  return globalThis.matchMedia?.(COARSE_POINTER_QUERY).matches ? "mod-enter" : currentSendKey();
+}
+
 export interface Shortcut { id: string; description: string; keys: string[]; context: string }
 export interface ShortcutGroup { title: string; items: Shortcut[] }
 export const SHORTCUT_GROUPS: ShortcutGroup[] = [
@@ -20,8 +27,11 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     { id: "help-question", get description() { return t("ux.l4a.shortcut.helpQuestion"); }, keys: ["?"], get context() { return t("ux.l4a.shortcut.helpQuestionContext"); } },
   ] },
   { title: "Composer", items: [
-    { id: "send", description: "Send the draft", keys: ["Enter"], context: "When ready; suggestion menu closed" },
-    { id: "newline", description: "Insert a new line", keys: ["Shift", "Enter"], context: "Composer" },
+    { id: "send", description: "Send the draft", get keys() {
+      const mode = composerSendKey();
+      return mode === "mod-enter" ? ["Mod", "Enter"] : mode === "shift-enter" ? ["Shift", "Enter"] : ["Enter"];
+    }, context: "When ready; suggestion menu closed" },
+    { id: "newline", description: "Insert a new line", get keys() { return newlineKeyName(composerSendKey()).split("+"); }, context: "Composer" },
     { id: "edit", description: "Edit your last message", keys: ["↑"], context: "Empty composer, when editing is available" },
     { id: "suggestion", description: "Choose the highlighted suggestion", keys: ["Enter / Tab"], context: "Mention or slash-command menu" },
   ] },

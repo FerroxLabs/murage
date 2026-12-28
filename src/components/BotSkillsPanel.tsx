@@ -28,6 +28,8 @@ export interface BotSkill {
   importedAt: string;
   license?: string;
   compatibility?: string;
+  /** Marked "only when I ask" in its SKILL.md: the bot is never offered it. */
+  manualOnly?: true;
   warnings: string[];
   skippedFiles: string[];
   /** Skill Guard's verdict (server/skill-guard). */
@@ -64,8 +66,8 @@ export function orderByIndex(skills: readonly BotSkill[], index: SkillIndexPrevi
   return skills.map((skill, position) => ({ skill, position })).sort((a, b) => rank(a.skill) - rank(b.skill) || a.position - b.position).map((entry) => entry.skill);
 }
 
-export function indexTag(skill: Pick<BotSkill, "name" | "enabled">, index: SkillIndexPreview | null | undefined): "In every message" | "Looked up when needed" | null {
-  if (!index || !skill.enabled) return null;
+export function indexTag(skill: Pick<BotSkill, "name" | "enabled" | "manualOnly">, index: SkillIndexPreview | null | undefined): "In every message" | "Looked up when needed" | null {
+  if (!index || !skill.enabled || skill.manualOnly) return null;
   return index.inEveryMessage.some((entry) => entry.name === skill.name) ? "In every message" : "Looked up when needed";
 }
 
@@ -871,7 +873,7 @@ export function BotSkillsPanel({ bot }: { bot: Bot }) {
         confirming={snapshot.confirming}
         onConfirm={(yes) => void store.confirm(yes)}
         // NO NATIVE CONFIRM DIALOG HERE, and that is the fix, not an
-        // oversight — the string is asserted absent in UsagePopover.test.ts.
+        // oversight — the string is asserted absent in usage-and-skill-removal.test.ts.
         //
         // This handler used to open with an early return gated on the
         // browser's own confirm() prompt. A native JS dialog is not

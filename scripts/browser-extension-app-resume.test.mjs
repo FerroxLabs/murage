@@ -77,11 +77,11 @@ describe('CHROME-RESUME W1-W7 (extension)', () => {
     expect((await state(f)).state).toBe('paused');
   });
 
-  it('W7: hello lists app_resume_v1 and the manifest is 1.0.2', async () => {
+  it('W7: hello lists app_resume_v1 and the manifest is 1.0.3', async () => {
     const f = fixture(); await f.runtime.initialize();
     const hello = await f.runtime.connection(true);
     expect(hello.capabilities).toContain('app_resume_v1');
-    expect(manifest.version).toBe('1.0.2');
+    expect(manifest.version).toBe('1.0.3');
   });
 
   it('every other reason and a reason-less resume stay owner_action_required', async () => {

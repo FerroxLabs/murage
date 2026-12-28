@@ -2,6 +2,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { guardRoot } from '../testing/guard-root.ts';
 import { afterEach, expect, it } from 'vitest';
 import { registeredWipeProjects } from '../wipe/registry.ts';
 import { mountedRoots } from '../wipe/mounts.ts';
@@ -25,6 +26,6 @@ it('H2: physical roots cover a linked project and a macOS-style etc alias includ
   const alias = join(root, 'project'), etcAlias = join(root, 'etc');
   symlinkSync(project, alias, 'dir'); symlinkSync(etc, etcAlias, 'dir');
   const roots = wipeGuardRootPaths({ project: alias }, [etcAlias]);
-  expect(roots).toContain(realpathSync(project)); expect(roots).toContain(realpathSync(etc));
-  expect(roots).not.toContain(alias); expect(roots).not.toContain(etcAlias);
+  expect(roots).toContain(guardRoot(realpathSync(project))); expect(roots).toContain(guardRoot(realpathSync(etc)));
+  expect(roots).not.toContain(guardRoot(alias)); expect(roots).not.toContain(guardRoot(etcAlias));
 });

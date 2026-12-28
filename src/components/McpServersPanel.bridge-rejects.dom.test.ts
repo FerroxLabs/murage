@@ -31,28 +31,54 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); delete (
 
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const buttons = (root: HTMLElement) => [...root.querySelectorAll("button")];
-const byText = (root: HTMLElement, text: string) => buttons(root).find((b) => b.textContent?.trim() === text) as HTMLButtonElement | undefined;
-const rowButtons = (root: HTMLElement) => ["Test", "Sign in"].map((text) => byText(root, text));
+const byText = (root: HTMLElement, text: string) => buttons(root).find((b) => (b.textContent?.trim() === text || b.querySelector("[id]")?.textContent === text)) as HTMLButtonElement | undefined;
+const openMenu = async (root: HTMLElement) => {
+  const trigger = root.querySelector<HTMLButtonElement>('button[aria-label="Actions for notes_svc"]')!;
+  expect(trigger.disabled).toBe(false);
+  await act(async () => trigger.click());
+  const menu = root.querySelector<HTMLElement>('[role="menu"]')!;
+  expect(menu).toBeTruthy();
+  return menu;
+};
+const rowButtons = async (root: HTMLElement) => {
+  const menu = await openMenu(root);
+  return ["Test", "Sign in"].map(text => {
+    const button = byText(menu, text)!;
+    return button.disabled || button.getAttribute("aria-disabled") === "true";
+  });
+};
 
 it("a Sign in the bridge rejects gives every row button back and says why", async () => {
   const view = mount(createElement(McpServersPanel));
   await tick(10);
-  const signIn = byText(view.container, "Sign in");
+  const signIn = byText(await openMenu(view.container), "Sign in");
   expect(signIn?.disabled).toBe(false);
   await act(async () => { signIn!.click(); });
   await tick(10);
   expect(bridge.signIn).toHaveBeenCalledWith("notes_svc");
-  expect(rowButtons(view.container).map((b) => b?.disabled), "Test and Sign in are usable again").toEqual([false, false]);
+  expect(await rowButtons(view.container), "Test and Sign in are usable again").toEqual([false, false]);
   expect(view.container.textContent).toContain(NOT_READY);
 });
 
 it("a Remove the bridge rejects gives every row button back and says why", async () => {
   const view = mount(createElement(McpServersPanel));
   await tick(10);
-  await act(async () => { (view.container.querySelector('[aria-label="Remove notes_svc"]') as HTMLButtonElement).click(); });
+  const menu = await openMenu(view.container);
+  await act(async () => { byText(menu, "Remove")!.click(); });
   await act(async () => { byText(view.container, "Remove")!.click(); });
   await tick(10);
   expect(bridge.remove).toHaveBeenCalledWith("notes_svc");
-  expect(rowButtons(view.container).map((b) => b?.disabled), "Test and Sign in are usable again").toEqual([false, false]);
+  expect(await rowButtons(view.container), "Test and Sign in are usable again").toEqual([false, false]);
   expect(view.container.textContent).toContain(NOT_READY);
+});
+
+it("Add server opens a cancellable dialog without changing saved tools", async () => {
+  const view = mount(createElement(McpServersPanel));
+  await tick(10);
+  await act(async () => byText(view.container, "Add server")!.click());
+  const dialog = view.container.querySelector<HTMLDialogElement>("dialog[open]");
+  expect(dialog?.querySelector("textarea")).toBeTruthy();
+  await act(async () => byText(dialog!, "Cancel")!.click());
+  expect(view.container.querySelector("dialog[open]")).toBeNull();
+  expect(view.container.textContent).toContain(row.name);
 });

@@ -172,7 +172,8 @@ it("owner cancellation reaches the room invocation after cancelling every queued
     expect(operations.every(operation => operation.cancelled && operation.cancellation.signal.aborted)).toBe(true);
     return closed;
   });
-  const cancel = wiring(["cancelGroupTurnOperations"], {
+  const cancel = wiring(["cancelGroupTurnOperations", "stopBeforeEngine"], {
+    groupSpeakers: new Map(), roomEngineAsked: new WeakSet(), registry: { get: () => undefined },
     recordMemorySettlement: vi.fn(), revokeInternalThread: vi.fn(), store: { activeLeaf: () => "leaf" },
     noteStopPressed: vi.fn(), groupTurnOperations: new Map([["group", new Set(operations)]]), finishGroupGoalRun: vi.fn(),
     roomStopRequests: new Map([["room", stop]]),

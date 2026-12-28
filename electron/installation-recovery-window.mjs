@@ -4,7 +4,7 @@ import { createInstallationRecoveryController } from "./installation-recovery-co
 import { readBackupIdentity } from "./backup-mode.mjs";
 
 const CHANNEL = "installation-recovery:action";
-export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog, baseDir, context, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, verifyEncrypted, retainedDestination, run, retry, relaunchAfterRestore, updatePause, returnRevoked, openDiagnostics, onClosed }) {
+export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog, baseDir, context, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, verifyEncrypted, retainedDestination, noteBackup, run, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics, onClosed }) {
   const page = path.join(baseDir, "recovery", "index.html");
   const pageUrl = pathToFileURL(page).href;
   const win = new BrowserWindow({
@@ -29,7 +29,12 @@ export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog,
     return result;
   });
   const controller = createInstallationRecoveryController({
-    isTrustedSender: trusted, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, retainedDestination, run: runAndFollow, retry, relaunchAfterRestore, updatePause, returnRevoked, openDiagnostics,
+    isTrustedSender: trusted, isAvailable, canRestoreSeparate, canSetAsideForeign, setAsideForeign, canCaptureSeparate, runCaptureSeparate, planSeparate, runSeparate, runEncryptedSeparate, encryptedAvailable, retainedDestination, noteBackup, run: runAndFollow, retry, relaunchAfterRestore, updatePause, updateBackup, returnRevoked, openDiagnostics,
+    confirmUpdate: async () => {
+      const words=context.updateMessages;
+      const answer=await dialog.showMessageBox(win,{type:"warning",message:words["backup-confirm"],buttons:[words["backup-cancel"],words["update-without-backup"]],defaultId:0,cancelId:0,noLink:true});
+      return answer.response===1;
+    },
     chooseEncryptedBackup: async () => {
       const picked=await dialog.showOpenDialog(win,{title:"Choose the backup to restore",properties:["openFile"],filters:[{name:"Encrypted Murage backup",extensions:["age"]}]});
       return picked.canceled||picked.filePaths.length!==1?null:{path:picked.filePaths[0],name:path.basename(picked.filePaths[0])};
@@ -59,7 +64,7 @@ export function openInstallationRecoveryWindow({ BrowserWindow, ipcMain, dialog,
         const restore=action==="restore-encrypted-new";
         const answer=await dialog.showMessageBox(win,{title:"Murage",type:"warning",buttons:["Cancel",restore?"Restore and restart":"Make backup"],defaultId:0,cancelId:0,noLink:true,
           message:restore?"Restore this backup into a new folder?":"Make an encrypted backup of your Murage data?",
-          detail:restore?`Backup: ${name}\nYour current data stays as it is: ${context.dataDirectory}\nThe restored copy goes to: ${destination}\n\nWhen the restore has finished, Murage restarts so you can review the restored copy. It comes back paused: AI engines, schedules and messaging apps stay off until you connect them again.`:`Save to: ${destination}\n\nThe backup is encrypted with your recovery key and holds your settings, bots, conversations, files and channel history. It does not hold the local VM or folders outside Murage. Keep a copy of your recovery key somewhere else: without it the backup can't be opened.`});
+          detail:restore?`Backup: ${name}\nYour current data stays as it is: ${context.dataDirectory}\nThe restored copy goes to: ${destination}\n\nThe backup does not hold sign-ins to AI engines or messaging apps, the local VM, or folders outside Murage. Without the recovery key a backup can't be opened.\n\nWhen the restore has finished, Murage restarts so you can review the restored copy. It comes back paused: AI engines, schedules and messaging apps stay off until you connect them again.`:`Save to: ${destination}\n\nThe backup is encrypted with your recovery key and holds your settings, bots, conversations, files and channel history. It does not hold the local VM or folders outside Murage. Keep a copy of your recovery key somewhere else: without it the backup can't be opened.`});
         return answer.response===1;
       }
       if (action === "capture-separate") {

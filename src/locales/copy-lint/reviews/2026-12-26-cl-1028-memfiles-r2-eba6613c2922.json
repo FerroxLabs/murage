@@ -1,0 +1,95 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-memfiles-copyrev",
+    "account": "claude subagent, fresh read-only copy seat for cl-1028-memfiles: the file state lines, file row kind words and memory list words in eight languages; wrote none of the drafts; proposed the fixes"
+  },
+  "author": "cl-1028-memfiles",
+  "date": "2026-12-26",
+  "base": "e9fb5a5d27",
+  "scope": "MEMFILESSMALL-1028: two list and file-removed lines",
+  "strings": {
+    "en:workspacePane.missingOnDiskDraft": {
+      "text": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "en:memorySettings.notesUnchecked": {
+      "text": "Couldn't check whether working notes are hidden.",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "de:workspacePane.missingOnDiskDraft": {
+      "text": "Diese Datei wurde entfernt oder umbenannt. Was du hier siehst, ist dein nicht gespeicherter Entwurf. „Kopie speichern“ bewahrt den Text auf.",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "de:memorySettings.notesUnchecked": {
+      "text": "Es ließ sich nicht prüfen, ob Arbeitsnotizen ausgeblendet sind.",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "es:workspacePane.missingOnDiskDraft": {
+      "text": "Este archivo se eliminó o se renombró. Lo que ves aquí es tu borrador sin guardar. Guardar una copia conserva el texto.",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "es:memorySettings.notesUnchecked": {
+      "text": "No se pudo comprobar si hay notas de trabajo ocultas.",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "fr:workspacePane.missingOnDiskDraft": {
+      "text": "Ce fichier a été supprimé ou renommé. Ce que tu vois ici est ton brouillon non enregistré. Enregistrer une copie conserve le texte.",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "fr:memorySettings.notesUnchecked": {
+      "text": "Impossible de vérifier si des notes de travail sont masquées.",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "hi:workspacePane.missingOnDiskDraft": {
+      "text": "यह फ़ाइल हटा दी गई या उसका नाम बदल दिया गया। यहाँ आपका बिना सहेजा ड्राफ़्ट दिख रहा है। “प्रति सहेजें” से टेक्स्ट रखा जाता है।",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "hi:memorySettings.notesUnchecked": {
+      "text": "यह जाँचा नहीं जा सका कि कामकाजी नोट्स छिपे हैं या नहीं।",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "ja:workspacePane.missingOnDiskDraft": {
+      "text": "このファイルは削除または名前変更されました。ここに表示されているのは、保存していない下書きです。「コピーを保存」で本文を残せます。",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "ja:memorySettings.notesUnchecked": {
+      "text": "作業メモが非表示かどうかを確認できませんでした。",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "pt-br:workspacePane.missingOnDiskDraft": {
+      "text": "Este arquivo foi removido ou renomeado. O que você vê aqui é o seu rascunho não salvo. Salvar uma cópia preserva o texto.",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "pt-br:memorySettings.notesUnchecked": {
+      "text": "Não foi possível verificar se há notas de trabalho ocultas.",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    },
+    "zh:workspacePane.missingOnDiskDraft": {
+      "text": "此文件已被删除或重命名。这里显示的是你尚未保存的草稿。“保存副本”可保留文本。",
+      "en": "This file was removed or renamed. What you see here is your unsaved draft. Save a copy keeps the text.",
+      "verdict": "pass"
+    },
+    "zh:memorySettings.notesUnchecked": {
+      "text": "无法确认是否有隐藏的工作笔记。",
+      "en": "Couldn't check whether working notes are hidden.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

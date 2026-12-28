@@ -59,7 +59,7 @@ describe('runtime group titles', () => {
     const bind = async (bindingId, botName) => runtime.handleRequest({ version: 1, type: 'command', id: `${nonce}_${++seq}`, bindingId, generation: 1, operation: 'bind', params: { profileId: 'profile_1', botName, approvedOrigins: ['https://allowed.test'] } });
     return { api, runtime, bind, boot: async () => { await runtime.initialize(); await runtime.connection(true); } };
   }
-  it('titles each group with its bot (orange with no bot colour), never collapsing or moving', async () => {
+  it('titles each group with its bot (orange with no bot colour, the next colour beside it), never collapsing or moving', async () => {
     const r = rig(); await r.boot();
     await r.bind('bot_a', 'Dax');
     let last = r.api.tabGroups.update.mock.calls.at(-1);
@@ -68,7 +68,7 @@ describe('runtime group titles', () => {
     const titles = r.api.tabGroups.update.mock.calls.map(c => c[1].title);
     expect(titles).toContain('Ivy');
     await r.bind('bot_a', 'Dax').catch(() => {});
-    for (const [, props] of r.api.tabGroups.update.mock.calls) { expect(props.color).toBe('orange'); expect(props).not.toHaveProperty('collapsed'); expect(JSON.stringify(props)).not.toMatch(/bot_[ab]/); }
+    for (const [, props] of r.api.tabGroups.update.mock.calls) { expect(props.color).toBe(props.title === 'Dax' ? 'orange' : 'blue'); expect(props).not.toHaveProperty('collapsed'); expect(JSON.stringify(props)).not.toMatch(/bot_[ab]/); }
     expect(r.api.tabGroups.move).not.toHaveBeenCalled();
   });
 });

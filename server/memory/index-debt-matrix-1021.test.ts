@@ -5,19 +5,22 @@
 // MAIN :25558, 918340aea0 and b15fd9d34f retired grant pacing and counts; a matching checkpoint charge plus acknowledgement still gates the copy.
 import { execFileSync, fork } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { forgetExclusionAddon } from "../engine-exclusion.ts";
 import { closeDatabase } from "../database.ts";
 import { ioBudget } from "../io-budget.ts";
 import { resetIoMeterForTest } from "../io-meter.ts";
 import { ownerFirst } from "../owner-first.ts";
+import { removeTempDirSync } from "../testing/cleanup.ts";
 import { configureHelperAdmission } from "./helper-admission.ts";
 import { bgFrames, INDEX_FRAME_BYTES, indexDebtTestHooks } from "./index-debt-ceiling.ts";
 import { IndexDamagedError } from "./index-quarantine.ts";
 import { setMemoryMode } from "./repository.ts";
+import { buildNativeMeter } from "./testing/native-meter-build.ts";
 import { MemoryWorkerController } from "./worker-controller.ts";
 import { MEMW_C_BYTES, openIndexWal, quarantineCounts, walTestHooks, type ChargeTransport, type IndexWalWriter, type OpenVerdict, type WalCharge } from "./index-wal.ts";
 
@@ -43,6 +46,8 @@ const CASES = STATES.flatMap(state => EVENTS.flatMap(event => PAGES.map(p => ({ 
 
 // ---- fixtures: real files left by a real writer that exited without closing (built once, copied per case) ----
 const fx = {} as Record<State, { dir: string; frames: number }>;
+/** An import specifier for a child script: Node takes no bare Windows path there, a file URL works on every system. */
+const moduleUrl = (path: string) => JSON.stringify(pathToFileURL(resolve(path)).href);
 function child(script: string, ts = false): void {
   execFileSync(process.execPath, [...ts ? ["--experimental-strip-types"] : [], "--input-type=module", "-e", script], { env: { ...process.env, MURAGE_BG_BOOT: "" }, stdio: "pipe" });
 }
@@ -63,7 +68,7 @@ function withRow(state: State, reserve: number, inWrite: string, tail: string): 
   const dir = join(root, "fx", state), file = join(dir, NAME);
   mkdirSync(dir, { recursive: true });
   child(`
-    import { openIndexWal } from ${JSON.stringify(resolve("server/memory/index-wal.ts"))};
+    import { openIndexWal } from ${moduleUrl("server/memory/index-wal.ts")};
     const o = openIndexWal(${JSON.stringify(file)}, { charge: async () => true });
     const v = await o.wal.openCheck();
     if (v.state !== "writable") throw new Error("fixture open " + JSON.stringify(v));
@@ -79,8 +84,7 @@ const framesOf = (state: State) => {
 };
 
 beforeAll(() => {
-  const binary = join(root, "meter.node");
-  execFileSync("cc", ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Werror", "-fPIC", "-shared", "-DNAPI_VERSION=9", "-I", resolve(dirname(process.execPath), "../include/node"), "native/engine-exclusion/exclusion.c", "native/engine-exclusion/meter.c", "-o", binary], { stdio: "pipe" });
+  const binary = buildNativeMeter(root);
   process.env.MURAGE_ENGINE_EXCLUSION_PATH = binary; forgetExclusionAddon(); resetIoMeterForTest();
   noRow("HU", 40, 3000);
   noRow("HP-page", 4, MiB);
@@ -112,12 +116,12 @@ afterEach(async () => {
   configureHelperAdmission(undefined);
   for (const key of Object.keys(walTestHooks)) delete (walTestHooks as Record<string, unknown>)[key];
   delete indexDebtTestHooks.page;
-  for (const name of readdirSync(root)) if (name.startsWith("case-")) rmSync(join(root, name), { recursive: true, force: true });
+  for (const name of readdirSync(root)) if (name.startsWith("case-")) removeTempDirSync(join(root, name));
 });
 afterAll(() => {
   closeDatabase();
   if (prior === undefined) delete process.env.MURAGE_ENGINE_EXCLUSION_PATH; else process.env.MURAGE_ENGINE_EXCLUSION_PATH = prior;
-  forgetExclusionAddon(); resetIoMeterForTest(); rmSync(root, { recursive: true, force: true });
+  forgetExclusionAddon(); resetIoMeterForTest(); removeTempDirSync(root);
 });
 function caseCopy(from: string): string {
   const dir = join(root, `case-${++serial}`);
@@ -162,18 +166,23 @@ function open(file: string, charge: ChargeTransport) {
 /** Kill a real independent writer on its first charged checkpoint or after committing the stop marker. */
 function crashAtOpen(file: string, page: number, state: Cls) {
   const script = `
-    import { openIndexWal, walTestHooks } from ${JSON.stringify(resolve("server/memory/index-wal.ts"))};
-    import { indexDebtTestHooks } from ${JSON.stringify(resolve("server/memory/index-debt-ceiling.ts"))};
-    import { configureHelperAdmission } from ${JSON.stringify(resolve("server/memory/helper-admission.ts"))};
+    import { writeSync } from "node:fs";
+    import { openIndexWal, walTestHooks } from ${moduleUrl("server/memory/index-wal.ts")};
+    import { indexDebtTestHooks } from ${moduleUrl("server/memory/index-debt-ceiling.ts")};
+    import { configureHelperAdmission } from ${moduleUrl("server/memory/helper-admission.ts")};
     indexDebtTestHooks.page = ${page};
     configureHelperAdmission({ request() { throw new Error("unexpected legacy grant"); }, settle() {} });
     const file = ${JSON.stringify(file)};
-    const crash = () => process.kill(process.pid, "SIGKILL");
+    const crash = () => { writeSync(1, "crash point reached"); process.kill(process.pid, "SIGKILL"); };
     if (${state === "UK"}) walTestHooks.point = name => { if (name === "after-walstop") crash(); };
     const { wal } = openIndexWal(file, { charge: async () => { crash(); return false; } });
     if (${state === "DM"}) crash();
     await wal.openCheck();`;
-  expect(() => child(script, true)).toThrow(expect.objectContaining({ signal: "SIGKILL" }));
+  let died: { signal: unknown; status: unknown; stdout: unknown } | undefined;
+  try { child(script, true); } catch (error) { died = error as typeof died; }
+  expect(String(died?.stdout), "the writer died at its crash point, not before it").toBe("crash point reached");
+  // Windows has no signals: a process that ends itself this way is terminated on the spot with exit code 1.
+  expect({ signal: died?.signal, status: died?.status }).toEqual(process.platform === "win32" ? { signal: null, status: 1 } : { signal: "SIGKILL", status: null });
 }
 
 /** The open check until it settles (a refused or first ask is answered on a later try; at most `tries`). A stop thrown is a stopped verdict. */

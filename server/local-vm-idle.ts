@@ -7,6 +7,9 @@
 export const LOCAL_VM_IDLE_SHORT_MS = 60 * 60_000;
 export const LOCAL_VM_IDLE_LONG_MS = 8 * 60 * 60_000;
 
+/** After a shutdown that failed the VM is still unused, so the next try does not wait for a whole window again. */
+export const LOCAL_VM_IDLE_RETRY_MS = 5 * 60_000;
+
 /** A one-shot thing already promised to a conversation: a snooze that wakes it at a set time, or a wake it is still owed from
  * a hand-off. Either may bring a turn back to the VM after the short window has passed. */
 export function taskMayReturn(task: { snoozedUntil?: number; askerWakes?: unknown }, now: number): boolean {
@@ -82,8 +85,8 @@ export class LocalVmIdleTimer {
       await this.suspend();
     } catch {
       // A transient runtime failure must not disable the cost/resource
-      // backstop forever. Retry after a fresh full idle window.
-      this.touch();
+      // backstop. New activity meanwhile has set its own timer, which stands.
+      if (!this.timer) this.arm(Math.min(LOCAL_VM_IDLE_RETRY_MS, this.window()));
     }
   }
 }

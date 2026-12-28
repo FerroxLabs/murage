@@ -67,7 +67,7 @@ test("selected report survives Inbox historical navigation, download and same-pr
   //   await (await openSidebar(page)).getByRole("button", { name: /^Joined proof bot/ }).first().click();
   await (await openSidebar(page)).getByText("Joined proof bot", { exact: true }).first().click();
   await choose(page, "Report A", first);
-  await expect(page.getByRole("button", { name: /^Thread model:/ })).toHaveAttribute("aria-label", `Thread model: ${modelLabel}`);
+  await expect(page.getByRole("button", { name: /^Thread model:/ })).toHaveAttribute("aria-label", `Thread model: ${modelLabel} · Verification fixture subscription`); // the model, and who pays for it
   // 1.0.4 SL-K K1: a chat with no pick of its own follows its bot's model.
   { const bot = await state(); expect(bot.tasks.find((task: any) => task.threadId === first).modelSelection).toBeUndefined(); expect(bot.modelSelection).toMatchObject({ instanceId: "verification", model: modelId }); }
   const sent = page.waitForResponse(response => response.url().endsWith(`/api/bots/${botId}/messages`) && response.request().method() === "POST");

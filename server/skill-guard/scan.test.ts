@@ -13,7 +13,7 @@ describe("scanSkill", () => {
     const scan = skill("# Invoices\nFind overdue invoices in the sheet and draft a polite reminder for each.");
     expect(scan.verdict).toBe("clean");
     expect(scan.findings).toEqual([]);
-    expect(scan.scannerVersion).toBe(1);
+    expect(scan.scannerVersion).toBe(2);
     expect(scan.contentHash).toMatch(/^[a-f0-9]{64}$/);
   });
   it("blocks key theft and data sent out", () => {

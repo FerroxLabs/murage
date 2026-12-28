@@ -337,6 +337,7 @@ describe("the live Finder delete (2026-09-24)", () => {
 // so the card could only offer "Allow once".
 describe("PowerShell and cmd on Windows", () => {
   const WIN_HOME = "C:\\Users\\owner";
+  const HOME_SLASHES = WIN_HOME.replaceAll("\\", "/");
   const WIN_CWD = "C:\\app\\data\\workspaces\\ws-1\\threads\\t-1";
   const win = (extra: Partial<StopLinePlace> = {}): StopLinePlace => ({
     cwd: WIN_CWD,
@@ -347,9 +348,73 @@ describe("PowerShell and cmd on Windows", () => {
     ...extra,
   });
   const run = (command: string, extra?: Partial<StopLinePlace>) => classifyStopLine("shell", { command }, command, win(extra));
+  it("reads a named Bash push as Bash on Windows and keeps the driver's PowerShell choice", () => {
+    const command = 'cd "C:/work folder" && env -C "C:/other folder" git push -f';
+    expect(classifyStopLine("Bash", { command }, command, win())).toMatchObject({ kind: "delete" });
+    const text = `Remove-Item -LiteralPath "${WIN_HOME}\\Documents\\throwaway-0159.txt"`;
+    expect(classifyAsk({ engine: "claude", tool: "Bash", summary: text, toolCall: { name: "Bash", input: { command: text } }, commandShell: "pwsh" }, win())).toMatchObject({ kind: "delete", place: DOCS });
+  });
+
+  const bash = (command: string) => classifyStopLine("Bash", { command }, command, win({
+    gitPushFactsOf: () => ({ current: "bot/notes", defaults: ["main"], mapped: false, headed: ["origin"] }),
+  }));
+  it.each([
+    ['powershell.exe -Command "git push origin main"', "git push origin main"],
+    ['cmd.exe /c "git push origin main"', "git push origin main"],
+    ["pwsh -c 'git push --force origin bot/notes'", "git push --force origin bot/notes"],
+    ['powershell.exe -c "Clear-RecycleBin"', "Empty the Recycle Bin"],
+  ])("a delete before it never hides what Git Bash starts on Windows: %s", (command, named) => {
+    const hit = bash(`rm -rf ${HOME_SLASHES}/Projects/site/old && ${command}`);
+    expect(hit).toMatchObject({ kind: "delete", what: expect.stringContaining(named) });
+    expect(hit!.what).toContain("Projects\\site\\old");
+    // a folder scope would let Full access or a saved folder grant answer the second action too
+    expect(hit!.place?.startsWith("/") ?? false).toBe(false);
+  });
+  it("one delete both readers place keeps its folder scope", () => {
+    expect(bash(`rm -rf ${HOME_SLASHES}/Projects/site/old`)).toMatchObject({ kind: "delete", place: SITE });
+  });
+  const SITE = `/${HOME_SLASHES}/Projects/site`;
+  const remove = `rm -f ${HOME_SLASHES}/Projects/site/old`;
+  const send = 'powershell.exe -Command "Send-MailMessage -To new@example.test"';
+  const pay = 'powershell.exe -Command "Invoke-RestMethod -Method Post -Uri https://api.stripe.com/v1/charges?customer=sample"';
+  const deletion = { kind: "delete", place: SITE };
+  const message = { kind: "message", place: "new@example.test", recipients: ["new@example.test"] };
+  const payment = { kind: "pay", place: "api.stripe.com:sample" };
+  it.each([
+    [`${remove}; ${send}`, message, [deletion, message]],
+    [`${remove}; ${pay}`, payment, [deletion, payment]],
+    [`${pay}; mail new@example.test`, payment, [message, payment]],
+    [`${send}; curl -X POST https://api.stripe.com/v1/charges -d customer=sample`, payment, [payment, message]],
+  ] as const)("Git Bash keeps the stricter action and its destination for policy: %s", (command, { kind, place }, shellFindings) => {
+    const hit = bash(command)!;
+    expect(hit).toMatchObject({ kind, shellFindings });
+    expect(stopLineKey(hit)).toBeUndefined();
+    expect(stopLineKeyCovers(`stop:${kind}:${place}`, hit)).toBe(false);
+    expect(stopLineKeyCovers(`stop:delete:${SITE}`, hit)).toBe(false);
+  });
+  it.each([
+    [`${remove}; powershell.exe -Command "Clear-RecycleBin"`, 1, "Empty the Recycle Bin"],
+    [`powershell.exe -Command "Remove-Item ${HOME_SLASHES}/Projects/site/old"; format D:`, 0, "Erase a disk"],
+  ] as const)("Git Bash keeps the known delete scope for consent only: %s", (command, unplaced, action) => {
+    const hit = bash(command)!;
+    const other = { kind: "delete", what: expect.stringContaining(action) };
+    expect(hit).toMatchObject({ shellFindings: unplaced === 0 ? [other, deletion] : [deletion, other] });
+    expect(hit.shellFindings![unplaced]!.place).toBeUndefined();
+    expect(stopLineKey(hit)).toBeUndefined();
+    expect(stopLineKeyCovers(`stop:delete:${SITE}`, hit)).toBe(false);
+  });
+  it.each(["git status", 'powershell.exe -Command "Get-Date"', 'cmd.exe /c "echo hello"', "rm -f ./build/old"])(
+    "Git Bash adds no stop to ordinary work: %s", command => expect(bash(command)).toBeNull());
+  it("Git Bash keeps the backslashes of a quoted Windows path", () => {
+    expect(bash(`git -C "${WIN_CWD}" push origin bot/notes`)).toBeNull();
+    expect(bash(`cd "${WIN_CWD}" && git push origin bot/notes`)).toBeNull();
+    expect(bash(`rm "${WIN_CWD}\\inside.txt"`)).toBeNull();
+    expect(bash(`rm "${WIN_HOME}\\Documents\\throwaway-0159.txt"`)).toMatchObject({ kind: "delete", place: DOCS });
+    expect(bash(`git -C "${WIN_CWD}" push origin main`)).toMatchObject({ kind: "delete" });
+  });
+
   // a file straight in Documents is scoped to itself, never to Documents
   const DOCS = "/C:/Users/owner/Documents/throwaway-0159.txt";
-  const SITE = "/C:/Users/owner/Projects/site";
 
   // 0.1.60 Windows pass D1: a here-string piped to python, whose text only
   // mentions "rm trash", was read as a delete nobody could place, with only

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { withInstanceHidden, type AppConfig } from "./config.ts";
-import { ENGINE_IN_USE, FUIGO_NOT_HIDDEN, hiddenEngineRows, hideEngineRefusal, isHiddenEngine, withoutHiddenEngines } from "./hidden-engines.ts";
+import { ENGINE_IN_USE, engineUsers, engineUsersSentence, FUIGO_NOT_HIDDEN, hiddenEngineRows, hideEngineRefusal, isHiddenEngine, withoutHiddenEngines } from "./hidden-engines.ts";
 
 describe("a hidden engine", () => {
   it("drops out of every selectable list, and an unhidden one comes back", () => {
@@ -44,16 +44,32 @@ describe("a hidden engine", () => {
     const bots = [{ modelSelection: { instanceId: "claude" }, tasks: [{ modelSelection: { instanceId: "codex" } }, { lastInstanceId: "grok" }] }];
     const reading = (instanceId: string, driverKind: string, primaryId: string | null = null) => hideEngineRefusal({ instanceId, driverKind, primaryId, bots });
     expect(reading("fuigo", "fuigoAgent")).toEqual({ status: 400, error: FUIGO_NOT_HIDDEN });
-    expect(reading("claude", "claudeAgent")).toEqual({ status: 409, error: ENGINE_IN_USE });
-    expect(reading("codex", "codex")).toEqual({ status: 409, error: ENGINE_IN_USE });
-    expect(reading("grok", "grokAgent")).toEqual({ status: 409, error: ENGINE_IN_USE });
+    expect(reading("claude", "claudeAgent")).toMatchObject({ status: 409, error: expect.stringContaining(`${ENGINE_IN_USE} Used by: `) });
+    expect(reading("codex", "codex")).toMatchObject({ status: 409, error: expect.stringContaining(`${ENGINE_IN_USE} Used by: `) });
+    expect(reading("grok", "grokAgent")).toMatchObject({ status: 409, error: expect.stringContaining(`${ENGINE_IN_USE} Used by: `) });
     expect(reading("hermes", "hermesAgent", "hermes")).toEqual({ status: 409, error: ENGINE_IN_USE });
     expect(reading("hermes", "hermesAgent")).toBeNull();
   });
 
+  // up2-1225 #8516
+  it("names the bots and chats that use it", () => {
+    const bots = [
+      { name: "Ada", modelSelection: { instanceId: "work" }, tasks: [{ title: "Taxes", modelSelection: { instanceId: "work" } }] },
+      { name: "Bo", modelSelection: { instanceId: "claude" }, tasks: [{ title: "Trip", lastInstanceId: "work" }, { title: "Garden", lastInstanceId: "claude" }] },
+      { name: "Cy", modelSelection: { instanceId: "claude" }, limitBackup: { selection: { instanceId: "work" } } },
+    ];
+    expect(engineUsers(bots, "work")).toEqual(["Ada (its model)", "Ada, chat \u201cTaxes\u201d", "Bo, chat \u201cTrip\u201d (last reply)", "Cy (its limit backup)"]);
+    expect(engineUsers(bots, "claude", { limitBackup: false })).toEqual(["Bo (its model)", "Bo, chat \u201cGarden\u201d (last reply)", "Cy (its model)"]);
+    expect(hideEngineRefusal({ instanceId: "work", driverKind: "claudeAgent", primaryId: null, bots })!.error).toContain("Bo, chat \u201cTrip\u201d (last reply)");
+    const many = engineUsersSentence(Array.from({ length: 9 }, (_, i) => `Bot ${i}`));
+    expect(many).toBe("Used by: Bot 0; Bot 1; Bot 2; Bot 3; Bot 4; and 4 more.");
+    expect(engineUsersSentence(["Bo, chat \u201cTrip\u201d (last reply)"])).toBe("Used by: Bo, chat \u201cTrip\u201d (last reply). For a chat marked last reply, choose another model and send it one message.");
+    expect(engineUsersSentence([])).toBe("");
+  });
+
   it("is refused while a bot keeps it as its limit backup (Astra r1 Medium)", () => {
     const bots = [{ modelSelection: { instanceId: "claude" }, limitBackup: { selection: { instanceId: "kimi" } } }, { modelSelection: { instanceId: "claude" }, limitBackup: null }];
-    expect(hideEngineRefusal({ instanceId: "kimi", driverKind: "kimiAgent", primaryId: null, bots })).toEqual({ status: 409, error: ENGINE_IN_USE });
+    expect(hideEngineRefusal({ instanceId: "kimi", driverKind: "kimiAgent", primaryId: null, bots })).toMatchObject({ status: 409, error: expect.stringContaining(`${ENGINE_IN_USE} Used by: `) });
     expect(hideEngineRefusal({ instanceId: "hermes", driverKind: "hermesAgent", primaryId: null, bots })).toBeNull();
   });
 

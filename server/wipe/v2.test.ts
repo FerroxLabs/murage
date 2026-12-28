@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { expect,it } from 'vitest';
+import { describe,expect,it } from 'vitest';
+import { decide } from './decide.ts';
 import { RootRegistry } from './registry.ts';
 import { wipeBreaker,nativeEffectsWipe } from '../wipe-breaker.ts';
 import { extractInspectedOperation } from '../no-limits-operation.ts';
@@ -133,3 +134,27 @@ it('F2-registry a failed physical lookup retains the new lexical root',()=>{
 });
 it('D13a harmless Initialize-Disk keeps PowerShell parsing for the following command',()=>expect(wipeBreaker('Initialize-Disk -Number 1; Remove-Item -Recurse $env:USERPROFILE',{...win,dialect:undefined})?.rule).toBe('delete-home'));
 // secret-scan: fixture (generic fixture home names only; no host data)
+describe('the most serious hit is the one that is told',()=>{
+ it('a command asks exactly when one of its parts asked before, for every order of up to three parts',()=>{
+  const parts=['fs-root','drive-root','home','homes-parent','os-dir','murage-data','project-root','','device','plain-device','write','one-file'] as const;
+  const effect=(p:string)=>p==='device'||p==='plain-device'?{k:'device-write',target:{k:'known',s:p}}:p==='write'?{k:'write',target:{k:'known',s:'home'}}:{k:'delete',target:{k:'known',s:p==='one-file'?'home':p},recursive:p!=='one-file'};
+  const classifier={classify:(v:{s:string})=>v.s||undefined,isDevice:(v:{s:string})=>v.s==='device'};
+  const asks=(list:readonly string[])=>decide(list.map(effect) as never,classifier as never).k==='card';
+  // What each part gets alone, written out: the table does not come from the code it checks.
+  const quiet=new Set<string>(['','plain-device','write','one-file']);
+  const lists=parts.flatMap(a=>[[a],...parts.flatMap(b=>[[a,b],...parts.map(c=>[a,b,c])])]);
+  expect(lists).toHaveLength(12+144+1728);
+  expect(lists.filter(list=>asks(list)!==list.some(part=>!quiet.has(part)))).toEqual([]);
+ });
+ it.each([
+  ['rm -rf /work/project; rm -rf /home/u','delete-home','your whole home folder'],
+  ['rm -rf /home/u; rm -rf /','delete-root','the whole filesystem'],
+  ['rm -rf /; rm -rf /home/u','delete-root','the whole filesystem'],
+ ])('%s',(text,rule,words)=>expect(wipeBreaker(text,ctx)).toMatchObject({rule,what:expect.stringContaining(words)}));
+ it('a target that cannot be read after a hit does not take the hit away, and before any hit it still fails',()=>{
+  const value=(s:string)=>({k:'known' as const,s}),effect=(s:string)=>({k:'delete' as const,target:value(s),recursive:true});
+  const classifier={classify:(v:{k:string;s?:string})=>{if(v.s==='broken')throw Error('fixture');return v.s==='home'?'home' as const:v.s==='project'?'project-root' as const:undefined;},isDevice:()=>false};
+  expect(decide([effect('project'),effect('broken'),effect('home')] as never,classifier as never)).toMatchObject({k:'card',rule:'delete-home'});
+  expect(()=>decide([effect('broken')] as never,classifier as never)).toThrow('fixture');
+ });
+});

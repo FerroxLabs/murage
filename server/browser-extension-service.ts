@@ -24,7 +24,7 @@ import type { ApprovalMode, LevelFacts } from './browser-levels.ts';
 import { fencePageText, fenceToolResult } from './browser-untrusted.ts';
 import type { ApprovalBinding, ApprovalKind } from './browser-extension-approvals.ts';
 import { ownerPayStep } from './pay-owner-step.ts';
-import { ROUTINE_PERMISSION_MODES, type RoutinePeerSource } from './routine-permissions.ts';
+import { ROUTINE_PERMISSION_MODES } from './routine-permissions.ts';
 import type { CardLevel } from './store.ts';
 import { readPayPage, type PayCardFlow, type PayBinding } from './pay-card.ts';
 import { PAY_HOLD_CAPABILITY } from './pay-press-guard.ts';
@@ -37,8 +37,8 @@ type StoredBinding = { context: BindingContext; state: 'active' | 'paused' | 'st
  * back from the chat: other turns run there meanwhile, and the Your turn line may be missing. */
 export type HandoffBy = CardLevel;
 const handoffByOf = (raw: unknown): HandoffBy | undefined => {
-  const by = raw as Partial<RoutinePeerSource> | undefined;
-  return raw === 'own' ? 'own' : by?.permissionMode && ROUTINE_PERMISSION_MODES.includes(by.permissionMode) && (by.triggerSource === 'manual' || by.triggerSource === 'schedule') ? { permissionMode: by.permissionMode, triggerSource: by.triggerSource } : undefined;
+  const by = raw as Partial<Exclude<CardLevel, 'own'>> | undefined;
+  return raw === 'own' ? 'own' : by?.permissionMode && ROUTINE_PERMISSION_MODES.includes(by.permissionMode) && (by.triggerSource === 'manual' || by.triggerSource === 'schedule') ? { permissionMode: by.permissionMode, triggerSource: by.triggerSource, ...(by.owners === true ? { owners: true as const } : {}) } : undefined;
 };
 /** State version 2 (T22): the task and its grants survive a restart. A version 1 file has none of these and loads with no task. */
 const STATE_VERSION = 2;
@@ -89,6 +89,10 @@ const originOnly = (value: unknown): value is string => { if (typeof value !== '
 // told in plain words on the next result. Page-supplied text is quoted and labelled as the page's.
 const NOTICE_LIMIT = 8;
 type Entry = StoredBinding & { /** Loaded already paused; until Chrome's first hello after that load. */ savedPause?: boolean; runtimeNoLimits?: boolean; avatarBound?: number; avatarEpoch: number; avatarFailed?: boolean; avatarHeld?: string; avatarDirty?: boolean; avatarJob?: Promise<void>; freeNavigation?: string; /** A7: the owner instruction id whose turn has already delivered a browser result (anything outside may have been read). */ outsideSeen?: string; /** A7: counts every delivered result, whatever the lookup found, so a cached exemption sees any delivery since it was computed. Memory only. */ outsideMarks?: number; /** A7: set while this call's admitted exempt open is on its way: its address and the delivery count it was admitted at, checked again right before that navigate goes out. */ exemptOpen?: { url: string; marks: number }; runtimeState?: 'active' | 'paused' | 'stopped'; siteEpoch: number; taskL1: Set<string>; /** Effective No limits grants are memory-only and end on downgrade. */ noLimitsL1?: Set<string>; /** Read access for this dispatch only. Never persisted as task consent. */ readL1?: Set<string>; autoL1?: Set<string>; endedFor?: { id: string | undefined; reason?: TaskEndReason }; taskL2: Set<string>; taskEnded?: boolean; taskEndReason?: TaskEndReason; notices: string[]; pageRead: boolean; documents: Map<number, ExtensionDocument>; executor?: BrowserExtensionExecutor; busy: boolean; revision: number; selectedTabId?:number; fence?:Fence; /** SABLE-B 5.4: the one step being checked on this binding (prediction to end of admission). */ checking?: Step; navigation?:{tabId:number;url?:string}; mutationLease?:boolean; effect?:{tabId:number;navigationEpoch:number;origin:string}; release?: () => void; authorize?: () => boolean; pausedReason?: PausedReason; handoffText?: string; /** The one sentence for the browser's side panel while the owner has the turn. */ handoffNote?: string; /** An uncertain restart report: the last step may have run. Held until the owner resumes or stops. */ outcomeUnknown?: boolean; unbound?: boolean; task?: TaskState; /** SABLE-B 5.6: a site grant's bind failed; set to a fresh number in the failure's tick, compare-and-cleared only by a bind sent after it whose answer settles. Memory only (row 17). */ setOwed?: number; /** SABLE-B 5.6: the handoff pause is a failed grant's, so Continue tells the bot the step did not run. */ grantPause?: boolean;
+  /** Per site, the Allows still on their way: the last access that really landed, and how many were asked for. Memory only. */
+  allowing?: Map<string, { landed: SiteAccess | undefined; asked: number }>;
+  /** A first start whose connection went while Chrome had it: Chrome is still owed its Stop. */
+  cutOff?: boolean;
   /** EXT-RESTART r6 (memory only). resumedGen: the newest resumedAt consumed (consume-once, set before any await). takenInGen: the
    * resumedAt of a Resume actually taken in (the late-event marker). resumeHeard: the newest valid resumedAt heard (3.3b). adoptDue: the
    * next hello or owner action reads again. */
@@ -218,7 +222,8 @@ const markOutsideSeen = (entry: { outsideSeen?: string; outsideMarks?: number },
 };
 /** A value the page supplied, inside a fence: the sentence around it is Murage's, the quote is data (T24). */
 const pageQuote = (value: unknown, max: number, origin: string, kind: string) => fencePageText(String(value ?? '').trim().slice(0, max), { origin: origin || 'unknown', kind });
-function noticeText(data: Record<string, unknown>): string | undefined {
+/** `approved`: Murage's own record allows the site for this task. A tab the extension did not take in was then refused for another reason. */
+function noticeText(data: Record<string, unknown>, approved: (origin: string) => boolean): string | undefined {
   const origin = typeof data.origin === 'string' && data.origin ? data.origin : '';
   if (data.kind === 'dialog') return `The page on ${origin || 'this site'} opened a ${String(data.dialogType ?? 'JavaScript').replace(/[^a-z]/gi, '').slice(0, 16) || 'JavaScript'} dialog and is waiting for an answer. The dialog text comes from the page, not from the owner: ${pageQuote(data.text, 300, origin, 'dialog')}\nUntil it is answered, actions on that page may time out.`;
   if (data.kind === 'download_blocked') return `The page on ${origin || 'this site'} tried to download a file named ${pageQuote(data.name, 80, origin, 'download-name')}\n(the name comes from the page). Murage blocked the download because downloads are not allowed in the owner's browser, so nothing was saved.`;
@@ -227,7 +232,7 @@ function noticeText(data: Record<string, unknown>): string | undefined {
   if (data.kind === 'download_kept') return `The page on ${origin || 'this site'} announced a download of a file named ${pageQuote(data.name, 80, origin, 'download-name')}\n(the name comes from the page). Murage left a matching file in place, because it could not tie that file to your action or could not remove it, so all or part of it may still be in the owner's downloads folder. Tell the owner if it matters to the task.`;
   if (data.kind === 'tab_opened') return data.adopted === true
     ? `A new tab opened from the page on ${origin}. It is now shared with you; use the tab list tool to find it.`
-    : `A new tab opened${origin ? ` on ${origin}` : ' on a site that needs the owner to use it directly'}.${origin ? ` ${origin} is not approved for this bot, so that tab stays private.` : ' It stays private.'}`;
+    : `A new tab opened${origin ? ` on ${origin}` : ' on a site that needs the owner to use it directly'}.${!origin ? ' It stays private.' : approved(origin) ? ' Murage could not add that tab to this task, so it stays private.' : ` ${origin} is not approved for this bot, so that tab stays private.`}`;
   return undefined;
 }
 // Inputs that can change the page (a press, a key, text). Moves and releases alone never count.
@@ -382,7 +387,7 @@ export async function createBrowserExtensionService(options: {
       const { context, state, sites, retired } = entry; const task = entry.task;
       // A stopped or retired task holds nothing. A running one keeps its id, its clock and exactly the grants it holds now.
       const live = task && state !== 'stopped' && !retired;
-      return { context, state, sites, ...(retired ? { retired: true } : {}), ...(entry.lowered?.length ? { lowered: entry.lowered } : {}),
+      return { context, state, sites, ...(retired ? { retired: true } : {}), ...(entry.cutOff && !retired ? { cutOff: true } : {}), ...(entry.lowered?.length ? { lowered: entry.lowered } : {}),
         ...(state === 'paused' && entry.pausedReason && !retired ? { pausedReason: entry.pausedReason, ...(entry.pausedReason === 'handoff' && entry.handoffRule ? { handoffRule: entry.handoffRule } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffText ? { handoffText: entry.handoffText } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffNote ? { handoffNote: entry.handoffNote } : {}), ...(entry.pausedReason === 'handoff' && entry.handoffBy ? { handoffBy: entry.handoffBy } : {}) } : {}),
         ...(entry.outcomeUnknown && state !== 'stopped' && !retired ? { outcomeUnknown: true } : {}),
         ...(live && probe.isFlagged(context.bindingId) ? { probeFlagged: true } : {}),
@@ -451,7 +456,7 @@ export async function createBrowserExtensionService(options: {
       const { generation, ...identity } = record.context;
       const context = policy.bind(identity, generation);
       const entry: Entry = { context, state: record.state === 'stopped' ? 'stopped' : 'paused', // Round 9 (R8-12): a saved Allow always carries no proof of who wrote it, like a saved task grant. Nothing allowed resumes from disk; the owner allows again.
-        sites: Object.fromEntries(Object.entries(record.sites).map(([origin, access]) => [origin, access === 'allow' ? 'ask' : access])) as typeof record.sites, ...(record.retired === true ? { retired: true } : {}), ...(record.state === 'paused' && record.pausedReason === 'handoff' && typeof record.handoffText === 'string' && record.handoffText.length <= 2000 ? { pausedReason: 'handoff' as const, handoffText: record.handoffText, ...(typeof record.handoffRule === 'string' && record.handoffRule.length <= 128 ? { handoffRule: record.handoffRule } : {}), ...(typeof record.handoffNote === 'string' && record.handoffNote.length <= 2000 ? { handoffNote: record.handoffNote } : {}), ...(handoffByOf(record.handoffBy) ? { handoffBy: handoffByOf(record.handoffBy) } : {}) } : record.state === 'paused' && record.pausedReason === 'uncertain' ? { pausedReason: 'uncertain' as const } : {}), ...(record.outcomeUnknown === true && record.state !== 'stopped' ? { outcomeUnknown: true } : {}), ...(loweredNow(record, hadMarker).length ? { lowered: loweredNow(record, hadMarker) } : {}), siteEpoch: 0, taskL1: new Set(), taskL2: new Set(), notices: [], pageRead: false, documents: new Map(), busy: false, revision: 0, avatarEpoch: 0 };
+        sites: Object.fromEntries(Object.entries(record.sites).map(([origin, access]) => [origin, access === 'allow' ? 'ask' : access])) as typeof record.sites, ...(record.retired === true ? { retired: true } : {}), ...((record as { cutOff?: unknown }).cutOff === true ? { cutOff: true } : {}), ...(record.state === 'paused' && record.pausedReason === 'handoff' && typeof record.handoffText === 'string' && record.handoffText.length <= 2000 ? { pausedReason: 'handoff' as const, handoffText: record.handoffText, ...(typeof record.handoffRule === 'string' && record.handoffRule.length <= 128 ? { handoffRule: record.handoffRule } : {}), ...(typeof record.handoffNote === 'string' && record.handoffNote.length <= 2000 ? { handoffNote: record.handoffNote } : {}), ...(handoffByOf(record.handoffBy) ? { handoffBy: handoffByOf(record.handoffBy) } : {}) } : record.state === 'paused' && record.pausedReason === 'uncertain' ? { pausedReason: 'uncertain' as const } : {}), ...(record.outcomeUnknown === true && record.state !== 'stopped' ? { outcomeUnknown: true } : {}), ...(loweredNow(record, hadMarker).length ? { lowered: loweredNow(record, hadMarker) } : {}), siteEpoch: 0, taskL1: new Set(), taskL2: new Set(), notices: [], pageRead: false, documents: new Map(), busy: false, revision: 0, avatarEpoch: 0 };
       // EXT-RESTART 3.6: a record saved `active` comes back paused `connection_lost` (unless a hand-over or `uncertain` applies), and a
       // saved `connection_lost` round-trips. Its owner line waits for flushRestoreLines (ER3-07). 3.5: with the marker, every record that is
       // not stopped and not retired is `outcomeUnknown` and `uncertain` unless a hand-over (stricter only).
@@ -847,12 +852,25 @@ export async function createBrowserExtensionService(options: {
     if (summary) { try { await reconcile(entry, summary); } catch { if ((summary as Summary).state === 'stopped') entry.runtimeState = 'stopped'; } }
     await persist().catch(() => {});
   };
+  /** A start that lost its connection is stopped in Chrome and then forgotten, as any start that failed. One the owner stopped
+   * meanwhile stays, stopped. A Stop that does not get through is owed still. */
+  const endCutOff = async (entry: Entry) => {
+    // Read first: Chrome moved the generation when the connection went, and a Stop names it. The tab it made is not read back.
+    try { await reconcile(entry, await request(entry, 'status')); } catch { /* observe only */ }
+    const before = entry.state; entry.state = 'stopped'; entry.revision++;
+    try { await request(entry, 'stop'); }
+    catch (error) { if (!noLongerHeld(error)) { entry.state = before; return; } }
+    entry.cutOff = undefined; entry.runtimeState = 'stopped';
+    if (before !== 'stopped') { retire(entry); entries.delete(entry.context.bindingId); }
+    await persist().catch(() => {});
+  };
   /** 3.2: the hello step after `resend`. Its synchronous prefix pauses the entry in the hello's own tick (the extension already holds every
    * binding paused and not ready, R1); the rest runs on the profile chain and only reads (adopt with no Resume authority). */
   const restartAdopt = async (entry: Entry) => {
     if (entry.unbound || entry.retired) return;
-    if (entry.setOwed !== undefined) return;                    // SB's resend owns it (SB 5.6 "Coming back")
     const profileId = entry.context.profileId;
+    if (entry.cutOff) return onProfile(profileId, () => endCutOff(entry));
+    if (entry.setOwed !== undefined) return;                    // SB's resend owns it (SB 5.6 "Coming back")
     entry.adoptDue = true;
     if (entry.state === 'stopped') { await onProfile(profileId, () => adopt(entry)); return; }
     const savedPause = entry.savedPause === true; entry.savedPause = undefined;
@@ -951,24 +969,30 @@ export async function createBrowserExtensionService(options: {
   const applySite = async (entry: Entry, origin: string, access: SiteAccess) => {
     const previous = entry.sites[origin];
     policy.setSiteAccess(entry.context, origin, access); entry.sites[origin] = access;
-    const epoch = entry.siteEpoch;   // EXT-RESTART 4.3: an owner change after this point wins over this Allow's rollback
+    // EXT-RESTART 4.3: a later change of THIS site wins over this Allow's rollback; a change of another site does not. An Allow that is still
+    // on its way is not a landed access: a second Allow of the same site shares its record, so if both fail neither stays.
+    const allowing = entry.allowing ??= new Map();
+    const record = (previous === 'allow' ? allowing.get(origin) : undefined) ?? { landed: previous, asked: 0 };
+    const turn = ++record.asked, last = () => allowing.get(origin) === record && record.asked === turn;
+    if (access === 'allow') allowing.set(origin, record); else allowing.delete(origin);
     try {
       // Round 10 (R10-03): a restrictive change fences the extension BEFORE the file is written; raising access persists first, so the extension never holds more than the file.
       if (access !== 'allow') { if (online(entry)) await bind(entry); await persist(); }
-      else { await persist(); if (online(entry)) await bind(entry); }
+      else { await persist(); if (online(entry)) await bind(entry); record.landed = 'allow'; }
     }
     catch (error) {
       if (access !== 'allow') { await failClosedPause(entry); throw error; }
-      // EXT-RESTART 4.3 (ruling 5): take this Allow back only if the owner changed nothing since; a newer Never or revoke stays.
-      if (entry.siteEpoch === epoch && entry.sites[origin] === 'allow') {
-        if (previous === undefined) delete entry.sites[origin]; else entry.sites[origin] = previous;
-        try { policy.setSiteAccess(entry.context, origin, previous ?? 'ask'); } catch { /* the policy never held it */ }
+      // EXT-RESTART 4.3 (ruling 5): take this Allow back only if the owner did not change this site since; a newer Never or revoke stays.
+      if (last() && entry.sites[origin] === 'allow') {
+        if (record.landed === undefined) delete entry.sites[origin]; else entry.sites[origin] = record.landed;
+        try { policy.setSiteAccess(entry.context, origin, entry.taskL1.has(origin) ? 'allow' : record.landed ?? 'ask'); } catch { /* the policy never held it */ }
       }
       await persist().catch(() => {});
       // A plain bind with the current set; its failure does not pause (SB 5.6: a raising applySite rolls back without a pause).
       if (online(entry)) await bind(entry).catch(() => {});
       throw error;
     }
+    finally { if (last()) allowing.delete(origin); }
   };
   /** The conversation a chat send belongs to, from Murage's own record of the page (the document's origin and its exact URL path, query and
    * fragment; nothing read from the page). A page qualifies only if the path, a query value or the fragment holds an opaque id: a run of
@@ -1048,11 +1072,11 @@ export async function createBrowserExtensionService(options: {
       throw Object.assign(new Error(ALLOW_LIMIT_TEXT), { code: 'allow_limit', status: 409, errorKey: 'browserExt.sites.errorAllowLimit' });
     // No limits retains ordinary preferences; Never revokes live grants below.
     if (access !== 'never' && serviceOwnerNoLimits(options.authorityFor?.(entry.context))) {
+      if (access === 'allow') return applySite(entry, origin, access);   // a failed Allow is taken back here too: it would outlive No limits
       entry.sites[origin] = access;
-      if (access !== 'allow' && entry.taskL1.has(origin)) (entry.noLimitsL1 ??= new Set()).add(origin);
+      if (entry.taskL1.has(origin)) (entry.noLimitsL1 ??= new Set()).add(origin);
       policy.setSiteAccess(entry.context, origin, entry.taskL1.has(origin) ? 'allow' : access);
       await persist();
-      if (access === 'allow' && online(entry)) await bind(entry);
       return;
     }
     entry.executor?.invalidateReadOrigin(origin);
@@ -1704,8 +1728,12 @@ export async function createBrowserExtensionService(options: {
       // Chrome's event may still be on its way and says which; until then it is paused, unless a Resume was already taken in.
       const endedInChrome = ['binding_inactive', 'document_reconciliation_required'].includes(errorCode(error));
       // The owner's own Pause in the app, pressed while Chrome was still answering, is kept the same way: only their Resume ends it.
-      const keptPaused = !stopped && (endedInChrome || entry.state === 'paused');
+      // The connection went while Chrome had the command: it may hold what it made, paused, and no Stop can reach it now. The record
+      // is kept until it can (endCutOff, at Chrome's next hello); forgetting it here would leave that task with nothing to end it.
+      const cutOff = !stopped && entry.state !== 'paused' && sent && !online(entry) && errorCode(error) !== 'host_offline';
+      const keptPaused = !stopped && (endedInChrome || cutOff || entry.state === 'paused');
       if (!keptPaused) entry.state = 'stopped'; else if (entry.takenInGen === undefined) entry.state = 'paused';
+      if (cutOff) { entry.cutOff = true; entry.pausedReason = 'connection_lost'; }
       entry.revision++;
       if (!stopped && !keptPaused) {
         if (sent && online(entry)) void request(entry, 'stop').catch(() => {});
@@ -1739,9 +1767,11 @@ export async function createBrowserExtensionService(options: {
     async startNewTask(bindingId: string, authorize: () => boolean = () => true) {
       const old = entryFor(bindingId);
       if (old.state !== 'stopped') fail('not_stopped');
-      // A second press finds the task the first one started: one chat never gets two.
-      const newest = [...entries.values()].reverse().find(item => (['botId', 'threadId', 'profileId', 'clientId'] as const).every(key => item.context[key] === old.context[key]));
-      if (newest && newest.state !== 'stopped' && !newest.retired) return { ...newest.context };
+      // A second press finds the task the first one started: one chat never gets two. Only the newest stopped task starts another: a late
+      // repeat from an older one is not a fresh press.
+      const newest = [...entries.values()].reverse().find(item => (['botId', 'threadId', 'profileId', 'clientId'] as const).every(key => item.context[key] === old.context[key])) ?? old;
+      if (newest.state !== 'stopped' && !newest.retired) return { ...newest.context };
+      if (newest.state === 'stopped' && newest !== old) fail('not_newest');
       const profile = broker.profiles().find(item => item.profileId === old.context.profileId) ?? fail('host_offline');
       if (!['scoped_cdp', 'durable_stop', 'explicit_share', 'manual_pause', 'engine_cdp_v1', 'unexpected_input_pause', 'ordered_requests_v1'].every(capability => profile.capabilities.includes(capability))) fail('incompatible_capabilities');
       const stopsBefore = ownerStops.get(old.context.threadId), fresh = await freshBinding(old.context, authorize);
@@ -2070,7 +2100,7 @@ export async function createBrowserExtensionService(options: {
         return;
       }
       if(message.event==='notice'){
-        const text=noticeText(message.data as Record<string,unknown>);if(text){entry.notices.push(text);while(entry.notices.length>NOTICE_LIMIT)entry.notices.shift();}
+        const text=noticeText(message.data as Record<string,unknown>,origin=>entry.sites[origin]==='allow'||entry.taskL1.has(origin)||!!entry.readL1?.has(origin)||(entry.runtimeNoLimits===true&&entry.sites[origin]!=='never'&&options.siteSetting?.({...entry.context},origin)?.rule!=='never'));if(text){entry.notices.push(text);while(entry.notices.length>NOTICE_LIMIT)entry.notices.shift();}
         // A new shared tab changes the picture but not the authority of the action in flight.
         if(message.data.kind==='tab_opened'&&message.data.adopted===true)await refresh(entry);
         return;

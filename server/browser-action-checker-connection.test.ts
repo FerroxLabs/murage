@@ -8,8 +8,9 @@ import { bumpLearningFence } from "./memory/authority-epoch.ts";
 import { isMemorySendFenced } from "./memory/learning-send-fence.ts";
 import { removeTempDirSync } from "./testing/cleanup.ts";
 import type { ProviderInstance } from "./contracts.ts";
+import { installFluxStartGate } from "./flux-start-gate.ts";
 import { checkAction } from "./browser-action-checker.ts";
-import { FLUX_NO_RETAIN_DEPLOYED } from "./browser-extension-check-availability.ts";
+import { checkerAvailabilityFor, FLUX_NO_RETAIN_DEPLOYED } from "./browser-extension-check-availability.ts";
 import { resolveCheckerConnection, DEFAULT_CHECKER_MODELS, isPinnedFluxModel, NO_RETAIN_HEADER, type CheckerConnectionEvent } from "./browser-action-checker-connection.ts";
 import { FLUX_MODEL_REFUSAL_MS, fluxKeyMayCall, noteFluxModelRefused, resetFluxKeyModelsForTests, setFluxKeyCatalog } from "./flux-key-models.ts";
 
@@ -198,6 +199,64 @@ describe("resolveCheckerConnection", () => {
       expect(v.reason).not.toMatch(/free|upgrade|billing|support@|\u2014|safe/i);
       expect(fn).toHaveBeenCalledTimes(1);
     }
+  });
+  // Flux ended the pin (410 model_retired): the owner is asked, as when no check is set. The words go to nobody else.
+  const L3 = { ownerInstruction: "x", siteGrant: "g", action: { operation: "submit", level: "L3" as const, site: "https://a.example" } };
+  const pins = Object.values(DEFAULT_CHECKER_MODELS) as string[];
+  const ended = (inHeader = true) => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
+      asked.push((JSON.parse(String(init.body)) as { model: string }).model);
+      return new Response(JSON.stringify({ error: { message: "retired", ...(inHeader ? {} : { code: "model_retired" }) } }), { status: 410, headers: inHeader ? { "x-flux-error": "model_retired" } : {} });
+    }));
+    return asked;
+  };
+  it.each([[true, "still listed", pins], [false, "still listed", pins], [true, "gone from the key's list", ["flux-auto", "flux-pinned-gpt-6-luna"]]] as const)("an ended pin asks the owner: no other engine, no other model, at the first check and the next (in the header: %s, %s)", async (inHeader, _name, listed) => {
+    setFluxKeyCatalog(() => listed);
+    const asked = ended(inHeader), reviewPermission = vi.fn(async () => JSON.stringify({ decision: "allow", reason: "Matches." }));
+    for (let check = 0; check < 2; check++) {
+      const conn = resolveCheckerConnection({ switch: "flux", instances: [bot({ reviewPermission })], readKey: () => FLUX_KEY })!;
+      expect(await checkAction(L3, { transport: conn.transport, models: conn.models })).toMatchObject({ decision: "block", code: "checker_unavailable" });
+    }
+    expect(reviewPermission).not.toHaveBeenCalled();
+    expect(asked).toEqual([DEFAULT_CHECKER_MODELS.stage2, DEFAULT_CHECKER_MODELS.stage2]);
+  });
+  it.each([["key", NOT_PERMITTED, "checker_model_not_permitted"], ["plan", PLAN_SENTENCE, "checker_model_not_allowed"]] as const)("a pin the key's list leaves out and Flux refuses (%s) asks the owner: the words go to Flux alone, at the first check and the next", async (_name, sentence, code) => {
+    setFluxKeyCatalog(() => ["flux-pinned-gpt-6-luna"]);
+    const fn = vi.fn(async () => new Response(JSON.stringify(openaiBody(sentence(DEFAULT_CHECKER_MODELS.stage2))), { status: 403 })); vi.stubGlobal("fetch", fn);
+    const reviewPermission = vi.fn(async () => JSON.stringify({ decision: "allow", reason: "Matches." })), instances = [bot({ reviewPermission })];
+    for (let check = 1; check <= 3; check++) {
+      // Settings name Flux before every one of these checks, so Flux is the only one that may get the words.
+      expect(checkerAvailabilityFor({ check: "flux", instances, readKey: () => FLUX_KEY })).toEqual({ checkerAvailable: true, checkerSource: "flux" });
+      const conn = resolveCheckerConnection({ switch: "flux", instances, readKey: () => FLUX_KEY })!;
+      expect(await checkAction(L3, { transport: conn.transport, models: conn.models })).toMatchObject({ decision: "block", code });
+      expect(fn).toHaveBeenCalledTimes(check);
+    }
+    expect(reviewPermission).not.toHaveBeenCalled();
+  });
+  it("a key removed or replaced while the first request waits sends nothing more", async () => {
+    for (const next of [null, "flux_other_key_not_real"]) {
+      let key: string | null = FLUX_KEY;
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (_url: URL, init: RequestInit) => {
+        sent.push(new Headers(init.headers).get("authorization")!);
+        key = next;
+        return new Response("{}", { status: 410, headers: { "x-flux-error": "model_retired" } });
+      }));
+      const conn = resolveCheckerConnection({ switch: "flux", instances: [], readKey: () => key })!;
+      await expect(conn.transport({ model: DEFAULT_CHECKER_MODELS.stage2, system: "s", user: "u", maxTokens: 4, signal })).rejects.toThrow();
+      expect(sent).toEqual([`Bearer ${FLUX_KEY}`]);
+    }
+  });
+  it("a key removed while the spend gate decides is not used", async () => {
+    let key: string | null = FLUX_KEY;
+    const fn = stubFetch("ALLOW");
+    installFluxStartGate({ authorizeFluxDispatch: async () => { key = null; }, onBudgetReached: () => {} } as unknown as Parameters<typeof installFluxStartGate>[0]);
+    try {
+      const conn = resolveCheckerConnection({ switch: "flux", instances: [], readKey: () => key })!;
+      await expect(conn.transport({ model: DEFAULT_CHECKER_MODELS.stage1, system: "s", user: "u", maxTokens: 4, signal })).rejects.toThrow("CHECKER_UNAVAILABLE");
+      expect(fn).not.toHaveBeenCalled();
+    } finally { installFluxStartGate(null); }
   });
   it("only pinned Flux ids are accepted, never DeepSeek", () => {
     expect(isPinnedFluxModel(DEFAULT_CHECKER_MODELS.stage1)).toBe(true);

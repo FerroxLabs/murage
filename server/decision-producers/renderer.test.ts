@@ -12,18 +12,21 @@ vi.mock('@/state/store',()=>({useStore:()=>({state:{bots:[]},dispatch:store.disp
 // while this test also belongs to the server's NodeNext project without JSX.
 const optionModule='../../src/components/OptionCard.tsx';
 const {OptionCard,permissionCardRenderable}=await import(optionModule);
-function routeCard(card:any,components:Record<string,React.ElementType>={}){
+const heldModule='../../src/components/ApprovalCard.tsx';
+const {heldAtComposer}=await import(heldModule);
+/** `noComposer`: the chat has no message box, so its own row names a request that the box would hold. */
+function routeCard(card:any,components:Record<string,React.ElementType>={},noComposer=false){
  const source=readFileSync('src/components/ChatView.tsx','utf8');
  const branch=source.slice(source.indexOf('case "options":'),source.indexOf('case "routine.run":'));
- const names=['BrowserSetupCard','PublishCard','McpEnableCard','QuestionCard','LimitOfferCard','EmailSendCard','EmailTrustOfferCard','ApprovalCard','OptionCard','IntakeTurn','FirstRunCard'];
- const readers:any={permissionCardRenderable,readBrowserSetupCard:(c:any)=>c.browserSetup,readPublishCard:(c:any)=>c,readIntakeCard:()=>false,readSetupCard:()=>false,isQuestionCard:()=>false,isLimitOfferCard:()=>false,shouldHideOnboardingCard:()=>false};
+ const names=['BrowserSetupCard','PublishCard','McpEnableCard','QuestionCard','LimitOfferCard','EmailSendCard','EmailTrustOfferCard','ApprovalCard','ApprovalWaitingRow','OptionCard','IntakeTurn','FirstRunCard'];
+ const readers:any={permissionCardRenderable,heldAtComposer,noComposer,readBrowserSetupCard:(c:any)=>c.browserSetup,readPublishCard:(c:any)=>c,readIntakeCard:()=>false,readSetupCard:()=>false,isQuestionCard:()=>false,isLimitOfferCard:()=>false,shouldHideOnboardingCard:()=>false};
  for(const name of names)readers[name]=()=>React.createElement('button',null,name);
  Object.assign(readers,components);
  const code=ts.transpile(`function route(m:any){const bot={id:'bot',threadId:'thread'},transcript=[];switch(m.kind){${branch}}}` ,{jsx:ts.JsxEmit.React});
  const route=new Function('React',...Object.keys(readers),code+';return route;')(React,...Object.values(readers));
  return route({id:'message',kind:'options',card});
 }
-function renderRouted(card:any){return renderToStaticMarkup(routeCard(card));}
+function renderRouted(card:any,noComposer=false){return renderToStaticMarkup(routeCard(card,{},noComposer));}
 
 it('A1 terminal legacy permissions remain visible, while actionable rows require identity',()=>{
  expect(permissionCardRenderable({kind:'options',card:{requestId:'legacy',answered:'Expired (upgrade)',orphaned:true}})).toBe(true);
@@ -40,7 +43,13 @@ it('P31 folder trust without a requestId is still a permission; P32 raw fallthro
 
 for(const card of [{browserSetup:{}},{kind:'publish',publish:{}},{kind:'mcpEnable',mcpEnable:{}},{emailSend:{}},{emailTrustOffer:{}},{requestId:'r',tool:'Bash'}])it(`B2 actual ChatView permission route requires identity: ${JSON.stringify(card)}`,()=>{
  expect(renderRouted(card)).toBe('');
- expect(renderRouted({...card,approvalId:'approval',requestRef:'r',actionHash:'a'.repeat(64)})).toContain('<button>');
+ expect(renderRouted(card,true)).toBe('');
+ const live={...card,approvalId:'approval',requestRef:'r',actionHash:'a'.repeat(64)};
+ // A tool permission stands in the one box at the composer, so the chat has a row for it only where there is no composer.
+ const held='tool' in card;
+ expect(heldAtComposer({kind:'options',card:live})).toBe(held);
+ if(held)expect(renderRouted(live)).toBe('');else expect(renderRouted(live)).toContain('<button>');
+ expect(renderRouted(live,true)).toContain('<button>');
 });
 
 it('B2 a valid permission and an ordinary options card render through ChatView and accept the owner choice',async()=>{

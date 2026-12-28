@@ -22,6 +22,7 @@ export interface RowProps {
   title: ReactNode;
   meta?: ReactNode;
   lead?: ReactNode;
+  current?: boolean;
   /** Words at the right: a time, a Badge. Not a button. */
   trail?: ReactNode;
   /** Buttons at the right. */
@@ -36,7 +37,7 @@ export interface RowProps {
   children?: ReactNode;
 }
 
-export function Row({ title, meta, lead, trail, actions, onOpen, expanded, wrap, children }: RowProps) {
+export function Row({ title, meta, lead, current, trail, actions, onOpen, expanded, wrap, children }: RowProps) {
   const metaId = useId();
   const arrow = onOpen && expanded === undefined && !trail && !actions;
   return (
@@ -46,7 +47,7 @@ export function Row({ title, meta, lead, trail, actions, onOpen, expanded, wrap,
         <div className="lk-row-main">
           <div className="lk-row-title">
             {onOpen
-              ? <button type="button" dir="auto" className="lk-row-hit" onClick={onOpen} aria-expanded={expanded} aria-describedby={meta ? metaId : undefined}>{title}</button>
+              ? <button type="button" dir="auto" className="lk-row-hit" onClick={onOpen} aria-expanded={expanded} aria-current={current || undefined} aria-describedby={meta ? metaId : undefined}>{title}</button>
               : <span dir="auto">{title}</span>}
           </div>
           {meta && <div id={metaId} dir="auto" className="lk-row-meta">{meta}</div>}
@@ -59,4 +60,8 @@ export function Row({ title, meta, lead, trail, actions, onOpen, expanded, wrap,
       {children && <div className="lk-row-under">{children}</div>}
     </li>
   );
+}
+
+export function ThreadRow({ status, ...props }: Omit<RowProps, "lead"> & { status: ReactNode }) {
+  return <Row {...props} lead={<span className="lk-thread-status">{status}</span>} />;
 }

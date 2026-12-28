@@ -188,6 +188,11 @@ export const MERGED_CARD_ANCHORS: Readonly<Record<string, string>> = {
   "announcements-heading": "news-heading",
   // Computer and browser: the default-computer row sits inside the computer card, above Browser profiles.
   "default-computer-heading": "computer-settings-heading",
+  // Phone and other devices is one card; these are its rows people look for by name.
+  "phone-secure-link": "companion-heading",
+  "phone-wifi-pairing": "companion-heading",
+  "phone-keep-awake": "companion-heading",
+  "phone-tools-heading": "companion-heading",
 };
 
 /** Published card addresses whose controls now live inside another card. */
@@ -195,6 +200,19 @@ export const SETTINGS_CARD_ALIASES: Readonly<Record<string, string>> = {
   "about.updates": "updates-heading",
   "about.previous-version": "previous-version-heading",
   "about.announcements": "announcements-heading",
+  "companion.secure-link": "phone-secure-link",
+  "companion.wifi-pairing": "phone-wifi-pairing",
+  "companion.keep-awake": "phone-keep-awake",
+  "companion.phone-tools": "phone-tools-heading",
+};
+
+/** What a person might type for a row inside a card, beside its id's own words: matched, never shown. `advanced`: a row behind
+ *  a fold, so it comes after the cards in view ("tool" still leads with Show tool calls). */
+export const MERGED_ROW_WORDS: Readonly<Record<string, { keywords: readonly string[]; advanced?: boolean }>> = {
+  "companion.secure-link": { keywords: ["phone app", "remote access", "allow remote access", "tailscale", "https", "away from home"] },
+  "companion.wifi-pairing": { keywords: ["wifi", "wi-fi", "same wifi", "same network", "local network", "home network", "pair on wifi"] },
+  "companion.keep-awake": { keywords: ["sleep", "lid", "stay on", "computer asleep"] },
+  "companion.phone-tools": { advanced: true, keywords: ["share and ask", "new on your phone", "preview"] },
 };
 
 /** Resolve a card id or DOM anchor, retaining the inner row and its owning card's visibility rules. */

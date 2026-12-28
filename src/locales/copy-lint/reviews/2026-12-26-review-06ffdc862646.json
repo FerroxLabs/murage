@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "cl-1028-words-copyrev",
+    "account": "claude sonnet subagent, fresh read-only copy seat for cl-1028-words: one shortened Connected apps sentence in eight languages; wrote none of them"
+  },
+  "author": "cl-1028-words",
+  "date": "2026-12-26",
+  "base": "c4618ad4b8e08d819681d42350405989465fa922",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:connectedApps.lock.body": {
+      "text": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "de:connectedApps.lock.body": {
+      "text": "Deine Bots können Hunderte von Apps nutzen, darunter Gmail, Slack, Notion und GitHub. Füge deinen Flux Router-Schlüssel hinzu, um sie freizuschalten.",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "es:connectedApps.lock.body": {
+      "text": "Tus bots pueden usar cientos de aplicaciones, como Gmail, Slack, Notion y GitHub. Añade tu clave de Flux Router para desbloquearlas.",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "fr:connectedApps.lock.body": {
+      "text": "Tes bots peuvent utiliser des centaines d’applications, dont Gmail, Slack, Notion et GitHub. Ajoute ta clé Flux Router pour les débloquer.",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "hi:connectedApps.lock.body": {
+      "text": "आपके बॉट Gmail, Slack, Notion और GitHub सहित सैकड़ों ऐप्स का उपयोग कर सकते हैं। इन्हें अनलॉक करने के लिए अपनी Flux Router कुंजी जोड़ें।",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "ja:connectedApps.lock.body": {
+      "text": "ボットは Gmail、Slack、Notion、GitHub など数百のアプリを利用できます。Flux Router キーを追加するとロックが解除されます。",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "pt-br:connectedApps.lock.body": {
+      "text": "Seus bots podem usar centenas de apps, incluindo Gmail, Slack, Notion e GitHub. Adicione sua chave do Flux Router para desbloqueá-los.",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    },
+    "zh:connectedApps.lock.body": {
+      "text": "你的机器人可以使用数百款应用，包括 Gmail、Slack、Notion 和 GitHub。添加你的 Flux Router 密钥即可解锁。",
+      "en": "Your bots can use hundreds of apps, including Gmail, Slack, Notion and GitHub. Add your Flux Router key to unlock them.",
+      "verdict": "pass"
+    }
+  },
+  "files": {}
+}

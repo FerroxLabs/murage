@@ -38,8 +38,27 @@ function readSh(text: string, depth: number, noCertainty: boolean): {script:Scri
   negated=false;start=i;};
  const nested=(end:string):Script=>{
   const start=i;let level=1,quote='';const heredocs:string[]=[];
+  // The `)` after a case pattern closes nothing: `cases` holds the paren level of each open case, `at` what the next word may be. As in
+  // a shell, case and esac count only where a command starts (`echo case` is text), and a pattern position holds a pattern or esac.
+  const cases:number[]=[];let at:'command'|'argument'|'subject'|'in'|'pattern'|'comment'='command';
   while(i<text.length){
+   if(end===')'&&!quote&&at!=='comment'&&!/[\s;&|()]/.test(text[i]!)&&(i===start||/[\s;&|()]/.test(text[i-1]!))&&text.slice(i,i+2)!=='\\\n'){
+    const name=/^([^\s;&|()<>'"\\$`]+)(?:[\s;&|()<>]|$)/.exec(text.slice(i,i+64))?.[1],inCase=cases.at(-1)===level;
+    if(text[i]==='#')at='comment';
+    else if(at==='subject')at='in';
+    else if(at==='in'){if(inCase)at=name==='in'?'pattern':'argument';}
+    else if(name==='esac'&&inCase&&at!=='argument'){cases.pop();at='argument';}
+    else if(name==='case'&&at==='command'){cases.push(level);at='subject';}
+    else if(at==='command'&&!/^(?:then|do|else|elif|if|while|until|!|time|\{)$/.test(name??''))at='argument';
+   }
    const ch=text[i++]!;
+   if(!quote){
+    if(at==='comment'&&cases.length&&ch!=='\n')continue;
+    if(ch==='\n'&&(at==='argument'||at==='comment'))at='command';
+    else if((at==='argument'||at==='command')&&/[;&|(]/.test(ch))at=ch===';'&&/[;&]/.test(text[i]??'')&&cases.at(-1)===level?'pattern':'command';
+    if(ch===')'&&cases.at(-1)===level){at='command';continue;}
+    if(ch===')'&&at==='pattern'&&cases.at(-1)===level-1)at='command';
+   }
    if(ch==='\\'&&quote!=="'"){i++;continue;}
    if(quote){if(ch===quote)quote='';continue;}
    // A here-document body inside a substitution is data: its quotes and parentheses close nothing.
@@ -161,6 +180,8 @@ function readSh(text: string, depth: number, noCertainty: boolean): {script:Scri
   }
   if(ch==='|'&&text[i+1]!=='|'){finishCommand();i+=text[i+1]==='&'?2:1;continue;}
   if(';|&'.includes(ch)){finish(text[i+1]===ch?ch+ch:ch);i+=text[i+1]===ch?2:1;if(header==='for')header=undefined;continue;}
+  // The optional `(` in front of a first case pattern opens no subshell: read as one, it hid the clause behind it.
+  if(ch==='('&&header==='case'){i++;continue;}
   if(ch==='('||ch==='{'&&/\s/.test(text[i+1]??'')){
    finishCommand();i++;const at=i,end=ch==='('?')':'}';let level=1,q='';
    while(i<text.length){const a=text[i++]!;if(a==='\\'&&q!=="'"){i++;continue;}if(q){if(a===q)q='';continue;}if(a==='"'||a==="'"){q=a;continue;}if(a===ch)level++;if(a===end&&--level===0)break;}

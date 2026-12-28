@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // The one Undo toast (L5A, UNDO-HOST-DESIGN.md sections 4 and 8).
-// Bottom-left like TeamFeedbackToast (bottom-centre would cover Send). It
+// Centred above the composer, clear of the sidebar and phone tabs. It
 // never takes focus when it appears; pointer over or focus inside holds the
 // 8-second window; Esc or X hides it while the offer keeps its deadline.
 // UndoToastHost mounts once, before <main> in DOM order (L4A, App.tsx), so the
 // keyboard reaches Undo in a few Tabs.
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import { CircleAlert, CircleCheck, X } from "lucide-react";
 import { localeVersion, subscribeLocale, t } from "@/lib/i18n";
-import { NOTICE_CORNER, useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
+import { useClearOfComposer, useNoticeTurn } from "@/lib/notice-lane";
+import "./undo-toast.css";
 import { connectUndoHost, undoHost, useUndoToast, type UndoHold, type UndoHost, type UndoToastView } from "@/lib/undo";
 
 export interface UndoToastProps {
@@ -21,18 +22,52 @@ export interface UndoToastProps {
   onHold?: (reason: UndoHold, on: boolean) => void;
 }
 
-const BUTTON = "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-2 font-medium text-accent hover:bg-raised disabled:opacity-60";
+/** Measure before useClearOfComposer checks which column the notice occupies. */
+export function useToastPlace(frame: RefObject<HTMLElement | null>, shown: boolean) {
+  useLayoutEffect(() => {
+    const toast = frame.current;
+    if (!shown || !toast) return;
+    const sidebar = document.querySelector("aside[data-native-view-overlay]");
+    const tabs = document.querySelector("[data-phone-tabs]");
+    const place = () => {
+      const rail = sidebar?.getBoundingClientRect();
+      const left = rail && !sidebar?.hasAttribute("inert") ? Math.max(0, rail.right) : 0;
+      const room = window.innerWidth - left;
+      toast.style.left = `${left + room / 2}px`;
+      toast.style.maxWidth = `${Math.min(520, Math.max(0, room - 16))}px`;
+      toast.style.setProperty("--tabs", `${tabs?.getBoundingClientRect().height ?? 0}px`);
+    };
+    place();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    // The phone drawer slides out without changing size.
+    const drawer = sidebar && new MutationObserver(place);
+    if (sidebar) {
+      observer?.observe(sidebar);
+      drawer?.observe(sidebar, { attributeFilter: ["inert"] });
+    }
+    if (tabs) observer?.observe(tabs);
+    window.addEventListener("resize", place);
+    return () => { observer?.disconnect(); drawer?.disconnect(); window.removeEventListener("resize", place); };
+  }, [frame, shown]);
+  const clear = useClearOfComposer(frame, shown);
+  // The shared lane already leaves 8px above the composer.
+  return { left: "50%", bottom: clear.bottom ?? "max(24px, var(--tabs, 0px) + 8px)", marginBottom: clear.bottom == null ? 0 : 4 };
+}
+
+const BUTTON = "min-h-11 min-w-11";
 
 /** The card itself: headline, Undo, the optional action, Dismiss, and any lines underneath. */
 export function UndoToast({ view, onUndo, onAction, onDismiss, onHold }: UndoToastProps) {
   const frame = useRef<HTMLDivElement>(null);
-  const clear = useClearOfComposer(frame, true);
+  const position = useToastPlace(frame, true);
+  const split = view.message.indexOf(" · ");
+  const Icon = view.detail ? CircleAlert : CircleCheck;
   return (
     <div
       ref={frame}
       data-undo-toast=""
-      style={clear}
-      className={`${NOTICE_CORNER} rounded-xl border border-hairline/50 bg-card px-3.5 py-1.5 text-[13px] text-ink shadow-xl`}
+      style={position}
+      className="fixed z-[60] lk-toast"
       onPointerEnter={() => onHold?.("pointer", true)}
       onPointerLeave={() => onHold?.("pointer", false)}
       onFocus={() => onHold?.("focus", true)}
@@ -40,8 +75,9 @@ export function UndoToast({ view, onUndo, onAction, onDismiss, onHold }: UndoToa
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) onHold?.("focus", false);
       }}
     >
-      <div className="flex items-center gap-1">
-        <span className="mr-1 min-w-0 flex-1">{view.message}</span>
+      <div className="lk-toast-line">
+        <Icon size={16} aria-hidden="true" />
+        <span dir="auto">{split < 0 ? view.message : <>{view.message.slice(0, split)}<span>{view.message.slice(split)}</span></>}</span>
         {(view.canUndo || view.undoing) && (
           <button
             type="button"
@@ -54,7 +90,7 @@ export function UndoToast({ view, onUndo, onAction, onDismiss, onHold }: UndoToa
           </button>
         )}
         {view.action && (
-          <button type="button" onClick={() => onAction(view.id)} className={BUTTON}>
+          <button type="button" onClick={() => onAction(view.id)} className={`${BUTTON} quiet`}>
             {view.action.label}
           </button>
         )}
@@ -63,7 +99,7 @@ export function UndoToast({ view, onUndo, onAction, onDismiss, onHold }: UndoToa
           onClick={onDismiss}
           aria-label={t("ux.l5a.dismiss")}
           title={t("ux.l5a.dismiss")}
-          className="flex size-11 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink"
+          className="size-11 quiet"
         >
           <X size={14} aria-hidden="true" />
         </button>

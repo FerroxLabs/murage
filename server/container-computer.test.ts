@@ -28,6 +28,7 @@ import {
   managedImageDockerfile,
   perBotLocalVmTarget,
   podmanSecurityIsHardened,
+  removeIdleContainer,
   setupCommands,
   type CommandRunner,
   type LocalVmTarget,
@@ -49,7 +50,7 @@ function runner(responses: Record<string, string | Error>) {
 
 const driverExec =
   `docker exec -u cua -e HOME=/home/cua -e DISPLAY=:1 -e CUA_DRIVER_INSTALL_CHANNEL=python_package ` +
-  `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${CONTAINER} ${CUA_EXECUTABLE}`;
+  `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 -e CUA_DRIVER_RS_UPDATE_CHECK=false ${CONTAINER} ${CUA_EXECUTABLE}`;
 const versionProbe = `${driverExec} --version`;
 const statusProbe = `${driverExec} status --socket ${CUA_SOCKET}`;
 const healthProbe = `${driverExec} call health_report {} --socket ${CUA_SOCKET}`;
@@ -174,7 +175,7 @@ describe("containerComputerStatus", () => {
     detail.BoundingCaps = ["CAP_SETGID", "CAP_SETUID"];
     const targetDriverExec =
       `podman exec -u cua -e HOME=/home/cua -e DISPLAY=:1 -e CUA_DRIVER_INSTALL_CHANNEL=python_package ` +
-      `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${target.containerName} ${CUA_EXECUTABLE}`;
+      `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 -e CUA_DRIVER_RS_UPDATE_CHECK=false ${target.containerName} ${CUA_EXECUTABLE}`;
     const fake = runner({
       "where.exe podman": "C:\\Program Files\\RedHat\\Podman\\podman.exe\n",
       "where.exe docker": new Error("missing"),
@@ -241,7 +242,7 @@ describe("containerComputerStatus", () => {
     const target = perBotLocalVmTarget("bot-a");
     const targetDriverExec =
       `docker exec -u cua -e HOME=/home/cua -e DISPLAY=:1 -e CUA_DRIVER_INSTALL_CHANNEL=python_package ` +
-      `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 ${target.containerName} ${CUA_EXECUTABLE}`;
+      `-e CUA_DRIVER_RS_TELEMETRY_ENABLED=0 -e CUA_DRIVER_RS_UPDATE_CHECK=false ${target.containerName} ${CUA_EXECUTABLE}`;
     const fake = runner({
       "/usr/bin/which docker": "docker\n",
       "/usr/bin/which podman": new Error("missing"),
@@ -462,7 +463,7 @@ describe("containerComputerStatus", () => {
       desktop_error: null,
       ready: true,
       problem: null,
-      driver_version: "0.73.1",
+      driver_version: "0.84.1",
     });
     expect(status.viewer_url).toContain("#autoconnect=true&resize=scale&password=secret123");
   });
@@ -614,19 +615,19 @@ describe("Cua integration", () => {
     expect(connection.env).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
   });
 
-  it("builds an exact, checksum-verified Cua Driver 0.73.1 image", () => {
+  it("builds an exact, checksum-verified Cua Driver 0.84.1 image", () => {
     const dockerfile = managedImageDockerfile();
     expect(BASE_IMAGE).toMatch(/@sha256:[a-f0-9]{64}$/);
     expect(dockerfile).toContain(`FROM ${BASE_IMAGE}`);
     expect(dockerfile.match(/wheel_url='[^']+'; wheel_sha='[^']+'; wheel_path='[^']+'/g)).toEqual([
-      "wheel_url='https://files.pythonhosted.org/packages/88/cd/4f170ae78347a24a6bd44f503c4f14155babf21c380153a34c5bf5bba5d0/" +
-        "cua_driver-0.73.1-py3-none-manylinux_2_31_x86_64.whl'; " +
-        "wheel_sha='9b3cc6f56c9fe8d87ce3d3ebb49f0a4993eb1cb622a5a25c18d2c2f6f29a79fa'; " +
-        "wheel_path='/tmp/cua_driver-0.73.1-py3-none-manylinux_2_31_x86_64.whl'",
-      "wheel_url='https://files.pythonhosted.org/packages/c6/c0/01a5fbd9699df4710cd476d105125bc82228dfa0dbca1cbb227df0e04b9d/" +
-        "cua_driver-0.73.1-py3-none-manylinux_2_31_aarch64.whl'; " +
-        "wheel_sha='c17c045487d673530cdec1c9d1b5768ab98e336f4f0618280a53689cf09b12ca'; " +
-        "wheel_path='/tmp/cua_driver-0.73.1-py3-none-manylinux_2_31_aarch64.whl'",
+      "wheel_url='https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/" +
+        "cua_driver-0.84.1-py3-none-manylinux_2_31_x86_64.whl'; " +
+        "wheel_sha='0fb99ccb25e56e4b890208162b24c1dc444332adad761f9fd96412202115fd53'; " +
+        "wheel_path='/tmp/cua_driver-0.84.1-py3-none-manylinux_2_31_x86_64.whl'",
+      "wheel_url='https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/" +
+        "cua_driver-0.84.1-py3-none-manylinux_2_31_aarch64.whl'; " +
+        "wheel_sha='d7370b487875f4fa496544043cfeaa6adc62671b3e01f34a5c232d59a1a4020d'; " +
+        "wheel_path='/tmp/cua_driver-0.84.1-py3-none-manylinux_2_31_aarch64.whl'",
     ]);
     expect(dockerfile).not.toContain("/tmp/cua-driver.whl");
     expect(dockerfile).toContain("sha256sum -c -");
@@ -640,7 +641,7 @@ describe("Cua integration", () => {
     expect(dockerfile).toContain("migrate_profile google-chrome");
     expect(dockerfile).toContain("migrate_profile chromium");
     expect(dockerfile).toContain("SingletonLock");
-    expect(dockerfile).toContain(`${IMAGE_LAYER_LABEL}="7"`);
+    expect(dockerfile).toContain(`${IMAGE_LAYER_LABEL}="8"`);
     expect(dockerfile).toContain("did not become ready within 45 seconds");
     expect(dockerfile).not.toContain("while ! DISPLAY=:1 xset q");
   });
@@ -824,5 +825,29 @@ describe("setupCommands", () => {
 
   it("offers the supported Podman Desktop installer on Windows", () => {
     expect(setupCommands(null, "win32").install).toBe("winget install -e --id RedHat.Podman-Desktop");
+  });
+});
+
+describe("removing an unused Local VM", () => {
+  const target = perBotLocalVmTarget("bot-idle"), inspect = `docker inspect ${target.containerName}`, remove = `docker rm -f ${target.containerName}`;
+  const healthy = { "/usr/bin/which docker": "/usr/bin/docker\n", "docker info --format {{.ServerVersion}}": "29.0.0\n", [remove]: "" };
+
+  it("removes a running container, and has nothing to do when there is none", async () => {
+    const running = runner({ ...healthy, [inspect]: perBotReadyInspect("bot-idle", 41629) });
+    await removeIdleContainer(target, running.run, "linux");
+    expect(running.calls).toContain(remove);
+    for (const said of [`Error: No such object: ${target.containerName}`, `Error: no such container "${target.containerName}"`, "container not found"]) {
+      const none = runner({ ...healthy, [inspect]: new Error(`Command failed: ${inspect}\n${said}`) });
+      await expect(removeIdleContainer(target, none.run, "linux"), said).resolves.toBeUndefined();
+    }
+    await expect(removeIdleContainer(target, runner({}).run, "linux"), "no runtime installed").resolves.toBeUndefined();
+  });
+
+  it("fails, so the idle timer tries again, when the runtime or the container could not be read", async () => {
+    const down = runner({ ...healthy, "docker info --format {{.ServerVersion}}": new Error("Command failed: docker info") });
+    await expect(removeIdleContainer(target, down.run, "linux")).rejects.toThrow();
+    const unread = runner({ ...healthy, [inspect]: new Error(`Command failed: ${inspect}`) });
+    await expect(removeIdleContainer(target, unread.run, "linux")).rejects.toThrow();
+    expect(unread.calls).not.toContain(remove);
   });
 });

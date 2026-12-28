@@ -6,10 +6,11 @@
 // in again (a secrets push from the desktop shell) settles it and resumes the
 // paused task. Boots node server/index.ts on a throwaway home with a fake link
 // server in this process.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, fakeClaudeDump, startInternalFixtureTurn, stopFixtureTurn } from "./testing/index-harness.ts";
+import { BASE, MCP_COMMIT_TOKEN as COMMIT_TOKEN, DESKTOP_HEADERS, api, desktopApi, fakeClaudeDump, home, startInternalFixtureTurn } from "./testing/index-harness.ts";
 import { startFakeRemoteMcp, type FakeRemoteMcp } from "./testing/fake-remote-mcp.ts";
 import { raiseLevel } from './testing/raise-level.ts';
 import { MCP_SIGNIN_PHONE_NOTE, mcpSignInCardText, mcpSignInResumeKey, mcpSignInToolText } from "./mcp-signin-card.ts";
@@ -27,7 +28,7 @@ const relay = (token: string, name: string, message: object) => fetch(`${BASE}/a
 }).then(async (res) => ({ status: res.status, body: JSON.parse(await res.text()) as any }));
 const rpc = (method: string, id: number) => ({ jsonrpc: "2.0", id, method });
 const cardsOf = async (botId: string) =>
-  ((await api("GET", "/api/bots?messages=200")).body.bots.find((bot: { id: string }) => bot.id === botId)?.messages ?? []).filter((m: { kind: string }) => m.kind === "mcpSignIn");
+  ((await desktopApi("GET", "/api/bots?messages=200")).body.bots.find((bot: { id: string }) => bot.id === botId)?.messages ?? []).filter((m: { kind: string }) => m.kind === "mcpSignIn");
 
 async function withEndedSignIn<T>(name: string, run: (ctx: { botId: string; token: string; turn: Awaited<ReturnType<typeof startInternalFixtureTurn>>; threadId: string }) => Promise<T>, noLimits = false): Promise<T> {
   expect((await desktopApi("POST", "/api/mcp/servers", { name, url: fake.mcpUrl, confirmLocal: "this-computer", auth: "oauth" })).status).toBe(201);
@@ -91,6 +92,7 @@ describe("a sign-in that ended mid-turn", () => {
         title: "Sign in to 127.0.0.1", phone: "Finish sign-in on the computer running Murage.",
       });
       expect(cards[0].mcpSignIn.resumeKey).toMatch(/^[\w-]{8,100}$/);
+      expect(JSON.stringify((await api("GET", "/api/bots?messages=200")).body)).not.toContain(cards[0].mcpSignIn.resumeKey);
       const exposed = JSON.stringify((await desktopApi("GET", "/api/bots?messages=200")).body);
       expect(exposed).not.toContain("at_stale_value_1");
       expect(exposed).not.toContain(token);
@@ -130,8 +132,9 @@ describe("a sign-in that ended mid-turn", () => {
       expect((await commit("PUT", "/api/mcp/servers/resumesvc/secrets", { origin: fake.origin, oauth: { accessToken: fake.mintAccessToken(), signedInAt: Date.now() } })).status).toBe(200);
       const [settled] = await cardsOf(botId);
       expect(settled.mcpSignIn).toMatchObject({ status: "signed-in", resumed: true });
-      // the turn was still running, so the resume waits and starts when it ends
-      await stopFixtureTurn(botId, turn, threadId);
+      // Let the held turn finish normally. An owner's Stop cancels the waiting resume.
+      expect(JSON.parse(readFileSync(fakeClaudeDump, "utf8")).pid).toBe(turn.dump.pid);
+      writeFileSync(join(home, "finish-fake", String(turn.dump.pid)), "finish-and-exit");
       await expect.poll(() => (JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as { pid: number }).pid, { timeout: 20_000 }).not.toBe(turn.dump.pid);
       const resumed = JSON.parse(readFileSync(fakeClaudeDump, "utf8")) as { prompt?: unknown };
       expect(JSON.stringify(resumed.prompt)).toContain("signed in");

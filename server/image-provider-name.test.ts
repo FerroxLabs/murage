@@ -7,15 +7,15 @@ import { describe, expect, it } from "vitest";
 import { IMAGE_PROVIDER_NAMES, imageProviderName, imageResultSummary, type GeneratedImageMetadata, type ImageProvider } from "./image-generation.ts";
 import { imageTranscriptText } from "./image-operations.ts";
 
-const metadata = (provider: ImageProvider) => ({ provider, model: "gpt-image-2", count: 1, delivered: [] }) as unknown as GeneratedImageMetadata;
+const metadata = (provider: ImageProvider) => ({ provider, model: "gpt-image-2.6-flare", count: 1, delivered: [] }) as unknown as GeneratedImageMetadata;
 const NAMES: Record<ImageProvider, string> = { flux: "Flux Router", openai: "OpenAI", openrouter: "OpenRouter", xai: "xAI", google: "Google" };
 
 describe("the provider's name in image lines", () => {
   it.each(Object.entries(NAMES) as Array<[ImageProvider, string]>)("%s reads as %s", (provider, name) => {
     expect(imageProviderName(provider)).toBe(name);
     const item = metadata(provider);
-    expect(imageTranscriptText(item)).toBe(`Image created with gpt-image-2 through ${name}.`);
-    expect(imageResultSummary(item)).toContain(`with gpt-image-2 through ${name}.`);
+    expect(imageTranscriptText(item)).toBe(`Image created with gpt-image-2.6-flare through ${name}.`);
+    expect(imageResultSummary(item)).toContain(`with gpt-image-2.6-flare through ${name}.`);
     // Display only: what is stored is still the id.
     expect(item.provider).toBe(provider);
   });

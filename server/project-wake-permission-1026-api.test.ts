@@ -89,8 +89,8 @@ it.each(["bound", "wrong-root", "lowered", "plain-room"] as const)("W-P10A: %s c
   await expect.poll(() => wake()?.state === "done" || cards().length > 0, { timeout: 20_000 }).toBe(true);
   const thread = await api("GET", `/api/threads/${threadId}/messages?limit=100`);
   const answer = (thread.body.messages as any[]).findLast(line => line.requestId === wakeId && line.role === "bot" && line.kind === "text");
-  expect({ state: wake().state, cards: cards().map(row => row.actor_via), command: answer?.text }).toEqual(mode === "bound"
+  expect({ state: wake().state, cards: cards().map(row => row.actor_via), command: answer?.text }).toEqual(mode === "bound" || mode === "plain-room" // at No limits only a wipe asks, in an ordinary room as in a project (ROOMBROWSERASK-1028)
     ? { state: "done", cards: [], command: "permission: allowed" }
     : { state: "waiting_owner", cards: [mode === "lowered" ? "murage" : "other-human"], command: undefined });
-  if (mode !== "bound") await api("POST", `/api/groups/${groupId}/interrupt`, {});
+  if (mode === "wrong-root" || mode === "lowered") await api("POST", `/api/groups/${groupId}/interrupt`, {});
 }, 90_000);

@@ -1,7 +1,7 @@
 // Markdown fidelity gate for the workspace editor (F4-T2, adopted U-06).
 //
 // The `.md` file on disk is canonical. Rich (Tiptap) editing is offered only
-// when the pinned @tiptap/markdown 3.31.3 parser and serializer reproduce the
+// when the pinned @tiptap/markdown 3.35.3 parser and serializer reproduce the
 // file's Markdown body byte for byte AND every token class in the file belongs
 // to the frozen supported set. Anything else opens in Source mode, which edits
 // the exact text. Refusing lossy rich editing is never a refusal to open.
@@ -61,7 +61,7 @@ const SUPPORTED = new Set<string>(SUPPORTED_MARKDOWN_TOKEN_CLASSES);
  * the trailing-node plugin would append an unauthored paragraph on the first
  * keystroke; links never open or auto-create from typed or pasted text.
  * The table re-emits the author's own table text while the table is
- * unchanged (3.31.3 alone re-pads cells and adds blank lines around it) and
+ * unchanged (3.35.3 alone re-pads cells and adds blank lines around it) and
  * writes an edited table in a normalized form (markdown-table.ts). There is
  * no image extension: rich mode never fetches a local or remote image. `resizableTables` only adds the column
  * drag handles of the live editor; the schema and the Markdown are the same. */
@@ -80,7 +80,7 @@ export function createMarkdownExtensions(options: { resizableTables?: boolean } 
   ];
 }
 
-/** Text as Markdown with only the escapes it needs. @tiptap/markdown 3.31.3
+/** Text as Markdown with only the escapes it needs. @tiptap/markdown 3.35.3
  * writes every `&`, `<` and `>` in prose as an HTML entity, so "Kiln & Co"
  * was saved as "Kiln &amp; Co" and a bot read the entity. Those characters
  * mean something in Markdown only in a few places: `&` that starts a

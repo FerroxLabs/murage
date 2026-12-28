@@ -1,0 +1,588 @@
+// @vitest-environment jsdom
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// The Backups page says only what Murage knows: the last checked backup with its own time, a green sign only when every
+// rule holds, what is not known beside it, what was left out by what is known, and what a restore does before the restart.
+import { act, createElement, type FunctionComponent } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { StoreProvider } from "@/state/store";
+import { setSettingsMode } from "@/lib/settings-mode";
+import { BackupSettings } from "./BackupSettings";
+import { StorageSettings } from "./StorageSettings";
+import { StorageList } from "./StorageList";
+import { setLocale } from "@/lib/i18n";
+import { captureFailureSentence } from "../../shared/backup-capture-failure.mjs";
+import { backupSkippedLines } from "../../shared/backup-skipped.mjs";
+import { scheduleError } from "./backup-schedule-ui";
+import { bannedIn } from "./settings/pages/simple-copy-words";
+
+const JOB = "3f9c2a1e" + "0".repeat(52) + "7d04";
+const refs = { installationRef: "i", destinationRef: "d", recoveryRef: "r", destinationLabel: "Murage backups", recoveryLabel: "murage-recovery-key.txt" };
+const now = new Date(2026, 11, 26, 9, 0).getTime();
+const at = (day: number, hour = 2, minute = 3) => new Date(2026, 11, day, hour, minute).getTime();
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const receipt = { jobId: JOB, installationRef: "i", destinationRef: "d", selectionHash: "b".repeat(64), snapshotId: "00000000-0000-4000-8000-000000000000", artifactRef: "x", sha256: "c".repeat(64), bytes: 2_400_000_000, verifiedAt: at(26) };
+const schedule = { enabled: true, preUpgrade: false, time: "02:00", timezone: "UTC", catchupMs: 3_600_000, maxBytes: 1e9, maxDurationMs: 60_000, installationRef: "i", destinationRef: "d", recoveryRef: "r" };
+/** Every question about this backup has a positive answer from the desktop app. */
+const base = { supported: true, pending: false, enabled: true, revision: 1, phase: "returned", schedule, refs, lastVerified: receipt, binding: "current", file: "there", lastAttempt: "succeeded", dueBy: at(27, 6), lastSkipped: { count: 0, items: [], bots: {} } };
+
+let host: HTMLDivElement, root: Root | null = null;
+let restart: ReturnType<typeof vi.fn>, saveCopy: ReturnType<typeof vi.fn>, setUp: ReturnType<typeof vi.fn>;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.useFakeTimers({ toFake: ["Date"], now });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } })));
+});
+afterEach(async () => {
+  await act(async () => root?.unmount()); root = null; host?.remove();
+  delete (window as { muragebox?: unknown }).muragebox;
+  setSettingsMode("simple"); vi.useRealTimers(); vi.unstubAllGlobals();
+});
+/** The real page over a desktop bridge that answers `state`. */
+async function show(state: Record<string, unknown> | Error, { mode, remote, closed }: { mode?: "simple" | "advanced"; remote?: unknown; closed?: unknown } = {}) {
+  restart = vi.fn(async () => ({ restarting: false })); saveCopy = vi.fn(async () => ({ cancelled: true })); setUp = vi.fn(async () => ({ cancelled: true }));
+  const status = async () => { if (state instanceof Error) throw state; return structuredClone(state); };
+  (window as { muragebox?: unknown }).muragebox = {
+    platform: "darwin", backup: { status: async () => ({ supported: true, pending: false }), restart, saveRecoveryKeyCopy: saveCopy },
+    backupSchedule: { status, setUp, runNow: status, clearReview: status, configure: status, selectReferences: async () => ({ cancelled: true }) },
+    ...(closed ? { backupClosed: { status: async () => { if (closed instanceof Error) throw closed; return closed; } } } : {}),
+    ...(remote ? { backupRemote: { status: async () => remote } } : {}),
+  };
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode }))); });
+  await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+}
+const card = () => host.querySelector("section")!;
+const title = () => card().querySelector("h3")!.textContent;
+const text = () => (card().textContent ?? "").replace(/\s+/g, " ");
+const green = () => card().getAttribute("data-backup-tone") === "ok";
+const button = (label: string, within: Element = host) => [...within.querySelectorAll("button")].find((node) => node.textContent === label);
+const press = async (label: string, within?: Element) => { const node = button(label, within); expect(node, label).toBeDefined(); await act(async () => { node!.click(); }); };
+
+describe("the first sentence", () => {
+  it("is the last checked backup with its own time, green, with what Murage does not know beside it", async () => {
+    await show(base);
+    expect(title()).toBe(`Backed up today at ${clock(at(26))}.`);
+    expect(green()).toBe(true);
+    expect(text()).toContain("Checked when it was made · 2.4 GB");
+    expect(text()).toContain("Changes since then go into the next backup.");
+    expect(text()).toContain("Next backupDaily at 02:00, only while Murage is open");
+    expect(text()).toMatch(/A copy on another diskMurage doesn't know/);
+    expect(text()).toMatch(/Recovery key kept apartMurage doesn't know/);
+    await press("Save a copy", card());
+    expect(saveCopy).toHaveBeenCalledTimes(1);
+    expect(button("Back up now", card())!.disabled).toBe(false);
+  });
+  it("names yesterday, the weekday and, past a week, the date", async () => {
+    for (const [day, words] of [[25, "yesterday at"], [24, "Thursday at"], [10, "on 10 December 2026 at"]] as const) {
+      await show({ ...base, enabled: false, schedule: { ...schedule, enabled: false }, lastVerified: { ...receipt, verifiedAt: at(day) } });
+      expect(title()).toBe("Daily backups are off. Nothing new is being backed up.");
+      expect(text()).toContain(`Last checked ${words} ${clock(at(day))}. Murage can't tell whether that copy is still there.`);
+      await act(async () => root!.unmount()); root = null; host.remove();
+    }
+  });
+  it.each<[string, Record<string, unknown>, string]>([
+    ["off", { enabled: false, schedule: { ...schedule, enabled: false } }, "Daily backups are off. Nothing new is being backed up."],
+    ["never set up", { enabled: false, refs: undefined, lastVerified: undefined, schedule: { enabled: false, preUpgrade: false } }, "Murage is not backing up your work."],
+    ["no receipt", { lastVerified: undefined }, "Backups are on. Murage has no checked backup on record."],
+    ["days old, the daily ones missed", { lastVerified: { ...receipt, verifiedAt: at(23) }, dueBy: at(24, 6) }, "No checked backup for 3 days."],
+    ["review waiting", { phase: "needs-review" }, "The last backup didn't finish, so daily backups are paused."],
+    ["a backup while closed that never began", { lastAttempt: "closed", lastClosedResult: { status: "needs-review", at: at(26, 3), revision: 1 } }, "The last backup due while Murage was closed did not run."],
+    ["skipped after the receipt", { phase: "skipped" }, "The last backup was skipped."],
+    ["an error after the receipt", { error: "BACKUP_DESTINATION_UNAVAILABLE" }, "The last backup did not start or finish."],
+    ["no room and no wait", { error: "BACKUP_DISK_FULL" }, "Not enough room to back up."],
+    ["chat data damaged", { phase: "needs-review", captureFailure: { stage: "capture", code: "DATABASE_INTEGRITY_FAILED" } }, "The last backup was not made: Murage's chat data failed its own check."],
+    ["folder, key or data changed", { phase: "needs-review", captureFailure: { stage: "references", code: "BACKUP_REFERENCE_CHANGED" } }, "Backups stopped: the folder, the key or Murage's data is not what it was at set-up."],
+    ["folder not found", { phase: "waiting", waiting: { cause: "drive", drive: "backup", volumes: [], code: "BACKUP_FOLDER_MISSING", since: at(26), nextAt: at(26, 9, 30), attempts: 1 } }, "Today's backup is waiting: Murage can't find the backup folder."],
+    ["a wait from an earlier day", { phase: "waiting", waiting: { cause: "drive", drive: "backup", volumes: [], code: "BACKUP_FOLDER_MISSING", since: at(24), nextAt: at(26, 9, 30), attempts: 9 } }, "A backup is waiting: Murage can't find the backup folder."],
+    ["room on this computer", { phase: "waiting", waiting: { cause: "space", drive: "data", neededBytes: 1.2e9, volumes: [], code: "BACKUP_DISK_FULL", since: at(26), nextAt: at(26, 9, 30), attempts: 1 } }, "Today's backup is waiting: not enough room on this computer's disk."],
+    ["a bot waits, daily", { phase: "due", error: "BACKUP_WAITING_ON_YOU", heldBy: { occasion: "daily", since: 1, bots: [{ botId: "m", name: "Moss", threadId: "t" }] } }, "Today's backup is waiting: Moss is waiting for your answer."],
+    ["bots wait, Back up now", { heldBy: { occasion: "manual", since: 1, bots: [{ botId: "m", name: "Moss", threadId: "t" }, { botId: "b", name: "Bear", threadId: "u" }] } }, "The backup did not start: Moss and Bear are waiting for your answer."],
+    ["a restore finishes", { restoreDeferred: true }, "Scheduled backups are paused while a restore finishes."],
+    ["can't restart itself", { relaunchBlocked: "BACKUP_ELEVATED" }, "Backups can't run on this computer as Murage is now."],
+    ["tool being checked", { supported: false, checking: true }, "Checking backups."],
+    ["not this app", { supported: false }, "Backups need the Murage desktop app."],
+  ])("is not green when: %s", async (_name, over, sentence) => {
+    await show({ ...base, ...over });
+    expect(title()).toBe(sentence);
+    expect(green()).toBe(false);
+    // Its remedy is said once.
+    expect(text().split("Use a key I already have").length + text().split("save a diagnostics file").length).toBeLessThanOrEqual(3);
+    expect(text()).not.toMatch(/is kept|are kept|you can undo|Backed up today/);
+  });
+  it("is not green when the status or the background job's status could not be read again", async () => {
+    await show(new Error("no"));
+    expect(title()).toBe("Murage couldn't refresh the backup status.");
+    expect(green()).toBe(false);
+    await act(async () => root!.unmount()); root = null; host.remove();
+    // The backup itself is fine; only the background job's status can't be read.
+    await show(base, { closed: new Error("no") });
+    expect(title()).toBe("Murage couldn't refresh the backup status.");
+    expect(green()).toBe(false);
+  });
+  it("names the place elsewhere only when this very backup was uploaded there", async () => {
+    const remote = (jobId: string) => ({ supported: true, pending: false, configured: true, state: "connected", revision: 1, remoteRef: "one", label: "Vault B2", lastUpload: { state: "verified", jobId } });
+    await show(base, { remote: remote(JOB) });
+    expect(text()).toContain("\"Vault B2\" · this backup was uploaded and checked");
+    await act(async () => root!.unmount()); root = null; host.remove();
+    await show(base, { remote: remote("a".repeat(64)) });
+    expect(text()).toMatch(/A copy on another diskMurage doesn't know/);
+  });
+  it("says also when Murage is closed only while the background job is there", async () => {
+    const on = { ...base, schedule: { ...schedule, closedApp: true } };
+    await show(on, { closed: { supported: true, state: "installed", closedApp: true } });
+    expect(text()).toContain("Daily at 02:00A copy");
+    await act(async () => root!.unmount()); root = null; host.remove();
+    await show(on, { closed: { supported: true, state: "unconfigured", closedApp: true, blocked: "app-moved" } });
+    expect(text()).toContain("Daily at 02:00, only while Murage is open");
+  });
+});
+
+describe("green needs a positive answer to every question", () => {
+  it.each<[string, Record<string, unknown>, RegExp]>([
+    ["a cleared failure", { phase: "idle", lastAttempt: "failed" }, /^The last backup didn't finish, and Murage has made no new one since\.$/],
+    ["a refused Back up now", { lastAttempt: "refused" }, /^The last backup did not start, and Murage has made no new one since\.$/],
+    ["a daily backup that was due and never made", { phase: "waiting-backup-mode", lastAttempt: "refused" }, /^A backup was due and has not been made yet\.$/],
+    ["a daily backup that was missed", { dueBy: at(26, 8) }, /^A backup was due and has not been made yet\.$/],
+    ["a record of the last attempt that can't be read or written", { lastAttempt: "unknown" }, /^Murage can't tell whether a later backup failed\.$/],
+    ["nothing said about later runs", { lastAttempt: undefined }, /^Murage can't tell whether a later backup failed\.$/],
+    ["a changed folder, key or data folder", { binding: "changed" }, /^Backups stopped: the folder, the key or Murage's data is not what it was at set-up\.$/],
+    ["a folder that isn't there", { binding: "folder-missing" }, /^Murage can't find the backup folder\.$/],
+    ["a key file that isn't there", { binding: "key-missing" }, /^Murage can't find the recovery key file\.$/],
+    ["a folder and key that can't be checked", { binding: "unknown" }, /^Murage can't tell whether the backup folder and key are still the same\.$/],
+    ["nothing said about the folder and key", { binding: undefined }, /^Murage can't tell whether the backup folder and key are still the same\.$/],
+    ["another installation", { lastVerified: { ...receipt, installationRef: "other" } }, /of the data it uses now\.$/],
+    ["another folder", { lastVerified: { ...receipt, destinationRef: "other" } }, /in the backup folder set now\.$/],
+    ["another key", { schedule: { ...schedule, recoveryRef: "other" } }, /with the key set now\.$/],
+    ["a time in the future", { lastVerified: { ...receipt, verifiedAt: at(29) } }, /^The last checked backup has a date in the future\.$/],
+    ["a time that can't be read", { lastVerified: { ...receipt, verifiedAt: undefined } }, /^Murage can't read when the last backup was made\.$/],
+    ["a backup from a version without the record", { lastAttempt: "none" }, new RegExp(`^The last backup is from today at ${clock(at(26))} and hasn't been checked\\.$`)],
+    ["nothing said about when the next one is due", { dueBy: undefined }, /^A backup was due and has not been made yet\.$/],
+    ["a backup file that is gone", { file: "gone" }, /^The last backup's file is not in the backup folder any more\.$/],
+    ["a backup file of another size", { file: "changed" }, /^The last backup's file is not the size it was when Murage made it\.$/],
+    ["a backup file that can't be looked for", { file: "unknown" }, /^Murage can't tell whether the last backup's file is still there\.$/],
+    ["nothing said about the file", { file: undefined }, /^Murage can't tell whether the last backup's file is still there\.$/],
+    ["a list that can't be read", { lastSkipped: undefined }, /Murage has no list of what was left out\.$/],
+  ])("%s", async (_name, over, sentence) => {
+    await show({ ...base, ...over });
+    expect(green()).toBe(false);
+    expect(title()).toMatch(sentence);
+  });
+  it.each([["refused"], ["failed"], ["closed"], ["none"]])("a backup file that is gone is said also when the last attempt is: %s", async (lastAttempt) => {
+    await show({ ...base, phase: "idle", lastAttempt, file: "gone" });
+    expect(green()).toBe(false);
+    expect(text().split("Its file is not in the backup folder any more.")).toHaveLength(2);
+    expect(text()).not.toContain("can't tell whether that copy is still there");
+  });
+  it("a refused press keeps the sign off, not only the message beside the button", async () => {
+    let refused = false;
+    await show(base);
+    const bridge = (window as unknown as { muragebox: { backupSchedule: Record<string, unknown> } }).muragebox.backupSchedule;
+    bridge.status = async () => structuredClone(refused ? { ...base, binding: "changed", lastAttempt: "refused" } : base);
+    bridge.runNow = async () => { refused = true; throw new Error("BACKUP_REFERENCE_CHANGED"); };
+    await press("Back up now"); await press("Continue");
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(green()).toBe(false);
+    expect(title()).toContain("Backups stopped:");
+  });
+  it("the owner's morning: yesterday's backup, a failed run after it, the message cleared, the folder changed", async () => {
+    await show({ ...base, phase: "idle", lastVerified: { ...receipt, verifiedAt: at(25, 1, 4) }, binding: "changed", lastAttempt: "failed" });
+    expect(green()).toBe(false);
+    expect(title()).toBe("Backups stopped: the folder, the key or Murage's data is not what it was at set-up.");
+    expect(text()).toContain("Last checked yesterday at");
+    expect(text()).toContain("What to do: Turn daily backups off, then choose Use a key I already have.");
+  });
+  it("a computer without a receipt: Murage doesn't know", async () => {
+    await show({ ...base, enabled: false, refs: undefined, binding: undefined, lastVerified: undefined, lastSkipped: undefined, schedule: { enabled: false, preUpgrade: false } });
+    expect(text()).toContain("Murage doesn't know whether there is a backup from before");
+    expect(text()).not.toContain("no copy made by Murage");
+  });
+});
+
+describe("a wait says what Murage knows", () => {
+  const waiting = (over: Record<string, unknown>) => ({ ...base, phase: "waiting", waiting: { cause: "drive", drive: "backup", volumes: [], code: "BACKUP_FOLDER_MISSING", since: at(26), nextAt: at(26, 9, 30), attempts: 1, ...over } });
+  it("a folder that isn't there may be moved or renamed; a drive is one possibility", async () => {
+    await show(waiting({}));
+    expect(text()).not.toContain("drive isn't connected");
+    expect(text()).toContain("If it was moved or renamed, put it back");
+    expect(text()).toContain(`It looks for the folder again by itself, next at ${clock(at(26, 9, 30))}.`);
+  });
+  it("names a disk only by what is on it, with the next try", async () => {
+    await show(waiting({ cause: "space", drive: "backup", neededBytes: 1.2e9, volumes: [{ kind: "shared", requiredBytes: 1 }] }));
+    expect(title()).toBe("Today's backup is waiting: not enough room on the disk with your backup folder.");
+    expect(text()).toContain(`Murage checks again by itself, next at ${clock(at(26, 9, 30))}.`);
+    await act(async () => root!.unmount()); root = null; host.remove();
+    await show(waiting({ cause: "space", drive: null }));
+    expect(title()).toBe("Today's backup is waiting: not enough room.");
+    await act(async () => root!.unmount()); root = null; host.remove();
+    await show(waiting({ cause: "busy", drive: null }));
+    expect(text()).toContain(`Murage tries again by itself, next at ${clock(at(26, 9, 30))}.`);
+  });
+  it("a time that has passed is not promised again", async () => {
+    await show(waiting({ nextAt: at(26, 8, 0) }));
+    expect(text()).toContain("It looks for the folder again by itself.");
+    expect(text()).not.toContain("next at");
+  });
+});
+
+describe("what was left out", () => {
+  const items = (count: number, make: (index: number) => { path: string; reason: string }) => Array.from({ length: count }, (_, index) => make(index));
+  const packages = (count: number) => items(count, (index) => ({ path: `workspaces/m/site${index}/node_modules`, reason: "rebuildable" }));
+  const messages = items(3, (index) => ({ path: `messages.db/conversation c1/message ${index}`, reason: "unreadable" }));
+  it("stays green and calm when the whole list can be installed again", async () => {
+    await show({ ...base, lastSkipped: { count: 9, items: packages(9), bots: { m: "Moss" } } });
+    expect(green()).toBe(true);
+    expect(title()).toBe(`Backed up today at ${clock(at(26))}.`);
+    expect(text()).toContain("9 things left out");
+    expect(text()).toContain("All 9 are of a kind that can be installed again.");
+    await press("Show details");
+    expect(card().querySelector("[data-left-out=rebuildable]")!.textContent).toContain("Installed packages and caches in Moss's folder.");
+    expect(text()).toContain("All 9 listed.");
+  });
+  it("says which messages are missing", async () => {
+    await show({ ...base, lastSkipped: { count: 5, items: [...messages, ...packages(2)] } });
+    expect(green()).toBe(false);
+    expect(title()).toBe(`Backed up today at ${clock(at(26))}, without 3 messages.`);
+    await press("Show details");
+    expect(card().querySelector("[data-left-out=unreadable]")!.textContent).toContain("3 messages in one chat.");
+  });
+  it("a cut list is never calm, and what is past it has no reason", async () => {
+    await show({ ...base, lastSkipped: { count: 73, items: packages(50) } });
+    expect(green()).toBe(false);
+    expect(title()).toBe(`Backed up today at ${clock(at(26))}, with 73 things left out.`);
+    expect(text()).toContain("For 23 Murage has no reason listed.");
+    await press("Show details");
+    expect(text()).toContain("50 of 73 listed. Murage doesn't know why the other 23 were left out.");
+    expect(text()).not.toContain("same reasons");
+    expect(backupSkippedLines({ count: 73, items: packages(50) }).join(" ")).not.toContain("same reasons");
+  });
+  it("puts mixed reasons in three groups", async () => {
+    await show({ ...base, lastSkipped: { count: 7, items: [...messages, { path: "linked", reason: "linked-folder" }, { path: "env copy", reason: "unrecognised" }, ...packages(2)] } });
+    expect(title()).toContain("with 7 things left out.");
+    await press("Show details");
+    expect([...card().querySelectorAll("[data-left-out]")].map((node) => node.querySelector("p")!.textContent)).toEqual(["3 · Couldn't be read. Look at this", "2 · Murage doesn't copy this kind", "2 · Can be installed again"]);
+  });
+});
+
+describe("what was left out, wherever Restore can be pressed", () => {
+  const lost = { count: 5, items: [...Array.from({ length: 3 }, (_, index) => ({ path: `messages.db/conversation c1/message ${index}`, reason: "unreadable" })), { path: "workspaces/m/a/node_modules", reason: "rebuildable" }, { path: "workspaces/m/b/node_modules", reason: "rebuildable" }] };
+  const states: [string, Record<string, unknown>][] = [
+    ["off", { enabled: false, schedule: { ...schedule, enabled: false } }],
+    ["too old", { lastVerified: { ...receipt, verifiedAt: at(20) }, dueBy: at(21, 6) }], ["its file gone", { file: "gone" }],
+    ["waiting", { phase: "waiting", waiting: { cause: "drive", drive: "backup", volumes: [], code: "BACKUP_FOLDER_MISSING", since: at(26), nextAt: at(26, 9, 30), attempts: 1 } }],
+    ["failed", { phase: "needs-review", captureFailure: { stage: "capture", code: "DATABASE_INTEGRITY_FAILED" } }],
+    ["changed", { binding: "changed" }], ["cleared", { phase: "idle", lastAttempt: "failed" }], ["skipped", { phase: "skipped" }],
+    ["restart blocked", { relaunchBlocked: "BACKUP_ELEVATED" }], ["can't run here", { supported: false, unavailable: "tool" }], ["running", { pending: true, phase: "capturing" }], ["fine otherwise", {}],
+  ];
+  it.each(states)("%s: the list is there and opens", async (_name, over) => {
+    await show({ ...base, ...over, lastSkipped: lost });
+    expect(button("Restore")).toBeDefined();
+    expect(text()).toContain("3 messages");
+    await press("Show details", card());
+    expect(card().querySelector("[data-left-out=unreadable]")!.textContent).toContain("3 messages in one chat.");
+  });
+  it.each(states)("%s: a list that can't be read is said, never silent", async (_name, over) => {
+    await show({ ...base, ...over, lastSkipped: undefined });
+    expect(text()).toContain("Murage has no list of what");
+  });
+});
+
+describe("before a restore", () => {
+  it("explains first, names the file, folder, date and key, and only then restarts", async () => {
+    await show(base, { mode: "advanced" });
+    await press("Restore");
+    expect(restart).not.toHaveBeenCalled();
+    const panel = host.querySelector("#backup-restore-explained")!, words = panel.textContent!;
+    for (const part of ["In a new folder, beside the data you use now.", `Everything after today at ${clock(at(26))} stays in the data you use now.`, "Murage refuses it when it can't carry over what you asked it to forget meanwhile.", "Sign-ins are not restored", "3f9c2a1e…7d04.age", "Murage backups", `made today at ${clock(at(26))}`, "2.4 GB", "murage-recovery-key.txt"]) expect(words).toContain(part);
+    await press("Cancel", panel);
+    expect(host.querySelector("#backup-restore-explained")).toBeNull();
+    await press("Restore");
+    await press("Close Murage and open the recovery window");
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(restart.mock.calls[0]).toEqual([]);
+  });
+  it("keeps the refusal beside it when a bot still works", async () => {
+    await show(base);
+    restart.mockRejectedValueOnce(new Error("BACKUP_WORK_ACTIVE"));
+    await press("Restore"); await press("Close Murage and open the recovery window");
+    expect(host.querySelector("[role=alert]")!.textContent).toContain("Work is still active.");
+  });
+  it("in Simple the name has no ending and nothing trips the page's word check", async () => {
+    await show(base, { mode: "simple" });
+    await press("Restore");
+    const panel = host.querySelector("#backup-restore-explained")!;
+    expect(panel.textContent).toContain("3f9c2a1e…7d04");
+    for (const node of panel.querySelectorAll("p,h4,button")) expect(bannedIn(node.textContent!, "backups"), node.textContent!).toEqual([]);
+  });
+  it("does not name today's folder or key for a backup made in another folder", async () => {
+    await show({ ...base, lastVerified: { ...receipt, destinationRef: "older" } });
+    expect(green()).toBe(false);
+    await press("Restore");
+    const words = host.querySelector("#backup-restore-explained")!.textContent!;
+    expect(words).not.toContain("Murage backups"); expect(words).not.toContain("murage-recovery-key.txt");
+    expect(words).toContain("In the backup folder you used then");
+  });
+});
+
+describe("restore names the folder and key only when the desktop app says they match", () => {
+  it.each<[string, Record<string, unknown>, string]>([
+    ["changed", { binding: "changed" }, "The backup folder, the key or Murage's data was changed since."],
+    ["folder gone", { binding: "folder-missing" }, "Murage can't find the backup folder it used."],
+    ["key gone", { binding: "key-missing" }, "Murage can't find the key file it used."],
+    ["can't be checked", { binding: "unknown" }, "Murage can't tell whether the backup folder and the key are still the same."],
+    ["not said", { binding: undefined }, "Murage can't tell whether the backup folder and the key are still the same."],
+    ["another folder", { lastVerified: { ...receipt, destinationRef: "older" } }, "The backup folder, the key or Murage's data was changed since."],
+  ])("%s", async (_name, over, sentence) => {
+    await show({ ...base, ...over });
+    await press("Restore");
+    const words = host.querySelector("#backup-restore-explained")!.textContent!;
+    expect(words).toContain(`${sentence} Choose the folder and the key you used then.`);
+    expect(words).not.toContain("Murage backups"); expect(words).not.toContain("murage-recovery-key.txt"); expect(words).not.toContain("use now, or your copy");
+  });
+});
+
+describe("before a restore of a backup whose file is gone", () => {
+  it.each(["gone", "changed"])("%s: says so, and doesn't name today's folder", async (file) => {
+    await show({ ...base, file });
+    await press("Restore");
+    const words = host.querySelector("#backup-restore-explained")!.textContent!;
+    expect(words).toContain("Murage can't find this backup as it was made in the backup folder."); expect(words).not.toContain("In the folder Murage backups");
+  });
+});
+
+describe("\"paused\" is only said when it is", () => {
+  const paused = /backups are paused/;
+  it("a stop that waits for the owner is paused; once cleared, and with an old closed-app result still there, it is not", async () => {
+    const closed = { lastClosedResult: { status: "needs-review", at: at(26, 3), revision: 1 } };
+    await show({ ...base, phase: "needs-review", lastAttempt: "failed", ...closed });
+    expect(text()).toMatch(paused);
+    await act(async () => root!.unmount()); root = null; host.remove();
+    await show({ ...base, phase: "idle", lastAttempt: "failed", ...closed });
+    expect(title()).toBe("The last backup didn't finish, and Murage has made no new one since.");
+    expect(text()).not.toMatch(paused); expect(text()).not.toContain("closed needs review");
+  });
+});
+
+describe("advice that can help", () => {
+  it("a moved folder, key or data folder: says Murage can't tell which, and the page has the button it names", async () => {
+    for (const line of [captureFailureSentence({ stage: "references", code: "BACKUP_REFERENCE_CHANGED" }), scheduleError(new Error("BACKUP_REFERENCE_CHANGED"))]) {
+      expect(line).toContain("Murage's data folder is not what it was"); expect(line).toContain("can't tell which"); expect(line).toContain("Use a key I already have");
+    }
+    // Off, with the folder and key already chosen: the only button there made a new key.
+    await show({ ...base, enabled: false, phase: "idle", schedule: { enabled: false, preUpgrade: false } });
+    await press("Use a key I already have");
+    expect(setUp).toHaveBeenCalledWith({ existingKey: true });
+  });
+  it("a copy of the conversations that fails is not blamed on other apps", () => {
+    const line = captureFailureSentence({ stage: "capture", code: "DATABASE_SNAPSHOT_FAILED" });
+    expect(line).not.toMatch(/Close anything else/); expect(line).toContain("may be damaged"); expect(line).toContain("support");
+  });
+  it("never says existing backups are kept", () => {
+    for (const code of ["BACKUP_REVIEW_REQUIRED", "BACKUP_SCHEDULE_REVIEW_REQUIRED"]) expect(scheduleError(new Error(code))).not.toMatch(/kept/);
+  });
+});
+
+it.each(["heading", "setup"])("one press enables daily backups from the %s", async (entry) => {
+  await show({ ...base, enabled: false, phase: "idle", schedule: { ...schedule, enabled: false } });
+  const bridge = window.muragebox!.backupSchedule!;
+  const configure = vi.spyOn(bridge, "configure");
+  const control = entry === "setup" ? button("Turn on daily backups")! : host.querySelector<HTMLButtonElement>('[aria-label="Backups on"]')!;
+  expect(configure).not.toHaveBeenCalled();
+  await act(async () => { control.click(); });
+  expect(configure).toHaveBeenCalledExactlyOnceWith(1, expect.objectContaining({ enabled: true, allowIdleRestart: true, time: "02:00", preUpgrade: false }));
+  expect(host.querySelector('[aria-labelledby="backup-setup-title"] input[type=checkbox]')).toBeNull();
+});
+
+it("Undo on the background job keeps the daily switch on", async () => {
+  await show({ ...base, schedule: { ...schedule, closedApp: true } }, { closed: { supported: true, state: "installed", closedApp: true } });
+  const bridge = window.muragebox!.backupClosed!;
+  const undo = vi.fn(async () => ({ supported: true, state: "disabled" as const, closedApp: false }));
+  bridge.undoDefault = undo;
+  await act(async () => { root!.render(createElement(StoreProvider, null, createElement(BackupSettings as FunctionComponent<{ mode?: "simple" | "advanced" }>, { mode: "simple" }))); });
+  await press("Undo");
+  expect(undo).toHaveBeenCalledExactlyOnceWith(1);
+  expect(host.querySelector('button[aria-label="Backups on"]')?.getAttribute("aria-checked")).toBe("true");
+});
+
+it("after reopen the key reminder shows its folder",async()=>{
+  await show({...base,recoveryFolder:"Documents"},{mode:"simple"});
+  expect(host.textContent).toContain("Documents");
+});
+it("an existing owner gets the closed backup offer without a registration",async()=>{
+  await show(base,{mode:"simple",closed:{supported:true,state:"unconfigured",closedApp:false}});
+  expect(host.textContent).toContain("Back up while Murage is closed");
+});
+it("failed job removal stays visible after reopening Simple",async()=>{
+  await show({...base,schedule:{...schedule,closedApp:false}},{mode:"simple",closed:{supported:true,state:"disabled-removal-pending",closedApp:false}});
+  expect(host.textContent).toContain("remove the background job");
+});
+it("closing Settings refreshes the mounted setup card without starting a backup",async()=>{
+  const {useFirstRunBackupRun}=await import("./first-run-backup-run");
+  const status=vi.fn(async()=>({...base,phase:"needs-review",lastVerified:undefined,firstRun:{completed:null,eligible:false}}));
+  const runNow=vi.fn();
+  (window as {muragebox?:unknown}).muragebox={backupSchedule:{status,runNow}};
+  const Card=({open}:{open:boolean})=>createElement("p",null,useFirstRunBackupRun(open).result);
+  host=document.createElement("div");root=createRoot(host);
+  const render=async(open:boolean)=>act(async()=>{root!.render(createElement(Card,{open}));});
+  await render(false);await render(true);
+  status.mockImplementation(async()=>({...base,phase:"idle",lastVerified:undefined,firstRun:{completed:null,eligible:false}}));
+  await render(false);
+  expect(status).toHaveBeenCalledTimes(2);
+  expect(host.textContent).toBe("scheduled");
+  expect(runNow).not.toHaveBeenCalled();
+});
+
+it("the first backup message offers Not now and shows the actual backup time",async()=>{
+  const {FirstBackupMessage}=await import("./FirstBackupMessage");
+  let notify!:(message:FirstBackupNotice)=>void;
+  const deferFirst=vi.fn(async()=>{});
+  (window as {muragebox?:unknown}).muragebox={backupSchedule:{onFirstNotice:(cb:typeof notify)=>{notify=cb;},deferFirst}};
+  host=document.createElement("div");root=createRoot(host);
+  await act(async()=>root!.render(createElement(StoreProvider,null,createElement(FirstBackupMessage))));
+  act(()=>notify({kind:"warning",id:"first"}));
+  expect(host.textContent).toContain("Your first backup starts in a minute.");
+  await press("Not now");
+  expect(deferFirst).toHaveBeenCalledExactlyOnceWith("first");
+  expect(host.textContent).toBe("");
+  act(()=>notify({kind:"done",time:"03:10",count:0,recovered:false}));
+  expect(host.textContent).toContain("Your first backup is done. The next one runs at 03:10.");
+  await press("Show");
+  expect(host.textContent).toBe("");
+});
+
+it("a drive wait names a missing recovery key instead of the backup folder",async()=>{
+ await show({...base,phase:"waiting",binding:"key-missing",waiting:{cause:"drive",code:"BACKUP_RECOVERY_KEY_MISSING",drive:"backup",since:now,nextAt:now+60000}});
+ expect(card().textContent).toMatch(/recovery key.*by itself/i);
+ expect(card().textContent).not.toContain("can't find the backup folder");
+});
+
+it("R2 automatic retry keeps Clear without saying paused",async()=>{
+  await show({...base,phase:"needs-review",lastAttempt:"failed",retryAt:now+900000});
+  expect(text()).toContain("tries again by itself");
+  expect(text()).not.toContain("paused");
+  expect(button("Clear and try again")).toBeDefined();
+});
+
+it("Backup buttons unknown idle time offers Show without a countdown",async()=>{
+  const {FirstBackupMessage}=await import("./FirstBackupMessage");
+  let notify!:(message:FirstBackupNotice)=>void;
+  (window as {muragebox?:unknown}).muragebox={backupSchedule:{onFirstNotice:(cb:typeof notify)=>{notify=cb;}}};
+  host=document.createElement("div");root=createRoot(host);
+  await act(async()=>root!.render(createElement(StoreProvider,null,createElement(FirstBackupMessage))));
+  act(()=>notify({kind:"waiting"}));
+  expect(host.textContent).toBe("When idle, Murage will close and reopen its own window to take the backup.Show");
+  await press("Show");
+  expect(host.textContent).toBe("");
+});
+
+it("explains an automatic retry in the chosen language", async () => {
+  const { setLocale } = await import("@/lib/i18n");
+  try {
+    await setLocale("es");
+    await show({...base,phase:"needs-review",lastAttempt:"failed",retryAt:now+900000});
+    expect(card().textContent).toContain("La última copia de seguridad no terminó.");
+    expect(card().textContent).toContain("Murage lo volverá a intentar automáticamente a las");
+  } finally { await setLocale("en"); }
+});
+
+it("reports exclusions after an automatic retry in the chosen language", async () => {
+  const { setLocale } = await import("@/lib/i18n");
+  const { FirstBackupMessage } = await import("./FirstBackupMessage");
+  let notify!:(message:FirstBackupNotice)=>void;
+  (window as {muragebox?:unknown}).muragebox={backupSchedule:{onFirstNotice:(cb:typeof notify)=>{notify=cb;}}};
+  host=document.createElement("div");root=createRoot(host);
+  try {
+    await setLocale("es");
+    await act(async()=>root!.render(createElement(StoreProvider,null,createElement(FirstBackupMessage))));
+    const done = {kind:"done",time:"03:10",count:2,recovered:true} as const;
+    act(()=>notify(done));
+    expect(host.textContent).toContain("Se omitieron 2 elementos.");
+    expect(host.textContent).toContain("Los fragmentos recuperados de la base de datos");
+    expect(host.textContent).not.toContain("items were left out");
+  } finally { await setLocale("en"); }
+});
+
+describe("Backups and Storage pages", () => {
+  const review = { status: "needs-review", at: now, revision: 1 };
+  it.each([
+    ["48 hours", { lastVerified: { ...receipt, verifiedAt: now - 48 * 3600000 } }, undefined],
+    ["closed review", { lastClosedResult: review }, undefined],
+    ["background review", {}, { supported: true, state: "installed", lastClosedResult: review }],
+    ["checking", { checking: true }, undefined],
+    ["unavailable", { unavailable: "closing" }, undefined],
+  ] as const)("withholds green for %s despite a successful attempt", async (_, over, closed) => {
+    await show({ ...base, ...over }, { mode: "advanced", closed });
+    expect(green()).toBe(false);
+  });
+
+  it("opens the schedule from its row and returns to it without changing settings", async () => {
+    await show(base, { mode: "advanced" });
+    expect(host.querySelector("#backup-catchup")).toBeNull();
+    const row = host.querySelector<HTMLButtonElement>('button[aria-label="Schedule and limits"]');
+    expect(row).toBeTruthy();
+    await act(async () => row!.click());
+    expect(host.querySelector<HTMLInputElement>("#backup-catchup")?.disabled).toBe(true);
+    await press("Backups");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Schedule and limits");
+    expect(setUp).not.toHaveBeenCalled();
+  });
+
+  it("chooses where before showing off-site credentials", async () => {
+    await show(base, { mode: "advanced", remote: { supported: true, pending: false, configured: false, state: "unconfigured" } });
+    await press("Set up a copy", card());
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    await press("Continue");
+    expect(host.querySelector('input[type="password"]')).toBeTruthy();
+    expect(restart).not.toHaveBeenCalled();
+  });
+
+  it("speaks the selected language on the receipt and restore row", async () => {
+    await setLocale("de");
+    try {
+      await show(base, { mode: "simple" });
+      expect(title()).toContain("Heute");
+      expect(host.textContent).toContain("Gesamte Sicherung wiederherstellen");
+    } finally { await setLocale("en"); }
+  });
+
+  it.each([true, false])("repeats file and draft risk before removal (from overview %s)", async (overview) => {
+    const list = vi.fn(() => ({
+      state: "ok", snapshot: "s", order: "size", coverageComplete: true, nextCursor: null,
+      totals: { count: 1, bytes: 42, other: { unreadable: 0 } },
+      items: [{ name: "notes.txt", bytes: 42, modifiedAt: now, kind: "document", usedIn: { state: "unused" } }],
+    }));
+    const removed = vi.fn();
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("attachments/remove")) removed(init?.body);
+      return Response.json(url.includes("attachments?") ? list() : url.endsWith("/storage")
+        ? { freeBytes: 12345, floorBytes: 10, attachments: { bytes: 42, inProgressBytes: 0 }, files: { bytes: 0 } } : {});
+    });
+    host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+    await act(async () => root!.render(createElement(overview ? StorageSettings : StorageList)));
+    if (overview) {
+      expect(list).not.toHaveBeenCalled();
+      await press("Look through them");
+    }
+    await press("Remove");
+    const confirm = host.querySelector("[data-storage-remove-confirm]")!.closest('[role="group"]')!;
+    expect(confirm.textContent).toContain("notes.txt");
+    expect(confirm.textContent).toContain("draft");
+    await press("Keep it", confirm);
+    expect(removed).not.toHaveBeenCalled();
+    await press("Remove");
+    await press("Remove for good");
+    expect(removed.mock.calls).toEqual([[JSON.stringify({ names: ["notes.txt"] })]]);
+  });
+});
+
+it("warns before moving to Windows and names the folders to bring separately", async () => {
+  await show(base, { mode: "advanced" });
+  await press("Restore");
+  expect(host.textContent).toContain("20 GB");
+  expect(host.textContent).toContain("working folders");
+  expect(host.textContent).toContain("off-site password file");
+  expect(restart).not.toHaveBeenCalled();
+});

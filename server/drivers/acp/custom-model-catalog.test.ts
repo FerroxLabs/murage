@@ -3,7 +3,8 @@ import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveCustomAcpModels } from "./custom-model-catalog.ts";
+import { discoverAcpModels, resolveCustomAcpModels } from "./custom-model-catalog.ts";
+import { resolveKiroModels } from "./kiro.ts";
 
 const scratch: string[] = [];
 afterEach(async () => { await Promise.all(scratch.splice(0).map((path) => removeTempDir(path))); });
@@ -39,6 +40,16 @@ for await(const line of createInterface({input:process.stdin})){
     update('fake-session',wanted),
     update('other-session',wrong),
    ].map(x=>JSON.stringify(x)).join('\\n')+'\\n');continue;
+  }
+  if(mode==='late'||mode==='one-model'||mode==='late-then-thoughts'){
+   const all=result();
+   emit({jsonrpc:'2.0',id:msg.id,result:{...all,configOptions:all.configOptions.map(x=>x.id==='model'?{...x,options:x.options.slice(0,1)}:x)}});
+   if(mode==='late-then-thoughts'){
+    const update=configOptions=>JSON.stringify({jsonrpc:'2.0',method:'session/update',params:{sessionId:'fake-session',update:{sessionUpdate:'config_option_update',configOptions}}});
+    setTimeout(()=>process.stdout.write(update(all.configOptions)+'\\n'+update(all.configOptions.filter(x=>x.category!=='model'))+'\\n'),300);
+   }
+   if(mode==='late')setTimeout(()=>emit({jsonrpc:'2.0',method:'session/update',params:{sessionId:'fake-session',update:{sessionUpdate:'config_option_update',configOptions:all.configOptions}}}),300);
+   continue;
   }
   if(mode==='exit'){process.exit(3);}
   if(mode==='legacy'){emit({jsonrpc:'2.0',id:msg.id,result:legacyResult()});continue;}
@@ -112,6 +123,26 @@ describe("custom ACP catalog discovery (isolated fake CLI)", () => {
     const requests = await fixture.requests();
     expect(requests.filter((r) => r.method === "session/set_model")).toHaveLength(3);
     expect(requests.some((r) => r.method === "session/set_config_option")).toBe(false);
+  });
+
+  it("waits for the full list an agent sends a moment after the session opened", async () => {
+    const fixture = await fake("late");
+    const catalog = await resolveKiroModels(fixture.env, fixture.config);
+    expect(catalog.options.map((m) => m.id)).toEqual(["agent-default", "deep", "flash", "silent", "rejected"]);
+    expect(catalog.options[1]?.variants).toEqual([{ id: "max", label: "Max" }]);
+  });
+
+  it("keeps the full list when a thinking-only line follows it in the same piece of output", async () => {
+    const fixture = await fake("late-then-thoughts");
+    const catalog = await resolveKiroModels(fixture.env, fixture.config);
+    expect(catalog.options.map((m) => m.id)).toEqual(["agent-default", "deep", "flash", "silent", "rejected"]);
+    expect(catalog.options[1]?.variants).toEqual([{ id: "max", label: "Max" }]);
+  });
+
+  it("keeps the one model of an agent that has no more, after a bounded wait", async () => {
+    const fixture = await fake("one-model");
+    const catalog = await discoverAcpModels(fixture.env, fixture.config.cli, [], { lateCatalogMs: 200 });
+    expect(catalog.options.map((m) => m.id)).toEqual(["deep"]);
   });
 
   it("returns a bounded failure and cleans up when the native process exits", async () => {

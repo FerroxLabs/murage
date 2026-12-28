@@ -74,11 +74,13 @@ const launch = async () => {
         const wake = edit('for what they just answered.]",', 'for what they just answered.] ${HOLD}",');
         // a wake as an earlier version saved it
         wake.source = wake.source.replace('...(intent.ownWork === undefined ?', '...(intent.ownWork === undefined || process.getBuiltinModule("node:fs").existsSync(process.env.MURAGE_DATA_DIR + "/old-wake") ?');
+        wake.source = wake.source.replace('...(intent.sourceLevel ?', '...(intent.sourceLevel && !process.getBuiltinModule("node:fs").existsSync(process.env.MURAGE_DATA_DIR + "/old-wake") ?');
         return wake;
       }
       if (url.endsWith('/handoff-dispatch.ts')) {
         const start = { format: 'module-typescript', shortCircuit: true, source: fs.readFileSync(new URL(url), 'utf8') };
         start.source = start.source.replace('...(item.ownWork === undefined ?', '...(item.ownWork === undefined || process.getBuiltinModule("node:fs").existsSync(process.env.MURAGE_DATA_DIR + "/old-wake") ?');
+        start.source = start.source.replace('...(item.sourceLevel ?', '...(item.sourceLevel && !process.getBuiltinModule("node:fs").existsSync(process.env.MURAGE_DATA_DIR + "/old-wake") ?');
         return start;
       }
       if (url.endsWith('/webhooks.ts')) return edit('kind: "webhook-event" }),', 'kind: "webhook-event" }), "${HOLD}",');
@@ -104,12 +106,14 @@ beforeEach(async () => {
 }, 120_000);
 
 type Turn = { pid: number; mcpConfig?: { mcpServers?: Record<string, { env?: Record<string, string>; args?: string[] }> } };
-const turnFor = async (tag: string, also = ""): Promise<Turn> => {
+/** The newest turn whose prompt has both; `after`: not that turn again (a room names its members in every turn, and one engine process can run two). */
+const promptOf = new WeakMap<Turn, string>();
+const turnFor = async (tag: string, also = "", after?: Turn): Promise<Turn> => {
   for (const started = Date.now(); Date.now() - started < 40_000; await sleep(100)) {
     let lines: string[] = [];
     try { lines = readFileSync(fixture.fixtureDumpLogPath, "utf8").split("\n").slice(0, -1); /* the last may be half written */ } catch { /* not yet */ }
     const line = lines.findLast(row => row.includes(tag) && row.includes(also));
-    if (line) return withTurnSecrets(JSON.parse(line) as Turn);
+    if (line && (!after || promptOf.get(after) !== line)) { const turn = withTurnSecrets(JSON.parse(line) as Turn); promptOf.set(turn, line); return turn; }
   }
   throw new Error(`setup: no turn for ${tag}`);
 };
@@ -165,21 +169,23 @@ async function routineTurn(bot: { id: string; threadId: string }, tag: string, p
   return turnFor(`PEER_${tag}`);
 }
 /** A routine at Ask of this same bot, in the chat the routine runs in. */
-async function ownRoutineTurn(bot: { id: string; threadId: string }, tag: string) {
-  const { routine } = await ok("POST", "/api/routines", { name: tag, prompt: `OWNRUN_${tag} ${HOLD}`, botId: bot.id, enabled: false, schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() }, permissionMode: "ask" });
+async function ownRoutineTurn(bot: { id: string; threadId: string }, tag: string, permissionMode: "ask" | "full" = "ask") {
+  const { routine } = await ok("POST", "/api/routines", { name: tag, prompt: `OWNRUN_${tag} ${HOLD}`, botId: bot.id, enabled: false, schedule: { type: "interval", everyMinutes: 30, anchorAt: Date.now() }, permissionMode });
   await ok("POST", `/api/routines/${routine.id}/run`, {});
   const turn = await turnFor(`OWNRUN_${tag}`);
   return { turn, chat: { id: bot.id, threadId: commsEnv(turn).MURAGE_THREAD_ID! } };
 }
 const commsEnv = (turn: Turn) => servers(turn).map(server => server.env).find(row => row?.MURAGE_COMMS_TOKEN)!;
 /** This turn hands a task to a teammate and ends; the teammate answers; the turn that answer wakes. */
-async function wokenBy(bot: { id: string; threadId: string }, turn: Turn, tag: string, room?: { id: string; mate: { id: string } }) {
+async function wokenBy(bot: { id: string; threadId: string }, turn: Turn, tag: string, room?: { id: string; mate: { id: string } }, meanwhile?: () => Promise<unknown>) {
   const mate = room?.mate ?? await newBot(`Mate ${tag}`);
   const sent = await api("POST", "/api/internal/delegate-bot", { fromBotId: bot.id, fromThreadId: bot.threadId, toBotId: mate.id, message: `${HOLD} MATE_${tag}` }, { authorization: `Bearer ${commsEnv(turn).MURAGE_COMMS_TOKEN}` });
   if (sent.status !== 200) throw new Error(`setup: the hand-off answered ${sent.status} ${JSON.stringify(sent.body)}`);
   await finish(turn, bot.id);
-  await finish(await turnFor(`MATE_${tag}`), mate.id);
-  const woken = await (room ? turnFor("Results came back for work you handed over", `Mate ${tag}`) : turnFor("the task you handed off", `Mate ${tag} `));
+  const working = await turnFor(`MATE_${tag}`);
+  await meanwhile?.();
+  await finish(working, mate.id);
+  const woken = await (room ? turnFor("Results came back for work you handed over", `Mate ${tag}`, turn) : turnFor("the task you handed off", `Mate ${tag} `));
   if (commsEnv(woken).MURAGE_THREAD_ID !== bot.threadId) throw new Error("setup: not the asking bot's chat");
   return woken;
 }
@@ -410,6 +416,47 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after an an
     expect(next.shell === "ran" ? "went" : next.contact, JSON.stringify(next)).toBe("went");
   }, 180_000);
 
+  it.each(["full", "No limits"])("a task the owner started from their own Telegram, woken by a teammate's answer, asks a second teammate (%s), whose Your turn the owner answers after a restart: no card more", async level => {
+    await fixture.close(); // a fresh Murage, as in the row before
+    chief = undefined; chiefThread = ""; telegram.length = 0;
+    await launch();
+    const { turn, chat } = await telegramTurn(`TELEGRAM_ASKS_${level.length}`), tag = `S${chat.id.slice(0, 8)}`, second = await browserBot("Second teammate");
+    if (level === "No limits") await raise(second, NO_LIMITS);
+    await ok("PATCH", `/api/bots/${chat.id}`, { approvePeerComms: false }); // the first bot contacts teammates freely; the second one's contact is what is judged
+    await ok("PATCH", `/api/bots/${chat.id}/tasks/${chat.threadId}`, { approvePeerComms: false }).catch(() => {});
+    const woken = await wokenBy(chat, turn, `T${chat.id.slice(0, 8)}`);
+    void api("POST", "/api/internal/ask-bot", { fromBotId: chat.id, fromThreadId: chat.threadId, toBotId: second.id, message: `${HOLD} SECOND_${tag} Open https://fixture.test/`, depth: 0 }, { authorization: `Bearer ${commsEnv(woken).MURAGE_COMMS_TOKEN}` }).catch(() => {});
+    const asked = await turnFor(`SECOND_${tag}`), mate = { id: second.id, threadId: commsEnv(asked).MURAGE_THREAD_ID! };
+    const bindingId = await yourTurn(mate, asked);
+    await restart(second);
+    await pressContinue(second, bindingId, true);
+    const next = await nextSteps(mate, "__fixture_permission_tool__");
+    expect(next.shell === "ran" ? "went" : next.contact, JSON.stringify(next)).toBe("went");
+  }, 180_000);
+
+  it.each(["asks a third teammate", "is continued and hands the page over again"])("a task the owner started from their own Telegram, woken by a teammate's answer, asks a second teammate, who %s: the Your turn answered after a restart asks no card more", async how => {
+    await fixture.close(); // a fresh Murage, as in the rows before
+    chief = undefined; chiefThread = ""; telegram.length = 0;
+    await launch();
+    const { turn, chat } = await telegramTurn(`TELEGRAM_FAR_${how.length}`), second = await browserBot("Second teammate"), third = await browserBot("Third teammate");
+    for (const bot of [chat.id, second.id]) await ok("PATCH", `/api/bots/${bot}`, { approvePeerComms: false });
+    for (const { id, threadId } of [chat, second]) await ok("PATCH", `/api/bots/${id}/tasks/${threadId}`, { approvePeerComms: false }).catch(() => {});
+    const ask = async (from: { id: string; threadId: string }, by: Turn, to: string, tag: string, depth = 0) => {
+      void api("POST", "/api/internal/ask-bot", { fromBotId: from.id, fromThreadId: from.threadId, toBotId: to, message: `${HOLD} ${tag} Open https://fixture.test/`, depth }, { authorization: `Bearer ${commsEnv(by).MURAGE_COMMS_TOKEN}` }).catch(() => {});
+      const turn = await turnFor(tag);
+      return { turn, chat: { id: to, threadId: commsEnv(turn).MURAGE_THREAD_ID! } };
+    };
+    const tag = chat.id.slice(0, 8), b = await ask(chat, await wokenBy(chat, turn, `T${tag}`), second.id, `SECOND_${tag}`);
+    const last = how.startsWith("asks") ? await ask(b.chat, b.turn, third.id, `THIRD_${tag}`, 1) : { chat: b.chat, turn: await continueHeld(b.chat, await yourTurn(b.chat, b.turn)) };
+    const bindingId = await yourTurn(last.chat, last.turn);
+    if (last.chat.id === second.id) await ok("PATCH", `/api/bots/${second.id}`, { approvePeerComms: true });
+    await ok("PATCH", `/api/bots/${last.chat.id}/tasks/${last.chat.threadId}`, { approvePeerComms: true }).catch(() => {});
+    await restart(last.chat);
+    await pressContinue(last.chat, bindingId, true);
+    const next = await nextSteps(last.chat, "__fixture_permission_tool__");
+    expect(next.shell === "ran" ? "went" : next.contact, JSON.stringify(next)).toBe("went");
+  }, 180_000);
+
   /** The hand-over whose Your turn line could not be written. */
   const yourTurnWithNoLine = async (bot: { id: string; threadId: string }, turn: Turn) => {
     const flag = join(fixture.info.dataDir, "no-line"), before = await yourTurnLines(bot);
@@ -541,6 +588,9 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
   };
   const nothingMore = (next: { shell: string; contact: string }) => expect(next.shell === "ran" ? "went" : next.contact, JSON.stringify(next)).toBe("went");
 
+  /** At No limits the owner is asked nothing: the command runs with no card either. */
+  const nothingAtAll = (next: { shell: string; contact: string }) => expect(next.shell, JSON.stringify(next)).toBe("ran");
+
   /** The turn raises `card`; the owner raises the chat; `when`; the owner answers the card: what the turn that follows got. */
   const answeredLate = async (kind: string, chat: Chat, turn: Turn, card: string, when: string, level?: Record<string, unknown>) => {
     const parked = card === "browser card" ? await park(chat, turn) : undefined;
@@ -637,7 +687,8 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
   it.each(WHEN)("No limits, the owner's own work, key card, answered %s: no new card", async when => {
     const { chat, turn } = await woken("the owner");
     const next = await answeredLate("the owner", chat, turn, "key card", when, NO_LIMITS);
-    expect(next.shell === "ran" ? "went" : next.contact, JSON.stringify(next)).toBe("went");
+    // (after a restart the shell step still asks: who raised the card is kept in memory only, 1.0.22 ownerRaisedSecretCards)
+    if (when === "after a restart") nothingMore(next); else nothingAtAll(next);
   }, 180_000);
 
   it("a routine at Full access, key card, answered after an owner turn in between: keeps that level and gets no extra card", async () => {
@@ -699,15 +750,125 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
     if (whose === "the owner") nothingMore(next); else expect(next.contact).toBe("asked the owner");
   }, 240_000);
 
-  it("a webhook's key card, answered at once: the turn that follows stays out of the owner's own folder, as the webhook's turn did", async () => {
+  // The event's own turn asks the owner before it contacts a bot, at Full access too: so does the turn its answered card starts.
+  it.each([...rows(["Full access"], ["key card", "Your turn"]), ...rows(["No limits"], ["key card"], WHEN.slice(1))])("an outside event on a bot at %s, %s, answered %s: goes on as the outside event's", async (level, card, when) => {
+    const bot = await browserBot("Outside event");
+    if (level === "No limits") await raise(bot, NO_LIMITS);
+    const { chat, turn } = await webhookTurn(bot, tagOf());
+    // (an outside event gets no browser card: the page is left to the owner, a Your turn)
+    const bindingId = card === "Your turn" ? await yourTurn(chat, turn) : undefined, messageId = bindingId ? "" : await keyCard(chat, turn);
+    if (when.includes("between")) await between(chat);
+    if (when.includes("restart")) await restart(chat);
+    if (messageId) await ok("POST", `/api/bots/${chat.id}/secret-cards/${messageId}/dismiss`, { threadId: chat.threadId });
+    if (bindingId) await pressContinue(chat, bindingId, when);
+    const next = await nextSteps(chat, bindingId ? "__fixture_permission_tool__" : "Murage credential update: the user declined");
+    if (level === "No limits") expect(next.contact, JSON.stringify(next)).toBe("went"); else expect(next).toEqual(ASKED);
+  }, 180_000);
+
+  it.each(["webhook", "channel"])("a 1.0.27 %s card with a saved Full access level asks before contact after restart", async kind => {
+    const bot = await browserBot("Pending event"), { chat, turn } = await webhookTurn(bot, tagOf());
+    const messageId = await keyCard(chat, turn);
+    await restart(chat, () => {
+      const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"));
+      try {
+        expect(db.prepare("UPDATE messages SET json=json_remove(json,'$.continueAt.outside') WHERE id=? RETURNING json_extract(json,'$.continueAt.permissionMode') AS level").get(messageId)).toEqual({ level: "full" });
+        expect(db.prepare("UPDATE messages SET json=json_set(json,'$.automation.kind',?) WHERE thread_id=? AND json_extract(json,'$.automation.kind')='webhook'").run(kind, chat.threadId).changes).toBe(1);
+        // More rows after the webhook card than the store scans from the end of a conversation.
+        if (kind === "webhook") db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5001)
+          INSERT INTO messages(thread_id,id,at,role,kind,text,json)
+          SELECT ?, 'later-'||i, ?, 'bot','text','later',json_object('id','later-'||i,'role','bot','kind','text','text','later','at',?) FROM n`).run(chat.threadId, Date.now(), Date.now());
+      } finally { db.close(); }
+      const file = join(fixture.info.dataDir, "automation-ancestry.json");
+      writeFileSync(file, JSON.stringify(JSON.parse(readFileSync(file, "utf8"), (name, value) => name === "outside" ? undefined : value)));
+    });
+    expect(await declined(chat, messageId)).toEqual(ASKED);
+  }, 180_000);
+
+  it("an outside event's key card at No limits, the bot lowered to Full access and Murage restarted before the answer: goes on as the outside event's", async () => {
+    const bot = await browserBot("Outside, lowered");
+    await raise(bot, NO_LIMITS);
+    const { chat, turn } = await webhookTurn(bot, tagOf()), messageId = await keyCard(chat, turn);
+    await ok("PATCH", `/api/bots/${chat.id}`, { settingsScope: "defaults", noLimits: false });
+    await ok("PATCH", `/api/bots/${chat.id}/tasks/${chat.threadId}`, { noLimits: false });
+    await restart(chat);
+    expect(await declined(chat, messageId)).toEqual(ASKED);
+  }, 180_000);
+  it("an outside event's key card at No limits, only the bot's own setting lowered to Full access and Murage restarted before the answer: goes on as the outside event's", async () => {
+    const bot = await browserBot("Outside, setting lowered");
+    await raise(bot, NO_LIMITS);
+    const { chat, turn } = await webhookTurn(bot, tagOf()), messageId = await keyCard(chat, turn);
+    await raiseChat(chat, NO_LIMITS);
+    await ok("PATCH", `/api/bots/${chat.id}`, { settingsScope: "defaults", noLimits: false });
+    await restart(chat);
+    expect(await declined(chat, messageId)).toEqual(ASKED);
+  }, 180_000);
+  it("an outside event's work, woken by a teammate's answer after the owner wrote there, key card, answered after the owner wrote again: goes on as the outside event's", async () => {
+    const bot = await browserBot("Outside, woken"), peers = async (approvePeerComms: boolean, chat?: Chat) => {
+      await ok("PATCH", `/api/bots/${bot.id}`, { approvePeerComms });
+      if (chat) await ok("PATCH", `/api/bots/${chat.id}/tasks/${chat.threadId}`, { approvePeerComms }).catch(() => {});
+    };
+    await peers(false);
+    const tag = tagOf(), { chat, turn } = await webhookTurn(bot, tag);
+    await peers(false, chat);
+    const messageId = await keyCard(chat, await wokenBy(chat, turn, tag, undefined, () => between(chat)));
+    await peers(true, chat);
+    await between(chat);
+    expect(await declined(chat, messageId)).toEqual(ASKED);
+  }, 180_000);
+  it("an outside event's key card at No limits, answered after a restart, whose next turn asks a teammate at Full access: the teammate works for the outside event", async () => {
+    const bot = await browserBot("Outside, passes on"), mate: Chat = await browserBot("Asked for the event");
+    await raise(bot, NO_LIMITS);
+    const { chat, turn } = await webhookTurn(bot, tagOf()), messageId = await keyCard(chat, turn);
+    await restart(chat);
+    await ok("POST", `/api/bots/${chat.id}/secret-cards/${messageId}/dismiss`, { threadId: chat.threadId });
+    const next = await turnFor("Murage credential update: the user declined", chat.threadId);
+    expect(await answered(mate, await passTo(chat, next, mate, "asks", tagOf()), "key card", "at once")).toEqual(ASKED);
+  }, 180_000);
+  it("the owner's own key card, answered after an outside event's in the same chat: no card more", async () => {
+    const bot = await browserBot("Both cards"), { chat, turn } = await webhookTurn(bot, tagOf()), outside = await keyCard(chat, turn);
+    const mine = await ownerTurn(chat, `OWNER_${tagOf()}`);
+    const asked = await api("POST", "/api/internal/request-credential", { fromBotId: chat.id, fromThreadId: chat.threadId, credentialId: "ttsKey" }, { authorization: `Bearer ${commsEnv(mine).MURAGE_COMMS_TOKEN}` });
+    expect(asked.status, JSON.stringify(asked.body)).toBe(201);
+    await finish(mine, chat.id);
+    expect(await declined(chat, outside)).toEqual(ASKED);
+    await api("POST", `/api/bots/${chat.id}/interrupt`, { threadId: chat.threadId });
+    await expect.poll(() => busy(chat.id), { timeout: 20_000 }).toBe(false);
+    const steps = async () => (await ok("GET", "/api/decisions?limit=500")).decisions.filter((row: any) => row.botId === chat.id && row.tool === "Bash" && ["card-shown", "auto-approved"].includes(row.decision));
+    const before = (await steps()).length;
+    await ok("POST", `/api/bots/${chat.id}/secret-cards/${asked.body.messageId}/dismiss`, { threadId: chat.threadId });
+    await expect.poll(async () => (await steps()).length, { timeout: 30_000 }).toBe(before + 1);
+    expect((await steps()).sort((a: any, b: any) => a.at.localeCompare(b.at)).at(-1).decision).toBe("auto-approved");
+  }, 180_000);
+  it.each(["after an owner turn in between", "after a restart"])("the owner's own routine at Full access, woken by a teammate's answer, key card, answered %s: no card more", async when => {
+    const bot: Chat = await browserBot("Own routine"), tag = tagOf();
+    const { chat, turn } = await ownRoutineTurn(bot, tag, "full"), messageId = await keyCard(chat, await wokenBy(chat, turn, tag));
+    if (when.includes("restart")) await restart(chat); else await between(chat);
+    nothingMore(await declined(chat, messageId));
+  }, 180_000);
+  it.each(["key card", "Your turn"])("the owner in an idle routine's chat at Ask, whose bot asks a teammate at Full access, who asks another at Full access, %s: that one stays at Ask", async card => {
+    const { bot, chat, turn } = await askedFromRoutineChat("ask", "asks", "full"), last: Chat = await browserBot("Under it too"), tag = tagOf();
+    await ok("PATCH", `/api/bots/${bot.id}`, { approvePeerComms: false });
+    await ok("PATCH", `/api/bots/${bot.id}/tasks/${bot.threadId}`, { approvePeerComms: false }).catch(() => {});
+    expect(await answered(last, await passTo(bot, turn, last, "asks", tag, 1), card, "at once")).toEqual(ASKED);
+    // the two that asked still wait for an answer; the rows after this one need their room
+    for (const asking of [bot, chat]) {
+      await api("POST", `/api/bots/${asking.id}/interrupt`, { threadId: asking.threadId });
+      await expect.poll(() => busy(asking.id), { timeout: 20_000 }).toBe(false);
+    }
+  }, 180_000);
+
+  it.each(["at once", "after a restart at No limits"])("a webhook's key card, answered %s: the turn that follows stays out of the owner's own folder, as the webhook's turn did", async when => {
     const bot = await browserBot("Webhook folder"), folder = join(fixture.info.dataDir, "workspaces"); // opens every conversation's files
+    if (when.includes("No limits")) await raise(bot, NO_LIMITS);
     mkdirSync(folder, { recursive: true });
     await ok("PATCH", `/api/bots/${bot.id}`, { cwd: folder });
     const cwd = (turn: Turn) => (turn as Turn & { cwd: string }).cwd;
     expect(cwd(await (async () => { const turn = await ownerTurn(bot, `OWNER_${tagOf()}`); await finish(turn, bot.id); return turn; })())).toBe(folder);
     const { chat, turn } = await webhookTurn(bot, tagOf());
     expect(cwd(turn)).not.toBe(folder);
-    const next = await declined(chat, await keyCard(chat, turn));
+    const messageId = await keyCard(chat, turn);
+    if (when.includes("restart")) await restart(chat);
+    const next = await declined(chat, messageId);
     expect(next.shell).toBe("asked the owner");
     expect(cwd(await turnFor("Murage credential update: the user declined", chat.threadId))).not.toBe(folder);
   }, 120_000);
@@ -747,10 +908,10 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
     const run = await turnFor(`IDLERUN_${tag}`), chat: Chat = { id: first.id, threadId: commsEnv(run).MURAGE_THREAD_ID! };
     await finish(run, first.id);
     await expect.poll(async () => (await ok("GET", "/api/routines")).runs.find((row: any) => row.routineId === routine.id)?.status, { timeout: 30_000 }).toBe("completed");
-    return { bot, turn: await passTo(chat, await ownerTurn(chat, `OWNER_${tag}`), bot, how, tag) };
+    return { bot, chat, turn: await passTo(chat, await ownerTurn(chat, `OWNER_${tag}`), bot, how, tag) };
   };
-  const passTo = async (from: Chat, turn: Turn, to: Chat, how: "asks" | "hands over", tag: string) => {
-    const send = (path: string) => api("POST", path, { fromBotId: from.id, fromThreadId: from.threadId, toBotId: to.id, message: `${HOLD} UNDER_${tag} Open https://fixture.test/`, depth: 0 }, { authorization: `Bearer ${commsEnv(turn).MURAGE_COMMS_TOKEN}` });
+  const passTo = async (from: Chat, turn: Turn, to: Chat, how: "asks" | "hands over", tag: string, depth = 0) => {
+    const send = (path: string) => api("POST", path, { fromBotId: from.id, fromThreadId: from.threadId, toBotId: to.id, message: `${HOLD} UNDER_${tag} Open https://fixture.test/`, depth }, { authorization: `Bearer ${commsEnv(turn).MURAGE_COMMS_TOKEN}` });
     if (how === "asks") void send("/api/internal/ask-bot").catch(() => {});
     else { const sent = await send("/api/internal/delegate-bot"); if (sent.status !== 200) throw new Error(`setup: ${JSON.stringify(sent)}`); await finish(turn, from.id); }
     return turnFor(`UNDER_${tag}`);
@@ -780,6 +941,10 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
     const { bot, turn } = await askedFromRoutineChat("ask", "asks", "ask");
     expect(await answered(bot, turn, "key card", "at once", FULL)).toEqual(ASKED);
   }, 180_000);
+  it("the owner in an idle routine's chat at Ask, a teammate at Ask woken by another's answer, raised before its key card is answered: stays at Ask", async () => {
+    const { bot, turn } = await askedFromRoutineChat("ask", "asks", "ask");
+    expect(await answered(bot, await wokenBy(bot, turn, tagOf()), "key card", "at once", FULL)).toEqual(ASKED);
+  }, 180_000);
   it("the owner in an idle routine's chat at Ask, a teammate's second key card, raised in the turn after the answer: stays at Ask", async () => {
     const { bot, turn } = await askedFromRoutineChat("ask", "asks", "full"), first = await keyCard(bot, turn);
     await ok("POST", `/api/bots/${bot.id}/secret-cards/${first}/dismiss`, { threadId: bot.threadId });
@@ -794,7 +959,8 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
   // no question more: a ceiling that is not lower than the teammate's level takes nothing from it
   it.each([["full", "full", "key card", "at once"], ["full", "full", "Your turn", "after a restart"], ["full", "ask", "key card", "after a restart"], ["No limits", "ask", "key card", "at once"], ["No limits", "full", "key card", "after a restart"]] as const)("the owner in an idle routine's chat at %s, a teammate at %s raised to that level, %s, answered %s: no card more", async (level, start, card, when) => {
     const { bot, turn } = await askedFromRoutineChat(level, "asks", start);
-    nothingMore(await answered(bot, turn, card, when, level === "No limits" ? NO_LIMITS : FULL));
+    const next = await answered(bot, turn, card, when, level === "No limits" ? NO_LIMITS : FULL);
+    nothingMore(next);
   }, 180_000);
 
   it("another bot's routine asked: the woken turn has no proof of its work, so it can leave the owner no card and no Your turn to answer late", async () => {
@@ -828,6 +994,31 @@ describe.skipIf(process.platform !== "linux")("the level of the turn after a car
     else await ok("POST", `/api/bots/${bot.id}/secret-cards/${messageId}/dismiss`, { threadId: chat.threadId });
     return nextSteps(chat, bindingId ? "__fixture_permission_tool__" : "Murage credential update: the user declined", third);
   };
+  // No limits: a browser step in a room asks nothing, like the same step in the bot's own chat.
+  it.each(["the owner's own chat", "the owner's message in a room", "a teammate's answer in a room", "a second teammate's answer in a room", "the owner's message in a project", "a teammate's answer in a project", "a second teammate's answer in a project"])("No limits, a browser step in a turn from %s: no card", async from => {
+    const tag = tagOf(), bot = await browserBot(`Step ${tag}`), mate = await newBot(`Mate ${tag}`), second = await newBot(`Mate ${tag}B`);
+    await raise(bot, NO_LIMITS);
+    let chat: Chat = bot, turn: Turn;
+    if (from === "the owner's own chat") turn = await ownerTurn(bot, `OWNER_${tag}`);
+    else {
+      const { group } = from.endsWith("project") ? await ok("POST", "/api/projects", { clientId: `project-${tag}`, purpose: "Check the list", mode: "chat", members: [bot.id, mate.id, second.id], leadBotId: bot.id })
+        : await ok("POST", "/api/groups", { name: tag, memberIds: [bot.id, mate.id, second.id], setup: { bulletin: "", defaultResponder: { kind: "member", botId: bot.id } } });
+      chat = { id: bot.id, threadId: group.threadId };
+      await ok("POST", `/api/groups/${group.id}/messages`, { text: `${HOLD} ROOM_${tag} Open https://fixture.test/`, threadId: chat.threadId, responderId: bot.id, sendId: crypto.randomUUID() });
+      turn = await turnFor(`ROOM_${tag}`);
+      if (!from.startsWith("the owner")) turn = await wokenBy(chat, turn, tag, { id: group.id, mate });
+      if (from.startsWith("a second")) turn = await wokenBy(chat, turn, `${tag}B`, { id: group.id, mate: second });
+    }
+    const rpc = browser(turn);
+    await rpc("agent_browser_open", { url: "https://fixture.test/" });
+    await rpc("agent_browser_snapshot");
+    const clicked = await rpc("agent_browser_click", { selector: "button" });
+    const cards = (await messages(chat.threadId)).filter(row => row.card?.requestId).map(row => [row.card.tool, row.card.title]);
+    await finish(turn, bot.id);
+    expect(cards).toEqual([]);
+    expect(clicked).not.toMatch(/WAITING FOR THE OWNER|NOT DONE|YOUR TURN/);
+  }, 120_000);
+
   // (a routine's turn gets no browser card: with nobody watching it leaves the page to the owner)
   it.each(rows(["a project's routine"], ["key card", "Your turn"]))("room, %s, %s, answered %s: goes on at the level it was asked at though the bot was raised", async (kind, card, when) => {
     const next = await roomRow(kind, card, when);

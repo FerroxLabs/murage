@@ -9,9 +9,11 @@
 // itself. For that short while the banner says "Reconnecting to your Cloud home" instead. Only a refused sign-in
 // ("disconnected", the home said this computer was removed) ends it another way: main closes this window and the local
 // window shows the Connect panel. A paused account ("suspended") keeps this computer connected and says so.
-import { PlugZap, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CloudOff, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
+import { Band } from "../ui/Band";
+import { Button } from "../ui/Button";
 import { cloudCopy } from "@/lib/cloud-copy";
 import { t } from "@/lib/i18n";
 import { checkReachable, isCloudOrigin, type Reachability } from "@/lib/cloud-workspace";
@@ -53,28 +55,24 @@ export function bannerState(answer: Reachability, reattachingUntil: number, now:
 /** Pure: a heartbeat this late means the computer slept in between. */
 export const wokeFromSleep = (lastBeat: number, now: number) => now - lastBeat > WAKE_GAP_MS;
 
-export function CloudUnreachableBannerView({ message, pointer = false }: { message?: string; pointer?: boolean }) {
-  return (
-    <div role="alert" aria-live="assertive" className="flex items-center justify-center gap-2 bg-danger px-4 py-2 text-[13px] font-medium text-white">
-      <PlugZap size={14} className="shrink-0" aria-hidden="true" />
-      <span>{cloudCopy.homeUnreachable}. {cloudCopy.homeUnreachableDetail}{message && message !== cloudCopy.homeUnreachable ? ` (${message})` : ""}{pointer ? ` ${cloudCopy.myCloudPointer}` : ""}</span>
-    </div>
-  );
+export function CloudUnreachableBannerView({ message, pointer = false, onRetry }: { message?: string; pointer?: boolean; onRetry?: () => void }) {
+  const reason = message && message !== cloudCopy.homeUnreachable ? message : "";
+  return <Band priority="cloud" tone="warn" icon={CloudOff} title={cloudCopy.homeUnreachable + "."}
+    text={[cloudCopy.homeUnreachableDetail, reason, pointer && cloudCopy.myCloudPointer].filter(Boolean).join(" ")}
+    action={onRetry && <Button onClick={onRetry}>{t("gatewayBusy.tryAgain")}</Button>} />;
 }
 
-export function CloudReconnectingBannerView({ text = cloudCopy.reconnecting, spinner = true }: { text?: string; spinner?: boolean }) {
-  return (
-    <div role="status" aria-live="polite" className="flex items-center justify-center gap-2 bg-control px-4 py-2 text-[13px] font-medium text-ink">
-      {spinner ? <RefreshCw size={14} className="shrink-0 motion-safe:animate-spin" aria-hidden="true" /> : null}
-      <span>{text}</span>
-    </div>
-  );
+export function CloudReconnectingBannerView({ text, spinner = true, onRetry }: { text?: string; spinner?: boolean; onRetry?: () => void }) {
+  return <Band priority="cloud" tone="warn" icon={spinner ? Loader2 : CloudOff} spin={spinner}
+    title={text ?? cloudCopy.reconnecting} text={!text && t("ux.face-g6c.band.cloud.works")}
+    action={onRetry && <Button onClick={onRetry}>{t("gatewayBusy.tryAgain")}</Button>} />;
 }
 
 /** Renders nothing outside a Cloud window, and nothing while the home answers. */
 export function CloudUnreachableBanner() {
   const [state, setState] = useState<BannerState>({ kind: "ok" });
   const cloud = isCloudOrigin();
+  const retry = useRef<() => void>(undefined);
   useEffect(() => {
     if (!cloud) return;
     let stopped = false;
@@ -139,6 +137,10 @@ export function CloudUnreachableBanner() {
       if (timer !== undefined) clearTimeout(timer);
       void tick();
     };
+    retry.current = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      void tick();
+    };
     void tick();
     let lastBeat = Date.now();
     const heartbeat = setInterval(() => {
@@ -149,15 +151,16 @@ export function CloudUnreachableBanner() {
     window.addEventListener("online", reattach);
     window.addEventListener("offline", reattach);
     return () => {
+      retry.current = undefined;
       stopped = true; if (timer !== undefined) clearTimeout(timer); if (expiry !== undefined) clearTimeout(expiry); clearInterval(heartbeat);
       window.removeEventListener("online", reattach); window.removeEventListener("offline", reattach);
     };
   }, [cloud]);
   if (!cloud || state.kind === "ok") return null;
   if (state.kind === "waiting") return <CloudReconnectingBannerView text={t("cloud.eventsWaiting")} spinner={false} />;
-  if (state.kind === "reconnecting") return <CloudReconnectingBannerView />;
+  if (state.kind === "reconnecting") return <CloudReconnectingBannerView onRetry={retry.current} />;
   if (state.kind === "disconnected") return <CloudReconnectingBannerView text={cloudCopy.disconnected} />;
   if (state.kind === "suspended") return <CloudReconnectingBannerView text={state.message} />;
   if (state.kind === "readOnly") return <CloudReconnectingBannerView text={state.message} spinner={false} />;
-  return <CloudUnreachableBannerView message={state.message} pointer={state.pointer} />;
+  return <CloudUnreachableBannerView message={state.message} pointer={state.pointer} onRetry={retry.current} />;
 }

@@ -1,0 +1,377 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
+//
+// Models & engines as a page (settings-page-2 DESIGN.md sections 2, 6 and 7), through the page file the Settings shell
+// mounts: who gets it, what the top says, and that every control of today's page is behind a row or a fold.
+import "@/lib/settings-copy";
+import { act, createElement } from "react";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, installDOMHarness, mount } from "@/testing/dom-harness";
+import { SETTINGS_PAGE_SWITCH } from "@/lib/settings-new-pages";
+
+const store = vi.hoisted(() => ({ state: {} as Record<string, unknown>, answers: {} as Record<string, unknown>, asked: [] as string[] }));
+vi.mock("@/state/store", async (load) => ({
+  ...(await load<object>()),
+  useStore: () => ({ state: store.state, dispatch: () => {}, refreshInstances: async () => {} }),
+  useStoreIfAny: () => ({ state: store.state }),
+  api: async (path: string, init?: { method?: string }) => { store.asked.push(`${init?.method ?? "GET"} ${path}`); if (path in store.answers) return store.answers[path]; throw new Error("not in this fixture"); },
+}));
+const { default: ModelsPage } = await import("./pages/ModelsPage");
+
+const engine = (driverKind: string, displayName: string, snapshot: object = {}, extra: object = {}) => ({
+  instanceId: driverKind, driverKind, displayName, enabled: true, cli: driverKind, cliDefault: driverKind,
+  snapshot: { state: "available", authenticated: true, billing: "subscription", ...snapshot }, models: { default: "m", options: [{ id: "m", label: "M" }] }, ...extra,
+});
+const key = { id: "k1", preset: "openai", label: "Work key", enabled: true, revision: "1", baseUrl: "", protocol: "openai", configured: true, state: "catalog-ready", catalog: { connectionId: "k1", models: [], stale: false, assurance: "catalog-only" } };
+const grokPlan = { ...key, id: "signin-grok", preset: "supergrok", label: "Grok", signIn: { provider: "supergrok", state: "needs-sign-in", unofficial: true } };
+const bot = (name: string, instanceId: string, extra: object = {}) => ({ id: name, name, modelSelection: { instanceId, model: "m" }, ...extra });
+
+const surface = vi.hoisted(() => ({ computer: true as boolean | undefined }));
+vi.mock("@/lib/surface", async (load) => ({ ...(await load<object>()), knownComputer: () => surface.computer }));
+afterEach(() => { surface.computer = true; });
+
+let restore: () => void;
+beforeAll(() => { restore = installDOMHarness(); });
+afterAll(() => restore());
+beforeEach(() => {
+  localStorage.setItem(SETTINGS_PAGE_SWITCH, "on");
+  store.asked = [];
+  store.state = { config: {}, bots: [bot("Bear", "grokAgent"), bot("Old", "grokAgent", { hidden: true })], instances: [engine("fuigoAgent", "Fuigo"), engine("claudeAgent", "Claude"), engine("grokAgent", "Grok", { authenticated: false })] };
+  store.answers = {
+    "/api/provider-connections": { connections: [key], storage: "encrypted" }, "/api/flux-connection": { configured: true, revision: "1", conflict: false, choices: [] },
+    "/api/local-models": { servers: [], looked: [], checkedAt: 1 }, "/api/instances/hidden": { instances: [] }, "/api/claude-accounts": { accounts: [] },
+  };
+});
+afterEach(() => { cleanup(); document.body.replaceChildren(); vi.unstubAllGlobals(); localStorage.clear(); });
+
+const wait = () => act(async () => { await new Promise((done) => setTimeout(done, 30)); });
+async function open(props: { desktop?: boolean; cloud?: boolean; mode?: "simple" | "advanced"; anchor?: string } = {}) {
+  vi.stubGlobal("muragebox", (props.desktop ?? true) ? {} : undefined);
+  const view = mount(createElement(ModelsPage, { page: "models", mode: props.mode ?? "advanced", desktop: props.desktop ?? true, cloud: props.cloud ?? false, anchor: props.anchor ?? null }));
+  await wait();
+  return { box: view.container, text: () => view.container.textContent ?? "" };
+}
+const named = (name: string) => [...document.querySelectorAll<HTMLElement>("button")].find((each) => (each.getAttribute("aria-label") ?? each.textContent) === name);
+const press = async (name: string) => { const button = named(name); expect(button, name).toBeTruthy(); await act(async () => { button!.click(); }); await wait(); };
+const fold = async (name: string) => { const button = [...document.querySelectorAll<HTMLElement>("button[aria-controls]")].find((each) => each.textContent!.startsWith(name)); expect(button, name).toBeTruthy(); await act(async () => { button!.click(); }); await wait(); };
+
+describe("who gets the redrawn page", () => {
+  it("the owner's desktop app with the Settings page on", async () => {
+    expect((await open()).box.querySelector("[data-model-accounts]")).not.toBeNull();
+  });
+  it("with the switch off, today's page stands", async () => {
+    localStorage.setItem(SETTINGS_PAGE_SWITCH, "off");
+    const page = await open();
+    expect(page.box.querySelector("[data-model-accounts]")).toBeNull();
+    expect(page.text()).toContain("Model connections");
+  });
+  it.each([768, 1024, 1440])("a phone or a browser session never does, at %s wide: a readout and no key field", async (width) => {
+    vi.stubGlobal("innerWidth", width);
+    const page = await open({ desktop: false });
+    expect(page.box.querySelector("[data-model-accounts]")).toBeNull();
+    expect(page.box.querySelector("input")).toBeNull();
+    expect(store.asked).not.toContain("GET /api/flux-connection");
+  });
+  it("a Murage Cloud window keeps the read-only page", async () => {
+    const page = await open({ cloud: true });
+    expect(page.box.querySelector("[data-model-accounts]")).toBeNull();
+    expect(page.box.querySelector("[data-engines-readout]")).not.toBeNull();
+    expect(page.box.querySelector("input")).toBeNull();
+  });
+});
+
+describe("the top of the page", () => {
+  it("names the account that stopped and the bot it matters to, never an archived one", async () => {
+    const page = await open();
+    const block = page.box.querySelector("[data-state-block=warn]")!;
+    expect(block.textContent).toContain("Grok needs you to sign in");
+    expect(block.textContent).toContain("Bear's usual model is Grok. The other 3 accounts are ready.");
+    expect(page.text()).not.toContain("Old");
+    expect(page.text()).not.toMatch(/can't answer|cannot answer/i);
+    expect(block.textContent).not.toContain("Opens your browser");
+  });
+  it("Sign in opens that account's own steps", async () => {
+    const page = await open();
+    await press("Sign in to Grok");
+    expect(page.box.querySelector('[data-account="engine:grokAgent"] [data-account-controls]')).not.toBeNull();
+  });
+  it("a plan Murage signs in itself starts at the press, once", async () => {
+    const start = vi.fn(async () => ({ ok: false, error: "cancelled" }));
+    store.state = { ...store.state, instances: [engine("fuigoAgent", "Fuigo")], bots: [{ id: "Bear", name: "Bear", modelSelection: { instanceId: "fuigoAgent", model: "m", connectionId: "signin-grok" } }] };
+    store.answers["/api/provider-connections"] = { connections: [grokPlan], storage: "encrypted" };
+    const page = await open();
+    (window as never as { muragebox: object }).muragebox = { modelSignIn: { status: async () => ({ providers: [{ provider: "supergrok", enabled: true, state: "needs-sign-in" }, { provider: "chatgpt", enabled: true, state: "signed-out" }] }), start } };
+    expect(page.text()).toContain("Opens your browser");
+    expect(start).not.toHaveBeenCalled();
+    await press("Sign in to Grok");
+    for (let i = 0; i < 40 && start.mock.calls.length === 0; i++) await wait();
+    await wait();
+    expect(start.mock.calls).toEqual([["supergrok"]]);
+  });
+  it("says so when nothing needs the owner, and what to do when nothing is ready", async () => {
+    store.state = { ...store.state, bots: [] };
+    const page = await open();
+    expect(page.box.querySelector("[data-state-block]")!.textContent).toBe("3 accounts are readyNothing here needs you.");
+    cleanup();
+    store.state = { ...store.state, instances: [] };
+    store.answers["/api/provider-connections"] = { connections: [] };
+    store.answers["/api/flux-connection"] = { configured: false, revision: "1", conflict: false, choices: [] };
+    const none = await open();
+    expect(none.text()).toContain("No AI account is ready yet");
+    await press("Add an account");
+    expect(document.querySelector("[aria-label='Model API key']")).not.toBeNull();
+  });
+});
+
+describe("every control of today's page is here", () => {
+  const row = async (id: string) => { const button = document.querySelector<HTMLElement>(`[data-account="${id}"] button[aria-expanded]`); expect(button, id).toBeTruthy(); await act(async () => { button!.click(); }); await wait(); return document.querySelector(`[data-account="${id}"]`)!; };
+  it("behind the rows: Flux, Claude's accounts, a saved key, local servers", async () => {
+    await open();
+    expect((await row("flux")).querySelector("#flux-router-connection")).not.toBeNull();
+    const work = await row("key:k1");
+    for (const name of ["Refresh models for Work key", "Rename Work key", "Remove Work key"]) expect(work.textContent).toContain(name);
+    expect(work.querySelector("[role=switch]")).not.toBeNull();
+    expect((await row("computer")).querySelector("#local-models")).not.toBeNull();
+    const claude = await row("engine:claudeAgent");
+    expect(claude.textContent).toContain("Disable");
+    expect(store.asked).toContain("GET /api/claude-accounts");
+  });
+  it("one row is open at a time, and a second press closes it", async () => {
+    await open();
+    await row("flux"); await row("key:k1");
+    expect(document.querySelectorAll("[data-account-controls]")).toHaveLength(1);
+    await row("key:k1");
+    expect(document.querySelectorAll("[data-account-controls]")).toHaveLength(0);
+  });
+  it("under More: effort, keys, engines, the model lists with every row closed, hidden engines", async () => {
+    const page = await open();
+    await fold("Effort for a new bot");
+    expect(page.box.querySelector("[data-setting-control=new-bot-effort-heading]")).not.toBeNull();
+    await fold("Add a key");
+    expect(page.text()).toContain("OpenCode provider");
+    await fold("Engines");
+    expect(page.box.querySelector("[data-hide-engine=claudeAgent]")).not.toBeNull();
+    await fold("Model lists");
+    expect(page.box.querySelector("[aria-label='Search chat models']")).not.toBeNull();
+    expect(page.box.querySelector("[aria-label='Work key models']")).not.toBeNull();
+    await fold("Hidden engines");
+    expect(page.text()).toContain("An engine you hide is left out");
+  });
+  it("Add another has the key form", async () => {
+    const page = await open();
+    expect(page.box.querySelector("[aria-label='Model API key']")).toBeNull();
+    await press("Add another");
+    expect(page.box.querySelector("[aria-label='Model API key']")).not.toBeNull();
+  });
+  it("Engines opens by itself when one needs a repair", async () => {
+    store.state = { ...store.state, instances: [engine("claudeAgent", "Claude", { state: "unavailable", setupAction: "repair" })] };
+    expect((await open()).box.querySelector("#engines-heading [aria-expanded=true]")).not.toBeNull();
+  });
+  it.each([["models-heading", "[aria-label='Model API key']"], ["local-models-heading", "#local-models"], ["claude-accounts-heading", "[data-account='engine:claudeAgent'] [data-account-controls]"], ["existing-keys-heading", "[data-setting-control='existing-keys-heading']"],
+    ["model-catalogs-heading", "[data-setting-control='model-catalogs-heading']"], ["paste-any-keys", "[data-setting-control='paste-any-keys']"], ["engine-command-lines-heading", "[data-setting-control='engine-command-lines-heading']"]])("a link to %s lands on its control", async (anchor, control) => {
+    const page = await open({ anchor });
+    expect(document.getElementById(anchor), anchor).not.toBeNull();
+    expect(page.box.querySelectorAll(control)).toHaveLength(1);
+    expect(page.box.querySelectorAll(`[id="${anchor}"]`)).toHaveLength(1);
+  });
+  it("Simple leaves out what Simple left out before, and says where it is", async () => {
+    const page = await open({ mode: "simple" });
+    for (const word of ["Effort for a new bot", "Model lists", "OpenCode provider"]) expect(page.text()).not.toContain(word);
+    expect(page.box.querySelector('[data-account="computer"] button')).toBeNull();
+    expect(page.box.querySelector("[data-set-in-advanced]")).not.toBeNull();
+    expect(page.text()).toContain("Add a key");
+  });
+});
+
+describe("the top says only what was read", () => {
+  const top = (page: { box: HTMLElement }) => page.box.querySelector("[data-state-block]")!.textContent!;
+  it("a failed read is not an empty list and not an all clear", async () => {
+    store.state = { ...store.state, bots: [], instances: [engine("fuigoAgent", "Fuigo")] };
+    delete store.answers["/api/provider-connections"]; delete store.answers["/api/flux-connection"];
+    const none = await open();
+    expect(top(none)).toContain("Murage could not read this right now.");
+    expect(top(none)).not.toMatch(/No AI account is ready|Nothing here needs you/);
+  });
+  it.each([
+    ["on a local server that stopped", { modelSelection: { instanceId: "fuigoAgent", model: "ollama::llama" } }],
+    ["on a connection that was removed", { modelSelection: { instanceId: "fuigoAgent", model: "m", connectionId: "gone" } }],
+  ])("a bot %s ends the all clear", async (_what, extra) => {
+    store.state = { ...store.state, instances: [engine("fuigoAgent", "Fuigo"), engine("claudeAgent", "Claude")], bots: [bot("Bear", "claudeAgent")] };
+    expect(top(await open())).toContain("Nothing here needs you.");
+    cleanup();
+    store.state = { ...store.state, bots: [bot("Bear", "claudeAgent"), bot("Moss", "fuigoAgent", extra)] };
+    expect(top(await open())).not.toContain("Nothing here needs you.");
+  });
+  it("Simple never asks to open a row that does not open", async () => {
+    expect((await open({ mode: "simple" })).text()).not.toContain("Open this to add one");
+    cleanup();
+    expect((await open()).text()).toContain("Open this to add one");
+  });
+});
+
+describe("a sign-in Murage starts", () => {
+  const plan = () => {
+    store.state = { ...store.state, instances: [engine("fuigoAgent", "Fuigo")], bots: [{ id: "Bear", name: "Bear", modelSelection: { instanceId: "fuigoAgent", model: "m", connectionId: "signin-grok" } }] };
+    store.answers["/api/provider-connections"] = { connections: [grokPlan, key], storage: "encrypted" };
+  };
+  const bridge = (start: () => Promise<object>) => { (window as never as { muragebox: object }).muragebox = { modelSignIn: { status: async () => ({ providers: [{ provider: "supergrok", enabled: true, state: "needs-sign-in" }] }), start } }; };
+  it("R3 Add another cannot replay a finished sign-in", async () => {
+    const start = vi.fn(async () => ({ ok: false, error: "cancelled" }));
+    plan(); await open(); bridge(start);
+    await press("Sign in to Grok");
+    for (let i = 0; i < 40 && !start.mock.calls.length; i++) await wait();
+    expect(start).toHaveBeenCalledTimes(1);
+    store.answers["/api/provider-connections"] = { connections: [key] };
+    await act(async () => { window.dispatchEvent(new Event("murage:provider-connections-changed")); });
+    await wait();
+    await press("Add another");
+    expect(document.querySelector('[data-part-slot="models.signin.supergrok"] button')).not.toBeNull();
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+  it("can be pressed again after it was cancelled", async () => {
+    const start = vi.fn(async () => ({ ok: false, error: "cancelled" }));
+    plan(); const page = await open(); bridge(start);
+    await press("Sign in to Grok");
+    for (let i = 0; i < 40 && start.mock.calls.length === 0; i++) await wait();
+    await wait();
+    await act(async () => { page.box.querySelector<HTMLElement>("[data-state-block] button")!.click(); });
+    for (let i = 0; i < 20 && start.mock.calls.length < 2; i++) await wait();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+  it("is noticed when it ends after its row was closed", async () => {
+    let end: (value: object) => void = () => {};
+    const start = vi.fn(() => new Promise<object>((done) => { end = done; }));
+    plan(); await open(); bridge(start);
+    await press("Sign in to Grok");
+    for (let i = 0; i < 40 && start.mock.calls.length === 0; i++) await wait();
+    await act(async () => { document.querySelector<HTMLElement>('[data-account="key:k1"] button[aria-expanded]')!.click(); }); await wait();
+    const before = store.asked.filter((each) => each === "GET /api/provider-connections").length;
+    await act(async () => { end({ ok: true }); }); await wait();
+    expect(store.asked.filter((each) => each === "GET /api/provider-connections").length).toBeGreaterThan(before);
+  });
+});
+
+it("an old key keeps its warning about running tasks", async () => {
+  store.state = { ...store.state, instances: [engine("fuigoAgent", "Fuigo"), engine("opencodeGo", "OpenCode")] };
+  await open({ anchor: "existing-keys-heading" });
+  await wait();
+  expect(document.querySelector("#existing-keys-heading")!.textContent).toContain("Saving can reload engines and interrupt running tasks.");
+});
+
+it("R3 Models separates Claude logins, a saved plan, a key and Flux", async () => {
+  store.state.instances = [
+    engine("claudeAgent", "Claude"),
+    engine("claudeAgent", "Bedrock", { billing: "metered" }, { instanceId: "second" }),
+    engine("claudeAgent", "Vertex", { billing: "metered" }, { instanceId: "third" }),
+    engine("grokAgent", "Grok CLI"),
+  ];
+  store.state.bots = [bot("Bear", "second"), bot("Moss", "third", { modelSelection: { instanceId: "third", model: "flux::flux-auto" } })];
+  store.answers["/api/provider-connections"] = { connections: [key, { ...grokPlan, signIn: { ...grokPlan.signIn, state: "connected" } }] };
+  const page = await open();
+  const lines = [...page.box.querySelectorAll("[data-account]")].map((row) => row.textContent);
+  expect(lines).toEqual(expect.arrayContaining([
+    expect.stringMatching(/^ClaudeReady · your subscription/), expect.stringMatching(/^BedrockReady · your key.*1 bot/),
+    expect.stringMatching(/^VertexReady · your key/), expect.stringMatching(/^Grok CLIReady · your subscription/),
+    expect.stringMatching(/^GrokReady · your subscription/), expect.stringMatching(/^Work keyReady · your key/),
+    expect.stringMatching(/^FluxConnected · Flux credit.*1 bot/),
+  ]));
+  expect(lines).toHaveLength(8);
+});
+
+it("R3 Models never prices a cloud model as free", async () => {
+  store.state.bots = [bot("Bear", "fuigoAgent", { modelSelection: { instanceId: "fuigoAgent", model: "ollama::small" } })];
+  store.answers["/api/local-models"] = { servers: [{ id: "ollama", status: "running", address: "http://127.0.0.1:11434/v1", models: [{ id: "ollama::small", cloud: true }] }] };
+  expect((await open()).text()).not.toContain("nothing to pay");
+});
+
+it("R3 switch off discards a sign-in completed after unmount", async () => {
+  localStorage.setItem(SETTINGS_PAGE_SWITCH, "off");
+  const { default: SubscriptionSignIn } = await import("../SubscriptionSignIn");
+  const changed = vi.fn();
+  let end = () => {};
+  const start = vi.fn(() => new Promise((resolve) => { end = () => resolve({ ok: true }); }));
+  vi.stubGlobal("muragebox", { modelSignIn: { status: async () => ({ providers: [{ provider: "supergrok", enabled: true, state: "signed-out" }] }), start } });
+  mount(createElement(SubscriptionSignIn, { connections: [], onChanged: changed }));
+  await wait();
+  await press("Continue with Grok");
+  expect(start).toHaveBeenCalledTimes(1);
+  cleanup();
+  await act(async () => { end(); });
+  expect(changed).not.toHaveBeenCalled();
+  expect(store.asked).toEqual([]);
+});
+
+it("R3 a Cloud-paired phone is not the computer", async () => {
+  surface.computer = false;
+  const page = await open({});
+  expect(page.box.querySelector("[data-model-accounts]")).toBeNull();
+  expect(page.box.querySelector("input")).toBeNull();
+  expect(store.asked).not.toContain("GET /api/flux-connection");
+});
+
+it("R4 OFF keeps browser owner controls", async () => {
+  localStorage.setItem(SETTINGS_PAGE_SWITCH, "off");
+  surface.computer = false;
+  const page = await open({ desktop: true, cloud: false });
+  expect(page.box.querySelector("[aria-label='Model API key']")).not.toBeNull();
+  expect(page.box.querySelector("[data-model-accounts]")).toBeNull();
+  expect(store.asked).toContain("GET /api/flux-connection");
+});
+
+const endpoint = "http://127.0.0.1:11434";
+const server = { id: "srv_12345678", name: "One", label: "One", kind: "openai", source: "added", editable: true, hasKey: false,
+  status: "running", checkedAt: 1, address: endpoint + "/v1", models: [{ id: "srv_12345678::small", model: "small", engines: ["openai-compat"], loaded: true }] };
+
+it("R4 Models names the endpoint without pricing a listed model", async () => {
+  store.state.bots = [bot("Bear", "fuigoAgent", { modelSelection: { instanceId: "fuigoAgent", model: "srv_12345678::small" } })];
+  store.answers["/api/local-models"] = { servers: [server] };
+  const row = (await open()).box.querySelector("#local-models-heading")!;
+  expect(row.textContent).not.toMatch(/this computer|nothing to pay|runs here|\bfree\b/i);
+  expect(row.textContent).toContain(endpoint);
+});
+
+it("R4 expanded server avoids unproved test assurances", async () => {
+  store.answers["/api/local-models"] = { servers: [server] };
+  const row = (await open({ anchor: "local-models-heading" })).box.querySelector("#local-models")!;
+  expect(row.textContent).toContain("Test small");
+  expect(row.textContent).not.toMatch(/on this computer|only this computer|nothing .*sent to a cloud provider/i);
+});
+
+it("R4 Models metered compatible server without an owner key", async () => {
+  store.state.instances = [engine("openai-compat", "Compatible", { billing: "metered" })];
+  store.answers["/api/provider-connections"] = { connections: [] };
+  store.answers["/api/local-models"] = { servers: [server] };
+  const row = (await open()).box.querySelector('[data-account="engine:openai-compat"]')!;
+  const title = row.querySelector("button[aria-expanded]")!;
+  expect(title.textContent).toBe("Compatible");
+  expect(document.getElementById(title.getAttribute("aria-describedby")!)?.textContent).toBe("Ready");
+});
+
+it.each(["POST", "PATCH", "DELETE"])("R4 Models refreshes the outer server row after %s", async (method) => {
+  const next = "https://models.example.test";
+  const list = "/api/local-models";
+  const path = list + "/servers" + (method === "POST" ? "" : "/" + server.id);
+  const updated = { ...server, address: next + "/v1" };
+  store.answers[list] = { servers: method === "POST" ? [] : [server], looked: [] };
+  store.answers[path] = { server: updated, cleanup: [] };
+  const page = await open({ anchor: "local-models-heading" });
+  const title = () => page.box.querySelector("#local-models-heading button[aria-expanded]")!.textContent;
+  const before = title();
+  const reads = () => store.asked.filter((each) => each === "GET " + list).length;
+  const start = reads();
+  await press(method === "POST" ? "Add a server" : method === "PATCH" ? "Edit One" : "Remove One");
+  if (method !== "DELETE") {
+    const field = page.box.querySelector<HTMLInputElement>(method === "POST" ? '[aria-label="Server address"]' : '[aria-label="Address for One"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, next);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  store.answers[list] = { servers: method === "DELETE" ? [] : [updated], looked: [] };
+  await press(method === "POST" ? "Add server" : method === "PATCH" ? "Save changes" : "Remove this server");
+  expect(store.asked).toContain(method + " " + path);
+  expect(reads()).toBeGreaterThan(start);
+  expect(title()).not.toBe(before);
+  expect(title()).toBe(method === "DELETE" ? "Local model servers" : next);
+});

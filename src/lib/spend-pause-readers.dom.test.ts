@@ -44,3 +44,36 @@ it("an accepted owner action refreshes every mounted reader", async () => {
   expect(f.api.mock.calls.length).toBe(before + 3);
   expect(reading.pause?.held).toEqual([]);
 });
+
+it("A14 a matched total over $50 gives one local notice per calendar month and never holds work", async () => {
+  const { ComposerSpendPause } = await import("../components/SpendPauseCard");
+  const render = async (id: string) => {
+    await act(async () => root.render(createElement(ComposerSpendPause, { key: id, model: "flux-chat", onOpenUsage: vi.fn() })));
+  };
+  const saved = f.spend;
+  f.spend = { ...saved, monthlyLimitUsd: null, monthlyNoticeUsd: 50 } as unknown as typeof saved;
+  let month = "11", spentUsd = 50;
+  pause = { ...pause, limitUsd: null, figure: null };
+  f.api.mockImplementation(async () => ({ fingerprint: "key", pauseFingerprint: "inventory", total: {
+    state: "ok", spentUsd, asOf: `2026-${month}-14T00:00:00Z`, resetsAt: month === "11" ? "2026-12-01T00:00:00Z" : "2027-01-01T00:00:00Z",
+  }, pause }));
+  localStorage.clear();
+  try {
+    await render("at");
+    expect(host.textContent).toBe("");
+    spentUsd = 50.01;
+    await render("over");
+    expect(host.querySelector('[role="status"]')?.textContent ?? "").toContain("Flux spending passed $50 this month");
+    expect(host.querySelector("[data-spend-pause]")).toBeNull();
+    await render("again");
+    expect(host.textContent).toBe("");
+    month = "12";
+    await render("next");
+    expect(host.textContent).toContain("Flux spending passed $50 this month");
+    expect(f.api.mock.calls).toEqual(Array(4).fill(["/api/spend"]));
+    f.spend = saved;
+    localStorage.clear();
+    await render("saved");
+    expect(host.textContent).toBe("");
+  } finally { f.spend = saved; localStorage.clear(); }
+});

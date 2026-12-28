@@ -10,15 +10,13 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, X } from "lucide-react";
 import { t } from "@/lib/i18n";
+import "../ui/page-area.css";
 import { BOX_FRAME, BoxBody, BoxHead } from "@/components/ui/BoxShell";
 import { OpenBotListButton } from "@/components/OpenBotListButton";
 import { escapeIsFree, type EscapeKeyEvent } from "@/lib/escape-layer";
 
 export const HEALTH_FRAME = `${BOX_FRAME} h-full min-w-0 flex-1 bg-app text-ink`;
-/** This header is in the first paint, so it does not load the shared parts (ui/PageArea.tsx): it repeats the page area's own
- * edges and steps, measured on the room the page has, so header and page always line up. */
-const WRAP = "mx-auto w-full max-w-[760px] px-4 @min-[720px]:max-w-[1240px] @min-[720px]:px-6 @min-[1320px]:px-12";
-export const HEALTH_HEAD = "@container";
+export const HEALTH_HEAD = "@container/lk-page";
 export const HEALTH_BODY = "@container flex flex-col";
 
 const BUTTON = "inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg text-ink-secondary hover:bg-raised hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
@@ -47,7 +45,7 @@ export function HealthHeadTop({ onLeave, menu }: { onLeave: () => void; menu: Re
   const row = useRef<HTMLDivElement>(null);
   useCarriedHeadFocus(row);
   return (
-    <div ref={row} className={`${WRAP} flex items-center gap-1 pb-3 pt-4 @min-[720px]:pt-6`}>
+    <div ref={row} className="lk-wrap flex w-full items-center gap-1 !pb-0" data-narrow="">
       <div className="md:hidden">{menu}</div>
       <HealthExitButtons onLeave={onLeave}>
         <h1 id="health-page-title" className="min-w-0 truncate [font:var(--lk-t-page)]">{t("ux.l2a.health.title")}</h1>
@@ -99,7 +97,7 @@ export function HealthFrame({ onLeave, children }: { onLeave: () => void; childr
   return (
     <main aria-labelledby="health-page-title" className={HEALTH_FRAME}>
       <BoxHead className={HEALTH_HEAD}><HealthHeadTop onLeave={onLeave} menu={<OpenBotListButton className={HEALTH_MENU} />} /></BoxHead>
-      <BoxBody className={HEALTH_BODY}><div className={`${WRAP} flex flex-1 flex-col pt-1`}>{children}</div></BoxBody>
+      <BoxBody className={HEALTH_BODY}><div className="lk-page"><div className="lk-wrap flex flex-col" data-narrow="">{children}</div></div></BoxBody>
     </main>
   );
 }

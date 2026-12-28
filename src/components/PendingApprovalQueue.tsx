@@ -1,16 +1,17 @@
 // Every pending card in the conversation's visible branch, in the composer
 // panel and on the phone (AMEND-13 Rule 83). A count beside the first card is
-// not a list: the owner sees "N requests waiting", picks any request by its own
-// id, and answers it with that card's own controls.
-import { useEffect, useReducer, useRef, useState } from "react";
+// not a list: the owner sees what every request asks, picks any of them by its
+// own id, and answers it with that card's own controls.
+import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { onSelectApprovalRequest } from "@/lib/approval-focus";
 import type { Bot } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { nextSelection, queueStatusWords, requestsWaiting, selectRequest, type QueueSelection, type QueueStatus } from "@/lib/approval-queue";
 import { chatRequestKey } from "@/lib/approve-all";
+import { usePlainApprovalReady } from "@/lib/plain-approval";
 import { ApproveAllButton } from "./ApproveAll";
-import { PendingApprovalActions, PendingApprovalPanel, approvalLabel, useApprovalBar, type Pending } from "./PendingApproval";
+import { PendingApprovalActions, PendingApprovalPanel, approvalLabel, isSpecialApproval, useApprovalBar, type Pending } from "./PendingApproval";
 
 export interface QueueEntry {
   requestId: string;
@@ -20,6 +21,8 @@ export interface QueueEntry {
   routine?: string;
   /** what it asks, in the card's own words */
   action: string;
+  /** the exact command, file or address it names, with every blank (one after a heredoc's delimiter changes what runs): two commands ask the same thing in the same words */
+  detail?: string;
   status: QueueStatus;
 }
 
@@ -34,32 +37,37 @@ export function approvalQueueEntries(
       who: opts.whoFor(pending),
       ...(routine ? { routine } : {}),
       action: approvalLabel(pending),
+      ...(!isSpecialApproval(pending) && pending.detail?.trim() ? { detail: pending.detail } : {}),
       status: opts.statusFor?.(pending.requestId) ?? "waiting",
     };
   });
 }
 
 /** The ordered, selectable list (Rule 83a). Choosing a row selects that
- * request; it never answers one. */
+ * request; it never answers one. Nothing of an action is cut, and what answers them all stands
+ * under the last line, inside the same scroll: whoever gets to it has passed every action. */
 export function ApprovalQueueList({
   entries,
   selectedId,
   onSelect,
   notice,
+  children,
 }: {
   entries: readonly QueueEntry[];
   selectedId?: string;
   onSelect: (requestId: string) => void;
   /** said once when the selected request settled somewhere else */
   notice?: string;
+  /** Approve all */
+  children?: ReactNode;
 }) {
   return (
-    <div className="shrink-0 border-b border-hairline/50 px-4 pb-2 pt-3">
+    <div data-approval-list className="max-h-[40dvh] shrink-0 overflow-y-auto overscroll-contain border-b border-hairline/50 px-4 pb-2 pt-3">
       <p className="text-[12px] font-medium text-ink" aria-live="polite">
         {notice ? `${notice} ` : ""}
         {requestsWaiting(entries.length)}
       </p>
-      <div role="listbox" aria-label="Requests waiting" className="mt-1.5 flex max-h-36 flex-col gap-1 overflow-y-auto overscroll-contain">
+      <div role="listbox" aria-label="Requests waiting" className="mt-1.5 flex flex-col gap-1">
         {entries.map((entry, index) => (
           <button
             key={entry.requestId}
@@ -69,18 +77,20 @@ export function ApprovalQueueList({
             data-request-id={entry.requestId}
             onClick={() => onSelect(entry.requestId)}
             className={cn(
-              "flex w-full flex-wrap items-baseline gap-x-2 rounded-lg px-2 py-1 text-left text-[12.5px]",
+              "flex w-full flex-wrap items-baseline gap-x-2 rounded-lg px-2 py-1 text-left text-[12.5px] max-md:min-h-11 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus",
               entry.requestId === selectedId ? "bg-accent/10 text-ink" : "text-ink-secondary hover:bg-control",
             )}
           >
             <span className="tabular-nums">{index + 1}.</span>
             <span className="font-medium text-ink">{entry.who}</span>
             {entry.routine && <span>Routine: {entry.routine}</span>}
-            <span className="min-w-0 flex-1 truncate">{entry.action}</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{entry.action}</span>
             <span className={cn("text-[11.5px]", entry.status === "failed" ? "text-danger" : "text-ink-secondary")}>{queueStatusWords(entry.status)}</span>
+            {entry.detail && <span data-request-detail className="basis-full whitespace-break-spaces font-mono text-[12px] text-ink [overflow-wrap:anywhere]">{entry.detail}</span>}
           </button>
         ))}
       </div>
+      {children}
     </div>
   );
 }
@@ -117,8 +127,10 @@ export function PendingApprovalQueue({
   const [statuses, setStatuses] = useState<Record<string, QueueStatus>>({});
   const [notice, setNotice] = useState<string | undefined>(undefined);
   // APPROVAL-ONE-CARD: on the phone the panel is a bottom bar in the
-  // composer's place, as tall as its words, with no height cap of its own
+  // composer's place, as tall as its words; with less room than that it scrolls (Composer.tsx)
   const bar = useApprovalBar();
+  // the lines read in plain words once those are here
+  usePlainApprovalReady();
 
   // The selected request left without this panel's answer: it settled on
   // another device or surface. Say so, beside the new count.
@@ -158,7 +170,7 @@ export function PendingApprovalQueue({
   const chatKeys = approvals.map((pending) => chatRequestKey(threadId, pending));
   const entries = approvalQueueEntries(approvals, { whoFor, routineFor, statusFor: (id) => statuses[id] ?? "waiting" });
   return (
-    <div data-approval-queue={bar ? "bar" : "panel"} className={cn("mb-2 flex flex-col overflow-hidden rounded-2xl border border-accent/40 bg-card max-md:-mx-2", !bar && "max-h-[70dvh]")}>
+    <div data-approval-queue={bar ? "bar" : "panel"} className={cn("mb-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain rounded-2xl border border-accent/40 bg-card max-md:-mx-2", !bar && "max-h-[70dvh]")}>
       {approvals.length > 1 ? (
         <ApprovalQueueList
           entries={entries}
@@ -169,17 +181,18 @@ export function PendingApprovalQueue({
             setNotice(undefined);
             rerender();
           }}
-        />
+        >
+          {/* NOLIM-1019 N3 / Rev 3.3: two or more waiting approvals in this chat show Approve all here too (the server shows it
+              only in the desktop app and the owner's phone app). A press previews this thread's shown cards by request id and
+              answers the ones the server lists as eligible; a wipe, another person's request or a card with no class stays
+              for its own Allow. */}
+          <div data-approve-all-chat>
+            <ApproveAllButton scope="thread" threadId={threadId} ready={chatKeys} listed={chatKeys} refreshes={0} />
+          </div>
+        </ApprovalQueueList>
       ) : (
         <span className="sr-only" aria-live="polite">{notice ? `${notice} ` : ""}{requestsWaiting(approvals.length)}</span>
       )}
-      {/* NOLIM-1019 N3 / Rev 3.3: two or more waiting approvals in this chat show Approve all here too (the server shows it
-          only in the desktop app and the owner's phone app). A press previews this thread's shown cards by request id and
-          answers the ones the server lists as eligible; a wipe, another person's request or a card with no class stays
-          for its own Allow. */}
-      {approvals.length > 1 && <div className="px-4 pb-2" data-approve-all-chat>
-        <ApproveAllButton scope="thread" threadId={threadId} ready={chatKeys} listed={chatKeys} refreshes={0} />
-      </div>}
       <PendingApprovalPanel pending={selected} who={whoFor(selected)} bot={botFor(selected)} threadId={threadId} />
       {approvals.map((pending) => (
         <div key={pending.requestId} hidden={pending.requestId !== selectedId} data-request-actions={pending.requestId}>

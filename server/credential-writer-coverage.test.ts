@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { classifyDataDirEntry } from "./data-dir-inventory.ts";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { expect, it, vi } from "vitest";
 import { credentialCoverage, checkCoverageCase, type CoverageCase } from "./testing/credential-coverage.ts";
 import { SENSITIVE_PATHS } from "../shared/sensitive-paths.ts";
@@ -43,6 +43,15 @@ it.each(["cua-connection.json", "browser-connection.json"])("covers every real d
 
 // Every observer forwards to the real filesystem. No successful write is fabricated.
 const observed = vi.hoisted(() => ({ paths: [] as string[], active: false }));
+// The Windows helper writes outside Node, so observe its completed writes at the native boundary.
+vi.mock("../electron/browser-extension-windows.mjs", async importOriginal => {
+  const real = await importOriginal<typeof import("../electron/browser-extension-windows.mjs")>();
+  const observe = <T extends unknown[]>(write: (file: string, ...args: T) => void) => (file: string, ...args: T) => {
+    write(file, ...args);
+    if (observed.active) observed.paths.push(file);
+  };
+  return { ...real, writePrivateWindowsJson: observe(real.writePrivateWindowsJson), writePrivateWindowsData: observe(real.writePrivateWindowsData) };
+});
 vi.mock("node:fs", async importOriginal => {
   const real = await importOriginal<typeof import("node:fs")>();
   const copy = { ...real };
@@ -133,10 +142,11 @@ fixtures[6] = async data => {
   }
 };
 fixtures[18] = async data => {
-  const { writePrivateBrowserClientJson } = await import("./browser-extension-clients.ts");
+  const { readPrivateBrowserClientJson, writePrivateBrowserClientJson } = await import("./browser-extension-clients.ts");
   const file = join(data, "browser-extension/client-configs/client.json");
-  fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   writePrivateBrowserClientJson(file, { token: "fixture-only" });
+  expect(readPrivateBrowserClientJson(file)).toEqual({ token: "fixture-only" });
 };
 fixtures[20] = async data => {
   const { fileAuthKey } = await import("./channels/whatsapp/auth-key-source.ts");
@@ -165,8 +175,13 @@ fixtures[25] = async data => {
   try { expect(store.patch({ apiKey: "fixture-only" }).apiKey).toBe("fixture-only"); } finally { store.close(); }
 };
 fixtures[27] = async data => {
-  const { handOverInitialTools } = await import("./connector-cache-harness.ts");
-  expect(handOverInitialTools({ dir: join(data, "connector-tools-cache"), windowsPrivate: false }, { identity: "fixture", revision: "1" }, [{ name: "fixture" }])).not.toBeNull();
+  const { handOverInitialTools, usableToolsCacheDir } = await import("./connector-cache-harness.ts");
+  const { initialToolsFileName, readCacheEntry } = await import("./connector-cache.ts");
+  const dir = join(data, "connector-tools-cache");
+  const cache = usableToolsCacheDir(dir);
+  const scope = { identity: "fixture", revision: "1" }, tools = [{ name: "fixture" }];
+  expect(handOverInitialTools(cache, scope, tools)).not.toBeNull();
+  expect(readCacheEntry(dir, initialToolsFileName(scope))).toEqual({ revision: scope.revision, tools });
 };
 fixtures[28] = async data => {
   const { writeCacheEntry } = await import("./connector-cache.ts");
@@ -504,11 +519,15 @@ for (const [index, source] of writerSources.entries()) {
     try {
       await run(data, home);
       observed.active = false;
-      const destinations = [...new Set(observed.paths)].filter(path => path.startsWith(data + "/") || path.startsWith(home + "/"));
+      const inside = (root: string, path: string) => {
+        const tail = relative(root, path);
+        return tail !== "" && tail !== ".." && !tail.startsWith(".." + sep) && !isAbsolute(tail);
+      };
+      const destinations = [...new Set(observed.paths)].filter(path => inside(data, path) || inside(home, path));
       expect(destinations.length, source).toBeGreaterThan(0);
       let checked = 0;
       for (const path of destinations) {
-        const underData = path.startsWith(data + "/");
+        const underData = inside(data, path);
         const tail = relative(underData ? data : home, path).replaceAll("\\", "/");
         // Base's own classification, unchanged: data-roots.ts writeRecord leaves `.murage-root.json.<uuid>.tmp`, which
         // server/data-dir-inventory.ts:346 classifies excluded(LEFTOVER): not a credential and not restored. Only

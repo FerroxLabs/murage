@@ -26,7 +26,8 @@ import { channelReply } from "../reply-text.ts";
 import { decide, newPairingCode, pairingReplyText, PAIRING_MAX_PENDING, PAIRING_TTL_MS, type AccessPolicy, type GroupsPolicy, type Principal, type WhatsAppMode } from "./core/access.ts";
 import type { LinkState } from "./core/close-decision.ts";
 import { createEchoLedger, parseOutboundJournal } from "./core/echo.ts";
-import { canonicalJid, jidKind, maskNumber, normalizeIdentifier, parseAllowList, type LidMapping } from "./core/lid.ts";
+import { hasRecentAside } from "./aside.ts";
+import { canonicalJid, jidKind, maskNumber, normalizeIdentifier, parseAllowList, sameAccount, type LidMapping, type SelfIdentity } from "./core/lid.ts";
 import type { BridgeOptions } from "./core/protocol.ts";
 import { normalizeWhatsAppMessage, whatsappBindingSchema, whatsappPrompt, type WhatsAppBinding } from "./event.ts";
 import type { HealthEvent, LinkEvent, StatusNote, WhatsAppTransport } from "./transport.ts";
@@ -47,7 +48,7 @@ export interface TransportContext {
   bridgeOptions: BridgeOptions;
   /** Called by the bridge host on every spawn. Fails closed. */
   getAuthKey: () => Promise<string>;
-  initExtras: () => { lastGoodWebVersion?: [number, number, number]; lastSeenAtMs?: number; retainedBinding?: boolean };
+  initExtras: () => { lastGoodWebVersion?: [number, number, number]; lastSeenAtMs?: number; bound?: SelfIdentity };
 }
 
 /** Why a ledger exists: it decides who the run is for. */
@@ -240,7 +241,11 @@ export class WhatsAppService {
     this.checked(file, CHATS_FILE_MAX);
     writeFileAtomic(file, bytes, { mode: 0o600 });
   }
-  private loadChats(connectionId: string): void {
+  private async loadChats(connectionId: string): Promise<void> {
+    // An open ledger answers only for the chat object it was opened with, and the objects below are new: it is closed here and opened again.
+    const open = [...this.ledgers.values()];
+    this.ledgers.clear();
+    if (open.length) await Promise.all(open.map(ledger => ledger.stop()));
     this.chats.clear(); this.unreadable.clear();
     const file = this.chatsFile(connectionId);
     this.checked(file, CHATS_FILE_MAX);
@@ -307,6 +312,10 @@ export class WhatsAppService {
     const b = this.connection?.binding;
     return b ? [b.linkedPn, ...(b.linkedLid ? [b.linkedLid] : [])] : [];
   }
+  private boundAccount(): SelfIdentity | undefined {
+    const b = this.connection?.binding;
+    return b ? { pn: b.linkedPn, ...(b.linkedLid ? { lid: b.linkedLid } : {}) } : undefined;
+  }
 
   status() {
     const totals = { pending: 0, uncertain: 0, rejected: 0, needsReview: 0 };
@@ -324,12 +333,14 @@ export class WhatsAppService {
       pairing: (this.connection?.pairing ?? []).filter(p => p.expiresAt > now)
         .map(p => ({ id: p.hash.slice(0, 12), name: p.name ?? null, number: maskNumber(p.senderJid), expiresAt: p.expiresAt })),
       ingressWriteFailed: this.notes.ingressWriteFailed, catchUpTruncated: this.notes.catchUpTruncated,
+      // Older messages were kept aside, not read; Settings says they can be sent again.
+      setAside: !!this.connection && hasRecentAside(join(this.options.dataDir, "whatsapp"), this.connection.connectionId, now),
     };
   }
 
   /** The cached group list is the transport's; the picker lives in W6/W7. */
   async groups(): Promise<Array<{ jid: string; name: string }>> {
-    if (!this.transport?.groups) return [];
+    if (!this.authorised || !this.transport?.groups) return [];
     return this.transport.groups();
   }
 
@@ -338,6 +349,12 @@ export class WhatsAppService {
       this.connection.binding?.connectionId === binding.connectionId &&
       JSON.stringify(this.connection.binding) === JSON.stringify(binding) && this.options.isCurrentChief(binding.chiefBotId) &&
       (accessRevision === undefined || accessRevision === this.revision);
+  }
+
+  /** The phone connected right now is the linked number. Until then no reply is sent: another phone may answer the link. */
+  private numberConfirmed(): boolean {
+    const self = this.transport?.self(), binding = this.connection?.binding;
+    return !!self && !!binding && canonicalJid(self.pn) === canonicalJid(binding.linkedPn);
   }
 
   // -- link and resume ------------------------------------------------------------------------------------------
@@ -353,7 +370,7 @@ export class WhatsAppService {
           throw e;
         }
       },
-      initExtras: () => ({ retainedBinding: !!this.connection?.binding, ...(this.connection?.lastGoodWebVersion ? { lastGoodWebVersion: this.connection.lastGoodWebVersion } : {}),
+      initExtras: () => ({ ...(this.boundAccount() ? { bound: this.boundAccount()! } : {}), ...(this.connection?.lastGoodWebVersion ? { lastGoodWebVersion: this.connection.lastGoodWebVersion } : {}),
         ...(this.connection?.lastSeenAt !== undefined ? { lastSeenAtMs: this.connection.lastSeenAt } : {}) }),
     };
   }
@@ -367,21 +384,34 @@ export class WhatsAppService {
     if (input.method === "code" && (!phone || phone.length < 8 || phone.length > 15)) throw new Error("Enter the phone number with its country code.");
     const saved = this.read();
     // Design 2.5: a dead or blocked session may be relinked; anything still alive, or saved but not running, must be unlinked first.
-    // This refusal changes nothing: a live connection stays live.
-    if (saved?.binding && !["logged-out", "conflict", "blocked", "linking"].includes(this.state)) throw new Error("WhatsApp is already linked. Unlink it first.");
+    // This refusal changes nothing: a live connection stays live. A link saved as off (an Unlink that stopped halfway) is not alive.
+    if (saved?.binding && saved.enabled && !["logged-out", "conflict", "blocked", "linking"].includes(this.state)) throw new Error("WhatsApp is already linked. Unlink it first.");
     const generation = ++this.generation; this.connecting = true;
     try {
       await this.releaseTransport();
+      if (generation !== this.generation) return;
       const connectionId = saved?.connectionId ?? randomUUID();
-      // A dead or unreadable session is wiped before a fresh link.
-      if (saved) await this.options.wipeData(connectionId, "auth");
-      this.save({ version: 1, chiefBotId: this.options.chosen.chiefBotId, enabled: true, paused: false, connectionId,
+      await this.closeLedgers(connectionId);
+      if (generation !== this.generation) return;
+      const next: Connection = { version: 1, chiefBotId: this.options.chosen.chiefBotId, enabled: true, paused: false, connectionId,
         binding: saved?.binding ?? null, pairing: saved?.pairing ?? [],
         ...(saved?.lastSeenAt !== undefined ? { lastSeenAt: saved.lastSeenAt } : {}),
-        ...(saved?.lastGoodWebVersion ? { lastGoodWebVersion: saved.lastGoodWebVersion } : {}) });
+        ...(saved?.lastGoodWebVersion ? { lastGoodWebVersion: saved.lastGoodWebVersion } : {}) };
+      // A dead or unreadable session is wiped before a fresh link: once the link is known to be saveable, and switched on
+      // only after the wipe. Otherwise a wipe that fails would bring back a link the owner had removed.
+      if (saved) {
+        this.save({ ...next, enabled: saved.enabled, paused: saved.paused });
+        await this.options.wipeData(connectionId, "auth");
+      }
+      if (generation !== this.generation) return; // stopped meanwhile: it stays stopped
+      this.save(next);
       this.state = "linking"; this.error = null; this.blockedReason = null; this.qr = null; this.pairingCode = null;
       this.live = true; this.authorised = true;
-      if (saved?.binding) { this.loadChats(connectionId); this.openLedgers(saved.binding); }
+      if (saved?.binding) {
+        await this.loadChats(connectionId);
+        if (generation !== this.generation) return;
+        this.openLedgers(saved.binding);
+      }
       await this.startTransport(generation);
       if (generation !== this.generation) return;
       await this.transport!.link({ method: input.method, ...(phone ? { phone } : {}) });
@@ -403,11 +433,17 @@ export class WhatsAppService {
     const generation = ++this.generation; this.connecting = true; this.state = "verifying";
     try {
       await this.releaseTransport();
+      if (generation !== this.generation) return; // stopped meanwhile: it stays stopped
       const saved = this.read(); this.connection = saved;
-      if (!saved?.enabled) { this.state = "idle"; return; }
+      if (!saved?.enabled) {
+        // Saved as off with its number still there: an Unlink that did not finish. Settings offers Unlink again.
+        if (saved?.binding) { this.state = "blocked"; this.error = "revoke-recovery-required"; } else this.state = "idle";
+        return;
+      }
       if (saved.paused || saved.chiefBotId !== this.options.chosen.chiefBotId || !this.options.isCurrentChief(saved.chiefBotId)) { await this.pause(); return; }
       if (!saved.binding) { this.state = "idle"; this.error = "link-required"; return; }
-      this.loadChats(saved.connectionId);
+      await this.loadChats(saved.connectionId);
+      if (generation !== this.generation) return;
       this.live = true; this.authorised = true; this.error = null;
       this.openLedgers(saved.binding);
       await this.startTransport(generation);
@@ -464,6 +500,7 @@ export class WhatsAppService {
       this.nextRetryAt = event.retryInMs !== undefined ? this.now() + event.retryInMs : null;
     } else if (event.state === "blocked") {
       this.blockedReason = event.blockedReason ?? null; this.error = event.blockedReason ?? "blocked";
+      if (event.blockedReason === "identity-mismatch") this.authorised = false;
     } else if (event.state === "logged-out" || event.state === "conflict") {
       this.error = event.state; this.qr = null; this.pairingCode = null;
     }
@@ -475,17 +512,19 @@ export class WhatsAppService {
     if (!this.options.isCurrentChief(c.chiefBotId)) { await this.pause(); return; }
     const pn = canonicalJid(self.pn);
     if (c.binding) {
-      if (canonicalJid(c.binding.linkedPn) !== pn) {
+      if (!sameAccount(self, this.boundAccount()!)) {
         // A different phone answered the link. The saved bindings and people belong to the old number.
-        this.authorised = false; this.state = "blocked"; this.blockedReason = null; this.error = "identity-mismatch"; return;
+        this.authorised = false; this.state = "blocked"; this.blockedReason = "identity-mismatch"; this.error = "identity-mismatch"; return;
       }
       return;
     }
     const binding = whatsappBindingSchema.parse({ connectionId: c.connectionId, linkedPn: pn, ...(self.lid ? { linkedLid: canonicalJid(self.lid) } : {}), chiefBotId: c.chiefBotId });
+    const generation = this.generation;
     this.save({ ...c, binding });
     try { await this.options.people.linkOwner?.(binding); }
     catch { this.authorised = false; this.state = "blocked"; this.error = "owner-link-failed"; return; }
-    this.loadChats(c.connectionId);
+    await this.loadChats(c.connectionId);
+    if (generation !== this.generation) return;
     this.ensureGroupGuests();
     this.openLedgers(binding);
   }
@@ -568,13 +607,15 @@ export class WhatsAppService {
     const ledger = new DurableDelivery({
       file: join(this.options.dataDir, "channels", "whatsapp", binding.connectionId, `${chatKey}.json`),
       bindingKey: digest(JSON.stringify({ c: binding.connectionId, j: canonicalJid(entry.jid) })), recipient: entry.jid,
-      isCurrent: current, runs: receiptRuns, now: this.options.now, maxResponse: 20_000, clearResponseOnSettle: context.role === "pairing",
+      isCurrent: current, canSend: () => this.numberConfirmed(), connecting: () => ["verifying", "linking", "restarting", "retry"].includes(this.state), runs: receiptRuns, now: this.options.now, maxResponse: 20_000, replyPartSize: 4000, clearResponseOnSettle: context.role === "pairing",
       reserve: async ({ recipient, text }) => {
-        if (!current() || !this.transport) throw new ChannelSendError("forbidden", false);
+        if (!current()) throw new ChannelSendError("forbidden", false);
+        if (!this.transport || !this.numberConfirmed()) throw new ChannelSendError("offline", false);
         return (await this.transport.reserve({ chatId: this.chats.get(chatKey)?.replyJid ?? recipient, text })).ids;
       },
       send: async ({ recipient, text, signal, reserved, quote }) => {
-        if (!current() || !this.transport) throw new ChannelSendError("forbidden", false);
+        if (!current()) throw new ChannelSendError("forbidden", false);
+        if (!this.transport || !this.numberConfirmed()) throw new ChannelSendError("offline", false);
         if (!reserved?.length) throw new ChannelSendError("unavailable", false);
         const sent = await this.transport.sendText({ chatId: this.chats.get(chatKey)?.replyJid ?? recipient, text, ids: reserved, signal,
           ...(quote ? { quote: { remoteJid: quote.remoteJid ?? recipient, id: quote.id, ...(quote.fromMe !== undefined ? { fromMe: quote.fromMe } : {}),
@@ -587,7 +628,7 @@ export class WhatsAppService {
       // here, so those arrive as audio messages (a file with a play button), not as voice bubbles; only an Ogg clip is
       // sent as a bubble (bridge.ts). The ledger treats a failed note as best effort: it is still in the Murage chat.
       sendAudio: async ({ recipient, name, mime, bytes, signal }) => {
-        if (!current() || !this.transport?.sendAudio || !this.transport.reserveAudio) throw new ChannelSendError("unavailable", false);
+        if (!current() || !this.numberConfirmed() || !this.transport?.sendAudio || !this.transport.reserveAudio) throw new ChannelSendError("unavailable", false);
         const replyJid = this.chats.get(chatKey)?.replyJid ?? recipient;
         const { ids } = await this.transport.reserveAudio(replyJid);
         await this.transport.sendAudio({ chatId: replyJid, name, mime, bytes, ids, signal });
@@ -610,7 +651,7 @@ export class WhatsAppService {
     const c = this.connection;
     if (!this.options.isCurrentChief(c.chiefBotId)) { await this.pause(); return; }
     const binding = c.binding;
-    if (!binding) { await ack(); return; }
+    if (!binding) return; // the bridge keeps it and sends it again
     await this.applySettings(false);
     const started = this.now();
     const message = normalizeWhatsAppMessage(raw);
@@ -896,11 +937,16 @@ export class WhatsAppService {
     this.live = false; this.authorised = false; this.generation++;
     clearTimeout(this.timer); clearTimeout(this.retryTimer);
     this.state = "idle"; this.qr = null; this.pairingCode = null;
-    await Promise.all([...this.ledgers.values()].map(ledger => ledger.stop()));
-    this.ledgers.clear(); this.connectedAt = undefined; this.runningMode = null;
-    // A chat that was revoked, refused or unreadable left the map above while its receipts were still closing.
-    if (this.connection) await ledgerFolderClosed(join(this.options.dataDir, "channels", "whatsapp", this.connection.connectionId));
+    await this.closeLedgers(this.connection?.connectionId);
+    this.connectedAt = undefined; this.runningMode = null;
     await this.releaseTransport();
+  }
+  /** An open ledger belongs to the chat entry it was made for and refuses messages once the chats are loaded again. */
+  private async closeLedgers(connectionId: string | undefined): Promise<void> {
+    await Promise.all([...this.ledgers.values()].map(ledger => ledger.stop()));
+    this.ledgers.clear();
+    // A chat that was revoked, refused or unreadable left the map above while its receipts were still closing.
+    if (connectionId) await ledgerFolderClosed(join(this.options.dataDir, "channels", "whatsapp", connectionId));
   }
 
   async stop(): Promise<void> { await this.stopLive(); }
@@ -926,8 +972,9 @@ export class WhatsAppService {
     try { await Promise.race([this.transport?.unlink(), new Promise<void>(resolve => { const t = setTimeout(resolve, 10_000); t.unref?.(); })]); } catch { /* the wipe below still removes the local session */ }
     await this.disable(true);
     if (connectionId) {
-      try { await this.options.wipeData(connectionId, "all"); } catch { failed = true; }
       try {
+        await this.options.wipeData(connectionId, "all");
+        // Only now: the connection id is what finds these files when Unlink is pressed again.
         const c = this.connection ?? this.read();
         if (c) this.save({ ...c, connectionId: randomUUID(), enabled: false, paused: true, binding: null, pairing: [] });
       } catch { failed = true; }

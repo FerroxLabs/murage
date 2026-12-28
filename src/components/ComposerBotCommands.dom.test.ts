@@ -8,7 +8,7 @@ import { act, createElement as h } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, installDOMHarness, mount, press, settle } from "../testing/dom-harness";
 import { setDraftSubject } from "../lib/drafts";
-import { initialState, type Bot } from "../state/store";
+import { initialState, type Bot, type Group } from "../state/store";
 import { answerClock, tagAnswer } from "../state/answer-tag";
 import { readFirstRunPhases } from "../lib/first-run";
 import { Composer } from "./Composer";
@@ -230,6 +230,119 @@ describe("H209: a typed /delete while a setup question is open", () => {
       card: { title: "What do you mostly want help with?", options: ["Work & projects"], answered: "Work & projects", intake: { step: "open", asked: 1 } } }] }));
     await typeAndEnter("/delete");
     expect(document.body.textContent).toContain("Delete bot");
+    expect(sends()).toEqual([]);
+  });
+});
+
+// #8143: the phone and the keyboard had no typed way to a new chat.
+describe("/new in the message box starts a new chat", () => {
+  const dispatched = () => fixture.dispatch.mock.calls.map(([a]) => a as { type: string; botId?: string; groupId?: string }).filter((a) => /^new(?:Group)?Task$/.test(a.type));
+  const room = (patch: Record<string, unknown> = {}) => ({ id: `g${++seq}`, name: "Fixture room", threadId: `th-room-${seq}`, messages: [], tasks: [], memberIds: ["other"], bulletin: "", defaultResponder: { kind: "everyone" }, ...patch }) as unknown as Group;
+  const startRoom = (group: Group) => {
+    setDraftSubject("owner");
+    const members = [bot("other", "Other")];
+    fixture.state = { ...initialState, config: { profile: { subject: "owner" } }, instances: [], bots: members, groups: [group] };
+    mount(h(Composer, { key: group.threadId, group, members }));
+  };
+
+  it("asks for this bot's new chat once, empties the box and sends the bot nothing", async () => {
+    const chat = fresh("Fixture");
+    start(chat);
+    await typeAndEnter("/new");
+    expect(dispatched()).toEqual([{ type: "newTask", botId: chat.id }]);
+    expect(sends()).toEqual([]);
+    expect(textarea().value).toBe("");
+  });
+
+  it("works with the menu dismissed too", async () => {
+    const chat = fresh("Fixture");
+    start(chat);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), "/new");
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    press("Escape", textarea());
+    press("Enter", textarea());
+    await settle();
+    expect(dispatched()).toEqual([{ type: "newTask", botId: chat.id }]);
+    expect(sends()).toEqual([]);
+  });
+
+  it("starts a room's new chat in a room, and is not offered in a direct room", async () => {
+    const group = room();
+    startRoom(group);
+    await typeAndEnter("/new");
+    expect(dispatched()).toEqual([{ type: "newGroupTask", groupId: group.id }]);
+    cleanup();
+    fixture.dispatch.mockReset();
+    startRoom(room({ dm: true }));
+    await typeAndEnter("/new");
+    expect(dispatched()).toEqual([]);
+  });
+
+  it("words after it are a message, and an open setup question hears it", async () => {
+    start(fresh("Fixture"));
+    await typeAndEnter("/new ideas for the shop");
+    expect(sends().map((a) => a.text)).toEqual(["/new ideas for the shop"]);
+    cleanup();
+    fixture.dispatch.mockReset();
+    start(fresh("Fixture", { messages: [{ id: "q-open", role: "bot", kind: "options", at: 2,
+      card: { title: "What do you mostly want help with?", options: ["Work & projects"], intake: { step: "open", asked: 1 } } }] }));
+    await typeAndEnter("/new");
+    expect(dispatched()).toEqual([]);
+  });
+
+  const typeOnly = async (value: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea(), value);
+      textarea().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  };
+  const rows = () => [...document.querySelectorAll("[data-command-index]")].map((row) => row.textContent ?? "");
+  const withSkill = (enabled = true) => fixture.api.mockImplementation(async (path: string) =>
+    /^\/api\/bots\/[^/]+\/skills$/.test(path) ? { skills: [{ name: "new", description: "Writes the weekly news", enabled }] } : {});
+
+  it("its row says that it starts a new chat", async () => {
+    start(fresh("Fixture"));
+    await typeOnly("/new");
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]).toContain("/new");
+    expect(rows()[0]).toContain("Start a new chat here");
+  });
+
+  it("a bot's own skill named new keeps its command: picked, then sent, it runs the skill", async () => {
+    withSkill();
+    start(fresh("Fixture"));
+    await typeOnly("/new");
+    expect(rows(), "one row, and it says what it does").toHaveLength(1);
+    expect(rows()[0]).toContain("Writes the weekly news");
+    press("Enter", textarea());
+    await settle();
+    expect(textarea().value).toBe("/new ");
+    press("Enter", textarea());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    expect(dispatched()).toEqual([]);
+    expect(sends().map((a) => a.text?.trim())).toEqual(["/new"]);
+  });
+
+  it("that skill's command also runs with the menu dismissed", async () => {
+    withSkill();
+    start(fresh("Fixture"));
+    await typeOnly("/new");
+    press("Escape", textarea());
+    press("Enter", textarea());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 600)); });
+    expect(dispatched()).toEqual([]);
+    expect(sends().map((a) => a.text)).toEqual(["/new"]);
+  });
+
+  it("a skill named new that is switched off leaves /new to the new chat", async () => {
+    withSkill(false);
+    const chat = fresh("Fixture");
+    start(chat);
+    await typeAndEnter("/new");
+    expect(dispatched()).toEqual([{ type: "newTask", botId: chat.id }]);
     expect(sends()).toEqual([]);
   });
 });

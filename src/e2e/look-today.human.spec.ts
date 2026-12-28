@@ -167,9 +167,9 @@ test.describe("useful", () => {
     await openToday(page, { day: "quiet", width });
     const pill = page.locator(".t-tell [data-composer-pill]"), field = pill.locator("textarea");
     const free = (await field.boundingBox())!.width;
-    // the stack exactly as ComposerQueuedMessages draws it, in its real place
-    await pill.evaluate((el) => { el.firstElementChild!.innerHTML = '<div data-queued-stack class="mb-2 flex max-h-[25dvh] w-full flex-col gap-1.5 overflow-y-auto overscroll-contain px-1"><div class="self-end px-4 py-2.5">Book the room for Monday at eleven</div></div>'; });
-    const stack = (await pill.locator("[data-queued-stack]").boundingBox())!, box = (await field.boundingBox())!, send = (await pill.locator("[data-tell-send]").boundingBox())!;
+    // the stack exactly as Composer and ComposerQueuedMessages draw it, in its real place: the strip right above the box
+    await page.locator(".t-tell [data-composer-above]").evaluate((el) => { el.insertAdjacentHTML("beforeend", '<div data-composer-queue class="flow-root bg-raised pt-1.5 rounded-t-3xl px-2"><div data-queued-stack class="mb-2 flex w-full flex-col gap-1.5 px-1"><div class="self-end px-4 py-2.5">Book the room for Monday at eleven</div></div></div>'); });
+    const stack = (await page.locator(".t-tell [data-queued-stack]").boundingBox())!, box = (await field.boundingBox())!, send = (await pill.locator("[data-tell-send]").boundingBox())!;
     expect(stack.y + stack.height, "above the text field").toBeLessThanOrEqual(box.y + 0.5);
     expect(Math.abs(box.width - free), "the text field keeps its width").toBeLessThanOrEqual(1);
     expect(send.y, "the button stays beside the text field").toBeLessThan(box.y + box.height);

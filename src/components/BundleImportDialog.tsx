@@ -1,3 +1,7 @@
+import { Button, IconButton } from "./ui/Button";
+import { Checkbox } from "./ui/Checkbox";
+import { X } from "lucide-react";
+import "./ui/look-more.css";
 import { useNativeDialogLayer } from "@/lib/native-dialog-layer";
 import type { LoadedLayerProps } from "@/components/LazyOverlay";
 import { useEffect, useRef, useState } from "react";
@@ -87,17 +91,19 @@ export function BundleImportDialog({ layerLifecycle, archivePath, fileName, onCl
   // Closing the dialog ends a check that is still reading the package.
   const closeDialog = () => { check.stop(); onClose(); };
   const scan = preview?.scan ?? options?.scan;
-  const checkbox = (field: keyof Selection, key: string, name: string, detail?: string) => <label key={key} className="flex items-start gap-2 py-1.5 text-[13px]">
-    <input type="checkbox" checked={selection[field].includes(key)} disabled={Boolean(busy)} onChange={() => toggle(field, key)} className="mt-0.5" />
-    <span className="min-w-0 break-words">{name}{detail && <span className="mt-0.5 block text-[11px] text-ink-secondary">{detail}</span>}</span>
-  </label>;
-  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); closeDialog(); }} aria-labelledby="bundle-import-title"
-    className={`${BOX_DIALOG} m-auto w-[calc(100%-2rem)] max-w-[580px] rounded-xl border border-hairline/50 bg-panel p-0 text-ink backdrop:bg-black/60`}>
-    <BoxHead className="block border-b border-hairline/40 px-5 pb-3 pt-5">
-    <h2 id="bundle-import-title" className="text-[18px] font-semibold">Import selected package contents</h2>
-    <p className="mt-1 break-words text-[12px] text-ink-secondary">{fileName}</p>
+  const checkbox = (field: keyof Selection, key: string, name: string, detail?: string) => (
+    <Checkbox key={key} label={name} meta={detail} checked={selection[field].includes(key)} disabled={Boolean(busy)} onChange={() => toggle(field, key)} />
+  );
+  return <dialog ref={dialog} onCancel={event => { event.preventDefault(); if (busy !== "import") closeDialog(); }} aria-labelledby="bundle-import-title"
+    aria-modal="true" data-size="560" className={`${BOX_DIALOG} lk-dialog`}>
+    <BoxHead className="lk-dialog-head">
+      <div className="lk-dialog-words">
+        <h2 id="bundle-import-title" className="lk-dialog-title">{t("ux.face-g2.import.title")}</h2>
+        <p className="lk-dialog-text">{fileName}</p>
+      </div>
+      <IconButton icon={X} name={t("projects.dialog.close")} disabled={busy === "import"} onClick={closeDialog} />
     </BoxHead>
-    <BoxBody className="px-5 pb-5">
+    <BoxBody className="lk-dialog-body">
     <p className="mt-3 text-[12px] leading-relaxed text-ink-secondary">Imported bots receive fresh identities. Skills and routines stay disabled; connections, computer access and Chief roles are not granted.</p>
     <p className="mt-2 text-[12px] leading-relaxed text-ink-secondary">{t("importGuard.askNote")}</p>
     <OfficialMark status={preview?.official ?? options?.official} />
@@ -130,17 +136,17 @@ export function BundleImportDialog({ layerLifecycle, archivePath, fileName, onCl
         <p className="mt-2 font-medium">Imports a separate copy; existing bots and permissions stay unchanged.</p>
       </section>}
       <p className="mt-2 text-ink-secondary">{t("importGuard.scanNote")}</p>
-      {preview.scan.reviewRequired && <label className="mt-3 flex items-start gap-2"><input type="checkbox" checked={acknowledged} disabled={Boolean(busy)} onChange={event => setAcknowledged(event.target.checked)} />{t("importGuard.acknowledge")}</label>}
+      {preview.scan.reviewRequired && <Checkbox label={t("importGuard.acknowledge")} checked={acknowledged} disabled={!!busy} onChange={setAcknowledged} />}
     </section>}
     </BoxBody>
     {/* The error sits by the buttons that raise it: the body may be scrolled far from here. */}
-    <BoxFoot className="block border-t border-hairline/40 px-5 py-3">
+    <BoxFoot className="lk-dialog-foot">
     {error && <p role="alert" className="mb-2 text-[12px] text-danger">{error}</p>}
     <div className="flex flex-wrap justify-end gap-2">
-      <button type="button" disabled={busy === "import"} onClick={closeDialog} className="rounded-lg px-3 py-2 text-[13px] text-ink-secondary disabled:opacity-50">{busy === "loading" || busy === "preview" ? t("importGuard.stopCheck") : "Cancel"}</button>
-      {!options && !busy && <button type="button" onClick={() => { setError(""); void load(); }} className="rounded-lg bg-control px-3 py-2 text-[13px]">Retry</button>}
-      {options && !options.scan.blocked && <button type="button" disabled={Boolean(busy) || !selection.agents.length} onClick={() => void inspect()} className="rounded-lg bg-control px-3 py-2 text-[13px] disabled:opacity-50">{busy === "preview" ? "Checking selection…" : "Preview selection"}</button>}
-      {preview && !preview.scan.blocked && <button type="button" disabled={Boolean(busy) || !preview.summary || preview.missingDependencies.length > 0 || (preview.scan.reviewRequired && !acknowledged)} onClick={() => void install()} className="rounded-lg bg-accent px-3 py-2 text-[13px] font-medium text-white disabled:opacity-50">{busy === "import" ? "Importing…" : "Import package"}</button>}
+      <Button disabled={busy === "import"} onClick={closeDialog} kind="quiet">{busy === "loading" || busy === "preview" ? t("importGuard.stopCheck") : t("ux.face-g2.cancel")}</Button>
+      {!options && !busy && <Button onClick={() => { setError(""); void load(); }}>Retry</Button>}
+      {options && !options.scan.blocked && <Button disabled={Boolean(busy) || !selection.agents.length} kind={preview ? "secondary" : "primary"} onClick={() => void inspect()}>{busy === "preview" ? "Checking selection…" : t("ux.face-g2.export.preview")}</Button>}
+      {preview && !preview.scan.blocked && <Button disabled={Boolean(busy) || !preview.summary || preview.missingDependencies.length > 0 || (preview.scan.reviewRequired && !acknowledged)} onClick={() => void install()} kind="primary">{busy === "import" ? "Importing…" : "Import package"}</Button>}
     </div>
     </BoxFoot>
   </dialog>;

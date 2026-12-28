@@ -106,3 +106,46 @@ it('UI-STALE account: old receipt cannot repaint a new account', async () => {
   const app = mount(tree()); await ask(); const old = sent(); f.state.config.profile.email = 'other'; app.rerender(tree()); await settle();
   act(() => old.onReceipt({ failure: 'removed', cancelled: true })); expect(document.querySelector('textarea')).toBeTruthy(); expect(document.body.textContent).not.toContain('Removed from the line.');
 });
+
+async function openHelpPanel() {
+  const { HelpHost, loadHelpPanel } = await import('./HelpHost');
+  await loadHelpPanel();
+  const panel = () => document.querySelector<HTMLElement>('[data-help-panel]');
+  const open = async () => act(async () => document.querySelector<HTMLElement>('[data-help-launcher]')!.click());
+  const view = mount(h(HelpHost, { surface: 'desktop', noEngines: false, enginesOff: false, firstRun: null, askSlot: 'Ask' }));
+  await open();
+  expect(panel()!.querySelector('h2')).toBeTruthy();
+  return { view, panel, open };
+}
+
+it('Help closes with its button, Escape and an outside click', async () => {
+  const { panel, open } = await openHelpPanel();
+  act(() => panel()!.querySelector('button')!.click());
+  expect(panel()).toBeNull();
+  await open();
+  press('Escape', panel()!);
+  expect(panel()).toBeNull();
+  await open();
+  act(() => panel()!.click());
+  expect(panel()).toBeTruthy();
+  act(() => document.body.click());
+  expect(panel()).toBeNull();
+});
+
+it('Help yields to a new approval and stays out of its way', async () => {
+  const { view, panel, open } = await openHelpPanel();
+  const card = document.createElement('div');
+  card.dataset.approvalPanel = 'bar';
+  await act(async () => view.container.append(card));
+  expect(panel()).toBeNull();
+  await open();
+  expect(panel()).toBeNull();
+});
+
+it('losing the engine leaves a queued question removable', async () => {
+  const view = mount(tree());
+  await ask();
+  view.rerender(h(HelpAsk, { screenTitle: 'Settings', onOpenChat: vi.fn(), noEngine: true }));
+  click('Remove from line');
+  expect(f.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: 'cancelQueued' }));
+});

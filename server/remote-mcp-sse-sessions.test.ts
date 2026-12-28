@@ -211,6 +211,25 @@ describe("legacy HTTP+SSE sessions held by the harness", () => {
     expect(nowhere).toMatchObject({ ok: false, reason: "wrong-address" });
   });
 
+  it("a message the server refuses is a refusal, not a wrong address", async () => {
+    let status = 429;
+    const server = http.createServer((request, response) => {
+      if (request.method === "GET") { response.writeHead(200, { "content-type": "text/event-stream" }); response.write("event: endpoint\ndata: /messages\n\n"); return; }
+      response.writeHead(status, {}).end();
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const dialUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sse`;
+    try {
+      sessions = new RemoteSseSessions();
+      const opened = await openSession({ name: "legacy", generation: "g", url: dialUrl, headers: {}, confirmed: "this-computer" });
+      if (!opened.ok) throw new Error(`setup: ${JSON.stringify(opened)}`);
+      for (const [code, reason] of [[429, "refused"], [422, "refused"], [404, "wrong-address"], [503, "server-error"]] as const) {
+        status = code;
+        expect(await sessions.call(opened.sessionId, "legacy", "g", { jsonrpc: "2.0", id: code, method: "ping" }, { headers: {}, timeoutMs: 3_000, dialUrl, confirmed: "this-computer" })).toMatchObject({ ok: false, reason, status: code });
+      }
+    } finally { sessions?.closeAll(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  });
+
   it("REV2-5: one turn cannot hold every session: it is held to 4, and another turn can still open", async () => {
     fake = await startFakeRemoteMcp({ auth: "none", transport: "sse" });
     sessions = new RemoteSseSessions();

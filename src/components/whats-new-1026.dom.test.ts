@@ -21,7 +21,7 @@ import { localeChoices } from "@/locales";
 vi.mock("../../package.json", () => ({ version: "1.0.26", default: { version: "1.0.26" } }));
 // What the server answers for this install's What's new check ("already seen" unless a test says not),
 // and every path the app asked for.
-const server = vi.hoisted(() => ({ show: false, asked: [] as string[] }));
+const server = vi.hoisted(() => ({ show: false, asked: [] as string[], available: false }));
 vi.mock("@/state/store", async (original) => {
   const real = await original<typeof import("@/state/store")>();
   return {
@@ -31,10 +31,17 @@ vi.mock("@/state/store", async (original) => {
     useStoreIfAny: () => null,
     api: async (path: string) => {
       server.asked.push(String(path));
+      if (path === "/api/claude-code-import") return { available: server.available };
       return String(path).startsWith("/api/whats-new?") ? { version: "1.0.26", show: server.show } : {};
     },
   };
 });
+
+// Vite rewrites `new URL("./look.css", import.meta.url)` to a web address in a jsdom test; the same stylesheet is read by its path here.
+vi.mock("../../electron/look.mjs", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  windowStyles: () => readFileSync(join(process.cwd(), "electron/look.css"), "utf8"),
+}));
 
 // jsdom has no modal dialogs; the What's new dialog opens with showModal and closes on unmount.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
@@ -134,6 +141,22 @@ function bootDesktopBridge() {
   expect((window as { muragebox?: { startup?: { pendingWhatsNew?: unknown } } }).muragebox?.startup?.pendingWhatsNew).toBeTypeOf("function");
   return startup;
 }
+
+it("A13 an update offers a found setup only once across reopens", async () => {
+  localStorage.clear();
+  server.show = true;
+  server.available = true;
+  try {
+    await mountSidebar();
+    await vi.waitFor(() => expect(shown()).toContain("Claude Code found. Open import settings"), settle);
+    const dialog = document.querySelector("dialog[open]")!;
+    await act(async () => dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click());
+    await act(async () => { openWhatsNew(); });
+    await vi.waitFor(() => expect(shown()).toContain("NEW IN MURAGE"), settle);
+    expect(shown()).not.toContain("Claude Code found");
+    expect(server.asked.filter(path => path === "/api/claude-code-import")).toHaveLength(1);
+  } finally { server.available = false; localStorage.clear(); }
+});
 
 it("is built as 1.0.26", () => {
   expect(APP_VERSION).toBe("1.0.26");

@@ -62,24 +62,11 @@ describe("PhoneRoutineList", () => {
     for (const name of ["min-h-0", "flex-1", "overflow-y-auto"]) expect(root).toContain(name);
   });
 
-  it("replaces the week grid below md on a phone and opens the Run-now-only sheet", () => {
-    const page = read("../RoutineCalendarPage.tsx");
-    expect(page).toContain('{!canEdit && section === "calendar" && <PhoneRoutineList');
-    expect(page).toContain('onOpen={(routine) => setSheetRoutineId(routine.id)}');
-    expect(page).toContain('className={canEdit ? "flex min-h-0 flex-1" : "hidden min-h-0 flex-1 md:flex"}');
-    expect(page).toContain("{newOpen && <NewRoutineSheet lifecycle={lifecycle} chatOnly={!canEdit}");
-    expect(page).toContain("<RoutineSheet lifecycle={lifecycle} routine={sheetRoutine} canEdit={canEdit}");
-  });
 });
 
 describe("phone sheets", () => {
-  it("New routine on a phone offers the chat only, never Pick a time", () => {
-    const sheet = read("../routines/NewRoutineSheet.tsx");
-    expect(sheet).toContain('{!chatOnly && <button type="button" disabled={!hasWords} onClick={pickTime}');
-  });
-
-  it("Hire, New routine and the routine sheet rise from the bottom below md", () => {
-    for (const file of ["../hire/HireBotDialog.tsx", "../routines/NewRoutineSheet.tsx", "../routines/RoutineSheet.tsx"]) {
+  it("Hire and New routine rise from the bottom below md", () => {
+    for (const file of ["../hire/HireBotDialog.tsx", "../routines/NewRoutineSheet.tsx"]) {
       const source = read(file);
       expect(source, file).toContain("data-phone-bottom-sheet");
       expect(source, file).toMatch(/max-md:items-end|items-end justify-center bg-black\/50 p-0/);

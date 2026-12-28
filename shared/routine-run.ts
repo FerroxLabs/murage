@@ -4,6 +4,28 @@ export const CLOUD_ROUTINE_NOT_YET_EARLIER = "Cloud runs begin when Cloud approv
 /** A project routine whose project is closed or ended (F2, 1.0.4): Run now answers it, and a queued run fails with it. */
 export const PROJECT_CLOSED_COPY = "This project is closed. Reopen it to run its routines.";
 
+export const ROUTINE_RESULT_PREFIX = "rrun-";
+export function routineResultId(runId: string): string { return `${ROUTINE_RESULT_PREFIX}${runId}`; }
+
+interface RoutineWork {
+  botId: string;
+  target: string;
+  runOn: string;
+  timeoutMinutes?: number;
+  attachments?: readonly { id: string; kind: string; name: string; path: string; size: number }[];
+}
+
+/** A retry starts the current definition. Only offer and admit it for the work the owner saw fail. */
+export function sameRoutineWork(current: RoutineWork & { name: string; prompt: string }, run: RoutineWork & { routineName: string; prompt?: string }): boolean {
+  const files = current.attachments ?? [], previous = run.attachments ?? [];
+  return current.name === run.routineName && current.prompt === run.prompt && current.botId === run.botId
+    && current.target === run.target && current.runOn === run.runOn && current.timeoutMinutes === run.timeoutMinutes
+    && files.length === previous.length && files.every((file, index) => {
+      const old = previous[index];
+      return old && file.id === old.id && file.kind === old.kind && file.path === old.path && file.name === old.name && file.size === old.size;
+    });
+}
+
 /** Durable, non-actionable projection of one background routine run.
  *
  * The provider still runs in its isolated execution task. This small card is
@@ -22,6 +44,9 @@ export interface RoutineRunCardData {
   goalStatus?: "completed" | "needs-input" | "blocked" | "limit-reached" | "paused" | "stopped" | "failed";
   executionThreadId?: string;
   summary?: string;
+  /** The row of the run's own conversation (`executionThreadId`) that `summary` was cut from. Server side only: it is never sent to a
+   * client. The owner's own read of the card shows that row's words (transcript-page.ts ownerReportOf). */
+  summaryFrom?: string;
   error?: string;
   /** ROUTINE-DELIVER-1010: a run that did not finish says what to do next, in one plain line. */
   nextStep?: string;

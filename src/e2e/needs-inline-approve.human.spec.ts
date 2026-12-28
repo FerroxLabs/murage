@@ -18,6 +18,7 @@ import { inboxRequest, initializeInbox, type InboxAccess } from "../../server/in
 import type { InboxQuery, InboxStateUpdate } from "../../shared/inbox.ts";
 import { safeWipeSync } from "../../server/testing/safe-wipe.mjs";
 import { bulkEligibility, bulkKindKey } from "../../server/approve-all.ts";
+import { answersApart } from "./look-rules.ts";
 
 let vite: ViteDevServer, origin: string, root: string, db: DatabaseSync;
 /** An ordinary card of the owner's own turn, as the server stamps it at open (shared/fold-scopes.ts CardClass). */
@@ -458,4 +459,19 @@ test("Today: a failed answer keeps the row and says why on it; the row's own but
   await push.getByRole("button", { name: "Approve", exact: true }).click();
   await expectAnsweredOnToday(push);
   expect(answers.filter(answer => (answer as { requestId: string }).requestId === "req-push").at(-1)).toEqual({ requestId: "req-push", behavior: "allow" });
+});
+
+for (const width of [320, 390, 900, 1440]) test(`#46 at ${width}px the yes and the no of a request lie clearly apart, on Needs you, in its open card and on Today`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.goto(origin + "/__needs");
+  const push = row(page, "wants to push main to GitHub");
+  await expect(push.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await answersApart(push.getByRole("group").filter({ has: page.locator("[data-needs-quick]") }), width >= 390);
+  await push.getByRole("button", { name: "Show details" }).click();
+  await expect(push.getByRole("button", { name: "Allow once" })).toBeVisible();
+  await answersApart(push.getByRole("group", { name: "Answer" }));
+  await page.goto(origin + "/__today");
+  const today = todayRow(page, "wants to push main to GitHub");
+  await expect(today.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await answersApart(today.getByRole("group").filter({ has: page.locator("[data-needs-quick]") }));
 });

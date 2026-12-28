@@ -112,7 +112,7 @@ for (const viewport of VIEWPORTS) {
     await expect(page.getByText("This link points to this computer. Only continue if you started this server yourself.")).toBeVisible();
     expect(fake.requests.slice(sentBefore).filter((request) => request.method === "POST")).toHaveLength(0);
     await page.screenshot({ path: info.outputPath(`mcp-${viewport.name}-2-local-confirm.png`), fullPage: true });
-    await page.getByRole("button", { name: "Continue", exact: true }).nth(1).click();
+    await page.locator('[data-view="local-confirm"]').getByRole("button", { name: "Continue", exact: true }).click();
 
     // the ComfyUI shape: both ways in
     const host = "127.0.0.1:" + fake.port;
@@ -201,14 +201,14 @@ test("the sign-in waits for the browser and Cancel goes back (stub shell)", asyn
   await page.goto(origin + "/__mcp");
   await page.getByRole("button", { name: "Add server" }).click();
   await paste(page, fake.mcpUrl);
-  await page.getByRole("button", { name: "Continue", exact: true }).nth(1).click();
+  await page.locator('[data-view="local-confirm"]').getByRole("button", { name: "Continue", exact: true }).click();
   const host = "127.0.0.1:" + fake.port;
   await page.getByRole("button", { name: `Sign in to ${host}` }).click();
   await expect(page.getByText("Finish signing in in your browser. This window updates when you are done.")).toBeVisible();
   // the entry exists already, saved off as a sign-in entry, so the shell can act on it
   expect((await list()).servers.find((entry) => entry.kind === "remote")).toMatchObject({ enabled: false });
   await page.screenshot({ path: info.outputPath("mcp-phone-8-waiting.png"), fullPage: true });
-  await page.getByRole("button", { name: "Cancel" }).last().click();
+  await page.locator('[data-view]').getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("button", { name: `Sign in to ${host}` })).toBeVisible();
   expect(await noOverflow(page)).toBe(true);
 });
@@ -234,7 +234,7 @@ test("a failed sign-in leaves a key link that saves under the entry's revision, 
     await page.goto(origin + "/__mcp");
     await page.getByRole("button", { name: "Add server" }).click();
     await paste(page, plain.mcpUrl);
-    await page.getByRole("button", { name: "Continue", exact: true }).nth(1).click();
+    await page.locator('[data-view="local-confirm"]').getByRole("button", { name: "Continue", exact: true }).click();
     const signIn = page.getByRole("button", { name: `Sign in to 127.0.0.1:${plain.port}` });
     const link = page.getByRole("button", { name: "Use a key instead" });
     await expect(signIn).toBeVisible();
@@ -305,7 +305,7 @@ test("the browser sign-in runs end to end through main's sign-in code, against t
     await page.goto(origin + "/__mcp");
     await page.getByRole("button", { name: "Add server" }).click();
     await paste(page, signInFake.mcpUrl);
-    await page.getByRole("button", { name: "Continue", exact: true }).nth(1).click();
+    await page.locator('[data-view="local-confirm"]').getByRole("button", { name: "Continue", exact: true }).click();
     const host = "127.0.0.1:" + signInFake.port;
     await page.getByRole("button", { name: `Sign in to ${host}` }).click();
     await expect(page.getByText("Connected. 2 tools found.")).toBeVisible({ timeout: 20_000 });
@@ -341,7 +341,7 @@ test("the panel has no accessibility violations", async ({ page }, info) => {
   await page.goto(origin + "/__mcp");
   await page.getByRole("button", { name: "Add server" }).click();
   await paste(page, fake.mcpUrl);
-  await page.getByRole("button", { name: "Continue", exact: true }).nth(1).click();
+  await page.locator('[data-view="local-confirm"]').getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByRole("button", { name: "Use a key instead" })).toBeVisible();
   await page.addScriptTag({ content: readFileSync(axeScriptPath, "utf8") });
   const report = await page.evaluate(async () => (window as any).axe.run(document));

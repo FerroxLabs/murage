@@ -242,3 +242,49 @@ describe("H105 the review step says 'You have no bots yet' only once the roster 
     expect(text()).toContain(NONE);
   });
 });
+
+it("R2 review keeps a draft until discarded", async () => {
+  try {
+    await toReview(seedFrom(headerEntry));
+    const stop = window.muragebox!.skillRecorder!.stop;
+    expect(stop).toHaveBeenLastCalledWith("review");
+    const discard = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Discard recording"));
+    await act(async () => { discard!.click(); });
+    expect(stop).toHaveBeenLastCalledWith();
+    expect(text()).toContain("Start recording");
+  } finally { vi.unstubAllGlobals(); Reflect.deleteProperty(HTMLMediaElement.prototype, "play"); }
+});
+
+it("Start recording describes where microphone audio goes before capture", async () => {
+  mount(h(Harness, { seed: seedFrom(headerEntry) }));
+  await ready();
+  const start = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Start recording"));
+  const notice = document.getElementById(start?.getAttribute("aria-describedby") ?? "");
+  expect(notice?.textContent).toContain("microphone audio is sent to your transcription service");
+  expect(permissions).not.toHaveBeenCalled();
+});
+
+it("a denied microphone offers Settings and a deliberate retry after release", async () => {
+  workingCapture();
+  try {
+    const settings = vi.fn(async () => {});
+    Object.assign(window.muragebox!, { permOpenSettings: settings });
+    const stop = vi.fn();
+    displayMedia.mockResolvedValueOnce({ getVideoTracks: () => [{}], getTracks: () => [{ stop }] });
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"));
+    mount(h(Harness, { seed: seedFrom(cardStart) }));
+    await ready();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Microphone");
+    const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label)!;
+    await act(async () => button("Open System Settings").click());
+    expect(settings).toHaveBeenCalledWith("mic");
+    expect(pickerCalls()).toBe(0);
+    await act(async () => button("Try again").click());
+    expect(pickerCalls()).toBe(1);
+    expect(text()).toContain("Stop and review");
+  } finally {
+    vi.unstubAllGlobals();
+    Reflect.deleteProperty(HTMLMediaElement.prototype, "play");
+  }
+});
