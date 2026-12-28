@@ -38,7 +38,7 @@ function rig({ without = [], runtimeOptions = {} } = {}) {
   const api = {
     webNavigation: { onCompleted: { addListener: l => completion.add(l), removeListener: l => completion.delete(l) } },
     storage: { local: { get: async k => ({ [k]: store[k] }), set: async v => Object.assign(store, structuredClone(v)) } },
-    runtime: { getManifest: () => ({ version: '1.0.2' }) },
+    runtime: { getManifest: () => ({ version: '1.0.3' }) },
     tabs: {
       create: vi.fn(async ({ url }) => { const tab = { id: next++, url, windowId: 7 }; tabs.set(tab.id, tab); for (const l of completion) l({ tabId: tab.id, frameId: 0, url }); return tab; }),
       get: vi.fn(async id => { if (!tabs.has(id)) throw Error('missing'); return tabs.get(id); }),
@@ -133,7 +133,7 @@ describe('W22a tab group per bot', () => {
   it('one bot: the group carries its name and the nearest colour to its own', async () => {
     const r = rig(); await r.boot();
     await r.result(r.bind('bot_a', 'Dax', { botColor: '#01a492' }));
-    expect(r.api.tabs.group).toHaveBeenCalledWith({ tabIds: [1] });
+    expect(r.api.tabs.group).toHaveBeenCalledWith({ tabIds: [1], createProperties: { windowId: 7 } });
     expect(r.groupProps(42)).toEqual({ title: 'Dax', color: 'cyan' });
   });
   it('two bots: two groups, each with its own name and colour, never a shared tab', async () => {
@@ -142,7 +142,7 @@ describe('W22a tab group per bot', () => {
     await r.result(r.bind('bot_b', 'Mia', { botColor: '#7c3aed' }));
     expect(r.groupProps(42)).toEqual({ title: 'Dax', color: 'cyan' });
     expect(r.groupProps(43)).toEqual({ title: 'Mia', color: 'purple' });
-    expect(r.api.tabs.group.mock.calls.map(c => c[0])).toEqual([{ tabIds: [1] }, { tabIds: [2] }]);
+    expect(r.api.tabs.group.mock.calls.map(c => c[0])).toEqual([{ tabIds: [1], createProperties: { windowId: 7 } }, { tabIds: [2], createProperties: { windowId: 7 } }]);
     for (const [, props] of r.api.tabGroups.update.mock.calls) { expect(props).not.toHaveProperty('collapsed'); expect(JSON.stringify(props)).not.toMatch(/bot_[ab]/); }
     expect(r.api.tabGroups.move).not.toHaveBeenCalled();
   });
@@ -210,7 +210,7 @@ describe('W22b toolbar icon and badge on the bot\'s own tab', () => {
     expect({ bound: bound.error?.code, state: bound.result?.state, pictured: pictured.error?.code, drove: drove.error?.code, icon: r.last(r.api.action.setIcon, 1), chip: bound.error ? undefined : chipShown(r) }).toEqual({ bound: undefined, state: 'active', pictured: undefined, drove: undefined, icon: { tabId: 1, imageData: pixels(AVATAR) }, chip: true });
     // One assertion for the whole row: bound, still active, picture on the icon, a command driven, and the page chip up.
     // (Chrome gives tabs.group without the tabGroups permission; only tabGroups.update is missing.)
-    expect(r.api.tabs.group).toHaveBeenCalledWith({ tabIds: [1] });
+    expect(r.api.tabs.group).toHaveBeenCalledWith({ tabIds: [1], createProperties: { windowId: 7 } });
     expect(r.last(r.api.action.setBadgeText, 1)).toEqual({ tabId: 1, text: 'ON' });
   });
 });
@@ -487,18 +487,20 @@ function chipShown(r) {
 
 describe('one bot, several conversations', () => {
   const dax = { grant: 'on', grantBot: 'k_dax', botColor: '#01a492' };
-  it('two conversations of one bot share the bot\'s group; stopping one leaves the group to the other', async () => {
+  // 1.0.3 (browser step 1, P4): one group per chat. Until 1.0.2 the chats of one bot shared the bot's group.
+  it('two conversations of one bot have a group each; stopping one leaves the other\'s as it is', async () => {
     const r = rig(); await r.boot();
     await r.result(r.bind('bot_a', 'Dax', dax)); await r.result(r.bind('bot_b', 'Dax', dax)); await r.result(r.bind('bot_c', 'Mia', { grantBot: 'k_mia' }));
-    expect(r.api.tabs.group.mock.calls.map(c => c[0])).toEqual([{ tabIds: [1] }, { tabIds: [2], groupId: 42 }, { tabIds: [3] }]);
+    expect(r.api.tabs.group.mock.calls.map(c => c[0])).toEqual([{ tabIds: [1], createProperties: { windowId: 7 } }, { tabIds: [2], createProperties: { windowId: 7 } }, { tabIds: [3], createProperties: { windowId: 7 } }]);
+    const colours = [42, 43, 44].map(g => r.groupProps(g).color); expect(new Set(colours).size).toBe(3);
     await r.runtime.handlePanel({ action: 'stop', bindingId: 'bot_a' });
-    expect([r.api.tabs.ungroup.mock.calls, r.groupProps(42)]).toEqual([[[[1]]], { title: 'Dax', color: 'cyan' }]);
+    expect([r.api.tabs.ungroup.mock.calls, r.groupProps(42), r.groupProps(43)]).toEqual([[[[1]]], { title: 'Dax', color: 'cyan' }, { title: 'Dax', color: colours[1] }]);
   });
-  it('one conversation paused, one working: the shared group reads as working', async () => {
+  it('one conversation paused, one working: each group says its own state', async () => {
     const r = rig(); await r.boot();
     await r.result(r.bind('bot_a', 'Dax', dax)); await r.result(r.bind('bot_b', 'Dax', dax));
     await r.runtime.handlePanel({ action: 'pause', bindingId: 'bot_b' }); await r.command('avatar', { avatarId: AVATAR_ID, data: AVATAR }, 1, 'bot_a');
-    expect(r.groupProps(await r.api.tabs.group.mock.results[1].value).title).not.toMatch(/paused/);
+    expect([r.groupProps(42).title, r.groupProps(43).title]).toEqual(['Dax', 'Dax · paused']);
   });
   it('Off: no command of a sibling conversation runs while the first one is still being released', async () => {
     const r = rig(); await r.boot();
@@ -545,13 +547,14 @@ describe('review round 2: Off on any id, overlapping binds, standing Offs', () =
     const again = await r.command('bind', { profileId: 'profile_1', botName: 'Dax', approvedOrigins: [ORIGIN], panel: dax }, 2, 'bot_a');
     expect([again.error?.code, await state(r, 'bot_b')]).toEqual(['grant_off', 'active']);
   });
-  it('two binds of one bot that overlap still make one group', async () => {
+  it('two binds of one bot that overlap make one group each, in two colours', async () => {
     const r = rig(); await r.boot();
     let release; const held = new Promise(resolve => { release = resolve; });
     r.api.tabs.group.mockImplementationOnce(async () => { await held; return 42; });
     const first = r.bind('bot_a', 'Dax', dax), second = r.bind('bot_b', 'Dax', dax);
     await new Promise(resolve => setTimeout(resolve, 20)); release(); await first; await second;
-    expect(r.api.tabs.group.mock.calls.map(c => c[0])).toEqual([{ tabIds: [1] }, { tabIds: [2], groupId: 42 }]);
+    expect(r.api.tabs.group.mock.calls.map(c => c[0])).toEqual([{ tabIds: [1], createProperties: { windowId: 7 } }, { tabIds: [2], createProperties: { windowId: 7 } }]);
+    expect(r.groupProps(42).color).not.toBe(r.groupProps(43).color);
   });
   it('another bot does not wait for a bot whose group is still being made', async () => {
     const r = rig(); await r.boot();

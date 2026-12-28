@@ -13,7 +13,7 @@ import { announceSetupView } from "@/lib/app-events";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { FirstRunTiming } from "@/lib/first-run-timing";
-import { api } from "@/state/store";
+import { api, useStore, type Bot, type InstanceInfo } from "@/state/store";
 import { isCloudHome } from "@/lib/cloud-workspace";
 import type { SetupStep, SetupView } from "../../shared/setup";
 
@@ -259,6 +259,7 @@ export function readSetupView(force = false): Promise<SetupView | null> {
   if (!force && inFlight) return inFlight;
   const request = api("/api/setup")
     .then((view: SetupView) => {
+      if (inFlight !== request) return cached?.view ?? null;
       if (view && Array.isArray(view.steps)) {
         failedReads = 0;
         setReadGaveUp(false);
@@ -271,6 +272,7 @@ export function readSetupView(force = false): Promise<SetupView | null> {
       return cached?.view ?? null;
     })
     .catch((error: { status?: unknown } | null) => {
+      if (inFlight !== request) return cached?.view ?? null;
       if (error?.status === 403 || error?.status === 404) {
         refused = true;
         return null;
@@ -340,6 +342,27 @@ export function useSetupView(): { view: SetupView | null; refresh: () => void } 
   return { view, refresh: () => forgetSetupView() };
 }
 
+/** Setup describes the Chief's default. ChatView supplies this chat's effective pick, including any pin. */
+export function useChatSetupView(bot?: Bot | null): SetupView | null {
+  const { view } = useSetupView();
+  const { state: { instances } } = useStore();
+  if (!view) return null;
+  const pick = bot?.modelSelection;
+  const local = view.chiefLocalModel;
+  if (local?.place !== "here" && !view.agents.some(agent => agent.localModel?.place === "here")) return view;
+  // An added server keeps its id when its address changes. The picker clears its location immediately.
+  const current = (engine: string, id?: string) => !id?.startsWith("srv_") ||
+    instances.some(row => row.instanceId === engine && row.models.options.some(option => option.id === id && option.localPlace === "here"));
+  const matches = local?.place === "here" && local.id && pick?.model === local.id && !pick.connectionId &&
+    pick.instanceId === view.chiefInstanceId && view.agents.some(agent => agent.id === pick.instanceId) && current(pick.instanceId, local.id);
+  return {
+    ...view,
+    chiefLocalModel: local?.place === "here" && !matches ? undefined : local,
+    agents: view.agents.map(agent => agent.localModel?.place === "here" && (!matches || !current(agent.id, agent.localModel.id))
+      ? { ...agent, localModel: { ...agent.localModel, place: undefined } } : agent),
+  };
+}
+
 /** A burst of bot changes is one re-read, this long after the last. */
 export const BOT_CHANGE_REREAD_MS = 400;
 
@@ -350,11 +373,13 @@ type RosterBot = { id: string; hidden?: boolean; modelSelection?: { instanceId?:
  * the roster on every change: the first call is the baseline, a later change to the roster, a hide/archive or a bot's engine
  * re-reads the view once, however many changes arrive within the window.
  */
-export function createBotChangeRefresher(reread: () => void = forgetSetupView, ms = BOT_CHANGE_REREAD_MS): (bots: readonly RosterBot[]) => void {
+export function createBotChangeRefresher(reread: () => void = forgetSetupView, ms = BOT_CHANGE_REREAD_MS) {
   let seen: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
-  return (bots) => {
-    const signature = bots.map((bot) => `${bot.id}:${bot.hidden ? 1 : 0}:${bot.modelSelection?.instanceId ?? ""}`).join("|");
+  return (bots: readonly RosterBot[], instances: readonly InstanceInfo[] = []) => {
+    // The Engines feed changes on a refused login and on recovery, even when setup has stopped polling.
+    const signedOut = instances.filter(i => i.snapshot.authenticated === false).map(i => i.instanceId).sort();
+    const signature = JSON.stringify([bots.map(bot => [bot.id, !!bot.hidden, bot.modelSelection?.instanceId]), signedOut]);
     const changed = seen !== null && seen !== signature;
     seen = signature;
     if (!changed) return;
@@ -364,9 +389,10 @@ export function createBotChangeRefresher(reread: () => void = forgetSetupView, m
 }
 
 export function useRefreshSetupOnBotChange(bots: readonly RosterBot[]): void {
+  const { state: { instances } } = useStore();
   const refresher = useRef<ReturnType<typeof createBotChangeRefresher> | undefined>(undefined);
   refresher.current ??= createBotChangeRefresher();
-  useEffect(() => refresher.current?.(bots), [bots]);
+  useEffect(() => refresher.current?.(bots, instances), [bots, instances]);
 }
 
 /**

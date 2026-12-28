@@ -19,7 +19,7 @@ import { DATA_DIR } from "./config.ts";
 import { closeDatabase, database } from "./database.ts";
 import { DownloadRegistry, registryKey, type FsHooks } from "./download-registry.ts";
 import {
-  beginOutsideTurn, forgetAllTurnMarks, forgetOutsideState, restartOutsideForTests, markTurnOutside, ownWrite, ownWritten, turnOutsideRead, wireOutsideStore,
+  beginOutsideTurn, forgetAllTurnMarks, forgetOutsideState, restartOutsideForTests, markTurnOutside, ownWrite, ownWritten, sessionHasForeignMemory, turnOutsideMark, turnOutsideRead, wireOutsideStore,
 } from "./email/external-marks.ts";
 import { fileOutsideStore } from "./outside-store.ts";
 import { toolStartOutside } from "./outside-wire.ts";
@@ -27,7 +27,7 @@ import {
   OUTSIDE_WRITE_REFUSAL, OWN_HOLD_EXEMPT, OWN_TAINT_REFUSED, ownTaintRefused, OWN_MARKS_TOOLS, OWN_READ_CLEAN_TOOLS, OWN_WRITERS, notebookOutsideMark, ownCreatedBot, ownEnvelopeApplied, ownTargetOfBody, ownToolGate, ownWriteCommit, ownWritePlan,
   ownToolOfRoute, ownWriteTurnStartMark, ownPeerContentDelivered,
 } from "./outside-own.ts";
-import { markRecallRecords, markRecordOutsideDerived, memoryRecordsNotProvenClean, recordOutsideDerived } from "./memory/outside-derived.ts";
+import { markRecallRecords, markRecordOutsideDerived, memoryRecordsNotProvenClean, memoryRecordsVerdict, recordOutsideDerived } from "./memory/outside-derived.ts";
 import { appendMessage } from "./message-db.ts";
 import { chiefPromptRosterIds, individualAssistantRosterIds, type ChiefTeamMember } from "./chief-of-staff.ts";
 import { setMemoryMode } from "./memory/repository.ts";
@@ -447,8 +447,8 @@ describe("V1-1 the memory bundle, F2 memory_save on a marked turn", () => {
     const token = registry.mint({ botId: "bot", threadId: "thread", generation, depth: 10, kind: "memory", skillAuthoring: false });
     return fixtureMemoryAccess(registry, registry.resolve(`Bearer ${token}`)!, () => roster);
   }
-  function capture(id: string, text: string) {
-    captureSource(database(), { id, threadId: "thread", origin: { kind: "attended" }, kind: "text", speaker: "owner", outcome: "recorded", text });
+  function capture(id: string, text: string, speaker = "owner") {
+    captureSource(database(), { id, threadId: "thread", origin: { kind: "attended" }, kind: "text", speaker, outcome: "recorded", text });
     const work = claimMemoryJob("fixture")!; expect(work).toBeTruthy();
     publishMemoryWork(work, "fixture", captureWork(work));
     const row = database().prepare("SELECT revision FROM memory_sources WHERE id=?").get(id)!;
@@ -473,6 +473,39 @@ describe("V1-1 the memory bundle, F2 memory_save on a marked turn", () => {
     expect(turnOutsideRead("thread")).toBeNull();
     await bundle();
     expect(turnOutsideRead("thread")).toBe("memory");
+    expect(turnOutsideMark("thread")?.site).toBe("turn-start:memory:own-thread");
+  });
+  it.each([["owner", false], ["assistant", false], ["bot", false], ["other-bot", true], ["person:guest", true], ["", true]] as const)(
+    "checks every own-thread speaker in a mixed bundle (%s), for this session only", async (speaker, foreign) => {
+      realWire();
+      const owner = await pinned("first", "Use a teapot.", "first");
+      markRecordOutsideDerived(database(), owner);
+      capture("second", "Use a strainer.", speaker);
+      const row = database().prepare("SELECT record_id FROM memory_evidence WHERE source_id='second'").get()!;
+      pinMemory(ownerMemoryTicket(), String(row.record_id), 1, true);
+      beginOutsideTurn("thread", "i", "start", false);
+      expect((await bundle()).text).toContain("Use a strainer.");
+      expect(turnOutsideMark("thread")?.site).toBe("turn-start:memory");
+      expect(sessionHasForeignMemory("thread")).toBe(foreign);
+      beginOutsideTurn("thread", "i", "resume", true);
+      expect(sessionHasForeignMemory("thread")).toBe(foreign);
+      beginOutsideTurn("thread", "i", "fresh", false);
+      expect(sessionHasForeignMemory("thread")).toBe(false);
+      // Pin order can put the guest first. Also exercise the early outside verdict before the guest.
+      const records = [owner, String(row.record_id)].map(id => ({ id, version: 1 }));
+      expect(memoryRecordsVerdict(database(), records, "thread", "bot")).toBe("outside");
+      expect(sessionHasForeignMemory("thread")).toBe(foreign);
+    });
+  it("does not trust a missing record, a stale speaker or a failed bundle lookup", async () => {
+    realWire();
+    const id = await pinned("stale", "Use a teapot.", "stale");
+    captureSource(database(), { id: "stale", threadId: "thread", kind: "text", speaker: "owner", outcome: "recorded", text: "Revised" });
+    const broken = { prepare: () => { throw new Error("disk"); } } as unknown as DatabaseSync;
+    for (const [db, key] of [[database(), "missing"], [database(), id], [broken, id]] as const) {
+      beginOutsideTurn("thread", "i", "start", false);
+      memoryRecordsVerdict(db, [{ id: key, version: 1 }], "thread", "bot");
+      expect(sessionHasForeignMemory("thread")).toBe(true);
+    }
   });
   it("1.0.19 4.2 r3 (U3b): memory_search / memory_get mark at the release only when a returned record is not proven clean", async () => {
     realWire();

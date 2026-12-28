@@ -37,7 +37,8 @@ describe("the store's Allow paths", () => {
   it("every page call that raises an Allow hands its card and bot name over", () => {
     const read = (f: string) => readFileSync(join(__dirname, "..", "components", f), "utf8");
     expect(read("PendingApproval.tsx")).toMatch(/card: pending\.message\.card/);
-    expect(read("CallView.tsx").match(/botName: bot\.name/g)?.length).toBeGreaterThanOrEqual(2);
+    // one, not two: the spoken yes for the rest of the call, which raised the second, was removed
+    expect(read("CallView.tsx").match(/botName: bot\.name/g)?.length).toBe(1);
     expect(read("GroupCallView.tsx")).toMatch(/card: openApproval/);
   });
 });

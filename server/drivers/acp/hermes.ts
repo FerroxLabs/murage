@@ -17,7 +17,6 @@ import { assertFluxNotPaused } from "../../cloud-home/flux-home-gate.ts";
 // header" failure. Inject writes providers.<host> and session/set_model
 // `custom:<host>:<model>` instead.
 import { createHash } from "node:crypto";
-import { writeFileSync } from "../../counted-fs.ts";
 import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
@@ -36,7 +35,7 @@ import { mergeFluxCatalog } from "../../flux-surface.ts";
 import { decodeInjectId, hostApiKey, INJECT_SEP, localHost, mergeLocalInject } from "../local-inject.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import type { LocalHost } from "../local-inject.ts";
-import { displayConfigPath, NativeConfigRefusal } from "../native-config-file.ts";
+import { keepNativeConfigPrivate, readNativeConfigText, writeNativeConfigPrivate } from "../native-config-file.ts";
 import {
   DEFAULT_HERMES_PROFILE,
   hermesConfigDefault,
@@ -616,10 +615,24 @@ function upsertHermesProvider(text: string, hostId: string, baseUrl: string, api
   return `${prefix}\nproviders:\n${block}`;
 }
 
+/** The lines inside the top-level `providers:` section. An entry of the same name elsewhere (an MCP server called `ollama`)
+ * is the owner's and is never read as a provider. */
+function hermesProviderLines(lines: string[]): { from: number; to: number } {
+  const from = lines.findIndex((line) => /^providers:\s*$/.test(line)) + 1;
+  let to = from;
+  if (from) while (to < lines.length && !/^[^\s#]/.test(lines[to]!)) to++;
+  return { from, to };
+}
+
+function hermesProviderStart(lines: string[], hostId: string): number {
+  const { from, to } = hermesProviderLines(lines);
+  return lines.findIndex((line, index) => index >= from && index < to && line === `  ${hostId}:`);
+}
+
 /** Replace `  hostId:` through the next sibling 2-space key or a top-level key. */
 function replaceHermesHostBlock(text: string, hostId: string, block: string): string | null {
   const lines = text.split("\n");
-  const start = lines.findIndex((line) => line === `  ${hostId}:`);
+  const start = hermesProviderStart(lines, hostId);
   if (start < 0) return null;
   let end = start + 1;
   while (end < lines.length) {
@@ -637,20 +650,14 @@ export function removeHermesLocalHost(
   env: Record<string, string | undefined> = process.env,
 ): "removed" | "absent" {
   const path = join(hermesHome(env), "config.yaml");
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") return "absent";
-    throw new NativeConfigRefusal(displayConfigPath(path, probeFolder()), "unreadable", code);
-  }
+  const text = readNativeConfigText(path, probeFolder());
+  if (text === null) return "absent";
   const lines = text.split("\n");
-  const start = lines.findIndex((line) => line === `  ${host.id}:`);
+  const start = hermesProviderStart(lines, host.id);
   if (start < 0) return "absent";
   let end = start + 1;
   while (end < lines.length && !/^ {2}\S/.test(lines[end]!) && !/^\S/.test(lines[end]!)) end++;
-  writeFileSync(path, [...lines.slice(0, start), ...lines.slice(end)].join("\n"));
+  writeNativeConfigPrivate(path, [...lines.slice(0, start), ...lines.slice(end)].join("\n"), probeFolder());
   return "removed";
 }
 
@@ -676,24 +683,13 @@ export function ensureHermesInjectProvider(
   const dir = hermesHome(env);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "config.yaml");
-  let text = "";
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    text = "";
-  }
+  const text = readNativeConfigText(path, probeFolder()) ?? "";
   const next = upsertHermesProvider(text, inject.host, host.baseUrl, hostApiKey(host, env));
-  if (next !== text) writeFileSync(path, next, { mode: 0o600 });
-  // The file now holds the local server's bearer key: keep the folder and the file owner-only
-  // even when they already existed with a wider mode. Windows ignores POSIX modes.
-  if (process.platform !== "win32") {
-    try {
-      chmodSync(dir, 0o700);
-      chmodSync(path, 0o600);
-    } catch {
-      /* best effort: a read-only home must not stop the turn */
-    }
-  }
+  // The file holds the local server's bearer key: the folder and the file are the owner's only, even when they already
+  // existed with a wider mode.
+  if (next !== text) writeNativeConfigPrivate(path, next, probeFolder());
+  else keepNativeConfigPrivate(path);
+  keepNativeConfigPrivate(dir);
   return hermesAcpModelId(modelId) ?? modelId;
 }
 
@@ -703,9 +699,11 @@ export function hermesAcpModelId(modelId: string | null | undefined): string | n
   if (inject) return `custom:${inject.host}:${inject.model}`;
   // Hermes' own ACP ids are `<provider>:<model>` (`openrouter:qwen/qwen3.8-max`).
   // They are not inject ids and must be forwarded untouched; returning null here
-  // is what limited the picker to locally injected hosts.
+  // is what limited the picker to locally injected hosts. A model name may hold
+  // any character but a space (`openrouter:~vendor/model`, `…@date`, `…+tag`):
+  // a refused one would run on Hermes' own default instead of the owner's pick.
   const native = typeof modelId === "string" ? modelId.trim() : "";
-  if (native && !native.includes(INJECT_SEP) && /^[a-z0-9_-]+:[\w./:-]+$/i.test(native)) return native;
+  if (native && !native.includes(INJECT_SEP) && /^[a-z0-9_-]+:\S+$/i.test(native)) return native;
   return null;
 }
 
@@ -922,8 +920,9 @@ export async function fetchHermesAcpModels(
               .filter((m: any) => typeof m?.modelId === "string" && m.modelId)
               .map((m: any) => ({
                 id: m.modelId as string,
-                // Hermes labels these "OpenRouter · <model>"; keep its wording.
-                label: (typeof m.name === "string" && m.name.trim()) || (m.modelId as string),
+                // Hermes labels these "OpenRouter · <model>"; keep its wording. A name Murage cannot send would run on
+                // Hermes' own default, so the list says it.
+                label: ((typeof m.name === "string" && m.name.trim()) || (m.modelId as string)) + (hermesAcpModelId(m.modelId) ? "" : " (cannot be used in Murage)"),
                 custom: true as const,
               })),
           );

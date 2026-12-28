@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { probes, platforms } from '../catalog.mjs';
 import { withFixture, writeFixture, fixtureEnv } from '../fixture.mjs';
 import { makeContext, executeProbe } from '../engines.mjs';
@@ -34,6 +34,19 @@ async function recipe(probe, variant = 'healthy') {
   });
   assert.equal(existsSync(root), false, `${probe}: isolated fixture removed`);
   return outcome;
+}
+
+for (const [probe, value, expected] of [['P-F1', '', '131072'], ['P-F2', '20000', '131072'], ['P-F3', '262144', '262144']]) {
+  test(`MCP output bytes reach the ${probe} tool probe`, async t => {
+    const name = 'FUIGO_MAX_MCP_OUTPUT_BYTES', original = process.env[name];
+    t.after(() => { if (original === undefined) delete process.env[name]; else process.env[name] = original; });
+    process.env[name] = value;
+    await withFixture(async fixture => {
+      const ctx = makeContext(fixture, fakeBinary(fixture, probe, 'record-limit'), fixtureEnv(fixture), 5000);
+      await executeProbe(ctx, probes.find(row => row.probe === probe), sourceWitness(fixture));
+      assert.equal(readFileSync(ctx.file('limit'), 'utf8'), expected);
+    });
+  });
 }
 
 for (const probe of ['P-CU1', 'P-G1', 'P-F1', 'P-O1']) {

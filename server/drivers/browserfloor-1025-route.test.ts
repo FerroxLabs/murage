@@ -29,7 +29,7 @@ beforeAll(async () => {
     process.env.FAKE_CLAUDE_DUMP_EACH_TURN = '1';
     // A channel message (the guest row) reaches the engine with the product's metadata after it; the inert engine still holds the turn.
     process.env.FAKE_TELEGRAM_DIR = path.join(process.env.MURAGE_DATA_DIR, 'telegram'); fs.mkdirSync(process.env.FAKE_TELEGRAM_DIR);
-    await import(path.join(process.cwd(), 'server/testing/telegram-fetch-preload.mjs'));
+    await import(${JSON.stringify(new URL("../testing/telegram-fetch-preload.mjs", import.meta.url).href)});
     const { pathToFileURL } = await import('node:url');
     const originalCli = path.join(process.cwd(), 'server/testing/fake-claude-cli.ts'), cli = path.join(process.env.MURAGE_DATA_DIR, 'hold-fixture.ts');
     const hold = 'fixtureRequested(promptText(prompt), "__fixture_hold_authority__")';

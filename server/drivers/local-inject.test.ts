@@ -1,15 +1,15 @@
 import { useOutsideStoreFixture } from "../testing/outside-store-fixture.ts";
 import { fixtureBotFolder } from "../testing/bot-folder-fixture.ts";
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { fixtureCredentialFingerprint } from "../testing/fixture-dump.ts";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { applyDroidLocalAuthEnv, DroidAgentDriver, ensureDroidInjectModel } from "./acp/droid.ts";
-import { ensureGrokInjectSlug, GrokAgentDriver } from "./acp/grok.ts";
-import { applyKimiLocalModelEnv, ensureKimiInjectAlias, KimiAgentDriver } from "./acp/kimi.ts";
+import { applyDroidLocalAuthEnv, DroidAgentDriver, ensureDroidInjectModel, removeDroidLocalHost } from "./acp/droid.ts";
+import { ensureGrokInjectSlug, GrokAgentDriver, removeGrokLocalHost } from "./acp/grok.ts";
+import { applyKimiLocalModelEnv, ensureKimiInjectAlias, KimiAgentDriver, removeKimiLocalHost } from "./acp/kimi.ts";
 import { ensureOpenCodeInjectModel } from "./acp/opencode-go.ts";
 import { AntigravityDriver } from "./antigravity.ts";
 import { removeTempDirSync } from "../testing/cleanup.ts";
@@ -17,8 +17,9 @@ import { removeTempDirSync } from "../testing/cleanup.ts";
 const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-acp-cli.ts");
 const FAKE_AGY = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 import { recordEvents } from "../testing/events.ts";
-import { ensureHermesInjectProvider } from "./acp/hermes.ts";
-import { ensureQwenInjectModel } from "./acp/qwen.ts";
+import { ensureHermesInjectProvider, removeHermesLocalHost } from "./acp/hermes.ts";
+import { ensureQwenInjectModel, removeQwenLocalHost } from "./acp/qwen.ts";
+import { ensurePiInjectModel, removePiLocalHost } from "./pi.ts";
 import {
   applyClaudeInject,
   applyOpenAIInject,
@@ -27,6 +28,7 @@ import {
   encodeInjectId,
   contextWindowsFromPs,
   loadedIdsFromPayloads,
+  localHost,
   LOCAL_HOSTS,
   mergeLocalInject,
   resolveInjectId,
@@ -1017,6 +1019,34 @@ describe("ensureHermesInjectProvider", () => {
   });
 });
 
+describe("Hermes entries of the same name outside providers", () => {
+  const config = ["mcp_servers:", "  omlx:", "    command: my-own-tool", "", "providers:", "  other:", "    base_url: http://other", ""].join("\n");
+  const home = () => {
+    const dir = mkdtempSync(join(tmpdir(), "murage-hermes-scope-"));
+    scratchDirs.push(dir);
+    mkdirSync(join(dir, ".hermes"), { recursive: true });
+    writeFileSync(join(dir, ".hermes", "config.yaml"), config);
+    return { env: { HOME: dir }, read: () => readFileSync(join(dir, ".hermes", "config.yaml"), "utf8") };
+  };
+  it("adds the local server under providers and keeps the owner's own MCP server", () => {
+    const { env, read } = home();
+    ensureHermesInjectProvider("omlx::gemma-4-31b-it-bf16", env);
+    expect(read()).toContain("mcp_servers:\n  omlx:\n    command: my-own-tool\n");
+    expect(read().slice(read().indexOf("providers:"))).toMatch(/^ {2}omlx:\n {4}base_url: /m);
+    expect(read()).toContain("  other:\n    base_url: http://other");
+  });
+  it("removing the local server leaves the owner's own MCP server", () => {
+    const { env, read } = home();
+    const host = { id: "omlx" } as Parameters<typeof removeHermesLocalHost>[0];
+    expect(removeHermesLocalHost(host, env)).toBe("absent");
+    expect(read()).toBe(config);
+    ensureHermesInjectProvider("omlx::gemma-4-31b-it-bf16", env);
+    expect(removeHermesLocalHost(host, env)).toBe("removed");
+    expect(read()).toContain("  omlx:\n    command: my-own-tool");
+    expect(read()).not.toContain("127.0.0.1");
+  });
+});
+
 describe("ensureQwenInjectModel", () => {
   it("upserts an OpenAI-compatible provider without dropping existing rows", () => {
     const home = mkdtempSync(join(tmpdir(), "murage-qwen-inject-"));
@@ -1330,3 +1360,122 @@ describe("codex provider tables: retry caps follow the base_url host", () => {
 
 // Adapter turns in this suite use an isolated durable store.
 useOutsideStoreFixture();
+
+describe.skipIf(process.platform === "win32")("engine settings files that hold a model server's key", () => {
+  const PICK = "unsloth::local-model";
+  const KEY = "fixture-server-key";
+  const ENGINES = [
+    { name: "Grok", file: ".grok/config.toml", owned: '[cli]\nchannel = "alpha"\n', add: ensureGrokInjectSlug, remove: removeGrokLocalHost },
+    { name: "Kimi", file: ".kimi-code/config.toml", owned: 'default_model = "kimi"\n', add: ensureKimiInjectAlias, remove: removeKimiLocalHost },
+    { name: "Droid", file: ".factory/settings.json", owned: '{"hooks":{"Stop":[]}}', add: ensureDroidInjectModel, remove: removeDroidLocalHost },
+  ];
+  const mode = (path: string) => statSync(path).mode & 0o777;
+  const start = (file: string) => {
+    const home = mkdtempSync(join(tmpdir(), "murage-private-config-"));
+    scratchDirs.push(home);
+    const path = join(home, file);
+    mkdirSync(dirname(path), { recursive: true });
+    return { path, env: { HOME: home, UNSLOTH_STUDIO_AUTH_TOKEN: KEY } };
+  };
+
+  it.each(ENGINES)("$name: a new file is the owner's only", ({ file, add }) => {
+    const { path, env } = start(file);
+    add(PICK, env);
+    expect(readFileSync(path, "utf8")).toContain(KEY);
+    expect(mode(path)).toBe(0o600);
+  });
+
+  it.each(ENGINES)("$name: an open file is closed to others when the key goes in, and keeps the owner's settings", ({ file, owned, add }) => {
+    const { path, env } = start(file);
+    writeFileSync(path, owned);
+    chmodSync(path, 0o644);
+    add(PICK, env);
+    expect(readFileSync(path, "utf8")).toContain(KEY);
+    expect(readFileSync(path, "utf8")).toMatch(/alpha|kimi|Stop/);
+    expect(mode(path)).toBe(0o600);
+  });
+
+  it.each(ENGINES)("$name: a file an earlier version left open is closed on the next use, with nothing to write", ({ file, add }) => {
+    const { path, env } = start(file);
+    add(PICK, env);
+    const before = readFileSync(path, "utf8");
+    chmodSync(path, 0o644);
+    add(PICK, env);
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(mode(path)).toBe(0o600);
+  });
+
+  it.each(ENGINES)("$name: removing one server closes the file that still holds another's key", ({ file, add, remove }) => {
+    const { path, env } = start(file);
+    add(PICK, env);
+    add("omlx::other-model", env);
+    chmodSync(path, 0o644);
+    expect(remove(localHost("omlx")!, env)).toBe("removed");
+    expect(readFileSync(path, "utf8")).toContain(KEY);
+    expect(mode(path)).toBe(0o600);
+  });
+
+  it.each(ENGINES)("$name: a linked file stays a link, and the file it points at is closed", ({ file, owned, add }) => {
+    const { path, env } = start(file);
+    const real = join(env.HOME, "kept-elsewhere");
+    writeFileSync(real, owned);
+    chmodSync(real, 0o644);
+    symlinkSync(real, path);
+    add(PICK, env);
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);
+    expect(readFileSync(real, "utf8")).toContain(KEY);
+    expect(mode(real)).toBe(0o600);
+  });
+
+  const HAD = "https://owner.example/v1";
+  const ALL = [
+    ...ENGINES,
+    { name: "Hermes", file: ".hermes/config.yaml", owned: `model:\n  base_url: ${HAD}\n`, add: ensureHermesInjectProvider, remove: removeHermesLocalHost },
+    { name: "Qwen", file: ".qwen/settings.json", owned: `{"env":{"MINE":"${HAD}"}}`, add: ensureQwenInjectModel, remove: removeQwenLocalHost },
+    { name: "Pi", file: ".pi/agent/models.json", owned: `{"providers":{"mine":{"baseUrl":"${HAD}"}}}`, add: ensurePiInjectModel, remove: removePiLocalHost },
+  ];
+
+  // root reads and writes every file, so these two states exist only for an ordinary user
+  it.skipIf(process.getuid?.() === 0).each(ALL)("$name: a file that is there but can't be read is not taken for an empty one", ({ file, owned, add, remove }) => {
+    const { path, env } = start(file);
+    writeFileSync(path, owned);
+    chmodSync(path, 0o200);
+    for (const change of [() => add(PICK, env), () => remove(localHost("unsloth")!, env)]) {
+      expect(change).toThrow(/^Murage could not read .* and left it unchanged\./);
+      expect(mode(path)).toBe(0o200);
+    }
+    chmodSync(path, 0o600);
+    expect(readFileSync(path, "utf8")).toBe(owned);
+  });
+
+  it.each(ALL)("$name: a folder in the file's place is refused in plain words", ({ file, add }) => {
+    const { path, env } = start(file);
+    mkdirSync(path);
+    expect(() => add(PICK, env)).toThrow(/^Murage could not read .* and left it unchanged\./);
+  });
+
+  it.each(ALL)("$name: a file the owner made read-only stays read-only and is not written", ({ file, owned, add, remove }) => {
+    const { path, env } = start(file);
+    writeFileSync(path, owned);
+    chmodSync(path, 0o444);
+    expect(() => add(PICK, env)).toThrow(/^Murage may not write to .* and left it unchanged\./);
+    expect(readFileSync(path, "utf8")).toBe(owned);
+    expect(mode(path)).toBe(0o444);
+
+    chmodSync(path, 0o600);
+    add(PICK, env);
+    const withEntry = readFileSync(path, "utf8");
+    chmodSync(path, 0o444);
+    expect(() => remove(localHost("unsloth")!, env)).toThrow(/^Murage may not write to .* and left it unchanged\./);
+    expect(readFileSync(path, "utf8")).toBe(withEntry);
+    expect(mode(path)).toBe(0o444);
+  });
+
+  it.each(ALL.filter(({ name }) => name !== "Qwen" && name !== "Pi"))("$name: a read-only file that already has the entry is used as it is", ({ file, add }) => {
+    const { path, env } = start(file);
+    const id = add(PICK, env);
+    chmodSync(path, 0o444);
+    expect(add(PICK, env)).toEqual(id);
+    expect(mode(path)).toBe(0o444);
+  });
+});

@@ -47,6 +47,7 @@ import {
   forgetSetupView,
   useSetupReadGaveUp,
   useSetupView,
+  useChatSetupView,
 } from "./FirstRunChrome";
 import { FirstRunFluxCard, FirstRunNoKeyCard } from "./FirstRunFluxCard";
 import { FirstRunHelloCard } from "./FirstRunHelloCard";
@@ -214,7 +215,7 @@ function firstRunCardBody(bot: Bot, message: Message, variant: SetupCardVariant,
       return (
         <div className={FIRST_RUN_STACK}>
           <FirstRunSampleBriefCard hook />
-          <FirstRunFluxCard settled={settled} />
+          <FirstRunFluxCard settled={settled} bot={bot} />
         </div>
       );
     case "no-key":
@@ -291,7 +292,7 @@ function firstRunCardBody(bot: Bot, message: Message, variant: SetupCardVariant,
  * is the exact small lie this variant exists to avoid.
  */
 function FirstRunAgentsCard({ bot, settled }: { bot: Bot; settled: boolean }) {
-  const { view } = useSetupView();
+  const view = useChatSetupView(bot);
   const detect = FIRST_RUN_COPY.agents.detect;
   const detection = firstRunDetection(view);
   if (!view) return null;
@@ -304,7 +305,7 @@ function FirstRunAgentsCard({ bot, settled }: { bot: Bot; settled: boolean }) {
   // its engine being one that can answer here. Never the engine's default
   // model and never just a registered host: unsure is the Variant A line.
   const chiefEngineHere = !!view.chiefInstanceId && found.some((agent) => agent.id === view.chiefInstanceId);
-  const onLocal = chiefEngineHere ? view.chiefLocalModel : undefined;
+  const onLocal = chiefEngineHere && view.chiefLocalModel?.place === "here" ? view.chiefLocalModel : undefined;
   // The level, said once as an example, and only while it is true.
   const onAsk = permissionModeOf(bot) === "ask";
 
@@ -394,7 +395,7 @@ function FirstRunEngineRowView({ row }: { row: FirstRunEngineRow }) {
   return (
     <li className="flex items-start gap-2.5 rounded-lg border border-hairline/40 bg-inset px-3 py-2">
       <span aria-hidden="true" className="mt-0.5 shrink-0 text-ink-secondary">
-        {row.icon === "local" ? "▢" : "☁"}
+        {row.icon && (row.icon === "local" ? "▢" : "☁")}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-[14px] font-medium text-ink">{row.title}</span>

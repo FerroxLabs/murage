@@ -125,6 +125,24 @@ describe("Rule 14: three trusted sets, nothing else", () => {
     expect(gate.asked).toHaveLength(0);
   });
 
+  it("names each call it stopped to the driver, by the turn's secret, and no call it let run", async () => {
+    for (const mode of ["open", "bound"] as const) {
+      const gate = rig({ mode }), told: string[][] = [];
+      const ui = { editor: async () => JSON.stringify(mode === "open" ? { allow: true, input: { command: "ls" } } : { code: "allow" }), setStatus: (key: string, text: string) => { told.push([key, text]); } };
+      expect(await gate.call({ toolName: "mystery_tool", toolCallId: "stopped", input: {} }, { ui })).toMatchObject({ block: true });
+      expect(await gate.call({ toolName: "bash", toolCallId: "ran", input: { command: "ls" } }, { ui })).toBeUndefined();
+      expect(await gate.call({ toolName: "bash", toolCallId: "threw", input: { command: "ls" } }, { ui: { ...ui, editor: async () => { throw new Error("x"); } } })).toMatchObject({ block: true });
+      expect(told).toEqual([[`${PI_GATE_TITLE_PREFIX}${SECRET}`, "stopped"], [`${PI_GATE_TITLE_PREFIX}${SECRET}`, "threw"]]);
+      // an engine whose status call fails still gets the block
+      expect(await gate.call({ toolName: "mystery_tool", input: {} }, { ui: { ...ui, setStatus: () => { throw new Error("x"); } } })).toMatchObject({ block: true });
+    }
+  });
+
+  it("a throwing call id cannot undo a block", async () => {
+    const event = { toolName: "mystery_tool", input: {}, get toolCallId(): never { throw new Error("getter"); } };
+    await expect(rig().on.get("tool_call")!(event, { cwd: project, hasUI: true, ui: {} })).resolves.toEqual({ block: true, reason: PI_GATE_UNIDENTIFIED });
+  });
+
   it("the whole body is one try: a throwing editor or a throwing input getter RETURNS a block", async () => {
     const gate = rig();
     const boom = await gate.call({ toolName: "bash", input: { command: "ls" } }, { ui: { editor: async () => { throw new Error("x"); } } });
@@ -140,7 +158,7 @@ describe("Rule 14: three trusted sets, nothing else", () => {
     const event = { toolName: "a_b_c_2", input: { q: 1 } };
     expect(await gate.call(event)).toBeUndefined();
     expect(gate.asked[0]!.title).toBe(`${PI_GATE_TITLE_PREFIX}${SECRET}`);
-    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "a_b_c_2", mount: "a", mcpTool: "b_c", input: { q: 1 } });
+    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "a_b_c_2", mount: "a", mcpTool: "b_c", input: { q: 1 }, call: "c1" });
   });
 
   it("T59: an own tool runs unasked only for an exact (mountId, tool) pair; every other tool of the mount asks", async () => {
@@ -248,7 +266,7 @@ describe("Rules 13, 15, 73d: the editor ask", () => {
     const gate = rig();
     await gate.call({ toolName: "write", input: { path: "/etc/x", content: "BODY" } });
     await gate.call({ toolName: "edit", input: { path: "/etc/y", oldText: "o", newText: "n", edits: [{ oldText: "o", newText: "n" }] } });
-    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "write", input: { path: "/etc/x", content: "BODY" } });
+    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "write", input: { path: "/etc/x", content: "BODY" }, call: "c1" });
     expect(JSON.parse(gate.asked[1]!.prefill).input).toMatchObject({ oldText: "o", newText: "n" });
   });
 
@@ -335,7 +353,7 @@ describe("Rules 60 and 63: reads and searches", () => {
     symlinkSync(join(outside, ".ssh", "id_rsa"), join(project, "link.txt"));
     for (const path of [".env", join(outside, "plain.txt"), "link.txt", "a\u0000b"]) await gate.call({ toolName: "read", input: { path } });
     expect(gate.asked).toHaveLength(4);
-    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "read", input: { path: ".env" }, sensitive: "env" });
+    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "read", input: { path: ".env" }, sensitive: "env", call: "c1" });
   });
 
   it("1.0.4 09-1: a link to a key file asks with the gate's own verdict, so no mode answers it as an ordinary read", async () => {
@@ -343,9 +361,9 @@ describe("Rules 60 and 63: reads and searches", () => {
     const gate = rig();
     await gate.call({ toolName: "read", input: { path: "config-link" } });
     await gate.call({ toolName: "read", input: { path: join(outside, "plain.txt") } });
-    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "read", input: { path: "config-link" }, sensitive: "ssh" });
+    expect(JSON.parse(gate.asked[0]!.prefill)).toEqual({ tool: "read", input: { path: "config-link" }, sensitive: "ssh", call: "c1" });
     // outside the project is not a key file: no verdict rides along
-    expect(JSON.parse(gate.asked[1]!.prefill)).toEqual({ tool: "read", input: { path: join(outside, "plain.txt") } });
+    expect(JSON.parse(gate.asked[1]!.prefill)).toEqual({ tool: "read", input: { path: join(outside, "plain.txt") }, call: "c1" });
   });
 
   it("T86: link/../x climbs from the link's target and is outside", async () => {

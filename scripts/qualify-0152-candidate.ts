@@ -265,8 +265,8 @@ try {
   const memoryOn = await api("/api/memory/status");
   assert.equal(memoryOn.mode, "active");
   assert.equal((await request("/api/config?secretStorage=external", "PATCH", { imageGen: { key: "fixture-image-key" } })).status, 200);
-  const settings = await api("/api/images/settings", "POST", { enabled: true, connectionId: "openai", model: "gpt-image-2" });
-  assert.deepEqual(settings.selected, { connectionId: "openai", model: "gpt-image-2" });
+  const settings = await api("/api/images/settings", "POST", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" });
+  assert.deepEqual(settings.selected, { connectionId: "openai", model: "gpt-image-2.6-flare" });
   record("1. fresh isolated profile: two bots on two fixture engines, memory active, fixture image provider selected", { dataDir, url: fixture.info.url, seeded, reporter: reporter.id, artist: artist.id, installationId: memoryOn.installationId });
 
   // ── 2. two bots at once ───────────────────────────────────────────────
@@ -288,7 +288,7 @@ try {
 
   const firstClient = await session(firstMount);
   assert.ok(!existsSync(join(dataDir, "image-fixture-calls.json")), "no provider call before the first approval");
-  const pendingGenerate = firstClient.call("generate_image", { request_id: "candidate-generate", prompt: "Synthetic candidate fixture", connection_id: "openai", model: "gpt-image-2" });
+  const pendingGenerate = firstClient.call("generate_image", { request_id: "candidate-generate", prompt: "Synthetic candidate fixture", connection_id: "openai", model: "gpt-image-2.6-flare" });
   await approveNext(artist, "Approve image generation");
   const generated = await pendingGenerate;
   assert.ok(!generated.isError, generated.content?.[0]?.text);

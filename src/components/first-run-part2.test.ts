@@ -49,9 +49,9 @@ describe("hire in one sentence: defaults", () => {
 describe("hire in one sentence: the sheet", () => {
   const sheet = source("./hire/HireBotDialog.tsx");
   it("says the level a new bot really starts on", () => {
-    // A new bot carries no auto-approve (server/store.ts createBot), which reads as Ask.
+    // Disabled flags mean Ask, but the owner’s hire must use the actual default.
     expect(permissionModeOf({ autoApprove: false, fullAccess: false } as never)).toBe("ask");
-    expect(sheet).toMatch(/levelName\(permissionModeOf\(\{ autoApprove: false, fullAccess: false \}\)\)/);
+    expect(sheet).not.toMatch(/levelName\(permissionModeOf\(\{ autoApprove: false, fullAccess: false \}\)\)/);
   });
   it("hands focus back to the persistent sidebar trigger, not the chooser button that opening Hire removed (L6A-HIRE-FOCUS-RETURN)", () => {
     expect(sheet).toMatch(/returnFocusTo\?: HTMLElement \| null;/);

@@ -8,6 +8,17 @@ it("sends text as ordered native keystrokes without splitting Unicode code point
   expect(events.every(e=>e.eventType==="keyDown")).toBe(true);
   const press={type:"input_keyboard",eventType:"keyDown",key:"Enter"};expect(browserInputEvents(press)).toEqual([press]);
 });
+it("plain Cmd+A, C, V, X and Z from a Mac are the Ctrl keys of a browser that runs on Linux or Windows, and stay Cmd on a Mac", () => {
+  const press=(key:string,modifiers:number)=>({type:"input_keyboard",eventType:"keyDown",key,modifiers});
+  const [ALT,CTRL,META,SHIFT]=[1,2,4,8];
+  for (const host of ["linux","win32"] as const) {
+    for (const key of ["a","c","v","x","z"]) expect(browserInputEvents(press(key,META),host),`${host} ${key}`).toEqual([press(key,CTRL)]);
+    for (const key of ["a","c","v","x","z"]) for (const more of [SHIFT,ALT,CTRL,ALT|SHIFT]) expect(browserInputEvents(press(key,META|more),host),`${host} ${key} with ${more}: another shortcut, sent as it is`).toEqual([press(key,META|more)]);
+    expect(browserInputEvents(press("c",CTRL),host)).toEqual([press("c",CTRL)]);
+    expect(browserInputEvents(press("w",META),host),"no other key changes its meaning").toEqual([press("w",META)]);
+  }
+  expect(browserInputEvents(press("c",META),"darwin")).toEqual([press("c",META)]);
+});
 it("closing an unused relay asks the maintenance CLI once and retains its not-running receipt", async () => {
   const native=createNativeBrowser({command:"/nonexistent/engine-must-not-launch",args:[],env:{AGENT_BROWSER_SOCKET_DIR:"/nonexistent/murage-runtime",AGENT_BROWSER_SESSION:"idle"}});
   const run = vi.spyOn(ownedCloseCli, "run").mockResolvedValue({ code: 0, stdout: JSON.stringify({

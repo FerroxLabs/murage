@@ -13,8 +13,7 @@ export const LOCAL_COMPUTER_AUTO_WARNING =
  * one: Auto keeps a stop in front of destructive and sensitive actions and
  * Full access does not, so the Auto sentence would be a promise this mode
  * cannot keep. */
-export const LOCAL_COMPUTER_FULL_ACCESS_WARNING =
-  "Full access will let this bot click, type, and run tools on this computer without asking first. It still asks before deleting outside its folder, paying, messaging someone new, and reading your keys. Continue only if you are watching.";
+export const localComputerFullAccessWarning = () => t("ux.l1.localComputer.full", { still: t("ux.l1.confirm.fullStill") });
 
 export const LOCAL_COMPUTER_NO_LIMITS_WARNING = en["ux.lcopyb.level.unlimitedHere"];
 
@@ -58,7 +57,7 @@ function LocalComputerAutoWarningOpen({
         </BoxHead>
         <BoxBody className="pl-[50px] pr-5">
             <p id="local-auto-warning-body" className="mt-1.5 text-[13px] leading-relaxed text-ink-secondary">
-              {mode === "unlimited" ? t("ux.lcopyb.level.unlimitedHere") : mode === "full" ? LOCAL_COMPUTER_FULL_ACCESS_WARNING : LOCAL_COMPUTER_AUTO_WARNING}
+              {mode === "unlimited" ? t("ux.lcopyb.level.unlimitedHere") : mode === "full" ? localComputerFullAccessWarning() : LOCAL_COMPUTER_AUTO_WARNING}
             </p>
         </BoxBody>
         <BoxFoot className="px-5 pb-5 pt-4">

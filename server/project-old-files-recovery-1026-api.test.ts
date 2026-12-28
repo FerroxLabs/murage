@@ -8,7 +8,7 @@
 // Nothing here calls the copy step directly.
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { launchVerificationServer, type VerificationServer } from "../scripts/control-murage.ts";
 
@@ -24,7 +24,7 @@ const groups = () => JSON.parse(readFileSync(join(fixture.info.dataDir, "groups.
 const room = () => groups().find(g => g.id === roomId);
 /** Every file under a folder with its bytes, the notes file left out, sorted. */
 const tree = (root: string): string[] => !existsSync(root) ? [] : readdirSync(root, { recursive: true, encoding: "utf8" })
-  .filter(rel => !rel.endsWith("UPGRADE-NOTES.md") && lstatSync(join(root, rel)).isFile()).map(rel => `${rel} = ${readFileSync(join(root, rel), "utf8")}`).sort();
+  .filter(rel => !rel.endsWith("UPGRADE-NOTES.md") && lstatSync(join(root, rel)).isFile()).map(rel => `${rel.replaceAll(sep, "/")} = ${readFileSync(join(root, rel), "utf8")}`).sort();
 /** Soft wait for a pass after `stamp` to finish: never throws, so a base without the pass fails at the row's own assertion. */
 async function passAfter(stamp: number) {
   for (let i = 0; i < 150 && !(room()?.filesMergedAt > stamp && !room()?.oldFiles?.later); i++) await new Promise(r => setTimeout(r, 100));

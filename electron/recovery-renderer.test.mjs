@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { readFileSync } from "node:fs";
 import { JSDOM } from "jsdom";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { openInstallationRecoveryWindow } from "./installation-recovery-window.mjs";
+import * as backup from "./backup-mode.mjs";
 
 const read = name => readFileSync(new URL(`./recovery/${name}`, import.meta.url), "utf8");
 const visibleButtons = document => [...document.querySelectorAll("button[data-action]")].filter(button => !button.closest("[hidden]"));
@@ -41,3 +45,48 @@ for (const encryptedAvailable of [false, true]) {
     } finally { dom.window.close(); }
   });
 }
+
+test("every native recovery confirmation keeps Cancel first, default and escape", async () => {
+  class Window extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), { mainFrame: {}, setWindowOpenHandler() {} });
+    loadFile(file) { this.webContents.mainFrame.url = pathToFileURL(file).href; }
+    isDestroyed() { return false; }
+  }
+  let handle;
+  const prompts = [], operations = [];
+  const identity = vi.spyOn(backup, "readBackupIdentity").mockReturnValue({ recipient: "fixture" });
+  try {
+    const { window } = openInstallationRecoveryWindow({
+      BrowserWindow: Window, ipcMain: { handle: (_, fn) => { handle = fn; } },
+      baseDir: fileURLToPath(new URL(".", import.meta.url)), context: { dataDirectory: "/data" },
+      isAvailable: () => true, encryptedAvailable: () => true, canRestoreSeparate: () => true, canCaptureSeparate: () => true,
+      dialog: {
+        showOpenDialog: () => ({ filePaths: ["/backup"] }),
+        showSaveDialog: () => ({ filePath: "/copy" }),
+        showMessageBox: (_, options) => { prompts.push(options); return { response: 0 }; },
+      },
+      planSeparate: () => ({ dataDirectory: "/copy" }),
+      runCaptureSeparate: async confirm => { operations.push(await confirm({ destination: "/copy", installation: "/data" })); },
+      run(operation) {
+        operations.push(operation);
+        return { ok: true, operation, snapshotId: "snapshot", sha256: "a".repeat(64), reviewHash: "b".repeat(64), activationAvailable: operation === "review" };
+      },
+    });
+    const sender = window.webContents;
+    const act = (action, ids) => handle({ sender, senderFrame: sender.mainFrame }, { action, ...ids });
+    await act("backup-encrypted");
+    for (const [choose, restore] of [["choose-encrypted-backup", "restore-encrypted-new"], ["choose-separate-backup", "restore-separate"], ["choose-backup", "restore"]]) {
+      const { selection } = await act(choose);
+      await act(restore, { selectionId: selection.id });
+    }
+    const { review } = await act("review-installation");
+    await act("activate", { reviewId: review.id });
+    await act("rollback");
+    await act("capture-separate");
+    expect(prompts.map(p => p.buttons)).toEqual(["Make backup", "Restore and restart", "Restore into a new folder", "Restore backup", "Open restored copy", "Undo restore", "Make recovery copy"].map(name => ["Cancel", name]));
+    for (const prompt of prompts) expect(prompt).toMatchObject({ defaultId: 0, cancelId: 0, type: "warning" });
+    expect.soft(prompts[1].detail).toContain("the local VM, or folders outside Murage");
+    expect(prompts[1].detail).toContain("Without the recovery key a backup can't be opened.");
+    expect(operations).toEqual(["inspect-encrypted", "plan-restore", "plan-restore", "review", false]);
+  } finally { identity.mockRestore(); }
+});

@@ -46,7 +46,7 @@ async function openPicker() {
 
 it.each([
   ["Thinking", "native-b", { variant: "native-b" }],
-  ["Thread effort", "low", { effort: "low" }],
+  ["Effort", "low", { effort: "low" }],
 ] as const)("saving %s replaces the other saved effort field", async (label, value, expected) => {
   const container = await openPicker();
   const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
@@ -56,7 +56,8 @@ it.each([
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
   expect(fixture.dispatch).toHaveBeenCalledOnce();
-  expect(fixture.dispatch.mock.calls[0][0].selection).toEqual({ ...route, ...expected });
+  // The effort alone, on no model: the server keeps the model it holds, so nothing drawn here can bring an earlier one back.
+  expect(fixture.dispatch.mock.calls[0][0]).toEqual({ type: "setEffort", botId: "fixture-bot", threadId: "fixture-thread", ...expected });
 });
 
 it("a new model on the same engine clears both saved effort fields", async () => {

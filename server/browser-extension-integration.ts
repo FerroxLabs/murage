@@ -338,7 +338,6 @@ export class BrowserExtensionIntegration {
     // Owner interruption invalidates cards before the async state reconciliation.
     if (["stopped", "paused", "takeover", "unshared", "disconnected"].includes(message.event)) this.approvals.cancelBinding(message.bindingId);
     const entry = this.service?.status().bindings.find(binding => binding.bindingId === message.bindingId);
-    // A stop the app sent has already ended the task here; any other is the owner's own, pressed in the browser.
     if (message.event === "stopped" && entry) this.options.stopped?.(entry.threadId, entry.state === "stopped" ? undefined : entry.botId);
     // A Stop or a Resume settles a paused step. A Continue does not: the bot's reply goes on in this browser, and its end is the moment.
     const settles = message.event === "stopped" || (message.event === "resumed" && !(entry && "pausedReason" in entry && entry.pausedReason === "handoff"));
@@ -454,21 +453,6 @@ export class BrowserExtensionIntegration {
       await this.ownerAction(binding.bindingId, "stop");
       if (unsure) this.ownerLine(binding, BrowserExtensionIntegration.SWITCHED_TEXT);
     }
-  }
-  /** The owner authorized this bot's browser from this chat. If its newest task there is stopped, a new one starts (no sites, no tabs carried
-   * over). If Chrome cannot start it now, the stopped ones are forgotten, so the next bind is a first start and names its own reason;
-   * not when the owner pressed Stop meanwhile (`wanted`): then the chat stays stopped.
-   * Only an applied owner's choice reaches here (browser-mode-transition.ts, which already holds this bot's lifecycle gate). */
-  async startChat(botId: string, threadId: string, wanted: () => boolean = () => true): Promise<void> {
-    const profileId = this.options.bot(botId)?.browserExtensionProfileId;
-    if (!profileId) return;
-    const service = await this.start();
-    const mine = () => service.status().bindings.filter(item => item.botId === botId && item.threadId === threadId && item.profileId === profileId && item.clientId === "owner");
-    const newest = mine().at(-1);
-    if (newest?.state !== "stopped") return;
-    this.approvals.cancelBinding(newest.bindingId);
-    try { await service.startNewTask(newest.bindingId, wanted); }
-    catch { if (wanted() && mine().at(-1)?.state === "stopped") for (const old of mine()) await this.off(old.bindingId); }
   }
   /** When the owner last stopped browser work in this conversation, until they press Start again there. Read from the saved file while the
    * service has not started since a restart. */

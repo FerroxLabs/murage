@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 // The command a Linux user pastes to finish an update.
 //
@@ -63,13 +63,22 @@ export function stagedInstallFile(files, exists = existsSync) {
   return files?.find((file) => typeof file === "string" && file.length > 0 && exists(file));
 }
 
+/** Whether this system has the command, in the PATH or the folders a distribution puts it in. */
+export function commandOnSystem(name, path = process.env.PATH, exists = existsSync) {
+  return [...(path ?? "").split(":"), "/usr/bin", "/bin"].some((dir) => dir.length > 0 && exists(posix.join(dir, name)));
+}
+
 /** Throws for a package type with no builder, so a new target cannot reach
- * the banner with a command we never wrote. */
-export function packageInstallCommand(packageType, file) {
+ * the banner with a command we never wrote, and for our .deb unpacked by hand
+ * on a system without apt, where the command could only fail. */
+export function packageInstallCommand(packageType, file, hasCommand = commandOnSystem) {
   const build = Object.hasOwn(BUILDERS, packageType) ? BUILDERS[packageType] : undefined;
   if (!build) throw new Error(`No install command for package type ${JSON.stringify(packageType)}`);
   if (typeof file !== "string" || file.length === 0) {
     throw new Error("The downloaded package is no longer available. Download it again.");
+  }
+  if (packageType === "deb" && !hasCommand("apt-get")) {
+    throw new Error("This system has no apt, so it can't install the .deb update. Download the AppImage from the Murage releases page instead.");
   }
   return build(shellQuote(file));
 }

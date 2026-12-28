@@ -14,7 +14,7 @@ const table = vi.hoisted(() => ({ rows: [] as unknown[][], calls: 0 }));
 vi.mock("./engine-exclusion.ts", () => ({
   loadExclusionAddon: () => ({ processes: () => table.rows[Math.min(table.calls++, table.rows.length - 1)] }),
 }));
-// the 0.45.0-omb.1 row admits legacy-v1 (server/browser-panel-close-compat.test.ts and the native witness cover the row itself)
+// the 0.45.1-omb.3 row admits legacy-v1 (server/browser-panel-close-compat.test.ts and the native witness cover the row itself)
 vi.mock("./browser-engine.ts", async importOriginal => ({
   ...await importOriginal<typeof import("./browser-engine.ts")>(),
   closeCapability: () => ({ cap: "legacy-v1" }),

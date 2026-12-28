@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { murageRenderPlugins } from "./scripts/vite-render-plugin";
 import { chatChunkPreload } from "./scripts/chat-chunk-preload";
+import { lazyEnglish } from "./scripts/lazy-english";
 import { attentionWindowCopy } from "./scripts/attention-window-copy";
 import { precompressPlugin } from "./scripts/compress-dist.mjs";
 import { buildCommitPlugin } from "./scripts/build-commit-plugin.mjs";
@@ -34,7 +35,7 @@ export default defineConfig({
   // walTransformPlugin (D5, test runs only): re-creates the WAL test seams in the transformed copy of the WAL files; the product build never loads it.
   // precompressPlugin: `.br`/`.gz` copies of hashed assets for the browser
   // door, written after the bundle (build only; inert under vitest and dev).
-  plugins: [buildCommitPlugin(buildCommit), react(), tailwindcss(), murageRenderPlugins(), chatChunkPreload(), attentionWindowCopy(), precompressPlugin(), ...(process.env.VITEST ? [walTransformPlugin()] : [])],
+  plugins: [buildCommitPlugin(buildCommit), react(), tailwindcss(), murageRenderPlugins(), chatChunkPreload(), attentionWindowCopy(), lazyEnglish(), precompressPlugin(), ...(process.env.VITEST ? [walTransformPlugin()] : [])],
   experimental: {
     // The attention pages (pill, bubble, dock, tray panel) load from a packaged
     // file URL, where "/assets/..." is file:///assets/... and the window stays

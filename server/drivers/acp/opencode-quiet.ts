@@ -105,7 +105,7 @@ export function openCodeExitNote(captured: string): string | undefined {
   for (const line of captured.split("\n")) {
     if (!line) continue;
     let record: unknown;
-    try { record = JSON.parse(line); } catch { return; }
+    try { record = registerBusyloopPayloadSite("read", JSON.parse(line)); } catch { return; }
     const { type, category } = (record ?? {}) as { type?: unknown; category?: unknown };
     if (type !== "opencode_failure" || typeof category !== "string" || !Object.hasOwn(LABELS, category)) return;
     const label = openCodeFailureLabel(category as OpenCodeFailure);

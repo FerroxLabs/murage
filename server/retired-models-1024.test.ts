@@ -256,10 +256,10 @@ describe("S9 the limit offer (limitChoicesFor, server/index.ts) never names a re
     const { defaultModel } = await import("./default-engine.ts");
     const { filterFluxRows } = await import("./flux-surface.ts");
     const { withInstanceMark } = await import("./key-rejections.ts");
-    const { engineRowUsable } = await import("./limit-backup.ts");
-    const { limitChoicesFor } = wiring(["limitChoicesFor"], {
+    const { engineRowUsable, signInBilling } = await import("./limit-backup.ts");
+    const { limitChoicesFor } = wiring(["limitChoicesFor", "chatSignInBilling"], {
       registry: { instances: () => [instance] }, defaultModel, withoutRetiredModels,
-      filterFluxRows, withInstanceMark, engineRowUsable, connectedFuigoRows: () => [], backupUsable: () => true, engineNameOf: () => "Droid", engineBilling: () => "subscription", billingFactsOf: () => ({}),
+      filterFluxRows, withInstanceMark, engineRowUsable, signInBilling, connectedFuigoRows: () => [], backupUsable: () => true, engineNameOf: () => "Droid", engineBilling: () => "subscription", billingFactsOf: () => ({}),
     });
     const choices = await limitChoicesFor({ instanceId: "other", model: "gpt-5.5" }, Date.now()) as Array<{ selection: { model: string } }>;
     expect(choices.map((choice) => choice.selection.model)).toEqual(["claude-sonnet-5-5"]);
@@ -280,10 +280,10 @@ describe("r245 the limit offer never names a Flux pin that is ending (Astra on 2
     const { defaultModel } = await import("./default-engine.ts");
     const { filterFluxRows } = await import("./flux-surface.ts");
     const { withInstanceMark } = await import("./key-rejections.ts");
-    const { engineRowUsable } = await import("./limit-backup.ts");
-    const { limitChoicesFor } = wiring(["limitChoicesFor"], {
+    const { engineRowUsable, signInBilling } = await import("./limit-backup.ts");
+    const { limitChoicesFor } = wiring(["limitChoicesFor", "chatSignInBilling"], {
       registry: { instances: () => [instance] }, defaultModel, withoutRetiredModels,
-      filterFluxRows, withInstanceMark, engineRowUsable, connectedFuigoRows: () => [], backupUsable: () => true, engineNameOf: () => "Fuigo", engineBilling: () => "subscription", billingFactsOf: () => ({}),
+      filterFluxRows, withInstanceMark, engineRowUsable, signInBilling, connectedFuigoRows: () => [], backupUsable: () => true, engineNameOf: () => "Fuigo", engineBilling: () => "subscription", billingFactsOf: () => ({}),
     });
     const choices = await limitChoicesFor({ instanceId: "other", model: "gpt-5.5" }, Date.now()) as Array<{ selection: { model: string } }>;
     expect(choices.map((choice) => choice.selection.model)).toEqual(["flux-auto"]);

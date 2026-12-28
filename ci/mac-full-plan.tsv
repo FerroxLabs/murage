@@ -4722,7 +4722,6 @@
 65	src/components/EngineSetup.more-engines.dom.test.ts	0.0
 65	src/components/McpDraftCard.test.ts	0.0
 65	src/lib/browser-choice-flow.test.ts	0.2
-65	src/lib/call-grant.test.ts	0.0
 65	src/lib/screens-index.test.ts	0.1
 65	src/lib/settings-landing.test.ts	0.1
 65	src/state/client-capability-header.test.ts	0.4
@@ -5249,7 +5248,7 @@
 73	electron/cloud-desktop-grants.test.mjs	1.0
 73	electron/cloud-home-client.test.mjs	5.6
 73	electron/cloud-signin-bridge.test.mjs	0.0
-73	electron/cua-linux-runtime-0737.test.mjs	0.0
+73	electron/cua-linux-runtime-0841.test.mjs	0.0
 73	scripts/mobile-store-versions.test.mjs	0.3
 73	server/auto-approve-prompt.test.ts	1.9
 73	server/backup-after-restore.test.ts	4.2

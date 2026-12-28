@@ -16,7 +16,7 @@ import * as roomRequests from './room-requests.ts';
 import { createSpendGate, credIdOf, describeHolds } from './spend-gate.ts';
 import { fixtureFunctionSource } from './testing/runtime-source-fixture.ts';
 import { closeDatabase, database, isLockBusy, transaction } from './database.ts';
-import { BACKGROUND_BUSY_MS } from './db-busy.ts';
+import { BACKGROUND_BUSY_MS, isLowDisk } from './db-busy.ts';
 import { createWorkAdmission as createUnconfiguredAdmission, type WorkAdmissionDeps } from "./work-admission.ts";
 
 let db: DatabaseSync;
@@ -76,6 +76,7 @@ it('real admission and spend gate disagreement preserves the spend reason and ba
     roomRequestsChanged:() => {}, Date:{now:() => now},
     // The dispatcher and the extracted endRoomTurnRequest commit on the fixture server's same connection.
     appClosing:false, roomRequestEndsWaiting:new Set<string>(), isLockBusy, BACKGROUND_BUSY_MS,
+    ownerStoppedInSetup:() => false, roomRounds:new Map(), isLowDisk, failedSendSettles:new Map(), owedRoomEndKey:(id:string) => id, settleOwedEndsSoon:() => {},
     transaction };
   const indexSource = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
   const source = ['settleRoomTurnRequest', 'endRoomTurnRequest', 'inOwnerLineUntilDone'].map(name => fixtureFunctionSource(indexSource, name)).join('\n');

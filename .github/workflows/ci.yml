@@ -144,6 +144,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
@@ -346,6 +347,13 @@ jobs:
           CHROME_NO_SANDBOX: "1"
           T30A_OUT: ${{ runner.temp }}/presence-variants
         run: pnpm test:scripts
+      - name: Shared look parts in a real browser
+        # Widths, touch sizes and keyboard focus of src/components/ui. Own page and own Vite, no harness, so it runs on
+        # every run; the human job runs only on full runs.
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        env:
+          MURAGE_E2E_DATA_DIR: ${{ runner.temp }}/murage-e2e-scratch
+        run: pnpm exec playwright test -c src/e2e/look-kit.config.ts
       - name: macOS backup and offline deliverable Node tests
         # The readers use textutil/sips and the generated-code boundary uses Seatbelt.
         if: runner.os == 'macOS'
@@ -412,6 +420,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
       - uses: ./.github/actions/setup-pnpm
@@ -557,6 +567,8 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 45 || 330 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/windows-ci-tools
         if: runner.os == 'Windows'
       - name: Validate scoped CI confirmation input
@@ -570,7 +582,8 @@ jobs:
         shell: bash
         run: |
           r25=ffc62f8bb92da768cc1da8b4727a16497d9ccfa8
-          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25"
+          git fetch --no-tags --no-write-fetch-head --depth=1 origin "$r25" ||
+            git fetch --no-tags --no-write-fetch-head --depth=1 https://github.com/FerroxLabs/murage.git "$r25" # a private copy: no token is kept here
           mkdir -p .r25
           git archive "$r25" | tar -x -C .r25
           echo '/.r25/' >> .git/info/exclude
@@ -680,6 +693,8 @@ jobs:
           RUNNER_OS_NAME: ${{ matrix.os }}
           PLAN: ${{ matrix.os == 'windows-latest' && 'windows' || matrix.os == 'ubuntu-24.04' && 'ubuntu' || '' }}
           SHARD: ${{ matrix.vitest_shard }}/${{ matrix.os == 'windows-latest' && 60 || matrix.os == 'macos-latest' && 5 || 24 }}
+          # The small Mac runner starts Node with a 2 GB heap, and a long file ran out of it mid-run; Linux and Windows get 4 GB by default.
+          NODE_OPTIONS: ${{ matrix.os == 'macos-latest' && '--max-old-space-size=4096' || '' }}
         run: |
           case "$RUNNER_OS_NAME" in ubuntu-*) os=linux ;; macos-*) os=mac ;; windows-*) os=windows ;; *) exit 1 ;; esac
           # The real Windows backup round trip runs as a standard user in its own step below, never in an elevated shard.
@@ -1040,7 +1055,7 @@ jobs:
       - name: Run the H100 downgrade gate (controls + as shipped)
         shell: bash
         run: node node_modules/vitest/vitest.mjs run server/downgrade-1025-gate.test.ts -t 'H100 control|as shipped'
-      # The release right before this one: the step back Settings > About & updates offers (electron/previous-release.mjs). The shipped
+      # The release before that, still in the Help menu. The shipped
       # 1.0.26 tree is the public commit behind the v1.0.26 tag; a checkout without it (a fork, a private copy) fetches it.
       - name: Run the H100 downgrade gate v1.0.26
         shell: bash
@@ -1053,6 +1068,19 @@ jobs:
           mkdir "$old"
           git archive "$r26" server shared src scripts electron native testing package.json bot-library skills-library library skills tsconfig.json | tar -x -C "$old"
           DOWNGRADE_1026_OLD_BUILD="$old" node node_modules/vitest/vitest.mjs run server/downgrade-1026-gate.test.ts
+      # The release right before this one: the step back Settings > About & updates offers (electron/previous-release.mjs). The shipped
+      # 1.0.27 tree is the public commit behind the v1.0.27 tag; a checkout without it (a fork, a private copy) fetches it.
+      - name: Run the H100 downgrade gate v1.0.27
+        shell: bash
+        run: |
+          r27=6429acab367b161db0e38cc9e6e39353e06580bd
+          old=.downgrade-1027-old-ci
+          get() { git fetch --no-tags --no-write-fetch-head --depth=1 "$1" "$r27"; }
+          git cat-file -e "$r27^{commit}" 2>/dev/null || get origin || get https://github.com/FerroxLabs/murage.git || {
+            echo "::error::The shipped 1.0.27 source ($r27) could not be fetched, so the step back to 1.0.27 was not tested."; exit 1; }
+          mkdir "$old"
+          git archive "$r27" server shared src scripts electron native testing package.json bot-library skills-library library skills tsconfig.json | tar -x -C "$old"
+          DOWNGRADE_1027_OLD_BUILD="$old" node node_modules/vitest/vitest.mjs run server/downgrade-1027-gate.test.ts
 
   extended:
     # EXTENDED tests (ci/extended-tests.txt): Linux only, visible, never blocking. Job-level continue-on-error keeps

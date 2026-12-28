@@ -134,6 +134,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   // CROSS-CHAT-READ-1019: the share card, Share / Don't share and the composer entry; the route itself requires the owner's desktop or companion origin
   { methods: ["GET"], path: re(`/api/room-shares/${ID}`), class: "companion", why: "the owner reads a bot's share request card (room-shares.ts shareCard), owner origin only" },
   { methods: ["POST"], path: re(`/api/room-shares/${ID}/(share|decline)`), class: "companion", cloudWrite: "step-up", why: "the owner shares the exact excerpts or keeps them private, with the draft's nonce and digest" },
+  { methods: ["GET"], path: re(`/api/groups/${ID}/room-shares`), class: "companion", why: "which room members the owner can add from a private chat (shareMounts), owner origin only" },
   { methods: ["POST"], path: re(`/api/groups/${ID}/room-shares`), class: "companion", cloudWrite: "step-up", why: "the owner's composer entry asks the same picker for a room member" },
   { methods: ["GET"], path: "/api/inbox", class: "companion", why: "the phone's Inbox, scoped to the conversations its sidebar shows (inbox-access.ts)" },
   { methods: ["POST"], path: "/api/inbox/state", class: "companion", cloudWrite: "ordinary", why: "read, snooze and clear marks on items inside that same list" },
@@ -257,6 +258,7 @@ export const ROUTE_POLICY: readonly RoutePolicyEntry[] = [
   { methods: ["GET"], path: re(`/api/sends/${ID}/${ID}`), class: "conversation", why: "whether one send of a draft reached the server, same visibility as the transcript" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/owner`), class: "conversation", why: "which bot or room a thread belongs to, for a link to a conversation older than the roster window" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/suggested-next`), class: "companion", why: "only the owner can pick a next step from a visible reply" },
+  { methods: ["GET"], path: re(`/api/threads/${ID}/steps/${ID}/detail`), class: "companion", why: "what one step of a turn was asked and answered; only the owner, in his own conversation" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/open-cards`), class: "conversation", why: "the open request cards on the active branch of one thread" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/image`), class: "conversation", why: "an image in a transcript" },
   { methods: ["GET"], path: re(`/api/threads/${ID}/messages/${ID}/original`), class: "companion", why: "the owner's own \"show original\" of a reply kept under the owner mask, only in his own private chat (index.ts ownerOnlyTranscript, q1024-maskfix)" },

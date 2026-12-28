@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { FILE_DISPLAYS, type FileDisplay } from "../shared/file-display.ts";
 
+import { bundledFuigoPath, isAppImageFuigo } from "./env-path.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { createPrivateWindowsDirectories } from './windows-private-directory.ts';
 import { isCloudHome } from "./cloud-home/role.ts";
@@ -108,8 +109,7 @@ const localVmConfigSchema = z.object({
     .max(MAX_LOCAL_VM_MAX_INSTANCES)
     .optional(),
 });
-/** A named, shareable browser session ("Work", "Client A"). The id names a
- * durable Electron partition; user-controlled characters never reach it. */
+/** A named, shareable browser session ("Work", "Client A"). */
 const browserProfileSchema = z.object({
   // "guest" is the throwaway session's reserved id, never a saved profile
   // Lowercase is part of the storage contract: durable Chromium partition
@@ -123,8 +123,7 @@ const browserProfileSchema = z.object({
 const legacyBrowserProfileSchema = z.object({
   id: z.string().regex(LEGACY_BROWSER_PROFILE_ID).refine((id) => id !== "guest", "guest is reserved"),
   name: z.string().trim().min(1).max(40),
-  /** Exact #567 Electron partition identity. This is persisted only by the
-   * migration boundary; config PATCH callers cannot choose or redirect it. */
+  /** Durable partition identity. Config PATCH callers cannot choose or redirect it. */
   partitionId: z.string().regex(LEGACY_BROWSER_PROFILE_ID).refine((id) => id !== "guest", "guest is reserved").optional(),
 }).strict();
 
@@ -259,7 +258,7 @@ const browserProfilesSchema = z.array(browserProfileSchema).max(20).superRefine(
 });
 const featureConfigSchema = z.object({
   botsSharedAcrossTeams: z.boolean().optional(),
-  /** 1.0.9 phone tools. Off unless explicitly true; also needs a desktop host, the launch proof and an unshared workspace (server/phones/offered.ts). */
+  /** 1.0.9 phone tools. Off unless explicitly true; also needs a desktop host and the launch proof (server/phones/offered.ts). */
   phoneTools: z.boolean().optional(),
   /** WARM W1 D1 flag `warm.s2r`: mounted Claude S2-R + Codex reuse. On unless explicitly false (Windows: explicit true only, D55; server/drivers/warm-s2r-flag.ts). */
   warmS2r: z.boolean().optional(),
@@ -315,7 +314,7 @@ const appConfigSchema = z.object({
   automationsPaused: z.boolean().optional(),
   /** The No limits terms this install accepted (full-access.ts). One door, on the desktop proof: no generic config route. */
   noLimitsTermsVersion: z.number().int().nonnegative().optional(),
-  /** F33: the one Automatic-mode notice of a fresh install (automatic-default.ts). Written only at the fresh-install seed and by
+  /** F33: the one Full access notice of a fresh install (automatic-default.ts). Written only at the fresh-install seed and by
    *  its own desktop door; an upgraded install never has it, so it never sees the notice. */
   automaticNotice: z.enum(["pending", "acknowledged"]).optional(),
   modelProviders: z.object({ bank: z.string().max(200000).optional() }).strict().optional(),
@@ -536,8 +535,7 @@ export interface AppConfig {
   instances?: InstanceConfigMap;
 }
 export type BrowserProfile = z.output<typeof browserProfileSchema> & {
-  /** Exact durable Electron partition inherited from #567. Internal and
-   * immutable; omit from PATCH/config UI payloads. Absent means `id`. */
+  /** Immutable storage identity. Omit from PATCH payloads. Older profiles default to `id`. */
   partitionId?: string;
 };
 export type ConfigPatch = z.output<typeof appConfigPatchSchema>;
@@ -655,7 +653,7 @@ export function parseConfigPatch(value: JsonValue): ConfigPatch {
     throw Object.assign(new Error("No limits terms are accepted in the Murage app on the desktop."), { status: 400 });
   }
   if (value && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "automaticNotice")) {
-    throw Object.assign(new Error("The Automatic mode notice is answered in the Murage app on the desktop."), { status: 400 });
+    throw Object.assign(new Error("The Full access notice is answered in the Murage app on the desktop."), { status: 400 });
   }
   // The owner's time zone is applied to the running server as it is saved, so
   // it has one door: PUT /api/owner/timezone (owner-time-zone.ts).
@@ -1099,14 +1097,13 @@ function writeConfigPatch(patch: ConfigWritePatch, profileSubject?: string): voi
   // the whole list is the unit of change: an add or a delete arrives as the
   // new list, never as a per-item merge
   if (checkedPatch.browserProfiles !== undefined) {
-    // `partitionId` is read-only migration metadata. A rename/list replace
-    // from the renderer omits it, so carry it forward only for an unchanged
-    // canonical id. A genuinely new id always gets its own fresh partition.
+    // A logical id can be reused after deletion. Only a retained profile owns the old partition.
     const existingProfiles = new Map(
       (storedProfiles.success ? storedProfiles.data : []).map((profile) => [profile.id, profile]),
     );
     const nextProfiles: BrowserProfile[] = checkedPatch.browserProfiles.map((profile) => {
-      const partitionId = existingProfiles.get(profile.id)?.partitionId;
+      const existing = existingProfiles.get(profile.id);
+      const partitionId = existing ? existing.partitionId : randomUUID();
       return partitionId ? { ...profile, partitionId } : profile;
     });
     const routingConflict = browserProfileReplacementConflict(
@@ -1123,6 +1120,12 @@ function writeConfigPatch(patch: ConfigWritePatch, profileSubject?: string): voi
       const current = jsonObjectSchema.safeParse(diskInstances[instanceId]);
       const merged: JsonObject = current.success ? { ...current.data } : {};
       Object.assign(merged, entry);
+      // Keep an explicit bundle selection distinct from the default, which may prefer PATH.
+      if (entry.driver === "fuigoAgent" && isJsonObject(merged.config) && typeof merged.config.cli === "string"
+        && isAppImageFuigo(merged.config.cli, bundledFuigoPath())) {
+        const { cli, ...rest } = merged.config;
+        merged.config = { ...rest, bundledFuigo: true };
+      }
       diskInstances[instanceId] = merged;
     }
     disk.instances = diskInstances;
@@ -1166,6 +1169,10 @@ export function withInstanceCli(
   const entry = map[instanceId];
   const cliKey = cli.trim();
   const currentConfig = jsonObjectSchema.safeParse(entry.config);
+  if (entry.driver === "fuigoAgent" && currentConfig.success && currentConfig.data.bundledFuigo === true) {
+    delete currentConfig.data.bundledFuigo;
+    entry.config = currentConfig.data;
+  }
   if (cliKey) {
     const nextConfig: JsonObject = currentConfig.success ? { ...currentConfig.data } : {};
     nextConfig.cli = cliKey;
@@ -1381,6 +1388,10 @@ export function allInstanceConfigs(cfg: AppConfig): InstanceConfigMap {
     // would turn the first workspace URL into a stale per-instance override.
     const entry = { ...sourceEntry };
     map[id] = entry;
+    if (entry.driver === "fuigoAgent" && isJsonObject(entry.config) && entry.config.bundledFuigo === true && !entry.config.cli) {
+      const cli = bundledFuigoPath();
+      if (cli) entry.config = { ...entry.config, cli };
+    }
     const environment = { ...entry.environment };
     // An instance with its own endpoint or key keeps its own credential: the
     // shared key goes only to instances that ride the workspace endpoint.

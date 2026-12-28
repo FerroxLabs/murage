@@ -458,6 +458,7 @@ export function BotMailboxCard({ bot }: { bot: { id: string; name: string } }) {
             address: address.trim(), ...(username.trim() ? { username: username.trim() } : {}), password, read, imap: endpoint(imap), smtp: endpoint(smtp) }); }}>
             <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.address}<input type="email" value={address} maxLength={254} onChange={event => setAddress(event.target.value)} className={field} /></label>
             <label className="block text-[13px]">{MAILBOX_SETTINGS_COPY.username}<input value={username} maxLength={320} onChange={event => setUsername(event.target.value)} className={field} /></label>
+            <p className="text-[13px] text-ink-secondary">{t("botEmail.outlook")}</p>
             {passwordInput}
             {server(MAILBOX_SETTINGS_COPY.incoming, imap, setImap, "imap")}
             {server(MAILBOX_SETTINGS_COPY.outgoing, smtp, setSmtp, "smtp")}

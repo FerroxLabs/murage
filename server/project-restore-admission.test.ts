@@ -99,7 +99,7 @@ ClaudeDriver.create = async function (input) {
   // fault "watchdog": the stalled-turn watchdog's stop runs and the engine closes, then the stop's bookkeeping throws an unexpected error.
   const faults = {
     reply: ["  try { replyState.invalidate(threadId); }", '  try { throw new Error("fixture: the reply state write failed"); }'],
-    watchdog: ["      void interruptDirectThread(turn.botId,turn.threadId).then(()=>{", '      void interruptDirectThread(turn.botId,turn.threadId).then(()=>{throw new Error("fixture: the stop bookkeeping failed");}).then(()=>{'],
+    watchdog: ["      void interruptDirectThread(turn.botId, turn.threadId, stalledRun.generation).then(closed => {", '      void interruptDirectThread(turn.botId, turn.threadId, stalledRun.generation).then(()=>{throw new Error("fixture: the stop bookkeeping failed");}).then(closed => {'],
   } as const;
   const replyFault = join(bin, "stop-fault.mjs");
   if (options.fault) writeFileSync(replyFault, `import {isMainThread} from 'node:worker_threads';

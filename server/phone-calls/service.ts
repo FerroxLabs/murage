@@ -37,6 +37,8 @@ const CREATE_WINDOW_MS = 15 * 60_000;
 const REASONS = new Set(["closed", "fully_booked", "needs_owner", "refused", "other", "phone_menu"]);
 const DASHBOARD = "https://dashboard.vapi.ai/calls";
 const OWNER_REFRESH_DEADLINE_MS = 2000;
+/** The longest a call waits for its caller to move to the current model. */
+const MODEL_CHANGE_WAIT_MS = 2000;
 /** CallRow.keeping before Keep's replacement row exists. */
 const KEEP_PENDING = "pending";
 
@@ -62,6 +64,7 @@ export class PhoneCallService {
   private readonly releasing = new Set<number>();
   private ownerRefresh: Promise<void> | undefined;
   private upgradeFailed = false;
+  private changing: Promise<void> | undefined;
   private releaseCursor = 0;
   private terminalHook: ((row: CallRow) => CallWriteOptions["within"] | undefined) | undefined;
   /** fprod3 N7: the server's botFenced; a call a fenced bot places is refused before the vendor is asked */
@@ -150,6 +153,11 @@ export class PhoneCallService {
     // I5: one request, one call. A repeat of this owner message, or an identical live call of this bot, gets that call's result.
     const earlier = this.sameRequestRow(ctx, identity);
     if (earlier) return this.repeatResult(earlier);
+    // A start without a connection left the old model: the call waits for the change, but only briefly for a vendor that does not answer.
+    // It comes before the check for an uncertain call: nothing may wait between that check and the stored intent.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.changeModels().catch(() => {}), new Promise(resolve => { timer = setTimeout(resolve, MODEL_CHANGE_WAIT_MS); })]);
+    clearTimeout(timer);
     await this.reconcileAbandoned();
     // An earlier cancellation call that was stopped may have run first: the vendor is asked before a second one is paid for.
     const earlierCancel = booking?.cancel ? this.rows.get(booking.cancel.by) : undefined;
@@ -586,8 +594,10 @@ export class PhoneCallService {
   }
 
   private async refreshOwnerCallsOnce(signal: AbortSignal): Promise<void> {
-    // An old-template revision is saved again at most once per owner refresh (D5 5.8b); a current one makes no request.
-    await this.upgradeTemplate();
+    // A revision without the call conduct rules is saved again at most once per owner refresh (D5 5.8b), and the list waits for it: it may
+    // not call before. One that only needs the current model goes on calling, so the list never waits for that.
+    const waits = this.revisions.staleTemplate() !== null, upgrade = this.upgradeTemplate();
+    if (waits) await upgrade; else upgrade.catch(() => {});
     await this.reconcileAbandoned(signal);
     // Analysis can arrive after the first ended response. Incomplete ended cards remain
     // eligible within the same read/concurrency limits; cancelled and abandoned rows do not.
@@ -667,12 +677,23 @@ export class PhoneCallService {
     return revision ? { revision: revision.number, settings: structuredClone(revision.settings) } : null;
   }
 
-  /** D5 5.8b: an active revision built before CALL_TEMPLATE_VERSION is saved again unchanged, off any turn (the start pass and,
-   * after a refusal, each owner refresh). Until a current revision is active, place answers not_set_up. */
+  /** D5 5.8b: an active revision built before CALL_CONDUCT_VERSION is saved again unchanged, off any turn (the start pass and,
+   * after a refusal, each owner refresh). Until a current revision is active, place answers not_set_up. A later one only gets the current model. */
   async upgradeTemplate(): Promise<void> {
     const settings = this.revisions.staleTemplate();
-    if (!settings) { this.upgradeFailed = false; return; }
+    if (!settings) { this.upgradeFailed = false; return this.changeModels(); }
     try { await this.saveSettings(settings); this.upgradeFailed = this.revisions.staleTemplate() !== null; } catch { this.upgradeFailed = true; }
+  }
+
+  /** Saved callers move to the current model where they are: the vendor is sent the model alone, so no other setting is written and an owner
+   * save under way is not touched. A refusal changes nothing: the old model answers until its last day, and the next start, owner refresh or
+   * call tries again. */
+  private changeModels(): Promise<void> {
+    return this.changing ??= (async () => {
+      for (const revision of this.revisions.oldModel(this.revisionsInUse())) {
+        try { await this.adapter.changeModel?.(revision); this.revisions.modelChanged(revision.number); } catch { /* tried again later */ }
+      }
+    })().finally(() => { this.changing = undefined; });
   }
 
   /** The owner page's line while calls are paused by a refused template upgrade. */

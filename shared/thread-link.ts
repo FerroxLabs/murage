@@ -3,11 +3,13 @@ const MAX_LENGTH = 2_048;
 const GITHUB = /^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(?:pull|issues)\/(\d+)(?:[/?#]|$)/i;
 const GITLAB_MR = /^https?:\/\/[^/]+\/.+\/-\/merge_requests\/(\d+)(?:[/?#]|$)/i;
 
-/** The normalised address, or null when it is not an http(s) address of at most 2048 characters. */
+/** The normalised address, or null when it is not an http(s) address of at most 2048 characters, or holds a user name or
+ * password: the link is shown to everyone who sees the conversation. */
 export function threadLinkUrl(value: unknown): string | null {
   if (typeof value !== "string" || value.length > MAX_LENGTH) return null;
   try {
     const url = new URL(value.trim());
+    if (url.username || url.password) return null;
     return (url.protocol === "http:" || url.protocol === "https:") && url.href.length <= MAX_LENGTH ? url.href : null;
   } catch {
     return null;

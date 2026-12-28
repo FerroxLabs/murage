@@ -50,7 +50,7 @@ describe("stall watchdog wiring (admission, exemptions, setup latch)", () => {
   it("binds the direct watch to its own engine turn, so another turn's completion leaves it (and its open card) in place", () => {
     const body = fn("startTurnAdmitting");
     // once dispatch returns, alongside the capability and lease binds
-    expect(body).toMatch(/projectTurnLeases\.bind\(threadId, dispatchClaimId, dispatch\.value\.turnId\);[\s\S]{0,300}watchdog\.bindProviderTurn\(threadId, dispatchClaimId, dispatch\.value\.turnId\);\s*if \(dispatch\.cancelled\)/);
+    expect(body).toMatch(/projectTurnLeases\.bind\(threadId, dispatchClaimId, dispatch\.value\.turnId\);[\s\S]{0,300}watchdog\.bindProviderTurn\(threadId, dispatchClaimId, dispatch\.value\.turnId\);\s*(?:(?:bindProviderTurn\(turnLineage|replyState\.bind\(dispatchClaimId|callSpeech\.bind\(threadId, bot\.id, dispatchClaimId), dispatch\.value\.turnId\);\s*)*clearDirectTurnDispatch\(threadId, dispatchClaimId\);/);
     // the fold names the completing turn and the generation that sent it
     expect(SOURCE).toContain("watchdog.settleCompleted(event.threadId, event.turnId, completedGeneration);");
     expect(SOURCE).toContain("const completedGeneration = event.turnId ? internalCapabilities.dispatchingGeneration(event.threadId, event.turnId) : undefined;");

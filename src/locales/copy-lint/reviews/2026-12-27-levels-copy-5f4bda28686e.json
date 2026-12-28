@@ -1,0 +1,1060 @@
+{
+  "version": 1,
+  "reviewer": {
+    "kind": "agent",
+    "name": "levels-copy-reader",
+    "account": "Independent read-only review of the eight access level translations for 1.0.28"
+  },
+  "author": "levels-editor",
+  "date": "2026-12-27",
+  "base": "d0832859d9a46c41b0626ddf70deb6f90966df34",
+  "scope": "strings and lint files without a valid review",
+  "strings": {
+    "en:ux.l1.level.autoDetail": {
+      "text": "May ask before paying, posting in public or deleting files outside its folder.",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.fullDetail": {
+      "text": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.unlimitedDetail": {
+      "text": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.row.read-given": {
+      "text": "Read a file you shared",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.row.write-own-folder": {
+      "text": "Save notes in its own folder",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.row.draft-reply": {
+      "text": "Create a Gmail draft",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.row.message-known": {
+      "text": "Email a known address through Gmail",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.row.someone-new-or-public": {
+      "text": "Send through Gmail to a new address or post in public",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.row.wipe-command": {
+      "text": "A command Murage recognizes as a disk or home folder wipe",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.stopColumn": {
+      "text": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.note.never-for-payment": {
+      "text": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.underTable": {
+      "text": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.confirm.fullStill": {
+      "text": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.confirm.unlimitedBody": {
+      "text": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.unlimitedSummary": {
+      "text": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "en:ux.l1.level.cell.can-run": {
+      "text": "Some actions can run without asking",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.unlimitedHere": {
+      "text": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.unlimited": {
+      "text": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.fullHere": {
+      "text": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.full": {
+      "text": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.channelHint": {
+      "text": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.peerSkip": {
+      "text": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.askDetail": {
+      "text": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.fullShort": {
+      "text": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "en:ux.lcopyb.level.extrasOnly": {
+      "text": "Switch to Full access or No limits to change the channel setting.",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.autoDetail": {
+      "text": "Kann vor Zahlungen, öffentlichen Beiträgen oder dem Löschen von Dateien außerhalb des eigenen Ordners nachfragen.",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.fullDetail": {
+      "text": "Kann vor Zahlungen, öffentlichen Beiträgen oder dem Löschen auf GitHub oder in einer Datenbank weiterhin nachfragen. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.unlimitedDetail": {
+      "text": "Deine Bots führen Befehle und Tools ohne Nachfrage aus, auch mit Inhalten von außen oder Befehlen, die Murage nicht lesen kann. Dabei können sie geschützte Dateien ändern und Schlüssel und Passwörter lesen oder senden. Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner. Gespeicherte Berechtigungsregeln blockieren keine Aktionen. Vollständig ausgeschaltete Funktionen bleiben aus, bis du sie einschaltest. Murage sagt dir ohne Karte, was ausgeschaltet ist und wo du es einschalten kannst. Ausgeschaltete Kanalnachrichten bleiben aus. Trigger-Links verwenden die Stufe des Bots. Routinen können auf einer niedrigeren Stufe laufen. Chats anderer Personen bleiben bei „Fragen“. Eine Vollzugriff-Einstellung aus 1.0.18 zählt nicht.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.row.read-given": {
+      "text": "Eine von dir freigegebene Datei lesen",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.row.write-own-folder": {
+      "text": "Notizen im eigenen Ordner speichern",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.row.draft-reply": {
+      "text": "Einen Entwurf in Gmail erstellen",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.row.message-known": {
+      "text": "Über Gmail an eine bekannte Adresse schreiben",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.row.someone-new-or-public": {
+      "text": "Über Gmail an eine neue Adresse schreiben oder öffentlich posten",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.row.wipe-command": {
+      "text": "Ein Befehl, den Murage als vollständiges Löschen einer Festplatte oder deines persönlichen Ordners erkennt",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.stopColumn": {
+      "text": "Gmail an eine neue Adresse, ein öffentlicher Beitrag, eine Löschung außerhalb des eigenen Ordners oder eine Zahlung",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.note.never-for-payment": {
+      "text": "Du kannst einer Routine keine dauerhafte Erlaubnis zum Bezahlen geben. Nach dem Lesen externer Inhalte werden Zahlungen abgelehnt.",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "Einige Abfragen und gewöhnliche Schreibvorgänge im eigenen Ordner können ohne Nachfrage ausgeführt werden.",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.underTable": {
+      "text": "Mit „Keine Grenzen“ können Aktionen ohne Rückfrage ausgeführt werden. Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner.",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.confirm.fullStill": {
+      "text": "Kann vor Zahlungen, öffentlichen Beiträgen oder dem Löschen auf GitHub oder in einer Datenbank weiterhin nachfragen. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.confirm.unlimitedBody": {
+      "text": "Mit {level} kann {bot} Befehle und Tools ohne Nachfrage ausführen. Inhalte von außen und Befehle, die Murage nicht lesen kann, laufen ebenfalls weiter. Dabei können sie geschützte Dateien ändern und Schlüssel und Passwörter lesen oder senden. Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner. Gespeicherte Berechtigungsregeln blockieren keine Aktionen. Vollständig ausgeschaltete Funktionen bleiben aus, bis du sie einschaltest. Murage sagt dir ohne Karte, was ausgeschaltet ist und wo du es einschalten kannst. Ausgeschaltete Kanalnachrichten bleiben aus. Trigger-Links verwenden die Stufe des Bots. Routinen können auf einer niedrigeren Stufe laufen. Chats anderer Personen bleiben bei „Fragen“. Eine Vollzugriff-Einstellung aus 1.0.18 zählt nicht.",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.unlimitedHere": {
+      "text": "Deine Bots führen Befehle und Tools ohne Nachfrage aus, auch mit Inhalten von außen oder Befehlen, die Murage nicht lesen kann. Dabei können sie geschützte Dateien ändern und Schlüssel und Passwörter lesen oder senden. Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner. Gespeicherte Berechtigungsregeln blockieren keine Aktionen. Vollständig ausgeschaltete Funktionen bleiben aus, bis du sie einschaltest. Murage sagt dir ohne Karte, was ausgeschaltet ist und wo du es einschalten kannst. Ausgeschaltete Kanalnachrichten bleiben aus. Trigger-Links verwenden die Stufe des Bots. Routinen können auf einer niedrigeren Stufe laufen. Chats anderer Personen bleiben bei „Fragen“. Eine Vollzugriff-Einstellung aus 1.0.18 zählt nicht. Das schließt Klicken und Tippen auf diesem Computer ein.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.unlimited": {
+      "text": "Deine Bots führen Befehle und Tools ohne Nachfrage aus, auch mit Inhalten von außen oder Befehlen, die Murage nicht lesen kann. Dabei können sie geschützte Dateien ändern und Schlüssel und Passwörter lesen oder senden. Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner. Gespeicherte Berechtigungsregeln blockieren keine Aktionen. Vollständig ausgeschaltete Funktionen bleiben aus, bis du sie einschaltest. Murage sagt dir ohne Karte, was ausgeschaltet ist und wo du es einschalten kannst. Ausgeschaltete Kanalnachrichten bleiben aus. Trigger-Links verwenden die Stufe des Bots. Routinen können auf einer niedrigeren Stufe laufen. Chats anderer Personen bleiben bei „Fragen“. Eine Vollzugriff-Einstellung aus 1.0.18 zählt nicht.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.fullHere": {
+      "text": "Macht ohne Nachfrage weiter, auch auf diesem Computer und vor dem Kontaktieren anderer Bots. Kann vor Zahlungen, öffentlichen Beiträgen oder dem Löschen auf GitHub oder in einer Datenbank weiterhin nachfragen. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt. Arbeit, die ein Trigger-Link einer anderen App startet, fragt weiterhin nach. Routinen behalten ihr eigenes Level und laufen nie über diesem.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.full": {
+      "text": "Macht ohne Nachfrage weiter, auch vor dem Kontaktieren anderer Bots. Kann vor Zahlungen, öffentlichen Beiträgen oder dem Löschen auf GitHub oder in einer Datenbank weiterhin nachfragen. In deinen eigenen Chats und Routinen kann ein Durchgang, der nichts von außen gelesen hat, auch ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen; sonst wird dafür gefragt, außer du hast es schon erlaubt. Arbeit, die ein Trigger-Link einer anderen App startet, fragt weiterhin nach. Routinen behalten ihr eigenes Level und laufen nie über diesem.",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.channelHint": {
+      "text": "An, solange du es nicht ausschaltest. Mit „Keine Grenzen“ laufen deine eigenen Kanalnachrichten ohne Nachfrage. Chats anderer Personen bleiben bei „Fragen“. Trigger-Links verwenden die Stufe des Bots. Routinen können auf einer niedrigeren Stufe laufen.",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.peerSkip": {
+      "text": "An, aber {level} überspringt das in deinen eigenen Chats und in Routinen auf dieser Stufe. Trigger-Links aus anderen Apps fragen bei Vollzugriff weiterhin nach. Trigger-Links verwenden die Stufe des Bots. Routinen können auf einer niedrigeren Stufe laufen. Wechsle zu Automatisch, um jedes Mal gefragt zu werden.",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.unlimitedSummary": {
+      "text": "Dieser Bot, seine Routinen und seine Trigger-Links laufen auf der Stufe „Keine Grenzen“, sofern du keine niedrigere Stufe wählst. Die Prüfung hält nur bei Anzeichen einer vollständigen Löschung an, etwa bei einer Festplatte oder deinem persönlichen Ordner.",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.askDetail": {
+      "text": "Du genehmigst die Aktionen. Schreiben im eigenen Ordner, einige Abfragen und bereits erlaubte Aktionen können ohne Nachfrage ausgeführt werden.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.fullShort": {
+      "text": "Macht ohne Nachfrage weiter. Kann vor Zahlungen oder öffentlichen Beiträgen weiterhin nachfragen. Hat der Durchgang nichts von außen gelesen, kann er ohne Nachfrage Dateien außerhalb des eigenen Ordners löschen und deine Schlüssel lesen.",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "de:ux.lcopyb.level.extrasOnly": {
+      "text": "Um die Kanaleinstellung zu ändern, wechsle zu „Voller Zugriff“ oder „Keine Grenzen“.",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "de:ux.l1.level.cell.can-run": {
+      "text": "Einige Aktionen können ohne Rückfrage ausgeführt werden",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.autoDetail": {
+      "text": "Puede preguntar antes de pagar, publicar en público o borrar archivos fuera de su carpeta.",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.fullDetail": {
+      "text": "Puede seguir preguntando antes de pagar, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.unlimitedDetail": {
+      "text": "Tus bots ejecutan comandos y herramientas sin preguntar, incluso con contenido externo o comandos que Murage no puede leer. Esto puede cambiar archivos protegidos y leer o enviar claves y contraseñas. La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal. Las reglas de permisos guardadas no bloquean acciones. Las funciones que desactivaste por completo siguen desactivadas hasta que las actives. Murage te dice qué está desactivado y dónde activarlo, sin tarjeta. Si desactivas los mensajes de canal, siguen desactivados. Los enlaces de activación usan el nivel del bot. Las rutinas pueden ejecutarse con un nivel inferior. Los chats de otras personas siguen en Preguntar. Una opción de Acceso total de 1.0.18 no cuenta.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.row.read-given": {
+      "text": "Leer un archivo que compartiste",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.row.write-own-folder": {
+      "text": "Guardar notas en su propia carpeta",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.row.draft-reply": {
+      "text": "Crear un borrador en Gmail",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.row.message-known": {
+      "text": "Enviar un correo a una dirección conocida por Gmail",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.row.someone-new-or-public": {
+      "text": "Escribir a una dirección nueva por Gmail o publicar en público",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.row.wipe-command": {
+      "text": "Un comando que Murage reconoce como un borrado de un disco o de tu carpeta personal",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.stopColumn": {
+      "text": "Un correo por Gmail a una dirección nueva, una publicación, un borrado fuera de su carpeta o un pago",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.note.never-for-payment": {
+      "text": "No puedes darle a una rutina permiso permanente para pagar. Tras leer contenido externo, se rechazan los pagos.",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "Algunas consultas y escrituras normales en su carpeta pueden continuar sin preguntar.",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.underTable": {
+      "text": "En Sin límites, las acciones pueden ejecutarse sin preguntar. La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal.",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.confirm.fullStill": {
+      "text": "Puede seguir preguntando antes de pagar, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.confirm.unlimitedBody": {
+      "text": "{level} permite que {bot} ejecute comandos y herramientas sin preguntar. El contenido externo y los comandos que Murage no puede leer también se ejecutan. Esto puede cambiar archivos protegidos y leer o enviar claves y contraseñas. La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal. Las reglas de permisos guardadas no bloquean acciones. Las funciones que desactivaste por completo siguen desactivadas hasta que las actives. Murage te dice qué está desactivado y dónde activarlo, sin tarjeta. Si desactivas los mensajes de canal, siguen desactivados. Los enlaces de activación usan el nivel del bot. Las rutinas pueden ejecutarse con un nivel inferior. Los chats de otras personas siguen en Preguntar. Una opción de Acceso total de 1.0.18 no cuenta.",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.unlimitedHere": {
+      "text": "Tus bots ejecutan comandos y herramientas sin preguntar, incluso con contenido externo o comandos que Murage no puede leer. Esto puede cambiar archivos protegidos y leer o enviar claves y contraseñas. La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal. Las reglas de permisos guardadas no bloquean acciones. Las funciones que desactivaste por completo siguen desactivadas hasta que las actives. Murage te dice qué está desactivado y dónde activarlo, sin tarjeta. Si desactivas los mensajes de canal, siguen desactivados. Los enlaces de activación usan el nivel del bot. Las rutinas pueden ejecutarse con un nivel inferior. Los chats de otras personas siguen en Preguntar. Una opción de Acceso total de 1.0.18 no cuenta. Esto incluye hacer clic y escribir en este ordenador.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.unlimited": {
+      "text": "Tus bots ejecutan comandos y herramientas sin preguntar, incluso con contenido externo o comandos que Murage no puede leer. Esto puede cambiar archivos protegidos y leer o enviar claves y contraseñas. La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal. Las reglas de permisos guardadas no bloquean acciones. Las funciones que desactivaste por completo siguen desactivadas hasta que las actives. Murage te dice qué está desactivado y dónde activarlo, sin tarjeta. Si desactivas los mensajes de canal, siguen desactivados. Los enlaces de activación usan el nivel del bot. Las rutinas pueden ejecutarse con un nivel inferior. Los chats de otras personas siguen en Preguntar. Una opción de Acceso total de 1.0.18 no cuenta.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.fullHere": {
+      "text": "Sigue adelante sin preguntar, también en este ordenador y antes de contactar con otros bots. Puede seguir preguntando antes de pagar, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido. El trabajo iniciado por el enlace de activación de otra app sigue preguntando. Las rutinas conservan su propio nivel y nunca se ejecutan por encima de este.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.full": {
+      "text": "Sigue adelante sin preguntar, también antes de contactar con otros bots. Puede seguir preguntando antes de pagar, publicar en público o borrar en GitHub o en una base de datos. En tus propios chats y rutinas, un turno que no ha leído nada de fuera también puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar; en otro caso, pregunta, salvo que ya lo hayas permitido. El trabajo iniciado por el enlace de activación de otra app sigue preguntando. Las rutinas conservan su propio nivel y nunca se ejecutan por encima de este.",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.channelHint": {
+      "text": "Activado salvo que lo desactives. En Sin límites, tus propios mensajes de canal se ejecutan sin preguntar. Los chats de otras personas siguen en Preguntar. Los enlaces de activación usan el nivel del bot. Las rutinas pueden ejecutarse con un nivel inferior.",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.peerSkip": {
+      "text": "Activado, pero {level} omite esta pregunta en tus propios chats y en las rutinas de ese nivel. Los enlaces de activación de otras apps siguen preguntando en Acceso total. Los enlaces de activación usan el nivel del bot. Las rutinas pueden ejecutarse con un nivel inferior. Cambia a Automático para que pregunte cada vez.",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.unlimitedSummary": {
+      "text": "Este bot, sus rutinas y sus enlaces de activación funcionan en el nivel «Sin límites», salvo que elijas un nivel inferior. La comprobación solo detiene la acción si detecta indicios de un borrado total, como borrar un disco o tu carpeta personal.",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.askDetail": {
+      "text": "Tú apruebas lo que hace. Puede escribir en su carpeta, hacer algunas consultas y realizar acciones ya autorizadas sin preguntar.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.fullShort": {
+      "text": "Sigue sin preguntar. Puede seguir preguntando antes de pagar o publicar en público. Si el turno no ha leído nada de fuera, puede borrar archivos fuera de su carpeta y leer tus claves sin preguntar.",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "es:ux.lcopyb.level.extrasOnly": {
+      "text": "Cambia a Acceso total o Sin límites para cambiar el ajuste del canal.",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "es:ux.l1.level.cell.can-run": {
+      "text": "Algunas acciones pueden ejecutarse sin preguntar",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.autoDetail": {
+      "text": "Peut demander avant de payer, de publier en public ou de supprimer des fichiers hors de son dossier.",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.fullDetail": {
+      "text": "Peut encore demander avant de payer, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.unlimitedDetail": {
+      "text": "Tes bots exécutent commandes et outils sans demander, même avec du contenu extérieur ou des commandes que Murage ne peut pas lire. Cela peut modifier des fichiers protégés et lire ou envoyer des clés et des mots de passe. La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel. Les règles d’autorisation enregistrées ne bloquent aucune action. Les fonctions que tu as entièrement désactivées le restent jusqu’à leur réactivation. Murage indique ce qui est désactivé et où le réactiver, sans carte. Les messages de canal désactivés restent désactivés. Les liens déclencheurs utilisent le niveau du bot. Les routines peuvent utiliser un niveau inférieur. Les chats des autres restent sur Demander. Un réglage Accès complet de 1.0.18 ne compte pas.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.row.read-given": {
+      "text": "Lire un fichier que tu as partagé",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.row.write-own-folder": {
+      "text": "Enregistrer des notes dans son dossier",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.row.draft-reply": {
+      "text": "Créer un brouillon dans Gmail",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.row.message-known": {
+      "text": "Écrire à une adresse connue via Gmail",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.row.someone-new-or-public": {
+      "text": "Écrire à une nouvelle adresse via Gmail ou publier en public",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.row.wipe-command": {
+      "text": "Une commande que Murage reconnaît comme un effacement d’un disque ou de ton dossier personnel",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.stopColumn": {
+      "text": "Un e-mail via Gmail à une nouvelle adresse, une publication, une suppression hors du dossier ou un paiement",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.note.never-for-payment": {
+      "text": "Tu ne peux pas donner à une routine une autorisation permanente de payer. Après la lecture de contenu externe, les paiements sont refusés.",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "Certaines recherches et les écritures ordinaires dans son dossier peuvent se faire sans demander.",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.underTable": {
+      "text": "En mode « Sans limites », les actions peuvent se faire sans demander. La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel.",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.confirm.fullStill": {
+      "text": "Peut encore demander avant de payer, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.confirm.unlimitedBody": {
+      "text": "{level} permet à {bot} d’exécuter commandes et outils sans demander. Le contenu extérieur et les commandes que Murage ne peut pas lire sont aussi exécutés. Cela peut modifier des fichiers protégés et lire ou envoyer des clés et des mots de passe. La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel. Les règles d’autorisation enregistrées ne bloquent aucune action. Les fonctions que tu as entièrement désactivées le restent jusqu’à leur réactivation. Murage indique ce qui est désactivé et où le réactiver, sans carte. Les messages de canal désactivés restent désactivés. Les liens déclencheurs utilisent le niveau du bot. Les routines peuvent utiliser un niveau inférieur. Les chats des autres restent sur Demander. Un réglage Accès complet de 1.0.18 ne compte pas.",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.unlimitedHere": {
+      "text": "Tes bots exécutent commandes et outils sans demander, même avec du contenu extérieur ou des commandes que Murage ne peut pas lire. Cela peut modifier des fichiers protégés et lire ou envoyer des clés et des mots de passe. La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel. Les règles d’autorisation enregistrées ne bloquent aucune action. Les fonctions que tu as entièrement désactivées le restent jusqu’à leur réactivation. Murage indique ce qui est désactivé et où le réactiver, sans carte. Les messages de canal désactivés restent désactivés. Les liens déclencheurs utilisent le niveau du bot. Les routines peuvent utiliser un niveau inférieur. Les chats des autres restent sur Demander. Un réglage Accès complet de 1.0.18 ne compte pas. Cela inclut les clics et la saisie sur cet ordinateur.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.unlimited": {
+      "text": "Tes bots exécutent commandes et outils sans demander, même avec du contenu extérieur ou des commandes que Murage ne peut pas lire. Cela peut modifier des fichiers protégés et lire ou envoyer des clés et des mots de passe. La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel. Les règles d’autorisation enregistrées ne bloquent aucune action. Les fonctions que tu as entièrement désactivées le restent jusqu’à leur réactivation. Murage indique ce qui est désactivé et où le réactiver, sans carte. Les messages de canal désactivés restent désactivés. Les liens déclencheurs utilisent le niveau du bot. Les routines peuvent utiliser un niveau inférieur. Les chats des autres restent sur Demander. Un réglage Accès complet de 1.0.18 ne compte pas.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.fullHere": {
+      "text": "Continue sans demander, y compris sur cet ordinateur et avant de contacter d'autres bots. Peut encore demander avant de payer, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé. Le travail lancé par le lien déclencheur d'une autre app demande encore. Les routines gardent leur propre niveau et ne dépassent jamais celui-ci.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.full": {
+      "text": "Continue sans demander, y compris avant de contacter d'autres bots. Peut encore demander avant de payer, de publier en public ou de supprimer sur GitHub ou dans une base de données. Dans tes propres discussions et routines, un tour qui n'a rien lu de l'extérieur peut aussi supprimer des fichiers hors de son dossier et lire tes clés sans demander ; sinon, il demande, sauf si tu l'as déjà autorisé. Le travail lancé par le lien déclencheur d'une autre app demande encore. Les routines gardent leur propre niveau et ne dépassent jamais celui-ci.",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.channelHint": {
+      "text": "Activé sauf si tu le désactives. En Sans limites, tes propres messages de canal s’exécutent sans demander. Les chats des autres restent sur Demander. Les liens déclencheurs utilisent le niveau du bot. Les routines peuvent utiliser un niveau inférieur.",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.peerSkip": {
+      "text": "Activé, mais {level} saute cette demande dans tes propres chats et les routines de ce niveau. Les liens de déclenchement d’autres applis demandent toujours en Accès complet. Les liens déclencheurs utilisent le niveau du bot. Les routines peuvent utiliser un niveau inférieur. Passe à Automatique pour être consulté à chaque fois.",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.unlimitedSummary": {
+      "text": "Ce bot, ses routines et ses liens déclencheurs fonctionnent au niveau « Sans limites », sauf si tu choisis un niveau inférieur. La vérification ne les interrompt qu’en cas de risque d’effacement complet, par exemple d’un disque ou de ton dossier personnel.",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.askDetail": {
+      "text": "Tu approuves ses actions. Il peut écrire dans son dossier, faire certaines recherches et effectuer des actions déjà autorisées sans demander.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.fullShort": {
+      "text": "Continue sans demander. Peut encore demander avant de payer ou de publier en public. Si le tour n'a rien lu de l'extérieur, il peut supprimer des fichiers hors de son dossier et lire tes clés sans demander.",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "fr:ux.lcopyb.level.extrasOnly": {
+      "text": "Passe à « Accès complet » ou « Sans limites » pour modifier le réglage du canal.",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "fr:ux.l1.level.cell.can-run": {
+      "text": "Certaines actions peuvent se faire sans demander",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.autoDetail": {
+      "text": "भुगतान करने, सार्वजनिक पोस्ट करने या अपने फ़ोल्डर के बाहर की फ़ाइलें मिटाने से पहले पूछ सकता है।",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.fullDetail": {
+      "text": "भुगतान करने, सार्वजनिक पोस्ट करने या GitHub या डेटाबेस में कुछ मिटाने से पहले अब भी पूछ सकता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो।",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.unlimitedDetail": {
+      "text": "आपके बॉट कमांड और टूल बिना पूछे चलाते हैं, बाहरी सामग्री या ऐसी कमांड के साथ भी जिन्हें Murage पढ़ नहीं सकता। इससे संरक्षित फ़ाइलें बदल सकती हैं और कुंजियाँ व पासवर्ड पढ़े या भेजे जा सकते हैं। जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना। सहेजे गए अनुमति नियम कार्रवाई नहीं रोकते। जिन सुविधाओं को आपने पूरी तरह बंद किया है, वे आपके चालू करने तक बंद रहती हैं। Murage बिना कार्ड के बताता है कि कौन-सी सुविधा बंद है और उसे कहाँ चालू करना है। चैनल संदेश बंद हैं तो बंद ही रहते हैं। ट्रिगर लिंक बॉट का स्तर इस्तेमाल करते हैं। रूटीन निचले स्तर पर चल सकते हैं। दूसरों की चैट पूछें पर रहती हैं। 1.0.18 की पूरी पहुँच सेटिंग को ऐसा चुनाव नहीं माना जाता।",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.row.read-given": {
+      "text": "आपकी साझा की गई फ़ाइल पढ़ना",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.row.write-own-folder": {
+      "text": "अपने फ़ोल्डर में नोट सहेजना",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.row.draft-reply": {
+      "text": "Gmail में ड्राफ़्ट बनाना",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.row.message-known": {
+      "text": "Gmail से किसी परिचित पते पर ईमेल भेजना",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.row.someone-new-or-public": {
+      "text": "Gmail से किसी नए पते पर ईमेल भेजना या सार्वजनिक पोस्ट करना",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.row.wipe-command": {
+      "text": "ऐसी कमांड जिसे Murage पूरी डिस्क या आपका होम फ़ोल्डर मिटाने की कमांड के रूप में पहचानता है",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.stopColumn": {
+      "text": "Gmail से नए पते पर ईमेल, सार्वजनिक पोस्ट, अपने फ़ोल्डर के बाहर कुछ मिटाना या भुगतान",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.note.never-for-payment": {
+      "text": "आप रूटीन को भुगतान की स्थायी अनुमति नहीं दे सकते। बाहर की सामग्री पढ़ने के बाद भुगतान अस्वीकार हो जाते हैं।",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "कुछ खोजें और अपने फ़ोल्डर में लिखने जैसे सामान्य काम बिना पूछे हो सकते हैं।",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.underTable": {
+      "text": "“कोई सीमा नहीं” पर काम बिना पूछे चल सकते हैं। जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना।",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.confirm.fullStill": {
+      "text": "भुगतान करने, सार्वजनिक पोस्ट करने या GitHub या डेटाबेस में कुछ मिटाने से पहले अब भी पूछ सकता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो।",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.confirm.unlimitedBody": {
+      "text": "{level} पर {bot} कमांड और टूल बिना पूछे चला सकता है। बाहरी सामग्री और वे कमांड भी चलती हैं जिन्हें Murage पढ़ नहीं सकता। इससे संरक्षित फ़ाइलें बदल सकती हैं और कुंजियाँ व पासवर्ड पढ़े या भेजे जा सकते हैं। जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना। सहेजे गए अनुमति नियम कार्रवाई नहीं रोकते। जिन सुविधाओं को आपने पूरी तरह बंद किया है, वे आपके चालू करने तक बंद रहती हैं। Murage बिना कार्ड के बताता है कि कौन-सी सुविधा बंद है और उसे कहाँ चालू करना है। चैनल संदेश बंद हैं तो बंद ही रहते हैं। ट्रिगर लिंक बॉट का स्तर इस्तेमाल करते हैं। रूटीन निचले स्तर पर चल सकते हैं। दूसरों की चैट पूछें पर रहती हैं। 1.0.18 की पूरी पहुँच सेटिंग को ऐसा चुनाव नहीं माना जाता।",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.unlimitedHere": {
+      "text": "आपके बॉट कमांड और टूल बिना पूछे चलाते हैं, बाहरी सामग्री या ऐसी कमांड के साथ भी जिन्हें Murage पढ़ नहीं सकता। इससे संरक्षित फ़ाइलें बदल सकती हैं और कुंजियाँ व पासवर्ड पढ़े या भेजे जा सकते हैं। जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना। सहेजे गए अनुमति नियम कार्रवाई नहीं रोकते। जिन सुविधाओं को आपने पूरी तरह बंद किया है, वे आपके चालू करने तक बंद रहती हैं। Murage बिना कार्ड के बताता है कि कौन-सी सुविधा बंद है और उसे कहाँ चालू करना है। चैनल संदेश बंद हैं तो बंद ही रहते हैं। ट्रिगर लिंक बॉट का स्तर इस्तेमाल करते हैं। रूटीन निचले स्तर पर चल सकते हैं। दूसरों की चैट पूछें पर रहती हैं। 1.0.18 की पूरी पहुँच सेटिंग को ऐसा चुनाव नहीं माना जाता। इसमें इस कंप्यूटर पर क्लिक करना और टाइप करना भी शामिल है।",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.unlimited": {
+      "text": "आपके बॉट कमांड और टूल बिना पूछे चलाते हैं, बाहरी सामग्री या ऐसी कमांड के साथ भी जिन्हें Murage पढ़ नहीं सकता। इससे संरक्षित फ़ाइलें बदल सकती हैं और कुंजियाँ व पासवर्ड पढ़े या भेजे जा सकते हैं। जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना। सहेजे गए अनुमति नियम कार्रवाई नहीं रोकते। जिन सुविधाओं को आपने पूरी तरह बंद किया है, वे आपके चालू करने तक बंद रहती हैं। Murage बिना कार्ड के बताता है कि कौन-सी सुविधा बंद है और उसे कहाँ चालू करना है। चैनल संदेश बंद हैं तो बंद ही रहते हैं। ट्रिगर लिंक बॉट का स्तर इस्तेमाल करते हैं। रूटीन निचले स्तर पर चल सकते हैं। दूसरों की चैट पूछें पर रहती हैं। 1.0.18 की पूरी पहुँच सेटिंग को ऐसा चुनाव नहीं माना जाता।",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.fullHere": {
+      "text": "बिना पूछे चलता रहता है, इस कंप्यूटर पर और दूसरे बॉट से संपर्क करने से पहले भी। भुगतान करने, सार्वजनिक पोस्ट करने या GitHub या डेटाबेस में कुछ मिटाने से पहले अब भी पूछ सकता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो। दूसरे ऐप के ट्रिगर लिंक से शुरू हुआ काम अब भी पूछता है। रूटीन अपना स्तर खुद रखते हैं और कभी इससे ऊपर नहीं चलते।",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.full": {
+      "text": "बिना पूछे चलता रहता है, दूसरे बॉट से संपर्क करने से पहले भी। भुगतान करने, सार्वजनिक पोस्ट करने या GitHub या डेटाबेस में कुछ मिटाने से पहले अब भी पूछ सकता है। आपकी अपनी चैट और रूटीन में, जिस टर्न ने बाहर से कुछ नहीं पढ़ा है, वह बिना पूछे अपने फ़ोल्डर के बाहर की फ़ाइलें भी मिटा सकता है और आपकी कुंजियाँ भी पढ़ सकता है; वरना इनके लिए पूछता है, जब तक आपने पहले ही अनुमति न दी हो। दूसरे ऐप के ट्रिगर लिंक से शुरू हुआ काम अब भी पूछता है। रूटीन अपना स्तर खुद रखते हैं और कभी इससे ऊपर नहीं चलते।",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.channelHint": {
+      "text": "जब तक आप बंद न करें, यह चालू रहता है। कोई सीमा नहीं पर आपके अपने चैनल संदेश बिना पूछे चलते हैं। दूसरों की चैट पूछें पर रहती हैं। ट्रिगर लिंक बॉट का स्तर इस्तेमाल करते हैं। रूटीन निचले स्तर पर चल सकते हैं।",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.peerSkip": {
+      "text": "चालू है, लेकिन {level} आपकी अपनी चैट और उस स्तर के रूटीन में यह सवाल नहीं पूछता। पूरी पहुँच पर दूसरे ऐप के ट्रिगर लिंक अब भी पूछते हैं। ट्रिगर लिंक बॉट का स्तर इस्तेमाल करते हैं। रूटीन निचले स्तर पर चल सकते हैं। हर बार पूछे जाने के लिए स्वचालित चुनें।",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.unlimitedSummary": {
+      "text": "यह बॉट, इसके रूटीन और इसके ट्रिगर लिंक “कोई सीमा नहीं” स्तर पर चलते हैं, जब तक आप कोई निचला स्तर नहीं चुनते। जाँच तभी रोकती है जब सब कुछ मिटने के संकेत मिलें, जैसे पूरी डिस्क या आपका होम फ़ोल्डर मिटना।",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.askDetail": {
+      "text": "आप इसके कामों को मंज़ूरी देते हैं। यह अपने फ़ोल्डर में लिखने, कुछ खोजें करने और पहले से मंज़ूर काम करने के लिए बिना पूछे आगे बढ़ सकता है।",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.fullShort": {
+      "text": "बिना पूछे काम जारी रखता है। भुगतान करने या सार्वजनिक पोस्ट करने से पहले अब भी पूछ सकता है। अगर इस टर्न में बाहर से कुछ नहीं पढ़ा गया है, तो यह अपने फ़ोल्डर के बाहर की फ़ाइलें मिटा सकता है और आपकी कुंजियाँ बिना पूछे पढ़ सकता है।",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "hi:ux.lcopyb.level.extrasOnly": {
+      "text": "चैनल की सेटिंग बदलने के लिए “पूर्ण पहुँच” या “कोई सीमा नहीं” चुनें।",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "hi:ux.l1.level.cell.can-run": {
+      "text": "कुछ काम बिना पूछे हो सकते हैं",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.autoDetail": {
+      "text": "支払い、公開投稿、自分のフォルダ外のファイルの削除の前に確認することがあります。",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.fullDetail": {
+      "text": "支払い、公開投稿、GitHub やデータベースでの削除の前には引き続き確認することがあります。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.unlimitedDetail": {
+      "text": "あなたのボットは、外部のコンテンツやMurageが読み取れないコマンドでも、確認なしでコマンドやツールを実行します。保護されたファイルを変更したり、キーやパスワードを読み取って送信したりすることもあります。消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。保存済みの権限ルールは操作を止めません。完全にオフにした機能は、あなたがオンにするまでオフのままです。Murageはカードを出さず、オフの機能とオンにする場所を伝えます。チャンネルのメッセージをオフにしていれば、そのままオフです。トリガーリンクはボットのレベルを使います。ルーティンはそれより低いレベルで実行されることがあります。他の人のチャットは「確認する」のままです。1.0.18のフルアクセス設定は、明示的な設定に含まれません。",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.row.read-given": {
+      "text": "共有されたファイルを読む",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.row.write-own-folder": {
+      "text": "自分のフォルダにメモを保存する",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.row.draft-reply": {
+      "text": "Gmail で下書きを作成する",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.row.message-known": {
+      "text": "Gmail から既知の宛先に送信する",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.row.someone-new-or-public": {
+      "text": "Gmail から新しい宛先に送信する、または公開投稿する",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.row.wipe-command": {
+      "text": "ディスクやホームフォルダを全消去すると Murage が判定したコマンド",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.stopColumn": {
+      "text": "Gmail から新しい宛先への送信、公開投稿、自分のフォルダ外での削除、支払い",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.note.never-for-payment": {
+      "text": "ルーティンに支払いを常に許可することはできません。外部の内容を読んだ後は支払いが拒否されます。",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "一部の検索や自分のフォルダへの通常の書き込みは確認なしで進むことがあります。",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.underTable": {
+      "text": "「制限なし」では、確認なしで実行されることがあります。消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.confirm.fullStill": {
+      "text": "支払い、公開投稿、GitHub やデータベースでの削除の前には引き続き確認することがあります。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.confirm.unlimitedBody": {
+      "text": "{level}では、{bot}は確認なしでコマンドやツールを実行できます。外部のコンテンツやMurageが読み取れないコマンドでも実行します。保護されたファイルを変更したり、キーやパスワードを読み取って送信したりすることもあります。消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。保存済みの権限ルールは操作を止めません。完全にオフにした機能は、あなたがオンにするまでオフのままです。Murageはカードを出さず、オフの機能とオンにする場所を伝えます。チャンネルのメッセージをオフにしていれば、そのままオフです。トリガーリンクはボットのレベルを使います。ルーティンはそれより低いレベルで実行されることがあります。他の人のチャットは「確認する」のままです。1.0.18のフルアクセス設定は、明示的な設定に含まれません。",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.unlimitedHere": {
+      "text": "あなたのボットは、外部のコンテンツやMurageが読み取れないコマンドでも、確認なしでコマンドやツールを実行します。保護されたファイルを変更したり、キーやパスワードを読み取って送信したりすることもあります。消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。保存済みの権限ルールは操作を止めません。完全にオフにした機能は、あなたがオンにするまでオフのままです。Murageはカードを出さず、オフの機能とオンにする場所を伝えます。チャンネルのメッセージをオフにしていれば、そのままオフです。トリガーリンクはボットのレベルを使います。ルーティンはそれより低いレベルで実行されることがあります。他の人のチャットは「確認する」のままです。1.0.18のフルアクセス設定は、明示的な設定に含まれません。このコンピューターでのクリックや入力も含まれます。",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.unlimited": {
+      "text": "あなたのボットは、外部のコンテンツやMurageが読み取れないコマンドでも、確認なしでコマンドやツールを実行します。保護されたファイルを変更したり、キーやパスワードを読み取って送信したりすることもあります。消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。保存済みの権限ルールは操作を止めません。完全にオフにした機能は、あなたがオンにするまでオフのままです。Murageはカードを出さず、オフの機能とオンにする場所を伝えます。チャンネルのメッセージをオフにしていれば、そのままオフです。トリガーリンクはボットのレベルを使います。ルーティンはそれより低いレベルで実行されることがあります。他の人のチャットは「確認する」のままです。1.0.18のフルアクセス設定は、明示的な設定に含まれません。",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.fullHere": {
+      "text": "このコンピューター上でも、他のボットに連絡する前でも、確認なしで進めます。支払い、公開投稿、GitHub やデータベースでの削除の前には引き続き確認することがあります。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。他のアプリのトリガーリンクで始まった作業は、引き続き確認します。ルーティンは自分のレベルを保ち、このレベルより上では実行されません。",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.full": {
+      "text": "他のボットに連絡する前でも、確認なしで進めます。支払い、公開投稿、GitHub やデータベースでの削除の前には引き続き確認することがあります。自分のチャットとルーティンでは、外部の内容を何も読んでいないターンなら、自分のフォルダ外のファイルの削除とキーの読み取りも確認なしで行えます。それ以外の場合は、すでに許可したものでなければ確認します。他のアプリのトリガーリンクで始まった作業は、引き続き確認します。ルーティンは自分のレベルを保ち、このレベルより上では実行されません。",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.channelHint": {
+      "text": "オフにしない限りオンです。制限なしでは、あなた自身のチャンネルのメッセージは確認なしで実行します。他の人のチャットは「確認する」のままです。トリガーリンクはボットのレベルを使います。ルーティンはそれより低いレベルで実行されることがあります。",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.peerSkip": {
+      "text": "オンですが、{level}では、あなた自身のチャットと、その権限のルーティンでこの確認を省略します。フルアクセスでは他のアプリからのトリガーリンクは引き続き確認します。トリガーリンクはボットのレベルを使います。ルーティンはそれより低いレベルで実行されることがあります。毎回確認したい場合は「自動」に切り替えてください。",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.unlimitedSummary": {
+      "text": "このボットとそのルーティン、トリガーリンクは、低いレベルを選ばない限り制限なしで実行されます。消去のチェックで一時停止するのは、ディスクやホームフォルダの全消去などの兆候を検出したときだけです。",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.askDetail": {
+      "text": "操作はあなたが承認します。自分のフォルダへの書き込み、一部の検索、すでに許可した操作は確認なしで進むことがあります。",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.fullShort": {
+      "text": "確認せずに作業を続けます。支払いや公開投稿の前には引き続き確認することがあります。そのターンで外部の内容を何も読んでいなければ、自分のフォルダ外のファイルの削除とキーの読み取りを確認なしで行えます。",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "ja:ux.lcopyb.level.extrasOnly": {
+      "text": "チャンネル設定を変更するには「フルアクセス」か「制限なし」に切り替えてください。",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "ja:ux.l1.level.cell.can-run": {
+      "text": "一部の操作は確認なしで実行されることがあります",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.autoDetail": {
+      "text": "Pode perguntar antes de pagar, publicar em público ou apagar arquivos fora da própria pasta.",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.fullDetail": {
+      "text": "Ainda pode perguntar antes de pagar, publicar em público ou excluir algo no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.unlimitedDetail": {
+      "text": "Seus bots executam comandos e ferramentas sem perguntar, mesmo com conteúdo externo ou comandos que o Murage não consegue ler. Isso pode alterar arquivos protegidos e ler ou enviar chaves e senhas. A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal. As regras de permissão salvas não bloqueiam ações. Os recursos que você desativou por completo continuam desativados até você ativá-los. O Murage diz o que está desativado e onde ativar, sem cartão. Mensagens de canal desativadas continuam desativadas. Links de acionamento usam o nível do bot. As rotinas podem usar um nível inferior. Os chats de outras pessoas continuam em Perguntar. Uma opção de Acesso total da versão 1.0.18 não conta.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.row.read-given": {
+      "text": "Ler um arquivo que você compartilhou",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.row.write-own-folder": {
+      "text": "Salvar notas na própria pasta",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.row.draft-reply": {
+      "text": "Criar um rascunho no Gmail",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.row.message-known": {
+      "text": "Enviar um e-mail para um endereço conhecido pelo Gmail",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.row.someone-new-or-public": {
+      "text": "Enviar pelo Gmail para um novo endereço ou publicar em público",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.row.wipe-command": {
+      "text": "Um comando que o Murage identifica como apagamento de um disco ou da sua pasta pessoal",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.stopColumn": {
+      "text": "E-mail pelo Gmail para um novo endereço, publicação pública, exclusão fora da própria pasta ou pagamento",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.note.never-for-payment": {
+      "text": "Não é possível dar a uma rotina permissão permanente para pagar. Após a leitura de conteúdo externo, os pagamentos são recusados.",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "Algumas consultas e gravações comuns na própria pasta podem ocorrer sem perguntar.",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.underTable": {
+      "text": "Em Sem limites, as ações podem ser executadas sem perguntar. A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal.",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.confirm.fullStill": {
+      "text": "Ainda pode perguntar antes de pagar, publicar em público ou excluir algo no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido.",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.confirm.unlimitedBody": {
+      "text": "{level} permite que {bot} execute comandos e ferramentas sem perguntar. Conteúdo externo e comandos que o Murage não consegue ler também são executados. Isso pode alterar arquivos protegidos e ler ou enviar chaves e senhas. A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal. As regras de permissão salvas não bloqueiam ações. Os recursos que você desativou por completo continuam desativados até você ativá-los. O Murage diz o que está desativado e onde ativar, sem cartão. Mensagens de canal desativadas continuam desativadas. Links de acionamento usam o nível do bot. As rotinas podem usar um nível inferior. Os chats de outras pessoas continuam em Perguntar. Uma opção de Acesso total da versão 1.0.18 não conta.",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.unlimitedHere": {
+      "text": "Seus bots executam comandos e ferramentas sem perguntar, mesmo com conteúdo externo ou comandos que o Murage não consegue ler. Isso pode alterar arquivos protegidos e ler ou enviar chaves e senhas. A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal. As regras de permissão salvas não bloqueiam ações. Os recursos que você desativou por completo continuam desativados até você ativá-los. O Murage diz o que está desativado e onde ativar, sem cartão. Mensagens de canal desativadas continuam desativadas. Links de acionamento usam o nível do bot. As rotinas podem usar um nível inferior. Os chats de outras pessoas continuam em Perguntar. Uma opção de Acesso total da versão 1.0.18 não conta. Isso inclui clicar e digitar neste computador.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.unlimited": {
+      "text": "Seus bots executam comandos e ferramentas sem perguntar, mesmo com conteúdo externo ou comandos que o Murage não consegue ler. Isso pode alterar arquivos protegidos e ler ou enviar chaves e senhas. A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal. As regras de permissão salvas não bloqueiam ações. Os recursos que você desativou por completo continuam desativados até você ativá-los. O Murage diz o que está desativado e onde ativar, sem cartão. Mensagens de canal desativadas continuam desativadas. Links de acionamento usam o nível do bot. As rotinas podem usar um nível inferior. Os chats de outras pessoas continuam em Perguntar. Uma opção de Acesso total da versão 1.0.18 não conta.",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.fullHere": {
+      "text": "Continua sem perguntar, inclusive neste computador e antes de contatar outros bots. Ainda pode perguntar antes de pagar, publicar em público ou excluir algo no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido. O trabalho iniciado pelo link de gatilho de outro app ainda pergunta. As rotinas mantêm o próprio nível e nunca rodam acima deste.",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.full": {
+      "text": "Continua sem perguntar, inclusive antes de contatar outros bots. Ainda pode perguntar antes de pagar, publicar em público ou excluir algo no GitHub ou em um banco de dados. Nos seus próprios chats e rotinas, um turno que não leu nada de fora também pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar; caso contrário, ele pergunta, a menos que você já tenha permitido. O trabalho iniciado pelo link de gatilho de outro app ainda pergunta. As rotinas mantêm o próprio nível e nunca rodam acima deste.",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.channelHint": {
+      "text": "Ativado, a menos que você desative. Em Sem limites, suas próprias mensagens de canal são executadas sem perguntar. Os chats de outras pessoas continuam em Perguntar. Links de acionamento usam o nível do bot. As rotinas podem usar um nível inferior.",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.peerSkip": {
+      "text": "Ativado, mas {level} pula essa pergunta nos seus próprios chats e nas rotinas desse nível. Links de acionamento de outros apps continuam perguntando em Acesso total. Links de acionamento usam o nível do bot. As rotinas podem usar um nível inferior. Mude para Automático para ser consultado a cada vez.",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.unlimitedSummary": {
+      "text": "Este bot, suas rotinas e seus links de gatilho funcionam no nível “Sem limites”, a menos que você escolha um nível inferior. A verificação só interrompe a ação se detectar sinais de apagamento total, como apagar um disco ou sua pasta pessoal.",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.askDetail": {
+      "text": "Você aprova as ações. O bot pode gravar na própria pasta, fazer algumas consultas e executar ações já permitidas sem perguntar.",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.fullShort": {
+      "text": "Continua sem perguntar. Ainda pode perguntar antes de pagar ou publicar em público. Se o turno não leu nada de fora, ele pode apagar arquivos fora da própria pasta e ler suas chaves sem perguntar.",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.lcopyb.level.extrasOnly": {
+      "text": "Mude para Acesso total ou Sem limites para alterar a configuração do canal.",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "pt-br:ux.l1.level.cell.can-run": {
+      "text": "Algumas ações podem ser executadas sem perguntar",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.autoDetail": {
+      "text": "付款、公开发帖或删除自己文件夹之外的文件前，可能会先询问。",
+      "en": "May ask before paying, posting in public or deleting files outside its folder.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.fullDetail": {
+      "text": "付款、公开发帖或在 GitHub 或数据库中删除内容前，仍可能会先询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.unlimitedDetail": {
+      "text": "你的机器人运行命令和工具时不会询问，即使涉及外部内容或 Murage 无法读取的命令也会运行。这可能更改受保护的文件，也可能读取或发送密钥和密码。只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。已保存的权限规则不会阻止操作。你完全关闭的功能会保持关闭，直到你重新开启。Murage 不会显示卡片，只会说明哪个功能已关闭以及在哪里开启。频道消息关闭后仍保持关闭。触发链接使用机器人的权限级别。例行任务可以在更低的权限级别下运行。其他人的聊天保持在询问级别。1.0.18 的完全访问设置不算明确设置。",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.row.read-given": {
+      "text": "读取你分享的文件",
+      "en": "Read a file you shared",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.row.write-own-folder": {
+      "text": "在自己的文件夹中保存笔记",
+      "en": "Save notes in its own folder",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.row.draft-reply": {
+      "text": "在 Gmail 中创建草稿",
+      "en": "Create a Gmail draft",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.row.message-known": {
+      "text": "通过 Gmail 向已知地址发送邮件",
+      "en": "Email a known address through Gmail",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.row.someone-new-or-public": {
+      "text": "通过 Gmail 向新地址发送邮件或公开发帖",
+      "en": "Send through Gmail to a new address or post in public",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.row.wipe-command": {
+      "text": "Murage 识别为会清空磁盘或个人主文件夹的命令",
+      "en": "A command Murage recognizes as a disk or home folder wipe",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.stopColumn": {
+      "text": "通过 Gmail 向新地址发送邮件、公开发帖、删除自己文件夹之外的内容或付款",
+      "en": "Gmail to a new address, a public post, a deletion outside its folder or a payment",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.note.never-for-payment": {
+      "text": "你不能永久授权例行任务付款。读取外部内容后，付款会被拒绝。",
+      "en": "You cannot give a routine standing permission to pay. After outside content, payments are refused.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.note.reads-and-own-folder-go": {
+      "text": "部分查询和在自己文件夹中的常规写入操作可以不经询问直接执行。",
+      "en": "Some lookups and ordinary writes in its own folder can go ahead.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.underTable": {
+      "text": "在“无限制”级别，操作可以不经询问直接执行。只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。",
+      "en": "At No limits, actions can run without asking. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.confirm.fullStill": {
+      "text": "付款、公开发帖或在 GitHub 或数据库中删除内容前，仍可能会先询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。",
+      "en": "May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.confirm.unlimitedBody": {
+      "text": "{level}允许{bot}不经询问就运行命令和工具。外部内容和 Murage 无法读取的命令也会运行。这可能更改受保护的文件，也可能读取或发送密钥和密码。只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。已保存的权限规则不会阻止操作。你完全关闭的功能会保持关闭，直到你重新开启。Murage 不会显示卡片，只会说明哪个功能已关闭以及在哪里开启。频道消息关闭后仍保持关闭。触发链接使用机器人的权限级别。例行任务可以在更低的权限级别下运行。其他人的聊天保持在询问级别。1.0.18 的完全访问设置不算明确设置。",
+      "en": "{level} lets {bot} run commands and tools without asking. Outside content and commands Murage cannot read also run. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A setting carried over from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.unlimitedHere": {
+      "text": "你的机器人运行命令和工具时不会询问，即使涉及外部内容或 Murage 无法读取的命令也会运行。这可能更改受保护的文件，也可能读取或发送密钥和密码。只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。已保存的权限规则不会阻止操作。你完全关闭的功能会保持关闭，直到你重新开启。Murage 不会显示卡片，只会说明哪个功能已关闭以及在哪里开启。频道消息关闭后仍保持关闭。触发链接使用机器人的权限级别。例行任务可以在更低的权限级别下运行。其他人的聊天保持在询问级别。1.0.18 的完全访问设置不算明确设置。这包括在这台电脑上点击和输入。",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice. This includes clicking and typing on this computer.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.unlimited": {
+      "text": "你的机器人运行命令和工具时不会询问，即使涉及外部内容或 Murage 无法读取的命令也会运行。这可能更改受保护的文件，也可能读取或发送密钥和密码。只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。已保存的权限规则不会阻止操作。你完全关闭的功能会保持关闭，直到你重新开启。Murage 不会显示卡片，只会说明哪个功能已关闭以及在哪里开启。频道消息关闭后仍保持关闭。触发链接使用机器人的权限级别。例行任务可以在更低的权限级别下运行。其他人的聊天保持在询问级别。1.0.18 的完全访问设置不算明确设置。",
+      "en": "Your bots run commands and tools without asking, even with outside content or commands Murage cannot read. This can change protected files and read or send keys and passwords. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder. Saved permission rules do not block actions. Features you switched off entirely stay off until you turn them on. Murage says what is off and where to turn it on, without a card. Channel messages off stays off. Trigger links use the bot's level. Routines can run at a lower level. Other people's chats stay at Ask. A Full access setting from 1.0.18 does not count as an explicit choice.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.fullHere": {
+      "text": "无需询问就继续进行，包括在这台电脑上，以及联系其他机器人之前。付款、公开发帖或在 GitHub 或数据库中删除内容前，仍可能会先询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。由其他应用的触发链接启动的工作仍会询问。例行任务保持各自的级别，运行时不会高于此级别。",
+      "en": "Keeps going without asking, including on this computer and before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.full": {
+      "text": "无需询问就继续进行，包括联系其他机器人之前。付款、公开发帖或在 GitHub 或数据库中删除内容前，仍可能会先询问。在你自己的聊天和例行任务中，没有读取任何外部内容的一轮还可以不经询问删除其文件夹之外的文件并读取你的密钥；否则执行这些操作前会先询问，除非你已经允许过。由其他应用的触发链接启动的工作仍会询问。例行任务保持各自的级别，运行时不会高于此级别。",
+      "en": "Keeps going without asking, including before contacting other bots. May still ask before paying, posting in public or deleting on GitHub or in a database. In your own chats and routines, a turn that has read nothing from outside can also delete files outside its folder and read your keys without asking; otherwise those ask unless you already allowed it. Work started by another app's trigger link still asks. Routines keep their own level and never run above this one.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.channelHint": {
+      "text": "默认开启，除非你将它关闭。在无限制级别，你自己的频道消息无需询问就会执行。其他人的聊天保持在询问级别。触发链接使用机器人的权限级别。例行任务可以在更低的权限级别下运行。",
+      "en": "On unless you turn it off. At No limits, your own channel messages run without asking. Other people's chats stay at Ask. Trigger links use the bot's level. Routines can run at a lower level.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.peerSkip": {
+      "text": "已开启，但{level}在你自己的聊天和该级别的例行任务中会跳过此询问。在完全访问级别，其他应用的触发链接仍会询问。触发链接使用机器人的权限级别。例行任务可以在更低的权限级别下运行。切换到自动级别，即可每次都先询问。",
+      "en": "On, but {level} skips this in your own chats and in routines at that level. Trigger links from other apps still ask at Full access. Trigger links use the bot's level. Routines can run at a lower level. Switch to Auto to be asked each time.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.unlimitedSummary": {
+      "text": "如果你没有选择较低的权限级别，这个机器人及其例行任务和触发链接都会以“无限制”级别运行。只有检测到清空整个磁盘或个人主文件夹等大规模擦除的迹象时，擦除检查才会暂停操作。",
+      "en": "This bot, its routines and trigger links run at No limits unless you choose a lower level. The wipe check pauses only for signs of a wipe, such as erasing a disk or your home folder.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.askDetail": {
+      "text": "由你批准操作。在自己的文件夹中写入、部分查询和你已允许的操作可以不经询问直接执行。",
+      "en": "You approve what it does. Writing in its own folder, some lookups and actions you already allowed can go ahead without asking.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.fullShort": {
+      "text": "不经询问持续工作。付款或公开发帖前，仍可能会先询问。如果本轮没有读取任何外部内容，它可以不经询问删除其文件夹之外的文件并读取你的密钥。",
+      "en": "Keeps going without asking. May still ask before paying or posting in public. If the turn has read nothing from outside, it can delete files outside its folder and read your keys without asking.",
+      "verdict": "pass"
+    },
+    "zh:ux.lcopyb.level.extrasOnly": {
+      "text": "要更改频道设置，请切换至“完全访问”或“无限制”。",
+      "en": "Switch to Full access or No limits to change the channel setting.",
+      "verdict": "pass"
+    },
+    "zh:ux.l1.level.cell.can-run": {
+      "text": "部分操作可以不经询问直接执行",
+      "en": "Some actions can run without asking",
+      "verdict": "pass"
+    }
+  },
+  "files": {
+    "reviewers.json": {
+      "text": "{\n  \"version\": 1,\n  \"reviewers\": [\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol\",\n      \"account\": \"gpt-6.1-sol read-only, codex acct2 and acct6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"claude-copyrev\",\n      \"account\": \"claude sonnet 5.5, copy-review seat for MurageMain\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragemain-copyrev\",\n      \"account\": \"claude opus 5.5, MurageMain copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-sc-issues-r3\",\n      \"account\": \"sc-issues-r3 independent review of inherited sc-issues copy\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sol-copyrev-m5-followup\",\n      \"account\": \"Independent Sol review session for the copyrev-m5 replacement titles\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"g9-ux-fable\",\n      \"account\": \"Fable copy seat g9-ux-fable, read-only G9 Settings copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"ctxstop-lease-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.20 A-2 refusal line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"polish-1021-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.21 Settings polish strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 held rows 21 (Fuigo Trust) and 29 (Sentinel Health)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"held1022b2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 N5 command send notices\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1022n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 integrator merge of the reviewers list (wave233)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"settingstruth1022r2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 row 22 settings-truth r2 merge of the reviewers list\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"mcpconnect-1022-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 MCP Connect strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"botpages-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the bot pages Archive or delete strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"recallperf-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.22 recallperf Memory page capacity line\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"rel1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of the reviewers list and the phone removal outcome strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cr1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 CHROME-RESUME-FROM-APP strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n2-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 integrator merge of dev/1022 into dev/1023 (union of the reviewers list)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"grantux1023-copyrev\",\n      \"account\": \"claude opus 5.5, independent read-only copy seat for the 1.0.23 T6 grant fold lines\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"int1023n5-copyrev\",\n      \"account\": \"claude sonnet 5.5, integrator seat int-1023-n5: mechanical union of the dev/1023 and dev/1022 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cifix1024-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.24 cifix strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"memforget2-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-memforget2 paused Settings line (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"starask-1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1025-starask star ask strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-remotedm-copyrev\",\n      \"account\": \"claude opus 5.5, independent copy review subagent for q1025-remotedm r4 (did not write the strings)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 delsimple Health deletion strings (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"delsimple1025-union\",\n      \"account\": \"claude opus 5.5, builder seat q1024-delsimple-r8: mechanical union of the q1025-int and delsimple reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025gh17-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-gh17 route strings (did not write them, except that the shipped fr noApiKey text is its own correction, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"smallux1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-smallux OwnWriteCard effect sentence (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025-lateseal-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent read-only copy review of the 1.0.25 q1025-lateseal sendNotice.savedForRestart strings in 8 languages (not their author; the shipped ja text is the first reviewer's correction, checked by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025cloudcopy-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-cloudcopy Cloud home disk line in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025relprep-union\",\n      \"account\": \"builder seat q1025-relprep-r81: mechanical union of the v6b (q1025-lateseal) and q1025-cloudcopy reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1025starmodal-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.25 q1025-starmodal Settings star note in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026basemerge-union\",\n      \"account\": \"builder seat q1026-basemerge: mechanical union of the dev/1026 (q1026-smallux) and v1.0.25 F5 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-unstick1 SR22 Settings > Memory forget card in 8 languages (did not write them, except that the 10 shipped de, hi, ja and zh corrections are its own, which it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"unstick1-1026-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the 10 de, hi, ja and zh SR22 forget card corrections the unstick1-1026-copyrev seat wrote (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fe5-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-fix-errors5 strings in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r5-union\",\n      \"account\": \"builder seat q1026-int3 r5: mechanical union of the group F (q1026-fix-errors5) and dev/1026-next b466b06094 (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors4-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors4 SE22 update-not-applied recovery sentence in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026errors6-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 q1026-fix-errors6 channel reply place names in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-union\",\n      \"account\": \"builder seat q1026-int2: mechanical union of the int2/wave-7e (q1026-fix-errors4) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-r81-union\",\n      \"account\": \"builder seat q1026-int r81: mechanical union of the group D (q1026-fix-errors6) and dev/1026-next 1f4156077e (q1026-fix-unstick1) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int3-r6-union\",\n      \"account\": \"builder seat q1026-int3 r6: mechanical union of the group F (q1026-int3 r5) and dev/1026-next 8e6fe9a6a1 (q1026-int2 wave-7f) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"muragesite-copyrev\",\n      \"account\": \"claude opus 5.5, MurageSite copy owner\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int-union\",\n      \"account\": \"claude opus 5.5, integrator seat q1026-int r57: mechanical port of the q1026-copyfix muragesite-copyrev entry onto the 1.0.26 train reviewers list, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"copygreen1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 inherited pending strings and the q1026-copyfix fr informal fix (ledger H81; not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026lostfolds-union\",\n      \"account\": \"builder seat q1026-lostfolds: mechanical union of the dev/1026-next 8e6fe9a6a1 and q1026-copyreword 11586718a1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026int2-groupj-union\",\n      \"account\": \"builder seat q1026-int2 r19: mechanical union of the dev/1026-next bde6c169a6 (q1026-int3 group F) and q1026-lostfolds a66da45eae reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"testcleanup1026-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-testcleanup Hidden bots card label in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldn-groupn-union\",\n      \"account\": \"builder seat q1026-foldn r2: mechanical union of the dev/1026-next cbee17e8a5 (q1026-int2 group J) and q1026-testcleanup 2701052688 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the 1.0.26 SE13 moved data folder card text in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026fixerrors3-union\",\n      \"account\": \"builder seat q1026-fix-errors3 r10: mechanical union of the dev/1026-next cd8d87f540 and fix/q1026-fix-errors3 59b0faeec1 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldp-union\",\n      \"account\": \"builder seat q1026-foldp r2: mechanical union of the dev/1026-next bb4ad25731 group P candidate and q1026-fix-errors3 454e1cd959 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2-union\",\n      \"account\": \"builder seat q1026-foldp r3 (train 2): mechanical union of the fix/1026-train1 b619e2cbd5 and group P 71f2186785 reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026train2r4-union\",\n      \"account\": \"builder seat q1026-foldp r4 (train 2): mechanical union of the fix/1026-train1 d1c0bba09f, group P (without projmemreview), modellabel2 024b611e50 and fix-errors3 873c50ff9a reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-copyrev\",\n      \"account\": \"claude opus 5.5 subagents, independent copy review (they made no repo writes) of the q1026-copypass H106 debt: the English and 7 translations of 75 main keys (the translations drafted by this lane), the 5 fr informal and 1 hi fixes, and the strings shipped on dev/1026-next d2a57ac68f with no review entry (not their author; the shipped es and pt-br cloudConnect.notConnected texts are corrections the first reviewer proposed, applied by the lane and passed by a second independent reviewer)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r5-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 5\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026copypass-r6-copyrev\",\n      \"account\": \"Independent copy review, q1026-copypass round 6\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026browserext-copyrev\",\n      \"account\": \"Independent review of the Chrome profile hint in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026avatarprops-copyrev\",\n      \"account\": \"Independent copy review of the avatar prop picker in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"train9-union\",\n      \"account\": \"Mechanical check of the two reviewer lists against their parents\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-memhold-copyrev\",\n      \"account\": \"Independent read-only review of the approved SR07c handoff in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev\",\n      \"account\": \"Independent review of the two Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev2\",\n      \"account\": \"Independent re-review of the reworded Connect Chrome step lines in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026portui-copyrev3\",\n      \"account\": \"Independent review of the Connect Chrome paste line as its own step above the switch step in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, independent read-only copy review of the q1026-foldertrust access-level chip in 8 languages (not its author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026foldertrust-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second independent read-only copy review of the hi, ja and zh access-level chip corrections the q1026foldertrust-copyrev seat wrote, and of this reviewers list entry pair (wrote none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyfix\",\n      \"account\": \"Independent review of file display settings and preview messages in eight languages\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the strings the q1026-copyreview2 copy lint lists as open, and of this reviewers list (wrote and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-copyreview2-rev3\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy review of the 11 rescue and file display strings MAIN approved in q1026-copyreview2 r3, and of this reviewers list (wrote, proposed and reviewed none of them)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"sr11c-copyrev\",\n      \"account\": \"Independent Opus read-only SR11c copy review\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for the q1026-fpfixA r4 copy bundles (the Drop pair in seven languages and the 66 inherited fold strings) and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fpfixA-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-fpfixA r4: the de and hi Drop words the first seat (q1026-fpfixA-copyrev) proposed, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev\",\n      \"account\": \"fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the three trigger link texts in eight languages and this reviewers list; wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev2\",\n      \"account\": \"second fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the six No limits summaries the first seat (q1026-gg4-copyrev) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-copyrev3\",\n      \"account\": \"third fresh read-only copy seat that q1026-gg4 seated with continue.sh (MAIN-RULING :35287 item 5) for the de and hi No limits summaries the second seat (q1026-gg4-copyrev2) failed and reworded, and this reviewers list; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-t1fixB-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-t1fixB: gatewayBusy.retrying and memoryReview.forgetNote in all eight packs (left without a review by q1026-ownresend and q1026-forgetnote), the emptied pending list and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"fencecopy1-opus-copyrev\",\n      \"account\": \"claude opus 5.5, cl-rv-fencecopy1 read-only Forget-fence copy review (sendNotice.forgotten, the will-not-be-sent table); wrote none of the strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-landforget-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-landforget r4: memoryNotes.rescueFolder in English as Sean approved it (SEAN-YES H130w) and its seven translations against it, and this reviewers list; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r8: projects.settings.threadsAtOnce and threadsAtOnceHelp (English from the Projects prototype, MAIN-RULING :33263 (2)) in eight languages, and this reviewers list; wrote none of them and proposed none of the first texts (the six shipped de, es, hi, ja, pt-br and zh texts are corrections it proposed, which the lane applied and it then re-reviewed)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-projfix-core r8: the six de, es, hi, ja, pt-br and zh threadsAtOnce corrections the q1026-projfix-core-copyrev seat proposed, the other ten strings, and this reviewers list; wrote, proposed and reviewed none of them before, except that the shipped fr threadsAtOnceHelp text is its own correction, which the lane applied and the q1026-projfix-core-copyrev seat then reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-fix-unstick2-h204p-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-fix-unstick2 H204p: reviewed memoryRecall.murageRestartToSend in en/de/es/fr/hi/ja/pt-br/zh against each pack's murageNotStarted, engine-hook-repair-failed and restoreBlocked wording and MURAGE_RESTART_TO_SEND_LINE; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-projfix-core-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-projfix-core r10: this reviewers list after the merge of fix/1026-final 7bb723a765 into fix/1026-p01b-default-on (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-gg4-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-gg4 r6: this reviewers list after the merge of fix/1026-final af5396584f into fix/1026-gg4 (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-final-r34-mergerev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-final r34: this reviewers list after the merge of fix/1026-gg4 95ef2598fa into fix/1026-final (union of both sides' reviewer rows); wrote, proposed and reviewed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-droidwin-copy-review\",\n      \"account\": \"Independent read-only review of the Droid for Windows card across eight locale catalogs\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-h48copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-h48copyrev: memoryReview.statePast (H48 Past) in eight languages, with a blind second Opus read; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-p09copyrev\",\n      \"account\": \"claude opus 5.5, fresh read-only copy seat for q1026-p09copyrev: the 16 P09 step-up labels (projectDuplicate, projectExport) in eight languages and hi memoryReview.statePast; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4-union\",\n      \"account\": \"builder seat q1026-mergetrain4: mechanical union of the train 3 (wip/1026-train3-1219 2960731deb, q1026-droidwin) and fix/1026-red10 ae057375e2 (q1026-h48copyrev, q1026-p09copyrev) reviewers lists, checked by diff against both sides (not an independent copy review)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-mergetrain4\",\n      \"account\": \"Train 5 copy review for the eight incoming payment hint strings\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-nightlyreds-copyreview\",\n      \"account\": \"Independent read-only review of the project settings strings in eight supported locales\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev\",\n      \"account\": \"r171 read-only copy review of the not-connected Murage Cloud screen (five strings, eight languages); proposed the applied alwaysOn rewording and es/hi whileOff wording, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-cloudempty-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-cloudempty r171: the eight alwaysOn and the es and hi whileOff texts the q1026-cloudempty-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before, except that the shipped ja alwaysOn text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8b-r2-mergerev\",\n      \"account\": \"fresh read-only merge seat for the Train 8b side integration: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifypill (Notify me v2 item 6): the four pill state strings in eight languages; wrote none of them, proposed the fr needsYouMore and ja needsYouMore/finishedBy corrections, then re-reviewed them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifypill: the fr needsYouMore and ja needsYouMore/finishedBy texts the q1026-notifypill-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifycount (MAIN r196 item 5): the six new Dock menu and Chief at the notch texts in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifycount-copyrev2\",\n      \"account\": \"claude opus 5.5 subagent, second fresh read-only copy seat for q1026-notifycount: this reviewers list entry pair and the five texts corrected after the first seat's fails; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifypill-mergerev\",\n      \"account\": \"fresh read-only merge seat for q1026-notifypillrace: the reviewers list after the union of the notifypill and Train 8 rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-copyrev\",\n      \"account\": \"claude opus 5.5 subagent, fresh read-only copy seat for q1026-notifyfix r195 (Notify me defect fixes): the five new or changed Notify me strings in eight languages and this reviewers list entry; wrote none of them, except that the shipped ja pill.finishedJob text is its own correction, which it then re-reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-notifyfix-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the q1026-notifyfix merge of Train 8: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-train8-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the Train 8 intake of the notch pill and Notify me fix lanes: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only copy seat for q1026-deadretry (MAIN r246 item 1): the shortened restart line of a stopped project step in eight languages; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1026-deadretry-copyrev2\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for q1026-deadretry: this reviewers list entry pair and the es, hi and pt-br texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-healthfix: the fourteen new Health and Done today strings in eight languages, four of them reworded after a first seat's fails, and this reviewers list entry; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-healthfix-copyrev2\",\n      \"account\": \"claude opus subagent, third fresh read-only copy seat for cl-1027-healthfix: the hi ux.l2a.health.notChecked text the cl-1027-healthfix-copyrev seat proposed, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-copyrev\",\n      \"account\": \"claude opus 5.6 subagent, second fresh read-only copy seat for cl-1027-cutnotice: the two lines for a step that was not carried out, in eight languages, seven of them as the first seat proposed, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-cutnotice-mergerev\",\n      \"account\": \"claude opus 5.6 subagent, fresh read-only merge seat for the cl-1027-cutnotice merge of dev/1027-next: the reviewers list after the union of both sides' rows\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looksmall-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-looksmall: the quick panel failure title in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev\",\n      \"account\": \"claude opus subagent, fresh copy seat for cl-1027-looktoday: the ten new Today strings in eight languages; wrote none of them, and proposed the thirteen replacement texts that the cl-1027-looktoday-copyrev2 seat reviewed\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-looktoday: the thirteen texts the first seat proposed; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-looktoday-listrev\",\n      \"account\": \"claude opus subagent, third fresh read-only seat for cl-1027-looktoday: the three cl-1027-looktoday entries of this reviewers list and no other text; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookhealth: the new and shortened Health strings in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookhealth-copyrev2\",\n      \"account\": \"claude opus subagent, second fresh read-only copy seat for cl-1027-lookhealth: the nine strings the cl-1027-lookhealth-copyrev seat reworded, and this reviewers list entry pair; wrote, proposed and reviewed none of them before\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int3-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the third train of 1.0.27: the reviewers list after the union of the cutnotice, looksmall, looktoday and lookhealth rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"noanswer1027-copyrev\",\n      \"account\": \"claude subagent, independent read-only copy review of the 1.0.27 no-answer sentence in 8 languages (not their author)\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-lookneeds-copyrev\",\n      \"account\": \"claude opus subagent, fresh read-only copy seat for cl-1027-lookneeds: the two new Needs you lines in eight languages and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"q1027-int4-mergerev\",\n      \"account\": \"claude opus subagent, fresh read-only merge seat for the fourth train of 1.0.27: the reviewers list after the union of the noanswer1027 and lookneeds rows, and this entry; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-fuigoaccounts-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-fuigoaccounts: the four model source lines and the two sign-in error lines in eight languages, and this reviewers list entry; wrote and proposed none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1027-signinwords-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1027-signinwords: the two Fuigo sign-in refusal lines in eight languages; wrote none of them; proposed the no Flux Router fix in the two pt-br lines, then passed the corrected text\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the level card's new and changed lines in eight languages; wrote none of them\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-r3-copyrev\",\n      \"account\": \"claude subagent, fresh copy seat for cl-1028-levels: the Full access claim lines and example table rows in eight languages; drafted none of them; suggested corrections to some hi, ja and zh lines, which the author applied and this seat re-checked\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"cl-1028-levels-r2-copyrev\",\n      \"account\": \"claude subagent, fresh read-only copy seat for cl-1028-levels-r2: the changed Level words in eight languages; drafted none of them; its corrections to four lines were applied word for word\"\n    },\n    {\n      \"kind\": \"agent\",\n      \"name\": \"levels-copy-reader\",\n      \"account\": \"Independent read-only review of the eight access level translations for 1.0.28\"\n    }\n  ]\n}\n",
+      "verdict": "pass"
+    }
+  }
+}

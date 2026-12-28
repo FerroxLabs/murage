@@ -47,13 +47,16 @@ const { requestSocket } = require("./cua-linux-runtime.cjs");
 import { windowsNative } from "./windows-native.mjs";
 import * as hostMessages from "../shared/cua-host-messages.mjs";
 import { devCuaStuckSocket } from "../shared/cua-dev-stuck.mjs";
-import { WINDOWS_CURSOR_SHA256, WINDOWS_DRIVER_SHA256 } from "../shared/cua-driver-windows-pins.mjs";
+import { WINDOWS_PREVIOUS, WINDOWS_DRIVER_SHA256, WINDOWS_DRIVER_VERSION } from "../shared/cua-driver-windows-pins.mjs";
 
 const INSTALLED_DRIVER = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
 const STANDALONE_SOCKET = path.join(
   app.getPath("home"),
   "Library/Caches/cua-driver/cua-driver.sock",
 );
+// The owner's own CuaDriver.app may be newer than the pinned driver. From 0.85.0 a bare `mcp` serves only a short tool set; with the
+// socket named, every version serves all of its tools (`--legacy-mcp` is no use here: 0.73.7 refuses it).
+const STANDALONE_MCP_ARGS = ["mcp", "--socket", STANDALONE_SOCKET];
 const HOST_BUNDLE_ID = "com.murage.app";
 // cua-driver (0.55.0 and later) sends product telemetry by default and checks GitHub for updates at
 // startup; both stay off for every driver process we start or embed.
@@ -61,6 +64,9 @@ const CUA_ENV = { CUA_DRIVER_RS_TELEMETRY_ENABLED: "0", CUA_DRIVER_RS_UPDATE_CHE
 process.env.CUA_DRIVER_RS_TELEMETRY_ENABLED = "0";
 process.env.CUA_DRIVER_RS_UPDATE_CHECK = "false";
 
+let usePrevious = false;
+const previousMacDriver = () => path.join(process.resourcesPath, "cua-previous", "cua-driver");
+const hasPreviousMacDriver = () => app.isPackaged && !process.env.CUA_DRIVER_PATH && fs.existsSync(previousMacDriver());
 let embeddedHost = null; // EmbeddedCuaDriverHost | null
 // The one kept handle (MAIN-RULING n4:22496 R2): the pid of the daemon embeddedHost started, kept until its exit is
 // confirmed. The SDK reports no connection once the daemon is gone or stopped, and a stop must still confirm that
@@ -150,7 +156,8 @@ function ensureWindowsRuntime() {
       port: { postMessage: (message) => harnessPort?.postMessage(message) },
       native: windowsNative() ?? {},
       arm64: async () => app.runningUnderARM64Translation === true,
-      pins: { driver: WINDOWS_DRIVER_SHA256, cursor: WINDOWS_CURSOR_SHA256 },
+      pins: { driver: WINDOWS_DRIVER_SHA256 },
+      previous: WINDOWS_PREVIOUS,
       ...windowsProductionDeps({ userData, requestPipe: (pipe, request) => requestSocket(pipe, request) }),
       onChange: (status) => stateListener({ mode: status.available ? "windows-supervised" : "unavailable", platform: "win32", ...status }),
     });
@@ -190,6 +197,14 @@ function postToHarness(message) {
 /** Restart an owned driver without prompting. For an external driver, keep its claim and tell the owner how to recover. */
 function macOnHarnessMessage(message) {
   const parsed = hostMessages.parseHostMessage(message);
+  if (parsed?.type === hostMessages.CUA_PREVIOUS) {
+    const current = connectionStore.get();
+    if (current?.mode === "embedded" && current.generation === parsed.generation && !usePrevious && hasPreviousMacDriver()) {
+      usePrevious = true;
+      void macEnable({ restart: true, grant: false });
+    }
+    return true;
+  }
   if (parsed?.type !== hostMessages.CUA_STUCK) return false;
   const current = connectionStore.get();
   if (current?.generation !== parsed.generation) return true;
@@ -269,7 +284,8 @@ export function resolveDriverBinary() {
   if (process.env.CUA_DRIVER_PATH) return process.env.CUA_DRIVER_PATH;
   if (app.isPackaged) {
     const bundled = path.join(process.resourcesPath, "cua-driver");
-    if (fs.existsSync(bundled)) return bundled;
+    if (!usePrevious && fs.existsSync(bundled)) return bundled;
+    if (hasPreviousMacDriver()) return previousMacDriver();
   }
   if (fs.existsSync(INSTALLED_DRIVER)) return INSTALLED_DRIVER;
   return null;
@@ -321,7 +337,7 @@ function runCommand(command, args, options, signal) {
   });
 }
 
-async function loadEmbeddedSdk() {
+async function loadEmbeddedSdk(binary) {
   if (!app.isPackaged) {
     const [embedded, permissions] = await Promise.all([
       import("@trycua/cua-driver/embedded"),
@@ -329,13 +345,14 @@ async function loadEmbeddedSdk() {
     ]);
     return { ...embedded, ...permissions };
   }
+  const resources = binary === previousMacDriver() ? path.dirname(binary) : process.resourcesPath;
   process.env.MURAGE_CUA_SDK_LIBRARY = path.join(
-    process.resourcesPath,
+    resources,
     "cua-sdk",
     "native",
     "libcua_driver_sdk.dylib",
   );
-  return import(pathToFileURL(path.join(process.resourcesPath, "cua-sdk", "cua-sdk.mjs")).href);
+  return import(pathToFileURL(path.join(resources, "cua-sdk", "cua-sdk.mjs")).href);
 }
 
 async function attachStandalone(signal) {
@@ -360,7 +377,7 @@ async function attachStandalone(signal) {
     status: "ready",
     socketPath: STANDALONE_SOCKET,
     mcpCommand: driver,
-    mcpArgs: ["mcp"],
+    mcpArgs: STANDALONE_MCP_ARGS,
     mcpEnv: { ...CUA_ENV },
   };
 }
@@ -404,7 +421,7 @@ async function askMacPermissions(sdk, signal) {
 async function startEmbedded(binary, signal, { request }) {
   // Import from the staged Resources tree in production. The app intentionally
   // excludes general node_modules, so a bare package import only works in dev.
-  const sdk = await loadEmbeddedSdk();
+  const sdk = await loadEmbeddedSdk(binary);
   signal.throwIfAborted();
   // CUA's embedding contract requires grants before the child daemon starts;
   // these SDK calls execute in Electron main so macOS attributes them to
@@ -433,6 +450,8 @@ async function startEmbedded(binary, signal, { request }) {
     signal.throwIfAborted();
     return {
       mode: "embedded",
+      ...(app.isPackaged && !process.env.CUA_DRIVER_PATH && binary !== INSTALLED_DRIVER
+        ? { driverVersion: binary === previousMacDriver() ? WINDOWS_PREVIOUS.version : WINDOWS_DRIVER_VERSION } : {}),
       status: "ready",
       socketPath: conn.socketPath,
       mcpCommand: binary,
@@ -441,7 +460,13 @@ async function startEmbedded(binary, signal, { request }) {
     };
   } catch (err) {
     try {
+      const pid = daemonPid ?? host.connection?.()?.pid;
       await host.stop();
+      if (Number.isInteger(pid) && pid > 0 && !(await confirmMacDaemonExit(pid, daemonStart))) {
+        throw new Error(MAC_DRIVER_STUCK_MESSAGE);
+      }
+      daemonPid = null;
+      daemonStart = null;
       host.uniffiDestroy?.();
     } catch (error) {
       cleanupFailure = error;
@@ -528,6 +553,10 @@ async function initializeMacCua(signal, grant) {
       signal.throwIfAborted();
       // A failed SDK cleanup still owns a host: no fallback or replacement.
       if (embeddedHost) throw err;
+      if (!usePrevious && hasPreviousMacDriver() && binary !== previousMacDriver()) {
+        usePrevious = true;
+        return initializeMacCua(signal, false);
+      }
       nextConnection = await attachStandalone(signal);
       if (!nextConnection) {
         nextConnection = {
@@ -543,7 +572,7 @@ async function initializeMacCua(signal, grant) {
       status: "ready",
       socketPath: STANDALONE_SOCKET,
       mcpCommand: binary,
-      mcpArgs: ["mcp"],
+      mcpArgs: STANDALONE_MCP_ARGS,
       mcpEnv: { ...CUA_ENV },
     };
   } else {
@@ -737,7 +766,7 @@ export async function requestCuaGrantForToolCall() {
   const current = connectionStore.get();
   if (current?.mode === "standalone") {
     // The first-use prompt can run while the external driver's action still owns this generation.
-    const sdk = await loadEmbeddedSdk();
+    const sdk = await loadEmbeddedSdk(binary);
     if (connectionStore.get() === current && !macShuttingDown) await askMacPermissions(sdk, signal);
     return;
   }

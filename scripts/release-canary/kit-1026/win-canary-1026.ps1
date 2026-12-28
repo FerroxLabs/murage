@@ -4,7 +4,7 @@
 # The gate box has 1.0.25 installed per-user (the update-from-1.0.25 row needs it; if it is absent the row is NOT-RUN, never faked).
 #
 # Rows: W0 signature (Authenticode Valid, Ferrox signer) + sha256    W1 FOLDER TRUST (relfixW1): the INSTALLED fuigo.exe (Ferrox-signed, and equal to the
-#       published Fuigo 1.0.53 with both signatures removed) passes scripts/fuigo-folder-trust-gate.mjs run by a real node.exe (-Node), NOT Murage.exe: the gate strips ELECTRON_RUN_AS_NODE
+#       published Fuigo 1.0.54 with both signatures removed) passes scripts/fuigo-folder-trust-gate.mjs run by a real node.exe (-Node), NOT Murage.exe: the gate strips ELECTRON_RUN_AS_NODE
 #       W2 update from 1.0.25: silent per-user install over 1.0.25, version 1.0.26 after
 #       W3 first boot on a fresh fixture profile; Terms accepted through the window (a real click, cdp.mjs accept-terms) so W4/W5 run past Terms
 #       W4 restart opens the app itself on the same profile (not the Terms gate)
@@ -60,12 +60,12 @@ $code = 0
 # cdp.mjs ships with this script; it runs under Murage.exe at every boot, so it is pinned here and checked before anything runs.
 $CdpSha256 = "14eabe41fa84e8aff816173d57efa4893c44e8d4c1f2969d07dec360147e3e6b"
 $RowsSha256 = "04e8833a922a6f65290ac50acd4b30844edacd6ced8c46221273306abb091c80"   # rows.mjs (W5b) runs under Murage.exe too
-# W1 identity (MAIN :34626): the published Fuigo 1.0.53 fuigo-1.0.53-windows-x86_64 (v1.0.53 SHA256SUMS and the npm package
+# W1 identity (MAIN :34626): the published Fuigo 1.0.54 fuigo-1.0.54-windows-x86_64 (v1.0.54 SHA256SUMS and the npm package
 # @fuigo/win32-x64, each fetched on its own: same bytes). That file is itself Authenticode-signed, and CI re-signs the packaged copy (after-pack.mjs signIf), so no raw hash of the
 # installed file can equal it. Both are compared with the signature removed, the same way (Get-StrippedSha256): the bytes before the
 # certificate table, with the PE checksum and the security-directory entry zeroed, the only three parts a signature changes.
-$FuigoPublishedSha256 = "a23517c7858aa7f7e271e08860fa4a1f89f38d62135b5c604fbb48490b4850fa"           # the published file
-$FuigoPublishedStrippedSha256 = "26261b7a087e334164a9e7f1b1cae9b4da23d78cde2921fe58c61c8007e74673"   # that file, Get-StrippedSha256
+$FuigoPublishedSha256 = "ee04e72dcd0be3e4e5669276f3ed442c32639c6aabdd289836027f7f99b4f60a"           # the published file
+$FuigoPublishedStrippedSha256 = "be04d192d2994ce0aede8b89a23a6fb287af3aa1980812747be3979f0af218f8"   # that file, Get-StrippedSha256
 # sha256 of a signed PE without its Authenticode signature; $null unless it is a PE whose certificate table is present and ends the file
 # (bytes after the table would be outside the comparison).
 function Get-StrippedSha256($f) {
@@ -152,7 +152,7 @@ elseif ((Sha $Git) -ne $GitSha256.ToLower()) { Rec W1 FAIL "git.exe sha256 misma
 elseif (($fsig = Get-AuthenticodeSignature -LiteralPath $fuigo).Status -ne "Valid" -or $fsig.SignerCertificate.Subject -notmatch "Ferrox") { Rec W1 FAIL "installed fuigo.exe signature $($fsig.Status), signer '$($fsig.SignerCertificate.Subject)': not Authenticode Valid with the Ferrox signer: not run" }
 # MAIN-RULING :35845 (1): a subject containing "Ferrox" is not enough; the signer certificate must be the installed Murage.exe's own (W2b).
 elseif (-not ($ft = $fsig.SignerCertificate.Thumbprint) -or $ft -ne ($mt = $isig.SignerCertificate.Thumbprint)) { Rec W1 FAIL "installed fuigo.exe signer thumbprint '$ft' is not the installed Murage.exe signer thumbprint '$mt': not run" }
-elseif (($fs = Get-StrippedSha256 $fuigo) -ne $FuigoPublishedStrippedSha256) { Rec W1 FAIL "installed fuigo.exe (signer $($fsig.SignerCertificate.Subject)) with its signature removed hashes to '$fs', not $FuigoPublishedStrippedSha256 = published Fuigo 1.0.53 $FuigoPublishedSha256 with its signature removed: not run" }
+elseif (($fs = Get-StrippedSha256 $fuigo) -ne $FuigoPublishedStrippedSha256) { Rec W1 FAIL "installed fuigo.exe (signer $($fsig.SignerCertificate.Subject)) with its signature removed hashes to '$fs', not $FuigoPublishedStrippedSha256 = published Fuigo 1.0.54 $FuigoPublishedSha256 with its signature removed: not run" }
 elseif ((Sha $TrustGate) -ne $TrustGateSha256.ToLower()) { Rec W1 FAIL "trust gate .mjs sha256 mismatch: not run" }
 else {
   # Windows PowerShell 5.1 turns a redirected stderr line into a terminating error under EAP Stop; the gate may write stderr and still pass.
@@ -163,7 +163,7 @@ else {
   # MAIN-RULING :34190 (2): the gate's SETUP exit (EXIT_SETUP = 3, folder is no repository) proved nothing either way: NOT-RUN, never a verdict
   if ($rc -eq 3) { Rec W1 NOT-RUN "trust gate exit 3 SETUP (git init failed, folder is not a repository): nothing proved (see w1-trust-gate.txt)" }
   elseif ($rc -ne 0) { Rec W1 FAIL "trust gate exit $rc (see w1-trust-gate.txt)" }
-  else { Rec W1 PASS "trust gate exit 0 on the installed fuigo.exe $fh; signer $($fsig.SignerCertificate.Subject) (Authenticode Valid), thumbprint $ft = installed Murage.exe signer thumbprint $mt; with its signature removed $fs = published Fuigo 1.0.53 $FuigoPublishedSha256 with its signature removed" }
+  else { Rec W1 PASS "trust gate exit 0 on the installed fuigo.exe $fh; signer $($fsig.SignerCertificate.Subject) (Authenticode Valid), thumbprint $ft = installed Murage.exe signer thumbprint $mt; with its signature removed $fs = published Fuigo 1.0.54 $FuigoPublishedSha256 with its signature removed" }
 }
 
 # ---- W3 / W4 boot on a fixture profile ------------------------------------------------------------------------------------------------

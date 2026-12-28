@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vitest";
-import { existsSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { guardTurnDispatch, TurnSubmissionBoundary } from "./turn-dispatch-guard.ts";
 const api = existsSync(new URL("./ledger-refusal.ts", import.meta.url)) ? await import("./ledger-refusal.ts") : undefined;
 const LEDGER_REFUSAL_LINE = "I stopped this turn because some of its context is no longer available.";
-const BUDGET_REFUSAL_LINE = "I stopped this turn because it grew past a safety limit. Nothing was removed from memory.";
+const BUDGET_REFUSAL_LINE = "I stopped this turn because it grew past a limit. Nothing was removed from memory.";
 const createLedgerRefusal: typeof import("./ledger-refusal.ts").createLedgerRefusal = (...args) => {
   expect(api?.createLedgerRefusal, "T-LEDGER-STOP requires the admission-owned once-only refusal lifecycle").toBeTypeOf("function");
   expect(api?.createLedgerRefusal, "BUILD-FIX 21 requires a generation-bound seal/interrupt/settlement latch").toBeTypeOf("function");
@@ -311,3 +313,36 @@ it("T-EXTERNAL-STOP times out without reopening a pending external lease", async
     expect(present).toHaveBeenCalledExactlyOnceWith(LEDGER_REFUSAL_LINE);
   } finally { vi.useRealTimers(); }
 });
+
+const similarTitle = "I stopped this turn because it grew past a different limit. Nothing was removed from memory.";
+
+it("knows its budget line in the words of 1.0.28 and as 1.0.27 saved it, and no other line", async () => {
+  const { isBudgetRefusalLine } = await import("./ledger-refusal-line.ts");
+  expect([BUDGET_REFUSAL_LINE, "I stopped this turn because it grew past a safety limit. Nothing was removed from memory.", LEDGER_REFUSAL_LINE, undefined].map(isBudgetRefusalLine))
+    .toEqual([true, true, false, false]);
+  expect(isBudgetRefusalLine(similarTitle)).toBe(false);
+});
+
+it("a similar tool title leaves the interrupted turn visible after a crash", async () => {
+  const { proofWorld } = await import("./session-proof-world.ts");
+  const { TURN_INTERRUPTED_NOTE } = await import("./turn-outcome.ts");
+  const w = await proofWorld("claude", "none", `
+    process.env.FAKE_CLAUDE_PERM_TOOL = ${JSON.stringify(similarTitle)};
+    process.env.FAKE_CLAUDE_PERM_INPUT = "{}";
+    process.env.FAKE_CLAUDE_PERM_AFTER_GATE = process.env.MURAGE_DATA_DIR + "/hold";
+  `);
+  try {
+    const { id, threadId } = await w.bot();
+    const tools = async () => (await w.api("GET", `/api/threads/${threadId}/messages?limit=20`)).messages
+      .map((row: { tool?: { name: string } }) => row.tool?.name);
+    await w.api("POST", `/api/bots/${id}/messages`, { threadId, text: "__fixture_permission_tool__" });
+    await expect.poll(tools, { timeout: 15000 }).toContain(similarTitle);
+    const exited = once(w.fixture.child, "exit");
+    w.fixture.child.kill("SIGKILL");
+    await exited;
+    writeFileSync(join(w.fixture.info.dataDir, "hold"), "release");
+    await w.fixture.restart();
+    await w.login();
+    await vi.waitFor(async () => expect(await tools()).toContain(TURN_INTERRUPTED_NOTE), { timeout: 15000 });
+  } finally { await w.fixture.close(); }
+}, 60000);

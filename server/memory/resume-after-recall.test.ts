@@ -238,7 +238,8 @@ it("a room member resets only invalid sessions, resumes valid sessions and is ne
   const resend = source.indexOf("function resendFailover(row: FailoverRow): void {");
   expect(resend).toBeGreaterThan(0);
   expect(callers.filter(at => at > resend && at < source.indexOf("\n}\n", resend))).toHaveLength(1);
-  const resume = source.indexOf("function resumeStoppedSend(source: ResumeSource): void {");
+  // eaa3ebb8788 (After signing in again): the resend also says whether a key pays; the guards below are unchanged.
+  const resume = source.indexOf("function resumeStoppedSend(source: ResumeSource, keyPays: boolean): void {");
   expect(resume).toBeGreaterThan(0);
   const afterResume = source.indexOf("\n}\n", resume);
   expect(callers.filter(at => at > resume && at < afterResume)).toHaveLength(1);

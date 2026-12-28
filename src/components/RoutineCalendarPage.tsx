@@ -58,7 +58,8 @@ import { NewRoutineSheet, type SentenceChange } from "@/components/routines/NewR
 import { PhoneRoutineList } from "@/components/phone/PhoneRoutineList";
 import { routineHealthNotes, routineOverlapHelp } from "@/lib/routine-health";
 import { routineInstructionsLimit } from "@/lib/routine-instructions-limit";
-import { routineErrorText } from "@/lib/routine-error";
+import { EngineSignInButton } from "./EngineSignInButton";
+import { routineErrorText, routineNeedsCodexLogin } from "@/lib/routine-error";
 import { isUnseenRoutineProblem } from "../../shared/routine-problems";
 import type { CalendarCall, CalendarCallAttachment, CalendarCallInput } from "@/lib/calendar-calls";
 import { botRole } from "@/lib/bot-role";
@@ -292,7 +293,7 @@ function useOwnerTimeZone(): { zone: string | undefined; settled: boolean } {
         ownerZoneKnown = answer.timeZone;
         if (live) setKnown({ zone: ownerZoneKnown, settled: true });
       })
-      .catch(() => {});
+      .catch(() => { /* saving and dragging stay waiting (see settled above); the next open asks again */ });
     return () => { live = false; };
   }, []);
   return known;
@@ -320,15 +321,23 @@ export function savedScheduleNotice(name: string, schedule: RoutineSchedule | Ca
   return `${name.trim() || "Routine"} scheduled · ${scheduleLabel(schedule)}`;
 }
 
-function recurrenceFor(schedule: RoutineSchedule | CalendarCall["schedule"], at: number): RecurrenceChoice {
+/** `days` moved between this computer's weekdays, which the editor shows beside its times, and the owner's clock, which the
+ * schedule is kept on: near midnight the same moment `at` has another weekday there. */
+function moveWeekdays(days: readonly number[], at: number, timeZone: string | undefined, to: "owner" | "here"): number[] {
+  const ahead = localWeekday(at, timeZone) - localWeekday(at);
+  return days.map((day) => (day + (to === "owner" ? ahead : -ahead) + 7) % 7).sort();
+}
+
+function recurrenceFor(schedule: RoutineSchedule | CalendarCall["schedule"], at: number, timeZone?: string): RecurrenceChoice {
   if (schedule.type === "once") return "none";
   if (schedule.type === "interval") return "interval";
   if (schedule.type === "limit_reset") return "limit_reset";
   // a connected-app routine has no recurrence to edit here; its kind never changes (the server refuses it)
   if (schedule.type === "app_event") return "none";
-  if (schedule.weekdays.length === 7) return "daily";
-  if (schedule.weekdays.join(",") === "1,2,3,4,5") return "weekdays";
-  if (schedule.weekdays.length === 1 && schedule.weekdays[0] === new Date(at).getDay()) return "weekly";
+  const weekdays = moveWeekdays(schedule.weekdays, at, timeZone, "here");
+  if (weekdays.length === 7) return "daily";
+  if (weekdays.join(",") === "1,2,3,4,5") return "weekdays";
+  if (weekdays.length === 1 && weekdays[0] === new Date(at).getDay()) return "weekly";
   return "custom";
 }
 
@@ -336,11 +345,9 @@ function makeCalendarSchedule(choice: CalendarRecurrenceChoice, at: number, week
   if (choice === "none") return { type: "once", at };
   const selected = choice === "daily"
     ? ALL_DAYS
-    : choice === "weekdays"
-      ? WEEKDAYS
-      : choice === "weekly"
-        ? [localWeekday(at, timeZone)]
-        : weekdays;
+    : choice === "weekly"
+      ? [localWeekday(at, timeZone)]
+      : moveWeekdays(choice === "weekdays" ? WEEKDAYS : weekdays, at, timeZone, "owner");
   return { type: "daily", time: toLocalTimeInput(at, timeZone), weekdays: [...selected].sort() };
 }
 
@@ -521,10 +528,11 @@ export function EventEditor({ lifecycle,
   );
   const [intervalTimeoutDefaultApplied, setIntervalTimeoutDefaultApplied] = useState(Boolean(existingRoutine));
   // A repeat already chosen in the quick form is what this editor opens on.
-  const [recurrence, setRecurrence] = useState<RecurrenceChoice>(
-    existingRoutine || existingCall ? recurrenceFor(schedule, initialAt) : seed.recurrence ?? recurrenceFor(schedule, initialAt),
-  );
-  const [weekdays, setWeekdays] = useState(schedule.type === "daily" ? schedule.weekdays : [new Date(initialAt).getDay()]);
+  // Both follow the schedule until picked here, since the owner's time zone can arrive after the editor opened.
+  const [recurrenceEdit, setRecurrence] = useState<RecurrenceChoice | null>(null);
+  const recurrence = recurrenceEdit ?? (existingRoutine || existingCall ? undefined : seed.recurrence) ?? recurrenceFor(schedule, initialAt, ownerZone);
+  const [weekdaysEdit, setWeekdays] = useState<number[] | null>(null);
+  const weekdays = weekdaysEdit ?? (schedule.type === "daily" ? moveWeekdays(schedule.weekdays, initialAt, ownerZone, "here") : [new Date(initialAt).getDay()]);
   const [intervalMinutes, setIntervalMinutes] = useState(schedule.type === "interval" ? schedule.everyMinutes : 15);
   const [limitEngineKey, setLimitEngineKey] = useState(schedule.type === "limit_reset" ? schedule.engineKey : "");
   const [botIds, setBotIds] = useState(lockedBotId ? [lockedBotId] : existingRoutine ? [existingRoutine.botId] : existingCall?.botIds ?? seed.botIds);
@@ -544,6 +552,7 @@ export function EventEditor({ lifecycle,
   const [error, setError] = useState("");
   const [runNowOffer, setRunNowOffer] = useState<string | null>(null);
   const [attachmentNotice, setAttachmentNotice] = useState("");
+  const [addingFiles, setAddingFiles] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   const cloudInstance = state.instances.find((instance) => instance.driverKind === "boxAgent");
   const cloudReady = Boolean(state.config?.box?.configured && cloudInstance?.snapshot.state === "available");
@@ -601,12 +610,14 @@ export function EventEditor({ lifecycle,
 
   const pickFiles = async (files: FileList | null) => {
     if (!files?.length || isRoomGoal) return;
+    // Save waits for these: it sends the files the form holds at that moment.
+    setAddingFiles((count) => count + 1);
     const result = await intakeFiles(Array.from(files), {
       allowImages: true,
       getPath: pathForFile,
       uploadImage: imageAttachmentFromFile,
       uploadFile: fileAttachmentFromFile,
-    });
+    }).finally(() => setAddingFiles((count) => count - 1));
     const added = toContextAttachments(result.attachments);
     if (added.length) {
       setAttachments((current) => [...current, ...added].slice(0, 20));
@@ -616,7 +627,7 @@ export function EventEditor({ lifecycle,
   };
 
   const save = async (runNow = false) => {
-    if (!ownerSettled) return;
+    if (!ownerSettled || addingFiles > 0) return;
     setSaving(true);
     setError("");
     setRunNowOffer(null);
@@ -691,7 +702,7 @@ export function EventEditor({ lifecycle,
 
   const modalRef = useRef<HTMLDivElement>(null);
   const editorDirty = useDirtyBaseline({
-    kind, name, description, dateEdit, startTimeEdit, durationMinutes, timeoutMinutes, recurrence, weekdays, intervalMinutes,
+    kind, name, description, dateEdit, startTimeEdit, durationMinutes, timeoutMinutes, recurrenceEdit, weekdaysEdit, intervalMinutes,
     botIds, routineTarget, groupId, runOn, overlap, deliverTo, permissionMode, attachments,
   });
   const layer = useCalendarLayer(modalRef, "routine-editor", () => editorDirty.closeWithAsk(onClose), lifecycle, "input");
@@ -791,7 +802,7 @@ export function EventEditor({ lifecycle,
               )}
               {recurrence === "custom" && (
                 <div className="flex flex-wrap gap-1.5">
-                  {DAY_NAMES.map((label, day) => <button key={label} type="button" onClick={() => setWeekdays((current) => current.includes(day) ? (current.length === 1 ? current : current.filter((value) => value !== day)) : [...current, day].sort())} className={cn("size-8 rounded-full text-[10px] font-semibold", weekdays.includes(day) ? "bg-accent text-white" : "bg-inset text-ink-secondary hover:bg-raised hover:text-ink")}>{label[0]}</button>)}
+                  {DAY_NAMES.map((label, day) => <button key={label} type="button" aria-pressed={weekdays.includes(day)} onClick={() => setWeekdays(weekdays.includes(day) ? (weekdays.length === 1 ? weekdays : weekdays.filter((value) => value !== day)) : [...weekdays, day].sort())} className={cn("size-8 rounded-full text-[10px] font-semibold", weekdays.includes(day) ? "bg-accent text-white" : "bg-inset text-ink-secondary hover:bg-raised hover:text-ink")}>{label[0]}</button>)}
                 </div>
               )}
               {recurrence === "interval" && kind === "routine" && (
@@ -979,7 +990,7 @@ export function EventEditor({ lifecycle,
 
         <BoxFoot className="border-t border-hairline/40 px-5 py-3.5">
           <button onClick={onClose} className="rounded-lg px-4 py-2 text-[12.5px] text-ink-secondary hover:bg-raised hover:text-ink">Cancel</button>
-          <button onClick={() => void save()} disabled={saving || !valid || !ownerSettled} className="flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{saving && <Loader2 size={14} className="animate-spin" />}{existingRoutine || existingCall ? "Save" : kind === "call" ? "Schedule call" : isRoomGoal ? "Schedule team goal" : "Schedule routine"}</button>
+          <button onClick={() => void save()} disabled={saving || !valid || !ownerSettled || addingFiles > 0} aria-busy={addingFiles > 0 || undefined} className="flex items-center gap-2 rounded-lg bg-accent px-5 py-2 text-[12.5px] font-semibold text-white hover:brightness-110 disabled:opacity-40">{saving && <Loader2 size={14} className="animate-spin" />}{existingRoutine || existingCall ? "Save" : kind === "call" ? "Schedule call" : isRoomGoal ? "Schedule team goal" : "Schedule routine"}</button>
         </BoxFoot>
       </div>
     </div></LayerSurface>;
@@ -1440,6 +1451,12 @@ export function EventDetails({ lifecycle,
   const executionThreadId = run?.executionThreadId ?? run?.threadId;
   // SL-L L1: a run waiting for its seat shows the same place in line as the chat chip.
   const runBot = run && executionThreadId ? bots.find((candidate) => candidate.id === run.botId) : undefined;
+  const selection = findTask(runBot, executionThreadId)?.modelSelection ?? runBot?.modelSelection;
+  const engine = run?.target === "bot" && !selection?.connectionId
+    ? state.instances.find(i => i.instanceId === selection?.instanceId) : undefined;
+  const login = routineNeedsCodexLogin(run?.error)
+    ? engine?.driverKind === "codex" && engine
+    : engine?.snapshot?.authenticated === false && engine.install?.signInCommand && /^(?:unexpected status )?401 Unauthorized\b/i.test(run?.error ?? "") && engine;
   const runWaitLabel = run?.status === "running" && runBot && executionThreadId
     ? resourceWaitLabel(findTask(runBot, executionThreadId)?.waitingFor)
     : undefined;
@@ -1579,7 +1596,8 @@ export function EventDetails({ lifecycle,
           {!isCall && <div className="flex items-start gap-3"><Clock3 size={17} className="mt-1 shrink-0 text-ink-secondary" /><div><div className="text-[11px] font-medium uppercase tracking-wider text-ink-secondary">Run limit</div><div className="mt-1 text-[12.5px] text-ink">{safetyLimit == null ? "No time limit" : `Stops if still running after ${durationLabel(safetyLimit)}`}</div></div></div>}
           {routine?.carryLastReport === true && routine.schedule.type !== "once" && <div className="flex items-start gap-3"><FileText size={17} className="mt-1 shrink-0 text-ink-secondary" /><div className="text-[12px] text-ink-secondary">{t("routines.carryLastReport")}</div></div>}
           {routine && routineHealthNotes(routine).map((note) => <div key={note.text} className={cn("flex items-start gap-2 text-[11.5px] leading-relaxed", note.tone === "danger" ? "text-danger" : "text-ink-secondary")}><CircleAlert size={13} className="mt-0.5 shrink-0" />{note.text}</div>)}
-          {run && <div className="rounded-xl border border-hairline/40 bg-inset p-3"><div className="flex items-center gap-2 text-[12px] font-medium capitalize text-ink">{run.status === "running" && <Loader2 size={13} className="animate-spin text-accent" />}{run.goalStatus ? goalStatusLabel(run.goalStatus) : run.status.replace("waiting", "needs you").replace("needs-you", "waiting on you")}</div>{runWaitLabel && <div className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">{runWaitLabel}</div>}{run.output && <div className="mt-2 whitespace-pre-wrap text-[11.5px] leading-relaxed text-ink-secondary">{run.output}</div>}{run.error && <div className="mt-2 text-[11.5px] text-danger">{routineErrorText(run.error)}</div>}{run.notes?.map((note) => <div key={note} className="mt-2 break-words text-[11.5px] leading-relaxed text-ink-secondary">{note}</div>)}{run.notesMore ? <div className="mt-2 text-[11.5px] text-ink-secondary">{run.notesMore === 1 ? "1 more command like these ran." : `${run.notesMore} more commands like these ran.`}</div> : null}</div>}
+          {login && <EngineSignInButton instanceId={login.instanceId} name={login.displayName} command={login.install?.signInCommand} />}
+          {run && <div className="rounded-xl border border-hairline/40 bg-inset p-3"><div className="flex items-center gap-2 text-[12px] font-medium capitalize text-ink">{run.status === "running" && <Loader2 size={13} className="animate-spin text-accent" />}{run.goalStatus ? goalStatusLabel(run.goalStatus) : run.status.replace("waiting", "needs you").replace("needs-you", "waiting on you")}</div>{runWaitLabel && <div className="mt-2 text-[11.5px] leading-relaxed text-ink-secondary">{runWaitLabel}</div>}{run.output && <div className="mt-2 whitespace-pre-wrap text-[11.5px] leading-relaxed text-ink-secondary">{run.output}</div>}{run.error && <div className="mt-2 text-[11.5px] text-danger">{login ? t("providerError.named.signIn.title", { service: login.displayName }) : routineErrorText(run.error)}</div>}{run.notes?.map((note) => <div key={note} className="mt-2 break-words text-[11.5px] leading-relaxed text-ink-secondary">{note}</div>)}{run.notesMore ? <div className="mt-2 text-[11.5px] text-ink-secondary">{run.notesMore === 1 ? "1 more command like these ran." : `${run.notesMore} more commands like these ran.`}</div> : null}</div>}
           {run?.attention && run.status === "queued" && run.limitWait && <div data-routine-limit-wait className="rounded-xl border border-hairline/40 bg-inset px-3 py-2.5 text-[11.5px] text-ink-secondary"><div className="font-semibold text-ink">{limitWaitLabel(run.limitWait.engineKey, state.instances)}</div><div className="mt-1">{run.attention}</div></div>}
           {run?.attention && !(run.status === "queued" && run.limitWait) && <div className="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning"><CircleAlert size={15} className="mt-0.5 shrink-0" /><div className="min-w-0"><div className="text-[11.5px] font-semibold">Needs your attention</div><div className="mt-1 whitespace-pre-wrap text-[11.5px] leading-relaxed">{run.attention}</div></div></div>}
           {run?.status === "needs-you" && <div className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2.5 text-[11.5px] text-warning">This run reached its time limit while waiting on you{run.attention ? `: ${run.attention}` : ""}. Answer it in the routine's conversation and the run carries on.</div>}
@@ -1671,7 +1689,7 @@ export function PausedList({ lifecycle,
                 {room ? <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-accent/12 text-accent"><UsersRound size={17} /></span> : bot && <BotAvatar bot={bot} state="sleeping" size={36} animated={false} />}
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-[12.5px] font-medium text-ink">{routine.name}</div>
-                  <div className="mt-0.5 truncate text-[10.5px] text-ink-secondary">{orphan ? (routine.target === "room-goal" && !room ? "Its room was deleted · " : "Its bot was deleted · ") : room ? `Team goal · ${room.name} · ` : ""}{scheduleLabel(routine.schedule)}</div>
+                  <div className="mt-0.5 truncate text-[10.5px] text-ink-secondary">{orphan ? (routine.target === "room-goal" && !room ? "Its channel was deleted · " : "Its bot was deleted · ") : room ? `Team goal · ${room.name} · ` : ""}{scheduleLabel(routine.schedule)}</div>
                 </div>
                 {room && <button onClick={() => { onOpenRoom(room.id); onClose(); }} className="rounded-lg px-2 py-1.5 text-[11px] text-ink-secondary hover:bg-inset">Channel</button>}
                 {canEdit && <>{orphan

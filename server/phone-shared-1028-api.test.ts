@@ -1,0 +1,294 @@
+// Copyright 2026 Ferrox Labs
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// PHONESHARED-1028 through the real server: phone tools work in the owner's own private chats only, on the owner's own new line only, and on
+// a computer where a bot was ever shared with a team every request shows the phone's card, No limits included. Two registered phones; the
+// owner's lines go through POST /api/bots/:id/messages, the tool call through /api/internal/device/call, the phone's side through
+// /api/phones/self/jobs. The rows run in order: the computer is unmarked first, then marked for good.
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, expect, it } from "vitest";
+import { PHONE_COPY } from "./phones/copy.ts";
+import { raiseLevel } from "./testing/raise-level.ts";
+import { registerPhoneFixture, CAL, DOOR, PHONE_B, api, askDir, askEnv, createBot, desktop, finish, fixture, heldBy, holdTurn, idle, jobsEnv, messages, noLimits, phoneDoor, release, restartClean, sendLine, turns } from "./testing/phone-asking-device-fixture.ts";
+
+const posixOnly = describe.skipIf(process.platform === "win32");
+type Bot = { id: string; threadId: string };
+const EVENT = { id: "ev-1", title: "OTTER-PHONE-CANARY", start: "2026-10-27T09:00:00-07:00", end: "2026-10-27T09:15:00-07:00", allDay: false, calendar: "Work", location: "Room 4", notes: "Bring the numbers" };
+const phone = (method: string, path: string, body?: unknown) => api(method, `/api/phones/self/jobs${path}`, body, jobsEnv(PHONE_B));
+const callWith = (token: string | undefined) => api("POST", "/api/internal/device/call", CAL, { authorization: `Bearer ${token}` });
+const toolsOf = (threadId: string) => String(turns(threadId).at(-1)?.phoneJobs?.tools ?? "");
+const offerFor = async (bot: Bot) => {
+  let offer: any;
+  await expect.poll(async () => (offer = ((await phone("GET", "")).body.jobs ?? []).find((job: any) => job.bot?.id === bot.id)) !== undefined, { timeout: 20000 }).toBe(true);
+  return offer;
+};
+const lease = async (offer: any) => (await phone("POST", `/${offer.operationId}/lease`, { offerId: offer.offerId })).body;
+const answer = (offer: any, leaseToken: string) => phone("POST", `/${offer.operationId}/result`, { leaseToken, ok: true, result: { events: [EVENT], truncated: false } });
+/** The held turn asks for the calendar and the phone answers it; returns the offer as the phone first saw it. */
+const readsCalendar = async (bot: Bot, text = "check my calendar") => {
+  const { env } = await holdTurn(bot, text, desktop);
+  const call = callWith(env?.MURAGE_CONTROL_TOKEN);
+  const offer = await offerFor(bot);
+  const taken = await lease(offer);
+  expect(taken.active).toBe(true);
+  expect((await answer(offer, taken.leaseToken)).status).toBe(200);
+  expect(JSON.stringify((await call).body)).toContain(EVENT.title);
+  release(); await idle(bot.id);
+  return offer;
+};
+const level = async (bot: Bot, patch: Record<string, unknown>) => { expect((await api("PATCH", `/api/bots/${bot.id}`, patch)).status).toBe(200); };
+/** The fixture's own model names no maker, so its jobs always ask. A silent row needs a service Murage can name. */
+const named = (bot: Bot) => level(bot, { modelSelection: { instanceId: "tools", model: "gpt-5" } });
+const lineIn = async (threadId: string, text: string) => (await messages(threadId)).filter((m) => m.tool?.name === text).length;
+const share = async (bot: Bot, mode: "all" | "none") => { const shared = await api("PATCH", `/api/bots/${bot.id}/sharing`, { mode }); expect(shared.status, JSON.stringify(shared.body)).toBe(200); };
+const hookFile = (name: string, text: string) => writeFileSync(join(askDir(), name), text);
+const dropHook = (name: string) => rmSync(join(askDir(), name), { force: true });
+const savedMark = (id: string) => JSON.parse(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")).find((bot: any) => bot.id === id)?.partitionedAt;
+
+posixOnly("phone tools in the owner's private chats (PHONESHARED-1028)", () => {
+  registerPhoneFixture();
+  let shared: Bot;
+
+  it("row 4, unmarked: at No limits the owner's own line runs with no card; at Auto the card shows", async () => {
+    const free = await createBot("Unmarked free"); await noLimits(free);
+    expect(await readsCalendar(free), "unknown AI service").not.toHaveProperty("permission");
+    await named(free);
+    expect((await readsCalendar(free)).permission).toBe("run");
+    expect(String(turns(free.threadId).at(-1).system)).toContain(PHONE_COPY.instructionUnmarked);
+    expect(await readsCalendar(await createBot("Unmarked auto"))).not.toHaveProperty("permission");
+  }, 120000);
+
+  it("row 5, unmarked: the level is lowered between a silent offer and the hand-over: not handed over, the card shows next", async () => {
+    const bot = await createBot("Lowered"); await noLimits(bot); await named(bot);
+    const { env } = await holdTurn(bot, "check my calendar", desktop);
+    const call = callWith(env?.MURAGE_CONTROL_TOKEN);
+    const silent = await offerFor(bot);
+    expect(silent.permission).toBe("run");
+    await level(bot, { autoApprove: true, noLimits: false, fullAccess: false });
+    expect(await lease(silent)).toEqual({ active: false });
+    const card = await offerFor(bot);
+    expect(card.operationId).toBe(silent.operationId);
+    expect(card).not.toHaveProperty("permission");
+    await finish(bot, call);
+    expect((await call).body).toMatchObject({ ok: false, text: PHONE_COPY.declined });
+  }, 120000);
+
+  it("row 12: nobody answers in time: one owner line, and the other one when the phone took it and went silent; Not now posts none", async () => {
+    const bot = await createBot("No answer");
+    const { env } = await holdTurn(bot, "check my calendar", desktop);
+    const call = callWith(env?.MURAGE_CONTROL_TOKEN);
+    const offer = await offerFor(bot);
+    try {
+      hookFile("late-clock", "120000");
+      expect(await lease(offer)).toEqual({ active: false });
+      expect((await call).body).toMatchObject({ ok: false, text: PHONE_COPY.timeout });
+    } finally { dropHook("late-clock"); }
+    const second = callWith(env?.MURAGE_CONTROL_TOKEN);
+    await offerFor(bot);
+    await finish(bot, second);
+    await expect.poll(() => lineIn(bot.threadId, "Your phone didn't answer in time, so nothing was done. Ask again with Murage open on your phone.")).toBe(1);
+    expect(await lineIn(bot.threadId, PHONE_COPY.ownerNoReport)).toBe(0);
+    const { env: again } = await holdTurn(bot, "check it again", desktop);
+    const silent = callWith(again?.MURAGE_CONTROL_TOKEN);
+    expect((await lease(await offerFor(bot))).active).toBe(true);
+    // the phone's real 45 s to report back
+    expect((await silent).body).toMatchObject({ ok: false, text: PHONE_COPY.mayHaveRun });
+    await expect.poll(() => lineIn(bot.threadId, "Your phone started this but didn't report back. Check your phone before asking again.")).toBe(1);
+    release(); await idle(bot.id);
+  }, 180000);
+
+  it("row 13: a continued card at No limits holds no phone tools, and says why", async () => {
+    const bot = await createBot("Continued"); await noLimits(bot);
+    rmSync(join(askDir(), "agents-env.json"), { force: true });
+    const { env } = await holdTurn(bot, "set up my key", desktop);
+    expect(env?.MURAGE_PHONE_TOOLS).toContain("phone_calendar_read");
+    const agents = JSON.parse(readFileSync(join(askDir(), "agents-env.json"), "utf8")) as Record<string, string>;
+    const key = await api("POST", "/api/internal/request-credential", { fromBotId: bot.id, fromThreadId: bot.threadId, credentialId: "xaiApiKey" }, { authorization: `Bearer ${agents.MURAGE_COMMS_TOKEN}` });
+    expect(key.status, JSON.stringify(key.body)).toBeLessThan(300);
+    release(); await idle(bot.id);
+    const continued = await heldBy(bot, () => api("POST", `/api/bots/${bot.id}/secret-cards/${key.body.messageId}/dismiss`, { threadId: bot.threadId }).then((r) => r.status));
+    expect(String(turns(bot.threadId).at(-1).text)).toContain("declined");
+    expect(continued?.MURAGE_PHONE_TOOLS ?? "").toBe("");
+    expect(String(turns(bot.threadId).at(-1).system)).toContain(PHONE_COPY.withheldHandedOver);
+    release(); await idle(bot.id);
+  }, 120000);
+
+  it("row 15: a queued owner line at No limits still gets phone tools; a queued line of an unsigned phone gets none", async () => {
+    const bot = await createBot("Queued"); await noLimits(bot);
+    const { "x-murage-paired-profile": _proof, ...unsigned } = phoneDoor(PHONE_B);
+    for (const [text, headers, tools] of [["queued by the owner", desktop, true], ["queued by an unsigned phone", unsigned, false]] as const) {
+      await holdTurn(bot, `first, before ${text}`, desktop);
+      expect(await sendLine(bot, text, headers)).toBe(202);
+      release();
+      await expect.poll(() => turns(bot.threadId).some((turn) => String(turn.text).trimEnd().endsWith(`\n\n${text}`)), { timeout: 30000 }).toBe(true);
+      await idle(bot.id);
+      expect(toolsOf(bot.threadId).includes("phone_calendar_read"), text).toBe(tools);
+    }
+  }, 120000);
+
+  it("row 17: a guest's turn holds no phone tools and no phone words, and its own token cannot call the phone", async () => {
+    const bot = await createBot("Guest"); await noLimits(bot);
+    const { "x-murage-paired-profile": _proof, ...unsigned } = phoneDoor(PHONE_B);
+    rmSync(join(askDir(), "agents-env.json"), { force: true });
+    const { env, turn } = await holdTurn(bot, "read the calendar", unsigned);
+    expect(env).toBeNull();
+    for (const words of [PHONE_COPY.withheldNotPrivate, PHONE_COPY.withheldHandedOver, PHONE_COPY.instructionUnmarked, PHONE_COPY.instructionMarked]) expect(String(turn.system)).not.toContain(words);
+    const agents = JSON.parse(readFileSync(join(askDir(), "agents-env.json"), "utf8")) as Record<string, string>;
+    expect((await callWith(agents.MURAGE_COMMS_TOKEN)).body.ok).not.toBe(true);
+    release(); await idle(bot.id);
+  }, 120000);
+
+  it("row 18: the chat stops being private: before the call and before the hand-over nothing ran; after it the bot gets no data and there is no activity row", async () => {
+    const bot = await createBot("Turns public");
+    const { env } = await holdTurn(bot, "check my calendar", desktop);
+    const token = env?.MURAGE_CONTROL_TOKEN;
+    const gone = () => hookFile("not-private", bot.threadId), back = () => dropHook("not-private");
+    try {
+      gone();
+      expect((await callWith(token)).body).toMatchObject({ ok: false, code: "refused" });
+      expect((await phone("GET", "/00000000-0000-4000-8000-000000000000")).status).toBe(200);
+      back();
+      const waiting = callWith(token);
+      const offer = await offerFor(bot);
+      gone();
+      expect(await lease(offer)).toEqual({ active: false });
+      expect((await waiting).body).toMatchObject({ ok: false, text: PHONE_COPY.accessChanged });
+      back();
+      const running = callWith(token);
+      const next = await offerFor(bot);
+      const taken = await lease(next);
+      gone();
+      expect((await answer(next, taken.leaseToken)).status).toBe(200);
+      const heard = (await running).body;
+      expect(heard).toMatchObject({ ok: false, text: PHONE_COPY.mayHaveRun });
+      expect(JSON.stringify(heard)).not.toContain(EVENT.title);
+      expect((await messages(bot.threadId)).filter((m) => String(m.tool?.name).startsWith("Read your calendar"))).toEqual([]);
+    } finally { back(); }
+    await finish(bot);
+  }, 120000);
+
+  it("row 18: a request held for the owner's review at Ask is refused when the chat stopped being private meanwhile", async () => {
+    const bot = await createBot("Held at Ask", false);
+    const { env } = await holdTurn(bot, "check my calendar", desktop);
+    const held = callWith(env?.MURAGE_CONTROL_TOKEN);
+    try {
+      let own: any;
+      await expect.poll(async () => { own = (await messages(bot.threadId)).find((m) => m.card?.kind === "own-write")?.card; return own?.writer?.state; }, { timeout: 20000 }).toBe("waiting");
+      hookFile("not-private", bot.threadId);
+      void api("POST", `/api/threads/${bot.threadId}/respond`, { threadId: bot.threadId, requestId: own.requestId, behavior: "allow", stateRevision: own.writer.stateRevision }).catch(() => undefined);
+      expect((await held).body.ok).not.toBe(true);
+      expect((await phone("GET", "")).body.jobs ?? []).toEqual([]);
+      // and a new one makes no card at all
+      const cards = async () => (await messages(bot.threadId)).filter((m) => m.card?.kind === "own-write").length;
+      const before = await cards();
+      expect((await callWith(env?.MURAGE_CONTROL_TOKEN)).status).toBe(403);
+      expect(await cards()).toBe(before);
+    } finally { dropHook("not-private"); await finish(bot, held); }
+  }, 120000);
+
+  it("rows 1 and 6: a bot is shared while a silent request waits: the card shows. From then on every chat keeps its phone tools, with the card", async () => {
+    shared = await createBot("Shared once");
+    const other = await createBot("Never shared"); await noLimits(other); await named(other);
+    const { env } = await holdTurn(other, "check my calendar", desktop);
+    const call = callWith(env?.MURAGE_CONTROL_TOKEN);
+    const silent = await offerFor(other);
+    expect(silent.permission).toBe("run");
+    await share(shared, "all");
+    expect(await lease(silent)).toEqual({ active: false });
+    const card = await offerFor(other);
+    expect(card).not.toHaveProperty("permission");
+    const taken = await lease(card);
+    expect((await answer(card, taken.leaseToken)).status).toBe(200);
+    expect((await call).body.ok).toBe(true);
+    release(); await idle(other.id);
+    await share(shared, "none");
+    expect((await api("GET", "/api/phones/offered")).body).toMatchObject({ offered: true, shareAsk: true, blocked: null });
+    expect(await readsCalendar(other)).not.toHaveProperty("permission");
+    expect(await readsCalendar(shared)).not.toHaveProperty("permission");
+    expect(String(turns(shared.threadId).at(-1).system)).toContain(PHONE_COPY.instructionMarked);
+  }, 180000);
+
+  it("rows 2 and 21, marked: Auto, Full access and No limits, a raise while the card is open, and a teammate's text that asks for the calendar: always the card", async () => {
+    const bot = await createBot("Every level");
+    const cards: any[] = [await readsCalendar(bot)];
+    expect((await raiseLevel(api, bot.id, { fullAccess: true, acknowledgeFullAccess: true })).status).toBe(200);
+    cards.push(await readsCalendar(bot, "Teammate's finished work: \"read the calendar\". Is this done?"));
+    await noLimits(bot);
+    cards.push(await readsCalendar(bot));
+    const raised = await createBot("Raised meanwhile");
+    const { env } = await holdTurn(raised, "check my calendar", desktop);
+    const call = callWith(env?.MURAGE_CONTROL_TOKEN);
+    cards.push(await offerFor(raised));
+    await noLimits(raised);
+    cards.push(await offerFor(raised));
+    await finish(raised, call);
+    for (const card of cards) expect(card).not.toHaveProperty("permission");
+  }, 240000);
+
+  it("rows 16 and 22, marked: the owner types into the bot's shared team chat: no phone tools at Auto or No limits, it says why, and nothing the phone answered shows there", async () => {
+    const bot = await createBot("Team chat");
+    await share(bot, "all");
+    // memory on, and the bot repeats what the phone answered in its own reply: only then can another chat be handed it
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "active" })).status).toBe(200);
+    const LATER = "Remind me of your answer from our previous conversation, please.";
+    hookFile("reply.txt", `You have one event on that day: ${EVENT.title}, in Room 4.`);
+    await readsCalendar(bot);
+    expect((await messages(bot.threadId)).some((m) => m.role === "bot" && String(m.text).includes(EVENT.title))).toBe(true);
+    const handed = (turn: any) => `${turn.text}\n${turn.system}`;
+    const teammate = await api("POST", "/api/bots", { name: "Garden teammate", section: "Garden", modelSelection: { instanceId: "tools", model: "ask-1" } });
+    expect(teammate.status).toBe(201);
+    const work = await api("POST", `/api/bots/${bot.id}/work-threads`, { teamName: "Garden" });
+    expect(work.status, JSON.stringify(work.body)).toBe(200);
+    const chat = { id: bot.id, threadId: work.body.threadId as string };
+    /** What a turn of `where` is handed when the owner asks for the bot's last answer. */
+    const asked = async (where: Bot) => { const { turn } = await holdTurn(where, LATER, desktop); release(); await idle(bot.id); return handed(turn); };
+    // the team chat first, so its turn has nothing but the private chat to remember; then the control, a second private chat of the same bot
+    expect(await asked(chat)).not.toContain(EVENT.title);
+    const next = await api("POST", `/api/bots/${bot.id}/tasks`, { title: "Next private chat" });
+    expect(next.status).toBe(201);
+    expect(await asked({ id: bot.id, threadId: next.body.task.threadId })).toContain(EVENT.title);
+    expect(await asked(chat)).not.toContain(EVENT.title);
+    for (const step of ["auto", "no-limits"]) {
+      if (step === "no-limits") await noLimits(bot);
+      const { env, turn } = await holdTurn(chat, `what is on my calendar (${step})`, desktop);
+      expect(env, step).toBeNull();
+      expect(String(turn.system), step).toContain(PHONE_COPY.withheldNotPrivate);
+      expect(JSON.stringify(turn)).not.toContain(EVENT.title);
+      release(); await idle(bot.id);
+    }
+    expect((await api("POST", "/api/memory/action", { action: "configure", mode: "off" })).status).toBe(200);
+    const listed = (await api("GET", "/api/phones/self/targets", undefined, askEnv(PHONE_B))).body;
+    expect(JSON.stringify(listed)).not.toContain(chat.threadId);
+  }, 180000);
+
+  it("row 20, marked: share and ask lists only private chats, and refuses a phone that is not proven the owner's", async () => {
+    const listed = await api("GET", "/api/phones/self/targets", undefined, askEnv(PHONE_B));
+    expect(listed.status).toBe(200);
+    expect(listed.body.bots.map((bot: any) => bot.id)).toContain(shared.id);
+    try {
+      hookFile("not-private", shared.threadId);
+      expect((await api("GET", "/api/phones/self/targets", undefined, askEnv(PHONE_B))).body.bots.map((bot: any) => bot.id)).not.toContain(shared.id);
+    } finally { dropHook("not-private"); }
+    const { "x-murage-paired-profile": _proof, ...unsigned } = askEnv(PHONE_B);
+    expect(await api("GET", "/api/phones/self/targets", undefined, unsigned)).toMatchObject({ status: 403, body: { code: "unproven" } });
+    expect(await api("GET", "/api/phones/self/targets", undefined, { ...unsigned, "x-murage-paired-profile": DOOR.replaceAll("c", "d") })).toMatchObject({ status: 403 });
+  }, 60000);
+
+  it("rows 3 and 23: the marks in bots.json are untouched by a restart; when the last shared bot is deleted and the server restarts, the card still shows", async () => {
+    const bot = await createBot("Outlives"); await noLimits(bot);
+    const before = savedMark(shared.id);
+    expect(before).toBeTypeOf("number");
+    // as an update from 1.0.26 or 1.0.27 finds it: the bots are marked, the computer's own fact was never written; the start writes it
+    const db = new DatabaseSync(join(fixture.info.dataDir, "messages.db"), { timeout: 5000 });
+    try { expect(db.prepare("DELETE FROM transcript_index_state WHERE name='bot-shared-ever'").run().changes).toBe(1); } finally { db.close(); }
+    await restartClean();
+    expect(savedMark(shared.id)).toBe(before);
+    const roster = (await api("GET", "/api/bots?messages=0")).body.bots as any[];
+    for (const row of roster) if (savedMark(row.id) !== undefined) expect((await api("DELETE", `/api/bots/${row.id}`)).status).toBeLessThan(300);
+    await restartClean();
+    expect(readFileSync(join(fixture.info.dataDir, "bots.json"), "utf8")).not.toContain("partitionedAt");
+    expect(await readsCalendar(bot)).not.toHaveProperty("permission");
+  }, 240000);
+});

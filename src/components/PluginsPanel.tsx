@@ -1,3 +1,4 @@
+import { disconnectFailureSentence } from "../../shared/connected-app-errors";
 import { CONNECTOR_SAFE_READS } from "../../shared/connector-safe-reads";
 import { cachedConnectedAppsAdmission, rememberConnectedAppsAdmission, subscribeConnectedAppsAdmission, type ConnectedAppsAdmission, cachedConnectorStatus, inventoryApps, preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, credentialStoreCause, credentialStoreCauseAdvice, isRememberedUnconfirmed, rememberConnectedApps, type ConnectorStatus } from "@/lib/connected-apps-preload";
 export { preloadConnectedApps, pendingConnectedApps, isCredentialStoreUnreadable, type ConnectorStatus, type ConnectorInventory } from "@/lib/connected-apps-preload";
@@ -269,6 +270,8 @@ export function connectedAppsNotices(input: {
   /** False until the catalog has answered: the fields are still the empty
    * defaults, which read as the old Murage service, so nothing is said. */
   fieldsKnown?: boolean;
+  /** Whether this computer could read its saved keys; false or unknown says nothing of a missing key. */
+  keysReadable?: boolean;
 }): ConnectedAppsNotice[] {
   const { configured, stale, fields } = input;
   if (input.fieldsKnown === false) return [];
@@ -279,7 +282,6 @@ export function connectedAppsNotices(input: {
   const tokenNotice = tokenErrorNotice(migration.tokenError);
 
   if (!configured) {
-    if (stale) return notices;
     if (!fields.fluxBrokerEnabled) {
       // No FluxRouter broker in this build at all: every dev run, and any
       // release where the URL constant is still empty. Offering to "enable
@@ -288,7 +290,9 @@ export function connectedAppsNotices(input: {
     } else if (!fields.fluxConfigured) {
       // No FluxRouter key and no key of the person's own: the panel is
       // locked (ConnectedAppsLock) and never reaches these notices, because
-      // it does not fetch the catalog they are derived from. Nothing to add.
+      // it does not fetch the catalog they are derived from. Only a remembered
+      // list keeps the panel open without a key, and then the key is the reason.
+      if (stale && input.keysReadable === true) notices.push({ kind: "line", tone: "warning", text: t("connectedApps.flux.tokenReconnect"), action: { id: "enable-flux", label: t("connectedApps.flux.openSettings") } });
     } else if (tokenNotice) {
       notices.push(tokenNotice);
     } else {
@@ -687,6 +691,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     () => initialInventoryPhase(cachedConnectorStatus, readCachedInventory()),
   );
   /** the server answered from what it last knew and is refreshing it */
+  const [inventoryFailure, setInventoryFailure] = useState<string>();
   const [revalidating, setRevalidating] = useState(false);
   const revalidateTimer = useRef<{ tries: number; timer?: ReturnType<typeof setTimeout> }>({ tries: 0 });
   useEffect(() => () => clearTimeout(revalidateTimer.current.timer), []);
@@ -755,10 +760,16 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     const requestGenerations = new Map(statusGenerations.current);
     setRefreshing(true);
     return preloadConnectedApps(force, serverForce, ownerClick)
-      .then(({ services, authoritative, backendReady, apps, revalidating: stillRefreshing }) => {
+      .then(({ services, authoritative, backendReady, apps, panel, failure, revalidating: stillRefreshing }) => {
+        setInventoryFailure(failure);
+        if (panel) {
+          setPanelFields(connectorPanelFieldsFrom(panel));
+          setPanelFieldsKnown(true);
+          setConfigured(panel.configured);
+        }
         if (apps) setKnownApps((current) => ({ ...current, ...apps }));
         clearTimeout(backendWait.current.timer);
-        if (backendReady === false && backendWait.current.tries < BACKEND_WAIT_TRIES) {
+        if (backendReady === false && !panel?.migration.tokenError && backendWait.current.tries < BACKEND_WAIT_TRIES) {
           // Asked too early, just after a launch or an update: keep saying
           // "Checking" and ask again, rather than painting "No connected apps
           // yet" and a Connect button on apps that are connected.
@@ -768,7 +779,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           return services;
         }
         if (backendReady !== false) backendWait.current.tries = 0;
-        setStale(!authoritative);
+        setStale(!authoritative || stillRefreshing === true);
         setInventoryPhase(inventoryPhaseAfterAnswer({
           authoritative,
           hasRemembered: Object.keys(statusRef.current).length > 0 || readCachedInventory() !== null,
@@ -825,7 +836,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     pollTimers.current.clear();
   }, []);
 
-  const notices = connectedAppsNotices({ configured, stale, mode, fields: panelFields, consentDismissed, fieldsKnown: panelFieldsKnown });
+  const notices = connectedAppsNotices({ configured, stale, mode, fields: panelFields, consentDismissed, fieldsKnown: panelFieldsKnown, keysReadable: !isCredentialStoreUnreadable() });
 
   // Locked until a FluxRouter key or a Composio key of the person's own
   // exists. Decided from what GET /api/config already told the store, never
@@ -856,7 +867,11 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         .then((result) => {
           if (result.outcome === "held" || result.outcome === "deferred" || !result.reconnected) {
             if (result.outcome) rememberConnectedAppsAdmission({ ...result, outcome: result.outcome, reason: result.reason ?? "upstream_unavailable" });
-            if (result.outcome !== "completed" || !recoveryMessage) return;
+            if (result.outcome !== "completed" || !recoveryMessage) {
+              if (!result.retryAt && !recoveryMessage) setError("Murage couldn't reconnect. Check your Flux Router sign-in in Settings and try again.");
+              void loadCatalogRef.current?.();
+              return;
+            }
           }
           return Promise.all([loadCatalogRef.current?.(true), loadConnectionInventory(true)]);
         })
@@ -865,7 +880,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
     }
     if (action === "retry") {
       void loadCatalogRef.current?.(true);
-      void loadConnectionInventory(true);
+      void loadConnectionInventory(true, true);
       return;
     }
     if (action === "billing") {
@@ -1183,6 +1198,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
 
   const disconnectAccount = (slug: string, accountId: string) => {
     if (desktop !== true) return;
+    setError(null);
     setBusySlug(slug);
     api(`/api/connectors/${slug}/accounts/${encodeURIComponent(accountId)}`, { method: "DELETE" })
       .then(() => {
@@ -1191,7 +1207,7 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
         setStatus(next);
         return refreshStatus([slug]);
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => setError(disconnectFailureSentence(e?.status)))
       .finally(() => setBusySlug(null));
   };
 
@@ -1456,8 +1472,10 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           <div className="mx-6 mb-1 flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-[12.5px] text-warning sm:mx-8">
             <TriangleAlert size={14} className="mt-px shrink-0" />
             <span>
-              Showing the previous account inventory; connection status could not be checked just now.
-              Refresh connection status before adding another account.
+              Showing the previous account inventory.{" "}
+              {inventoryFailure ?? (revalidating
+                ? "Murage is still checking your connections. Refresh in a moment."
+                : "Refresh connection status before adding another account.")}
               {isCredentialStoreUnreadable() && credentialStoreCauseAdvice(credentialStoreCause()) ? ` ${credentialStoreCauseAdvice(credentialStoreCause())}` : ""}
             </span>
           </div>
@@ -1513,9 +1531,6 @@ export function PluginsPanel({ embedded = false, readOnly = false }: { embedded?
           </button>}
         </div>
 
-        {/* Two notices about the same fact is one too many: the stale banner
-            above already explains this launch, and "configure your own
-            connection service" is advice for someone who never set one up. */}
         {/* "Temporarily unavailable" was a lie for the most common way to see
             this. The managed broker's credentials only arrive from
             electron/main.mjs when `app.isPackaged`, so EVERY dev run and every

@@ -18,6 +18,8 @@ export interface PlanUsageRow {
   /** Opaque, stable across pages and reads for this service lifetime. */
   id: string;
   engine: string;
+  /** The engine's id as GET /api/instances names it, so the model picker can put the reading beside its account. */
+  instanceId: string;
   /** The bot whose engine account this is, or null for the owner's own. */
   bot: string | null;
   status: PlanStatus;
@@ -111,6 +113,7 @@ export function planUsageReport(service: ReportService, labels: PlanUsageLabels,
     return {
       id: accountId(service, key),
       engine: labels.engine(parsed.instanceId)!,
+      instanceId: parsed.instanceId,
       bot: parsed.botId === null ? null : labels.bot(parsed.botId) ?? null,
       status: seen.status,
       reason: seen.reason,

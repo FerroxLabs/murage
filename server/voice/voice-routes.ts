@@ -17,6 +17,7 @@ import { classifyFluxRefusal, fluxRefusalCode } from "../../shared/flux-refusal.
 // took 9.3 s to first words), and using a plan's sign-in against the raw API
 // is outside those plans' terms. A subscription still does the bot's work.
 import type { ProviderPreset } from "../../shared/provider-connections.ts";
+import { currentModel } from "../../shared/model-shutdowns.ts";
 
 export type VoicePart = "host" | "lookup" | "speech" | "transcribe";
 
@@ -70,6 +71,9 @@ const PLAN: Record<VoicePart, Array<[ProviderPreset, string]>> = {
   ],
 };
 
+/** Every model named above, for the shutdown-date check (shared/model-shutdowns.test.ts). */
+export const VOICE_PLAN_MODELS: readonly string[] = Object.values(PLAN).flat().map(([, model]) => model);
+
 /** Every endpoint that can serve `part`, in the order they are tried. */
 export function voiceEndpoints(part: VoicePart, source: ConnectionSource): VoiceEndpoint[] {
   const connections = source.list().filter((c) => c.enabled);
@@ -81,7 +85,7 @@ export function voiceEndpoints(part: VoicePart, source: ConnectionSource): Voice
       // Anthropic's preset is its bare host; both its OpenAI-compatible chat
       // endpoint and its Messages API live under /v1.
       const base = resolved.baseUrl.replace(/\/+$/, "");
-      found.push({ via: preset, label: connection.label, baseUrl: preset === "anthropic" ? `${base}/v1` : base, key: resolved.key.trim(), model });
+      found.push({ via: preset, label: connection.label, baseUrl: preset === "anthropic" ? `${base}/v1` : base, key: resolved.key.trim(), model: preset === "openai" ? currentModel(model) : model });
       break;
     }
   }

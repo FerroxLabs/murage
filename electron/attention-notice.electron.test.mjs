@@ -16,9 +16,6 @@ const binary = electronBinary();
 
 function run() {
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  // No notification daemon (headless Linux): the OS `failed` event fires at once and legitimately retires the record. Suppress only that
-  // listener registration so the reload / crash / settle lifecycle can be checked; the fixture prints whether it did.
-  if (process.platform === "linux" && !process.env.DBUS_SESSION_BUS_ADDRESS) env.MURAGE_V1_SUPPRESS_FAILED = "1";
   return new Promise((resolve, reject) => {
     const child = spawn(binary, ["--no-sandbox", fileURLToPath(new URL("./fixtures/attention-notice-window.mjs", import.meta.url))], { windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
@@ -33,5 +30,6 @@ it.runIf(binary && (process.platform === "darwin" || process.platform === "win32
   const result = await run();
   console.log(result.stdout);
   expect(result, JSON.stringify(result)).toMatchObject({ code: 0, signal: null });
+  if (result.stdout.includes("failed-events-after-show=1")) expect(result.stdout).toContain("failed-notice-retired");
   for (const step of ["session-bound", "notice-shown-real-notification", "survives-reload", "survives-crash", "settle-closes-same-notice-once", "attention-notice-passed"]) expect(result.stdout).toContain(step);
 }, 150000);

@@ -100,6 +100,82 @@ const workflows = join(dirname(dirname(fileURLToPath(import.meta.url))), ".githu
 const read = (name) => readFileSync(join(workflows, name), "utf8");
 const load = (name) => parse(read(name));
 
+describe("signed test builds", () => {
+  const release = load("release.yml").jobs;
+  const mac = load("package-mac-qualification.yml").jobs.mac;
+  const windows = load("package-win.yml").jobs.package;
+  const scripts = JSON.parse(readFileSync(join(workflows, "../../package.json"), "utf8")).scripts;
+  const signal = JSON.parse(readFileSync(join(workflows, "../../server/channels/signal/runtime-pin.json"), "utf8"));
+
+  it.each([["mac", mac], ["windows", windows]])("%s stages every release input before packaging", (os, job) => {
+    // Signing, publishing and update-feed setup stay release-specific. mac-inputs only prewarms verified caches.
+    const releaseOnly = new Set([
+      "Check the shipped Murage release key", "Write and check the ring build floor",
+      "Import the Developer ID certificate into a throwaway keychain",
+      "Fetch the build inputs staged by mac-inputs", "Put the staged inputs that match their pins in the caches",
+      "Clean generated output", "Rosetta for the x64 package checks", // inline in qualification
+    ]);
+    const beforePackage = ({ steps }) => {
+      const pack = steps.findIndex(s => /^\s*pnpm (?:package:(?:mac|win)\b|exec electron-builder --mac)/m.test(s.run));
+      expect(pack).toBeGreaterThan(0);
+      return steps.slice(0, pack);
+    };
+    const inputs = beforePackage(job).filter(s => s.if === undefined && !s["continue-on-error"]);
+    const lines = inputs.flatMap(s => (s.run ?? "").split("\n").map(line => line.trim()));
+    const missing = [];
+    for (const step of beforePackage(release[os])) {
+      if (releaseOnly.has(step.name)) continue;
+      // Only release runners may fetch Signal. A live pin must reopen this comparison.
+      if (signal.g0 === null && step.if === "needs.prepare.outputs.signal_enabled == 'true'" &&
+          step.run === `node scripts/stage-signal-runtime.mjs --target ${os === "mac" ? "darwin-arm64" : "win32-x64"} --release`) continue;
+      if (step.uses) {
+        const found = inputs.find(s => s.uses === step.uses && s.name === step.name);
+        if (!found) missing.push(step.name ?? step.uses);
+        else if (!step.uses.startsWith("actions/checkout@")) expect(found.with).toEqual(step.with);
+        continue;
+      }
+      for (const line of step.run.split("\n").map(s => s.trim())) {
+        if (!line || line.startsWith("#") || line === "mkdir -p qualification-evidence") continue;
+        if (!lines.includes(line.replace("/release.keychain-db", "/mac-qualification.keychain-db"))) missing.push(line);
+      }
+    }
+    // Qualification splits package:mac so it can sign and check each architecture separately.
+    if (os === "mac") for (const command of scripts["package:mac"].split(" && ").slice(0, -1)) {
+      if (!lines.includes(command)) missing.push(command);
+    }
+    expect(missing).toEqual([]);
+    const clean = lines.findLastIndex(line => line.startsWith("rm -rf "));
+    expect(clean).toBeGreaterThanOrEqual(0);
+    const model = inputs.find(s => s.run?.includes("node scripts/stage-memory-model.mjs "));
+    expect(model.shell).toBe("bash");
+    expect(model.run).toMatch(/^set -euo pipefail\n/);
+    expect(lines.findIndex(line => line.startsWith("node scripts/stage-memory-model.mjs "))).toBeGreaterThan(clean);
+  });
+
+  it.each([["mac", mac], ["windows", windows]])("%s checks the packaged Chrome identity", (os, job) => {
+    const checks = steps => steps.flatMap(s => (s.run ?? "").split("\n").map(line => line.trim()))
+      .filter(line => line.startsWith("node scripts/release-guard.mjs browser-extension-build "));
+    expect(checks(job.steps)).toEqual(checks(release[os].steps));
+  });
+
+  it.each(["mac", "windows", "linux"])("release %s requires the model before packaging", os => {
+    const step = release[os].steps.find(s => /^\s*pnpm package:(mac|win|linux)\b/m.test(s.run));
+    const setup = step.run.split(/\bpnpm package:/)[0];
+    expect(setup).toMatch(os === "windows" ? /^\s*\$env:MURAGE_REQUIRE_BUNDLED_MODEL = '1'$/m : /^\s*export MURAGE_REQUIRE_BUNDLED_MODEL=1$/m);
+  });
+
+  it.each([["mac", mac, 2], ["windows", windows, 1]])("%s requires the model for every test package", (_, job, count) => {
+    const packages = job.steps.filter(s => /^\s*pnpm (?:package:win|exec electron-builder --mac)/m.test(s.run));
+    expect(packages).toHaveLength(count);
+    for (const step of packages) expect({ ...job.env, ...step.env }.MURAGE_REQUIRE_BUNDLED_MODEL).toBe("1");
+  });
+
+  it("rebuilds the Intel ZIP from the stapled app before hashing it", () => {
+    const run = mac.steps.find(step => step.run?.includes("stapler staple release/mac/Murage.app")).run;
+    expect(run).toMatch(/stapler staple release\/mac\/Murage\.app[\s\S]*\n\s*ditto -c -k --sequesterRsrc --keepParent release\/mac\/Murage\.app "release\/Murage-\$v-x64\.zip"\s+shasum /);
+  });
+});
+
 describe("Linux Vitest cage preparation", () => {
   const repo = dirname(workflows);
   const action = name => parse(readFileSync(join(repo, "actions", name, "action.yml"), "utf8"));
@@ -588,6 +664,19 @@ describe("light ci/try runs and full runs (CIOPT-1019)", () => {
     expect(walk.run).toContain('test ! -e "$MURAGE_E2E_DATA_DIR"');
     expect(ci.jobs.required.needs).toContain("first-run-layout");
     expect(ci.jobs.required.steps[0].run).toContain('test "$FIRST_RUN_LAYOUT" = success\n');
+  });
+});
+
+// The shared parts' widths, touch sizes and real-browser focus: the full human job runs only on full runs.
+describe("shared look parts in CI", () => {
+  it("runs look-kit.human.spec.ts on every run, under its own config, in a job required waits on", () => {
+    const ci = load("ci.yml");
+    const step = ci.jobs.quality.steps.find(step => step.run === "pnpm exec playwright test -c src/e2e/look-kit.config.ts");
+    expect(step.if).toBe("${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}");
+    expect(step["continue-on-error"]).toBeUndefined();
+    expect(step.env.MURAGE_E2E_DATA_DIR).toBe("${{ runner.temp }}/murage-e2e-scratch");
+    expect(ci.jobs.quality.if).toBe("${{ !inputs.human_files }}");
+    expect(ci.jobs.required.needs).toContain("quality");
   });
 });
 

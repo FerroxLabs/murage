@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { rescueNotice } from "@/lib/memory-notes";
+import { errorSentence } from "@/lib/memory-review";
 import type { MemoryListRow } from "../../shared/memory";
 
 type Audience = { id: string; kind: string; ownerKey?: string };
@@ -23,7 +24,12 @@ export type ProjectMemories = {
   forget: (record: MemoryListRow) => Promise<boolean>;
 };
 
-const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const NOTEBOOK_LEFT = /MEMORY_NOTEBOOK_NOT_CLEANED/;
+const message = (error: unknown) => {
+  const text = error instanceof Error ? error.message : String(error);
+  // The memory is gone, only a notebook is left to clean: the Memory page's own sentence, not the server's code.
+  return NOTEBOOK_LEFT.test(text) ? errorSentence(error) : text;
+};
 // The server refuses a project Add it cannot keep in this project (closed, or memory kept elsewhere): say so in words.
 const refusedAdd = (error: unknown) => /MEMORY_SCOPE_DENIED/.test(message(error)) ? t("projects.settings.memoryRefused") : message(error);
 
@@ -61,7 +67,12 @@ export function useProjectMemories(groupId: string, query = "", enabled = true):
       if (notice && alive.current) setError(notice);
       return !notice;
     }
-    catch (caught) { if (alive.current) setError(words(caught)); return false; }
+    catch (caught) {
+      // Forgotten all the same: the list may not go on showing it beside the sentence that says so.
+      if (NOTEBOOK_LEFT.test(caught instanceof Error ? caught.message : "")) await reload();
+      if (alive.current) setError(words(caught));
+      return false;
+    }
     finally { if (alive.current) setBusy(false); }
   }, [reload]);
   const edit = useCallback((record: MemoryListRow, text: string) => run({ action: "correct", id: record.id, version: record.version, text }), [run]);

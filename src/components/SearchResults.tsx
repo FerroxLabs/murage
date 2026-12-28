@@ -8,11 +8,10 @@ import { GitBranch, Wrench } from "lucide-react";
 import { useStore, formatTime } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { cn } from "@/lib/cn";
-import type { SearchHit } from "@/lib/search-hit";
+import { MIN_QUERY, type SearchHit } from "@/lib/search-hit";
 import { landOnSearchHit } from "@/lib/focus-message";
 import { FOLDER_TRUST_PROCESS_NAME } from "../../shared/folder-trust";
 
-export const MIN_QUERY = 3;
 const DEBOUNCE_MS = 250;
 
 export function SearchResults({ query, onLanded }: { query: string; onLanded: () => void }) {

@@ -4,8 +4,9 @@
 // (Fuigo via Flux Auto, owner chat, No limits) is item.completed assistant_text 4-0 -> item.started tool web_search 4-1
 // -> item.completed tool 4-1 ok -> item.completed assistant_text 4-2 -> turn.completed. With the step out of sight
 // (Tool calls off, the default) the two texts rendered back to back as two separate answers. The step must stay named
-// between them, for every engine, in a direct chat and a room, and no text may be hidden.
-import { createElement as h } from 'react';
+// between them, for every engine, in a direct chat and a room. Since 1.0.28 (spec/STEPS.md) the step is named by the turn's one
+// steps line above the answer, and a one-line note the bot wrote on the way stands inside that line, one press away.
+import { act, createElement as h } from 'react';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { cleanup, installDOMHarness, mount, settle } from '../testing/dom-harness';
 import { MessagesList } from './ChatView';
@@ -68,15 +69,10 @@ async function render(messages: Message[], { room = false, show = false } = {}) 
   return app;
 }
 
-/** Document order of the two texts and the step row: [interim text, step row, answer] means one reply. */
-function order(): string[] {
-  const body = document.body.textContent ?? '';
-  const marks = [...document.querySelectorAll('[data-testid="interim-steps-row"]')];
-  const out: Array<[number, string]> = [];
-  for (const [label, words] of [['interim', INTERIM], ['answer', ANSWER]] as const) if (body.includes(words)) out.push([body.indexOf(words), label]);
-  for (const mark of marks) out.push([body.indexOf(mark.textContent ?? '\u0000', out.find(([, l]) => l === 'interim')?.[0] ?? 0), `step:${mark.textContent}`]);
-  return out.sort((a, b) => a[0] - b[0]).map(([, label]) => label);
-}
+const lines = () => [...document.querySelectorAll<HTMLElement>('[data-testid="steps"]')];
+const drawn = async (count: number) => { await expect.poll(async () => { await settle(); return lines().length; }, { timeout: 10_000 }).toBe(count); };
+const body = () => document.body.textContent ?? '';
+const press = async () => { act(() => lines()[0]!.querySelector<HTMLElement>('[data-run-toggle]')!.click()); await settle(); };
 
 // Fuigo/ACP and Codex call it web_search; Claude's CLI calls it WebSearch; an MCP mount prefixes it.
 it.each([
@@ -84,17 +80,17 @@ it.each([
   ['Codex', 'web_search'],
   ['Claude', 'WebSearch'],
   ['MCP mount', 'mcp__murage__web_search'],
-])('W1 %s: interim text, a web search and the answer read as ONE reply with the step between (Tool calls off)', async (_engine, tool) => {
+])('W1 %s: interim text, a web search and the answer read as ONE reply: one line that names the step, then the answer', async (_engine, tool) => {
   for (const room of [false, true]) {
     const app = await render(project(RECORDED, { tool }), { room });
-    const where = JSON.stringify({ room, body: document.body.innerHTML.slice(0, 4000) });
-    // no assistant text is hidden
-    expect(document.body.textContent, where).toContain(INTERIM);
-    expect(document.body.textContent, where).toContain(ANSWER);
-    const steps = document.querySelectorAll('[data-testid="interim-steps-row"]');
-    expect(steps, where).toHaveLength(1);
-    expect(steps[0].textContent).toBe('searched the web');
-    expect(order(), where).toEqual(['interim', 'step:searched the web', 'answer']);
+    await drawn(1);
+    expect(lines()[0]!.textContent).toContain('Searched the web');
+    expect(body().indexOf('Searched the web')).toBeLessThan(body().indexOf(ANSWER));
+    expect(body()).not.toContain(tool);
+    // the note the bot wrote on the way is not lost: it stands before the step it announced
+    expect(body()).not.toContain(INTERIM);
+    await press();
+    expect([...document.querySelectorAll('[data-testid="step-note"], [data-testid="step-row"]')].map(row => row.textContent)).toEqual([INTERIM, 'Searched the web']);
     app.unmount();
   }
 });
@@ -102,50 +98,55 @@ it.each([
 it('W2 live turn (not settled yet): the step is named as soon as the answer text arrives', async () => {
   for (const room of [false, true]) {
     const app = await render(project(RECORDED, { settled: false }), { room });
-    expect(order()).toEqual(['interim', 'step:searched the web', 'answer']);
+    await drawn(1);
+    expect(body().indexOf('Searched the web')).toBeGreaterThanOrEqual(0);
+    expect(body().indexOf('Searched the web')).toBeLessThan(body().indexOf(ANSWER));
     app.unmount();
   }
 });
 
-it('W3 Tool calls on: the settled turn keeps its one "Worked for" row between the texts, never a second step line', async () => {
+it('W3 Tool calls on: the same one line, open from the start, so the note and the step are in view', async () => {
   const app = await render(project(RECORDED), { show: true });
-  const body = document.body.textContent ?? '';
-  expect(document.querySelectorAll('[data-testid="interim-steps-row"]')).toHaveLength(0);
-  const worked = body.search(/Worked/);
-  expect(worked).toBeGreaterThan(body.indexOf(INTERIM));
-  expect(worked).toBeLessThan(body.indexOf(ANSWER));
+  await drawn(1);
+  expect(body()).toContain(INTERIM);
+  expect(document.querySelectorAll('[data-testid="step-row"]')).toHaveLength(1);
   app.unmount();
 });
 
-it('W4 Tool calls on, two stretches: the fold stands at the first, the second stretch is still named before the last text', async () => {
+it('W4 two stretches: one line above the last text, and a longer text the bot wrote between them stays a bubble', async () => {
   const LATER = 'Checked a second source too.';
+  const LONG = `${ANSWER}\nThe second source is the yearly estimate.`;
   const rows = project(RECORDED, { settled: false });
+  rows.at(-1)!.text = LONG;
   rows.push({ id: 'row-4-3', at: rows.at(-1)!.at + 1, role: 'bot', kind: 'activity', turnId: 'turn-4', from, tool: { name: 'WebFetch', ok: true } });
   rows.push({ id: 'row-4-4', at: rows.at(-1)!.at + 1, role: 'bot', kind: 'text', text: LATER, turnId: 'turn-4', from, turnTerminal: true });
-  const app = await render(rows, { show: true });
-  const steps = [...document.querySelectorAll('[data-testid="interim-steps-row"]')];
-  expect(steps.map(step => step.textContent)).toEqual(['opened web pages']);
-  const body = document.body.textContent ?? '';
-  expect(body.indexOf(steps[0].textContent!, body.indexOf(ANSWER))).toBeLessThan(body.indexOf(LATER));
+  const app = await render(rows);
+  await drawn(1);
+  expect(lines()[0]!.textContent).toContain('Searched the web, read a web page');
+  expect(body().indexOf(ANSWER)).toBeGreaterThanOrEqual(0);
+  expect(body().indexOf(ANSWER)).toBeLessThan(body().indexOf('Searched the web'));
+  expect(body().indexOf('Searched the web')).toBeLessThan(body().indexOf(LATER));
   app.unmount();
 });
 
-it('W5 a turn with no interim text (a step, then the answer) gains no step row: nothing changes there', async () => {
+it('W5 a turn with no interim text (a step, then the answer) has the same one line, and nothing to open', async () => {
   for (const room of [false, true]) {
     const app = await render(project(RECORDED.slice(1)), { room });
-    expect(document.body.textContent).toContain(ANSWER);
-    expect(document.querySelectorAll('[data-testid="interim-steps-row"]')).toHaveLength(0);
+    await drawn(1);
+    expect(body()).toContain(ANSWER);
+    expect(lines()[0]!.querySelector('button')).toBeNull();
     app.unmount();
   }
 });
 
-it('W6 two different turns are never joined: an answer, then the next turn\'s step and text, gain no step row', async () => {
+it('W6 two different turns are never joined: the first turn\'s answer stays a bubble above the next turn\'s line', async () => {
   const rows = project(RECORDED.slice(0, 1));
   rows[0].turnTerminal = true;
   const next = project(RECORDED.slice(1)).map(row => ({ ...row, id: `${row.id}-next`, turnId: 'turn-5' }));
   const app = await render([...rows, ...next]);
-  expect(document.querySelectorAll('[data-testid="interim-steps-row"]')).toHaveLength(0);
-  expect(document.body.textContent).toContain(INTERIM);
-  expect(document.body.textContent).toContain(ANSWER);
+  await drawn(1);
+  expect(body().indexOf(INTERIM)).toBeGreaterThanOrEqual(0);
+  expect(body().indexOf(INTERIM)).toBeLessThan(body().indexOf('Searched the web'));
+  expect(body()).toContain(ANSWER);
   app.unmount();
 });

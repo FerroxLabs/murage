@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { t } from "@/lib/i18n";
 import { SUGGESTION_EDIT_MAX, answerSuggestion, editSuggestion, canEditSuggestion, suggestionNote, suggestionSentence, suggestionTitle, type LearningSuggestion } from "@/lib/inbox-learning-suggestions";
+import { escapeCancels } from "@/lib/composer-enter";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-focus";
 const button = `min-h-11 rounded-lg border border-hairline/50 bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:opacity-50 ${FOCUS}`;
@@ -57,7 +58,7 @@ export function InboxLearningSuggestions({ rows, onSettled, onOpenLearning }: { 
               <label className="sr-only" htmlFor={`suggestion-${row.lessonId}`}>{t("inboxLearning.editLabel", { bot: row.botName })}</label>
               <input id={`suggestion-${row.lessonId}`} autoFocus className={field} maxLength={SUGGESTION_EDIT_MAX} value={editing.draft}
                 onChange={event => setEditing({ id: row.lessonId, draft: event.target.value })}
-                onKeyDown={event => { if (event.key === "Escape") setEditing(null); }} />
+                onKeyDown={event => { if (escapeCancels(event)) setEditing(null); }} />
               <div className="mt-3 flex flex-wrap gap-2">
                 <button type="submit" className={button} disabled={busy || !editing.draft.trim()}>{t("inboxLearning.save")}</button>
                 <button type="button" className={button} onClick={() => setEditing(null)}>{t("inboxLearning.cancel")}</button>

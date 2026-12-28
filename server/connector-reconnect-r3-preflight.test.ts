@@ -1,3 +1,4 @@
+import { useLegacyConnectorProbes } from "./testing/connector-probes.ts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as composio from "./composio.ts";
 import { connectorHealthStore } from "./connected-app-health.ts";
@@ -9,6 +10,7 @@ let probe: string, reply: any, afterProbe: (() => void) | undefined, holdInvento
 let clock = 10_000_000;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 beforeEach(async () => {
+  useLegacyConnectorProbes();
   composio.resetManagedBrokerState(); connectorHealthStore().clearAll();
   clock += 4_000_000; vi.spyOn(Date, "now").mockImplementation(() => clock);
   accounts = { gmail: [{id:"A", alias:"work", status:"ACTIVE"}] };

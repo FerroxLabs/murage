@@ -97,7 +97,7 @@ describe("an unreadable command's card never says delete", () => {
   it("a wipe the reader named keeps the wipe body and, with a placed delete, the delete buttons", () => {
     const card = commandCard("rm -rf /");
     expect(card.verdict).toMatchObject({ approve: null, source: "always-ask", rule: "delete-root" });
-    expect(card.body).toBe("This could wipe this computer, so Murage asks every time, at every level.");
+    expect(card.body).toBe("This could wipe this computer. At every level, Murage normally asks first, but it can miss some wipes.");
     expect(card.verb).toBe("delete");
   });
 

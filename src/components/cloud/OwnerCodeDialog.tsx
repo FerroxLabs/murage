@@ -3,7 +3,7 @@
 //
 // "One more step.": the 6-digit code an owner browser on a Cloud home types before a high-risk change (src/lib/owner-code.ts
 // opens it from api()). Always mounted (App.tsx), shows nothing until a flow is running.
-import { imeComposing } from "@/lib/composer-enter";
+import { escapeCancels, imeComposing } from "@/lib/composer-enter";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { uxCloud } from "@/lib/cloud-ux-copy";
@@ -114,7 +114,7 @@ function OwnerCodeDialogOpen({ session }: { session: OwnerCodeSession }) {
   };
   // Escape cancels. Tab stays inside the dialog.
   const onRootKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); ownerCodeActions.cancel(); return; }
+    if (escapeCancels(event)) { event.preventDefault(); event.stopPropagation(); ownerCodeActions.cancel(); return; }
     if (event.key !== "Tab") return;
     const items = Array.from(root.current?.querySelectorAll<HTMLElement>("input:not([disabled]), button:not([disabled])") ?? []);
     if (items.length === 0) { event.preventDefault(); return; }

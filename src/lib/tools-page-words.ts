@@ -28,7 +28,7 @@ const WORDS: Record<string, string> = {
   "settings.tools.row.web-read.title": "Read web pages",
   "settings.tools.row.web-read.note": "Murage opens a link and reads the page.",
   "settings.tools.row.images.title": "Images",
-  "settings.tools.row.images.note": "Makes pictures. Paid per image.",
+  "settings.tools.row.images.note": "Makes pictures. You pay per image.",
   "settings.tools.row.voice-notes.title": "Voice notes",
   "settings.tools.row.voice-notes.note": "Bots send spoken replies.",
   "settings.tools.row.browser.title": "Browser",

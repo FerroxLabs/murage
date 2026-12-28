@@ -176,7 +176,7 @@ try {
     },
     "the overlay-free driver handshake",
   );
-  if (metadata.driver_version !== "0.73.7" || metadata.embedded !== true) {
+  if (metadata.driver_version !== "0.84.1" || metadata.embedded !== true) {
     throw new Error(`unexpected driver metadata: ${JSON.stringify(metadata)}`);
   }
 

@@ -166,6 +166,10 @@ const toRemoval = (r: Row): RelayRemoval => ({
 });
 const key = (threadId: string, requestId: string) => `${threadId}:${requestId}`;
 
+/** The mark of a phone paired with the demo code: a named row of transcript_index_state, the table earlier versions carry and ignore by name
+ * (sender-subject-store.ts). A column on push_bindings would stop 1.0.26 from opening the file. */
+const DEMO_PHONE = "push_demo_phone_1028:";
+
 export class PushStore {
   private readonly source: DatabaseSync | (() => DatabaseSync);
   /** A function is read on every call, so a store built once survives
@@ -192,6 +196,16 @@ export class PushStore {
   }
   setPreviewContent(bindingId: string, enabled: boolean): void {
     this.db.prepare("UPDATE push_bindings SET preview_content=? WHERE binding_id=?").run(enabled ? 1 : 0, bindingId);
+  }
+  /** The phones paired with the demo code, by binding (DEMOPHONEBUZZ-1028). */
+  demoPhones(): Set<string> {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='transcript_index_state'").get()) return new Set();
+    return new Set((this.db.prepare("SELECT name FROM transcript_index_state WHERE name>=? AND name<?").all(DEMO_PHONE, `${DEMO_PHONE.slice(0, -1)};`) as Row[]).map((r) => String(r.name).slice(DEMO_PHONE.length)));
+  }
+  setDemoPhone(bindingId: string, demo: boolean): void {
+    if (this.demoPhones().has(bindingId) === demo) return;
+    if (demo) this.db.exec("CREATE TABLE IF NOT EXISTS transcript_index_state(name TEXT PRIMARY KEY, done INTEGER NOT NULL, cursor INTEGER NOT NULL, skipped INTEGER NOT NULL) WITHOUT ROWID");
+    this.db.prepare(demo ? "INSERT OR REPLACE INTO transcript_index_state(name,done,cursor,skipped) VALUES(?,1,0,0)" : "DELETE FROM transcript_index_state WHERE name=?").run(DEMO_PHONE + bindingId);
   }
   /** Whether this phone rings for bot calls (on unless the owner turned it off); null for an unknown binding. */
   ringsForCalls(bindingId: string): boolean | null {
@@ -231,6 +245,7 @@ export class PushStore {
   /** Deletes the binding and, in the same write, owes the relay its removal. */
   private drop(binding: PushBinding, now: number, atRelay: boolean): void {
     this.db.prepare("DELETE FROM push_bindings WHERE binding_id=?").run(binding.bindingId);
+    this.setDemoPhone(binding.bindingId, false);
     if (atRelay) this.enqueueRelayRemoval(binding, now);
   }
 
@@ -485,14 +500,19 @@ export class PushStore {
     return this.db.prepare("SELECT 1 AS x FROM push_decisions WHERE request_key=? AND outcome='unknown'").get(key(threadId, requestId)) !== undefined;
   }
 
-  prune(now: number): void {
+  prune(now: number, withdraw?: (threadId: string, operationId: string) => void): void {
     // One read says whether anything is due; the DELETEs run only then. The flush calls this every few seconds, and a DELETE that
     // matches nothing still takes the write lock. (A read cannot miss a row another writer just added: it sees the committed state.)
     const due = this.db.prepare(
       "SELECT EXISTS(SELECT 1 FROM push_events WHERE expires_at<=?1) AS e, EXISTS(SELECT 1 FROM push_risk WHERE rated_at<=?2) AS r, EXISTS(SELECT 1 FROM push_decisions WHERE decided_at<=?3) AS d, EXISTS(SELECT 1 FROM push_removal_receipts WHERE state<>'queued' AND created_at<=?4) AS c",
     ).get(now, now - RISK_KEEP_MS, now - DECISION_KEEP_MS, now - RECEIPT_KEEP_MS) as Row | undefined;
     if (!due) return;
-    if (due.e) this.db.prepare("DELETE FROM push_events WHERE expires_at<=?").run(now);
+    if (due.e) {
+      // The flush can beat the deadline timer or follow a crash. Resolve delivered jobs before losing their revision.
+      if (withdraw) for (const row of this.db.prepare("SELECT thread_id, request_id FROM push_events WHERE expires_at<=? AND category='device-job' AND state='sent'").all(now))
+        withdraw(String(row.thread_id), String(row.request_id));
+      this.db.prepare("DELETE FROM push_events WHERE expires_at<=?").run(now);
+    }
     if (due.r) this.db.prepare("DELETE FROM push_risk WHERE rated_at<=?").run(now - RISK_KEEP_MS);
     if (due.d) this.db.prepare("DELETE FROM push_decisions WHERE decided_at<=?").run(now - DECISION_KEEP_MS);
     if (due.c) this.db.prepare("DELETE FROM push_removal_receipts WHERE state<>'queued' AND created_at<=?").run(now - RECEIPT_KEEP_MS);

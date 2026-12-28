@@ -11,13 +11,13 @@ import { NewFromTemplateDialog } from './NewFromTemplateDialog';
 import NewProjectDialog from './NewProjectDialog';
 import { TeamSettingsDialog } from './TeamSettingsDialog';
 import { initialState } from '../state/store';
-const fixture = vi.hoisted(() => ({ state: {} as Record<string, unknown>, crash: false }));
+const fixture = vi.hoisted(() => ({ state: {} as Record<string, unknown>, crash: false, desktop: false }));
 vi.mock('../state/store', async original => ({ ...await original<typeof import('../state/store')>(), useStore: () => ({ state: fixture.state, dispatch: vi.fn() }), api: async () => { throw new Error('isolated unavailable data'); } }));
-vi.mock('../lib/use-surface', () => ({ useDesktopSurface: () => false, useSurfaceState: () => ({ desktop: false, confirmed: true }) }));
+vi.mock('../lib/use-surface', () => ({ useDesktopSurface: () => fixture.desktop, useSurfaceState: () => ({ desktop: false, confirmed: true }) }));
 let restore: () => void;
 beforeAll(() => { restore = installDOMHarness(); });
 afterAll(() => restore());
-beforeEach(() => { fixture.state = { ...initialState }; fixture.crash = false; });
+beforeEach(() => { fixture.state = { ...initialState }; fixture.crash = false; fixture.desktop = false; });
 afterEach(async () => { cleanup(); await settle(); expect(activeTrapCount()).toBe(0); document.body.replaceChildren(); vi.restoreAllMocks(); });
 const cases: Array<[string, (lifecycle: LoadedLayerProps) => ReactNode]> = [
   ['hire', lifecycle => h(HireBotDialog, { layerLifecycle: lifecycle, onClose: lifecycle.dismiss })],
@@ -64,4 +64,50 @@ it('R5-M7: actual Done card Hire row opens Hire in the job box and Escape return
   expect(openLayers()[0].name).toBe('hire-bot');
   press('Escape'); await settle();
   expect(activeTrapCount()).toBe(0); expect(document.activeElement).toBe(hire); expect(returned).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["full", "Full access"], ["ask", "Ask"], ["auto", "Auto"], ["no-limits", "No limits"],
+] as const)("hire describes the owner's %s default without promising approval", (permissionLevel, expected) => {
+  fixture.desktop = true;
+  fixture.state.config = { newBots: { permissionLevel } };
+  mount(h(HireBotDialog, { onClose: vi.fn() }));
+  const name = document.querySelector<HTMLInputElement>("#hire-bot-name")!.value;
+  expect(document.querySelector("#hire-bot-level")?.textContent?.trim()).toBe(
+    `${name} starts on ${expected}. You can change this in the bot’s settings.`);
+});
+
+it("hire respects a No limits Chief even with a lower new-bot default", () => {
+  fixture.desktop = true;
+  fixture.state.config = { newBots: { permissionLevel: "ask" } };
+  fixture.state.bots = [{ name: "Lead", chiefOfStaff: true, chiefScope: "workspace", autoApprove: true, fullAccess: true, noLimits: true }];
+  mount(h(HireBotDialog, { onClose: vi.fn() }));
+  expect(document.querySelector("#hire-bot-level")?.textContent).toContain("starts on No limits.");
+});
+
+it.each([
+  [{ autoApprove: false }, "Full access"],
+  [{ autoApprove: false, permissionExplicit: true }, "Ask"],
+  [{ autoApprove: true }, "Auto"],
+] as const)("hire without a saved default uses the owner's starting level for %j", (flags, expected) => {
+  fixture.desktop = true;
+  fixture.state.config = {};
+  fixture.state.bots = [{ name: "Lead", chiefOfStaff: true, chiefScope: "workspace", ...flags }];
+  mount(h(HireBotDialog, { onClose: vi.fn() }));
+  expect(document.querySelector("#hire-bot-level")?.textContent).toContain(`starts on ${expected}.`);
+});
+
+it("Hire withholds the owner's default from a demo guest", () => {
+  fixture.state.config = { profile: { name: "", email: "" }, newBots: { permissionLevel: "full" } };
+  fixture.state.bots = [{ name: "Lead", chiefOfStaff: true, chiefScope: "workspace", autoApprove: true, fullAccess: true }];
+  mount(h(HireBotDialog, { onClose: vi.fn() }));
+  expect(document.querySelector("#hire-bot-job")).not.toBeNull();
+  expect(document.body.textContent).not.toMatch(/Full access|No limits|starts on/);
+  expect(document.querySelector("#hire-bot-job")?.getAttribute("aria-describedby")).toBe("hire-bot-short");
+});
+
+it("Hire keeps the default for a paired owner", () => {
+  fixture.state.config = { profile: { subject: "owner" }, newBots: { permissionLevel: "auto" } };
+  mount(h(HireBotDialog, { onClose: vi.fn() }));
+  expect(document.querySelector("#hire-bot-level")?.textContent).toContain("starts on Auto.");
 });

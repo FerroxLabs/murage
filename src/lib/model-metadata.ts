@@ -96,6 +96,13 @@ const GEMINI_4_RATES = [
   { inputPerMillion: 2, outputPerMillion: 10 },
   { inputPerMillion: 4, outputPerMillion: 20 },
 ] as const;
+// Google's introductory Flash rates (the snapshot's) end with 2026 on the Gemini API and on Vertex: aistudio.google.com/docs/pricing and
+// cloud.google.com/model-garden/pricing, read 2026-12-26. Both give the date with no time zone; midnight UTC is used, as for Gemini 4.
+const GEMINI_FLASH_PRICE_CHANGE = Date.parse("2027-01-01T00:00:00Z");
+const GOOGLE_FLASH_PRICING_CHECKED_AT = Date.parse("2026-12-26T01:20:00Z");
+const GEMINI_FLASH_RATES = { inputPerMillion: 1.5, outputPerMillion: 7.5 } as const;
+const GEMINI_FLASH_MODELS = new Set(["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"]);
+const PRICE_CHANGES = [GEMINI_4_PRICE_CHANGE, GEMINI_FLASH_PRICE_CHANGE] as const;
 let priceChangeTimer: ReturnType<typeof setTimeout> | undefined;
 const importSnapshot = (): Promise<{ default: string }> => import("../data/model-metadata.json?raw");
 
@@ -108,8 +115,11 @@ export function modelMetadataReady(): boolean {
   return snapshotText !== null;
 }
 
+/** How many published price changes have taken effect. */
+const priceChangesPassed = () => PRICE_CHANGES.filter((at) => Date.now() >= at).length;
+
 export function modelMetadataRevision(): number {
-  return modelMetadataReady() ? 1 + geminiPricePeriod() : 0;
+  return modelMetadataReady() ? 1 + priceChangesPassed() : 0;
 }
 
 function notifyModelMetadata() {
@@ -117,16 +127,16 @@ function notifyModelMetadata() {
 }
 
 function schedulePriceChange() {
-  const delay = GEMINI_4_PRICE_CHANGE - Date.now();
-  if (priceChangeTimer !== undefined || delay <= 0) return;
+  const next = PRICE_CHANGES.find((at) => at > Date.now());
+  if (priceChangeTimer !== undefined || next === undefined) return;
   priceChangeTimer = setTimeout(() => {
     priceChangeTimer = undefined;
-    if (geminiPricePeriod() === 1) notifyModelMetadata();
-    else schedulePriceChange();
-  }, Math.min(delay, 2_147_483_647));
+    if (Date.now() >= next) notifyModelMetadata();
+    schedulePriceChange();
+  }, Math.min(next - Date.now(), 2_147_483_647));
 }
 
-/** For `useSyncExternalStore`: notify on snapshot arrival and the price cutover. */
+/** For `useSyncExternalStore`: notify on snapshot arrival and each price cutover. */
 export function subscribeModelMetadata(listener: () => void): () => void {
   metadataListeners.add(listener);
   schedulePriceChange();
@@ -419,16 +429,21 @@ function isGeminiPriceModel(modelId: string): boolean {
 
 function withEffectivePrice(match: ModelMetadataMatch, tier: ModelMetadataMatch["tier"]): ModelMetadataMatch {
   const { provider, modelId } = match;
+  const longPrompt = modelId === HAIKU_5_5 && (provider === "anthropic" || provider === "flux") ? HAIKU_5_5_LONG_PROMPT : undefined;
+  if (longPrompt) {
+    const { inputPerMillion, outputPerMillion } = match.metadata;
+    return { ...match, tier, pricing: { inputPerMillion, outputPerMillion, longPrompt, source: MODEL_METADATA_SOURCE, updatedAt: modelMetadataUpdatedAt() } };
+  }
+  const flash = GEMINI_FLASH_MODELS.has(modelId) && Date.now() >= GEMINI_FLASH_PRICE_CHANGE;
   if ((provider !== "google" && provider !== "google-vertex") ||
-      !isGeminiPriceModel(modelId)) return { ...match, tier };
-  const period = geminiPricePeriod();
-  const rates = GEMINI_4_RATES[period];
+      (!flash && !isGeminiPriceModel(modelId))) return { ...match, tier };
+  const rates = flash ? GEMINI_FLASH_RATES : GEMINI_4_RATES[geminiPricePeriod()];
   const pricing = {
     ...rates,
     source: provider === "google"
       ? `https://aistudio.google.com/docs/pricing#${modelId}`
       : "https://cloud.google.com/model-garden/pricing?hl=en_GB",
-    updatedAt: GOOGLE_GEMINI_PRICING_CHECKED_AT,
+    updatedAt: flash ? GOOGLE_FLASH_PRICING_CHECKED_AT : GOOGLE_GEMINI_PRICING_CHECKED_AT,
   };
   return { ...match, tier, metadata: { ...match.metadata, ...rates }, pricing };
 }
@@ -446,14 +461,18 @@ export function lookupModelMetadata(id: string, hint?: string | null): ModelMeta
   const route = candidates(id);
   if (!route) return null;
   const { forms, qualifiedProvider } = route;
-  if (!hint) {
+  // "flux" names no provider in the snapshot; the overlay carries Flux's own rates.
+  if (!hint || hint === "flux") {
     for (const form of forms) {
       const own = FLUX_OVERLAY[form];
-      if (own) return { metadata: own, provider: "flux", modelId: form, tier: form === id.toLowerCase() ? "exact" : "normalised" };
+      if (own) return withEffectivePrice({ metadata: own, provider: "flux", modelId: form, tier: "exact" }, form === id.toLowerCase() ? "exact" : "normalised");
     }
   }
   const { index } = loadModelMetadata();
-  if (forms.some(form => isGeminiPriceModel(form.slice(form.lastIndexOf("/") + 1)))) {
+  if (forms.some(form => {
+    const bare = form.slice(form.lastIndexOf("/") + 1);
+    return isGeminiPriceModel(bare) || GEMINI_FLASH_MODELS.has(bare);
+  })) {
     // OpenCode IDs carry the provider in the route. A qualified reseller
     // without a quote must not inherit Google's dated list price.
     const routeProvider = hint || qualifiedProvider;
@@ -495,11 +514,13 @@ export function lookupModelMetadata(id: string, hint?: string | null): ModelMeta
  *  the ambiguity gate refuses it. Both are Flux's own published rates (Haiku
  *  5.5 from Flux, 2026-10-08) and Anthropic's list price for Opus 4.1.
  *
- *  Haiku 5.5 is tiered by prompt size: this format carries one rate, so the
- *  entry holds the base band (prompts up to 100k tokens). Above 100k it is
- *  $0.50 in / $2.50 out; cache read $0.01 / $0.05, 5m write $0.125 / $0.625,
+ *  Haiku 5.5 is tiered by prompt size: the entry holds the base band (prompts up
+ *  to 100k tokens) and HAIKU_5_5_LONG_PROMPT the rate above it. Cache read $0.01 / $0.05, 5m write $0.125 / $0.625,
  *  1h write $0.20 / $1.00. Remove this when the live models.dev-backed catalog
  *  lands (memory: murage-dynamic-model-catalog). */
+const HAIKU_5_5 = "claude-haiku-5-5";
+/** Anthropic's (and Flux's) rate for Haiku 5.5 requests above 100,000 input tokens; resellers publish their own. */
+const HAIKU_5_5_LONG_PROMPT = { overInputTokens: 100_000, inputPerMillion: 0.5, outputPerMillion: 2.5 } as const;
 const FLUX_OVERLAY: Readonly<Record<string, ModelMetadata>> = Object.freeze({
   "claude-haiku-5-5": { name: "Claude Haiku 5.5", inputPerMillion: 0.1, outputPerMillion: 0.5, contextWindow: 1_000_000, vision: true, tools: true, reasoning: true },
   "claude-opus-4-1-20250805": { name: "Claude Opus 4.1", inputPerMillion: 15, outputPerMillion: 75, contextWindow: 200_000, vision: true, tools: true, reasoning: true },

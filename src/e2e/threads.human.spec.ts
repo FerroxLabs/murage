@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { launchVerificationServer,type VerificationServer } from "../../scripts/control-murage.ts";
 import { openSidebar, SEND_KEY } from "./fixtures.ts";
-import { expectApprovalLevel, openThreadModel, threadModelTrigger } from "./chat-controls.ts";
+import { expectApprovalLevel, openThreadModel, threadModelTrigger, pickEffort } from "./chat-controls.ts";
 
 let fixture:VerificationServer,vite:ViteDevServer,origin:string,headers:Record<string,string>={};
 let botId:string,first:string,second:string,labelOne:string,labelTwo:string;
@@ -27,7 +27,8 @@ test.beforeAll(async()=>{
   `});
   const proof=await api("GET","/api/desktop-secret");headers={"x-murage-surface":"desktop","x-murage-surface-secret":proof.secret};
   const engines=(await api("GET","/api/instances")).instances,models=engines.find((engine:any)=>engine.instanceId==="verification").models.options;
-  labelOne=models[0].label;labelTwo=models[1].label;
+  // The label says the model and who pays (1.0.28).
+  labelOne=`${models[0].label} · Verification fixture subscription`;labelTwo=`${models[1].label} · Second fixture account subscription`;
   const bot=(await api("POST","/api/bots",{name:"Threads UI fixture",modelSelection:{instanceId:"verification",model:models[0].id}})).bot;
   botId=bot.id;
   // Make the first thread inherit Ask regardless of the new-bot default (board :31718).
@@ -50,10 +51,8 @@ async function choose(page:Page,title:string){
   // click on "Chat list" inside that beat closes it instead of opening it.
   await expect(page.locator("[data-task-nav]")).toHaveCount(0);
 }
-// The header and the composer both offer Stop for the visible conversation;
-// the header's (titled "Stop this turn", the composer's is titled "Stop") is
-// the thread control this spec follows.
-const headerStop=(page:Page)=>page.getByTitle("Stop this turn",{exact:true});
+// The one Stop for the visible conversation is in the message box (1.0.28).
+const chatStop=(page:Page)=>page.getByRole("button",{name:"Stop this turn",exact:true});
 async function send(page:Page,text:string,threadId:string){
   const sent=page.waitForResponse(response=>response.url().endsWith(`/api/bots/${botId}/messages`)&&response.request().method()==="POST");
   await page.getByRole("textbox",{name:"Message Threads UI fixture",exact:true}).fill(text);
@@ -138,9 +137,9 @@ test("thread controls, sends, Stop and read state follow the visible conversatio
   // The chip on a wide screen; a phone's picker trigger is not drawn, and its label still names the thread's model.
   const model=await threadModelTrigger(page);
   await expect(model).toHaveAttribute("aria-label",`Thread model: ${labelOne}`);
-  await openThreadModel(page);await page.getByRole("combobox",{name:"Thread effort",exact:true}).selectOption("high");await page.keyboard.press("Escape");
+  await openThreadModel(page);await pickEffort(page,"High");await page.keyboard.press("Escape");
   await expect(model).toHaveAttribute("aria-label",`Thread model: ${labelOne} · high effort`);
-  await expectApprovalLevel(page,"Ask first. Switch to Automatic","Ask");
+  await expectApprovalLevel(page,"Ask first. Switch to Full access","Ask first");
   await send(page,"__fixture_hold_authority__ first UI conversation",first);
   await expect.poll(async()=>(await state()).tasks.find((task:any)=>task.threadId===first).busy).toBe(true);
   await choose(page,"Second thread");
@@ -158,13 +157,13 @@ test("thread controls, sends, Stop and read state follow the visible conversatio
   await expect.poll(async()=>(await state()).tasks.find((task:any)=>task.threadId===first).unread).toBe(false);
   await api("PATCH",`/api/bots/${botId}/tasks/${second}`,{unread:true});
   const stop=page.waitForResponse(response=>response.url().endsWith(`/api/bots/${botId}/interrupt`));
-  await headerStop(page).click();
+  await chatStop(page).click();
   const stopped=await stop;expect(stopped.status()).toBe(200);expect(stopped.request().postDataJSON().threadId).toBe(first);
   await expect.poll(async()=>(await state()).tasks.find((task:any)=>task.threadId===first).busy).toBe(false);
   const snapshot=await state();expect(snapshot.tasks.find((task:any)=>task.threadId===second)).toMatchObject({busy:true,unread:true});
   await expect(model).toBeEnabled();await expect(page.getByRole("button",{name:"Stop this turn",exact:true})).toHaveCount(0);
   for(const skin of ["light","dark"]){await page.evaluate(skin=>{document.documentElement.dataset.skin=skin;},skin);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);await page.screenshot({path:info.outputPath(`independent-${skin}-${info.project.name}.png`)});}
   await choose(page,"Second thread");await expect(model).toHaveAttribute("aria-label",`Thread model: ${labelTwo}`);await expectApprovalLevel(page,"Auto","Auto");
-  await headerStop(page).click();
+  await chatStop(page).click();
   await expect.poll(async()=>(await state()).tasks.some((task:any)=>task.busy)).toBe(false);
 });

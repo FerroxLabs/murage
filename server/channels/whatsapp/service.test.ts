@@ -539,6 +539,28 @@ it("unlink logs out, wipes the bridge data, revokes runs and forgets the binding
   expect(f.service.status()).toMatchObject({ linked: false, state: "idle" });
   expect(f.service.ownerRecipients()).toEqual([]);
 });
+it.each(["restart", "reconnect"] as const)("%s: a finished answer waits while the connection opens, however long, and is sent once", async how => {
+  const w = world(); let f = build(w); await f.connect();
+  if (how === "restart") { await f.service.stop(); f = build(w); await f.service.resume(); }
+  else f.health({ state: "retry", retryInMs: 2_000 });
+  f.sendText.mockRejectedValue(new ChannelSendError("offline", false));
+  await f.toSelf("ASKED");
+  for (let i = 0; i < 12; i++) { w.now += 10_000; await f.service.tick(); await flush(); }
+  expect(w.enqueued.map(e => e.deliveryId)).toEqual([`${OWNER}:ASKED`]);
+  expect(f.service.status()).toMatchObject({ pending: 1, rejected: 0 });
+  f.sendText.mockReset(); f.sendText.mockResolvedValue({ ids: ["SENT"] });
+  f.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  w.now += 1_000; await f.service.tick(); await flush();
+  expect(f.sendText).toHaveBeenCalledTimes(1);
+  expect(f.service.status()).toMatchObject({ pending: 0, rejected: 0, uncertain: 0 });
+});
+it("on a first link a message that comes before the number is saved is not acknowledged, and runs when it comes again", async () => {
+  const w = world(), f = build(w); await f.service.link({ method: "qr" });
+  expect(await f.toSelf("EARLY")).not.toHaveBeenCalled();
+  f.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  expect(await f.toSelf("EARLY")).toHaveBeenCalledTimes(1);
+  expect(w.enqueued).toHaveLength(1);
+});
 it("refuses to relink a live session, wipes a dead one first, and blocks a different phone", async () => {
   const w = world(); const f = build(w); await f.connect();
   await expect(f.service.link({ method: "qr" })).rejects.toThrow("Unlink it first");
@@ -872,4 +894,124 @@ it("SR19 WhatsApp: a held LID pairing chat that knows its PN only as its user is
   expect(fromPn).not.toHaveBeenCalled();
   await g.service.tick();
   expect(g.reserve).not.toHaveBeenCalled();
+});
+
+it("a chat that was answered before a relink is answered after it", async () => {
+  const w = world(), f = build(w); await f.connect();
+  await f.toSelf("BEFORE"); await f.service.tick();
+  f.health({ state: "logged-out" }); await flush();
+  await f.connect();
+  const ack = await f.toSelf("AFTER"); await f.service.tick();
+  expect(f.service.status().error).toBeNull();
+  expect(ack).toHaveBeenCalledTimes(1);
+  expect(w.enqueued.map(row => row.deliveryId)).toEqual([`${OWNER}:BEFORE`, `${OWNER}:AFTER`]);
+  expect(f.sendText).toHaveBeenCalledTimes(2);
+});
+
+it("a chat is answered after a start that failed for a moment and was tried again", async () => {
+  vi.useFakeTimers();
+  const w = world(), f = build(w); await f.connect();
+  await f.toSelf("BEFORE"); await f.service.tick();
+  await f.service.stop();
+  f.transportStart.mockRejectedValueOnce(new ChannelSendError("unavailable", false));
+  await f.service.resume();
+  expect(f.service.status().state).toBe("retry");
+  await vi.advanceTimersByTimeAsync(2500);
+  await vi.waitFor(() => expect(f.transportStart).toHaveBeenCalledTimes(3));
+  f.health({ state: "connected", self: { pn: OWNER, lid: OWNER_LID } }); await flush();
+  const ack = await f.toSelf("AFTER"); await f.service.tick();
+  expect(f.service.status().error).toBeNull();
+  expect(ack).toHaveBeenCalledTimes(1);
+  expect(w.enqueued.map(row => row.deliveryId)).toEqual([`${OWNER}:BEFORE`, `${OWNER}:AFTER`]);
+});
+
+const STRANGER = "15559998888@s.whatsapp.net";
+/** Two finished replies that are still waiting: one whose send failed and is queued to be tried again, one that finished while the phone was gone. */
+async function waitingReplies(f: ReturnType<typeof build>, w: World) {
+  const phone = (pn: string | null) => { f.transport.self = () => pn ? { pn } : null; };
+  await f.connect();
+  f.sendText.mockRejectedValueOnce(new ChannelSendError("offline", false));
+  w.results.set(`run:${OWNER}:TWO`, { status: "running" });
+  await f.toSelf("ONE", "one"); await f.service.tick();
+  await f.toSelf("TWO", "two"); await f.service.tick();
+  expect(f.sendText).toHaveBeenCalledTimes(1);
+  phone(null); f.health({ state: "logged-out" }); await flush();
+  w.results.set(`run:${OWNER}:TWO`, { status: "completed", output: "second answer" });
+  expect(f.service.status().pending).toBe(2);
+  f.sendText.mockClear(); f.reserve.mockClear();
+  w.now += 60_000;
+  return { phone, relink: async (pn: string) => {
+    await f.service.link({ method: "qr" });
+    w.now += 60_000; await f.service.tick(); await flush();
+    const early = f.sendText.mock.calls.length + f.reserve.mock.calls.length;
+    phone(pn); f.health({ state: "connected", self: { pn } }); await flush();
+    w.now += 60_000; await f.service.tick(); await flush(); await f.service.tick(); await flush();
+    return early;
+  } };
+}
+
+it("a relink answered by another number delivers nothing, not then, not after a restart, and keeps the replies", async () => {
+  const w = world(), f = build(w), waiting = await waitingReplies(f, w);
+  expect(await waiting.relink(STRANGER)).toBe(0);
+  expect(f.service.status()).toMatchObject({ state: "blocked", error: "identity-mismatch" });
+  waiting.phone(null);
+  await f.service.stop(); await f.service.resume();
+  w.now += 60_000; await f.service.tick(); await flush();
+  waiting.phone(STRANGER); f.health({ state: "connected", self: { pn: STRANGER } }); await flush();
+  await f.service.tick(); await flush();
+  expect(f.reserve).not.toHaveBeenCalled();
+  expect(f.sendText).not.toHaveBeenCalled();
+  waiting.phone(null);
+  expect(await waiting.relink(OWNER)).toBe(0);
+  expect(f.sendText).toHaveBeenCalledTimes(2);
+});
+
+it("a relink answered by the same number delivers each waiting reply once, and only after it is confirmed", async () => {
+  const w = world(), f = build(w), waiting = await waitingReplies(f, w);
+  expect(await waiting.relink(OWNER)).toBe(0);
+  expect(f.sendText).toHaveBeenCalledTimes(2);
+  expect(w.enqueued.map(row => row.deliveryId)).toEqual([`${OWNER}:ONE`, `${OWNER}:TWO`]);
+  w.now += 60_000; await f.service.tick(); await flush();
+  expect(f.sendText).toHaveBeenCalledTimes(2);
+  expect(f.service.status()).toMatchObject({ state: "connected", pending: 0, uncertain: 0, rejected: 0 });
+});
+
+it.each(["resume", "link"] as const)("Stop during a %s stays stopped, and a later start connects again", async action => {
+  const w = world(), f = build(w); await f.connect();
+  let release!: () => void;
+  const held = new Promise<void>(done => { release = done; });
+  if (action === "resume") {
+    await f.service.stop();
+    f.transportStart.mockRejectedValueOnce(new ChannelSendError("unavailable", false));
+    await f.service.resume();
+    expect(f.service.status().state).toBe("retry");
+    f.transportStop.mockImplementationOnce(() => held);
+  } else {
+    f.transport.self = () => null; f.health({ state: "logged-out" }); await flush();
+    f.wipeData.mockImplementationOnce(() => held);
+  }
+  const starts = f.transportStart.mock.calls.length;
+  const starting = action === "resume" ? f.service.resume() : f.service.link({ method: "qr" });
+  await flush();
+  const stopping = f.service.stop(); await flush();
+  release(); await starting; await stopping; await flush();
+  expect(f.service.status()).toMatchObject({ enabled: false, state: "idle" });
+  expect(f.transportStart).toHaveBeenCalledTimes(starts);
+  await f.service.resume();
+  expect(f.transportStart).toHaveBeenCalledTimes(starts + 1);
+  expect(f.service.status().enabled).toBe(true);
+});
+
+it("delivers a long WhatsApp answer across reservations in order once", async () => {
+  const w = world(); w.settings.mode = "contacts"; w.settings.allowFrom = ["15550002222"];
+  const f = build(w); await f.connect();
+  const output = "z".repeat(19879) + "🌱" + "z".repeat(20000) + "last";
+  w.results.set(`run:${BOB}:LONG`, { status: "completed", output });
+  await f.deliver({ messageId: "LONG", text: "long answer" }); await f.service.tick();
+  await f.deliver({ messageId: "LONG", text: "long answer" }); await f.service.tick();
+  const parts = f.sendText.mock.calls.map(([input]) => input.text);
+  expect(parts.length).toBeGreaterThan(2);
+  expect(parts.every(part => part.length <= 20000 && !/\p{Surrogate}/u.test(part))).toBe(true);
+  expect(parts.map(part => part.replace(/^\(\d+\/\d+\)\n/, "")).join("")).toBe(output);
+  expect(w.enqueued).toHaveLength(1);
 });

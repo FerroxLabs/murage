@@ -76,6 +76,7 @@ describe("every reader of the messages json column uses the one decoder", () => 
     ["server/decision/records.ts", "json_set(json,'$.card.emailSend.draft.text','')", "upgrade erases unsigned draft text only"],
     ["server/decision/records.ts", "json_set(json,'$.card.orphaned'", "upgrade expires unsigned cards without changing their actions"],
     ["server/decision/records.ts", "json_set(json,'$.card.answered',?", "offline cancellation marks signed cards answered, dismissed and orphaned"],
+    ["server/transcript-backfill.ts", "json_remove(json,'$.tool.step.file','$.tool.step.folder')", "takes out, once and in pieces, the names an earlier build of 1.0.28 stored in a step, and nothing else"],
     ["server/installation-database-snapshot.ts", "json_set(json,'$.parentId',CASE", "restore pins a dangling parent or root after removal"],
     ["server/installation-database-snapshot.ts", "json_set(json,'$.parentId',?)", "restore splices a neighbour by changing its parent only"],
     ["server/own-write-holds.ts", "UPDATE messages SET json=json_set(json,", "restore mirrors the inert writer hold into its card status fields"],

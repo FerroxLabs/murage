@@ -24,7 +24,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, unlinkSync } from "node:fs";
 import { sendFingerprint } from "./send-idempotency.ts";
 import { sendStore, pendingItem, forgetHeld, rowOrigin, type SendRow } from "./send-store.ts";
-import { isLockBusy } from "./db-busy.ts";
+import { isLockBusy, isLowDisk } from "./db-busy.ts";
 import { noteQueueStop } from "./queue-stop-log.ts";
 import { murageLine } from "./murage-line.ts";
 import { TURN_INTERRUPTED_NOTE } from "./turn-outcome.ts";
@@ -199,13 +199,13 @@ function watch(threadId: string, again: () => void): void {
  * The dispatched marker is committed for every row BEFORE anything runs, so
  * a settle racing another settle can never fire the same row twice, and a
  * crash after the marker never sends it again. */
-/** A drained row whose line write and then its refusal met a lock past the busy wait: left dispatched with no line, it would hold every later
+/** A drained row whose line write and then its refusal met a lock past the busy wait or a full disk: left dispatched with no line, it would hold every later
  * send of its thread. The room sweep makes that refusal (MAIN-RULING n4:17787 (1)); nothing runs the words. A restart leaves it to recovery. */
 const owedRefusals = new Map<number, string>(); // the row's number and its queue id (see stillStarted)
 export function settleOwedRefusals(): void {
   for (const [seq, queueId] of owedRefusals) {
     try { const now = sendStore.bySeq(seq); if (now?.queueId === queueId && now.status === "dispatched" && !now.messageId) sendStore.refuse(seq); owedRefusals.delete(seq); }
-    catch (error) { if (!isLockBusy(error)) owedRefusals.delete(seq); }
+    catch (error) { if (!isLockBusy(error) && !isLowDisk(error)) owedRefusals.delete(seq); }
   }
 }
 
@@ -361,7 +361,7 @@ export function drainSteeredMessages<Command>(
           // The line could not be written (the thread went away, the write failed or met a lock): the accepted
           // words are kept as a refused row, a chip the owner can send again or dismiss. Pending
           // sends and startup recovery both list refused rows.
-          try { sendStore.refuse(row.seq); } catch (refuseError) { if (isLockBusy(refuseError)) owedRefusals.set(row.seq, row.queueId); }
+          try { sendStore.refuse(row.seq); } catch (refuseError) { if (isLockBusy(refuseError) || isLowDisk(refuseError)) owedRefusals.set(row.seq, row.queueId); }
           continue;
         }
       }

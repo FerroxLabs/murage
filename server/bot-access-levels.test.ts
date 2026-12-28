@@ -64,11 +64,11 @@ describe("AG0 levels: relay admission (W1, W2, W3, W5, W10, W26, W27)", () => {
     expect(verdict(fresh(), call([row("SLACK_SEND_MESSAGE")]))).toBe("Name the account by its ID; the tool list shows them.");
     expect(verdict(fresh(), call([row("SLACK_SEND_MESSAGE", "team")]))).toBe("That account is not connected.");
   });
-  it("W3: Read only refuses a change before the gate; an unreviewed slug is refused as unknown; a verified read is admitted", async () => {
+  it("W3: Read only refuses a change before the gate; an unreviewed slug is explained; a verified read is admitted", async () => {
     const { store, bot, fresh } = setup();
     await setAccount(store, bot, "gmail", "ca_mail_a", "read");
     expect(verdict(fresh(), call([row("GMAIL_SEND_EMAIL", "ca_mail_a")]))).toBe("This account is set to Read only for this bot.");
-    expect(verdict(fresh(), call([row("GMAIL_LIST_EVERYTHING", "ca_mail_a")]))).toMatch(/can't tell which app this is for/);
+    expect(verdict(fresh(), call([row("GMAIL_LIST_EVERYTHING", "ca_mail_a")]))).toBe("Murage hasn't verified this action for bots with limited app access.");
     expect(verdict(fresh(), call([row("GMAIL_SEND_EMAIL", "ca_chat_a")]))).toMatch(/can't tell which app this is for/);
     undo.push(qualifyForTesting([{ toolkit: "gmail", slug: "GMAIL_FETCH_EMAILS" }]));
     expect(verdict(fresh(), call([row("GMAIL_FETCH_EMAILS", "ca_mail_a")]))).toBe("ok");

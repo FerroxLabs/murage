@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { capabilityFactLine } from "./capability-facts.ts";
 import { CAPABILITY_DB_REV, CAPABILITY_ENTRIES } from "./capability-db.ts";
 import { removeTempDirSync } from "../server/testing/cleanup.ts";
 import { SECTION_PAGES } from "../src/lib/settings-pages";
@@ -59,7 +60,7 @@ const entry = (files: Map<string, { entries: Record<string, unknown>[] }>, id: s
 };
 
 const SLICE = [
-  "apps.bot-email", "apps.chat-approval-buttons", "apps.own-browser", "apps.web-read", "apps.webhook-routines", "bots.automatic-mode", "bots.channel-turns", "bots.rename-chief",
+  "apps.bot-email", "apps.browser-upload", "apps.chat-approval-buttons", "apps.own-browser", "apps.web-read", "apps.webhook-routines", "bots.automatic-mode", "bots.channel-turns", "bots.rename-chief",
   "engines.bundled-fuigo", "engines.command-code", "engines.connect-provider", "engines.continue-with-chatgpt-grok", "engines.default-models", "engines.devin", "engines.grok-images", "engines.kiro", "engines.muse-code", "engines.omp", "engines.openai-compatible-tools", "engines.set-up-claude-code", "engines.set-up-from-the-app", "engines.use-my-subscription",
   "install-account.policy-lock", "install-account.ubuntu-computer-control", "limits.plan-usage", "limits.spending-per-bot",
   "memory.learn-about-me", "memory.pin", "memory.unreachable",
@@ -79,6 +80,13 @@ const NEW_IN_1019: Record<string, string[]> = {
 };
 
 describe("capability database", () => {
+  it.each(["bots.automatic-mode", "install-account.policy-lock"])("%s points to the four levels shown in Bot settings", (id) => {
+    const record = CAPABILITY_ENTRIES.find(entry => entry.capability === id);
+    expect(record?.where).toBe("Bot settings → Permissions → Level for new chats");
+    expect(capabilityFactLine(record!)).toContain(record!.where);
+    for (const label of ["Ask", "Auto", "Full access", "No limits"]) expect(record?.answer).toContain(label);
+  });
+
   it("reads localized, shared and literal card names from the rendered registry", async () => {
     const { buildNavigation } = await import("../scripts/build-capability-db.mjs");
     const { cards } = buildNavigation();
@@ -209,7 +217,7 @@ describe("capability database", () => {
     expect(models.answer).toContain("Claude Sonnet 5.5");
     expect(models.answer).toContain("Claude Fable 5.2 (whether your Claude Code version accepts it is separate)");
     expect(models.answer).toContain("GPT-6.1 Sol");
-    expect(models.limits).toContain("Fuigo 1.0.53");
+    expect(models.limits).toContain("Fuigo 1.0.54");
     expect(models.platforms).toEqual(["mac", "windows", "linux", "cloud"]);
     expect(models.engines).toEqual(["claude", "codex"]);
     const modelSource = parse(readFileSync(join(SOURCE, "engines.yaml"), "utf8")).entries

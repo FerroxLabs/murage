@@ -129,6 +129,7 @@ export const MinimaxDriver: ProviderDriver<MinimaxConfig> = {
       driverKind: DRIVER_KIND,
       apiKey,
       apiUrl,
+      customEndpoint: ![DEFAULT_URL, CN_URL, `https://${US_HOST}/v1`].includes(apiUrl),
       models: () => models,
       requestBody: (model, messages, stream) => ({
         model,

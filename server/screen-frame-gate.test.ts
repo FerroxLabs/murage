@@ -11,7 +11,7 @@ describe("screenTouchingTool", () => {
   it("strips the Claude driver's mcp__<server>__ prefix", () => {
     expect(screenTouchingTool("mcp__computer__click")).toBe(true);
     expect(screenTouchingTool("mcp__computer__screenshot")).toBe(true);
-    expect(screenTouchingTool("mcp__browser__browser_navigate")).toBe(true);
+    expect(screenTouchingTool("mcp__browser__browser_click")).toBe(true);
   });
 
   // #920 (adapted from OpenMausBot 368f653f): a tool can reach the poke site
@@ -25,7 +25,7 @@ describe("screenTouchingTool", () => {
     // the box's own Chrome tools live on the computer server
     expect(screenTouchingTool("computer__browser_fill")).toBe(true);
     // the browser server's names that are already on the list
-    expect(screenTouchingTool("browser__browser_navigate")).toBe(true);
+    expect(screenTouchingTool("browser__browser_type")).toBe(true);
     expect(screenTouchingTool("browser__browser_screenshot")).toBe(true);
   });
 
@@ -72,15 +72,15 @@ describe("screenTouchingTool", () => {
     expect(screenTouchingTool("computer_click")).toBe(true);
     expect(screenTouchingTool("computer_zoom")).toBe(true);
     expect(screenTouchingTool("computer_computer_batch")).toBe(true);
-    expect(screenTouchingTool("browser_browser_navigate")).toBe(true);
+    expect(screenTouchingTool("browser_browser_click")).toBe(true);
     // the box's own Chrome tools live on the computer server
     expect(screenTouchingTool("computer_browser_fill")).toBe(true);
   });
 
   const acting = [
-    "screenshot", "click", "type_text", "press_key", "scroll", "computer_batch", "open_url", "browser_click", "browser_fill",
-    "browser_navigate", "browser_type", "browser_press", "browser_scroll", "browser_hover", "browser_drag",
-    "browser_select_option", "browser_back", "browser_forward", "browser_screenshot",
+    "screenshot", "click", "type_text", "press_key", "computer_batch", "browser_click", "browser_fill",
+    "browser_type", "browser_press", "browser_hover", "browser_drag",
+    "browser_select_option", "browser_screenshot",
     "double_click", "right_click", "drag", "hotkey", "move_cursor", "launch_app", "bring_to_front", "zoom",
   ];
   for (const tool of acting) {
@@ -88,6 +88,9 @@ describe("screenTouchingTool", () => {
   }
 
   const bystanders = [
+    // up2-1225 #8842: opening and reading a page is not work on the screen
+    "open_url", "browser_navigate", "browser_back", "browser_forward", "browser_scroll", "scroll",
+    "mcp__browser__browser_navigate", "mcp__computer__open_url", "computer_scroll", "browser__browser_scroll",
     // the bug: every tool on the computer server is "mcp__computer__…", and
     // a shell command there leaves the desktop exactly as it was
     "mcp__computer__computer_exec",
@@ -123,7 +126,7 @@ describe("screenTouchingTool and browsers Murage does not own", () => {
     expect(screenTouchingTool(tool)).toBe(false);
   });
   it("Murage's own servers still count", () => {
-    expect(screenTouchingTool("mcp__browser__browser_navigate")).toBe(true);
+    expect(screenTouchingTool("mcp__browser__browser_click")).toBe(true);
     expect(screenTouchingTool("mcp__computer__click")).toBe(true);
     expect(screenTouchingTool("MCP__LOCAL_VM__SCREENSHOT")).toBe(true);
   });

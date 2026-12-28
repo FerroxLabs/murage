@@ -422,6 +422,8 @@ describe.skipIf(process.platform === "win32")("SR18 Mac: a stuck computer claim 
     });
     await cua.startCua();
     expect(descriptor().mode).toBe("standalone");
+    // A bare `mcp` of a newer CuaDriver.app serves only its short tool set; naming the socket serves all of them.
+    expect(descriptor().mcpArgs).toEqual(["mcp", "--socket", path.join(m.home, "Library/Caches/cua-driver/cua-driver.sock")]);
 
     const broker = harness();
     const first = mounted("exit");

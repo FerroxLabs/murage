@@ -12,7 +12,8 @@ import { describe, expect, it } from "vitest";
 import { archiveFlightKeyframes } from "@/lib/archive-flight";
 
 (globalThis as unknown as { window?: unknown }).window ??= {};
-const { TeamFeedbackToast, archiveFeedback, feedbackStays } = await import("./Sidebar");
+const { archiveFeedback, feedbackStays } = await import("./Sidebar");
+const { TeamFeedbackToast } = await import("./TeamFeedbackToast");
 const source = readFileSync(fileURLToPath(new URL("./Sidebar.tsx", import.meta.url)), "utf8");
 
 describe("archive a bot (G4)", () => {

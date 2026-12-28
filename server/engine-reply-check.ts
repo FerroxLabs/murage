@@ -10,11 +10,12 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { posix, win32 } from "node:path";
+import { createPrivateWindowsDirectory } from "../electron/browser-extension-windows.mjs";
 import { redactSecretsForSink } from "./redact.ts";
 import { DATA_DIR } from "./config.ts";
 import { environmentProbeProgram } from "./env-path.ts";
 import { execCliSync } from "./procs.ts";
-import { windowsWhoamiPath } from "./windows-token-elevation.ts";
+import { windowsFolder, windowsWhoamiPath } from "./windows-token-elevation.ts";
 import { ENGINE_REPLY_PROMPT } from "./drivers/cli-memory-learning.ts";
 import { CLAUDE_MANAGED_MCP_CONFLICT } from "./drivers/claude-guards.ts";
 
@@ -70,7 +71,7 @@ export function replyCheckFailure(error: unknown, name: string): EngineReplyChec
 // ---- The folder a set-up check runs in (ENGINE-CHECK-FOLDER-1018) ----
 // The check touches no bot, and the bot-folder launch contract (botFolderOrThrow) gives no default folder. Its folder lies OUTSIDE the
 // owner's home, so no ancestor of it holds owner data for any engine (no git root, AGENTS.md, GEMINI.md, opencode.json or CLAUDE.md of
-// the owner's above it). Fixed system paths, never TMPDIR or TEMP (an environment value can point into home). One folder, reused and
+// the owner's above it). Fixed system paths, never TMPDIR or TEMP (an environment value can point into home). A private folder, reused and
 // never deleted by Murage: checks run tools-off and write nothing, so emptiness is checked, not created, and no teardown can race a CLI
 // that is still stopping.
 
@@ -104,7 +105,7 @@ export const engineCheckHost = {
     };
   })(),
   /** icacls on Windows only: arguments in, output out. */
-  icacls: (args: string[]): string => execFileSync("icacls", [...args], { encoding: "utf8", windowsHide: true, timeout: 15_000 }),
+  icacls: (args: string[]): string => execFileSync(win32.join(windowsFolder(), "System32", "icacls.exe"), [...args], { encoding: "utf8", windowsHide: true, timeout: 15_000 }),
   /** A folder's DACL by SID (`icacls /save`), null when it cannot be read. */
   aclSddl: (folder: string): string | null => savedAcl(folder),
   /** The owner SID of a folder on Windows (null when it cannot be read). The path travels in the environment, never in a command string. */
@@ -128,6 +129,7 @@ export interface EngineCheckStat { isDirectory(): boolean; isSymbolicLink(): boo
 export interface EngineCheckFs {
   lstat(path: string): EngineCheckStat | null;
   mkdir(path: string, mode: number): void;
+  mkdirWindowsPrivate(path: string): void;
   chmod(path: string, mode: number): void;
   readdir(path: string): string[];
   realpath(path: string): string;
@@ -135,6 +137,7 @@ export interface EngineCheckFs {
 const realFs: EngineCheckFs = {
   lstat: (path) => { try { return lstatSync(path); } catch { return null; } },
   mkdir: (path, mode) => { mkdirSync(path, { mode }); },
+  mkdirWindowsPrivate: createPrivateWindowsDirectory,
   chmod: (path, mode) => { chmodSync(path, mode); },
   readdir: (path) => readdirSync(path),
   realpath: (path) => realpathSync.native(path),
@@ -171,6 +174,8 @@ export function engineCheckBasePath(platform: NodeJS.Platform, user: string | nu
   return posix.join(root ?? (platform === "darwin" ? "/private/tmp" : "/tmp"), `murage-engine-check-${user}`);
 }
 
+const privateSibling = (base: string) => base + "-private";
+
 /** A path with links resolved; a folder not created yet resolves through its nearest existing parent. */
 function realThrough(path: string, platform: NodeJS.Platform, realpath: (path: string) => string): string | null {
   const p = pathFor(platform);
@@ -203,7 +208,16 @@ export function isEngineCheckFolder(cwd: string, options: EngineCheckFolderOptio
   const p = pathFor(platform);
   const realpath = options.realpath ?? ((path: string) => realpathSync.native(path));
   const base = engineCheckBasePath(platform, user, options.root ?? engineCheckHost.systemRoot());
-  const bases = [p.resolve(base), realThrough(base, platform, realpath)].filter((path): path is string => path !== null);
+  // Resolve only the common parent on Windows. The unused sibling may belong to somebody else.
+  const bases = [p.resolve(base)];
+  if (platform === "win32") {
+    const parent = realThrough(p.dirname(base), platform, realpath);
+    if (parent) bases.push(p.join(parent, p.basename(base)));
+    bases.push(...bases.map(privateSibling));
+  } else {
+    const canonical = realThrough(base, platform, realpath);
+    if (canonical) bases.push(canonical);
+  }
   const folders = [p.resolve(cwd), realThrough(p.resolve(cwd), platform, realpath)].filter((path): path is string => path !== null);
   return bases.some((root) => folders.some((folder) => folded(platform, folder) !== folded(platform, root) && insideOrSame(platform, root, folder)));
 }
@@ -254,23 +268,32 @@ function savedAcl(folder: string): string | null {
   finally { try { rmSync(out, { force: true }); } catch { /* best effort */ } }
 }
 
+class DifferentWindowsOwner extends EngineCheckFolderError {
+  readonly options: EngineCheckFolderOptions;
+  constructor(options: EngineCheckFolderOptions) { super(); this.options = options; }
+}
+
 function fail(): never { throw new EngineCheckFolderError(); }
 
 /**
- * The one folder set-up checks run in, validated before every check. Returns its canonical (realpath) path. Any failure throws
+ * Validate one candidate before every check. Returns its canonical (realpath) path. Any failure throws
  * EngineCheckFolderError and the check launches nothing: it never falls back to a home folder.
  */
-export function engineCheckFolder(options: EngineCheckFolderOptions = {}): string {
-  try { return prepareEngineCheckFolder(options); } catch { throw new EngineCheckFolderError(); }
+export function engineCheckFolder(options: EngineCheckFolderOptions = {}, sibling = false): string {
+  try { return prepareEngineCheckFolder(options, sibling); } catch (error) {
+    if (error instanceof DifferentWindowsOwner) throw error;
+    fail();
+  }
 }
 
-function prepareEngineCheckFolder(options: EngineCheckFolderOptions): string {
+function prepareEngineCheckFolder(options: EngineCheckFolderOptions, sibling: boolean): string {
   const platform = options.platform ?? process.platform;
   const p = pathFor(platform);
   const user = options.user ?? currentUser(platform);
   if (user === null || user === undefined || user === "") fail();
   const fs = options.fs ?? realFs;
-  const base = engineCheckBasePath(platform, user, options.root ?? engineCheckHost.systemRoot());
+  const primary = engineCheckBasePath(platform, user, options.root ?? engineCheckHost.systemRoot());
+  const base = sibling ? privateSibling(primary) : primary;
   const run = p.join(base, "run");
   const windows = platform === "win32";
   const winUser = windows ? engineCheckHost.windowsUser() : null;
@@ -279,19 +302,26 @@ function prepareEngineCheckFolder(options: EngineCheckFolderOptions): string {
   /** One level, created if missing, and refused when it is a link (lstat never follows one; Node reports a Windows junction as a link). */
   const level = (dir: string, mode: "shared" | "private"): void => {
     let stat = fs.lstat(dir);
+    const existing = !!stat;
     if (!stat) {
-      fs.mkdir(dir, 0o700);
-      if (windows) {
-        // the owner-only ACL goes on the user's own base; run inherits it
-        if (dir === base) engineCheckHost.icacls([dir, "/inheritance:r", "/grant:r", `*${winUser!.sid}:(OI)(CI)F`, "*S-1-5-18:(OI)(CI)F"]);
-      } else if (mode === "private") fs.chmod(dir, 0o700);
+      // An elevated token can default to a group owner. Supply both SID and private ACL at creation.
+      if (windows && mode === "private") fs.mkdirWindowsPrivate(dir);
+      else {
+        fs.mkdir(dir, 0o700);
+        if (mode === "private") fs.chmod(dir, 0o700);
+      }
       stat = fs.lstat(dir);
     }
     if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) fail();
     if (mode === "shared") return; // an intermediate level every user's base sits in: only its not being a link matters
     if (windows) {
       // owned by this user (never a folder someone else made), and nobody but this user and SYSTEM may write
-      if (engineCheckHost.owner(dir)?.toLowerCase() !== winUser!.sid.toLowerCase()) fail();
+      const owner = engineCheckHost.owner(dir);
+      if (!owner) fail();
+      if (owner.toLowerCase() !== winUser!.sid.toLowerCase()) {
+        if (existing && !sibling) throw new DifferentWindowsOwner(options);
+        fail();
+      }
       if (sddlWritersOutside(engineCheckHost.aclSddl(dir), [winUser!.sid, "S-1-5-18"], winUser!.sid).length) fail();
       return;
     }
@@ -331,7 +361,12 @@ const running = new Map<string, Promise<EngineReplyCheck>>();
 
 async function reply(engine: ReplyCheckEngine, name: string, timeoutMs: number, folderFor: () => string): Promise<string> {
   // The folder is proven before anything launches; a refusal here throws EngineCheckFolderError and no engine is touched.
-  const folder = folderFor();
+  let folder: string;
+  try { folder = folderFor(); } catch (error) {
+    if (!(error instanceof DifferentWindowsOwner)) throw error;
+    // Leave the other owner's tree alone. One stable sibling bounds reuse across restarts.
+    folder = engineCheckFolder(error.options, true);
+  }
   const signal = AbortSignal.timeout(timeoutMs);
   if (engine.checkReply) return engine.checkReply(signal, folder);
   const generateText = engine.generateText?.bind(engine);

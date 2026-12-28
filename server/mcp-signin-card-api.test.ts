@@ -27,7 +27,7 @@ const relay = (token: string, name: string, message: object) => fetch(`${BASE}/a
 }).then(async (res) => ({ status: res.status, body: JSON.parse(await res.text()) as any }));
 const rpc = (method: string, id: number) => ({ jsonrpc: "2.0", id, method });
 const cardsOf = async (botId: string) =>
-  ((await api("GET", "/api/bots?messages=200")).body.bots.find((bot: { id: string }) => bot.id === botId)?.messages ?? []).filter((m: { kind: string }) => m.kind === "mcpSignIn");
+  ((await desktopApi("GET", "/api/bots?messages=200")).body.bots.find((bot: { id: string }) => bot.id === botId)?.messages ?? []).filter((m: { kind: string }) => m.kind === "mcpSignIn");
 
 async function withEndedSignIn<T>(name: string, run: (ctx: { botId: string; token: string; turn: Awaited<ReturnType<typeof startInternalFixtureTurn>>; threadId: string }) => Promise<T>, noLimits = false): Promise<T> {
   expect((await desktopApi("POST", "/api/mcp/servers", { name, url: fake.mcpUrl, confirmLocal: "this-computer", auth: "oauth" })).status).toBe(201);
@@ -91,6 +91,7 @@ describe("a sign-in that ended mid-turn", () => {
         title: "Sign in to 127.0.0.1", phone: "Finish sign-in on the computer running Murage.",
       });
       expect(cards[0].mcpSignIn.resumeKey).toMatch(/^[\w-]{8,100}$/);
+      expect(JSON.stringify((await api("GET", "/api/bots?messages=200")).body)).not.toContain(cards[0].mcpSignIn.resumeKey);
       const exposed = JSON.stringify((await desktopApi("GET", "/api/bots?messages=200")).body);
       expect(exposed).not.toContain("at_stale_value_1");
       expect(exposed).not.toContain(token);

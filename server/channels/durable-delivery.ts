@@ -24,17 +24,22 @@ export interface ChannelRuns {
   /** Voice notes the run made, each handed out once (server/voice/voice-notes.ts). */
   voiceNotes?(id: string): Array<{ name: string; mime: string; bytes: Uint8Array; text: string; from: string }>;
 }
-export interface DeliveryAttempt { deliveryId: string; purpose: "reply" | "notice"; attempt: number }
+export interface DeliveryAttempt { deliveryId: string; purpose: "reply" | "notice"; attempt: number; part?: number }
 interface Options {
   /** Adapter-owned creation boundary; applies equally to root and overflow pages. */
   writeFile?: WriteFile;
   file: string; bindingKey: string; recipient: string; isCurrent: () => boolean;
+  /** True while the connection is still being made: a reply that finds it closed stays queued and uses up none of its attempts. */
+  connecting?: () => boolean;
   runs: ChannelRuns;
+  /** False while a reply has nowhere safe to go: tasks still start, and their replies wait without using up an attempt. */
+  canSend?: () => boolean;
   send: (input: DeliveryAttempt & { recipient: string; text: string; signal: AbortSignal; reserved?: string[]; quote?: DeliveryQuote }) => Promise<{ recipient: string; messageId: string }>;
   /** Longest stored reply. Default 4000; WhatsApp passes 20000 so its chunker receives the whole reply. */
   maxResponse?: number;
+  replyPartSize?: 2000 | 4000;
   clearResponseOnSettle?: boolean;
-  /** Persist the notice attempt before calling either hook. Unset preserves WhatsApp's best-effort retries. */
+  /** Never try a notice again, not even one that surely did not go. */
   noticeAtMostOnce?: boolean;
   /** Called before `send`; returns the ids the send must use (WhatsApp reserves them on disk first). A failure is a send failure. */
   reserve?: (input: DeliveryAttempt & { recipient: string; text: string }) => Promise<string[]>;
@@ -43,6 +48,19 @@ interface Options {
   sendAudio?: (input: { recipient: string; name: string; mime: string; bytes: Uint8Array; title: string; signal: AbortSignal }) => Promise<void>;
   now?: () => number;
 }
+// Keep only the next message in the v1 receipt. Numbering distinguishes identical parts after a restart.
+function numberedParts(text: string, limit: number): string[] {
+  if (text.length <= limit) return [text];
+  const parts: string[] = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + limit - 24, text.length);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    parts.push(text.slice(start, end));
+    start = end;
+  }
+  return parts.map((body, i) => `(${i + 1}/${parts.length})\n${body}`);
+}
+
 const windowMs = 7 * 86400000;
 const pending = (s: string) => ["accepted", "queued", "sending"].includes(s);
 const settled = (s: string) => s === "sent" || s === "cancelled";
@@ -352,7 +370,7 @@ export class DurableDelivery {
         s.tombstones = s.tombstones.filter(r => r.deliveryId !== oldId);
       }
       s.records.push({ deliveryId, sourceDeliveryId: inherited.source,
-        ...(inherited.expiresAt === undefined ? {} : { expiresAt: inherited.expiresAt }), ...(old.expiryKnown ? { expiryKnown: true as const } : {}), prompt: old.prompt, ...(old.response !== undefined ? { response: old.response } : {}),
+        ...(inherited.expiresAt === undefined ? {} : { expiresAt: inherited.expiresAt }), ...(old.expiryKnown ? { expiryKnown: true as const } : {}), prompt: old.prompt, ...(old.response !== undefined ? { response: old.response, ...(old.runId && this.options.replyPartSize ? { runId: old.runId } : {}) } : {}),
         occurredAt: now, attempts: 0, state: "accepted" });
       review(old);
       return { commit: true, result: "resent" };
@@ -459,7 +477,9 @@ export class DurableDelivery {
     return this.draining;
   }
   private async work() {
-    delivery: for (const original of [...this.state.records]) {
+    const pending = [...this.state.records].reverse();
+    delivery: while (pending.length) {
+      const original = pending.pop()!;
       if (!this.active()) return;
       const lookup = () => this.state.records.find(r => r.deliveryId === original.deliveryId);
       const live = (r: State["records"][number] | undefined): r is State["records"][number] => !!r && r.error !== "redacted" && r.state !== "cancelled";
@@ -486,39 +506,55 @@ export class DurableDelivery {
         change(x => { x.runId = run.id; x.state = "queued"; }); r = lookup();
         if (!live(r)) continue;
       }
+      const limit = this.options.replyPartSize;
+      let parts: string[] | undefined;
       if (r.state === "queued" && r.response === undefined) {
         const result = this.options.runs.result(r.runId!);
         if (!this.active()) return;
         r = lookup(); if (!live(r)) continue;
         if (!result) { change(x => { x.state = "needs-review"; x.error = "run-receipt-missing"; }); continue; }
         if (!["completed", "failed", "cancelled", "blocked", "stopped"].includes(result.status)) {
-          if (result.notice && !r.noticeSent && (r.retryAt ?? 0) <= this.now()) {
+          if (result.notice && !r.noticeSent && this.options.canSend?.() !== false && (r.retryAt ?? 0) <= this.now()) {
             const input = { deliveryId: r.deliveryId, purpose: "notice" as const, attempt: 1, recipient: this.options.recipient, text: result.notice };
-            if (this.options.noticeAtMostOnce) change(x => { x.noticeSent = true; });
+            // Marked before it is handed over: a missing receipt (a reconnect, a lost answer) does not prove it never arrived.
+            change(x => { x.noticeSent = true; });
             try {
               const reserved = this.options.reserve ? await this.options.reserve(input) : undefined;
               if (!this.active()) return;
               r = lookup(); if (!live(r)) continue;
-              const sent = await this.options.send({ ...input, signal: this.controller.signal, ...(reserved ? { reserved } : {}), ...(r.quote ? { quote: r.quote } : {}) });
+              await this.options.send({ ...input, signal: this.controller.signal, ...(reserved ? { reserved } : {}), ...(r.quote ? { quote: r.quote } : {}) });
+              if (!this.active()) return;
+            } catch (error) {
               if (!this.active()) return;
               r = lookup(); if (!live(r)) continue;
-              if (!this.options.noticeAtMostOnce && sent.recipient === this.options.recipient && id.safeParse(sent.messageId).success) change(x => { x.noticeSent = true; });
-            } catch {
-              if (!this.active()) return;
-              r = lookup(); if (!live(r)) continue;
-              // Best effort: only adapters without noticeAtMostOnce retry this line.
+              // Best effort: only a line that surely did not go is tried again, and never by a noticeAtMostOnce adapter.
+              if (!this.options.noticeAtMostOnce && error instanceof ChannelSendError && !error.uncertain && !error.partial) change(x => { delete x.noticeSent; });
             }
           }
           continue;
         }
-        change(x => { x.response = (result.output || channelReply("channelReply.taskEnded")).slice(0, this.maxResponse); }); r = lookup();
+        const text = result.output || channelReply("channelReply.taskEnded");
+        parts = limit ? numberedParts(text, limit) : [text.slice(0, this.maxResponse)];
+        change(x => { x.response = parts![0]; }); r = lookup();
         if (!live(r)) continue;
       }
       if (r.response === undefined || !["accepted", "queued"].includes(r.state) || (r.retryAt ?? 0) > this.now()) continue;
+      if (this.options.canSend?.() === false) continue;
       if (!this.active()) return;
+      if (!parts && limit && r.runId && /^\(\d+\/\d+\)\n/.test(r.response)) {
+        const output = this.options.runs.result(r.runId)?.output;
+        if (!this.active()) return;
+        parts = output ? numberedParts(output, limit) : [];
+        if (!parts.includes(r.response)) {
+          change(x => { x.state = "needs-review"; x.error = "run-receipt-missing"; });
+          continue;
+        }
+      }
+      const part = parts?.indexOf(r.response) ?? 0;
+      const next = parts?.[part + 1];
       change(x => { x.state = "sending"; x.attempts++; });
       r = lookup(); if (!live(r) || r.response === undefined) continue;
-      const input = { deliveryId: r.deliveryId, purpose: "reply" as const, attempt: r.attempts, recipient: this.options.recipient, text: r.response };
+      const input = { deliveryId: r.deliveryId, purpose: "reply" as const, attempt: r.attempts, ...(part ? { part } : {}), recipient: this.options.recipient, text: r.response };
       try {
         const reserved = this.options.reserve ? await this.options.reserve(input) : undefined;
         if (!this.active()) return;
@@ -528,6 +564,11 @@ export class DurableDelivery {
         if (!this.active()) return;
         r = lookup(); if (!live(r)) continue;
         if (sent.recipient !== this.options.recipient || !id.safeParse(sent.messageId).success) throw new ChannelSendError("invalid-request", true);
+        if (next !== undefined) {
+          change(x => { x.response = next; x.state = "queued"; x.attempts = 0; delete x.retryAt; delete x.error; });
+          pending.push(original);
+          continue;
+        }
         change(x => { x.state = "sent"; x.messageId = sent.messageId; delete x.retryAt; delete x.error; if (this.options.clearResponseOnSettle) delete x.response; });
         if (r.runId && this.options.sendAudio && this.options.runs.voiceNotes) {
           const audio = this.audioDelivery = { deliveryId: r.deliveryId, cancelled: false };
@@ -553,6 +594,7 @@ export class DurableDelivery {
         change(x => {
           x.error = error instanceof ChannelSendError ? (error.partial ? "partial" : error.code) : "send-uncertain";
           if (error instanceof ChannelSendError && !error.uncertain && !error.partial) {
+            if (["offline", "unavailable"].includes(error.code) && this.options.connecting?.()) x.attempts--;
             if (x.attempts < 3 && ["rate-limit", "offline", "timeout", "unavailable"].includes(error.code)) {
               x.state = "queued"; x.retryAt = this.now() + Math.max(1, error.retryAfterSeconds ?? 2 ** x.attempts) * 1000;
             } else x.state = "rejected";

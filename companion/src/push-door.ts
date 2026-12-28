@@ -52,6 +52,8 @@ const proven = (o: PushDoorOptions, deviceId: string): Record<string, string> | 
   typeof o.companionToken === "string" && PROOF.test(o.companionToken)
     ? { accept: "application/json", "x-murage-companion": "1", "x-murage-companion-token": o.companionToken, "x-murage-push-device": deviceId }
     : null;
+/** How this phone was paired, in the door's own words: the harness keeps the owner's notifications and calls off a phone paired with the demo code. */
+const pairing = (demo: boolean | undefined): Record<string, string> => ({ "x-murage-push-paired": demo === true ? "demo" : "own" });
 
 export async function handlePushBearer(
   req: { method: string; path: string; authorization: string | undefined; body: Buffer | null },
@@ -66,6 +68,7 @@ export async function handlePushBearer(
   // answering a card is the owner's (ownerProofToken); what the phone was sent stays readable to it
   if (scope === "respond" && !ownerProof) return { status: 403, body: { code: "step_up", error: "Open Murage to answer this." } };
   if (scope === "detail" && ownerProof) headers["x-murage-paired-profile"] = ownerProof;
+  Object.assign(headers, pairing(auth.demo));
   headers["x-murage-push-binding"] = auth.bindingId;
   headers["x-murage-push-scope"] = scope;
   if (req.body) headers["content-type"] = "application/json";
@@ -78,11 +81,12 @@ function mint(o: PushDoorOptions, deviceId: string, bindingId: string): { status
 }
 
 export async function handlePushSession(
-  req: { method: string; path: string; deviceId: string; body: Buffer },
+  req: { method: string; path: string; deviceId: string; demo?: boolean; body: Buffer },
   o: PushDoorOptions,
 ): Promise<{ status: number; body: unknown }> {
   const headers = proven(o, req.deviceId);
   if (!headers) return UNAVAILABLE;
+  Object.assign(headers, pairing(req.demo));
   if (req.path === "/api/mobile/push/preferences") {
     return o.harness({ method: req.method, path: req.path,
       headers: { ...headers, "content-type": "application/json" }, body: req.method === "POST" ? req.body : null });

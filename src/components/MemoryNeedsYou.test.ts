@@ -58,7 +58,25 @@ describe("Needs you, desktop", () => {
     const none = html({ counts: { waiting: 3, later: 0, everyday: 0 }, items: asks });
     expect(none).not.toContain("Keep all");
     expect(none).toContain("Review each of these individually.");
-    expect(html({ counts: { waiting: 0, later: 0, everyday: 0 }, items: [] })).toContain("Nothing waiting for you.");
+  });
+
+  // MEMFILESSMALL-1028 M2 (design memory-files-2 section 8): no box when nothing waits and nothing is in Later.
+  const nothing = { counts: { waiting: 0, later: 0, everyday: 0 }, items: [] as ReviewItem[] };
+  it("M2: draws no box when nothing waits and nothing is in Later", () => {
+    const out = html(nothing);
+    expect(out).not.toContain("<section");
+    expect(out).not.toContain("Nothing waiting for you.");
+  });
+  it("M2: keeps the box for Later, for a load error and while loading", () => {
+    expect(html({ counts: { waiting: 0, later: 2, everyday: 0 }, items: [] })).toContain("2 in Later");
+    const failed = html({ ...nothing, error: "That did not go through. Nothing was changed." });
+    expect(failed).toContain("<section");
+    expect(failed).toMatch(/role="alert"[^>]*>That did not go through/);
+    expect(html({ ...nothing, loading: true })).toContain("<section");
+  });
+  it("M2: keeps the Undo line after the last item left, and keeps rows the counts have not caught up with", () => {
+    expect(html({ ...nothing, toast: { message: "Kept.", undo: () => undefined } })).toContain(">Undo<");
+    expect(html({ counts: { waiting: 0, later: 0, everyday: 0 }, items: [entry(1)] })).toContain('data-memory-item="id-1"');
   });
 
   it("expands to every row with the one-by-one group first, and to Later", () => {

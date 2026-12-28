@@ -1676,8 +1676,8 @@ describe("harness HTTP API", () => {
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await api("GET","/api/images/settings")).status).toBe(404);
       expect((await desktopApi("PATCH","/api/config?secretStorage=external",{imageGen:{key:"fixture-image-key"}})).status).toBe(200);
-      const settings = await desktopApi("POST","/api/images/settings",{enabled:true,connectionId:"openai",model:"gpt-image-2"});
-      expect(settings.status).toBe(200);expect(settings.body.selected).toEqual({connectionId:"openai",model:"gpt-image-2"});
+      const settings = await desktopApi("POST","/api/images/settings",{enabled:true,connectionId:"openai",model:"gpt-image-2.6-flare"});
+      expect(settings.status).toBe(200);expect(settings.body.selected).toEqual({connectionId:"openai",model:"gpt-image-2.6-flare"});
       expect(JSON.stringify(settings.body)).not.toContain("fixture-image-key");expect(readFileSync(join(home,".murage","config.json"),"utf8")).not.toContain("fixture-image-key");
       let turn=await startInternalFixtureTurn(bot.id);
       // 0.1.54: an image card is an approval like any other — it buzzes the
@@ -1688,7 +1688,7 @@ describe("harness HTTP API", () => {
       await expectUnsignedHidden(bot.threadId, card.card.requestId);
       const buzz=await stream.until(frame=>frame.kind==="notify"&&frame.notification?.messageId===card.id,10_000);
       expect(buzz.notification).toMatchObject({kind:"approval",botId:bot.id,threadId:bot.threadId,messageId:card.id});
-      expect(buzz.notification.body).toContain("gpt-image-2");
+      expect(buzz.notification.body).toContain("gpt-image-2.6-flare");
       await expect.poll(async()=>(await desktopApi("GET","/api/bots?messages=0")).body.bots.find((b:any)=>b.id===bot.id).activity).toBe("waiting-on-you");
       expect((await desktopApi("POST",`/api/bots/${bot.id}/respond`,{requestId:card.card.requestId,behavior:"deny"})).status).toBe(200);
       expect((await denied.result).isError).toBe(true);expect(existsSync(receipt)).toBe(false);
@@ -1711,14 +1711,14 @@ describe("harness HTTP API", () => {
       await expect.poll(async()=>(await desktopApi("GET","/api/bots?messages=0")).body.bots.find((b:any)=>b.id===bot.id).activity).not.toBe("waiting-on-you");
       await stopFixtureTurn(bot.id,turn);
       turn=await startInternalFixtureTurn(bot.id);
-      const args={request_id:"generate",prompt:"Synthetic image fixture",connection_id:"openai",model:"gpt-image-2"};
+      const args={request_id:"generate",prompt:"Synthetic image fixture",connection_id:"openai",model:"gpt-image-2.6-flare"};
       const generated=await imageCall(turn.env,args);proxies.push(generated.proxy);card=await pendingCard();
-      expect(card.card.subtitle).toContain("gpt-image-2");expect(existsSync(receipt)).toBe(false);
+      expect(card.card.subtitle).toContain("gpt-image-2.6-flare");expect(existsSync(receipt)).toBe(false);
       expect((await desktopApi("POST",`/api/bots/${bot.id}/respond`,{requestId:card.card.requestId,behavior:"allow"})).status).toBe(200);
       const result=await generated.result;expect(result.isError).not.toBe(true);
-      const payload=JSON.parse(result.content[0].text);expect(payload.metadata.model).toBe("gpt-image-2");expect(existsSync(payload.artifact.path)).toBe(true);
+      const payload=JSON.parse(result.content[0].text);expect(payload.metadata.model).toBe("gpt-image-2.6-flare");expect(existsSync(payload.artifact.path)).toBe(true);
       expect(payload.artifact.path).toContain(join("workspaces",bot.id,"generated-images"));
-      expect(JSON.stringify(payload)).not.toContain("fixture-image-key");expect(JSON.parse(readFileSync(receipt,"utf8"))).toMatchObject({calls:1,model:"gpt-image-2",n:1,references:0});
+      expect(JSON.stringify(payload)).not.toContain("fixture-image-key");expect(JSON.parse(readFileSync(receipt,"utf8"))).toMatchObject({calls:1,model:"gpt-image-2.6-flare",n:1,references:0});
       const repeat=await imageCall(turn.env,args);proxies.push(repeat.proxy);expect(JSON.parse((await repeat.result).content[0].text).artifact.id).toBe(payload.artifact.id);
       expect(JSON.parse(readFileSync(receipt,"utf8")).calls).toBe(1);
       await stopFixtureTurn(bot.id,turn);
@@ -1782,13 +1782,13 @@ describe("harness HTTP API", () => {
       await stopFixtureTurn(bot.id,turn);
 
       // OpenRouter: editing is offered only after the pinned endpoint check.
-      const openRouterSettings = await desktopApi("POST","/api/images/settings",{enabled:true,connectionId:"openrouter",model:"openai/gpt-image-2"});
+      const openRouterSettings = await desktopApi("POST","/api/images/settings",{enabled:true,connectionId:"openrouter",model:"openai/gpt-image-2.6-flare"});
       expect(openRouterSettings.status).toBe(200);
-      expect(openRouterSettings.body.catalog.models).toEqual([expect.objectContaining({id:"openai/gpt-image-2",generate:true,edit:true,maxReferences:16})]);
+      expect(openRouterSettings.body.catalog.models).toEqual([expect.objectContaining({id:"openai/gpt-image-2.6-flare",generate:true,edit:true,maxReferences:16})]);
       turn = await startInternalFixtureTurn(bot.id);
-      const openRouterArgs = {request_id:"openrouter-edit",prompt:"Combine the synthetic sources",operation:"edit",connection_id:"openrouter",model:"openai/gpt-image-2",reference_ids:[source.payload.artifact.referenceId,xaiEdit.payload.artifact.referenceId]};
+      const openRouterArgs = {request_id:"openrouter-edit",prompt:"Combine the synthetic sources",operation:"edit",connection_id:"openrouter",model:"openai/gpt-image-2.6-flare",reference_ids:[source.payload.artifact.referenceId,xaiEdit.payload.artifact.referenceId]};
       const openRouterEdit = await approved(imageCall(turn.env,openRouterArgs));
-      expect(lastCall()).toEqual({calls:firstCall+2,url:"https://openrouter.ai/api/v1/images",provider:"openrouter",model:"openai/gpt-image-2",n:1,references:2,
+      expect(lastCall()).toEqual({calls:firstCall+2,url:"https://openrouter.ai/api/v1/images",provider:"openrouter",model:"openai/gpt-image-2.6-flare",n:1,references:2,
         referenceHashes:[sha256(source.payload.artifact.path),sha256(xaiEdit.payload.artifact.path)],quality:null,responseFormat:null,
         providerRouting:{only:["openai"],allow_fallbacks:false},singleImageField:false,multiImageField:false,redirect:"error"});
       expect(openRouterEdit.payload.metadata).toMatchObject({provider:"openrouter",operation:"edit",referenceCount:2,endpointTag:"openai",upstreamProvider:"openai"});
@@ -1825,10 +1825,10 @@ describe("harness HTTP API", () => {
       // MAIN board :7746 (F33) and :29257 (H122). Read the seed and edit cards as the owner at Ask.
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await desktopApi("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-      expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).status).toBe(200);
+      expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).status).toBe(200);
       // A previously generated image of this conversation.
       let turn = await startInternalFixtureTurn(bot.id);
-      const { result: source } = await mcp(turn.env, "generate_image", { request_id: "seed-source", prompt: "Synthetic source", connection_id: "openai", model: "gpt-image-2" });
+      const { result: source } = await mcp(turn.env, "generate_image", { request_id: "seed-source", prompt: "Synthetic source", connection_id: "openai", model: "gpt-image-2.6-flare" });
       let card = await pendingCard();
       expect((await desktopApi("POST", `/api/bots/${bot.id}/respond`, { requestId: card.card.requestId, behavior: "allow" })).status).toBe(200);
       const generated = JSON.parse((await source).content[0].text).artifact;
@@ -1895,19 +1895,19 @@ describe("harness HTTP API", () => {
   it("checks a model for the owner without publishing anything, and keeps the daily check off by default", async () => {
     try {
       expect((await desktopApi("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-      const settings = await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" });
+      const settings = await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" });
       expect(settings.body.dailyProbe).toBe(false);
-      expect(settings.body.catalog.models.find((model: { id: string }) => model.id === "gpt-image-2").availability).toBe("unverified");
+      expect(settings.body.catalog.models.find((model: { id: string }) => model.id === "gpt-image-2.6-flare").availability).toBe("unverified");
       const bots = (await api("GET", "/api/bots?messages=100")).body.bots as Array<{ messages: unknown[] }>;
       const messagesBefore = bots.reduce((sum, item) => sum + item.messages.length, 0);
       // Without the desktop's own proof a local process gets nothing: no check, no library.
-      expect((await api("POST", "/api/images/probe", { connectionId: "openai", model: "gpt-image-2" })).status).toBe(404);
+      expect((await api("POST", "/api/images/probe", { connectionId: "openai", model: "gpt-image-2.6-flare" })).status).toBe(404);
       expect((await api("GET", "/api/images/library")).status).toBe(404);
       expect((await api("POST", "/api/images/prompt-blocks", { name: "sneaky", text: "x" })).status).toBe(404);
-      const checked = await desktopApi("POST", "/api/images/probe", { connectionId: "openai", model: "gpt-image-2" });
+      const checked = await desktopApi("POST", "/api/images/probe", { connectionId: "openai", model: "gpt-image-2.6-flare" });
       expect(checked.status).toBe(200);
       expect(checked.body.probe).toMatchObject({ ok: true, free: false });
-      const model = checked.body.settings.catalog.models.find((item: { id: string }) => item.id === "gpt-image-2");
+      const model = checked.body.settings.catalog.models.find((item: { id: string }) => item.id === "gpt-image-2.6-flare");
       expect(model).toMatchObject({ availability: "verified", lastGoodAt: expect.any(Number) });
       const after = (await api("GET", "/api/bots?messages=100")).body.bots as Array<{ messages: unknown[] }>;
       expect(after.reduce((sum, item) => sum + item.messages.length, 0)).toBe(messagesBefore);
@@ -1931,13 +1931,13 @@ describe("harness HTTP API", () => {
     const lock = "Identity: a red fox mascot with a blue scarf, flat colour.";
     try {
       expect((await desktopApi("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-      expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).status).toBe(200);
+      expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).status).toBe(200);
       let turn = await startInternalFixtureTurn(bot.id);
       const saved = JSON.parse((await (await mcp(turn.env, "save_prompt_block", { name: "brand-lock", text: lock })).result).content[0].text);
       expect(saved).toMatchObject({ name: "brand-lock", version: 1, chars: lock.length, scope: "bot" });
       const listed = JSON.parse((await (await mcp(turn.env, "list_prompt_blocks", {})).result).content[0].text);
       expect(listed.blocks).toEqual([expect.objectContaining({ name: "brand-lock", version: 1, preview: lock })]);
-      const { result: generated } = await mcp(turn.env, "generate_image", { request_id: "from-block", prompt_blocks: ["brand-lock"], connection_id: "openai", model: "gpt-image-2" });
+      const { result: generated } = await mcp(turn.env, "generate_image", { request_id: "from-block", prompt_blocks: ["brand-lock"], connection_id: "openai", model: "gpt-image-2.6-flare" });
       const card = await pendingCard();
       expect(card.card.subtitle).toContain(`Prompt: ${lock.length} characters: brand-lock v1.`);
       expect(card.card.held).toBe(lock);
@@ -1953,7 +1953,7 @@ describe("harness HTTP API", () => {
       expect(missing.isError).toBe(true);
       await stopFixtureTurn(bot.id, turn);
       turn = await startInternalFixtureTurn(bot.id);
-      const { result: edit } = await mcp(turn.env, "generate_image", { request_id: "from-pack", prompt: "Same mascot, waving.", reference_pack: "hero-refs", connection_id: "openai", model: "gpt-image-2" });
+      const { result: edit } = await mcp(turn.env, "generate_image", { request_id: "from-pack", prompt: "Same mascot, waving.", reference_pack: "hero-refs", connection_id: "openai", model: "gpt-image-2.6-flare" });
       const editCard = await pendingCard();
       expect(editCard.card.title).toBe("Approve image edit");
       expect(editCard.card.subtitle).toContain("References: 1 from pack hero-refs v1 + 0 attached = 1 of 16.");
@@ -2078,9 +2078,9 @@ describe("harness HTTP API", () => {
       // MAIN board :7746 (F33) and :29257 (H122). Read the first render's Ask card as the owner.
       expect((await desktopApi("PATCH", `/api/bots/${bot.id}`, { autoApprove: false, fullAccess: false })).status).toBe(200);
       expect((await desktopApi("PATCH", "/api/config?secretStorage=external", { imageGen: { key: "fixture-image-key" } })).status).toBe(200);
-      expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2" })).status).toBe(200);
+      expect((await desktopApi("POST", "/api/images/settings", { enabled: true, connectionId: "openai", model: "gpt-image-2.6-flare" })).status).toBe(200);
       const turn = await startInternalFixtureTurn(bot.id);
-      const args = { request_id: "files-once", prompt: "Synthetic Files image", connection_id: "openai", model: "gpt-image-2" };
+      const args = { request_id: "files-once", prompt: "Synthetic Files image", connection_id: "openai", model: "gpt-image-2.6-flare" };
       const { result: first } = await imageCall(turn.env, args);
       let card: any;
       await expect.poll(async () => { card = (await messages()).find((message: any) => message.card?.tool === "generate_image" && !message.card.answered); return Boolean(card); }).toBe(true);

@@ -14,6 +14,8 @@ export interface LoadedLayerProps {
 export interface LazyOverlayProps extends LayerSlotOptions {
   children?: ReactNode | ((props: LoadedLayerProps) => ReactNode);
   onRetry: () => void;
+  errorLabel?: string;
+  retryLabel?: string;
   fallback?: ReactNode;
   reload?: () => void;
 }
@@ -27,7 +29,7 @@ function LoadedCommit({ owner, page, children }: { owner: LayerOwner; page?: boo
   useLayoutEffect(() => { if (ref.current) owner.loaded(ref.current); });
   return <div ref={ref} data-lazy-page={page ? '' : undefined} className={page ? PAGE_WRAP : undefined}>{children}</div>;
 }
-export function LazyOverlay({ children, onRetry, fallback, reload, ...options }: LazyOverlayProps) {
+export function LazyOverlay({ children, onRetry, fallback, reload, errorLabel, retryLabel, ...options }: LazyOverlayProps) {
   const owner = useSlotOwner(options);
   const content = typeof children === 'function' ? children({ opener: owner.opener, lease: owner.lease, dismiss: owner.dismiss }) : children;
   // Only an always-covering owner may show nothing while it loads (its registered empty owner keeps Esc). Any
@@ -37,7 +39,7 @@ export function LazyOverlay({ children, onRetry, fallback, reload, ...options }:
     : fallback === null && options.covers === 'always' ? null
     : <LazyFallback onDismiss={owner.dismiss}>{fallback ?? undefined}</LazyFallback>;
   return <LayerSlot owner={owner}>
-    <LazyBoundary onRetry={onRetry} onDismiss={owner.dismiss} reload={reload}>
+    <LazyBoundary onRetry={onRetry} onDismiss={owner.dismiss} reload={reload} errorLabel={errorLabel} retryLabel={retryLabel}>
       <Suspense fallback={shell}><LoadedCommit owner={owner} page={options.kind === 'page'}>{content}</LoadedCommit></Suspense>
     </LazyBoundary>
   </LayerSlot>;

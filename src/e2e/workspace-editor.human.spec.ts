@@ -436,9 +436,9 @@ test("after a restart the cards, the saved versions and the working file's curre
   await expect(retained).not.toContainText("Reviewed by the owner");
   await expect(first.getByRole("button", { name: "Preview", exact: true })).toHaveCount(0);
   await first.screenshot({ path: testInfo.outputPath("after-restart-card-retained.png") });
-  // With a bot selected the folder chip opens Files in the workspace pane
-  // beside the chat (Sidebar.tsx murage:open-files), not a separate dialog.
-  await page.locator('[data-header-labelled="folder"]').click();
+  // With a bot selected the bar's Files button opens Files in the workspace
+  // pane beside the chat (Sidebar.tsx murage:open-files), not a separate dialog.
+  await page.locator("[data-chat-header-tools]").getByRole("button", { name: /^Open (files|this (bot|task)'s files)/ }).click();
   await expect(pane(page)).toBeVisible();
   await expect(pane(page).getByRole("tab", { name: "Files", exact: true })).toHaveAttribute("aria-selected", "true");
 

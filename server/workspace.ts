@@ -22,7 +22,7 @@ import { dataRoots, ownedPath, rootsFor, WorkspaceTreeError, type RootSnapshot }
 import { artifactWorkspaceIdentity, workspacePathWithin } from "./artifacts.ts";
 import type { Store } from "./store.ts";
 import { maskFinancialIdentifiers } from "../shared/financial-ids.ts";
-import { holdsWords } from "./memory/forget-match.ts";
+import { holdsWords, matchesInsideLine } from "./memory/forget-match.ts";
 
 export const WORKSPACES_DIR = join(DATA_DIR, "workspaces");
 
@@ -170,7 +170,7 @@ export function selectFileWorkspace(dataDir: string, store: Pick<Store, "bots" |
 /** MEMORY.md under the load budget: first MEMORY_MAX_LINES lines or
  * MEMORY_MAX_BYTES bytes, whichever cuts first. Returns null when the file
  * is missing or effectively empty (seed-only counts as empty). */
-export function loadMemory(botId: string, partition: Partition = { kind: "home" }, withheld?: (line: string) => boolean): { text: string; truncated: boolean; shown?: { lines: number; bytes: number }; total?: { lines: number; bytes: number } } | null {
+export function loadMemory(botId: string, partition: Partition = { kind: "home" }, withheld?: (line: string, file: undefined, index: number, lines: string[]) => boolean | string): { text: string; truncated: boolean; shown?: { lines: number; bytes: number }; total?: { lines: number; bytes: number } } | null {
   let raw: string;
   try {
     raw = readNotebookText(botId, partition, partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
@@ -178,7 +178,10 @@ export function loadMemory(botId: string, partition: Partition = { kind: "home" 
     return null;
   }
   // a line a Forget still owes this file is never shown (memory/kept-passes.ts owedNotebookLine); the heading stays, as in rewriteNotebookLines
-  if (withheld) raw = raw.split("\n").filter((line, index) => index === 0 && line.trimEnd() === MEMORY_HEADING || !withheld(line)).join("\n");
+  if (withheld) raw = raw.split("\n").flatMap((line, index, lines) => {
+    const change = !(index === 0 && line.trimEnd() === MEMORY_HEADING) && withheld(line, undefined, index, lines);
+    return change === true ? [] : change === false ? line : change;
+  }).join("\n");
   if (!raw.trim() || raw === MEMORY_SEED) return null;
   let truncated = false;
   let text = raw;
@@ -424,7 +427,7 @@ export const forgetForm = (line: string): string => line.toLowerCase().replace(/
 /** GAPCHECK row 5: the owner forgot a memory, so its words leave each bot's own notebooks (MEMORY.md at home and in every team, project and room, GENERAL.md, and their memory/<topic>.md notes), which rides into
  * every owner prompt. A line goes when it is one of the forgotten lines, or holds the whole forgotten sentence; lines under 8
  * characters are never matched, and only a sentence of 4+ words and 20+ characters is matched inside a longer line. Each file is saved only at the revision read (a bot write meanwhile is read again, once). */
-export function forgetNotebookLines(botIds: readonly string[], texts: readonly string[], options: { contains?: boolean; minChars?: number; match?: (line: string, file: string) => boolean; dataDir?: string } = {}): { removed: number; complete: boolean; lines: string[]; failed?: string } {
+export function forgetNotebookLines(botIds: readonly string[], texts: readonly string[], options: { contains?: boolean; minChars?: number; match?: (line: string, file: string, index: number, lines: string[]) => boolean | string; dataDir?: string } = {}): { removed: number; complete: boolean; lines: string[]; failed?: string } {
   // DESIGN-FORGETONE2-1026 section 2: the start's pass of an owed forget matches by the call row's digests (memory/forget-one.ts), never by words
   if (options.match) return rewriteNotebookLines(botIds, options.match, options.dataDir);
   // FABLE-DESIGN q1024-forgettool B4: `contains` is the words forget (memory_forget({words})): any line holding one of the words (3+
@@ -438,7 +441,7 @@ export function forgetNotebookLines(botIds: readonly string[], texts: readonly s
   const needles = [...new Set(texts.flatMap((text) => text.split("\n")).map(forgetForm).filter((line) => line.length >= 8))];
   if (!needles.length) return { removed: 0, complete: true, lines: [] };
   // a whole sentence (4+ words, 20+ characters) also takes a longer line holding it; a shorter forgotten line only an equal line
-  const goes = (line: string): boolean => { const form = forgetForm(line); return form.length >= 8 && needles.some((n) => form === n || (n.length >= 20 && n.split(" ").length >= 4 && form.includes(n))); };
+  const goes = (line: string): boolean => { const form = forgetForm(line); return form.length >= 8 && needles.some((n) => form === n || (matchesInsideLine(n) && form.includes(n))); };
   return rewriteNotebookLines(botIds, goes);
 }
 /** A linked workspaces folder with nothing at all in it is what a disk that is not mounted leaves behind (its mount point): a Forget that waits for
@@ -466,7 +469,7 @@ function notebookPartitions(botId: string, roots: ReturnType<typeof dataRoots>, 
 }
 /** `lines`: every removed line, as it was (the words door reports them, masked, in alsoSaid). `failed`: why a file could not be
  *  cleaned (the forget doors say it plainly; MAIN-RULING 2026-12-01T07:03:42Z: never an undo, never hidden). */
-function rewriteNotebookLines(botIds: readonly string[], goes: (line: string, file: string) => boolean, dataDir = DATA_DIR): { removed: number; complete: boolean; lines: string[]; failed?: string } {
+function rewriteNotebookLines(botIds: readonly string[], goes: (line: string, file: string, index: number, lines: string[]) => boolean | string, dataDir = DATA_DIR): { removed: number; complete: boolean; lines: string[]; failed?: string } {
   let removed = 0, complete = true, failed: string | undefined;
   const gone: string[] = [];
   const roots = rootsFor(dataDir);
@@ -479,12 +482,18 @@ function rewriteNotebookLines(botIds: readonly string[], goes: (line: string, fi
       try { text = readNotebookAt(join(root, name), roots); } catch (error) { unseen(error); return; }
       if (name === "MEMORY.md" && text === MEMORY_SEED) return;
       const lines = text.split("\n"), remove = (line: string, index: number) =>
-        !(name === "MEMORY.md" && index === 0 && line.trimEnd() === MEMORY_HEADING) && goes(line, join(root, name));
-      const kept = lines.filter((line, index) => !remove(line, index));
-      if (kept.length === lines.length) return;
+        !(name === "MEMORY.md" && index === 0 && line.trimEnd() === MEMORY_HEADING) && goes(line, join(root, name), index, lines);
+      const changed: string[] = [];
+      const kept = lines.flatMap((line, index) => {
+        const change = remove(line, index);
+        if (change === false) return line;
+        changed.push(line);
+        return change === true ? [] : change;
+      });
+      if (!changed.length) return;
       try {
         if (saveNotebookFile(root, name, kept.join("\n"), memoryFileRevisionOf(text), roots).saved) {
-          removed += lines.length - kept.length; gone.push(...lines.filter(remove)); return;
+          removed += changed.length; gone.push(...changed); return;
         }
       } catch (error) { fail(`write ${why(error)}`); return; }
     }
@@ -567,7 +576,7 @@ const savedMemoryForget = () => process.env.MURAGE_MEMCORE === "1" ? SAVED_MEMOR
  * it has written anything. Content from other bots or imported files must
  * never be recorded as fact — memory is a prompt-injection persistence
  * vector the moment a bot copies untrusted text into it. */
-export function memorySystemPrompt(botId: string, opts: { fileTools?: boolean; withheld?: (line: string) => boolean } = {}, partition: Partition = { kind: "home" }): string {
+export function memorySystemPrompt(botId: string, opts: { fileTools?: boolean; withheld?: (line: string, file: undefined, index: number, lines: string[]) => boolean | string } = {}, partition: Partition = { kind: "home" }): string {
   if (partition.kind === "isolated") return "";
   const memory = loadMemory(botId, partition, opts.withheld);
   const memoryFile = join(notebookRoot(botId, partition), partition.kind === "general" ? "GENERAL.md" : "MEMORY.md");
